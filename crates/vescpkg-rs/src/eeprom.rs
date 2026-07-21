@@ -1,5 +1,7 @@
 //! Typed access to the package custom-EEPROM range.
 
+use core::mem::size_of;
+
 /// Address within the package custom-EEPROM word range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]

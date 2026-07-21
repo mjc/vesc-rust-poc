@@ -112,7 +112,7 @@ impl Gpio {
         }
         #[cfg(not(test))]
         {
-            unsafe { crate::ffi::io_set_mode(pin.0, VescPinMode(3)) }
+            unsafe { crate::ffi::io_set_mode(pin.0, VescPinMode(DIGITAL_OUTPUT_MODE)) }
         }
     }
 
@@ -131,6 +131,10 @@ impl Gpio {
         }
     }
 }
+
+#[cfg(not(test))]
+// VESC's `io_set_mode` ABI value for a push-pull digital output.
+const DIGITAL_OUTPUT_MODE: i32 = 3;
 
 #[cfg(test)]
 #[derive(Default)]

@@ -537,6 +537,8 @@ fn lbm_add_extension_with_table_base_uses_mock_when_base_matches_firmware_addr()
 fn lbm_value_helpers_forward_through_mock_table() {
     with_populated_table(|| unsafe {
         assert_eq!(lbm_dec_as_float(LbmValue(9)), 4.25);
+        assert_eq!(LAST_LBM_VALUE.get(), 9);
+        assert_eq!(LBM_DEC_AS_FLOAT.get(), 1);
         assert_eq!(lbm_dec_as_i32(LbmValue(9)), 9);
         assert_eq!(lbm_enc_i(4), LbmValue(5));
         assert!(lbm_is_number(LbmValue(7)));
