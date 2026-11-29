@@ -12,11 +12,10 @@ CARGO_TARGET_DIR="$target_dir" cargo rustc \
   --lib \
   --release \
   -- \
-  --emit=obj \
-  -C embed-bitcode=yes \
+  --emit=llvm-bc \
   -C link-dead-code=yes
 
-bitcode=$(find "$target_dir/$target/release" -name 'vescpkg_rs_sys-*.o' -print -quit)
+bitcode=$(find "$target_dir/$target/release" -name 'vescpkg_rs_sys-*.bc' -print -quit)
 test -n "$bitcode"
 rust_host=$(rustc -vV | sed -n 's/^host: //p')
 test -n "$rust_host"
