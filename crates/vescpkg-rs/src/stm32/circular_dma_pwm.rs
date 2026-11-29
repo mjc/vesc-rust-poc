@@ -331,6 +331,9 @@ impl Stm32F4CircularDmaPwm {
             return false;
         };
         let config = self.0;
+        // Re-enable DMA1 clock because firmware ChibiOS may gate it off once
+        // all firmware-owned streams are released (e.g. SPI driver stop).
+        modify(RCC_AHB1ENR, |value| value | RCC_AHB1_PERIPH_DMA1);
         write(register(config.dma_stream, DMA_STREAM_M0AR), buffer_address);
         write(register(config.dma_stream, DMA_STREAM_NDTR), word_count);
         modify(register(config.dma_stream, DMA_STREAM_CR), |value| {

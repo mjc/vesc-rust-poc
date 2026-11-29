@@ -1,12 +1,12 @@
 use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::{AngleDegrees, Frequency, Rpm, SampleRate, TimestampTicks, VescSeconds};
 
-const REVERSE_STOP_DISTANCE_METERS: f32 = 0.25;
-const TARGET_STOP_ANGLE_DEGREES: f32 = 17.0;
+const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
+const TARGET_STOP_ANGLE_DEGREES: f32 = 13.0;
 const DISTANCE_PER_DEGREE: f32 = REVERSE_STOP_DISTANCE_METERS / TARGET_STOP_ANGLE_DEGREES;
 const TIMER_ANGLE_THRESHOLD_DEGREES: f32 = TARGET_STOP_ANGLE_DEGREES / 2.0;
 const MOTOR_STEP_DISTANCE_METERS: f32 = 0.01;
-const ENTRY_ERPM: f32 = -200.0;
+const ENTRY_ERPM: f32 = -150.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ReverseStop {
@@ -96,7 +96,7 @@ impl ReverseStop {
         }
         let target_progress = self.current_distance_meters / self.target_distance_meters;
         let alpha = vescpkg_rs::ema_alpha(
-            Frequency::from_hertz(1.0),
+            Frequency::from_hertz(3.0),
             SampleRate::from_hertz(1.0 / elapsed.as_seconds()),
         );
         self.progress += alpha * (target_progress - self.progress);
@@ -113,7 +113,7 @@ impl ReverseStop {
     }
 
     pub(super) fn setpoint(self) -> AngleDegrees {
-        let progress = self.progress * self.progress * (3.0 - 2.0 * self.progress);
+        let progress = self.progress.clamp(0.0, 1.0);
         self.start_setpoint + (self.target_setpoint - self.start_setpoint) * progress
     }
 

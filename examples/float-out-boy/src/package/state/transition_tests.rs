@@ -1010,3 +1010,45 @@ fn app_data_running_darkride_high_erpm_stops_like_float_out_boy_fault_check() {
         FloatOutBoyStopCondition::ReverseStop
     );
 }
+
+#[test]
+fn engage_refreshes_switch_fault_timers() {
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    let imu = telemetry.imu();
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.refresh_footpad_runtime_state(
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+    );
+    let tick = TimestampTicks::from_ticks(50_000);
+    state
+        .fault_switch_ticks
+        .restart(TimestampTicks::from_ticks(0));
+    state
+        .fault_switch_half_ticks
+        .restart(TimestampTicks::from_ticks(0));
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        tick,
+        telemetry.telemetry(),
+        imu,
+        &[
+            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    ));
+
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert_eq!(state.fault_switch_ticks.started(), tick);
+    assert_eq!(state.fault_switch_half_ticks.started(), tick);
+}

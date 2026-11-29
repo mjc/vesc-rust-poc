@@ -550,6 +550,8 @@ fn evaluate_transition_phase(
     } else if transition.state_engaged {
         state.play_motor_click();
         state.engage_ticks.restart(system_time_ticks);
+        state.fault_switch_ticks.restart(system_time_ticks);
+        state.fault_switch_half_ticks.restart(system_time_ticks);
         state.trigger_data_recorder(true);
     }
     if run_state == FloatOutBoyRunState::Running && !transition.state_stopped {

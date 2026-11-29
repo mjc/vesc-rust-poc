@@ -282,9 +282,18 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
         // `third_party/float-out-boy/src/main.c:767`.
         let loaded = ctx.with_effects(super::state::load_persisted_config);
         let startup_time = ctx.firmware().clock().now();
-        let _ = ctx.with_state_mut(|state| {
-            state.begin_startup_configure(&loaded, startup_time);
-        });
+        let configure_beeper = ctx
+            .with_state_mut(|state| {
+                state.begin_startup_configure(&loaded, startup_time);
+                state.take_beeper_configuration_request()
+            })
+            .unwrap_or(false);
+        if configure_beeper {
+            let _ = ctx
+                .firmware()
+                .gpio()
+                .write_digital(DigitalPin::PPM, crate::beeper::FloatOutBoyBeeperLevel::Low);
+        }
         let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
         let imu_frequency = vescpkg_rs::FirmwareSettings.imu_sample_rate().sample_rate();
