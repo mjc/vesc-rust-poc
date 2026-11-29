@@ -1194,11 +1194,11 @@ mod tests {
 
         assert!(simple_start.contains("still allowing heel-lift dismounts"));
         assert!(simple_start.contains("disabled for one second from the last disengagement"));
-        assert!(leds_on.contains("can be toggled in runtime"));
-        assert!(leds_on.contains("until the board is restarted"));
+        assert!(leds_on.contains("can be toggled via a button in Float Out Boy UI"));
+        assert!(leds_on.contains("until the next board restart"));
         assert!(headlights_on.contains("LEFT LEFT RIGHT"));
         assert!(headlights_on.contains("RIGHT RIGHT LEFT"));
-        assert!(headlights_on.contains("until the board is restarted"));
+        assert!(headlights_on.contains("until the next board restart"));
     }
 
     #[test]
