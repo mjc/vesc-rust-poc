@@ -552,8 +552,7 @@ impl FloatOutBoyPackageState {
     ) {
         self.update_balance_filter(sample);
 
-        let payloads = self.all_data_payloads;
-        let ride_state = payloads.ride_state();
+        let ride_state = self.all_data_payloads.ride_state_ref();
         let (pitch, roll) = self.flywheel_attitude(
             ride_state.mode(),
             AngleDegrees::from(imu.pitch().angle()),
@@ -567,18 +566,19 @@ impl FloatOutBoyPackageState {
 
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             let angular_rate = sample.angular_rate();
+            let setpoints = self.all_data_payloads.setpoints_ref();
             let output = self.balance_loop.advance_balance_loop_elapsed(
                 self.runtime_balance_loop_config(),
                 LoopInput {
-                    setpoint: payloads.setpoints().board(),
-                    brake_tilt_setpoint: payloads.setpoints().brake_tilt(),
+                    setpoint: setpoints.board(),
+                    brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: balance_pitch.angle_degrees(),
                     raw_pitch: pitch,
                     roll: ImuRoll::new(AngleRadians::from(roll)),
                     gyro_pitch: angular_rate.pitch(),
                     gyro_yaw: angular_rate.yaw(),
-                    motor_erpm: payloads.electrical_speed(),
-                    motor_current: payloads.motor_current(),
+                    motor_erpm: self.all_data_payloads.electrical_speed_ref(),
+                    motor_current: self.all_data_payloads.motor_current_ref(),
                     motor_current_limits: self.motor_config.motor_current_limits,
                     mode: ride_state.mode(),
                     darkride: ride_state.darkride(),
@@ -591,16 +591,13 @@ impl FloatOutBoyPackageState {
             self.request_motor_current(output.requested_current);
         }
 
-        self.all_data_payloads = payloads
-            .with_balance_current(FloatOutBoyRealtimeBalanceCurrent::new(
-                self.balance_loop.balance_current,
-            ))
-            .with_balance_pitch(balance_pitch)
-            .with_roll(ImuRoll::new(AngleRadians::from(roll)))
-            .with_pitch(ImuPitch::new(AngleRadians::from(pitch)))
-            .with_booster_torque(FloatOutBoyRealtimeBoosterTorque::new(
-                self.balance_loop.booster_torque,
-            ));
+        self.all_data_payloads.update_imu_fields(
+            FloatOutBoyRealtimeBalanceCurrent::new(self.balance_loop.balance_current),
+            balance_pitch,
+            ImuRoll::new(AngleRadians::from(roll)),
+            ImuPitch::new(AngleRadians::from(pitch)),
+            FloatOutBoyRealtimeBoosterTorque::new(self.balance_loop.booster_torque),
+        );
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
         #[cfg(any(test, target_arch = "arm"))]
@@ -1036,14 +1033,12 @@ impl FloatOutBoyPackageState {
                     return Some(false);
                 };
                 if !self.is_running() && self.begin_config_eeprom_read() {
-                    let loaded =
+                    let mut loaded =
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
-                    if let Some(config) =
-                        self.apply_lock_from_persisted(&loaded, *disabled != 0, now())
-                    {
+                    if self.apply_lock_from_persisted(&mut loaded, *disabled != 0, now()) {
                         self.finish_config_eeprom_read();
                         let stored = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                            store_persisted_config(effects, &config)
+                            store_persisted_config(effects, loaded.value())
                         });
                         if stored {
                             self.acknowledge_command_config_write(now());

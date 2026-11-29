@@ -79,17 +79,17 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
-        let payloads = self.all_data_payloads;
-        let ride_state = payloads.ride_state();
+        let ride_state = self.all_data_payloads.ride_state_ref();
         let flags = ride_state.setpoint_adjustment().id() << 4
-            | payloads.footpad().state().id() << 2
+            | self.all_data_payloads.footpad_ref().state().id() << 2
             | u8::from(ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected) << 1
             | u8::from(ride_state.run_state() == FloatOutBoyRunState::Running);
+        let live_values = self.realtime_live_values();
         let values = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.map(|item| {
             vescpkg_rs::protocol_buffer::float16_auto_bits(realtime_value(
-                &payloads,
+                &self.all_data_payloads,
                 item,
-                self.realtime_live_values(),
+                live_values,
             ))
         });
         let mut sample = [0; SAMPLE_SIZE];

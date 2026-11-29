@@ -348,19 +348,20 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn apply_lock_from_persisted(
         &mut self,
-        loaded: &FloatOutBoyPersistedConfig,
+        loaded: &mut FloatOutBoyPersistedConfig,
         disabled: bool,
         now: TimestampTicks,
-    ) -> Option<FloatOutBoyConfigImage> {
+    ) -> bool {
         if self.is_running() {
-            return None;
+            return false;
         }
         self.apply_persisted_config(loaded);
         self.serialized_config
             .editor()
             .set(Metadata::DISABLED_FIELD, disabled);
+        *loaded.value_mut() = self.serialized_config;
         self.begin_configure_active(now);
-        Some(self.serialized_config)
+        true
     }
 
     #[cfg(target_arch = "arm")]

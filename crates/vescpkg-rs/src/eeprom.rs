@@ -170,6 +170,12 @@ impl<T> PersistedValue<T> {
         &self.value
     }
 
+    /// Mutably borrow the decoded or default value.
+    #[must_use]
+    pub const fn value_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+
     /// Return whether the value was persisted or selected as a fallback.
     #[must_use]
     pub const fn outcome(&self) -> PersistedLoadOutcome {
@@ -391,8 +397,9 @@ impl CustomEeprom {
         effects: &crate::FirmwareEffects,
         decode: impl FnOnce(&[u8; N]) -> Option<T>,
     ) -> PersistedValue<T> {
-        match self.read_image::<N>(effects) {
-            Ok(image) => decode(&image).map_or_else(
+        let mut image = [0; N];
+        match self.read_bytes(effects, &mut image) {
+            Ok(()) => decode(&image).map_or_else(
                 || PersistedValue {
                     value: T::default(),
                     outcome: PersistedLoadOutcome::DefaultAfterInvalidImage,

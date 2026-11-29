@@ -156,10 +156,10 @@ fn checked_len(
         .get()
         .checked_add(len)
         .ok_or(NvmError::InvalidRange)?;
-    if let Some(capacity) = capacity {
-        if end > capacity.get() {
-            return Err(NvmError::OutOfBounds);
-        }
+    if let Some(capacity) = capacity
+        && end > capacity.get()
+    {
+        return Err(NvmError::OutOfBounds);
     }
     Ok(len)
 }
