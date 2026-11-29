@@ -2,9 +2,25 @@
 
 use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
 
-const FREQUENCY_TIME_CONSTANT: f32 = 0.16;
-const READING_PERIOD_SECONDS: f32 = 0.5;
+const DEFAULT_TIME_CONSTANT: f32 = 1.0 / (2.0 * core::f32::consts::PI);
 const STABLE_TOLERANCE: f32 = 0.01;
+
+const fn estimator_time_constant(cutoff: Frequency) -> f32 {
+    let hz = cutoff.as_hertz();
+    if hz.is_finite() && hz > 0.0 {
+        1.0 / (2.0 * core::f32::consts::PI * hz)
+    } else {
+        DEFAULT_TIME_CONSTANT
+    }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "whole-second settling windows fit f32 mantissa cleanly"
+)]
+fn reading_period(settle_seconds: u32) -> VescSeconds {
+    VescSeconds::from_seconds((settle_seconds as f32) * 0.5)
+}
 
 /// Policy controlling when an observed sample rate becomes the new filter rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +52,7 @@ pub struct SampleRateTracker {
     elapsed: VescSeconds,
     frequency: SampleRate,
     filter_frequency: SampleRate,
+    time_constant: f32,
     last_reading: f32,
     last_reading_ticks: TimestampTicks,
     calibrating: bool,
@@ -48,12 +65,13 @@ impl SampleRateTracker {
     pub const fn new(
         frequency: SampleRate,
         now: TimestampTicks,
-        _policy: SampleRateTrackingPolicy,
+        policy: SampleRateTrackingPolicy,
     ) -> Self {
         Self {
             elapsed: VescSeconds::ZERO,
             frequency,
             filter_frequency: frequency,
+            time_constant: estimator_time_constant(policy.cutoff),
             last_reading: 0.0,
             last_reading_ticks: now,
             calibrating: true,
@@ -74,7 +92,7 @@ impl SampleRateTracker {
         self.elapsed = elapsed;
         let dt = elapsed.as_seconds();
         let next = self.frequency.as_hertz()
-            + (1.0 - self.frequency.as_hertz() * dt) / dt.max(FREQUENCY_TIME_CONSTANT);
+            + (1.0 - self.frequency.as_hertz() * dt) / dt.max(self.time_constant);
         self.frequency = SampleRate::from_hertz(next);
     }
 
@@ -85,6 +103,7 @@ impl SampleRateTracker {
         now: TimestampTicks,
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
+        self.time_constant = estimator_time_constant(policy.cutoff);
         if !self.running && running {
             self.last_reading = 0.0;
             self.last_reading_ticks = now;
@@ -94,7 +113,7 @@ impl SampleRateTracker {
         if !crate::timer_older(
             now,
             self.last_reading_ticks,
-            VescSeconds::from_seconds(READING_PERIOD_SECONDS),
+            reading_period(policy.settle_seconds),
         ) {
             return None;
         }
@@ -107,7 +126,6 @@ impl SampleRateTracker {
             return None;
         }
 
-        let _ = (policy.cutoff, policy.settle_seconds);
         let reconfigured = if (running || self.calibrating)
             && (1.0 - frequency / self.filter_frequency.as_hertz()).abs()
                 > policy.minimum_relative_change.as_ratio()
@@ -256,6 +274,57 @@ mod tests {
 
         let before = tracker.frequency().as_hertz();
         tracker.update(VescSeconds::ZERO);
-        assert!((tracker.frequency().as_hertz() - (before + 6.25)).abs() < 1.0e-4);
+        assert!(
+            (tracker.frequency().as_hertz() - (before + 2.0 * core::f32::consts::PI)).abs()
+                < 1.0e-4
+        );
+    }
+
+    #[test]
+    fn policy_cutoff_and_settle_seconds_govern_estimator_and_adoption() {
+        let slow_policy = SampleRateTrackingPolicy::new(
+            Frequency::from_hertz(2.0),
+            5,
+            Ratio::from_ratio_const(0.03),
+        );
+        let mut tracker = SampleRateTracker::new(
+            SampleRate::from_hertz(500.0),
+            TimestampTicks::from_ticks(0),
+            slow_policy,
+        );
+
+        let before = tracker.frequency().as_hertz();
+        tracker.update(VescSeconds::ZERO);
+        assert!(
+            (tracker.frequency().as_hertz() - (before + 4.0 * core::f32::consts::PI)).abs()
+                < 1.0e-4
+        );
+
+        for _ in 0..500 {
+            tracker.update(VescSeconds::from_seconds(0.004));
+        }
+
+        // Five-second settle window uses 2.5s (25,000 ticks at 10 kHz) per reading pair.
+        assert_eq!(
+            tracker.check(true, TimestampTicks::from_ticks(1), slow_policy),
+            None,
+        );
+        assert_eq!(
+            tracker.check(true, TimestampTicks::from_ticks(25_001), slow_policy),
+            None,
+        );
+        assert_eq!(
+            tracker.check(true, TimestampTicks::from_ticks(25_002), slow_policy),
+            None,
+        );
+        assert_eq!(
+            tracker.check(true, TimestampTicks::from_ticks(50_002), slow_policy),
+            None,
+        );
+        assert!(
+            tracker
+                .check(true, TimestampTicks::from_ticks(50_003), slow_policy)
+                .is_some()
+        );
     }
 }

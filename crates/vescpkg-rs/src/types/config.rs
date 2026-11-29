@@ -873,6 +873,9 @@ fn finite_rounded_i16(value: f32) -> Option<i16> {
 }
 
 fn finite_rounded_u16(value: f32) -> Option<u16> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
     finite_u16(round_finite_away_from_zero(value)?)
 }
 
@@ -1734,6 +1737,8 @@ mod tests {
         assert_eq!(super::finite_rounded_i16(0.59_f32 * 100.0), Some(59));
         assert_eq!(super::finite_rounded_i16(-0.59_f32 * 100.0), Some(-59));
         assert_eq!(super::finite_rounded_u16(0.59_f32 * 100.0), Some(59));
+        assert_eq!(super::finite_rounded_u16(-0.2), None);
+        assert_eq!(super::finite_rounded_u16(-0.0), Some(0));
     }
 
     #[test]

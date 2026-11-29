@@ -709,6 +709,22 @@ impl FloatOutBoyPackageState {
         self.imu_timeout.init(now);
     }
 
+    pub(super) const fn resolve_alert_beep_reason(
+        &self,
+        fallback: crate::domain::FloatOutBoyBeepReason,
+    ) -> crate::domain::FloatOutBoyBeepReason {
+        if self.alert_tracker.firmware_fault_active() {
+            crate::domain::FloatOutBoyBeepReason::FirmwareFault
+        } else if self
+            .alert_tracker
+            .is_alert_active(alert_tracker::FloatOutBoyAlertId::ImuTimeout)
+        {
+            crate::domain::FloatOutBoyBeepReason::Error
+        } else {
+            fallback
+        }
+    }
+
     fn check_imu_timeout(&mut self, motor: &impl MotorOutput, now: TimestampTicks) {
         let timed_out = self.imu_timeout.check(now);
         if timed_out {
@@ -727,11 +743,8 @@ impl FloatOutBoyPackageState {
             self.apply_motor_control(motor, run_state, now);
         }
         self.alert_tracker.set_imu_timeout(timed_out, now);
-        if timed_out {
-            self.all_data_payloads = self
-                .all_data_payloads
-                .with_beep_reason(crate::domain::FloatOutBoyBeepReason::Error);
-        }
+        let beep_reason = self.resolve_alert_beep_reason(self.all_data_payloads.beep_reason());
+        self.all_data_payloads = self.all_data_payloads.with_beep_reason(beep_reason);
     }
 
     pub(crate) fn initialize_balance_filter(&mut self, orientation: vescpkg_rs::ImuOrientation) {
