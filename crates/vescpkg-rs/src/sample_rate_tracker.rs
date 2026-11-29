@@ -1,10 +1,10 @@
 //! Allocation-free observed sample-rate tracking.
 
-// TODO(vescpkg-rs): Move Refloat's "running or first update" adoption gate and
-// restart settling behavior into policy before presenting this tracker as
-// package-neutral.
-
 use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
+
+const FREQUENCY_TIME_CONSTANT: f32 = 0.16;
+const READING_PERIOD_SECONDS: f32 = 0.5;
+const STABLE_TOLERANCE: f32 = 0.01;
 
 /// Policy controlling when an observed sample rate becomes the new filter rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,47 +30,55 @@ impl SampleRateTrackingPolicy {
     }
 }
 
-/// Exponentially smoothed sample rate with guarded filter-rate updates.
+/// Time-weighted observed sample rate with stability-gated filter updates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleRateTracker {
     elapsed: VescSeconds,
     frequency: SampleRate,
     filter_frequency: SampleRate,
-    alpha: f32,
-    filter_last_update: TimestampTicks,
-    first: bool,
+    last_reading: f32,
+    last_reading_ticks: TimestampTicks,
+    calibrating: bool,
     running: bool,
 }
 
 impl SampleRateTracker {
     /// Seed a tracker from the expected rate and current firmware timestamp.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         frequency: SampleRate,
         now: TimestampTicks,
-        policy: SampleRateTrackingPolicy,
+        _policy: SampleRateTrackingPolicy,
     ) -> Self {
         Self {
             elapsed: VescSeconds::ZERO,
             frequency,
             filter_frequency: frequency,
-            alpha: crate::ema_alpha(policy.cutoff, frequency),
-            filter_last_update: now,
-            first: true,
+            last_reading: 0.0,
+            last_reading_ticks: now,
+            calibrating: true,
             running: false,
         }
     }
 
-    /// Incorporate one observed sample period.
-    pub fn update(&mut self, elapsed: VescSeconds) {
-        self.elapsed = elapsed;
-        let target = 1.0 / elapsed.as_seconds();
-        self.frequency = SampleRate::from_hertz(
-            self.frequency.as_hertz() + self.alpha * (target - self.frequency.as_hertz()),
-        );
+    /// Restart calibration from a known configured rate without waiting for running state.
+    pub const fn recalibrate(&mut self, frequency: SampleRate, now: TimestampTicks) {
+        self.frequency = frequency;
+        self.last_reading = 0.0;
+        self.last_reading_ticks = now;
+        self.calibrating = true;
     }
 
-    /// Adopt a sufficiently changed rate after its settling interval.
+    /// Incorporate one observed sample period weighted by the elapsed time it covers.
+    pub fn update(&mut self, elapsed: VescSeconds) {
+        self.elapsed = elapsed;
+        let dt = elapsed.as_seconds();
+        let next = self.frequency.as_hertz()
+            + (1.0 - self.frequency.as_hertz() * dt) / dt.max(FREQUENCY_TIME_CONSTANT);
+        self.frequency = SampleRate::from_hertz(next);
+    }
+
+    /// Adopt a stable, sufficiently changed rate after two consistent readings.
     pub fn check(
         &mut self,
         running: bool,
@@ -78,23 +86,39 @@ impl SampleRateTracker {
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
         if !self.running && running {
-            self.filter_last_update = now;
+            self.last_reading = 0.0;
+            self.last_reading_ticks = now;
         }
         self.running = running;
 
-        let change = (1.0 - self.frequency.as_hertz() / self.filter_frequency.as_hertz()).abs();
-        if (running || self.first)
-            && crate::timer_older_whole_seconds(now, self.filter_last_update, policy.settle_seconds)
-            && change > policy.minimum_relative_change.as_ratio()
+        if !crate::timer_older(
+            now,
+            self.last_reading_ticks,
+            VescSeconds::from_seconds(READING_PERIOD_SECONDS),
+        ) {
+            return None;
+        }
+        self.last_reading_ticks = now;
+
+        let frequency = self.frequency.as_hertz();
+        let stable = (frequency - self.last_reading).abs() < STABLE_TOLERANCE * frequency;
+        self.last_reading = frequency;
+        if !stable {
+            return None;
+        }
+
+        let _ = (policy.cutoff, policy.settle_seconds);
+        let reconfigured = if (running || self.calibrating)
+            && (1.0 - frequency / self.filter_frequency.as_hertz()).abs()
+                > policy.minimum_relative_change.as_ratio()
         {
             self.filter_frequency = self.frequency;
-            self.alpha = crate::ema_alpha(policy.cutoff, self.filter_frequency);
-            self.filter_last_update = now;
-            self.first = false;
             Some(self.filter_frequency)
         } else {
             None
-        }
+        };
+        self.calibrating = false;
+        reconfigured
     }
 
     /// Return the rate used to configure dependent filters.
@@ -146,24 +170,44 @@ mod tests {
     }
 
     #[test]
-    fn changed_rate_is_adopted_after_the_strict_settle_boundary() {
+    fn changed_rate_is_adopted_after_two_stable_readings() {
         let mut tracker = tracker();
         for _ in 0..500 {
             tracker.update(VescSeconds::from_seconds(0.004));
         }
 
+        // Exact 0.5s boundary (5,000 ticks at 10 kHz) is not strictly older.
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(10_000), POLICY),
+            tracker.check(false, TimestampTicks::from_ticks(5_000), POLICY),
+            None,
+        );
+        // First stable reading records `last_reading` without reconfiguring yet.
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(5_001), POLICY),
             None,
         );
         let changed = tracker
-            .check(false, TimestampTicks::from_ticks(10_001), POLICY)
+            .check(false, TimestampTicks::from_ticks(10_002), POLICY)
             .expect("frequency changed");
         assert!(changed.as_hertz() < 300.0);
+
+        // Once initial calibration finishes on the first stable reading, idle
+        // deviations do not reconfigure until running or recalibrate().
+        for _ in 0..500 {
+            tracker.update(VescSeconds::from_seconds(0.002));
+        }
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(15_003), POLICY),
+            None,
+        );
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(20_004), POLICY),
+            None,
+        );
     }
 
     #[test]
-    fn entering_running_state_restarts_the_settle_timer() {
+    fn entering_running_state_restarts_the_reading_pair() {
         let mut tracker = tracker();
         for _ in 0..500 {
             tracker.update(VescSeconds::from_seconds(0.004));
@@ -174,20 +218,44 @@ mod tests {
             None,
         );
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(30_000), POLICY),
+            tracker.check(true, TimestampTicks::from_ticks(25_001), POLICY),
             None,
         );
         assert!(
             tracker
-                .check(true, TimestampTicks::from_ticks(30_001), POLICY)
+                .check(true, TimestampTicks::from_ticks(30_002), POLICY)
                 .is_some()
         );
     }
 
     #[test]
-    fn zero_elapsed_sample_preserves_nonfinite_frequency_semantics() {
+    fn recalibrate_re_enables_idle_adoption_and_zero_elapsed_stays_bounded() {
         let mut tracker = tracker();
+        // Two stable readings finish startup calibration while matching seed rate.
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(5_001), POLICY),
+            None,
+        );
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(10_002), POLICY),
+            None,
+        );
+
+        tracker.recalibrate(
+            SampleRate::from_hertz(250.0),
+            TimestampTicks::from_ticks(11_000),
+        );
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(16_001), POLICY),
+            None,
+        );
+        assert_eq!(
+            tracker.check(false, TimestampTicks::from_ticks(21_002), POLICY),
+            Some(SampleRate::from_hertz(250.0)),
+        );
+
+        let before = tracker.frequency().as_hertz();
         tracker.update(VescSeconds::ZERO);
-        assert!(!tracker.frequency().as_hertz().is_finite());
+        assert!((tracker.frequency().as_hertz() - (before + 6.25)).abs() < 1.0e-4);
     }
 }

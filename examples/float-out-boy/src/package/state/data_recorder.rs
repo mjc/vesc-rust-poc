@@ -75,7 +75,7 @@ impl FloatOutBoyPackageState {
         self.data_recorder
             .0
             .records_mut()
-            .configure_sample_rate(sample_rate, None);
+            .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {

@@ -218,6 +218,7 @@ pub struct DecimatedRecordRing<S, const RECORD_SIZE: usize> {
     records: FixedRecordRing<S, RECORD_SIZE>,
     decimation: u8,
     decimation_counter: u8,
+    decimation_auto: bool,
     sample_rate_hz: u16,
 }
 
@@ -228,6 +229,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
             records: FixedRecordRing::new(storage),
             decimation: 1,
             decimation_counter: 0,
+            decimation_auto: true,
             sample_rate_hz: if sample_rate_hz == 0 {
                 1
             } else {
@@ -260,6 +262,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     /// Set the every-N sample factor, treating zero as every sample.
     pub const fn set_decimation(&mut self, decimation: u8) {
         self.decimation = if decimation == 0 { 1 } else { decimation };
+        self.decimation_auto = false;
     }
 
     /// Return the every-N sample factor.
@@ -273,7 +276,9 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
         let rate =
             crate::protocol_buffer::saturating_trunc_f32_to_u32(sample_rate.as_hertz()).max(1);
         self.sample_rate_hz = u16::try_from(rate).unwrap_or(u16::MAX);
-        if let Some(target_seconds) = target_seconds {
+        if self.decimation_auto
+            && let Some(target_seconds) = target_seconds
+        {
             self.recalculate_decimation(target_seconds);
         }
     }
@@ -417,6 +422,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     pub fn initialize(&mut self, storage: S, target_seconds: u16) {
         self.records.replace_storage(storage);
         self.stop();
+        self.records.decimation_auto = true;
         self.records.recalculate_decimation(target_seconds);
     }
 
@@ -977,6 +983,21 @@ mod tests {
         records.configure_sample_rate(SampleRate::from_hertz(24.0), None);
         assert_eq!(records.decimation(), 20);
         assert_eq!(records.recording_duration_centiseconds(), 100);
+    }
+
+    #[test]
+    fn sample_rate_refresh_recalculates_auto_decimation_until_overridden() {
+        let mut records = DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], 620);
+
+        records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
+        assert_eq!(records.decimation(), 20);
+
+        records.configure_sample_rate(SampleRate::from_hertz(96.0), Some(10));
+        assert_eq!(records.decimation(), 40);
+
+        records.set_decimation(3);
+        records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
+        assert_eq!(records.decimation(), 3);
     }
 
     #[test]

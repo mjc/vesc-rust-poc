@@ -182,6 +182,7 @@ pub struct FloatOutBoyPackageState {
     traction_control: bool,
     motor_control: FloatOutBoyMotorControl,
     balance_filter: BalanceFilter,
+    balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
     balance_loop: LoopState,
     frequency_trackers: frequency_tracker::FrequencyTrackers,
     reverse_stop: ReverseStop,
@@ -246,6 +247,7 @@ impl FloatOutBoyPackageState {
             traction_control: Default::default(),
             motor_control: Default::default(),
             balance_filter: Default::default(),
+            balance_filter_accel_smoothing: Default::default(),
             balance_loop: Default::default(),
             frequency_trackers: Default::default(),
             reverse_stop: Default::default(),
@@ -540,7 +542,7 @@ impl FloatOutBoyPackageState {
             .imu
             .update(sample.period().duration());
         self.balance_filter
-            .update(sample, Ratio::from_ratio_const(0.1), 0.02);
+            .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
     }
 
     pub(crate) fn handle_imu_control_sample(
@@ -620,7 +622,23 @@ impl FloatOutBoyPackageState {
             now,
             frequency_tracker::TRACKING_POLICY,
         );
+        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
+            frequency_tracker::balance_filter_accel_smoothing(
+                self.frequency_trackers.imu.filter_frequency(),
+            ),
+        );
         self.initialize_data_recorder_sample_rate(imu_frequency);
+    }
+
+    #[cfg(all(not(test), target_arch = "arm"))]
+    pub(crate) fn recalibrate_imu_frequency(
+        &mut self,
+        configured: vescpkg_rs::prelude::SampleRate,
+        now: TimestampTicks,
+    ) {
+        self.frequency_trackers
+            .imu
+            .recalibrate(frequency_tracker::imu_start_frequency(configured), now);
     }
 
     pub(crate) fn check_frequency_tracking(&mut self, running: bool, now: TimestampTicks) {
@@ -636,6 +654,9 @@ impl FloatOutBoyPackageState {
                 .imu
                 .check(running, now, frequency_tracker::TRACKING_POLICY)
         {
+            self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
+                frequency_tracker::balance_filter_accel_smoothing(frequency),
+            );
             self.refresh_data_recorder_sample_rate(frequency);
         }
     }
@@ -649,6 +670,11 @@ impl FloatOutBoyPackageState {
         let filter = self.serialized_config.filter();
         self.balance_filter
             .configure(filter.mahony_kp(), filter.mahony_kp_roll());
+        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
+            frequency_tracker::balance_filter_accel_smoothing(
+                self.frequency_trackers.imu.filter_frequency(),
+            ),
+        );
     }
 
     #[cfg(test)]
