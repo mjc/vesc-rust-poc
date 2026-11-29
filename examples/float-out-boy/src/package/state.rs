@@ -11,9 +11,10 @@ use crate::domain::{
     FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
     FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
     FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeControlFrequency,
-    FloatOutBoyRealtimeControlPeriod, FloatOutBoyRealtimeLiveValues,
-    FloatOutBoyRealtimeRuntimeSetpoint, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeControlPeriod,
+    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeRuntimeSetpoint,
+    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use crate::motor_control::FloatOutBoyMotorControl;
 use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
@@ -224,6 +225,7 @@ pub struct FloatOutBoyPackageState {
     balance_filter: BalanceFilter,
     balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
     imu_timeout: ImuTimeoutTracker,
+    latency_tracker: frequency_tracker::LatencyTracker,
     balance_loop: LoopState,
     frequency_trackers: frequency_tracker::FrequencyTrackers,
     reverse_stop: ReverseStop,
@@ -290,6 +292,7 @@ impl FloatOutBoyPackageState {
             balance_filter: Default::default(),
             balance_filter_accel_smoothing: Default::default(),
             imu_timeout: Default::default(),
+            latency_tracker: Default::default(),
             balance_loop: Default::default(),
             frequency_trackers: Default::default(),
             reverse_stop: Default::default(),
@@ -337,6 +340,7 @@ impl FloatOutBoyPackageState {
         FloatOutBoyRealtimeLiveValues::new(
             FloatOutBoyRealtimeControlPeriod::new(self.frequency_trackers.imu.elapsed()),
             FloatOutBoyRealtimeControlFrequency::new(self.frequency_trackers.imu.frequency()),
+            FloatOutBoyRealtimeControlLatency::from_milliseconds(self.latency_tracker.excess_ms()),
             self.remote_control.input(),
             FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(
                 self.ride_modifiers.atr_accel_diff(),
@@ -585,6 +589,16 @@ impl FloatOutBoyPackageState {
             .update(sample.period().duration());
         self.balance_filter
             .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
+    }
+
+    #[cfg(any(test, target_arch = "arm"))]
+    pub(crate) fn update_imu_latency(
+        &mut self,
+        imu_ready: bool,
+        timer_now: vescpkg_rs::TimerInstant,
+        dt: vescpkg_rs::VescSeconds,
+    ) {
+        self.latency_tracker.update(imu_ready, timer_now, dt);
     }
 
     pub(crate) fn handle_imu_control_sample(

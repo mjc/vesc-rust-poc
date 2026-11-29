@@ -5,9 +5,9 @@ use crate::domain::{
     FloatOutBoyAllDataMotorPayload, FloatOutBoyAllDataPayloads,
     FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
     FloatOutBoyRealtimeAtrTransitionBoost, FloatOutBoyRealtimeControlFrequency,
-    FloatOutBoyRealtimeControlPeriod, FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeRemoteInput,
-    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeControlPeriod,
+    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeLiveValues,
+    FloatOutBoyRealtimeRemoteInput, FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
 };
 use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed,
@@ -23,6 +23,7 @@ fn live_values(
     FloatOutBoyRealtimeLiveValues::new(
         FloatOutBoyRealtimeControlPeriod::new(VescSeconds::from_seconds(period)),
         FloatOutBoyRealtimeControlFrequency::new(SampleRate::from_hertz(frequency)),
+        FloatOutBoyRealtimeControlLatency::from_milliseconds(0.0),
         remote,
         FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(0.0),
         FloatOutBoyRealtimeAtrSpeedBoost::from_units(0.0),
@@ -217,12 +218,12 @@ fn legacy_and_internal_realtime_encode_every_live_modifier_with_source_signs() {
     let command_31 =
         encode_float_out_boy_realtime_data_response(&payloads, TimestampTicks::from_ticks(0));
     let bytes = command_31.as_bytes();
-    assert!((decode_normal_float16([bytes[48], bytes[49]]) - 1.0).abs() < 0.001);
-    assert_eq!(&bytes[50..52], &[0, 0]);
-    assert!((decode_normal_float16([bytes[52], bytes[53]]) + 1.0).abs() < 0.001);
-    assert!((decode_normal_float16([bytes[54], bytes[55]]) - 2.0).abs() < 0.001);
-    assert!((decode_normal_float16([bytes[56], bytes[57]]) + 2.0).abs() < 0.001);
-    assert!((decode_normal_float16([bytes[58], bytes[59]]) - 3.0).abs() < 0.001);
+    assert!((decode_normal_float16([bytes[50], bytes[51]]) - 1.0).abs() < 0.001);
+    assert_eq!(&bytes[52..54], &[0, 0]);
+    assert!((decode_normal_float16([bytes[54], bytes[55]]) + 1.0).abs() < 0.001);
+    assert!((decode_normal_float16([bytes[56], bytes[57]]) - 2.0).abs() < 0.001);
+    assert!((decode_normal_float16([bytes[58], bytes[59]]) + 2.0).abs() < 0.001);
+    assert!((decode_normal_float16([bytes[60], bytes[61]]) - 3.0).abs() < 0.001);
 }
 
 #[test]
@@ -246,7 +247,7 @@ fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
     // QML reads `c_REALTIME_DATA` at `ui.qml.in:853-925`; upstream
     // `cmd_realtime_data` writes this non-running packet shape at
     // `third_party/float-out-boy/src/main.c:1904-1960`.
-    assert_eq!(bytes.len(), 57);
+    assert_eq!(bytes.len(), 59);
     assert_eq!(&bytes[..2], &[101, 31]);
     assert_eq!(bytes[2], 0x04);
     assert_eq!(bytes[3], 0);
@@ -254,9 +255,10 @@ fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
     assert_eq!(&bytes[8..12], &[1, 0, 0, 0]);
     assert!((decode_normal_float16([bytes[12], bytes[13]]) - 0.002).abs() < 0.000_01);
     assert!((decode_normal_float16([bytes[14], bytes[15]]) - 500.0).abs() < 0.1);
-    assert!(bytes[16..48].iter().all(|byte| *byte == 0));
-    assert_eq!(&bytes[48..56], &[0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(bytes[56], 0);
+    assert_eq!(&bytes[16..18], &[0, 0]);
+    assert!(bytes[18..50].iter().all(|byte| *byte == 0));
+    assert_eq!(&bytes[50..58], &[0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(bytes[58], 0);
 }
 
 #[test]
@@ -283,7 +285,7 @@ fn internal_realtime_encodes_typed_control_timing_and_atr_transition_boost() {
 
     assert!((decode_normal_float16([bytes[12], bytes[13]]) - 0.004).abs() < 0.000_01);
     assert!((decode_normal_float16([bytes[14], bytes[15]]) - 250.0).abs() < 0.1);
-    assert!((decode_normal_float16([bytes[66], bytes[67]]) - 1.75).abs() < 0.001);
+    assert!((decode_normal_float16([bytes[68], bytes[69]]) - 1.75).abs() < 0.001);
 }
 
 #[test]
@@ -493,8 +495,8 @@ fn command_31_motor_speed_encodes_kilometres_per_hour_like_float_out_boy() {
         // first command-31 data item at `ui.qml.in:853-925` as speed.
         assert_eq!(bytes.len(), baseline.as_bytes().len());
         assert_eq!(&bytes[..12], &baseline.as_bytes()[..12]);
-        assert_eq!(&bytes[16..18], &expected);
-        assert_eq!(&bytes[18..], &baseline.as_bytes()[18..]);
+        assert_eq!(&bytes[18..20], &expected);
+        assert_eq!(&bytes[20..], &baseline.as_bytes()[20..]);
     }
 }
 
@@ -505,7 +507,7 @@ fn command_31_qml_visible_motor_speed_is_kilometres_per_hour() {
         TimestampTicks::from_ticks(0),
     );
     let bytes = response.as_bytes();
-    let qml_value = decode_normal_float16([bytes[16], bytes[17]]);
+    let qml_value = decode_normal_float16([bytes[18], bytes[19]]);
 
     assert!((qml_value - 3.6).abs() < 0.001);
 }

@@ -527,6 +527,76 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
 }
 
 #[test]
+fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut now = || TimestampTicks::from_ticks(0);
+    let mut reply = |_bytes: &[u8]| true;
+
+    let initial_atr = state
+        .serialized_config
+        .balance()
+        .atr_filter_time_constant()
+        .as_seconds();
+
+    // 25-byte payload (only 6 of the 7 smoothing bytes) leaves them unchanged.
+    let mut partial = Vec::from(RUNTIME_TUNE_PACKET);
+    partial.extend_from_slice(&[0x32, 0x33, 5, 10, 15, 20, 25, 30]);
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut now,
+        &mut reply,
+        &partial,
+    ));
+    assert_f32_eq!(
+        state
+            .serialized_config
+            .balance()
+            .atr_filter_time_constant()
+            .as_seconds(),
+        initial_atr
+    );
+
+    // 26-byte payload (header + 26 bytes = 28 bytes total) applies all 7 fields
+    // and clamps zero bytes to 0.01s.
+    let mut complete = Vec::from(RUNTIME_TUNE_PACKET);
+    complete.extend_from_slice(&[0x32, 0x33, 0, 12, 24, 35, 45, 55, 65]);
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut now,
+        &mut reply,
+        &complete,
+    ));
+    let balance = state.serialized_config.balance();
+    assert_f32_eq!(balance.atr_filter_time_constant().as_seconds(), 0.01);
+    assert_f32_eq!(
+        balance.atr_filter_on_speed_time_constant().as_seconds(),
+        0.12
+    );
+    assert_f32_eq!(
+        balance.atr_filter_off_speed_time_constant().as_seconds(),
+        0.24
+    );
+    assert_f32_eq!(
+        balance.torque_tilt_filter_time_constant().as_seconds(),
+        0.35
+    );
+    assert_f32_eq!(
+        balance
+            .torque_tilt_filter_on_speed_time_constant()
+            .as_seconds(),
+        0.45
+    );
+    assert_f32_eq!(
+        balance
+            .torque_tilt_filter_off_speed_time_constant()
+            .as_seconds(),
+        0.55
+    );
+    assert_f32_eq!(balance.turn_tilt_filter_time_constant().as_seconds(), 0.65);
+}
+
+#[test]
 fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());

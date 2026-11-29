@@ -342,6 +342,7 @@ fn package_author_reads_realtime_data_item_ids_as_typed_contract() {
         [
             "control.dt",
             "control.freq",
+            "control.latency",
             "speed",
             "erpm",
             "current",

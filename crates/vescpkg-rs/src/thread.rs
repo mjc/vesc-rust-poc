@@ -41,6 +41,12 @@ impl TimerInstant {
     pub(crate) const fn raw(self) -> u32 {
         self.0
     }
+
+    /// Return the firmware timer counter tick value wrapped in this instant.
+    #[must_use]
+    pub const fn raw_ticks(self) -> u32 {
+        self.0
+    }
 }
 
 /// Firmware monotonic clock capability available to package code.

@@ -29,8 +29,9 @@ function dist(a,b){return Math.abs(a-b);}
 function parseVersion(ver){var dotSplit=ver.split(".");if(dotSplit.length<3){return[0,0,0,""];}
 var lastPart=dotSplit[2];var dashPos=lastPart.search("-");var patch=lastPart;var suffix="";if(dashPos>0){patch=lastPart.substring(0,dashPos);suffix=lastPart.substring(dashPos+1);}
 return[Number(dotSplit[0]),Number(dotSplit[1]),Number(patch),suffix];}
-function versionMajorMinor(ver){var arr=ver.split(".");if(arr.length<2){return[0,0];}
-return[Number(arr[0]),Number(arr[1])];}
+function versionMajorMinor(ver){if(typeof ver!=="string"){return[0,0];}
+var arr=ver.split(".");if(arr.length<2||!/^\d+$/.test(arr[0])||!/^\d+$/.test(arr[1])){return[0,0];}
+var major=Number(arr[0]);var minor=Number(arr[1]);return Number.isSafeInteger(major)&&Number.isSafeInteger(minor)?[major,minor]:[0,0];}
 function cmpVersion(a,b){for(var i=0;i<3;i++){if(a[i]<b[i]){return-1;}else if(a[i]>b[i]){return 1;}}
 return 0;}
 function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303030";break;case"darkBackground":return"#272727";break;case"normalText":return"#b4b4b4";break;case"lightText":return"#dcdcdc";break;case"disabledText":return"#7f7f7f";break;}}
@@ -68,14 +69,16 @@ Connections{id:motorConfig
 property ConfigParams mcConfig:VescIf.mcConfig()
 target:mcConfig
 property int batteryCells:mcConfig.getParamInt("si_battery_cells")
+property int motorPoles:mcConfig.getParamInt("si_motor_poles")
+property real fluxLinkage:mcConfig.getParamDouble("foc_motor_flux_linkage")
 property real tempMotorStart:mcConfig.getParamDouble("l_temp_motor_start")
 property real tempFetStart:mcConfig.getParamDouble("l_temp_fet_start")
 property real currentMin:mcConfig.getParamDouble("l_current_min")
 property real currentMax:mcConfig.getParamDouble("l_current_max")
 property real inCurrentMin:mcConfig.getParamDouble("l_in_current_min")
 property real inCurrentMax:mcConfig.getParamDouble("l_in_current_max")
-function onParamChangedDouble(src,name,newParam){if(name==="l_temp_motor_start"){tempMotorStart=newParam;}else if(name==="l_temp_fet_start"){tempFetStart=newParam;}else if(name==="l_current_min"){currentMin=newParam;}else if(name==="l_current_max"){currentMax=newParam;}else if(name==="l_in_current_min"){inCurrentMin=newParam;}else if(name==="l_in_current_max"){inCurrentMax=newParam;}}
-function onParamChangedInt(src,name,newParam){if(name==="si_battery_cells"){batteryCells=newParam;}}}
+function onParamChangedDouble(src,name,newParam){if(name==="foc_motor_flux_linkage"){fluxLinkage=newParam;}else if(name==="l_temp_motor_start"){tempMotorStart=newParam;}else if(name==="l_temp_fet_start"){tempFetStart=newParam;}else if(name==="l_current_min"){currentMin=newParam;}else if(name==="l_current_max"){currentMax=newParam;}else if(name==="l_in_current_min"){inCurrentMin=newParam;}else if(name==="l_in_current_max"){inCurrentMax=newParam;}}
+function onParamChangedInt(src,name,newParam){if(name==="si_battery_cells"){batteryCells=newParam;}else if(name==="si_motor_poles"){motorPoles=newParam;}}}
 Connections{id:packageConfig
 target:VescIf
 property ConfigParams pkgConfig:VescIf.customConfig(0);property bool updateDue:false
@@ -109,6 +112,7 @@ function getParamType(name){if(pkgConfig.isParamDouble(name)){return"Double";}el
 return null;}
 function getDisplayName(name){return pkgConfig.getLongName(name);}
 function getEnumNames(name){return pkgConfig.getParamEnumNames(name);}
+function getParamDecimals(name){return pkgConfig.getParamDecimalsDouble(name);}
 function paramIsTune(name){var tuneBlacklist=["tiltback_return_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","is_dutybeep_enabled","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","persistent_fatal_error","disabled","fault_adc1","fault_adc2","hertz","inputtilt_remote_type","inputtilt_deadband","is_footbeep_enabled","is_beeper_enabled","tiltback_hv","tiltback_lv","tiltback_speed",];return!name.startsWith("haptic.")&&!name.startsWith("hardware.")&&!tuneBlacklist.includes(name);}
 function fetchConfig(tuneOnly){if(!checkConfig())return null;var settings={};for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let param of pkgConfig.getParamsFromSubgroup("General",subGroup)){if(tuneOnly&&!paramIsTune(param)){continue;}
 var value=getParamValue(param);if(value!==null){settings[param]=getParamValue(param);}}}
@@ -357,27 +361,46 @@ property var tunes:{var tunes={}
 for(var slot=1;slot<=maxTunes;slot++){var tune=loadTune(slot);if(tune){tunes[slot]=tune;}}
 return tunes;}
 function replaceProperty(tune,oldName,newName){if(tune.settings.hasOwnProperty(oldName)){tune.settings[newName]=tune.settings[oldName];delete tune.settings[oldName];}}
-property var migrations:{"1.1":function(tune){var[fwMajor,fwMinor]=board.getFwVersion();if(fwMajor>6||(fwMajor==6&&fwMinor>=5)&&motorConfig.batteryCells>0){if(tune.settings["tiltback_hv"]>10){tune.settings["tiltback_hv"]/=motorConfig.batteryCells;}
-if(tune.settings["tiltback_lv"]>10){tune.settings["tiltback_lv"]/=motorConfig.batteryCells;}}
+function updatePackageDataInTune(tune){tune.package={"name":packageName,"version":packageVersion};}
+function canConvertFrom12(tune){if(!tune){return false;}
+if(tune.torqueConversionPending){return true;}
+if(!tune.package||typeof tune.package.version!=="string"){return false;}
+var[major,minor]=versionMajorMinor(tune.package.version);return major===1&&minor<3;}
+property var migrations:{"1.1":function(tune){var[fwMajor,fwMinor]=board.getFwVersion();if((fwMajor>6||(fwMajor==6&&fwMinor>=5))&&motorConfig.batteryCells>0){if(tune.settings["tiltback_hv"]>10){tune.settings["tiltback_hv"]=roundParam("tiltback_hv",tune.settings["tiltback_hv"]/motorConfig.batteryCells);}
+if(tune.settings["tiltback_lv"]>10){tune.settings["tiltback_lv"]=roundParam("tiltback_lv",tune.settings["tiltback_lv"]/motorConfig.batteryCells);}}
 return[tune,[1,2]];},"1.2":function(tune){replaceProperty(tune,"leds.status.duty_threshold","leds.status.motor_utilization_threshold");return[tune,[1,3]];},}
+readonly property var torqueConversionMultiply:["kp","kp2","ki","ki_limit","booster_current","brkbooster_current","torquetilt_start_current","atr_amps_accel_ratio","atr_amps_decel_ratio",]
+readonly property var torqueConversionDivide:["torquetilt_strength","torquetilt_strength_regen",]
+function torqueConstantRatio(){var[fwMajor,fwMinor]=board.getFwVersion();if(fwMajor<6||(fwMajor===6&&fwMinor<6)){return 0;}
+if(motorConfig.fluxLinkage<=0.001||motorConfig.motorPoles<=0){return 0;}
+return motorConfig.motorPoles*motorConfig.fluxLinkage/(30*0.027);}
+function roundParam(name,value){return Number(value.toFixed(packageConfig.getParamDecimals(name)));}
+function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":roundParam(name,tune.settings[name]*ratio)});}}
+for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":roundParam(name,tune.settings[name]/ratio)});}}
+return diff;}
+function applyTorqueConversion(tune,diff){for(let row of diff){tune.settings[row.name]=row.newValue;}
+delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();}
 function onUpdate(){triggerAutoRestore();tunes=tunes;}
 property alias fullBackup:tuneStorage.fullBackup
 function convertToOldFormat(tune){if(Array.isArray(tune.settings)){return tune;}
-var res=Object.assign({},tune);res.settings=[];for(let[name,value]of Object.entries(tune.settings)){res.settings.push({"name":name,"value":value,"type":packageConfig.getParamType(name)});}
+var res=Object.assign({},tune);for(let key in res){if(key.startsWith("_")){delete res[key];}}
+res.settings=[];for(let[name,value]of Object.entries(tune.settings)){res.settings.push({"name":name,"value":value,"type":packageConfig.getParamType(name)});}
 return res;}
 function convertFromOldFormat(tune){if(!Array.isArray(tune.settings)){return tune;}
 var res=Object.assign({},tune);res.settings={};for(let item of tune.settings){res.settings[item.name]=item.value;}
 return res;}
 function tuneId(slot){return"tune_slot_"+slot;}
-function createTune(name,description,settings){var tune={"version":formatVersion,"name":name,"date":new Date(),"package":{"name":packageName,"version":packageVersion},"board":{"id":board.getId(),},"settings":settings};var boardName=board.getName();if(boardName){tune.board.name=boardName;}
+function createTune(name,description,settings){var tune={"version":formatVersion,"name":name,"date":new Date(),"board":{"id":board.getId(),},"settings":settings};updatePackageDataInTune(tune);var boardName=board.getName();if(boardName){tune.board.name=boardName;}
 if(description){tune.description=description;}
 return tune;}
 function updateTune(tune,name,description,settings){if(!packageConfig.versionCompatible(tune)){return false;}
 tune.name=name;if(description){tune.description=description;}
-if(settings){tune.settings=settings;tune.date=new Date();}
+if(settings){tune.settings=settings;tune.date=new Date();delete tune.torqueConversionPending;updatePackageDataInTune(tune);}
 tune.version=formatVersion;return true;}
-function migrateTune(tune){var[major,minor]=versionMajorMinor(tune.package.version);if(!major){return tune;}
-var[pMajor,pMinor]=versionMajorMinor(packageVersion);while(major<pMajor||(major==pMajor&&minor<pMinor)){var versionKey=[major,minor].join(".");if(migrations.hasOwnProperty(versionKey)){[tune,[major,minor]]=migrations[versionKey](tune);}else{minor++;}}
+function migrateTune(tune){if(!tune||!tune.package||typeof tune.package.version!=="string"){return tune;}
+var[major,minor]=versionMajorMinor(tune.package.version);if(!major){return tune;}
+if(canConvertFrom12(tune)){tune.torqueConversionPending=true;}
+var[pMajor,pMinor]=versionMajorMinor(packageVersion);while(major<pMajor||(major==pMajor&&minor<pMinor)){var versionKey=[major,minor].join(".");if(migrations.hasOwnProperty(versionKey)){[tune,[major,minor]]=migrations[versionKey](tune);tune._migrated=true;}else{minor++;}}
 return tune;}
 function createBackup(){var config=packageConfig.fetchConfig(false);if(!config){return null;}
 return createTune("Full Backup","",config);}
@@ -399,14 +422,15 @@ function autoRestore(){var backup=loadBackup("auto_backup_"+board.getId());if(!b
 applyConfigDialog.show(backup,false,false);}
 function triggerAutoRestore(){if(!packageConfig.checkConfig()){return;}
 if(packageConfig.isDefault()){var backup=loadBackup("auto_backup_"+board.getId());if(!backup){print("Float Out Boy: No automatic backup to restore.");}else if(packageConfig.diffConfig(backup).differs.length===0){print("Float Out Boy: Automatic backup matches defaults, skipping.");}else{print("Float Out Boy: Automatic backup restore.");applyConfigDialog.show(backup,true,false);}}else{print("Float Out Boy: Automatic config backup.");autoBackup();}}
-function saveTune(slot,tune){var id=tuneId(slot);tuneStorage.setValue(id,JSON.stringify(convertToOldFormat(tune)));tunes[slot]=tune;tunes=tunes;}
+function saveTune(slot,tune){var id=tuneId(slot);if(tune._migrated){updatePackageDataInTune(tune);}
+tuneStorage.setValue(id,JSON.stringify(convertToOldFormat(tune)));tunes[slot]=tune;tunes=tunes;}
 function loadTune(slot){var tune=tuneStorage.value(tuneId(slot));if(tune){if(typeof tune==="string"){tune=JSON.parse(tune);}
 return migrateTune(convertFromOldFormat(tune));}
 return null;}
 function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=tunes;}
 function slotEmpty(slot){return!tuneStorage.value(tuneId(slot),null);}
 function saveTuneArchive(tuneArchive){tuneStorage.tuneArchive=JSON.stringify(tuneArchive);tuneStorage.tuneArchiveDownloadDate=new Date();}
-function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized.package={"name":packageName,"version":packageVersion};}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
+function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
 return migrateTune(normalized);}
 function loadTuneArchive(){if(!tuneStorage.tuneArchive){return null;}
 var archive=typeof tuneStorage.tuneArchive==="string"?JSON.parse(tuneStorage.tuneArchive):tuneStorage.tuneArchive;for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
@@ -552,8 +576,8 @@ property real fontSizeBig:0.4*unit
 property real fontSizeNormal:0.35*unit
 property real fontSizeSmall:0.3*unit
 property real fontSizeSuperSmall:0.25*unit
-property var plotSeriesMetaData:[["erpm",{"name":"ERPM","color":"#469138","visible":true}],["duty_cycle",{"name":"Duty Cycle","color":"#e3ac34","visible":true}],["current",{"name":"Motor Current","color":"#e33421","visible":true,"scalingGroup":"current"}],["dir_current",{"name":"Directional Current","color":"#cc686b","visible":false,"scalingGroup":"current"}],["filt_current",{"name":"Filtered Current","color":"#734828","visible":false,"scalingGroup":"current"}],["pitch",{"name":"Pitch","color":"#b1b277","visible":true,"scalingGroup":"pitch"}],["balance_pitch",{"name":"Balance Pitch","color":"#53b3bf","visible":true,"scalingGroup":"pitch"}],["torque_tilt.setpoint",{"name":"Torque Tilt Setpoint","color":"#df4a98","visible":true,"scalingGroup":"pitch"}],["atr.setpoint",{"name":"ATR Setpoint","color":"#7640d6","visible":true,"scalingGroup":"pitch"}],["brake_tilt.setpoint",{"name":"Brake Tilt Setpoint","color":"#b29ad7","visible":false,"scalingGroup":"pitch"}],["turn_tilt.setpoint",{"name":"Turn Tilt Setpoint","color":"#e095af","visible":false,"scalingGroup":"pitch"}],["remote.setpoint",{"name":"Remote Setpoint","color":"#803a4d","visible":false,"scalingGroup":"pitch"}],["setpoint",{"name":"Setpoint","color":"#e57e20","visible":true,"scalingGroup":"pitch"}],["speed",{"name":"Speed","color":"#3f9469","visible":false}],["batt_voltage",{"name":"Battery Voltage","color":"#6e6ee0","visible":false}],["batt_current",{"name":"Battery Current","color":"#cf44cd","visible":false}],["mosfet_temp",{"name":"Controller Temp","color":"#ddae68","visible":false}],["motor_temp",{"name":"Motor Temp","color":"#88bb93","visible":false}],["roll",{"name":"Roll","color":"#c68f7e","visible":false}],["adc_left",{"name":"Left ADC Voltage","color":"#69aad7","visible":false}],["adc_right",{"name":"Right ADC Voltage","color":"#4a8772","visible":false}],["balance_current",{"name":"Balance Current","color":"#36738b","visible":false,"scalingGroup":"current"}],["booster.torque",{"name":"Booster Torque","color":"#8f2f26","visible":false}],["atr.accel_diff",{"name":"ATR Accel Diff","color":"#4f5984","visible":false}],["atr.speed_boost",{"name":"ATR Speed Boost","color":"#34633c","visible":false}],["atr.transition_boost",{"name":"ATR Transition Boost","color":"#827029","visible":false}],["remote.input",{"name":"Remote Throttle","color":"#525023","visible":false}],["control.dt",{"name":"Control Loop dt","color":"#e95314","visible":false}],["control.freq",{"name":"Control Loop Frequency","color":"#69c180","visible":false}],["state.running",{"name":"Running","color":"#3f6620","visible":false}],["state.wheelslip",{"name":"Wheelslip","color":"#893075","visible":false}],["footpad.state",{"name":"Footpad State","color":"#584f99","visible":false}],["state.sat",{"name":"Setpoint Adjustment Type","color":"#c08959","visible":false}],]
-property var plotSeriesExtraColors:["#5e88d8","#b1ba38","#e7865d","#7134a3","#51c66c","#a2678e","#4bc6af","#a15622","#254f3a","#ce77d2","#859b3b","#dd4044","#b58527","#ce542e","#788554","#cd3763","#63c339",]
+property var plotSeriesMetaData:[["erpm",{"name":"ERPM","color":"#469138","visible":true}],["duty_cycle",{"name":"Duty Cycle","color":"#e3ac34","visible":true}],["current",{"name":"Motor Current","color":"#e33421","visible":true,"scalingGroup":"current"}],["dir_current",{"name":"Directional Current","color":"#cc686b","visible":false,"scalingGroup":"current"}],["filt_current",{"name":"Filtered Current","color":"#734828","visible":false,"scalingGroup":"current"}],["pitch",{"name":"Pitch","color":"#b1b277","visible":true,"scalingGroup":"pitch"}],["balance_pitch",{"name":"Balance Pitch","color":"#53b3bf","visible":true,"scalingGroup":"pitch"}],["torque_tilt.setpoint",{"name":"Torque Tilt Setpoint","color":"#df4a98","visible":true,"scalingGroup":"pitch"}],["atr.setpoint",{"name":"ATR Setpoint","color":"#7640d6","visible":true,"scalingGroup":"pitch"}],["brake_tilt.setpoint",{"name":"Brake Tilt Setpoint","color":"#b29ad7","visible":false,"scalingGroup":"pitch"}],["turn_tilt.setpoint",{"name":"Turn Tilt Setpoint","color":"#e095af","visible":false,"scalingGroup":"pitch"}],["remote.setpoint",{"name":"Remote Setpoint","color":"#803a4d","visible":false,"scalingGroup":"pitch"}],["setpoint",{"name":"Setpoint","color":"#e57e20","visible":true,"scalingGroup":"pitch"}],["speed",{"name":"Speed","color":"#3f9469","visible":false}],["batt_voltage",{"name":"Battery Voltage","color":"#6e6ee0","visible":false}],["batt_current",{"name":"Battery Current","color":"#cf44cd","visible":false}],["mosfet_temp",{"name":"Controller Temp","color":"#ddae68","visible":false}],["motor_temp",{"name":"Motor Temp","color":"#88bb93","visible":false}],["roll",{"name":"Roll","color":"#c68f7e","visible":false}],["adc_left",{"name":"Left ADC Voltage","color":"#69aad7","visible":false}],["adc_right",{"name":"Right ADC Voltage","color":"#4a8772","visible":false}],["balance_current",{"name":"Balance Current","color":"#36738b","visible":false,"scalingGroup":"current"}],["booster.torque",{"name":"Booster Torque","color":"#8f2f26","visible":false}],["atr.accel_diff",{"name":"ATR Accel Diff","color":"#4f5984","visible":false}],["atr.speed_boost",{"name":"ATR Speed Boost","color":"#34633c","visible":false}],["atr.transition_boost",{"name":"ATR Transition Boost","color":"#827029","visible":false}],["remote.input",{"name":"Remote Throttle","color":"#525023","visible":false}],["control.dt",{"name":"Control Loop dt","color":"#e95314","visible":false}],["control.freq",{"name":"Control Loop Frequency","color":"#69c180","visible":false}],["control.latency",{"name":"Control Loop Latency","color":"#ce77d2","visible":false}],["state.running",{"name":"Running","color":"#3f6620","visible":false}],["state.wheelslip",{"name":"Wheelslip","color":"#893075","visible":false}],["footpad.state",{"name":"Footpad State","color":"#584f99","visible":false}],["state.sat",{"name":"Setpoint Adjustment Type","color":"#c08959","visible":false}],]
+property var plotSeriesExtraColors:["#5e88d8","#b1ba38","#e7865d","#7134a3","#51c66c","#a2678e","#4bc6af","#a15622","#254f3a","#859b3b","#dd4044","#b58527","#ce542e","#788554","#cd3763","#63c339",]
 anchors.fill:parent
 component NText:Text{color:Utility.getAppHexColor("normalText")}
 component LText:Text{color:Utility.getAppHexColor("lightText")}
@@ -1295,7 +1319,7 @@ nameFilters:["JSON (*.json)"]
 selectExisting:true
 function show(){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 applyConfigDialog.open();open();}
-onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(JSON.parse(request.responseText));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
+onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
 onRejected:{applyConfigDialog.close();}}
 BaseDialog{id:settingsDialog
 implicitHeight:fullHeight
@@ -1500,7 +1524,8 @@ title:tune?"Edit Tune":"Save Tune"
 standardButtons:!!tune?Dialog.Save|Dialog.Discard|Dialog.Close:Dialog.Save|Dialog.Close
 property var tuneSlot
 property var tune:null
-function show(slot){tuneSlot=slot;tune=tuneManager.loadTune(slot);editTuneDiff.setModel(packageConfig.diffConfig(tune).differs);editTuneDiff.reset();standardButton(Dialog.Save).enabled=!!tune;if(!!tune){standardButton(Dialog.Discard).text="Erase"}
+property real convertRatio:0
+function show(slot){tuneSlot=slot;tune=tuneManager.loadTune(slot);convertRatio=tuneManager.torqueConstantRatio();editTuneDiff.setModel(packageConfig.diffConfig(tune).differs);editTuneDiff.reset();standardButton(Dialog.Save).enabled=!!tune;if(!!tune){standardButton(Dialog.Discard).text="Erase"}
 open();}
 function tuneAttr(key){return tune?tune[key]:"";}
 onAccepted:{if(saveTuneNameInput.text){if(!tune){tune=tuneManager.createTune(saveTuneNameInput.text,saveTuneDescInput.text,packageConfig.fetchConfig(true));}else{var success=tuneManager.updateTune(tune,saveTuneNameInput.text,saveTuneDescInput.text,saveTuneOverwrite.checked?packageConfig.fetchConfig(true):null);if(!success){return;}}
@@ -1528,10 +1553,55 @@ ConfigDiff{id:editTuneDiff
 Layout.fillWidth:true
 dialog:editTuneDialog
 isTune:true}
+Button{Layout.alignment:Qt.AlignHCenter
+visible:tuneManager.canConvertFrom12(editTuneDialog.tune)&&editTuneDialog.convertRatio>0
+text:"Convert from 1.2"
+onClicked:{convertTuneDialog.show(editTuneDialog.tune,editTuneDialog.convertRatio,function(tune){tuneManager.saveTune(editTuneDialog.tuneSlot,tune);VescIf.emitStatusMessage(tune.name+" converted and saved",true);editTuneDialog.close();});}}
 CheckBox{id:saveTuneOverwrite
 checked:true
 visible:editTuneDialog.tune&&!editTuneDiff.isEmpty
 text:"Overwrite with current tune"}}}
+BaseDialog{id:convertTuneDialog
+parent:ApplicationWindow.overlay
+title:"Convert Tune"
+standardButtons:Dialog.Ok|Dialog.Cancel
+readonly property real valueColumnWidth:65
+property var tune:null
+property real ratio:0
+property var acceptAction
+readonly property var conversion:tune&&ratio?tuneManager.torqueConversionDiff(tune,ratio):[]
+function show(tune,ratio,acceptAction){convertTuneDialog.tune=tune;convertTuneDialog.ratio=ratio;convertTuneDialog.acceptAction=acceptAction;open();}
+Component.onCompleted:{standardButton(Dialog.Ok).text="Convert";}
+onAccepted:{tuneManager.applyTorqueConversion(tune,conversion);acceptAction(tune);}
+ColumnLayout{width:convertTuneDialog.availableWidth
+spacing:10
+NText{Layout.fillWidth:true
+font.pointSize:12
+wrapMode:TextEdit.WordWrap
+text:"Tune \"%1\" will be converted from version 1.2 or lower to 1.3.\n\nThe conversion uses the motor parameters of the connected board. Make sure this is the board the tune is made for.".arg(convertTuneDialog.tune?convertTuneDialog.tune.name:"")}
+Column{Layout.fillWidth:true
+Row{width:parent.width
+NText{width:parent.width-2*convertTuneDialog.valueColumnWidth-10
+text:"Option"}
+NText{width:convertTuneDialog.valueColumnWidth
+horizontalAlignment:Text.AlignRight
+text:"Old"}
+NText{width:convertTuneDialog.valueColumnWidth
+horizontalAlignment:Text.AlignRight
+text:"New"}}
+Repeater{model:convertTuneDialog.conversion
+Row{width:parent.width
+NText{width:parent.width-2*convertTuneDialog.valueColumnWidth-10
+wrapMode:Text.WordWrap
+text:packageConfig.getDisplayName(modelData.name)
+color:Utility.getAppHexColor("lightText")}
+NText{width:convertTuneDialog.valueColumnWidth
+horizontalAlignment:Text.AlignRight
+text:modelData.oldValue}
+NText{width:convertTuneDialog.valueColumnWidth
+horizontalAlignment:Text.AlignRight
+text:modelData.newValue
+color:Utility.getAppHexColor("lightAccent")}}}}}}
 BaseDialog{id:tuneArchiveDialog
 implicitHeight:fullHeight
 clip:true
@@ -1766,17 +1836,18 @@ title:isTune?"Apply Tune":"Restore Config"
 property var config
 property bool automatic:false
 property bool isTune:false
+property real convertRatio:0
 property var name:config?config.name:"(Unknown)"
 property var date:config&&config.date?Qt.formatDateTime(new Date(config.date)):""
 property var pkg:config&&config.package?"%1 %2".arg(config.package.name).arg(config.package.version):""
 property var description:config&&config.description?config.description:""
 property var diff:config?packageConfig.diffConfig(config).differs:[]
 onDiffChanged:{applyConfigDiff.setModel(diff);}
-function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
+function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
 if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
 open();}
 footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
-function set(cfg){config=cfg;}
+function set(cfg){convertRatio=tuneManager.torqueConstantRatio();config=cfg?Object.assign({},cfg):cfg;}
 onApplied:{packageConfig.applyConfig(config);close();tuneArchiveDialog.close();}
 onRejected:{if(automatic){packageConfig.writeConfig();}
 close();}
@@ -1816,6 +1887,10 @@ text:applyConfigDialog.description}
 ConfigDiff{id:applyConfigDiff
 Layout.fillWidth:true
 dialog:applyConfigDialog}
+Button{Layout.alignment:Qt.AlignHCenter
+visible:tuneManager.canConvertFrom12(applyConfigDialog.config)&&applyConfigDialog.convertRatio>0
+text:"Convert from 1.2"
+onClicked:{convertTuneDialog.show(applyConfigDialog.config,applyConfigDialog.convertRatio,function(tune){applyConfigDialog.set(tune);VescIf.emitStatusMessage(tune.name+" converted",true);});}}
 LText{Layout.fillWidth:true
 Layout.topMargin:16
 horizontalAlignment:Text.AlignHCenter
@@ -2579,16 +2654,17 @@ height:0.1*unit}
 LText{anchors.horizontalCenter:parent.horizontalCenter
 visible:lights.enabled
 font.pixelSize:fontSizeBig
-text:"Lights"}
+text:"LEDs"}
 RowLayout{width:parent.width
 visible:lights.enabled
 Button{Layout.preferredWidth:3*unit
 Layout.alignment:Qt.AlignHCenter
-text:lights.on?"Lights Off":"Lights On"
+text:lights.on?"LEDs Off":"LEDs On"
 onClicked:{commands.sendLightsControl(!lights.on);}}
 Button{id:headlightsButton
 Layout.minimumWidth:3*unit
 Layout.alignment:Qt.AlignHCenter
+enabled:lights.on
 text:lights.headlightsOn?"Headlights Off":"Headlights On"
 onClicked:{commands.sendLightsControl(undefined,!lights.headlightsOn);}}}
 LText{anchors.horizontalCenter:parent.horizontalCenter
