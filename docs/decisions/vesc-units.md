@@ -9,7 +9,7 @@ The crate owns reusable physical-ish quantities such as voltage, current,
 power, temperature, speed, distance, GNSS coordinates, and VESC system ticks.
 It does not own VESC-domain meaning. Domain-specific names such as motor
 current, battery current, FOC motor resistance, and GNSS speed belong in
-`vescpkg-rs::types`.
+`vescpkg_rs::types`.
 
 Raw ABI values still belong in `vescpkg-rs-sys`, and raw protocol byte
 conversion belongs in `vesc-protocol`.
@@ -19,7 +19,7 @@ conversion belongs in `vesc-protocol`.
 | Option | When |
 |--------|------|
 | `vescpkg-rs-units` | Generic reusable no_std unit newtypes and obvious dimensional arithmetic |
-| `vescpkg-rs::types` | VESC-specific semantic wrappers over units and raw typed tokens |
+| `vescpkg_rs::types` | VESC-specific semantic wrappers over units and raw typed tokens |
 | Project-specific crate (e.g. `cutout-units`) | Product semantics tied to one firmware/product line |
 
 ## Constraints
@@ -34,4 +34,4 @@ conversion belongs in `vesc-protocol`.
 ## Status
 
 Implemented for VESCR-46/VESCR-47. The current crate is intentionally small,
-`no_std`, `fugit`-backed for system time, and consumed by `vescpkg-rs::types`.
+`no_std`, `fugit`-backed for system time, and consumed by `vescpkg_rs::types`.

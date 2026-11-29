@@ -42,7 +42,7 @@ nextest profile.
 Package code running inside the controller should import the common surface with
 `use vescpkg_rs::prelude::*;`. That prelude exposes lifecycle controllers,
 binding traits, extension descriptors, protocol names, domain-specific
-`vescpkg-rs::types`, and non-conflicting physical units. It does not re-export
+`vescpkg_rs::types`, and non-conflicting physical units. It does not re-export
 the raw `ffi` module.
 
 Raw ABI bools can remain in `vescpkg-rs-sys` and low-level binding traits.
