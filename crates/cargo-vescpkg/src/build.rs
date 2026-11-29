@@ -1239,6 +1239,29 @@ mod tests {
         assert!(!FLOAT_OUT_BOY_QML.contains(
             "http://us-central1-mimetic-union-377520.cloudfunctions.net/float_package_tunes_via_http"
         ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "function versionMajorMinor(ver){if(typeof ver!==\"string\"){return[0,0];}"
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("!/^\\d+$/.test(arr[0])||!/^\\d+$/.test(arr[1])"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("Number.isSafeInteger(major)&&Number.isSafeInteger(minor)")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("function canConvertFrom12(tune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "normalized=migrateTune(normalized);normalized.package={\"name\":packageName,\"version\":packageVersion}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))))"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("visible:tuneManager.canConvertFrom12(editTuneDialog.tune)")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("visible:tuneManager.canConvertFrom12(applyConfigDialog.config)")
+        );
     }
 
     #[test]

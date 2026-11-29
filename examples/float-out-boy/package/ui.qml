@@ -29,8 +29,9 @@ function dist(a,b){return Math.abs(a-b);}
 function parseVersion(ver){var dotSplit=ver.split(".");if(dotSplit.length<3){return[0,0,0,""];}
 var lastPart=dotSplit[2];var dashPos=lastPart.search("-");var patch=lastPart;var suffix="";if(dashPos>0){patch=lastPart.substring(0,dashPos);suffix=lastPart.substring(dashPos+1);}
 return[Number(dotSplit[0]),Number(dotSplit[1]),Number(patch),suffix];}
-function versionMajorMinor(ver){var arr=ver.split(".");if(arr.length<2){return[0,0];}
-return[Number(arr[0]),Number(arr[1])];}
+function versionMajorMinor(ver){if(typeof ver!=="string"){return[0,0];}
+var arr=ver.split(".");if(arr.length<2||!/^\d+$/.test(arr[0])||!/^\d+$/.test(arr[1])){return[0,0];}
+var major=Number(arr[0]);var minor=Number(arr[1]);return Number.isSafeInteger(major)&&Number.isSafeInteger(minor)?[major,minor]:[0,0];}
 function cmpVersion(a,b){for(var i=0;i<3;i++){if(a[i]<b[i]){return-1;}else if(a[i]>b[i]){return 1;}}
 return 0;}
 function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303030";break;case"darkBackground":return"#272727";break;case"normalText":return"#b4b4b4";break;case"lightText":return"#dcdcdc";break;case"disabledText":return"#7f7f7f";break;}}
@@ -361,6 +362,10 @@ for(var slot=1;slot<=maxTunes;slot++){var tune=loadTune(slot);if(tune){tunes[slo
 return tunes;}
 function replaceProperty(tune,oldName,newName){if(tune.settings.hasOwnProperty(oldName)){tune.settings[newName]=tune.settings[oldName];delete tune.settings[oldName];}}
 function updatePackageDataInTune(tune){tune.package={"name":packageName,"version":packageVersion};}
+function canConvertFrom12(tune){if(!tune){return false;}
+if(tune.torqueConversionPending){return true;}
+if(!tune.package||typeof tune.package.version!=="string"){return false;}
+var[major,minor]=versionMajorMinor(tune.package.version);return major===1&&minor<3;}
 property var migrations:{"1.1":function(tune){var[fwMajor,fwMinor]=board.getFwVersion();if((fwMajor>6||(fwMajor==6&&fwMinor>=5))&&motorConfig.batteryCells>0){if(tune.settings["tiltback_hv"]>10){tune.settings["tiltback_hv"]=roundParam("tiltback_hv",tune.settings["tiltback_hv"]/motorConfig.batteryCells);}
 if(tune.settings["tiltback_lv"]>10){tune.settings["tiltback_lv"]=roundParam("tiltback_lv",tune.settings["tiltback_lv"]/motorConfig.batteryCells);}}
 return[tune,[1,2]];},"1.2":function(tune){replaceProperty(tune,"leds.status.duty_threshold","leds.status.motor_utilization_threshold");return[tune,[1,3]];},}
@@ -374,7 +379,7 @@ function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConv
 for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":roundParam(name,tune.settings[name]/ratio)});}}
 return diff;}
 function applyTorqueConversion(tune,diff){for(let row of diff){tune.settings[row.name]=row.newValue;}
-updatePackageDataInTune(tune);tune.date=new Date();}
+delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();}
 function onUpdate(){triggerAutoRestore();tunes=tunes;}
 property alias fullBackup:tuneStorage.fullBackup
 function convertToOldFormat(tune){if(Array.isArray(tune.settings)){return tune;}
@@ -390,9 +395,11 @@ if(description){tune.description=description;}
 return tune;}
 function updateTune(tune,name,description,settings){if(!packageConfig.versionCompatible(tune)){return false;}
 tune.name=name;if(description){tune.description=description;}
-if(settings){tune.settings=settings;tune.date=new Date();updatePackageDataInTune(tune);}
+if(settings){tune.settings=settings;tune.date=new Date();delete tune.torqueConversionPending;updatePackageDataInTune(tune);}
 tune.version=formatVersion;return true;}
-function migrateTune(tune){var[major,minor]=versionMajorMinor(tune.package.version);if(!major){return tune;}
+function migrateTune(tune){if(!tune||!tune.package||typeof tune.package.version!=="string"){return tune;}
+var[major,minor]=versionMajorMinor(tune.package.version);if(!major){return tune;}
+if(canConvertFrom12(tune)){tune.torqueConversionPending=true;}
 var[pMajor,pMinor]=versionMajorMinor(packageVersion);while(major<pMajor||(major==pMajor&&minor<pMinor)){var versionKey=[major,minor].join(".");if(migrations.hasOwnProperty(versionKey)){[tune,[major,minor]]=migrations[versionKey](tune);tune._migrated=true;}else{minor++;}}
 return tune;}
 function createBackup(){var config=packageConfig.fetchConfig(false);if(!config){return null;}
@@ -423,7 +430,7 @@ return null;}
 function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=tunes;}
 function slotEmpty(slot){return!tuneStorage.value(tuneId(slot),null);}
 function saveTuneArchive(tuneArchive){tuneStorage.tuneArchive=JSON.stringify(tuneArchive);tuneStorage.tuneArchiveDownloadDate=new Date();}
-function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized.package={"name":packageName,"version":packageVersion};}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
+function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
 return migrateTune(normalized);}
 function loadTuneArchive(){if(!tuneStorage.tuneArchive){return null;}
 var archive=typeof tuneStorage.tuneArchive==="string"?JSON.parse(tuneStorage.tuneArchive):tuneStorage.tuneArchive;for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
@@ -1312,7 +1319,7 @@ nameFilters:["JSON (*.json)"]
 selectExisting:true
 function show(){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 applyConfigDialog.open();open();}
-onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(JSON.parse(request.responseText));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
+onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
 onRejected:{applyConfigDialog.close();}}
 BaseDialog{id:settingsDialog
 implicitHeight:fullHeight
@@ -1547,7 +1554,7 @@ Layout.fillWidth:true
 dialog:editTuneDialog
 isTune:true}
 Button{Layout.alignment:Qt.AlignHCenter
-visible:!!editTuneDialog.tune&&editTuneDialog.convertRatio>0
+visible:tuneManager.canConvertFrom12(editTuneDialog.tune)&&editTuneDialog.convertRatio>0
 text:"Convert from 1.2"
 onClicked:{convertTuneDialog.show(editTuneDialog.tune,editTuneDialog.convertRatio,function(tune){tuneManager.saveTune(editTuneDialog.tuneSlot,tune);VescIf.emitStatusMessage(tune.name+" converted and saved",true);editTuneDialog.close();});}}
 CheckBox{id:saveTuneOverwrite
@@ -1840,7 +1847,7 @@ function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;convertRa
 if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
 open();}
 footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
-function set(cfg){config=cfg;}
+function set(cfg){convertRatio=tuneManager.torqueConstantRatio();config=cfg?Object.assign({},cfg):cfg;}
 onApplied:{packageConfig.applyConfig(config);close();tuneArchiveDialog.close();}
 onRejected:{if(automatic){packageConfig.writeConfig();}
 close();}
@@ -1881,7 +1888,7 @@ ConfigDiff{id:applyConfigDiff
 Layout.fillWidth:true
 dialog:applyConfigDialog}
 Button{Layout.alignment:Qt.AlignHCenter
-visible:!!applyConfigDialog.config&&applyConfigDialog.convertRatio>0
+visible:tuneManager.canConvertFrom12(applyConfigDialog.config)&&applyConfigDialog.convertRatio>0
 text:"Convert from 1.2"
 onClicked:{convertTuneDialog.show(applyConfigDialog.config,applyConfigDialog.convertRatio,function(tune){applyConfigDialog.set(tune);VescIf.emitStatusMessage(tune.name+" converted",true);});}}
 LText{Layout.fillWidth:true
