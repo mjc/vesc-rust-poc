@@ -42,3 +42,28 @@ fn imu_frequency_change_updates_balance_filter_accel_smoothing_and_recorder() {
     assert_eq!(state.balance_filter_accel_smoothing.0, expected);
     assert!(state.balance_filter_accel_smoothing.0 > initial);
 }
+
+#[test]
+fn latency_tracker_measures_excess_delivery_delay_and_resets_after_imu_restart() {
+    let mut tracker = LatencyTracker::new();
+    let dt = VescSeconds::from_seconds(0.001);
+
+    tracker.update(true, vescpkg_rs::TimerInstant::from_raw(0), dt);
+    assert_f32_eq!(tracker.excess_ms(), 0.0);
+
+    // 1.0 ms (14,000 ticks at 14 MHz) matching dt gives ~0 excess delay.
+    tracker.update(true, vescpkg_rs::TimerInstant::from_raw(14_000), dt);
+    assert!(tracker.excess_ms().abs() < 1.0e-5);
+
+    // A 2.0 ms delayed sample (+14,000 ticks) reports +1.0 ms excess latency.
+    tracker.update(true, vescpkg_rs::TimerInstant::from_raw(42_000), dt);
+    assert!((tracker.excess_ms() - 1.0).abs() < 1.0e-4);
+
+    // An IMU restart clears accumulated latency instead of baking in the gap.
+    tracker.update(false, vescpkg_rs::TimerInstant::from_raw(1_000_000), dt);
+    assert_f32_eq!(tracker.excess_ms(), 0.0);
+
+    tracker.update(true, vescpkg_rs::TimerInstant::from_raw(2_000_000), dt);
+    tracker.update(true, vescpkg_rs::TimerInstant::from_raw(2_014_000), dt);
+    assert!(tracker.excess_ms().abs() < 1.0e-5);
+}

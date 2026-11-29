@@ -11,7 +11,7 @@ use super::{FloatOutBoyMode, degrees as float_out_boy_degrees};
 // `third_party/float-out-boy/src/main.c:1267-1269`.
 const FLOAT_OUT_BOY_GET_REALTIME_DATA_RESPONSE_LEN: usize = 72;
 // The cutoff internal realtime packet is largest while both running and charging.
-const FLOAT_OUT_BOY_REALTIME_DATA_RESPONSE_CAPACITY: usize = 83;
+const FLOAT_OUT_BOY_REALTIME_DATA_RESPONSE_CAPACITY: usize = 85;
 
 /// Variable-length Float Out Boy `COMMAND_REALTIME_DATA` response bytes from
 /// `third_party/float-out-boy/src/main.c:1904-1960`.

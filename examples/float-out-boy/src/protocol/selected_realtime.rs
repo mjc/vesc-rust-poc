@@ -75,7 +75,7 @@ fn append_mask1(
     }
     for (_, item) in (6..14)
         .map(|shift| 1_u32.wrapping_shl(shift))
-        .zip(FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[2..10].iter().copied())
+        .zip(FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[3..11].iter().copied())
         .filter(|(bit, _)| mask.selects(*bit))
     {
         precision.push(packet, realtime_value(payloads, item, live));
@@ -83,7 +83,7 @@ fn append_mask1(
     if mask.selects(MASK1_BATTERY_SOC) {
         precision.push(packet, payloads.battery_level().as_fraction());
     }
-    let after_soc = FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[10..]
+    let after_soc = FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[11..]
         .iter()
         .chain(FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS[..7].iter())
         .copied()

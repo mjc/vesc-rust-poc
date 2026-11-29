@@ -129,7 +129,7 @@ macro_rules! realtime_data_items {
         }
 
         /// Realtime-data items sent in every packet, in source order.
-        pub const FLOAT_OUT_BOY_REALTIME_DATA_ITEMS: [FloatOutBoyRealtimeDataItem; 18] =
+        pub const FLOAT_OUT_BOY_REALTIME_DATA_ITEMS: [FloatOutBoyRealtimeDataItem; 19] =
             [$(FloatOutBoyRealtimeDataItem::$always,)+];
 
         /// Realtime-data items appended while running, in source order.
@@ -176,6 +176,7 @@ realtime_data_items! {
     always {
         ControlDt => "control.dt" => live.control_period().period().as_seconds(),
         ControlFrequency => "control.freq" => live.control_frequency().frequency().as_hertz(),
+        ControlLatency => "control.latency" => live.control_latency().milliseconds(),
         MotorSpeed => "speed" => payloads.vehicle_speed().speed().as_kilometers_per_hour(),
         MotorErpm => "erpm" => payloads.electrical_speed().rpm().as_revolutions_per_minute(),
         MotorCurrent => "current" => payloads.motor_current().current().as_amps(),
@@ -248,6 +249,8 @@ vescpkg_rs::typed_newtypes! {
     pub struct FloatOutBoyRealtimeControlPeriod(VescSeconds) => new(period), period;
     /// Measured cutoff control-loop frequency.
     pub struct FloatOutBoyRealtimeControlFrequency(SampleRate) => new(frequency), frequency;
+    /// Measured control-loop delivery latency in milliseconds.
+    pub struct FloatOutBoyRealtimeControlLatency(f32) => from_milliseconds(milliseconds), milliseconds;
     /// Live cutoff ATR transition multiplier.
     pub struct FloatOutBoyRealtimeAtrTransitionBoost(f32) => from_factor(factor), factor;
 }
@@ -282,6 +285,7 @@ vescpkg_rs::typed_field_groups! {
     pub struct FloatOutBoyRealtimeLiveValues {
         control_period: FloatOutBoyRealtimeControlPeriod => control_period,
         control_frequency: FloatOutBoyRealtimeControlFrequency => control_frequency,
+        control_latency: FloatOutBoyRealtimeControlLatency => control_latency,
         remote_input: FloatOutBoyRealtimeRemoteInput => remote_input,
         atr_accel_diff: FloatOutBoyRealtimeAtrAccelerationDiff => atr_accel_diff,
         atr_speed_boost: FloatOutBoyRealtimeAtrSpeedBoost => atr_speed_boost,

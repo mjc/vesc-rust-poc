@@ -8,7 +8,7 @@ use vescpkg_rs::prelude::SYSTEM_TICK_RATE_HZ;
 pub const FLOAT_OUT_BOY_INFO_RESPONSE_V2_LEN: usize = 60;
 // The pinned cutoff writes this counted realtime-data ID-list packet.
 /// Length of the FOB realtime-data ID-list response.
-pub const FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN: usize = 370;
+pub const FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN: usize = 386;
 
 const FLOAT_OUT_BOY_PACKAGE_NAME: &[u8] = b"Float Out Boy";
 const FLOAT_OUT_BOY_VERSION_SUFFIX: &[u8] = b"";
@@ -33,8 +33,9 @@ vescpkg_rs::firmware_section_static!(
         // the complete packet as a compile-time byte string eliminates runtime
         // construction and every potentially panicking indexed write.
         *b"\x65\x20\
-            \x12\x0acontrol.dt\
+            \x13\x0acontrol.dt\
             \x0ccontrol.freq\
+            \x0fcontrol.latency\
             \x05speed\
             \x04erpm\
             \x07current\

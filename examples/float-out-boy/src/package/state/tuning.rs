@@ -218,6 +218,30 @@ fn edit_extended_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload:
             atr_off.scaled(2.0, 0.0, AngularVelocity::from_degrees_per_second),
         );
     }
+    if let Some(
+        [
+            atr_tc,
+            atr_on_tc,
+            atr_off_tc,
+            torque_tc,
+            torque_on_tc,
+            torque_off_tc,
+            turn_tc,
+        ],
+    ) = payload.get(19..26)
+    {
+        let smoothing_tc =
+            |raw: u8| vescpkg_rs::VescSeconds::from_seconds(f32::from(raw.max(1)) / 100.0);
+        updated &= write_fields!(config;
+            B::ATR_FILTER_TIME_CONSTANT_FIELD => smoothing_tc(*atr_tc),
+            B::ATR_FILTER_ON_SPEED_TIME_CONSTANT_FIELD => smoothing_tc(*atr_on_tc),
+            B::ATR_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD => smoothing_tc(*atr_off_tc),
+            B::TORQUE_TILT_FILTER_TIME_CONSTANT_FIELD => smoothing_tc(*torque_tc),
+            B::TORQUE_TILT_FILTER_ON_SPEED_TIME_CONSTANT_FIELD => smoothing_tc(*torque_on_tc),
+            B::TORQUE_TILT_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD => smoothing_tc(*torque_off_tc),
+            B::TURN_TILT_FILTER_TIME_CONSTANT_FIELD => smoothing_tc(*turn_tc),
+        );
+    }
     updated
 }
 

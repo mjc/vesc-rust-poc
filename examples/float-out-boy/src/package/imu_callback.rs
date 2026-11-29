@@ -1,5 +1,5 @@
 use super::FloatOutBoyPackageState;
-use vescpkg_rs::ImuReadSample;
+use vescpkg_rs::{Imu, ImuReadSample};
 
 struct FloatOutBoyImuRead;
 
@@ -8,12 +8,14 @@ impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
 
     fn read(state: &mut Self::State, sample: ImuReadSample) {
         let firmware = vescpkg_rs::Firmware::new();
-        state.handle_imu_control_sample(
-            sample,
-            firmware.imu(),
-            firmware.motor(),
-            firmware.clock().now(),
+        let imu = firmware.imu();
+        let clock = firmware.clock();
+        state.update_imu_latency(
+            imu.is_ready(),
+            clock.timer_now(),
+            sample.period().duration(),
         );
+        state.handle_imu_control_sample(sample, imu, firmware.motor(), clock.now());
     }
 }
 
