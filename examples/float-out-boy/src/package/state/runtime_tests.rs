@@ -1415,6 +1415,34 @@ fn running_non_finite_speed_and_sag_current_fail_without_pushback_or_panic() {
 }
 
 #[test]
+fn upright_wheelslip_after_darkride_keeps_freewheeling_like_refloat_main() {
+    let (now, telemetry, mut state) = running_protective_pushback_fixture(
+        SignedRatio::from_ratio_const(0.50),
+        Rpm::from_revolutions_per_minute(3_000.0),
+        FloatOutBoySetpointAdjustment::None,
+        InputVoltage::new(Voltage::from_volts(72.0)),
+    );
+    set_protective_ride_state(
+        &mut state,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::None,
+        FloatOutBoyWheelSlipState::Detected,
+    );
+    // Represents freewheeling carried from a preceding darkride wheelslip.
+    state.traction_control = true;
+
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+
+    // Refloat main carries `traction_control` across an upright detection and
+    // resets the balance current EMA to zero until acceleration slows.
+    assert!(state.traction_control);
+    assert_eq!(
+        state.all_data_payloads().base().balance_current().current(),
+        MotorCurrent::new(Current::ZERO)
+    );
+}
+
+#[test]
 fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_out_boy() {
     let (_, telemetry, mut state) = running_protective_pushback_fixture(
         SignedRatio::from_ratio_const(0.91),

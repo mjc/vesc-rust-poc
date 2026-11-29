@@ -355,6 +355,52 @@ impl FloatOutBoyAllDataPayloads {
         Self::default()
     }
 
+    /// Borrow the ride-state field without copying the full snapshot.
+    #[must_use]
+    pub const fn ride_state_ref(&self) -> FloatOutBoyRideState {
+        self.ride_state
+    }
+
+    /// Borrow the footpad field without copying the full snapshot.
+    #[must_use]
+    pub const fn footpad_ref(&self) -> FloatOutBoyFootpadSample {
+        self.footpad
+    }
+
+    /// Borrow the runtime setpoints without copying the full snapshot.
+    #[must_use]
+    pub const fn setpoints_ref(&self) -> FloatOutBoyRealtimeRuntimeSetpoints {
+        self.setpoints
+    }
+
+    /// Borrow the electrical speed without copying the full snapshot.
+    #[must_use]
+    pub const fn electrical_speed_ref(&self) -> ElectricalSpeed {
+        self.electrical_speed
+    }
+
+    /// Borrow the motor currents without copying the full snapshot.
+    #[must_use]
+    pub const fn motor_current_ref(&self) -> MotorCurrent {
+        self.currents.motor()
+    }
+
+    /// Update the IMU-derived telemetry fields in place without copying the full snapshot.
+    pub fn update_imu_fields(
+        &mut self,
+        balance_current: FloatOutBoyRealtimeBalanceCurrent,
+        balance_pitch: FloatOutBoyRealtimeBalancePitch,
+        roll: ImuRoll,
+        pitch: ImuPitch,
+        booster_torque: FloatOutBoyRealtimeBoosterTorque,
+    ) {
+        self.balance_current = balance_current;
+        self.balance_pitch = balance_pitch;
+        self.roll = roll;
+        self.pitch = pitch;
+        self.booster_torque = booster_torque;
+    }
+
     /// Encode the source-compatible response for a parsed all-data request.
     ///
     /// The byte order and mode gates mirror `cmd_send_all_data` in upstream

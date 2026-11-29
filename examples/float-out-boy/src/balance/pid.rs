@@ -1,8 +1,49 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::domain::FloatOutBoyDarkRideState;
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
+use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{AngularVelocity, ElectricalSpeed, ImuRoll, PidScale};
-use vescpkg_rs::{Rpm, cos, sin};
+
+/// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
+/// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
+fn bounded_sin_cos(angle: f32) -> (f32, f32) {
+    if !angle.is_finite() {
+        return (f32::NAN, f32::NAN);
+    }
+    // Flywheel wraps roll at +-200 deg (+-3.49 rad), so clamp to +-TAU and wrap
+    // once into [-PI, PI] before octant reduction.
+    let angle = angle.clamp(-core::f32::consts::TAU, core::f32::consts::TAU);
+    let angle = if angle > core::f32::consts::PI {
+        angle - core::f32::consts::TAU
+    } else if angle < -core::f32::consts::PI {
+        angle + core::f32::consts::TAU
+    } else {
+        angle
+    };
+    let (half_angle, cos_sign) = if angle > core::f32::consts::FRAC_PI_2 {
+        (core::f32::consts::PI - angle, -1.0)
+    } else if angle < -core::f32::consts::FRAC_PI_2 {
+        (-core::f32::consts::PI - angle, -1.0)
+    } else {
+        (angle, 1.0)
+    };
+    let abs_angle = half_angle.abs();
+    let (reduced, swap) = if abs_angle > core::f32::consts::FRAC_PI_4 {
+        (core::f32::consts::FRAC_PI_2 - abs_angle, true)
+    } else {
+        (abs_angle, false)
+    };
+    let sq = reduced * reduced;
+    let poly_sin = reduced
+        * (1.0 + sq * (-1.0 / 6.0 + sq * (1.0 / 120.0 + sq * (-1.0 / 5040.0 + sq / 362_880.0))));
+    let poly_cos = 1.0 + sq * (-0.5 + sq * (1.0 / 24.0 + sq * (-1.0 / 720.0 + sq / 40_320.0)));
+    let (sin_mag, cos_mag) = if swap {
+        (poly_cos, poly_sin)
+    } else {
+        (poly_sin, poly_cos)
+    };
+    (sin_mag.copysign(half_angle), cos_sign * cos_mag)
+}
 
 /// Float Out Boy pitch rate after roll/yaw mixing and darkride sign handling.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -19,9 +60,7 @@ impl PitchRate {
     ) -> Self {
         // C map: `imu_update` projects yaw through roll at `imu.c:46-51`, then
         // flips pitch rate for darkride at `imu.c:52-54`.
-        let roll = roll.angle().as_radians();
-        let sin = sin(roll);
-        let cos = cos(roll);
+        let (sin, cos) = bounded_sin_cos(roll.angle().as_radians());
         let rate = gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos);
         Self(match darkride {
             FloatOutBoyDarkRideState::Active => -rate,
@@ -137,5 +176,30 @@ impl LoopState {
             },
             ..self
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_sin_cos;
+
+    #[test]
+    fn bounded_sin_cos_matches_libm_across_flywheel_roll_range() {
+        for degrees in -200_i16..=200_i16 {
+            let radians = f32::from(degrees).to_radians();
+            let (sin, cos) = bounded_sin_cos(radians);
+            assert!(
+                (sin - vescpkg_rs::sin(radians)).abs() < 1e-6,
+                "sin mismatch at {degrees} deg: {sin} vs {}",
+                vescpkg_rs::sin(radians)
+            );
+            assert!(
+                (cos - vescpkg_rs::cos(radians)).abs() < 1e-6,
+                "cos mismatch at {degrees} deg: {cos} vs {}",
+                vescpkg_rs::cos(radians)
+            );
+        }
+        let (nan_sin, nan_cos) = bounded_sin_cos(f32::NAN);
+        assert!(nan_sin.is_nan() && nan_cos.is_nan());
     }
 }
