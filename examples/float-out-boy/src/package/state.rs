@@ -157,6 +157,46 @@ impl Default for KonamiRuntime {
     }
 }
 
+const IMU_TIMEOUT: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.1);
+const IMU_RECOVERY_GRACE: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.2);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ImuTimeoutTracker {
+    enabled: bool,
+    data_ticks: WrappingTimer,
+    timeout_ticks: WrappingTimer,
+    timed_out: bool,
+}
+
+impl ImuTimeoutTracker {
+    pub(super) fn init(&mut self, now: TimestampTicks) {
+        self.enabled = true;
+        self.data_ticks.restart(now);
+        self.timeout_ticks.restart(now);
+        self.timed_out = false;
+    }
+
+    pub(super) fn record_sample(&mut self, now: TimestampTicks) {
+        self.enabled = true;
+        self.data_ticks.restart(now);
+    }
+
+    pub(super) fn check(&mut self, now: TimestampTicks) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.timed_out = self.data_ticks.older_than(now, IMU_TIMEOUT);
+        if self.timed_out {
+            self.timeout_ticks.restart(now);
+        }
+        self.timed_out
+    }
+
+    pub(super) fn data_settled(self, now: TimestampTicks) -> bool {
+        !self.enabled || (!self.timed_out && self.timeout_ticks.older_than(now, IMU_RECOVERY_GRACE))
+    }
+}
+
 /// Float Out Boy package state.
 #[pin_init::pin_init]
 #[derive(Debug)]
@@ -183,6 +223,7 @@ pub struct FloatOutBoyPackageState {
     motor_control: FloatOutBoyMotorControl,
     balance_filter: BalanceFilter,
     balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
+    imu_timeout: ImuTimeoutTracker,
     balance_loop: LoopState,
     frequency_trackers: frequency_tracker::FrequencyTrackers,
     reverse_stop: ReverseStop,
@@ -248,6 +289,7 @@ impl FloatOutBoyPackageState {
             motor_control: Default::default(),
             balance_filter: Default::default(),
             balance_filter_accel_smoothing: Default::default(),
+            imu_timeout: Default::default(),
             balance_loop: Default::default(),
             frequency_trackers: Default::default(),
             reverse_stop: Default::default(),
@@ -552,6 +594,7 @@ impl FloatOutBoyPackageState {
         motor: &impl MotorOutput,
         now: TimestampTicks,
     ) {
+        self.imu_timeout.record_sample(now);
         self.update_balance_filter(sample);
 
         let ride_state = self.all_data_payloads.ride_state_ref();
@@ -658,6 +701,36 @@ impl FloatOutBoyPackageState {
                 frequency_tracker::balance_filter_accel_smoothing(frequency),
             );
             self.refresh_data_recorder_sample_rate(frequency);
+        }
+    }
+
+    #[cfg(any(test, target_arch = "arm"))]
+    pub(crate) fn initialize_imu_timeout(&mut self, now: TimestampTicks) {
+        self.imu_timeout.init(now);
+    }
+
+    fn check_imu_timeout(&mut self, motor: &impl MotorOutput, now: TimestampTicks) {
+        let timed_out = self.imu_timeout.check(now);
+        if timed_out {
+            let ride_state = self.all_data_payloads.ride_state();
+            if ride_state.run_state() == FloatOutBoyRunState::Running {
+                self.all_data_payloads = self.all_data_payloads.with_ride_state(
+                    ride_state
+                        .with_run_state(FloatOutBoyRunState::Ready)
+                        .with_stop_condition(FloatOutBoyStopCondition::ImuTimeout)
+                        .with_wheelslip(FloatOutBoyWheelSlipState::None),
+                );
+                self.disengage_ticks.restart(now);
+                self.trigger_data_recorder(false);
+            }
+            let run_state = self.all_data_payloads.ride_state().run_state();
+            self.apply_motor_control(motor, run_state, now);
+        }
+        self.alert_tracker.set_imu_timeout(timed_out, now);
+        if timed_out {
+            self.all_data_payloads = self
+                .all_data_payloads
+                .with_beep_reason(crate::domain::FloatOutBoyBeepReason::Error);
         }
     }
 
@@ -866,6 +939,7 @@ impl FloatOutBoyPackageState {
             system_time_ticks,
             self.serialized_config.persistent_fatal_error(),
         );
+        self.check_imu_timeout(motor, system_time_ticks);
         self.refresh_footpad_runtime_state(footpads.0, footpads.1);
         let restore_flywheel_config =
             self.refresh_konami_runtime_state(imu.pitch(), system_time_ticks);

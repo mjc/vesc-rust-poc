@@ -285,6 +285,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
         let configure_beeper = ctx
             .with_state_mut(|state| {
                 state.begin_startup_configure(&loaded, startup_time);
+                state.initialize_imu_timeout(startup_time);
                 state.take_beeper_configuration_request()
             })
             .unwrap_or(false);

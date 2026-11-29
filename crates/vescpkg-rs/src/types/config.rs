@@ -582,7 +582,10 @@ impl CustomConfigDurationField {
         editor: &mut CustomConfigEditor<'_, LEN>,
         duration: crate::VescSeconds,
     ) -> Option<()> {
-        editor.set_be_u16_at(self.0.get(), finite_u16(duration.as_seconds() * 1000.0)?)
+        editor.set_be_u16_at(
+            self.0.get(),
+            finite_rounded_u16(duration.as_seconds() * 1000.0)?,
+        )
     }
 }
 
@@ -618,7 +621,10 @@ impl CustomConfigVoltageField {
         editor: &mut CustomConfigEditor<'_, LEN>,
         voltage: crate::units::Voltage,
     ) -> Option<()> {
-        editor.set_be_u16_at(self.0.get(), finite_u16(voltage.as_volts() * 1000.0)?)
+        editor.set_be_u16_at(
+            self.0.get(),
+            finite_rounded_u16(voltage.as_volts() * 1000.0)?,
+        )
     }
 }
 
@@ -842,9 +848,32 @@ impl CustomConfigScaledField {
     ) -> Option<()> {
         editor.set_be_u16_at(
             self.offset.get(),
-            finite_i16(value * self.scale)?.cast_unsigned(),
+            finite_rounded_i16(value * self.scale)?.cast_unsigned(),
         )
     }
+}
+
+fn round_finite_away_from_zero(value: f32) -> Option<f32> {
+    if !value.is_finite() {
+        return None;
+    }
+    let abs = value.abs();
+    let truncated = truncated_f32_magnitude(abs)?;
+    let truncated_f32 = f32::from(u16::try_from(truncated).ok()?);
+    let rounded_abs = truncated_f32 + if abs - truncated_f32 >= 0.5 { 1.0 } else { 0.0 };
+    Some(if value.is_sign_negative() {
+        -rounded_abs
+    } else {
+        rounded_abs
+    })
+}
+
+fn finite_rounded_i16(value: f32) -> Option<i16> {
+    finite_i16(round_finite_away_from_zero(value)?)
+}
+
+fn finite_rounded_u16(value: f32) -> Option<u16> {
+    finite_u16(round_finite_away_from_zero(value)?)
 }
 
 fn finite_u16(value: f32) -> Option<u16> {
@@ -1700,6 +1729,11 @@ mod tests {
         assert_eq!(finite_i16(-32_769.0), None);
         assert_eq!(finite_i16(32_768.0), None);
         assert_eq!(finite_i16(f32::NAN), None);
+
+        // `0.59 * 100.0` evaluates below 59.0 in `f32`; nearest rounding preserves it.
+        assert_eq!(super::finite_rounded_i16(0.59_f32 * 100.0), Some(59));
+        assert_eq!(super::finite_rounded_i16(-0.59_f32 * 100.0), Some(-59));
+        assert_eq!(super::finite_rounded_u16(0.59_f32 * 100.0), Some(59));
     }
 
     #[test]

@@ -218,9 +218,10 @@ fn evaluate_faults(
     let can_engage = matches!(
         input.ride_state.charging(),
         FloatOutBoyChargingState::NotCharging
-    ) && (matches!(footpad, FloatOutBoyFootpadState::Both)
-        || single_footpad && (dual_switch || simple_start)
-        || flywheel);
+    ) && state.imu_timeout.data_settled(system_time_ticks)
+        && (matches!(footpad, FloatOutBoyFootpadState::Both)
+            || single_footpad && (dual_switch || simple_start)
+            || flywheel);
     let half_erpm = faults.adc_half_erpm().rpm();
     let full_pending = !input.darkride_active && running && !footpad.is_pressed() && !flywheel;
     let switch_faults_disabled = faults.moving_faults_disabled()

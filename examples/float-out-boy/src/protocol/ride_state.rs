@@ -115,13 +115,14 @@ impl FloatOutBoyRideState {
 
     const fn ready_float_state_compat(self) -> u8 {
         match self.stop_condition {
-            FloatOutBoyStopCondition::None => 11,
             FloatOutBoyStopCondition::Pitch => 6,
             FloatOutBoyStopCondition::Roll => 7,
             FloatOutBoyStopCondition::SwitchHalf => 8,
             FloatOutBoyStopCondition::SwitchFull => 9,
             FloatOutBoyStopCondition::ReverseStop => 12,
             FloatOutBoyStopCondition::QuickStop => 13,
+            // FAULT_STARTUP (and ImuTimeout, which has no Float package equivalent)
+            FloatOutBoyStopCondition::None | FloatOutBoyStopCondition::ImuTimeout => 11,
         }
     }
 

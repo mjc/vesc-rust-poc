@@ -55,6 +55,8 @@ vesc_protocol::wire_enum! {
         ReverseStop = 5,
         /// Quickstop fault.
         QuickStop = 6,
+        /// IMU data timeout fault.
+        ImuTimeout = 7,
     }
 }
 

@@ -128,7 +128,7 @@ fn mode3_ride_totals_refresh_from_motor_telemetry() {
     assert_eq!(packet.len(), 54);
     assert_eq!(
         &packet[41..54],
-        &[0, 1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 18, 220]
+        &[0, 1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 19, 220]
     );
 }
 
