@@ -1010,3 +1010,204 @@ fn app_data_running_darkride_high_erpm_stops_like_float_out_boy_fault_check() {
         FloatOutBoyStopCondition::ReverseStop
     );
 }
+
+#[test]
+fn engage_refreshes_switch_fault_timers() {
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    let imu = telemetry.imu();
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.refresh_footpad_runtime_state(
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+    );
+    let tick = TimestampTicks::from_ticks(50_000);
+    state
+        .fault_switch_ticks
+        .restart(TimestampTicks::from_ticks(0));
+    state
+        .fault_switch_half_ticks
+        .restart(TimestampTicks::from_ticks(0));
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        tick,
+        telemetry.telemetry(),
+        imu,
+        &[
+            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    ));
+
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert_eq!(state.fault_switch_ticks.started(), tick);
+    assert_eq!(state.fault_switch_half_ticks.started(), tick);
+}
+
+#[test]
+fn imu_timeout_stops_running_and_requires_recovery_grace_before_engaging() {
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    let imu = telemetry.imu();
+    let motor = telemetry.motor();
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+
+    // > 0.1s (1,000 ticks at 10 kHz) without IMU samples triggers timeout.
+    let timeout_tick = TimestampTicks::from_ticks(1_001);
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        timeout_tick,
+    );
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        ride_state.stop_condition(),
+        FloatOutBoyStopCondition::ImuTimeout
+    );
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        crate::domain::FloatOutBoyBeepReason::Error
+    );
+    assert_eq!(state.alert_tracker.active_alert_mask(), 0b10);
+
+    // Samples resume at tick 2_000, clearing the timeout, yet engage stays
+    // blocked across the 0.2s (2,000-tick) recovery grace window.
+    state
+        .imu_timeout
+        .record_sample(TimestampTicks::from_ticks(2_000));
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        TimestampTicks::from_ticks(2_500),
+    );
+    assert_eq!(state.alert_tracker.active_alert_mask(), 0);
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+
+    // Strictly past 0.2s after timeout_ticks cleared (1_001 + 2_001 = 3_002)
+    // with fresh IMU sample at 3_000 allows normal READY -> RUNNING engagement.
+    state
+        .imu_timeout
+        .record_sample(TimestampTicks::from_ticks(3_000));
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
+        TimestampTicks::from_ticks(3_002),
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+}
+
+#[test]
+fn imu_timeout_keeps_darkride_ready_until_settled_and_preserves_fw_fault_beep_priority() {
+    let telemetry = FirmwareTest::new()
+        .with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
+    telemetry.set_imu_ready(true);
+    let imu = telemetry.imu();
+    let motor = telemetry.motor();
+    let mut state = FloatOutBoyPackageState::new(darkride_payloads(FloatOutBoyMode::Normal));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        TimestampTicks::from_ticks(1_001),
+    );
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        ride_state.stop_condition(),
+        FloatOutBoyStopCondition::ImuTimeout
+    );
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        crate::domain::FloatOutBoyBeepReason::FirmwareFault
+    );
+}
+
+#[test]
+fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    let imu = telemetry.imu();
+    let motor = telemetry.motor();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    ));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.initialize_imu_timeout(TimestampTicks::from_ticks(18_600_000));
+
+    // > 30 min idle + > 60s nag triggers READY idle alert while IMU timeout is active.
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        TimestampTicks::from_ticks(18_610_000),
+    );
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        imu,
+        motor,
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        TimestampTicks::from_ticks(19_300_000),
+    );
+
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        crate::domain::FloatOutBoyBeepReason::Error
+    );
+
+    let telemetry =
+        telemetry.with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
+    let _ = state.refresh_main_loop_runtime_state(
+        telemetry.telemetry(),
+        telemetry.imu(),
+        telemetry.motor(),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
+        TimestampTicks::from_ticks(19_910_000),
+    );
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        crate::domain::FloatOutBoyBeepReason::FirmwareFault
+    );
+}

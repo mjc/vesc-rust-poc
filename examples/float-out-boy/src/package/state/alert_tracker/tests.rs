@@ -70,3 +70,26 @@ fn record_query_is_strictly_newer_and_keeps_the_latest_twenty() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].timestamp, TimestampTicks::from_ticks(21));
 }
+
+#[test]
+fn imu_timeout_alert_uses_second_mask_bit_and_logs_transitions() {
+    let mut tracker = AlertTrackerState::default();
+
+    tracker.set_imu_timeout(true, TimestampTicks::from_ticks(10));
+    tracker.set_imu_timeout(true, TimestampTicks::from_ticks(11));
+    assert_eq!(tracker.active_alert_mask(), 0b10);
+    assert!(!tracker.fatal_error());
+
+    tracker.update(fault(5), TimestampTicks::from_ticks(12), true);
+    assert_eq!(tracker.active_alert_mask(), 0b11);
+    assert!(tracker.fatal_error());
+
+    tracker.set_imu_timeout(false, TimestampTicks::from_ticks(15));
+    assert_eq!(tracker.active_alert_mask(), 0b01);
+
+    let records = records_since(&tracker, TimestampTicks::from_ticks(0));
+    assert_eq!(records.len(), 3);
+    assert_eq!((records[0].id, records[0].active), (2, true));
+    assert_eq!((records[1].id, records[1].active), (1, true));
+    assert_eq!((records[2].id, records[2].active), (2, false));
+}

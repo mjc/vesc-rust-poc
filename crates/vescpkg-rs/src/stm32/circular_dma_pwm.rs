@@ -264,7 +264,7 @@ impl Stm32F4CircularDmaPwm {
 
         set_pad_mode(pad, active_pad_mode);
         self.reset_timer();
-        modify(RCC_AHB1ENR, |value| value | RCC_AHB1_PERIPH_DMA1);
+        Self::enable_dma1_clock();
         modify(RCC_APB1ENR, |value| value | config.rcc_apb1_peripheral);
         if !self.disable_dma_stream() {
             set_pad_mode(pad, inactive_pad_mode);
@@ -303,6 +303,7 @@ impl Stm32F4CircularDmaPwm {
     #[must_use]
     pub unsafe fn quiesce(self) -> bool {
         let config = self.0;
+        Self::enable_dma1_clock();
         modify(register(config.timer, TIM_DIER), |value| {
             value & !config.timer_dma_source
         });
@@ -331,6 +332,7 @@ impl Stm32F4CircularDmaPwm {
             return false;
         };
         let config = self.0;
+        Self::enable_dma1_clock();
         write(register(config.dma_stream, DMA_STREAM_M0AR), buffer_address);
         write(register(config.dma_stream, DMA_STREAM_NDTR), word_count);
         modify(register(config.dma_stream, DMA_STREAM_CR), |value| {
@@ -353,6 +355,7 @@ impl Stm32F4CircularDmaPwm {
     #[must_use]
     pub unsafe fn teardown(self, inactive_pad_mode: u32) -> bool {
         let config = self.0;
+        Self::enable_dma1_clock();
         modify(register(config.timer, TIM_DIER), |value| {
             value & !config.timer_dma_source
         });
@@ -362,6 +365,15 @@ impl Stm32F4CircularDmaPwm {
             set_pad_mode(pad, inactive_pad_mode);
         }
         stopped
+    }
+
+    #[cfg(target_arch = "arm")]
+    fn enable_dma1_clock() {
+        // Re-enable DMA1 clock because firmware ChibiOS may gate it off once
+        // all firmware-owned streams are released (e.g. SPI driver stop), then
+        // read RCC_AHB1ENR back for the RM0090 2-AHB-cycle peripheral delay.
+        modify(RCC_AHB1ENR, |value| value | RCC_AHB1_PERIPH_DMA1);
+        let _ = read(RCC_AHB1ENR);
     }
 
     #[cfg(target_arch = "arm")]

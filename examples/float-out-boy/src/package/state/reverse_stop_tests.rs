@@ -47,3 +47,42 @@ fn disabled_reverse_stop_tracks_distance_without_activating() {
 
     assert!(!reverse.active());
 }
+
+#[test]
+fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
+    let mut reverse = ReverseStop::new();
+    let elapsed = VescSeconds::from_seconds(1.0 / 832.0);
+    reverse.reset(1.0);
+
+    reverse.update(
+        0.97,
+        Rpm::from_revolutions_per_minute(-149.0),
+        AngleDegrees::ZERO,
+        TimestampTicks::from_ticks(1),
+        true,
+        elapsed,
+    );
+    assert!(!reverse.active());
+
+    reverse.update(
+        0.94,
+        Rpm::from_revolutions_per_minute(-151.0),
+        AngleDegrees::ZERO,
+        TimestampTicks::from_ticks(2),
+        true,
+        elapsed,
+    );
+    assert!(reverse.active());
+
+    for step in 3..=3000 {
+        reverse.update(
+            0.76,
+            Rpm::from_revolutions_per_minute(-151.0),
+            reverse.setpoint(),
+            TimestampTicks::from_ticks(step),
+            true,
+            elapsed,
+        );
+    }
+    assert!((reverse.setpoint().as_degrees() - 13.0).abs() < 0.05);
+}

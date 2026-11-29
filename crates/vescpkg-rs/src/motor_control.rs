@@ -60,8 +60,8 @@ pub struct MotorControl {
     requested_current: Option<MotorCurrent>,
     parking_brake_active: bool,
     brake_timer_ticks: TimestampTicks,
-    tone_ticks: u8,
-    tone_counter: u8,
+    tone_ticks: u16,
+    tone_counter: u16,
     tone_high: bool,
     tone_intensity: MotorCurrent,
     click_transitions_remaining: u8,
@@ -90,7 +90,11 @@ impl MotorControl {
     ) {
         let half_period = sample_rate.as_hertz() / (2.0 * frequency.frequency().as_hertz());
         // Refloat's integer divider clamps a sub-tick half-period to one tick.
-        let ticks = crate::protocol_buffer::saturating_trunc_f32_to_u8(half_period).max(1);
+        let ticks = u16::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
+            half_period,
+        ))
+        .unwrap_or(u16::MAX)
+        .max(1);
         if ticks != self.tone_ticks {
             self.tone_ticks = ticks;
             self.tone_counter = ticks;
@@ -216,7 +220,7 @@ impl MotorControl {
 
     /// Override tone timing for saturation characterizations.
     #[cfg(feature = "test-support")]
-    pub fn set_tone_phase_for_test(&mut self, ticks: u8, counter: u8) {
+    pub fn set_tone_phase_for_test(&mut self, ticks: u16, counter: u16) {
         self.tone_ticks = ticks;
         self.tone_counter = counter;
     }
@@ -224,7 +228,7 @@ impl MotorControl {
     /// Return the tone counter for characterizations.
     #[cfg(feature = "test-support")]
     #[must_use]
-    pub const fn tone_counter_for_test(self) -> u8 {
+    pub const fn tone_counter_for_test(self) -> u16 {
         self.tone_counter
     }
 }

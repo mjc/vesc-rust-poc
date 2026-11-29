@@ -137,7 +137,7 @@ fn recorder_status_and_each_control_return_the_complete_cutoff_state() {
 }
 
 #[test]
-fn recorder_initial_rate_calculates_decimation_and_live_rate_only_changes_duration() {
+fn recorder_auto_decimation_tracks_live_rate_until_manually_overridden() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     state.initialize_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
 
@@ -152,7 +152,18 @@ fn recorder_initial_rate_calculates_decimation_and_live_rate_only_changes_durati
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
     );
-    assert_eq!(refreshed, [vec![101, 41, 1, 0b110, 20, 0, 100]]);
+    assert_eq!(refreshed, [vec![101, 41, 1, 0b110, 10, 0, 100]]);
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 7]),
+    );
+    state.refresh_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
+    let (_, manual) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    assert_eq!(manual, [vec![101, 41, 1, 0b110, 7, 0, 50]]);
 }
 
 #[test]

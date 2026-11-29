@@ -214,7 +214,7 @@ fn flywheel_start_calibrates_upright_attitude_and_applies_payload_overrides() {
     );
     assert_f32_eq!(
         state.serialized_config.duty_pushback_threshold().as_ratio(),
-        0.199
+        0.2
     );
 }
 
@@ -226,9 +226,8 @@ fn flywheel_uses_unserialized_command_values_like_float_out_boy_runtime() {
     ));
     assert!(state.handle_flywheel_packet(&flywheel_packet(&[0x81, 1, 20, 3, 20, 1])));
 
-    // C compares against the live `cfg[4] * 0.01f` value. Serializing that
-    // temporary value through float16 would truncate it to 0.199, but the
-    // flywheel control loop never performs that lossy round trip.
+    // C compares against the live `cfg[4] * 0.01f` value; rounding during
+    // scaled float16 serialization now also preserves `0.2` on read-back.
     assert_eq!(
         state.runtime_duty_pushback_threshold(),
         WireByte::new(20).scaled(0.01, 0.0, Ratio::from_ratio_const)
@@ -248,7 +247,7 @@ fn flywheel_uses_unserialized_command_values_like_float_out_boy_runtime() {
     );
     assert_f32_eq!(
         state.serialized_config.duty_pushback_threshold().as_ratio(),
-        0.199
+        0.2
     );
 }
 

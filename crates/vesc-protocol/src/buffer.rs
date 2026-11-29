@@ -76,10 +76,10 @@ impl<const N: usize> FixedBuffer<N> {
         self.push_u16(float16_auto_bits(value));
     }
 
-    /// Append a scaled, truncating, saturating signed 16-bit value.
+    /// Append a scaled, rounded, saturating signed 16-bit value.
     #[inline]
     pub fn push_scaled_i16(&mut self, value: f32, scale: f32) {
-        self.push_i16(saturating_trunc_f32_to_i16(value * scale));
+        self.push_i16(saturating_round_f32_to_i16(value * scale));
     }
 
     /// Return the physically stored prefix.
@@ -305,6 +305,36 @@ pub fn saturating_trunc_f32_to_i16(value: f32) -> i16 {
     }
 }
 
+/// Convert a float to a saturating, nearest-integer signed 16-bit integer
+/// (ties away from zero) without a runtime helper.
+#[must_use]
+pub fn saturating_round_f32_to_i16(value: f32) -> i16 {
+    if value.is_nan() {
+        return 0;
+    }
+    if value >= 32_767.5 {
+        return i16::MAX;
+    }
+    if value <= -32_767.5 {
+        return i16::MIN;
+    }
+
+    let abs = value.abs();
+    let truncated = saturating_trunc_f32_to_u32(abs);
+    let truncated_u16 = u16::try_from(truncated).unwrap_or(u16::MAX);
+    let rounded = if abs - f32::from(truncated_u16) >= 0.5 {
+        truncated_u16.saturating_add(1)
+    } else {
+        truncated_u16
+    };
+    let signed = i16::try_from(rounded).unwrap_or(i16::MAX);
+    if value.is_sign_negative() {
+        signed.saturating_neg()
+    } else {
+        signed
+    }
+}
+
 /// Keep the low 32 bits of a wrapping integer conversion.
 #[must_use]
 pub const fn truncating_u64_to_u32(value: u64) -> u32 {
@@ -322,8 +352,9 @@ pub const fn flag_if(condition: bool, mask: u8) -> u8 {
 mod tests {
     use super::{
         FixedBuffer, append_float32_auto, append_i16, append_i32, append_u32, flag_if,
-        float16_auto_bits, read_float32_auto, read_i32, read_u32, saturating_trunc_f32_to_i16,
-        saturating_trunc_f32_to_u8, saturating_trunc_f32_to_u32, truncating_u64_to_u32,
+        float16_auto_bits, read_float32_auto, read_i32, read_u32, saturating_round_f32_to_i16,
+        saturating_trunc_f32_to_i16, saturating_trunc_f32_to_u8, saturating_trunc_f32_to_u32,
+        truncating_u64_to_u32,
     };
 
     #[test]
@@ -350,7 +381,16 @@ mod tests {
         packet.push_float32_auto(1.4e-38);
         packet.push_i16(0x1234);
 
-        assert_eq!(packet.into_bytes(), [0xff, 0x85, 0, 0, 0, 0, 0x12, 0x34]);
+        assert_eq!(packet.into_bytes(), [0xff, 0x84, 0, 0, 0, 0, 0x12, 0x34]);
+
+        let mut rounded = FixedBuffer::<4>::new();
+        rounded.push_scaled_i16(0.59, 100.0);
+        rounded.push_scaled_i16(-0.55, 10.0);
+        assert_eq!(rounded.into_bytes(), [0x00, 0x3b, 0xff, 0xfa]);
+
+        assert_eq!(saturating_round_f32_to_i16(32_767.5), i16::MAX);
+        assert_eq!(saturating_round_f32_to_i16(-32_767.5), i16::MIN);
+        assert_eq!(saturating_round_f32_to_i16(f32::NAN), 0);
     }
 
     #[test]

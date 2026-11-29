@@ -218,9 +218,10 @@ fn evaluate_faults(
     let can_engage = matches!(
         input.ride_state.charging(),
         FloatOutBoyChargingState::NotCharging
-    ) && (matches!(footpad, FloatOutBoyFootpadState::Both)
-        || single_footpad && (dual_switch || simple_start)
-        || flywheel);
+    ) && state.imu_timeout.data_settled(system_time_ticks)
+        && (matches!(footpad, FloatOutBoyFootpadState::Both)
+            || single_footpad && (dual_switch || simple_start)
+            || flywheel);
     let half_erpm = faults.adc_half_erpm().rpm();
     let full_pending = !input.darkride_active && running && !footpad.is_pressed() && !flywheel;
     let switch_faults_disabled = faults.moving_faults_disabled()
@@ -487,6 +488,7 @@ fn evaluate_transition_phase(
     let ready_darkride = !startup_became_ready
         && run_state == FloatOutBoyRunState::Ready
         && ride_state.darkride() == FloatOutBoyDarkRideState::Active
+        && state.imu_timeout.data_settled(system_time_ticks)
         && balance_pitch.angle_degrees().abs() < pitch_tolerance
         && {
             // READY darkride either ignores roll during its initial grace or
@@ -494,7 +496,7 @@ fn evaluate_transition_phase(
             let within_grace = !state.disengage_ticks.older_than_secs(system_time_ticks, 1)
                 && !matches!(
                     ride_state.stop_condition(),
-                    FloatOutBoyStopCondition::ReverseStop
+                    FloatOutBoyStopCondition::ReverseStop | FloatOutBoyStopCondition::ImuTimeout
                 );
             let upside_down = (roll_abs - AngleDegrees::from_degrees(180.0)).abs() < roll_tolerance;
             within_grace || upside_down
@@ -550,6 +552,8 @@ fn evaluate_transition_phase(
     } else if transition.state_engaged {
         state.play_motor_click();
         state.engage_ticks.restart(system_time_ticks);
+        state.fault_switch_ticks.restart(system_time_ticks);
+        state.fault_switch_half_ticks.restart(system_time_ticks);
         state.trigger_data_recorder(true);
     }
     if run_state == FloatOutBoyRunState::Running && !transition.state_stopped {
@@ -1085,12 +1089,13 @@ pub(super) fn refresh(
     // C publishes the just-refreshed `imu.balance_pitch` through app-data;
     // normal mode comes from the balance filter at `third_party/float-out-boy/src/imu.c:35-41`,
     // while FLYWHEEL mirrors raw pitch at `third_party/float-out-boy/src/imu.c:56-58`.
+    let beep_reason = state.resolve_alert_beep_reason(phase.beep_reason);
     state.all_data_payloads = payloads
         .with_balance_pitch(phase.balance_pitch)
         .with_roll(phase.imu_roll)
         .with_pitch(phase.imu_pitch)
         .with_ride_state(phase.ride_state)
-        .with_beep_reason(phase.beep_reason);
+        .with_beep_reason(beep_reason);
     #[cfg(any(test, target_arch = "arm"))]
     return phase.ready_flywheel_stop;
     #[cfg(not(any(test, target_arch = "arm")))]

@@ -475,3 +475,30 @@ fn metadata_packet_response_sends_realtime_ids_directly() {
         ]
     );
 }
+
+#[test]
+fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    state
+        .alert_tracker
+        .set_imu_timeout(true, TimestampTicks::from_ticks(75));
+    let mut packet = Vec::new();
+
+    assert!(state.handle_packet_with_telemetry(
+        FirmwareTest::new().telemetry(),
+        &mut || TimestampTicks::from_ticks(75),
+        &mut |bytes| {
+            packet.extend_from_slice(bytes);
+            true
+        },
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::AlertsList.id(),
+        ],
+    ));
+
+    assert_eq!(
+        packet,
+        [101, 35, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 75, 2, 1, 0]
+    );
+}

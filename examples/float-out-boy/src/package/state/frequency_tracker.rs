@@ -29,6 +29,25 @@ impl Default for FrequencyTrackers {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BalanceFilterAccelSmoothing(pub(super) Ratio);
+
+impl Default for BalanceFilterAccelSmoothing {
+    fn default() -> Self {
+        Self(balance_filter_accel_smoothing(SampleRate::from_hertz(
+            620.0,
+        )))
+    }
+}
+
+pub(super) fn balance_filter_accel_smoothing(imu_frequency: SampleRate) -> Ratio {
+    Ratio::from_ratio(vescpkg_rs::ema_alpha(
+        Frequency::from_hertz(8.0),
+        imu_frequency,
+    ))
+    .unwrap_or(Ratio::FULL)
+}
+
 #[cfg(any(test, target_arch = "arm"))]
 pub(super) fn imu_start_frequency(configured: SampleRate) -> SampleRate {
     if configured.as_hertz() == 0.0 {

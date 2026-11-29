@@ -485,7 +485,8 @@ readonly property int sc_SensorHalf:3
 readonly property int sc_SensorFull:4
 readonly property int sc_ReverseStop:5
 readonly property int sc_Quickstop:6
-readonly property var stopConditionToString:new Map([[sc_None,""],[sc_Pitch,"Pitch"],[sc_Roll,"Roll"],[sc_SensorHalf,"Sensor Half"],[sc_SensorFull,"Sensor Full"],[sc_ReverseStop,"Reverse Stop"],[sc_Quickstop,"Quickstop"],])
+readonly property int sc_ImuTimeout:7
+readonly property var stopConditionToString:new Map([[sc_None,""],[sc_Pitch,"Pitch"],[sc_Roll,"Roll"],[sc_SensorHalf,"Sensor Half"],[sc_SensorFull,"Sensor Full"],[sc_ReverseStop,"Reverse Stop"],[sc_Quickstop,"Quickstop"],[sc_ImuTimeout,"IMU Timeout"],])
 property int stopCondition:sc_None
 property string stopConditionString:stopConditionToString.get(stopCondition)??"unknown (%1)".arg(stopCondition)
 property bool darkride:false
@@ -522,8 +523,9 @@ signal alertAdded(var alert)
 property Connections connections:Connections{target:state
 function onTimeReferenceChanged(){alerts.lastAlertsLogTicks=0;}}
 readonly property int alert_fwFault:1
-readonly property var alertData:new Map([[0,{"name":"None","severity":"WARNING",}],[alert_fwFault,{"name":"Fault","severity":"FATAL",}],])
-readonly property var severityColors:new Map([["FATAL",Utility.getAppHexColor("red")],["ERROR",Utility.getAppHexColor("orange")],["WARNING",Utility.getAppHexColor("lightText")],])
+readonly property int alert_imuTimeout:2
+readonly property var alertData:new Map([[0,{"name":"None","severity":"INFO",}],[alert_fwFault,{"name":"Fault","severity":"FATAL",}],[alert_imuTimeout,{"name":"IMU Timeout","severity":"ERROR",}],])
+readonly property var severityColors:new Map([["FATAL",Utility.getAppHexColor("red")],["ERROR",Utility.getAppHexColor("red")],["WARNING",Utility.getAppHexColor("orange")],["INFO",Utility.getAppHexColor("lightText")],])
 property Timer alertsListPollTimer:Timer{running:state.commsState===state.comms_Initialized
 repeat:true
 interval:500
@@ -531,7 +533,9 @@ triggeredOnStart:true
 onTriggered:{commands.sendAlertsList(alerts.lastAlertsLogTicks?alerts.lastAlertsLogTicks:undefined);}}
 function getActiveAlertData(alertId){if(alertId==alert_fwFault){var data=Object.assign({},alertData.get(alertId));data.name=data.name+": "+activeFwFaultName;return data;}else{return alertData.get(alertId);}}
 function getAlertLogData(alertId,data){return alertData.get(alertId);}
-function updateActiveAlerts(){if(activeAlertsMask&alert_fwFault){activeAlertHighlight=alert_fwFault;activeAlertCount=1;isFatalActive=true;activeAlerts=[alert_fwFault,];}else{activeAlertHighlight=0;activeAlertCount=0;isFatalActive=false;activeAlerts=[];}}
+function updateActiveAlerts(){var active=[];var highlight=0;var fatal=false;alertData.forEach(function(data,id){if(id===0||!(activeAlertsMask&(1<<(id-1)))){return;}
+active.push(id);if(!highlight||(data.severity==="FATAL"&&!fatal)){highlight=id;}
+if(data.severity==="FATAL"){fatal=true;}});activeAlertHighlight=highlight;activeAlertCount=active.length;isFatalActive=fatal;activeAlerts=active;}
 function receiveAlertsList(dv,ind){activeAlertsMask=dv.getUint32(ind);ind+=4;ind+=4;activeFwFaultCode=dv.getUint8(ind++);if(activeFwFaultCode>0){[activeFwFaultName,ind]=commands.getString(dv,ind);}else{activeFwFaultName="";}
 updateActiveAlerts();var count=dv.getUint8(ind++);var ids=[];for(var i=0;i<count;i++){var ticks=dv.getUint32(ind);ind+=4;var record={"ticks":ticks,"id":dv.getUint8(ind++),"active":dv.getUint8(ind++)&0x1,"code":dv.getUint8(ind++),};if(record.code>0){[record.text,ind]=commands.getString(dv,ind);}
 var realTime=state.ticksToMsSinceEpoch(ticks);if(realTime===undefined){break;}
