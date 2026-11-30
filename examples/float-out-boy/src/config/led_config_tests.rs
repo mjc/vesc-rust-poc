@@ -7,9 +7,7 @@ use crate::{
     },
 };
 
-use super::{
-    FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage, decode_led_config, validate_led_config,
-};
+use super::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 
 #[test]
 fn decodes_pinned_refloat_cutoff_default_led_config() {
@@ -18,10 +16,6 @@ fn decodes_pinned_refloat_cutoff_default_led_config() {
         .expect("generated default LED fields are valid");
 
     assert_eq!(hardware.mode, FloatOutBoyLedMode::Off);
-    assert_eq!(
-        super::FLOAT_OUT_BOY_DEFAULT_HARDWARE_LED_MODE,
-        hardware.mode
-    );
     assert_eq!(hardware.pin, FloatOutBoyLedPin::B7);
     assert_eq!(hardware.pin_config, FloatOutBoyLedPinConfig::PullupTo5v);
     assert_eq!(
@@ -93,21 +87,5 @@ fn serialized_image_rejects_out_of_range_refloat_led_enums() {
             FloatOutBoyConfigImage::from_serialized(&bytes).is_none(),
             "offset {offset}"
         );
-    }
-}
-
-#[test]
-fn led_validation_acceptance_matches_typed_decode_for_every_single_byte_mutation() {
-    for offset in 180..247 {
-        for value in u8::MIN..=u8::MAX {
-            let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-            bytes[offset] = value;
-
-            assert_eq!(
-                validate_led_config(&bytes).is_some(),
-                decode_led_config(&bytes).is_some(),
-                "different acceptance at offset {offset} for value {value}"
-            );
-        }
     }
 }

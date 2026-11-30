@@ -350,13 +350,14 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
             AngleDegrees::ZERO,
         ));
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-        );
-        assert!(state.serialized_config.editor().set_beeper_enabled(true));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(12.0)
+        ));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+            true
+        ));
         let requested = state.serialized_config;
         assert!(state.store_serialized_config(requested.as_bytes()));
         for _ in 0..240 {
@@ -430,12 +431,10 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         AngleDegrees::from_degrees(80.0),
         AngleDegrees::ZERO,
     ));
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(12.0)
+    ));
     let persisted = *state.serialized_config.as_bytes();
     assert!(state.store_serialized_config(&persisted));
     assert!(state.handle_packet_with_telemetry(
@@ -1039,12 +1038,10 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
             AngleDegrees::from_degrees(80.0),
             AngleDegrees::ZERO,
         ));
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-        );
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(12.0)
+        ));
         let requested = state.serialized_config;
         assert!(state.store_serialized_config(requested.as_bytes()));
         let persisted = state.serialized_config;

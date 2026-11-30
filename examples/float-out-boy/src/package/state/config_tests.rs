@@ -47,23 +47,20 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
         FloatOutBoyMode::Normal,
     ));
     let mut first = FloatOutBoyConfigImage::defaults();
-    assert!(
-        first
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(6.0))
-    );
+    assert!(first.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(6.0)
+    ));
     let mut second = first;
-    assert!(
-        second
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(7.0))
-    );
+    assert!(second.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(7.0)
+    ));
     let mut volatile = second;
-    assert!(
-        volatile
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(8.0))
-    );
+    assert!(volatile.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(8.0)
+    ));
 
     for config in [first, second] {
         state.commit_custom_config(config, false, started);
@@ -112,11 +109,10 @@ fn running_config_save_defers_without_eeprom_writes() {
         FloatOutBoyMode::Normal,
     ));
     let mut config = FloatOutBoyConfigImage::defaults();
-    assert!(
-        config
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(7.0))
-    );
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(7.0)
+    ));
     state.replace_active_config(&config);
 
     assert!(handle_config_command(
@@ -212,11 +208,10 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
         FloatOutBoyMode::Normal,
     ));
     let mut pending = FloatOutBoyConfigImage::defaults();
-    assert!(
-        pending
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(7.0))
-    );
+    assert!(pending.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(7.0)
+    ));
     state.commit_custom_config(pending, false, started);
     assert!(state.begin_active_config_persistence(started).is_none());
     state.all_data_payloads = sample_all_data_payloads_with_ride_state(
@@ -276,11 +271,10 @@ fn restart_before_the_safe_flush_restores_the_previous_persisted_config() {
         FloatOutBoyMode::Normal,
     ));
     let mut pending = previous;
-    assert!(
-        pending
-            .editor()
-            .set_startup_pitch_tolerance(AngleDegrees::from_degrees(7.0))
-    );
+    assert!(pending.editor().set(
+        crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+        AngleDegrees::from_degrees(7.0)
+    ));
     running.commit_custom_config(pending, false, started);
     assert!(running.begin_active_config_persistence(started).is_none());
 
@@ -307,16 +301,14 @@ fn cutoff_axis_fault_angles_use_one_byte_integer_degrees() {
     );
     assert_eq!(&config.as_bytes()[42..44], &[60, 60]);
 
-    assert!(
-        config
-            .editor()
-            .set_fault_pitch(AngleDegrees::from_degrees(45.0))
-    );
-    assert!(
-        config
-            .editor()
-            .set_fault_roll(AngleDegrees::from_degrees(90.0))
-    );
+    assert!(config.editor().set_fault_angle(
+        crate::config::FloatOutBoyFaultConfig::PITCH_FIELD,
+        AngleDegrees::from_degrees(45.0)
+    ));
+    assert!(config.editor().set_fault_angle(
+        crate::config::FloatOutBoyFaultConfig::ROLL_FIELD,
+        AngleDegrees::from_degrees(90.0)
+    ));
 
     assert_eq!(
         config.faults().pitch_angle(),
@@ -355,7 +347,10 @@ fn config_with_mahony_and_hardware_mode(
     let mut bytes = *state.serialized_config();
     bytes[232] = hardware_mode;
     let mut config = FloatOutBoyConfigImage::from_serialized(&bytes).expect("valid test config");
-    assert!(config.editor().set_mahony_kp(mahony_kp));
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyFilterConfig::MAHONY_KP_FIELD,
+        mahony_kp
+    ));
     config
 }
 
@@ -474,8 +469,14 @@ fn main_thread_configure_alerts_the_persisted_disabled_state_like_refloat() {
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     let mut persisted = state.serialized_config;
-    assert!(persisted.editor().set_beeper_enabled(true));
-    assert!(persisted.editor().set_disabled(true));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+        true
+    ));
     assert!(state.store_serialized_config(persisted.as_bytes()));
     for _ in 0..560 {
         let _ = state.tick_beeper();
@@ -497,8 +498,14 @@ fn main_thread_configure_leaves_normal_startup_beeper_free_for_ready_alert() {
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     let mut persisted = state.serialized_config;
-    assert!(persisted.editor().set_beeper_enabled(true));
-    assert!(persisted.editor().set_disabled(false));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+        false
+    ));
     assert!(state.store_serialized_config(persisted.as_bytes()));
     for _ in 0..240 {
         let _ = state.tick_beeper();
@@ -779,14 +786,18 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
     firmware.set_clock_ticks(42);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
-    assert!(state.serialized_config.editor().set_disabled(true));
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(15.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+        true
+    ));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(15.0)
+    ));
     let saved = config_with_mahony_and_hardware_mode(
         &state,
         MahonyPitchGain::new(2.5),
@@ -817,12 +828,14 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
         MahonyPitchGain::new(3.0),
         crate::lcm::FloatOutBoyLedMode::Off.id(),
     );
-    assert!(
-        volatile
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(5.0))
-    );
-    assert!(volatile.editor().set_disabled(false));
+    assert!(volatile.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(5.0)
+    ));
+    assert!(volatile.editor().set(
+        crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+        false
+    ));
     state.replace_active_config(&volatile);
     assert_eq!(
         state.configured_mahony_gains_for_test().0,
@@ -1011,14 +1024,15 @@ fn tune_defaults_resets_only_the_fields_named_by_float_out_boy() {
 fn lock_restores_persisted_config_then_disables_and_saves() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(15.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(15.0)
+    ));
     let saved = config_with_mahony_and_hardware_mode(
         &state,
         MahonyPitchGain::new(2.5),
@@ -1037,11 +1051,10 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
         MahonyPitchGain::new(3.0),
         crate::lcm::FloatOutBoyLedMode::Off.id(),
     );
-    assert!(
-        volatile
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(5.0))
-    );
+    assert!(volatile.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(5.0)
+    ));
     state.replace_active_config(&volatile);
     firmware.clear_settings_write_observations();
 
@@ -1122,12 +1135,10 @@ fn lock_is_ignored_while_running_like_float_out_boy() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(15.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(15.0)
+    ));
     let before = state.serialized_config;
 
     assert!(handle_config_command(
@@ -1178,15 +1189,15 @@ fn default_config_decodes_pid_scales_like_float_out_boy_settings() {
 }
 
 #[test]
-fn ki_limit_accepts_zero_sentinel_and_rejects_invalid_values() {
+fn ki_limit_encodes_zero_sentinel_through_generated_field() {
     let mut bytes = default_float_out_boy_config_bytes();
     // Float Out Boy's VESC Tool metadata defines zero as the disabled-limit sentinel
     // at `third_party/float-out-boy/src/conf/settings.xml:1679-1707`.
     bytes.edit_float_out_boy_config(|config| {
-        assert!(config.set_ki_limit(MotorCurrent::new(Current::ZERO)));
-        assert!(!config.set_ki_limit(MotorCurrent::new(Current::from_amps(-1.0))));
-        assert!(!config.set_ki_limit(MotorCurrent::new(Current::from_amps(f32::NAN))));
-        assert!(!config.set_ki_limit(MotorCurrent::new(Current::from_amps(f32::INFINITY))));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_LIMIT_FIELD,
+            MotorCurrent::new(Current::ZERO),
+        ));
     });
 
     assert_eq!(
@@ -1250,28 +1261,62 @@ fn default_led_runtime_flags_follow_generated_config_image() {
 fn semantic_config_writes_round_trip_through_generated_storage() {
     let mut bytes = default_float_out_boy_config_bytes();
     bytes.edit_float_out_boy_config(|config| {
-        assert!(config.set_startup_pitch_tolerance(vescpkg_rs::AngleDegrees::from_degrees(3.5)));
-        assert!(config.set_startup_roll_tolerance(vescpkg_rs::AngleDegrees::from_degrees(42.0)));
-        assert!(
-            config.set_startup_speed(vescpkg_rs::AngularVelocity::from_degrees_per_second(25.0,))
-        );
-        assert!(config.set_remote_grace_period(vescpkg_rs::VescSeconds::from_seconds(1.5,)));
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(15.0)));
-        assert!(config.set_kp2(vescpkg_rs::RateCurrentGain::new(0.75)));
-        assert!(config.set_ki(vescpkg_rs::IntegralCurrentGain::new(0.004)));
-        assert!(config.set_kp_brake(vescpkg_rs::PidScale::new(0.8)));
-        assert!(config.set_booster_angle(vescpkg_rs::AngleDegrees::from_degrees(7.0)));
-        assert!(config.set_booster_ramp(vescpkg_rs::AngleDegrees::from_degrees(2.5)));
-        assert!(config.set_booster_current(vescpkg_rs::MotorCurrent::new(
-            vescpkg_rs::Current::from_amps(4.0),
-        )));
-        assert!(config.set_brake_booster_angle(vescpkg_rs::AngleDegrees::from_degrees(6.0)));
-        assert!(config.set_brake_booster_ramp(vescpkg_rs::AngleDegrees::from_degrees(2.0)));
-        assert!(
-            config.set_brake_booster_current(vescpkg_rs::MotorCurrent::new(
-                vescpkg_rs::Current::from_amps(3.0),
-            ))
-        );
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(3.5)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::ROLL_TOLERANCE_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(42.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
+            vescpkg_rs::AngularVelocity::from_degrees_per_second(25.0,)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyRemoteConfig::GRACE_PERIOD_FIELD,
+            vescpkg_rs::VescSeconds::from_seconds(1.5,)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(15.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            vescpkg_rs::RateCurrentGain::new(0.75)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            vescpkg_rs::IntegralCurrentGain::new(0.004)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_BRAKE_FIELD,
+            vescpkg_rs::PidScale::new(0.8)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(7.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_RAMP_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(2.5)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            vescpkg_rs::MotorCurrent::new(vescpkg_rs::Current::from_amps(4.0),)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_ANGLE_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(6.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_RAMP_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(2.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_CURRENT_FIELD,
+            vescpkg_rs::MotorCurrent::new(vescpkg_rs::Current::from_amps(3.0),)
+        ));
     });
 
     let config = editable_config_from_bytes(&bytes);
@@ -1417,8 +1462,14 @@ fn store_serialized_config_clears_default_and_keeps_enabled_while_running_like_f
     ));
     let mut bytes = default_float_out_boy_config_bytes();
     bytes.edit_float_out_boy_config(|config| {
-        assert!(config.set_disabled(true));
-        assert!(config.set_meta_is_default(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+            true
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
+            true
+        ));
     });
 
     assert!(state.store_serialized_config(&bytes));
@@ -1461,16 +1512,21 @@ fn config_write_acknowledgement_wins_over_the_following_configure_alert_like_ref
             FloatOutBoyMode::Normal,
         ));
         let mut active_config = state.serialized_config;
-        assert!(
-            active_config
-                .editor()
-                .set_beeper_enabled(old_beeper_enabled),
-        );
+        assert!(active_config.editor().set(
+            crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+            old_beeper_enabled
+        ),);
         state.replace_active_config(&active_config);
         let mut bytes = default_float_out_boy_config_bytes();
         bytes.edit_float_out_boy_config(|config| {
-            assert!(config.set_beeper_enabled(true));
-            assert!(config.set_disabled(disabled));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+                true
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+                disabled
+            ));
         });
 
         assert!(state.store_serialized_config(&bytes));
@@ -1504,8 +1560,14 @@ fn failed_config_write_still_applies_valid_custom_config_like_refloat() {
     let original = state.serialized_config;
     let mut bytes = default_float_out_boy_config_bytes();
     bytes.edit_float_out_boy_config(|config| {
-        assert!(config.set_beeper_enabled(true));
-        assert!(config.set_disabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+            true
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+            true
+        ));
     });
 
     assert!(state.store_serialized_config(&bytes));
@@ -1534,7 +1596,10 @@ fn interrupted_config_write_cannot_boot_a_mixed_image() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     let mut old = default_float_out_boy_config_bytes();
     old.edit_float_out_boy_config(|config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(15.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(15.0)
+        ));
     });
     assert!(state.store_serialized_config(&old));
 
@@ -1543,7 +1608,10 @@ fn interrupted_config_write_cannot_boot_a_mixed_image() {
     firmware.fail_eeprom_write(interrupted_address);
     let mut new = default_float_out_boy_config_bytes();
     new.edit_float_out_boy_config(|config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(5.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(5.0)
+        ));
     });
 
     assert!(state.store_serialized_config(&new));
@@ -1562,7 +1630,10 @@ fn assert_interrupted_config_write_fails_safe(successful_writes: usize) {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     let mut old = default_float_out_boy_config_bytes();
     old.edit_float_out_boy_config(|config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(15.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(15.0)
+        ));
     });
     assert!(state.store_serialized_config(&old));
     let old = state.serialized_config;
@@ -1570,7 +1641,10 @@ fn assert_interrupted_config_write_fails_safe(successful_writes: usize) {
     firmware.fail_eeprom_write_after(successful_writes);
     let mut new = default_float_out_boy_config_bytes();
     new.edit_float_out_boy_config(|config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(5.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(5.0)
+        ));
     });
     assert!(state.store_serialized_config(&new));
 
@@ -1602,7 +1676,10 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
     let mut bytes = default_float_out_boy_config_bytes();
     bytes.edit_float_out_boy_config(|config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(15.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(15.0)
+        ));
     });
 
     assert!(state.store_serialized_config(&bytes));

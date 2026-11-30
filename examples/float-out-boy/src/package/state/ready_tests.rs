@@ -95,8 +95,14 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
-        assert!(config.set_startup_roll_tolerance(AngleDegrees::from_degrees(45.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::ROLL_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(45.0)
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -141,7 +147,10 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
     edit_config(&mut state, |config| {
-        assert!(config.set_pushstart_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PUSHSTART_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -184,8 +193,14 @@ fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
     edit_config(&mut state, |config| {
-        assert!(config.set_pushstart_enabled(true));
-        assert!(config.set_reversestop_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PUSHSTART_FIELD,
+            true
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -443,7 +458,10 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_dual_switch(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -554,7 +572,10 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_simplestart_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(

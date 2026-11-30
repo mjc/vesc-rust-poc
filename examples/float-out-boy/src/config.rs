@@ -14,7 +14,6 @@ use crate::{
         FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
     },
 };
-use vescpkg_rs::CustomConfigResetField;
 use vescpkg_rs::CustomConfigVoltageField;
 pub(crate) use vescpkg_rs::ParkingBrakeMode as FloatOutBoyParkingBrakeMode;
 use vescpkg_rs::prelude::{
@@ -63,36 +62,15 @@ pub(crate) const FLOAT_OUT_BOY_CONFIG_LEN: usize = FLOAT_OUT_BOY_DEFAULT_CONFIG.
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE: SampleRate = SampleRate::from_hertz(500.0);
 #[cfg(test)]
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_LOOP_TIME_US: u32 = 2_000;
-pub(crate) const FLOAT_OUT_BOY_DEFAULT_LIGHTS_OFF_WHEN_LIFTED: bool =
-    FLOAT_OUT_BOY_DEFAULT_CONFIG[184] != 0;
-
-const fn default_hardware_led_mode() -> FloatOutBoyLedMode {
-    match FLOAT_OUT_BOY_DEFAULT_CONFIG[232] {
-        1 => FloatOutBoyLedMode::Internal,
-        2 => FloatOutBoyLedMode::External,
-        3 => FloatOutBoyLedMode::Both,
-        _ => FloatOutBoyLedMode::Off,
-    }
-}
-
-pub(crate) const FLOAT_OUT_BOY_DEFAULT_HARDWARE_LED_MODE: FloatOutBoyLedMode =
-    default_hardware_led_mode();
-pub(crate) const FLOAT_OUT_BOY_DEFAULT_BEEPER_ENABLED: bool =
-    FLOAT_OUT_BOY_DEFAULT_CONFIG[248] != 0;
+#[cfg(test)]
+pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_PERIOD: VescSeconds =
+    VescSeconds::from_seconds(1.0 / 500.0);
 
 fn is_tune_default_byte(index: usize) -> bool {
     matches!(
         index,
         4..=17 | 24..=27 | 87..=94 | 97..=98 | 108..=117 | 119..=134 | 143..=179 | 248
     )
-}
-
-#[cfg(test)]
-fn generated_field<T: Default>(value: Option<T>) -> T {
-    // Generated offsets should always fit the fixed-size configuration image.
-    // If the generated layout and image ever disagree, use the field type's
-    // inert value instead of panicking inside the embedded control loop.
-    value.unwrap_or_default()
 }
 
 macro_rules! config_views {
@@ -104,22 +82,6 @@ macro_rules! config_views {
         )+
     };
 }
-
-#[cfg(test)]
-macro_rules! generated_config_setters {
-    ($(
-        $(#[$attribute:meta])*
-        $setter:ident($argument:ident: $value_type:ty) => $config:ident::$field:ident;
-    )*) => {$(
-        $(#[$attribute])*
-        pub(crate) fn $setter(&mut self, $argument: $value_type) -> bool {
-            $config::$field.write(self, $argument).is_some()
-        }
-    )*};
-}
-
-#[cfg(test)]
-mod generated_field_tests;
 
 #[cfg(test)]
 mod led_config_tests;
@@ -168,7 +130,6 @@ impl FloatOutBoyConfigImage {
         BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 248;
         LEDS_ON_FIELD: CustomConfigFlagField => leds_enabled -> bool, offset: 180;
         LEDS_HEADLIGHTS_ON_FIELD: CustomConfigFlagField => headlights_enabled -> bool, offset: 181;
-        #[cfg(test)]
         LEDS_LIGHTS_OFF_WHEN_LIFTED_FIELD: CustomConfigFlagField => lights_off_when_lifted -> bool, offset: 184;
         INPUT_TILT_REMOTE_TYPE_FIELD: CustomConfigWireByteField => input_tilt_remote_type -> u8, offset: 99, map: WireByte::as_u8;
         INPUT_TILT_INVERT_FIELD: CustomConfigFlagField => input_tilt_inverted -> bool, offset: 102;
@@ -196,11 +157,9 @@ impl FloatOutBoyConfigImage {
         // successfully deserialized Float Out Boy config images at
         // `third_party/float-out-boy/src/main.c:1178-1185` and
         // `third_party/float-out-boy/src/main.c:2368-2386`.
-        let bytes = <&[u8; FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes).ok()?;
-        if !bytes.starts_with(&FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES) {
-            return None;
-        }
-        Self::has_valid_semantics(bytes).then(|| Self(CustomConfigImage::new(*bytes)))
+        let image =
+            CustomConfigImage::from_serialized(bytes, FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES)?;
+        Self::has_valid_semantics(image.as_bytes()).then_some(Self(image))
     }
 
     fn has_valid_semantics(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> bool {
@@ -242,23 +201,9 @@ impl FloatOutBoyConfigImage {
         startup => FloatOutBoyStartupConfig;
         motor_control => FloatOutBoyMotorControlConfig;
         metadata => FloatOutBoyMetadataConfig;
-    }
-
-    pub(crate) const fn remote(&self) -> FloatOutBoyRemoteConfig<'_> {
-        FloatOutBoyRemoteConfig(self)
-    }
-
-    config_views! {
+        remote => FloatOutBoyRemoteConfig;
         bms => FloatOutBoyBmsConfig;
         haptic => FloatOutBoyHapticConfig;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_haptic_current_threshold(&mut self, threshold: Ratio) -> bool {
-        let mut editor = self.editor();
-        FloatOutBoyHapticConfig::CURRENT_THRESHOLD_FIELD
-            .write(&mut editor, threshold)
-            .is_some()
     }
 
     pub(crate) fn balance_loop_config(&self) -> LoopConfig {
@@ -350,6 +295,9 @@ fn decode_led_config(
     (cursor.offset() == 247).then_some((hardware, leds))
 }
 
+// Validate LED enums and scaled ratios directly from `bytes` rather than calling
+// `decode_led_config`, keeping the decoded LED structs off the 1536-byte ARM
+// app-data callback stack budget.
 fn validate_led_config(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Option<()> {
     validate_led_enums::<FloatOutBoyLedTransition>(bytes, &[182, 183])?;
     validate_led_enums::<FloatOutBoyLedAnimationMode>(bytes, &[186, 193, 200, 207, 225])?;
@@ -436,23 +384,15 @@ impl<'a> FloatOutBoyConfigEditor<'a> {
         let _ = self.set(FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD, false);
     }
 
-    pub(crate) fn set_fault_pitch(&mut self, angle: AngleDegrees) -> bool {
+    pub(crate) fn set_fault_angle(
+        &mut self,
+        field: CustomConfigWireByteField,
+        angle: AngleDegrees,
+    ) -> bool {
         self.set(
-            FloatOutBoyFaultConfig::PITCH_FIELD,
+            field,
             WireByte::new(crate::wire::saturating_trunc_f32_to_u8(angle.as_degrees())),
         )
-    }
-
-    pub(crate) fn set_fault_roll(&mut self, angle: AngleDegrees) -> bool {
-        self.set(
-            FloatOutBoyFaultConfig::ROLL_FIELD,
-            WireByte::new(crate::wire::saturating_trunc_f32_to_u8(angle.as_degrees())),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_meta_is_default(&mut self, is_default: bool) -> bool {
-        self.set(FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD, is_default)
     }
 
     pub(crate) fn keep_enabled_while_running(&mut self) {
@@ -460,109 +400,6 @@ impl<'a> FloatOutBoyConfigEditor<'a> {
         // RUNNING at `third_party/float-out-boy/src/main.c:2370-2373`.
         let _ = self.set(FloatOutBoyMetadataConfig::DISABLED_FIELD, false);
     }
-}
-
-#[cfg(test)]
-impl FloatOutBoyConfigEditor<'_> {
-    pub(crate) fn set_ki_limit(&mut self, current: MotorCurrent) -> bool {
-        if !current.is_finite() || current.is_negative() {
-            return false;
-        }
-        self.set(FloatOutBoyBalanceConfig::KI_LIMIT_FIELD, current)
-    }
-
-    generated_config_setters! {
-        set_disabled(disabled: bool) => FloatOutBoyMetadataConfig::DISABLED_FIELD;
-        set_beeper_enabled(enabled: bool) => FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD;
-    }
-
-    generated_config_setters! { set_startup_pitch_tolerance(angle: AngleDegrees) => FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD; }
-
-    generated_config_setters! { set_startup_roll_tolerance(angle: AngleDegrees) => FloatOutBoyStartupConfig::ROLL_TOLERANCE_FIELD; }
-
-    generated_config_setters! { set_startup_speed(speed: AngularVelocity) => FloatOutBoyStartupConfig::SPEED_FIELD; }
-
-    generated_config_setters! {
-        set_pushstart_enabled(enabled: bool) => FloatOutBoyStartupConfig::PUSHSTART_FIELD;
-        set_simplestart_enabled(enabled: bool) => FloatOutBoyStartupConfig::SIMPLESTART_FIELD;
-        set_reversestop_enabled(enabled: bool) => FloatOutBoyFaultConfig::REVERSESTOP_FIELD;
-        set_darkride_enabled(enabled: bool) => FloatOutBoyFaultConfig::DARKRIDE_FIELD;
-        set_dual_switch(enabled: bool) => FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD;
-    }
-
-    #[cfg(test)]
-    generated_config_setters! { set_remote_grace_period(duration: VescSeconds) => FloatOutBoyRemoteConfig::GRACE_PERIOD_FIELD; }
-
-    generated_config_setters! {
-        set_kp(kp: AngleCurrentGain) => FloatOutBoyBalanceConfig::KP_FIELD;
-        set_kp2(kp2: RateCurrentGain) => FloatOutBoyBalanceConfig::KP2_FIELD;
-        set_ki(ki: IntegralCurrentGain) => FloatOutBoyBalanceConfig::KI_FIELD;
-        set_kp_brake(scale: PidScale) => FloatOutBoyBalanceConfig::KP_BRAKE_FIELD;
-    }
-
-    generated_config_setters! { set_mahony_kp(gain: MahonyPitchGain) => FloatOutBoyFilterConfig::MAHONY_KP_FIELD; }
-
-    #[cfg(test)]
-    generated_config_setters! { set_speed_pushback_threshold(speed: vescpkg_rs::WireByte) => FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD; }
-
-    generated_config_setters! { set_dirty_landings_enabled(enabled: bool) => FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD; }
-
-    generated_config_setters! { set_startup_click_current(current: vescpkg_rs::WireByte) => FloatOutBoyStartupConfig::CLICK_CURRENT_FIELD; }
-
-    generated_config_setters! { set_tiltback_constant(angle: AngleDegrees) => FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD; }
-
-    generated_config_setters! { set_tiltback_constant_erpm(erpm: ElectricalSpeed) => FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD; }
-
-    generated_config_setters! { set_tiltback_variable(rate: PidScale) => FloatOutBoyConfigImage::TILTBACK_VARIABLE_RATE_FIELD; }
-
-    generated_config_setters! { set_tiltback_variable_max(angle: AngleDegrees) => FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD; }
-
-    generated_config_setters! { set_tiltback_variable_erpm(erpm: ElectricalSpeed) => FloatOutBoyConfigImage::TILTBACK_VARIABLE_ERPM_FIELD; }
-
-    generated_config_setters! { set_nose_angling_speed(speed: AngularVelocity) => FloatOutBoyConfigImage::NOSE_ANGLING_SPEED_FIELD; }
-
-    generated_config_setters! { set_input_tilt_remote_type(remote: vescpkg_rs::WireByte) => FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD; }
-
-    generated_config_setters! { set_input_tilt_angle_limit(angle: AngleDegrees) => FloatOutBoyConfigImage::INPUT_TILT_ANGLE_LIMIT_FIELD; }
-
-    #[cfg(test)]
-    generated_config_setters! { set_input_tilt_inverted(inverted: bool) => FloatOutBoyConfigImage::INPUT_TILT_INVERT_FIELD; }
-
-    #[cfg(test)]
-    generated_config_setters! { set_input_tilt_deadband(deadband: Ratio) => FloatOutBoyConfigImage::INPUT_TILT_DEADBAND_FIELD; }
-
-    generated_config_setters! {
-        set_booster_angle(angle: AngleDegrees) => FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD;
-        set_booster_ramp(angle: AngleDegrees) => FloatOutBoyBalanceConfig::BOOSTER_RAMP_FIELD;
-        set_booster_current(current: MotorCurrent) => FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD;
-        set_brake_booster_angle(angle: AngleDegrees) => FloatOutBoyBalanceConfig::BRAKE_BOOSTER_ANGLE_FIELD;
-        set_brake_booster_ramp(angle: AngleDegrees) => FloatOutBoyBalanceConfig::BRAKE_BOOSTER_RAMP_FIELD;
-        set_brake_booster_current(current: MotorCurrent) => FloatOutBoyBalanceConfig::BRAKE_BOOSTER_CURRENT_FIELD;
-        set_torque_tilt_start_current(current: MotorCurrent) => FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD;
-        set_torque_tilt_angle_limit(angle: AngleDegrees) => FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD;
-        set_torque_tilt_on_speed_limit(speed: AngularVelocity) => FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD;
-        set_torque_tilt_off_speed_limit(speed: AngularVelocity) => FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD;
-        set_torque_tilt_strength(strength: PidScale) => FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD;
-        set_torque_tilt_regen_strength(strength: PidScale) => FloatOutBoyBalanceConfig::TORQUE_TILT_REGEN_STRENGTH_FIELD;
-        set_turn_tilt_strength(strength: PidScale) => FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD;
-        set_turn_tilt_angle_limit(angle: AngleDegrees) => FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD;
-        set_turn_tilt_start_erpm(speed: ElectricalSpeed) => FloatOutBoyBalanceConfig::TURN_TILT_START_ERPM_FIELD;
-        set_atr_strength_up(strength: PidScale) => FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD;
-        set_atr_strength_down(strength: PidScale) => FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD;
-        set_atr_threshold_up(angle: AngleDegrees) => FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD;
-        set_atr_threshold_down(angle: AngleDegrees) => FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD;
-        set_atr_speed_boost(strength: PidScale) => FloatOutBoyBalanceConfig::ATR_SPEED_BOOST_FIELD;
-        set_atr_angle_limit(angle: AngleDegrees) => FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD;
-        set_atr_on_speed_limit(speed: AngularVelocity) => FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD;
-        set_atr_off_speed_limit(speed: AngularVelocity) => FloatOutBoyBalanceConfig::ATR_FILTER_OFF_SPEED_LIMIT_FIELD;
-        set_atr_amps_accel_ratio(ratio: PidScale) => FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD;
-        set_atr_amps_decel_ratio(ratio: PidScale) => FloatOutBoyBalanceConfig::ATR_AMPS_DECEL_RATIO_FIELD;
-        set_brake_tilt_strength(strength: PidScale) => FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD;
-        set_brake_tilt_lingering(lingering: PidScale) => FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD;
-    }
-
-    #[cfg(test)]
-    generated_config_setters! { set_atr_filter_time_constant(duration: VescSeconds) => FloatOutBoyBalanceConfig::ATR_FILTER_TIME_CONSTANT_FIELD; }
 }
 
 // Upstream defines `disabled` in `third_party/float-out-boy/src/conf/settings.xml:3890-3902`;
@@ -575,19 +412,7 @@ vescpkg_rs::generated_custom_config_view! {
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
         DISABLED_FIELD: CustomConfigFlagField => disabled -> bool, offset: 249;
-    }
-}
-
-impl FloatOutBoyMetadataConfig<'_> {
-    const IS_DEFAULT_FIELD: CustomConfigFlagField = vescpkg_rs::generated_custom_config_field!(
-        CustomConfigFlagField,
-        len: FLOAT_OUT_BOY_CONFIG_LEN,
-        offset: 281
-    );
-
-    #[cfg(test)]
-    pub(crate) fn is_default(self) -> bool {
-        generated_field(Self::IS_DEFAULT_FIELD.read(self.0))
+        IS_DEFAULT_FIELD: CustomConfigFlagField => is_default -> bool, offset: 281;
     }
 }
 
@@ -686,14 +511,6 @@ vescpkg_rs::generated_custom_config_view! {
     }
 }
 
-impl FloatOutBoyStartupConfig<'_> {
-    #[cfg(test)]
-    pub(crate) fn sample_rate(self) -> SampleRate {
-        let _ = self;
-        FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE
-    }
-}
-
 // Upstream serializes balance tuning fields in
 // `third_party/float-out-boy/src/conf/settings.xml:3916-3923,3975-3984`.
 vescpkg_rs::generated_custom_config_view! {
@@ -751,7 +568,8 @@ vescpkg_rs::generated_custom_config_view! {
 
 impl FloatOutBoyBalanceConfig<'_> {
     pub(crate) fn turn_tilt_erpm_boost(self) -> u16 {
-        u16::from_be_bytes([self.0.as_bytes()[151], self.0.as_bytes()[152]])
+        let bytes = self.0.as_bytes();
+        u16::from_be_bytes([bytes[151], bytes[152]])
     }
 
     pub(crate) fn torque_tilt_filter(
@@ -791,14 +609,3 @@ vescpkg_rs::generated_custom_config_view! {
         GRACE_PERIOD_FIELD: CustomConfigScaledField<VescSeconds> => grace_period -> VescSeconds, offset: 106, scale: 10.0;
     }
 }
-
-// Upstream HANDTEST temporarily disables tune modifiers at
-// `third_party/float-out-boy/src/main.c:1431-1444`; these offsets follow the
-// generated serialized field order in `third_party/float-out-boy/src/conf/settings.xml:3943-3961`.
-const TILTBACK_CONSTANT_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 87);
-const TILTBACK_VARIABLE_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 91);
-const TORQUE_TILT_STRENGTH_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 139);
-const TORQUE_TILT_REGEN_STRENGTH_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 141);
-const TURN_TILT_STRENGTH_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 143);
-const ATR_STRENGTH_UP_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 156);
-const ATR_STRENGTH_DOWN_FIELD: CustomConfigResetField = vescpkg_rs::generated_custom_config_field!(CustomConfigResetField, len: FLOAT_OUT_BOY_CONFIG_LEN, offset: 158);

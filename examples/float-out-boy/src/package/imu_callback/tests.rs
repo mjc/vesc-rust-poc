@@ -21,10 +21,22 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
         FloatOutBoyMode::Normal,
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_kp(AngleCurrentGain::new(10.0)));
-        assert!(config.set_kp2(RateCurrentGain::new(0.0)));
-        assert!(config.set_ki(IntegralCurrentGain::new(0.0)));
-        assert!(config.set_booster_current(MotorCurrent::new(Current::ZERO)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            AngleCurrentGain::new(10.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            RateCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            IntegralCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(telemetry.telemetry());

@@ -274,13 +274,7 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) fn runtime_duty_pushback_step(&self) -> AngleDegrees {
-        self.runtime_duty_pushback_step_elapsed(
-            self.serialized_config
-                .startup()
-                .sample_rate()
-                .sample_period()
-                .unwrap_or(VescSeconds::ZERO),
-        )
+        self.runtime_duty_pushback_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
     pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> AngleDegrees {
@@ -293,13 +287,7 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) fn runtime_tiltback_return_step(&self) -> AngleDegrees {
-        self.runtime_tiltback_return_step_elapsed(
-            self.serialized_config
-                .startup()
-                .sample_rate()
-                .sample_period()
-                .unwrap_or(VescSeconds::ZERO),
-        )
+        self.runtime_tiltback_return_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
     pub(super) fn runtime_tiltback_return_step_elapsed(

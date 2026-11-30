@@ -193,7 +193,10 @@ fn handtest_stops_an_active_haptic_tone() {
 fn configured_current_saturation_starts_the_continuous_warning() {
     let firmware = FirmwareTest::new();
     let mut config = FloatOutBoyConfigImage::defaults();
-    assert!(config.set_haptic_current_threshold(Ratio::from_ratio_const(0.8)));
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyHapticConfig::CURRENT_THRESHOLD_FIELD,
+        Ratio::from_ratio_const(0.8),
+    ));
     let mut haptic = HapticFeedbackState::new();
     let mut motor_control = FloatOutBoyMotorControl::new();
     let mut input = duty_input();

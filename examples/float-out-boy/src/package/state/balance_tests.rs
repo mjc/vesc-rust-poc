@@ -23,8 +23,8 @@ fn ema_alpha(cutoff_hertz: f32, sample_rate: SampleRate) -> f32 {
     omega - 0.5 * omega * omega
 }
 
-fn configured_sample_rate(state: &FloatOutBoyPackageState) -> SampleRate {
-    state.serialized_config.startup().sample_rate()
+fn configured_sample_rate(_state: &FloatOutBoyPackageState) -> SampleRate {
+    crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE
 }
 
 fn integral_current_amps(state: &FloatOutBoyPackageState) -> f32 {
@@ -79,12 +79,30 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(10.0)));
-        assert!(config.set_kp2(vescpkg_rs::RateCurrentGain::new(0.0)));
-        assert!(config.set_ki(vescpkg_rs::IntegralCurrentGain::new(0.0)));
-        assert!(config.set_kp_brake(vescpkg_rs::PidScale::new(1.0)));
-        assert!(config.set_booster_angle(AngleDegrees::from_degrees(100.0)));
-        assert!(config.set_booster_current(MotorCurrent::new(Current::ZERO)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(10.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            vescpkg_rs::RateCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            vescpkg_rs::IntegralCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_BRAKE_FIELD,
+            vescpkg_rs::PidScale::new(1.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
+            AngleDegrees::from_degrees(100.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
 
@@ -160,9 +178,18 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_kp(AngleCurrentGain::new(0.0)));
-        assert!(config.set_kp2(RateCurrentGain::new(0.0)));
-        assert!(config.set_ki(IntegralCurrentGain::new(0.1)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            AngleCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            RateCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            IntegralCurrentGain::new(0.1)
+        ));
     });
     assert!(tick_realtime_data(&mut state, &telemetry, 0));
     assert!(state.apply_requested_motor_current(bindings));
@@ -251,7 +278,10 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_kp(vescpkg_rs::AngleCurrentGain::new(0.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(0.0)
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -485,7 +515,10 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(2.0)));
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_speed(AngularVelocity::from_degrees_per_second(50.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
+            AngularVelocity::from_degrees_per_second(50.0)
+        ));
     });
     (telemetry, state)
 }
@@ -608,7 +641,10 @@ fn app_data_input_tilt_changes_final_motor_current_with_source_cadence() {
             SignedRatio::from_ratio_const(0.5),
         ));
     edit_config(&mut state, |config| {
-        assert!(config.set_input_tilt_angle_limit(AngleDegrees::from_degrees(10.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(10.0)
+        ));
     });
 
     assert!(tick_realtime_data(&mut state, &telemetry, 0));

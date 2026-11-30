@@ -61,9 +61,10 @@ pub(super) struct LcmState {
 
 impl Default for LcmState {
     fn default() -> Self {
+        let defaults = crate::config::FloatOutBoyConfigImage::defaults();
         Self::new(
-            crate::config::FLOAT_OUT_BOY_DEFAULT_HARDWARE_LED_MODE,
-            crate::config::FLOAT_OUT_BOY_DEFAULT_LIGHTS_OFF_WHEN_LIFTED,
+            defaults.hardware_led_mode(),
+            defaults.lights_off_when_lifted(),
         )
     }
 }

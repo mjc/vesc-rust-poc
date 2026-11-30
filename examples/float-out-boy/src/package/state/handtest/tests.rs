@@ -146,8 +146,14 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
         FloatOutBoyMode::Normal,
     ));
     let mut persisted = editable_config_from_state(&state);
-    assert!(persisted.editor().set_kp(AngleCurrentGain::new(1.2)));
-    assert!(persisted.editor().set_beeper_enabled(true));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        AngleCurrentGain::new(1.2)
+    ));
+    assert!(persisted.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     let persisted = *persisted.as_bytes();
     assert!(state.store_serialized_config(&persisted));
     for _ in 0..240 {
@@ -155,7 +161,10 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     }
 
     let mut volatile = editable_config_from_state(&state);
-    assert!(volatile.editor().set_kp(AngleCurrentGain::new(-9.0)));
+    assert!(volatile.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        AngleCurrentGain::new(-9.0)
+    ));
     state.replace_serialized_config_for_test(&volatile);
 
     assert!(state.handle_handtest_packet(&[
@@ -227,11 +236,10 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.0)));
     let mut config = editable_config_from_state(&state);
-    assert!(
-        config
-            .editor()
-            .set_startup_speed(AngularVelocity::from_degrees_per_second(50.0))
-    );
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
+        AngularVelocity::from_degrees_per_second(50.0)
+    ));
     state.replace_serialized_config_for_test(&config);
 
     assert!(tick_float_out_boy_state_and_handle_packet(

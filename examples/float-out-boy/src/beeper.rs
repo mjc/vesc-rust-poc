@@ -36,7 +36,7 @@ pub(crate) struct FloatOutBoyBeeper {
 
 impl Default for FloatOutBoyBeeper {
     fn default() -> Self {
-        Self::new(crate::config::FLOAT_OUT_BOY_DEFAULT_BEEPER_ENABLED)
+        Self::new(crate::config::FloatOutBoyConfigImage::defaults().beeper_enabled())
     }
 }
 

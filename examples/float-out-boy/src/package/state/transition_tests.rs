@@ -107,8 +107,14 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
         let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
         state.initialize_time_epochs(TimestampTicks::from_ticks(0));
         edit_config(&mut state, |config| {
-            assert!(config.set_simplestart_enabled(true));
-            assert!(config.set_dual_switch(false));
+            assert!(config.set(
+                crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
+                true
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD,
+                false
+            ));
         });
 
         assert!(tick_float_out_boy_state_and_handle_packet(
@@ -215,7 +221,7 @@ fn running_darkride_activates_and_clears_with_float_out_boy_roll_hysteresis() {
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     edit_config(&mut state, |config| {
-        assert!(config.set_darkride_enabled(true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
     let packet = [
         crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -591,7 +597,7 @@ fn app_data_running_darkride_enabled_high_roll_stops_like_float_out_boy_fault_ch
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_darkride_enabled(true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -653,8 +659,14 @@ fn full_switch_stopped_state_with_pitch(
     telemetry.set_imu_attitude(AngleRadians::ZERO, pitch, AngleRadians::ZERO);
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
-        assert!(config.set_dirty_landings_enabled(dirty_landings_enabled));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            dirty_landings_enabled
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -793,7 +805,10 @@ fn dirty_landing_window_uses_current_config_instead_of_refloat_stale_cache() {
     let (mut state, telemetry, stop_ticks) = full_switch_stopped_state(true);
     prepare_ready_engagement(&mut state, AngleRadians::from_degrees(8.0));
     edit_config(&mut state, |config| {
-        assert!(config.set_dirty_landings_enabled(false));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            false
+        ));
     });
 
     assert_eq!(
@@ -867,8 +882,14 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     );
     configure_startup_click(&mut state, WireByte::new(6));
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
-        assert!(config.set_dirty_landings_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -938,7 +959,10 @@ fn app_data_running_darkride_simple_start_single_footpad_stops_during_engage_gra
         payloads.mode4(),
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_simplestart_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(

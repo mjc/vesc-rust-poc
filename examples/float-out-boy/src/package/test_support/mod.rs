@@ -175,7 +175,10 @@ pub(super) fn edit_config(
 
 pub(super) fn configure_startup_click(state: &mut FloatOutBoyPackageState, current: WireByte) {
     edit_config(state, |config| {
-        assert!(config.set_startup_click_current(current));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::CLICK_CURRENT_FIELD,
+            current
+        ));
     });
 }
 

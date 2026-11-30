@@ -918,19 +918,13 @@ impl FloatOutBoyPackageState {
         footpad_adc2: AdcVoltage,
         system_time_ticks: TimestampTicks,
     ) -> bool {
-        let elapsed = self
-            .serialized_config
-            .startup()
-            .sample_rate()
-            .sample_period()
-            .unwrap_or(vescpkg_rs::prelude::VescSeconds::ZERO);
         self.refresh_main_loop_runtime_state_elapsed(
             telemetry,
             imu,
             motor,
             (footpad_adc1, footpad_adc2),
             system_time_ticks,
-            elapsed,
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
         )
     }
 
@@ -1268,13 +1262,10 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(crate) fn refresh_motor_runtime_state(&mut self, telemetry: &impl MotorTelemetry) {
-        let elapsed = self
-            .serialized_config
-            .startup()
-            .sample_rate()
-            .sample_period()
-            .unwrap_or(vescpkg_rs::prelude::VescSeconds::ZERO);
-        self.refresh_motor_runtime_state_elapsed(telemetry, elapsed);
+        self.refresh_motor_runtime_state_elapsed(
+            telemetry,
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        );
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1307,13 +1298,11 @@ impl FloatOutBoyPackageState {
         imu: &impl Imu,
         system_time_ticks: TimestampTicks,
     ) -> bool {
-        let elapsed = self
-            .serialized_config
-            .startup()
-            .sample_rate()
-            .sample_period()
-            .unwrap_or(vescpkg_rs::prelude::VescSeconds::ZERO);
-        self.refresh_imu_runtime_state_elapsed(imu, system_time_ticks, elapsed)
+        self.refresh_imu_runtime_state_elapsed(
+            imu,
+            system_time_ticks,
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        )
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]

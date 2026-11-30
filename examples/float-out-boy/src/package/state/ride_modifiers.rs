@@ -265,12 +265,11 @@ impl RideModifierState {
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
-        let elapsed = config
-            .startup()
-            .sample_rate()
-            .sample_period()
-            .unwrap_or(VescSeconds::ZERO);
-        self.advance_elapsed(config, input, elapsed)
+        self.advance_elapsed(
+            config,
+            input,
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        )
     }
 
     pub(super) fn advance_elapsed(

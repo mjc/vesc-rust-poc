@@ -311,7 +311,10 @@ fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
     let imu = telemetry.imu();
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_disabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+            true
+        ));
     });
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
 
@@ -675,7 +678,10 @@ fn running_enters_reverse_stop_from_reverse_distance_like_refloat() {
         FloatOutBoyMode::Normal,
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_reversestop_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -718,7 +724,10 @@ fn reverse_erpm_without_distance_does_not_enter_refloat_reverse_stop() {
         FloatOutBoyMode::Normal,
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_reversestop_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -855,7 +864,10 @@ fn running_input_tilt_ramps_remote_and_board_setpoints_like_float_out_boy() {
             SignedRatio::from_ratio_const(0.5),
         ));
     edit_config(&mut state, |config| {
-        assert!(config.set_input_tilt_angle_limit(AngleDegrees::from_degrees(10.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(10.0)
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -885,9 +897,18 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
         edit_config(&mut state, |config| {
-            assert!(config.set_input_tilt_remote_type(vescpkg_rs::WireByte::new(remote_type)));
-            assert!(config.set_input_tilt_deadband(Ratio::from_ratio_const(0.2)));
-            assert!(config.set_input_tilt_inverted(true));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+                vescpkg_rs::WireByte::new(remote_type)
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::INPUT_TILT_DEADBAND_FIELD,
+                Ratio::from_ratio_const(0.2)
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::INPUT_TILT_INVERT_FIELD,
+                true
+            ));
         });
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
@@ -911,7 +932,10 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
         edit_config(&mut state, |config| {
-            assert!(config.set_input_tilt_remote_type(vescpkg_rs::WireByte::new(remote_type)));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+                vescpkg_rs::WireByte::new(remote_type)
+            ));
         });
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
@@ -928,7 +952,10 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         firmware.set_ppm_available(remote_type != 2);
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
         edit_config(&mut state, |config| {
-            assert!(config.set_input_tilt_remote_type(vescpkg_rs::WireByte::new(remote_type)));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+                vescpkg_rs::WireByte::new(remote_type)
+            ));
         });
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
@@ -952,25 +979,35 @@ fn running_nose_angling_changes_the_production_setpoint_like_float_out_boy() {
         DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
     );
     edit_config(&mut state, |config| {
-        assert!(config.set_tiltback_constant(AngleDegrees::from_degrees(2.0)));
-        assert!(config.set_tiltback_constant_erpm(ElectricalSpeed::new(
-            Rpm::from_revolutions_per_minute(500.0)
-        )));
-        assert!(config.set_tiltback_variable(PidScale::new(1.0)));
-        assert!(config.set_tiltback_variable_max(AngleDegrees::from_degrees(3.0)));
-        assert!(config.set_tiltback_variable_erpm(ElectricalSpeed::new(
-            Rpm::from_revolutions_per_minute(1_000.0)
-        )));
-        assert!(config.set_nose_angling_speed(AngularVelocity::from_degrees_per_second(100.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD,
+            AngleDegrees::from_degrees(2.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD,
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(500.0))
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_RATE_FIELD,
+            PidScale::new(1.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
+            AngleDegrees::from_degrees(3.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_ERPM_FIELD,
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0))
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::NOSE_ANGLING_SPEED_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0)
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let expected = 100.0
-        / editable_config_from_state(&state)
-            .startup()
-            .sample_rate()
-            .as_hertz();
+    let expected = 100.0 / crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE.as_hertz();
     let board = state
         .all_data_payloads()
         .setpoints()
@@ -997,18 +1034,46 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
         )
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)));
     edit_config(&mut state, |config| {
-        assert!(config.set_torque_tilt_start_current(MotorCurrent::new(Current::ZERO)));
-        assert!(config.set_torque_tilt_strength(PidScale::new(0.1)));
-        assert!(config.set_torque_tilt_angle_limit(AngleDegrees::from_degrees(10.0)));
-        assert!(
-            config.set_torque_tilt_on_speed_limit(AngularVelocity::from_degrees_per_second(100.0))
-        );
-        assert!(config.set_atr_strength_up(PidScale::new(1.0)));
-        assert!(config.set_atr_strength_down(PidScale::new(1.0)));
-        assert!(config.set_atr_threshold_up(AngleDegrees::ZERO));
-        assert!(config.set_atr_threshold_down(AngleDegrees::ZERO));
-        assert!(config.set_atr_on_speed_limit(AngularVelocity::from_degrees_per_second(100.0)));
-        assert!(config.set_atr_off_speed_limit(AngularVelocity::from_degrees_per_second(100.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
+            PidScale::new(0.1)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(10.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
+            PidScale::new(1.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD,
+            PidScale::new(1.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
+            AngleDegrees::ZERO
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD,
+            AngleDegrees::ZERO
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_OFF_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0)
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1091,7 +1156,10 @@ fn enable_bms(state: &mut FloatOutBoyPackageState) {
 }
 
 fn enable_beeper(state: &mut FloatOutBoyPackageState) {
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
 }
 
@@ -1231,7 +1299,10 @@ fn running_enters_speed_pushback_above_configured_threshold_like_float_out_boy()
         VehicleSpeed::new(Speed::from_kilometers_per_hour(10.1)),
     );
     edit_config(&mut state, |config| {
-        assert!(config.set_speed_pushback_threshold(vescpkg_rs::WireByte::new(10)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+            vescpkg_rs::WireByte::new(10)
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1322,7 +1393,10 @@ fn running_speed_pushback_boundaries_direction_and_disable_match_float_out_boy()
             VehicleSpeed::new(Speed::from_kilometers_per_hour(speed)),
         );
         edit_config(&mut state, |config| {
-            assert!(config.set_speed_pushback_threshold(vescpkg_rs::WireByte::new(threshold)));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+                vescpkg_rs::WireByte::new(threshold)
+            ));
         });
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1369,7 +1443,10 @@ fn running_protective_priority_is_duty_then_pack_voltage_then_speed_like_float_o
             )
             .with_directional_motor_current(DirectionalMotorCurrent::new(Current::ZERO));
         edit_config(&mut state, |config| {
-            assert!(config.set_speed_pushback_threshold(vescpkg_rs::WireByte::new(10)));
+            assert!(config.set(
+                crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+                vescpkg_rs::WireByte::new(10)
+            ));
         });
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1395,7 +1472,10 @@ fn running_non_finite_speed_and_sag_current_fail_without_pushback_or_panic() {
         VehicleSpeed::new(Speed::from_meters_per_second(f32::NAN)),
     );
     edit_config(&mut state, |config| {
-        assert!(config.set_speed_pushback_threshold(vescpkg_rs::WireByte::new(10)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+            vescpkg_rs::WireByte::new(10)
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1555,7 +1635,10 @@ fn reverse_stop_entry_precedes_wheelslip_detection_like_float_out_boy() {
     let telemetry =
         telemetry.with_signed_trip_distance(SignedTripDistance::new(Distance::from_meters(-0.03)));
     edit_config(&mut state, |config| {
-        assert!(config.set_reversestop_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -1902,7 +1985,10 @@ fn ready_bms_connection_alert_uses_strict_fifteen_second_timer_like_float_out_bo
 fn ready_bms_connection_alert_schedules_four_short_beeps_like_float_out_boy() {
     let (telemetry, mut state) = ready_bms_fixture();
     enable_bms(&mut state);
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     record_bms_sample(
         &mut state,

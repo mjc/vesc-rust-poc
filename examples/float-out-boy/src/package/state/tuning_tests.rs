@@ -76,12 +76,10 @@ const BOOSTER_PACKET: &[u8] = &[
 fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(AngleCurrentGain::new(15.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        AngleCurrentGain::new(15.0)
+    ));
     let candidate = state.serialized_config;
     assert!(state.store_serialized_config(candidate.as_bytes()));
     let persisted_config = state.serialized_config;
@@ -247,7 +245,10 @@ fn non_reconfigure_tune_commands_preserve_idle_epoch_like_refloat() {
 fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
@@ -296,7 +297,10 @@ fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
 fn booster_command_rejects_wrong_payload_length_without_alerting() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     let before = state.serialized_config;
     let mut now = || TimestampTicks::from_ticks(0);
@@ -322,7 +326,10 @@ fn booster_command_rejects_wrong_payload_length_without_alerting() {
 fn runtime_tune_applies_all_three_float_out_boy_blocks_and_long_acknowledgement() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     let balance_filter_before_tune = state.balance_filter;
     let mut now = || TimestampTicks::from_ticks(0);
@@ -432,18 +439,14 @@ fn runtime_tune_zero_speed_fields_preserve_existing_atr_filter_limits() {
 
     for optional_extended_speeds in [None, Some(0x03), Some(0x30)] {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_atr_on_speed_limit(AngularVelocity::from_degrees_per_second(8.0))
-        );
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_atr_off_speed_limit(AngularVelocity::from_degrees_per_second(10.0))
-        );
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(8.0)
+        ));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_OFF_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(10.0)
+        ));
 
         let mut packet = RUNTIME_TUNE_PACKET[..14].to_vec();
         packet[9] &= 0x0f;
@@ -476,7 +479,10 @@ fn runtime_tune_zero_speed_fields_preserve_existing_atr_filter_limits() {
 fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     let original = state.serialized_config;
     let mut now = || TimestampTicks::from_ticks(0);
@@ -600,7 +606,10 @@ fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
 fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(state.serialized_config.editor().set_beeper_enabled(true));
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
     state.refresh_config_runtime_state();
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
@@ -636,12 +645,10 @@ fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
 fn tilt_tune_optional_speed_pushback_threshold_is_cutoff_compatible() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_speed_pushback_threshold(vescpkg_rs::WireByte::new(12))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+        vescpkg_rs::WireByte::new(12)
+    ));
 
     assert!(state.handle_packet_with_telemetry(
         firmware.telemetry(),

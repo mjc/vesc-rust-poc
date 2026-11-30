@@ -124,7 +124,10 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
         (100_001, FloatOutBoyDarkRideState::Upright, Some(52)),
     ] {
         let mut state = FloatOutBoyPackageState::new(ready_darkride_payloads());
-        assert!(state.serialized_config.editor().set_beeper_enabled(true));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+            true
+        ));
         state.refresh_config_runtime_state();
 
         assert!(tick_float_out_boy_state_and_handle_packet(
@@ -165,7 +168,7 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
         FloatOutBoyMode::Normal,
     ));
     edit_config(&mut state, |config| {
-        assert!(config.set_darkride_enabled(true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
     state.upside_down_flags.enabled = true;
 
