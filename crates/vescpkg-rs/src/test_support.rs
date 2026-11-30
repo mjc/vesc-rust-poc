@@ -914,7 +914,7 @@ impl TestExtensionRegistry {
         descriptors: [crate::ExtensionDescriptor; N],
     ) -> Result<crate::ExtensionRegistration, crate::PackageStartError> {
         let lifecycle = PackageLifecycle::new(&self.bindings);
-        start.register_extensions_with(&lifecycle, descriptors)
+        start.register_extensions_partial_with(&lifecycle, descriptors)
     }
 
     /// Number of registration calls observed.

@@ -38,7 +38,6 @@ pub(crate) struct CallbackRegistrations {
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 impl CallbackRegistrations {
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn clear_registered<B>(self, bindings: &B)
     where
         B: crate::bindings::AppDataBindings
@@ -1068,7 +1067,7 @@ impl<T: Send + 'static> PackageStateStore<T> {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
     pub(crate) fn take_callbacks(&self, state: NonNull<T>) -> CallbackRegistrations {
         let _borrow = self.borrow_exclusive();
         let callbacks = {

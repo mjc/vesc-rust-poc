@@ -64,7 +64,6 @@ pub(crate) struct AppDataReplyBuffer {
 }
 
 impl AppDataReplyBuffer {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
@@ -73,12 +72,10 @@ impl AppDataReplyBuffer {
         }
     }
 
-    #[cfg(any(test, all(not(feature = "test-support"), target_arch = "arm")))]
     fn clear(&mut self) {
         self.len = None;
     }
 
-    #[cfg(any(test, all(not(feature = "test-support"), target_arch = "arm")))]
     fn as_bytes(&self) -> Option<&[u8]> {
         self.len.and_then(|len| self.bytes.get(..usize::from(len)))
     }
@@ -127,10 +124,8 @@ impl AppDataReply<'_> {
     }
 }
 
-#[cfg(any(test, all(not(feature = "test-support"), target_arch = "arm")))]
 struct PreparedAppDataReply<'a>(&'a [u8]);
 
-#[cfg(any(test, all(not(feature = "test-support"), target_arch = "arm")))]
 impl PreparedAppDataReply<'_> {
     fn send_with(self, send: impl FnOnce(&[u8])) {
         send(self.0);
@@ -179,7 +174,6 @@ pub(crate) fn stop_handler_for_loader(info: &LibInfo, stop_handler: StopHandler)
 }
 
 /// Convert firmware app-data callback arguments into a packet view.
-#[cfg(any(test, not(feature = "test-support")))]
 pub(crate) unsafe fn app_data_packet<'a>(data: *mut u8, len: u32) -> Option<AppDataPacket<'a>> {
     let len = usize::try_from(len).ok()?;
     // SAFETY: the caller guarantees the firmware buffer covers `len` bytes.
@@ -310,7 +304,6 @@ pub unsafe trait PackageAppDataCallback: AppDataHandler + Sized {
     }
 }
 
-#[cfg(any(test, all(not(feature = "test-support"), target_arch = "arm")))]
 fn prepare_app_data_reply<'a, T: AppDataHandler>(
     source: crate::PackageStateAccess<'_, T::State>,
     packet: AppDataPacket<'_>,
@@ -357,34 +350,93 @@ pub(crate) fn invoke_stateful_app_data_handler_with_phase_count<T: AppDataHandle
 ///
 /// `data` must be null with `len == 0` or point to `len` readable bytes that stay valid for this
 /// call.
-#[cfg(all(not(test), not(feature = "test-support"), target_arch = "arm"))]
 pub unsafe extern "C" fn app_data_handler<T: PackageAppDataCallback>(data: *mut u8, len: u32) {
     let Some(packet) = (unsafe { app_data_packet(data, len) }) else {
         return;
     };
     let source = T::state_source();
+    #[cfg(target_arch = "arm")]
     let _ = source.with_app_data_reply_buffer(|buffer| {
         if let Some(reply) = prepare_app_data_reply::<T>(source, packet, buffer) {
+            #[cfg(not(test))]
             reply.send_with(|bytes| {
                 let _ = crate::bindings::AppDataBindings::send_app_data_bytes(
                     &crate::bindings::RealBindings,
                     bytes,
                 );
             });
+            #[cfg(test)]
+            let _ = reply;
         }
     });
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let mut buffer = AppDataReplyBuffer::new();
+        if let Some(reply) = prepare_app_data_reply::<T>(source, packet, &mut buffer) {
+            #[cfg(not(test))]
+            reply.send_with(|bytes| {
+                let _ = crate::bindings::AppDataBindings::send_app_data_bytes(
+                    &crate::bindings::RealBindings,
+                    bytes,
+                );
+            });
+            #[cfg(test)]
+            let _ = reply;
+        }
+    }
 }
 
-/// Define a package-local app-data callback symbol backed by package state.
+/// Define a package-local app-data callback backed by package state.
 ///
 /// C map: generated callbacks recover package state through `ARG(PROG_ADDR)`
 /// from `third_party/vesc_pkg_lib/vesc_c_if.h:697-700` before dispatching.
 #[macro_export]
 macro_rules! firmware_stateful_app_data_callback {
+    ($callback:ty) => {
+        const _: () = {
+            #[doc = "Package-local firmware app-data callback."]
+            #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
+            #[inline(never)]
+            pub unsafe extern "C" fn __vescpkg_app_data_callback(data: *mut u8, len: u32) {
+                unsafe { $crate::__macro_support::app_data_handler::<$callback>(data, len) };
+            }
+
+            $crate::__vescpkg_image_offset!(__vescpkg_app_data_callback);
+
+            unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
+                fn image_address() -> usize {
+                    __vescpkg_app_data_callback as *const () as usize
+                }
+
+                fn state_type() -> Option<core::any::TypeId> {
+                    Some(core::any::TypeId::of::<
+                        <$callback as $crate::AppDataHandler>::State,
+                    >())
+                }
+
+                #[cfg(target_arch = "arm")]
+                fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
+                    unsafe {
+                        $crate::__macro_support::__package_state_access(
+                            <Self::State as $crate::PackageRuntimeState>::runtime_store(),
+                            || {
+                                $crate::__macro_support::__firmware_package_state_ptr::<
+                                    Self::State,
+                                >(
+                                    $crate::firmware_package_program_address!(
+                                        __vescpkg_app_data_callback
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        };
+    };
     ($name:ident, $callback:ty) => {
         #[doc = "Package-local firmware app-data callback."]
-        #[cfg(all(not(test), target_arch = "arm"))]
-        #[unsafe(no_mangle)]
+        #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $name(data: *mut u8, len: u32) {
             unsafe { $crate::__macro_support::app_data_handler::<$callback>(data, len) };
@@ -392,7 +444,6 @@ macro_rules! firmware_stateful_app_data_callback {
 
         $crate::__vescpkg_image_offset!($name);
 
-        #[cfg(all(not(test), target_arch = "arm"))]
         unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
             fn image_address() -> usize {
                 $name as *const () as usize
@@ -404,6 +455,7 @@ macro_rules! firmware_stateful_app_data_callback {
                 >())
             }
 
+            #[cfg(target_arch = "arm")]
             fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
                 unsafe {
                     $crate::__macro_support::__package_state_access(
@@ -720,9 +772,95 @@ unsafe fn register_custom_config_callbacks_from_image<B>(
 /// Define package-local custom-config callback symbols backed by package state.
 #[macro_export]
 macro_rules! firmware_stateful_custom_config_callbacks {
+    ($callback:ty, $len:expr) => {
+        const _: () = {
+            #[doc = "Package-local firmware custom-config get callback generated by `firmware_stateful_custom_config_callbacks!`."]
+            #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
+            #[inline(never)]
+            pub unsafe extern "C" fn __vescpkg_custom_config_get(
+                buffer: *mut u8,
+                is_default: bool,
+            ) -> core::ffi::c_int {
+                unsafe {
+                    <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::get(
+                        buffer,
+                        is_default,
+                    )
+                }
+            }
+
+            $crate::__vescpkg_image_offset!(__vescpkg_custom_config_get);
+
+            #[doc = "Package-local firmware custom-config set callback generated by `firmware_stateful_custom_config_callbacks!`."]
+            #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
+            #[inline(never)]
+            pub unsafe extern "C" fn __vescpkg_custom_config_set(buffer: *mut u8) -> bool {
+                unsafe {
+                    <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::set(
+                        buffer,
+                    )
+                }
+            }
+
+            $crate::__vescpkg_image_offset!(__vescpkg_custom_config_set);
+
+            #[doc = "Package-local firmware custom-config XML callback generated by `firmware_stateful_custom_config_callbacks!`."]
+            #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
+            #[inline(never)]
+            pub unsafe extern "C" fn __vescpkg_custom_config_xml(
+                buffer: *mut *mut u8,
+            ) -> core::ffi::c_int {
+                unsafe {
+                    <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::xml(
+                        buffer,
+                    )
+                }
+            }
+
+            $crate::__vescpkg_image_offset!(__vescpkg_custom_config_xml);
+
+            unsafe impl $crate::__macro_support::PackageCustomConfigCallback<$len> for $callback {
+                #[cfg(target_arch = "arm")]
+                fn state_source() -> $crate::PackageStateAccess<
+                    'static,
+                    <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
+                > {
+                    unsafe fn package_state_ptr()
+                    -> Option<
+                        core::ptr::NonNull<
+                            <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
+                        >,
+                    > {
+                        unsafe {
+                            $crate::__macro_support::__firmware_package_state_ptr::<
+                                <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
+                            >($crate::firmware_package_program_address!(
+                                __vescpkg_custom_config_get
+                            ))
+                        }
+                    }
+
+                    unsafe {
+                        $crate::__macro_support::__package_state_access(
+                            <<$callback as $crate::StatefulCustomConfigCallback<$len>>::State as $crate::PackageRuntimeState>::runtime_store(),
+                            package_state_ptr,
+                        )
+                    }
+                }
+
+                fn image_addresses() -> (usize, usize, usize) {
+                    (
+                        __vescpkg_custom_config_get as *const () as usize,
+                        __vescpkg_custom_config_set as *const () as usize,
+                        __vescpkg_custom_config_xml as *const () as usize,
+                    )
+                }
+            }
+        };
+    };
     ($get_name:ident, $set_name:ident, $xml_name:ident, $callback:ty, $len:expr) => {
         #[doc = "Package-local firmware custom-config get callback generated by `firmware_stateful_custom_config_callbacks!`."]
-        #[cfg_attr(target_arch = "arm", unsafe(no_mangle))]
+        #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $get_name(
             buffer: *mut u8,
@@ -739,7 +877,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
         $crate::__vescpkg_image_offset!($get_name);
 
         #[doc = "Package-local firmware custom-config set callback generated by `firmware_stateful_custom_config_callbacks!`."]
-        #[cfg_attr(target_arch = "arm", unsafe(no_mangle))]
+        #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $set_name(buffer: *mut u8) -> bool {
             unsafe {
@@ -752,7 +890,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
         $crate::__vescpkg_image_offset!($set_name);
 
         #[doc = "Package-local firmware custom-config XML callback generated by `firmware_stateful_custom_config_callbacks!`."]
-        #[cfg_attr(target_arch = "arm", unsafe(no_mangle))]
+        #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $xml_name(buffer: *mut *mut u8) -> core::ffi::c_int {
             unsafe {

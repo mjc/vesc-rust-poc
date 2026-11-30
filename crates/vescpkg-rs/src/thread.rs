@@ -613,6 +613,24 @@ impl ThreadWorkingAreaSize {
     const MIN_BYTES: usize = Self::F407_OVERHEAD_BYTES;
     const WORKING_AREA_ALIGNMENT_BYTES: usize = 8;
 
+    /// Build a working-area size at compile time from its firmware byte count.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `bytes` is smaller than 416 bytes or not a multiple of 8 bytes.
+    #[must_use]
+    pub const fn new_const(bytes: usize) -> Self {
+        match Self::try_from_bytes(bytes) {
+            Ok(size) => size,
+            Err(ThreadWorkingAreaSizeError::TooSmall) => {
+                panic!("thread working area must be at least 416 bytes")
+            }
+            Err(ThreadWorkingAreaSizeError::Misaligned) => {
+                panic!("thread working area must be a multiple of 8 bytes")
+            }
+        }
+    }
+
     /// Build a working-area size from its firmware byte count.
     ///
     /// # Errors
@@ -640,6 +658,14 @@ impl ThreadWorkingAreaSize {
     #[must_use]
     pub const fn usable_stack_bytes(self) -> usize {
         self.0 - Self::F407_OVERHEAD_BYTES
+    }
+}
+
+impl TryFrom<usize> for ThreadWorkingAreaSize {
+    type Error = ThreadWorkingAreaSizeError;
+
+    fn try_from(bytes: usize) -> Result<Self, Self::Error> {
+        Self::try_from_bytes(bytes)
     }
 }
 
@@ -1331,6 +1357,15 @@ mod tests {
 
     #[test]
     fn thread_working_area_size_accepts_chibios_minimum_and_float_out_boy_sizes() {
+        const MIN_SIZE: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(416);
+        const FOB_SIZE: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(3_072);
+
+        assert_eq!(MIN_SIZE.bytes(), 416);
+        assert_eq!(FOB_SIZE.usable_stack_bytes(), 2_656);
+        assert_eq!(
+            ThreadWorkingAreaSize::try_from(1_024).unwrap().bytes(),
+            1_024
+        );
         assert_eq!(
             ThreadWorkingAreaSize::try_from_bytes(416).unwrap().bytes(),
             416

@@ -757,7 +757,6 @@ impl core::fmt::Debug for FirmwareDataRecorderBuffer {
     }
 }
 
-#[cfg(target_arch = "arm")]
 // SAFETY: the special recorder firmware dedicates this static CCM region to
 // one recorder package. Moving its unique handle between package threads does
 // not change the region's lifetime or introduce another owner.

@@ -2432,3 +2432,35 @@ pub unsafe fn vesc_thread_set_priority(priority: i32) -> bool {
         true
     })
 }
+
+pub unsafe fn lbm_add_extension(
+    _name: *const c_char,
+    _handler: vescpkg_rs_sys::ExtensionHandler,
+) -> bool {
+    true
+}
+
+pub unsafe fn vesc_set_app_data_handler(_handler: vescpkg_rs_sys::AppDataHandler) -> bool {
+    true
+}
+
+pub unsafe fn vesc_clear_app_data_handler() {}
+
+pub unsafe fn conf_custom_add_config(
+    _get_cfg: vescpkg_rs_sys::raw::CustomConfigGet,
+    _set_cfg: vescpkg_rs_sys::raw::CustomConfigSet,
+    _get_cfg_xml: vescpkg_rs_sys::raw::CustomConfigXml,
+) {
+}
+
+pub unsafe fn conf_custom_clear_configs() {}
+
+pub unsafe fn vesc_set_imu_read_callback(_handler: vescpkg_rs_sys::raw::ImuReadCallback) {}
+
+pub unsafe fn vesc_clear_imu_read_callback() {}
+
+pub unsafe fn vesc_get_arg(_prog_addr: u32) -> *mut *mut c_void {
+    core::ptr::null_mut()
+}
+
+pub unsafe fn vesc_send_app_data(_data: *const u8, _len: u32) {}
