@@ -56,10 +56,7 @@ pub(crate) fn start(
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     threads::register(start)?;
     app_data::register(start)?;
-    start.register_extensions(extensions::package_extension_descriptors())?;
-    // Extension registration can alter firmware state; re-install the app-data
-    // handler last while keeping the initial registration active if extensions fail.
-    app_data::register(start)
+    start.register_extensions(extensions::package_extension_descriptors())
 }
 
 #[cfg(test)]
@@ -79,6 +76,18 @@ mod tests {
 
         assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
+        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    }
+
+    #[test]
+    fn loopback_start_returns_ok_without_duplicate_app_data_claim() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
+        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+        let mut start = vescpkg_rs::PackageStart::from_info(&mut info);
+        start.install_runtime_state(super::LoopbackState).unwrap();
+
+        assert_eq!(super::start(&mut start), Ok(()));
+        assert!(start.finish_start(true));
         assert!(vescpkg_rs::test_support::stop_package(&mut info));
     }
 }

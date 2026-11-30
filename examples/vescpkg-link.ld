@@ -60,6 +60,11 @@ SECTIONS
         *(.rodata.*)
     } > MEM
 
+    .vescpkg.image_offsets 0 (INFO) :
+    {
+        KEEP(*(.vescpkg.image_offsets))
+    }
+
     /DISCARD/ :
     {
         *(.ARM.exidx*)

@@ -31,7 +31,7 @@ macro_rules! __vescpkg_sym_image_offset {
         // SAFETY: assembler section directives emit metadata only and execute no instructions.
         unsafe {
             core::arch::asm!(
-                ".pushsection .vescpkg.image_offsets,\"\",%progbits",
+                ".pushsection .vescpkg.image_offsets,\"R\",%progbits",
                 ".4byte {func}",
                 ".popsection",
                 func = sym $func,

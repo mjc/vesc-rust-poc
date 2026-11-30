@@ -245,6 +245,11 @@ impl CallbackRecorder {
         Self(state.cast())
     }
 
+    pub(crate) fn gpio_leases(self) -> Option<&'static AtomicU32> {
+        // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
+        unsafe { firmware_runtime_untyped_gpio_leases(self.0) }
+    }
+
     fn update(self, flag: u8, registered: bool) -> bool {
         // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
         unsafe {

@@ -1287,8 +1287,9 @@ impl FirmwareCapabilities {
     ///
     /// On STM32 ARM targets this snapshots [`vescpkg_rs_sys::VescIfAbi::FIELD_COUNT`]
     /// slots from `VESC_IF` assuming firmware zero-pads its `.vesc_if` region;
-    /// for custom or truncated tables with a shorter mapped span, pass a bounded
-    /// slice to [`Self::new`] via `vesc_if_presence_from`.
+    /// for custom or truncated tables with a shorter mapped span, pass a verified
+    /// slot count to `vescpkg_rs_sys::raw::vesc_if_presence_from` (or a bounded
+    /// word slice to `VescIfPresence::from_words`) before calling [`Self::new`].
     pub(crate) fn current() -> Self {
         #[cfg(all(not(test), target_arch = "arm"))]
         {
