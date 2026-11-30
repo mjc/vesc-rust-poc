@@ -4,28 +4,53 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+const LINKER_SCRIPT: &[u8] = include_bytes!("../vescpkg-link.ld");
+
 /// Copy package assets and configure the ARM package linker when requested.
+///
+/// # Panics
+///
+/// Panics when Cargo did not set `OUT_DIR` or the linker script cannot be written.
 pub fn build_package(manifest_dir: &Path) {
     let _ = prepare_package_assets(manifest_dir);
+    println!("cargo::rerun-if-env-changed=TARGET");
 
     if env::var("TARGET").is_ok_and(|target| target == "thumbv7em-none-eabihf") {
-        let linker_script = manifest_dir.join("../vescpkg-link.ld");
-        println!("cargo::rerun-if-changed={}", linker_script.display());
-        for arg in [
-            "-nostartfiles",
-            "-static",
-            "-mcpu=cortex-m4",
-            "-mthumb",
-            "-mfloat-abi=hard",
-            "-mfpu=fpv4-sp-d16",
-            "-Wl,--emit-relocs",
-            "-Wl,--gc-sections",
-            "-Wl,--undefined=init",
-        ] {
-            println!("cargo::rustc-link-arg={arg}");
+        let out_dir = env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR");
+        for line in arm_linker_directives(Path::new(&out_dir)) {
+            println!("{line}");
         }
-        println!("cargo::rustc-link-arg=-T{}", linker_script.display());
     }
+}
+
+fn write_linker_script_if_changed(linker_script: &Path) {
+    if fs::read(linker_script).ok().as_deref() != Some(LINKER_SCRIPT) {
+        fs::write(linker_script, LINKER_SCRIPT).expect("write bundled linker script");
+    }
+}
+
+fn arm_linker_directives(out_dir: &Path) -> Vec<String> {
+    let linker_script = out_dir.join("vescpkg-link.ld");
+    write_linker_script_if_changed(&linker_script);
+    let mut directives = [
+        "-nostartfiles",
+        "-static",
+        "-mcpu=cortex-m4",
+        "-mthumb",
+        "-mfloat-abi=hard",
+        "-mfpu=fpv4-sp-d16",
+        "-Wl,--emit-relocs",
+        "-Wl,--gc-sections",
+        "-Wl,--undefined=init",
+    ]
+    .into_iter()
+    .map(|arg| format!("cargo::rustc-link-arg={arg}"))
+    .collect::<Vec<_>>();
+    directives.push(format!(
+        "cargo::rustc-link-arg=-T{}",
+        linker_script.display()
+    ));
+    directives
 }
 
 /// Prepare a clean generated-asset directory and copy static package assets into it.
@@ -128,5 +153,83 @@ mod tests {
         copy_package_assets(&manifest, &assets);
         assert!(!assets.join("lib/config/defaults.lisp").exists());
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn bundled_linker_script_matches_canonical_scripts() {
+        assert_eq!(
+            LINKER_SCRIPT,
+            include_bytes!("../../cargo-vescpkg/src/vescpkg-link.ld")
+        );
+        assert_eq!(
+            LINKER_SCRIPT,
+            include_bytes!("../../../examples/vescpkg-link.ld")
+        );
+    }
+
+    #[test]
+    fn arm_linker_directives_write_script_without_workspace_relative_path() {
+        let root =
+            env::temp_dir().join(format!("vescpkg-build-support-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create out dir");
+
+        let directives = arm_linker_directives(&root);
+        let script = root.join("vescpkg-link.ld");
+        assert_eq!(
+            fs::read(&script).expect("bundled linker script"),
+            LINKER_SCRIPT
+        );
+        assert_eq!(
+            directives.last().map(String::as_str),
+            Some(format!("cargo::rustc-link-arg=-T{}", script.display()).as_str())
+        );
+
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn external_crate_links_on_arm_without_workspace_linker_script() {
+        let root =
+            env::temp_dir().join(format!("vescpkg-build-support-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        fs::create_dir_all(&src_dir).expect("create external crate src");
+
+        let build_support_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"ext-pkg-smoke\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[build-dependencies]\nvescpkg-build-support = {{ path = {:?} }}\n",
+                build_support_dir.display()
+            ),
+        )
+        .expect("write Cargo.toml");
+        fs::write(
+            root.join("build.rs"),
+            "fn main() { vescpkg_build_support::build_package(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"))); }\n",
+        )
+        .expect("write build.rs");
+        fs::write(
+            src_dir.join("main.rs"),
+            "#![no_std]\n#![no_main]\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }\n#[unsafe(no_mangle)]\npub extern \"C\" fn init() {}\n",
+        )
+        .expect("write main.rs");
+
+        let status = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--offline",
+                "--target",
+                "thumbv7em-none-eabihf",
+                "--manifest-path",
+            ])
+            .arg(root.join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .status()
+            .expect("invoke cargo build for external crate");
+        assert!(status.success(), "external ARM link failed: {status}");
+
+        let _ = fs::remove_dir_all(root);
     }
 }
