@@ -18,10 +18,6 @@ fn ema_alpha(cutoff_hertz: f32, sample_rate: SampleRate) -> f32 {
     omega - 0.5 * omega * omega
 }
 
-fn configured_sample_rate(_state: &FloatOutBoyPackageState) -> SampleRate {
-    crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE
-}
-
 fn integral_current_amps(state: &FloatOutBoyPackageState) -> f32 {
     REFLOAT_COMPAT_TORQUE_CONSTANT
         .current_from_torque(state.balance_loop.pid.integral_torque)
@@ -157,7 +153,7 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
     let first_payloads = state.all_data_payloads();
     let first_error = first_payloads.setpoints().board().as_degrees()
         - first_payloads.balance_pitch().as_degrees();
-    let sample_rate = configured_sample_rate(&state);
+    let sample_rate = crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE;
     let integral_step = 720.0 / sample_rate.as_hertz();
     let output_alpha = ema_alpha(25.0, sample_rate);
     let first_integral = integral_current_amps(&state);
@@ -246,7 +242,7 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
             .positive()
             .current()
             .as_amps(),
-    ) * ema_alpha(25.0, configured_sample_rate(&state));
+    ) * ema_alpha(25.0, crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE);
     assert!((telemetry.commanded_current().current().as_amps() - expected).abs() < 0.0001);
 }
 
@@ -299,7 +295,8 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
             ],
         ));
         assert!(state.apply_requested_motor_current(bindings));
-        let expected_current = current_limit * ema_alpha(25.0, configured_sample_rate(&state));
+        let expected_current =
+            current_limit * ema_alpha(25.0, crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE);
 
         // Upstream RUNNING clamps `new_current` to 7A for HANDTEST and
         // 40A for FLYWHEEL at `third_party/float-out-boy/src/main.c:932-942`, then smooths it into
@@ -438,7 +435,7 @@ fn tick_realtime_data(
 
 fn expected_smoothed_current(state: &FloatOutBoyPackageState, setpoint_error: f32) -> f32 {
     let balance = state.balance_config_for_test();
-    let sample_rate = configured_sample_rate(state);
+    let sample_rate = crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE;
     let unclamped_i = setpoint_error * balance.ki().as_amps_per_degree_per_tick() * 720.0
         / sample_rate.as_hertz();
     let ki_limit = balance.ki_limit().current().as_amps();

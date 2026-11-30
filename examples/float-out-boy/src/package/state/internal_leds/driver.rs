@@ -97,10 +97,7 @@ impl FloatOutBoyInternalLedDriver {
     }
 
     fn required_pulse_count(&self) -> Option<usize> {
-        if !matches!(
-            self.hardware.mode,
-            crate::leds::FloatOutBoyLedMode::Internal | crate::leds::FloatOutBoyLedMode::Both
-        ) {
+        if !self.hardware.mode.uses_internal_leds() {
             return None;
         }
         let bits = ordered_strips(self.hardware).try_fold(0_usize, |bits, (_, strip)| {

@@ -1172,9 +1172,12 @@ impl FloatOutBoyPackageState {
                 if restore {
                     let loaded =
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
-                    if self
-                        .commit_handtest_restore(&loaded, vescpkg_rs::Firmware::new().clock().now())
-                    {
+                    let committed = self.commit_handtest_restore(
+                        &loaded,
+                        vescpkg_rs::Firmware::new().clock().now(),
+                    );
+                    self.finish_config_eeprom_read();
+                    if committed {
                         let migration = vescpkg_rs::test_support::with_firmware_effects(
                             migrate_legacy_firmware_imu_settings,
                         );

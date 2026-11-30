@@ -890,6 +890,7 @@ fn advance_running_control(
         .ride_state
         .setpoint_adjustment()
         .is_centering_or_reverse_stop()
+        && phase.ride_state.wheelslip() != FloatOutBoyWheelSlipState::Detected
         && !wheelslip_branch
     {
         apply_protective_setpoint(

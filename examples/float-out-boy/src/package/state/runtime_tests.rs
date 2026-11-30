@@ -1491,6 +1491,35 @@ fn reverse_stop_entry_precedes_wheelslip_detection_like_float_out_boy() {
 }
 
 #[test]
+fn running_reversestop_exit_with_active_wheelslip_skips_protective_setpoint() {
+    let (now, telemetry, mut state) = running_protective_pushback_fixture(
+        SignedRatio::from_ratio_const(0.81),
+        Rpm::from_revolutions_per_minute(-1_000.0),
+        FloatOutBoySetpointAdjustment::ReverseStop,
+        InputVoltage::new(Voltage::from_volts(72.0)),
+    );
+    set_protective_ride_state(
+        &mut state,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::ReverseStop,
+        FloatOutBoyWheelSlipState::Detected,
+    );
+
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+    assert_eq!(
+        payloads.ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::Detected
+    );
+    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
+}
+
+#[test]
 fn running_duty_pushback_uses_negative_target_for_reverse_erpm_like_float_out_boy() {
     let (app_data, telemetry, mut state) = running_protective_pushback_fixture(
         SignedRatio::from_ratio_const(0.81),

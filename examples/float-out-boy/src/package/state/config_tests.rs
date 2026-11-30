@@ -173,6 +173,25 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
         ));
     assert_eq!(handtest_state.prepare_handtest_command(&[0]), Some(true));
     assert!(handtest_state.config_eeprom_operation_in_progress());
+    handtest_state.finish_config_eeprom_read();
+
+    let telemetry = FirmwareTest::new();
+    let imu = telemetry.imu();
+    let mut dispatch_state =
+        FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::HandTest,
+        ));
+    let mut now = || TimestampTicks::from_ticks(0);
+    let mut discard = |_bytes: &[u8]| true;
+    assert!(dispatch_state.handle_packet_with_runtime(
+        telemetry.telemetry(),
+        imu,
+        &mut now,
+        &mut discard,
+        &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 13, 0],
+    ));
+    assert!(!dispatch_state.config_eeprom_operation_in_progress());
 }
 
 #[test]
