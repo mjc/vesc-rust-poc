@@ -871,11 +871,7 @@ fn advance_running_control(
         } else {
             let step =
                 vescpkg_rs::angle_step(state.serialized_config.startup().startup_speed(), elapsed);
-            if board_setpoint.abs() < step {
-                board_setpoint = AngleDegrees::ZERO;
-            } else {
-                board_setpoint = board_setpoint - step * board_setpoint.signum();
-            }
+            board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
         }
     }
 
@@ -909,10 +905,6 @@ fn advance_running_control(
     state.runtime_board_setpoint = board_setpoint;
     let remote_setpoint = state.remote_control.update_input_tilt_elapsed(
         state.serialized_config.input_tilt_angle_limit(),
-        state
-            .serialized_config
-            .balance()
-            .remote_filter_time_constant(),
         elapsed,
         phase.darkride_active,
     );

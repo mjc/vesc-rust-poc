@@ -32,15 +32,8 @@ struct TurnTiltState {
     yaw: WrappedAngleMotion,
 }
 
-fn same_source_sign(lhs: AngleDegrees, rhs: AngleDegrees) -> bool {
-    // Refloat's `sign` macro returns -1 only for values below zero; both
-    // positive and negative IEEE-754 zero therefore belong to the positive
-    // branch. Using the unit type keeps that C compatibility rule explicit.
-    lhs.is_negative() == rhs.is_negative()
-}
-
 fn combine_torque_offsets(ab: AngleDegrees, torque: AngleDegrees) -> AngleDegrees {
-    if same_source_sign(ab, torque) {
+    if ab.has_same_sign(torque) {
         AngleDegrees::from_degrees(
             ab.signum() * ab.as_degrees().abs().max(torque.as_degrees().abs()),
         )
@@ -288,14 +281,13 @@ impl RideModifierState {
         if input.darkride {
             return;
         }
-        let Some(frequency) = smooth_setpoint_frequency(elapsed) else {
+        let Some(frequency) = elapsed.as_sample_rate() else {
             if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
                 self.wind_down_for_wheelslip();
             }
             return;
         };
         let balance = config.balance();
-        self.configure_smooth_setpoints(balance, frequency);
         if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
             self.wind_down_for_wheelslip();
             return;
@@ -430,8 +422,7 @@ impl RideModifierState {
             config.atr_angle_limit().as_degrees(),
         ));
         let transition_alpha = vescpkg_rs::ema_alpha(Frequency::from_hertz(6.0), update_rate);
-        self.atr.transition_target =
-            self.atr.transition_target + (target - self.atr.transition_target) * transition_alpha;
+        self.atr.transition_target = self.atr.transition_target.lerp(target, transition_alpha);
         self.atr.transition_boost = atr_transition_multiplier(
             self.atr.angle.value(),
             self.atr.transition_target,
@@ -506,7 +497,8 @@ impl RideModifierState {
         );
     }
 
-    fn configure_smooth_setpoints(
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn configure_smooth_setpoints(
         &mut self,
         config: crate::config::FloatOutBoyBalanceConfig<'_>,
         frequency: SampleRate,
@@ -545,11 +537,6 @@ impl RideModifierState {
     pub(super) const fn atr_speed_boost(self) -> f32 {
         self.atr.speed_boost
     }
-}
-
-fn smooth_setpoint_frequency(elapsed: VescSeconds) -> Option<SampleRate> {
-    let seconds = elapsed.as_seconds();
-    (seconds.is_finite() && seconds > 0.0).then(|| SampleRate::from_hertz(1.0 / seconds))
 }
 
 #[cfg(test)]

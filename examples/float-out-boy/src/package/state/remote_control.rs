@@ -160,32 +160,12 @@ impl RemoteControlState {
         self.input = SignedRatio::clamped(if inverted { -normalized } else { normalized });
     }
 
-    #[cfg(test)]
-    pub(super) fn update_input_tilt(
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn configure_input_tilt(
         &mut self,
-        angle_limit: AngleDegrees,
         filter_time_constant: VescSeconds,
         sample_rate: SampleRate,
-        darkride: bool,
-    ) -> AngleDegrees {
-        sample_rate
-            .sample_period()
-            .map_or(self.tilt_setpoint.value(), |period| {
-                self.update_input_tilt_elapsed(angle_limit, filter_time_constant, period, darkride)
-            })
-    }
-
-    pub(super) fn update_input_tilt_elapsed(
-        &mut self,
-        angle_limit: AngleDegrees,
-        filter_time_constant: VescSeconds,
-        elapsed: VescSeconds,
-        darkride: bool,
-    ) -> AngleDegrees {
-        let seconds = elapsed.as_seconds();
-        if !seconds.is_finite() || seconds <= 0.0 {
-            return self.tilt_setpoint.value();
-        }
+    ) {
         let speed_time_constant =
             VescSeconds::from_seconds(filter_time_constant.as_seconds() * 0.25);
         self.tilt_setpoint.configure(
@@ -197,8 +177,35 @@ impl RemoteControlState {
                 AngularVelocity::from_degrees_per_second(100.0),
                 AngularVelocity::from_degrees_per_second(100.0),
             ),
-            SampleRate::from_hertz(1.0 / seconds),
+            sample_rate,
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn update_input_tilt(
+        &mut self,
+        angle_limit: AngleDegrees,
+        filter_time_constant: VescSeconds,
+        sample_rate: SampleRate,
+        darkride: bool,
+    ) -> AngleDegrees {
+        self.configure_input_tilt(filter_time_constant, sample_rate);
+        sample_rate
+            .sample_period()
+            .map_or(self.tilt_setpoint.value(), |period| {
+                self.update_input_tilt_elapsed(angle_limit, period, darkride)
+            })
+    }
+
+    pub(super) fn update_input_tilt_elapsed(
+        &mut self,
+        angle_limit: AngleDegrees,
+        elapsed: VescSeconds,
+        darkride: bool,
+    ) -> AngleDegrees {
+        if elapsed.as_sample_rate().is_none() {
+            return self.tilt_setpoint.value();
+        }
         let upright_target = angle_limit * self.input.as_ratio();
         let target = if darkride {
             -upright_target

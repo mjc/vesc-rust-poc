@@ -66,13 +66,6 @@ pub(super) struct RequestedCurrent(pub(super) MotorCurrent);
 
 impl RequestedCurrent {
     #[inline]
-    fn zero() -> MotorCurrent {
-        // C map: traction-control filter zeroes the request in
-        // `third_party/float-out-boy/src/main.c:949-954`.
-        MotorCurrent::new(Current::ZERO)
-    }
-
-    #[inline]
     pub(super) fn clamped_to(self, limit: MotorCurrentLimit) -> Self {
         // C map: `third_party/float-out-boy/src/main.c:941-942` clamps the requested
         // balance current to the selected magnitude while preserving sign.
@@ -97,11 +90,12 @@ impl RequestedCurrent {
         elapsed: VescSeconds,
     ) -> MotorCurrent {
         if traction_control {
-            Self::zero()
+            // C map: traction-control filter zeroes the request in
+            // `third_party/float-out-boy/src/main.c:949-954`.
+            MotorCurrent::ZERO
         } else {
             // C map: Refloat filters RUNNING output current with a 25 Hz EMA.
-            let alpha = super::ema_alpha(25.0, elapsed);
-            previous + (self.0 - previous) * alpha
+            previous.lerp(self.0, super::ema_alpha(25.0, elapsed))
         }
     }
 }

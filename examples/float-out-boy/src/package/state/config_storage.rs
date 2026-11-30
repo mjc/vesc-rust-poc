@@ -258,6 +258,7 @@ impl FloatOutBoyPackageState {
         #[cfg(test)]
         CONFIG_RECONFIGURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         self.refresh_led_config_runtime_state();
         self.refresh_config_runtime_state();
     }

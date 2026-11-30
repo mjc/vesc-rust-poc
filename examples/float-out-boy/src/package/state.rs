@@ -701,13 +701,28 @@ impl FloatOutBoyPackageState {
             .recalibrate(frequency_tracker::imu_start_frequency(configured), now);
     }
 
+    pub(super) fn reconfigure_main_loop_filters(
+        &mut self,
+        frequency: vescpkg_rs::prelude::SampleRate,
+    ) {
+        motor_runtime::reconfigure_filters(self, frequency);
+        self.ride_modifiers
+            .configure_smooth_setpoints(self.serialized_config.balance(), frequency);
+        self.remote_control.configure_input_tilt(
+            self.serialized_config
+                .balance()
+                .remote_filter_time_constant(),
+            frequency,
+        );
+    }
+
     pub(crate) fn check_frequency_tracking(&mut self, running: bool, now: TimestampTicks) {
         if let Some(frequency) =
             self.frequency_trackers
                 .main
                 .check(running, now, frequency_tracker::TRACKING_POLICY)
         {
-            motor_runtime::reconfigure_filters(self, frequency);
+            self.reconfigure_main_loop_filters(frequency);
         }
         if let Some(frequency) =
             self.frequency_trackers

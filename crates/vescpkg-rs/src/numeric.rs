@@ -46,14 +46,36 @@ pub struct BiquadLowPass {
 }
 
 #[cfg(feature = "math")]
+#[inline]
+fn biquad_tangent(radians: f32) -> f32 {
+    let x = f64::from(radians).min(core::f64::consts::FRAC_PI_2 - 1e-6);
+    let invert = x > core::f64::consts::FRAC_PI_4;
+    let u = if invert {
+        core::f64::consts::FRAC_PI_2 - x
+    } else {
+        x
+    };
+    let u2 = u * u;
+    let numerator = u * (135_135.0 - u2 * (17_325.0 - u2 * (378.0 - u2)));
+    let denominator = 135_135.0 - u2 * (62_370.0 - u2 * (3_150.0 - 28.0 * u2));
+    let tangent = numerator / denominator;
+    let value = if invert { 1.0 / tangent } else { tangent };
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        value as f32
+    }
+}
+
+#[cfg(feature = "math")]
 impl BiquadLowPass {
     /// Configure the cutoff, sample rate, and quality factor.
     pub fn configure(&mut self, frequency: Frequency, sample_rate: SampleRate, quality: f32) {
-        self.enabled = frequency.is_positive();
+        let ratio = frequency.as_hertz() / sample_rate.as_hertz();
+        self.enabled = frequency.is_positive() && ratio.is_finite() && ratio > 0.0;
         if !self.enabled {
             return;
         }
-        let k = crate::tan(core::f32::consts::PI * frequency.as_hertz() / sample_rate.as_hertz());
+        let k = biquad_tangent(core::f32::consts::PI * ratio);
         let norm = 1.0 / (1.0 + k / quality + k * k);
         self.a0 = k * k * norm;
         self.a1 = 2.0 * self.a0;
@@ -172,7 +194,7 @@ impl<const N: usize> MotorKinematics<N> {
     /// Clear acceleration history while retaining speed smoothing state.
     pub fn reset_acceleration(&mut self) {
         self.average = Rpm::ZERO;
-        self.history = [Rpm::ZERO; N];
+        self.history.fill(Rpm::ZERO);
         self.next = 0;
     }
 

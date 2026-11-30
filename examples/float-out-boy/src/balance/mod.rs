@@ -17,8 +17,8 @@ pub(crate) use loop_io::{LoopConfig, LoopInput, LoopState};
 pub(crate) use vescpkg_rs::AxisMahony as BalanceFilter;
 
 fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
-    vescpkg_rs::ema_alpha(
+    vescpkg_rs::ema_alpha_elapsed(
         vescpkg_rs::prelude::Frequency::from_hertz(cutoff_hertz),
-        vescpkg_rs::prelude::SampleRate::from_hertz(1.0 / elapsed.as_seconds()),
+        elapsed,
     )
 }

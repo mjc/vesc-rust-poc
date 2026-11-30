@@ -469,6 +469,7 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state.reconfigure_active_config();
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,

@@ -98,22 +98,20 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
     let input = SignedRatio::from_ratio_const(1.0);
     nominal.set_input(input);
     delayed.set_input(input);
+    nominal.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
+    delayed.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(250.0),
+    );
 
     for _ in 0..50 {
-        nominal.update_input_tilt_elapsed(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            VescSeconds::from_seconds(0.002),
-            false,
-        );
+        nominal.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.002), false);
     }
     for _ in 0..25 {
-        delayed.update_input_tilt_elapsed(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            VescSeconds::from_seconds(0.004),
-            false,
-        );
+        delayed.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.004), false);
     }
 
     let difference = (delayed.tilt_setpoint.value() - nominal.tilt_setpoint.value()).abs();
@@ -133,19 +131,17 @@ fn darkride_mirrors_the_remote_tilt_setpoint() {
     upright.set_input(input);
     darkride.set_input(input);
     let elapsed = VescSeconds::from_seconds(0.002);
+    upright.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
+    darkride.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
     for _ in 0..100 {
-        upright.update_input_tilt_elapsed(
-            AngleDegrees::from_degrees(10.0),
-            VescSeconds::from_seconds(0.2),
-            elapsed,
-            false,
-        );
-        darkride.update_input_tilt_elapsed(
-            AngleDegrees::from_degrees(10.0),
-            VescSeconds::from_seconds(0.2),
-            elapsed,
-            true,
-        );
+        upright.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, false);
+        darkride.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, true);
     }
 
     assert_eq!(

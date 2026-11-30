@@ -9,14 +9,9 @@ pub(crate) fn motor_torque_constant_from_firmware_config(
     flux_linkage: FocMotorFluxLinkage,
     pole_count: Option<MotorPoleCount>,
 ) -> MotorTorqueConstant {
-    let webers = flux_linkage.flux_linkage().as_webers();
     pole_count
-        .filter(|_| webers > 0.001)
-        .map_or(REFLOAT_COMPAT_TORQUE_CONSTANT, |poles| {
-            MotorTorqueConstant::from_newton_meters_per_amp(
-                1.5 * 0.5 * f32::from(poles.as_u16()) * webers,
-            )
-        })
+        .and_then(|poles| MotorTorqueConstant::try_from_foc_params(flux_linkage, poles))
+        .unwrap_or(REFLOAT_COMPAT_TORQUE_CONSTANT)
 }
 
 #[cfg(test)]
