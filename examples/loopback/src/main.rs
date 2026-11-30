@@ -38,6 +38,7 @@ fn main() {}
 
 mod app_data;
 pub mod audio;
+pub mod clock;
 pub mod config;
 pub mod custom_data;
 pub mod display;
@@ -46,14 +47,13 @@ pub mod sync;
 pub mod threads;
 
 pub use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
+use vescpkg_rs::prelude::*;
 
 pub(crate) struct LoopbackState;
 
 vescpkg_rs::package_start!(crate::start, LoopbackState = LoopbackState);
 
-pub(crate) fn start(
-    start: &mut vescpkg_rs::PackageStart,
-) -> Result<(), vescpkg_rs::PackageStartError> {
+pub(crate) fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
     threads::register(start)?;
     app_data::register(start)?;
     start.register_extensions(extensions::package_extension_descriptors())
@@ -62,6 +62,7 @@ pub(crate) fn start(
 #[cfg(test)]
 mod tests {
     use super::extensions;
+    use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, package_start, stop_package};
 
     #[test]
     fn rust_add_stays_a_plain_integer_function() {
@@ -71,23 +72,23 @@ mod tests {
 
     #[test]
     fn package_lib_init_runs_the_device_loopback_entrypoint_path() {
-        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+        let _firmware = FirmwareTest::new();
+        let mut info = LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
-        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+        assert!(stop_package(&mut info));
     }
 
     #[test]
     fn loopback_start_returns_ok_without_duplicate_app_data_claim() {
-        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-        let mut start = vescpkg_rs::PackageStart::from_info(&mut info);
-        start.install_runtime_state(super::LoopbackState).unwrap();
+        let _firmware = FirmwareTest::new();
+        let mut info = LoaderInfo::new();
+        let mut start = package_start(&mut info);
+        assert_eq!(start.install_runtime_state(super::LoopbackState), Ok(()));
 
         assert_eq!(super::start(&mut start), Ok(()));
         assert!(start.finish_start(true));
-        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+        assert!(stop_package(&mut info));
     }
 }

@@ -36,13 +36,9 @@ extern crate std;
 fn main() {}
 
 use alloc::vec::Vec;
-#[cfg(target_arch = "arm")]
-use vescpkg_rs::VescAllocator;
 
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
-use vescpkg_rs::{
-    AppDataHandler, AppDataPacket, AppDataReply, PackageStart, StatefulCallbackContext,
-};
+use vescpkg_rs::prelude::*;
 
 #[cfg(target_arch = "arm")]
 #[global_allocator]
@@ -68,20 +64,21 @@ impl AppDataHandler for AllocSmokeAppData {
         reply: &mut AppDataReply<'_>,
     ) {
         let firmware = context.firmware();
-        let now_ms = u64::from(firmware.clock().now().as_ticks()) / 10;
+        let now_ms =
+            u64::from(SystemTicks::from_ticks(firmware.clock().now().as_ticks()).as_millis());
         let Ok((bytes, response_len)) = alloc_smoke_loopback(packet.as_bytes(), now_ms) else {
             return;
         };
-        let _ = bytes
-            .get(..response_len)
-            .is_some_and(|bytes| reply.write(bytes).is_ok());
+        if let Some(bytes) = bytes.get(..response_len) {
+            let _ = reply.write(bytes);
+        }
     }
 }
 
 vescpkg_rs::firmware_stateful_app_data_callback!(AllocSmokeAppData);
 
 /// Initialize the alloc smoke package.
-fn start(start: &mut PackageStart) -> Result<(), vescpkg_rs::PackageStartError> {
+fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
     start.register_app_data::<AllocSmokeAppData>()
 }
 
@@ -111,6 +108,8 @@ fn alloc_smoke_loopback(
 
 #[cfg(test)]
 mod tests {
+    use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, stop_package};
+
     #[test]
     fn alloc_smoke_loopback_allocates_and_preserves_echo() {
         let request = [1, 2, 2, 9, 8];
@@ -120,11 +119,11 @@ mod tests {
 
     #[test]
     fn package_lib_init_runs_alloc_smoke_start() {
-        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+        let _firmware = FirmwareTest::new();
+        let mut info = LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
-        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+        assert!(stop_package(&mut info));
     }
 }

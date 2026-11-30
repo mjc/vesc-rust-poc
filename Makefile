@@ -43,6 +43,7 @@ clippy-pedantic:
 		-p vescpkg-rs-units \
 		-p vescpkg-rs \
 		-p vesc-example-alloc-smoke \
+		-p vesc-example-control-loop-smoke \
 		-p vesc-example-loopback \
 		-p vesc-example-float-out-boy \
 		--all-targets \

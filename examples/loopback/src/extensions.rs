@@ -4,20 +4,15 @@
 //! [`c_libs/examples/extension`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/extension/code.c)
 //! callback through the typed SDK surface.
 
-use vescpkg_rs::{ExtensionDescriptor, ExtensionName, LispArgs, LispValue};
+use vescpkg_rs::prelude::*;
 
 /// `LispBM` extension name registered on device (`ext-rust-probe-diag-v4`).
 const EXT_RUST_PROBE_DIAG_NAME: ExtensionName =
     vescpkg_rs::extension_name!("ext-rust-probe-diag-v4");
 const EXT_TEST_NAME: ExtensionName = vescpkg_rs::extension_name!("ext-test");
 
-const PACKAGE_EXTENSION_COUNT: usize = 2;
-
 /// Extension names exported by this loopback example package.
-pub const PACKAGE_EXTENSION_NAMES: [ExtensionName; PACKAGE_EXTENSION_COUNT] =
-    [EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME];
-
-const _: () = assert!(PACKAGE_EXTENSION_COUNT == 2);
+pub const PACKAGE_EXTENSION_NAMES: [ExtensionName; 2] = [EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME];
 
 fn rust_probe_diag(_args: LispArgs<'_>) -> LispValue {
     LispValue::try_from(42).unwrap_or_else(|_| LispValue::nil())
@@ -25,32 +20,22 @@ fn rust_probe_diag(_args: LispArgs<'_>) -> LispValue {
 
 /// Port of the official `c_libs/examples/extension` `LispBM` callback.
 fn official_ext_test(args: LispArgs<'_>) -> LispValue {
-    let Some(value) = (args.len() == 1)
+    (args.len() == 1)
         .then(|| args.get(0))
         .flatten()
-        .filter(|value| value.is_number())
         .and_then(LispValue::decode_number_as_i32)
         .and_then(|value| value.checked_mul(3))
         .and_then(|value| LispValue::try_from(value).ok())
-    else {
-        return LispValue::error_value();
-    };
-    value
+        .unwrap_or_else(LispValue::error_value)
 }
 
 /// Returns extension descriptors registered by the loopback example package.
 #[must_use]
-pub const fn package_extension_descriptors() -> [ExtensionDescriptor; PACKAGE_EXTENSION_COUNT] {
+pub const fn package_extension_descriptors() -> [ExtensionDescriptor; 2] {
     [
         ExtensionDescriptor::stateless(EXT_RUST_PROBE_DIAG_NAME, rust_probe_diag),
         ExtensionDescriptor::stateless(EXT_TEST_NAME, official_ext_test),
     ]
-}
-
-/// Returns the diagnostic probe extension descriptor used by tests and fixtures.
-#[must_use]
-pub const fn rust_probe_diag_descriptor() -> ExtensionDescriptor {
-    package_extension_descriptors()[0]
 }
 
 #[cfg(test)]
@@ -66,11 +51,11 @@ fn rust_add_extension_value() -> LispValue {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
-        EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME, LispArgs, LispValue, PACKAGE_EXTENSION_NAMES,
-        official_ext_test, package_extension_descriptors, rust_add_extension_value,
-        rust_probe_diag,
+        EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME, PACKAGE_EXTENSION_NAMES, official_ext_test,
+        package_extension_descriptors, rust_add_extension_value, rust_probe_diag,
     };
-    use vescpkg_rs::test_support::{LoaderInfo, TestExtensionRegistry};
+    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::test_support::{LoaderInfo, TestExtensionRegistry, package_start};
 
     #[test]
     fn package_extension_table_lists_the_device_probe_descriptor() {
@@ -85,13 +70,13 @@ mod tests {
         let registry = TestExtensionRegistry::accepting();
         let mut info = LoaderInfo::new();
         let descriptors = package_extension_descriptors();
-        let mut start = vescpkg_rs::test_support::package_start(&mut info);
-        start.install_stop_hook().unwrap();
+        let mut start = package_start(&mut info);
+        assert_eq!(start.install_stop_hook(), Ok(()));
 
         assert!(
             registry
                 .register(&mut start, descriptors)
-                .is_ok_and(vescpkg_rs::ExtensionRegistration::is_complete)
+                .is_ok_and(ExtensionRegistration::is_complete)
         );
         assert_eq!(registry.registration_count(), 2);
     }
