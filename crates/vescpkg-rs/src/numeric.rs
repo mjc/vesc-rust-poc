@@ -306,6 +306,14 @@ pub fn ema_alpha(cutoff: Frequency, update_rate: SampleRate) -> f32 {
     omega - 0.5 * omega * omega
 }
 
+/// Return [`ema_alpha`] for one measured elapsed step, or `0.0` when `elapsed` is not positive.
+#[must_use]
+pub fn ema_alpha_elapsed(cutoff: Frequency, elapsed: VescSeconds) -> f32 {
+    elapsed
+        .as_sample_rate()
+        .map_or(0.0, |rate| ema_alpha(cutoff, rate))
+}
+
 /// Fixed-state smoothed, rate-limited angle output.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SmoothedAngleSlew {
@@ -400,9 +408,7 @@ mod tests {
         SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
         angle_step, slew_toward,
     };
-    #[cfg(feature = "math")]
-    use crate::Frequency;
-    use crate::{AngleDegrees, AngularVelocity, Ratio, Rpm, SampleRate, VescSeconds};
+    use crate::{AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, SampleRate, VescSeconds};
 
     #[test]
     fn smooth_setpoint_preserves_the_refloat_second_order_step() {
@@ -713,5 +719,20 @@ mod tests {
             threshold,
         );
         assert!((stationary.rate().as_degrees_per_second() - 8.0).abs() < 0.000_01);
+    }
+
+    #[test]
+    fn ema_alpha_elapsed_handles_positive_and_non_positive_steps() {
+        assert_eq!(
+            super::ema_alpha_elapsed(Frequency::from_hertz(25.0), VescSeconds::from_seconds(0.0)),
+            0.0
+        );
+        assert_eq!(
+            super::ema_alpha_elapsed(
+                Frequency::from_hertz(2.0),
+                VescSeconds::from_seconds(0.03125)
+            ),
+            super::ema_alpha(Frequency::from_hertz(2.0), SampleRate::from_hertz(32.0))
+        );
     }
 }

@@ -446,4 +446,19 @@ fn system_tick_duration_arithmetic_stays_typed() {
         (Power::from_watts(100.0) * two_seconds).as_watt_hours(),
         200.0 / 3600.0
     );
+    assert_eq!(TimestampTicks::from_ticks(12_345).as_millis(), 1_234);
+    assert_eq!(
+        VescSeconds::from_seconds(0.125).as_sample_rate(),
+        Some(SampleRate::from_hertz(8.0))
+    );
+    assert_eq!(VescSeconds::ZERO.as_sample_rate(), None);
+    assert_eq!(VescSeconds::from_seconds(-0.1).as_sample_rate(), None);
+    assert!(AngleDegrees::ZERO.has_same_sign(AngleDegrees::from_degrees(-0.0)));
+    assert!(!AngleDegrees::ZERO.has_same_sign(AngleDegrees::from_degrees(-1.0)));
+    assert_f32_eq!(
+        AngleDegrees::from_degrees(2.0)
+            .lerp(AngleDegrees::from_degrees(6.0), 0.25)
+            .as_degrees(),
+        3.0
+    );
 }

@@ -23,12 +23,27 @@ impl TimestampTicks {
         SystemTicks::from_ticks(self.as_ticks().wrapping_sub(earlier.as_ticks()))
     }
 
+    /// Return this timestamp truncated to whole milliseconds since boot.
+    #[must_use]
+    pub const fn as_millis(self) -> u32 {
+        SystemTicks::from_ticks(self.as_ticks()).as_millis()
+    }
+
     /// Convert this firmware timestamp to VESC's floating-point seconds representation.
     #[must_use]
     pub fn as_vesc_seconds(self) -> VescSeconds {
         VescSeconds::from_seconds(system_ticks_as_secs_f32(SystemTicks::from_ticks(
             self.as_ticks(),
         )))
+    }
+}
+
+impl VescSeconds {
+    /// Convert a positive, finite duration into its equivalent sample rate.
+    #[must_use]
+    pub fn as_sample_rate(self) -> Option<SampleRate> {
+        let rate = 1.0 / self.as_seconds();
+        (rate.is_finite() && rate > 0.0).then(|| SampleRate::from_hertz(rate))
     }
 }
 

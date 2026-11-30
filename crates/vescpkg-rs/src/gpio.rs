@@ -423,7 +423,7 @@ fn claim(leases: &AtomicU32, pin: i32) -> Result<u32, GpioError> {
         return Err(GpioError::FirmwareRejected);
     };
     leases
-        .fetch_update(Ordering::Acquire, Ordering::Relaxed, |used| {
+        .try_update(Ordering::Acquire, Ordering::Relaxed, |used| {
             (used & token == 0).then_some(used | token)
         })
         .map(|_| token)

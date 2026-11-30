@@ -294,7 +294,7 @@ pub use numeric::MotorKinematicsConfig;
 pub use numeric::{
     FixedRingIndex, MotorKinematics, SmoothAngle, SmoothSetpoint, SmoothSetpointConfig,
     SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
-    angle_step, ema_alpha, slew_toward,
+    angle_step, ema_alpha, ema_alpha_elapsed, slew_toward,
 };
 
 // Exported macros need public implementation hooks after downstream expansion.

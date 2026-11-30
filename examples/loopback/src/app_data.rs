@@ -3,12 +3,6 @@ use vescpkg_rs::prelude::*;
 
 struct LoopbackAppData;
 
-fn write_reply(reply: &mut AppDataReply<'_>, bytes: &[u8], len: usize) {
-    if let Some(bytes) = bytes.get(..len) {
-        let _ = reply.write(bytes);
-    }
-}
-
 impl AppDataHandler for LoopbackAppData {
     type State = crate::LoopbackState;
 
@@ -25,16 +19,15 @@ impl AppDataHandler for LoopbackAppData {
             &mut audio_response,
         ) {
             Ok(Some(response_len)) => {
-                write_reply(reply, &audio_response, response_len);
+                let _ = reply.write_prefix(&audio_response, response_len);
                 return;
             }
             Ok(None) => {}
             Err(_) => return,
         }
-        let now_ms =
-            u64::from(SystemTicks::from_ticks(firmware.clock().now().as_ticks()).as_millis());
+        let now_ms = u64::from(firmware.clock().now().as_millis());
         if let Ok((bytes, response_len)) = handle_loopback_frame(packet.as_bytes(), now_ms) {
-            write_reply(reply, &bytes, response_len);
+            let _ = reply.write_prefix(&bytes, response_len);
         }
     }
 }

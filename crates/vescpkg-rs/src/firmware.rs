@@ -20,12 +20,15 @@ pub const MAX_APP_DATA_PAYLOAD_LEN: usize = 511;
 pub enum AppDataReplyError {
     /// The reply exceeds the firmware's 511-byte app-data limit.
     PayloadTooLarge,
+    /// The requested response prefix length exceeds the caller's slice.
+    SliceOutOfBounds,
 }
 
 impl core::fmt::Display for AppDataReplyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::PayloadTooLarge => f.write_str("app-data reply exceeds 511 bytes"),
+            Self::SliceOutOfBounds => f.write_str("app-data reply length exceeds source slice"),
         }
     }
 }
@@ -108,6 +111,19 @@ impl AppDataReply<'_> {
         self.buffer.bytes[..bytes.len()].copy_from_slice(bytes);
         self.buffer.len = Some(len);
         Ok(())
+    }
+
+    /// Copy the first `len` bytes of `bytes` into owned reply storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::SliceOutOfBounds`] when `len > bytes.len()`,
+    /// or [`AppDataReplyError::PayloadTooLarge`] when `len` exceeds 511 bytes.
+    pub fn write_prefix(&mut self, bytes: &[u8], len: usize) -> Result<(), AppDataReplyError> {
+        let prefix = bytes
+            .get(..len)
+            .ok_or(AppDataReplyError::SliceOutOfBounds)?;
+        self.write(prefix)
     }
 
     /// Borrow callback-owned scratch space without using the callback stack.
@@ -1361,6 +1377,12 @@ mod tests {
             reply.write(&[0; 512]),
             Err(AppDataReplyError::PayloadTooLarge)
         );
+        assert_eq!(reply.write_prefix(&[1, 2, 3], 2), Ok(()));
+        assert_eq!(
+            reply.write_prefix(&[1, 2, 3], 4),
+            Err(AppDataReplyError::SliceOutOfBounds)
+        );
+        assert_eq!(buffer.as_bytes(), Some(&[1, 2][..]));
     }
 
     #[test]

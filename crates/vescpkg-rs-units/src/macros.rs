@@ -58,6 +58,18 @@ macro_rules! scalar_unit {
                 self.0 > other.0
             }
 
+            /// Return true when this value and `other` lie on the same side of zero (`SIGN`).
+            #[must_use]
+            pub const fn has_same_sign(self, other: Self) -> bool {
+                self.is_negative() == other.is_negative()
+            }
+
+            /// Linearly interpolate toward `target` by `alpha`.
+            #[must_use]
+            pub fn lerp(self, target: Self, alpha: f32) -> Self {
+                Self(self.0 + (target.0 - self.0) * alpha)
+            }
+
             /// Return the smaller same-unit value.
             #[must_use]
             pub fn min(self, rhs: Self) -> Self {

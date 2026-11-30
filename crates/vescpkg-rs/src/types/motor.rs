@@ -5,6 +5,7 @@
 )]
 
 use crate::units::{Current, Frequency, SampleRate, VescSeconds, Voltage};
+use crate::{FocMotorFluxLinkage, MotorPoleCount};
 
 /// Signed motor torque in newton-metres.
 #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
@@ -123,6 +124,21 @@ impl MotorTorqueConstant {
         self.0
     }
 
+    /// Derive a motor torque constant from VESC FOC flux linkage and pole count.
+    ///
+    /// Firmware older than 6.06 returns zero or near-zero flux linkage, so
+    /// callers expecting a compatibility fallback should map `None` to it.
+    #[must_use]
+    pub fn try_from_foc_params(
+        flux_linkage: FocMotorFluxLinkage,
+        pole_count: MotorPoleCount,
+    ) -> Option<Self> {
+        let webers = flux_linkage.flux_linkage().as_webers();
+        (webers.is_finite() && webers > 0.001).then(|| {
+            Self::from_newton_meters_per_amp(1.5 * 0.5 * f32::from(pole_count.as_u16()) * webers)
+        })
+    }
+
     /// Convert phase current to motor torque.
     #[must_use]
     pub fn torque_from_current(self, current: Current) -> MotorTorque {
@@ -210,6 +226,9 @@ macro_rules! current_type {
         pub struct $name(Current);
 
         impl $name {
+            /// Zero current in this domain.
+            pub const ZERO: Self = Self(Current::ZERO);
+
             /// Wrap a generic current with VESC-domain meaning.
             pub const fn new(current: Current) -> Self {
                 Self(current)
@@ -244,6 +263,12 @@ macro_rules! current_type {
             /// Return true when the wrapped current is finite.
             pub const fn is_finite(self) -> bool {
                 self.0.as_amps().is_finite()
+            }
+
+            /// Linearly interpolate toward `target` by `alpha`.
+            #[must_use]
+            pub fn lerp(self, target: Self, alpha: f32) -> Self {
+                Self(self.0.lerp(target.0, alpha))
             }
         }
 

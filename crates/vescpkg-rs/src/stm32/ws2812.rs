@@ -42,10 +42,12 @@ pub enum OutputDrive {
     PushPull,
 }
 
-const WS2812_ZERO: u16 = 31;
-const WS2812_ONE: u16 = 72;
-#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
-const WS2812_RESET: u16 = 0;
+/// WS2812 timer compare value encoding a `0` bit at 84 MHz / 105-cycle PWM.
+pub const ZERO_PULSE: u16 = 31;
+/// WS2812 timer compare value encoding a `1` bit at 84 MHz / 105-cycle PWM.
+pub const ONE_PULSE: u16 = 72;
+/// WS2812 trailing reset compare value.
+pub const RESET_PULSE: u16 = 0;
 
 /// Encode one byte with the VESC package WS2812 PWM duty values.
 #[must_use]
@@ -56,9 +58,9 @@ pub fn encode_byte(pulses: &mut [u16], index: &mut usize, byte: u8) -> bool {
     let mut written = 0_usize;
     for (pulse, bit) in output.iter_mut().zip((0..8).rev()) {
         *pulse = if byte & 1_u8.wrapping_shl(bit) == 0 {
-            WS2812_ZERO
+            ZERO_PULSE
         } else {
-            WS2812_ONE
+            ONE_PULSE
         };
         written = written.saturating_add(1);
     }
@@ -104,8 +106,8 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
             self.storage.release();
             return false;
         };
-        data.fill(WS2812_ZERO);
-        *reset = WS2812_RESET;
+        data.fill(ZERO_PULSE);
+        *reset = RESET_PULSE;
         self.operational = setup(self.storage.as_mut_slice().unwrap_or_default());
         self.initialized = self.operational;
         if !self.operational {
