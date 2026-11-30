@@ -17,19 +17,19 @@ fn decodes_pinned_refloat_cutoff_default_led_config() {
         .led_configs()
         .expect("generated default LED fields are valid");
 
-    assert_eq!(hardware.mode(), FloatOutBoyLedMode::Off);
+    assert_eq!(hardware.mode, FloatOutBoyLedMode::Off);
     assert_eq!(
         super::FLOAT_OUT_BOY_DEFAULT_HARDWARE_LED_MODE,
-        hardware.mode()
+        hardware.mode
     );
-    assert_eq!(hardware.pin(), FloatOutBoyLedPin::B7);
-    assert_eq!(hardware.pin_config(), FloatOutBoyLedPinConfig::PullupTo5v);
+    assert_eq!(hardware.pin, FloatOutBoyLedPin::B7);
+    assert_eq!(hardware.pin_config, FloatOutBoyLedPinConfig::PullupTo5v);
     assert_eq!(
         (
-            hardware.status_strip().order(),
-            hardware.status_strip().count(),
-            hardware.status_strip().color_order(),
-            hardware.status_strip().is_reversed(),
+            hardware.status.order,
+            hardware.status.count,
+            hardware.status.color_order,
+            hardware.status.reverse,
         ),
         (
             FloatOutBoyLedStripOrder::First,
@@ -38,25 +38,25 @@ fn decodes_pinned_refloat_cutoff_default_led_config() {
             false,
         )
     );
-    assert!(leds.is_enabled());
-    assert!(leds.are_headlights_on());
-    assert_eq!(leds.headlights_transition(), FloatOutBoyLedTransition::Fade);
-    assert_eq!(leds.direction_transition(), FloatOutBoyLedTransition::Fade);
-    assert!(leds.turns_lights_off_when_lifted());
-    assert!(leds.shows_status_on_front_when_lifted());
+    assert!(leds.on);
+    assert!(leds.headlights_on);
+    assert_eq!(leds.headlights_transition, FloatOutBoyLedTransition::Fade);
+    assert_eq!(leds.direction_transition, FloatOutBoyLedTransition::Fade);
+    assert!(leds.lifted.lights_off);
+    assert!(leds.lifted.status_on_front);
     assert_eq!(
-        leds.front().animation_mode(),
+        leds.front.animation_mode,
         FloatOutBoyLedAnimationMode::KnightRider
     );
-    assert_eq!(leds.front().primary_color(), FloatOutBoyLedColor::Red);
-    assert_eq!(leds.rear().primary_color(), FloatOutBoyLedColor::Azure);
+    assert_eq!(leds.front.primary_color, FloatOutBoyLedColor::Red);
+    assert_eq!(leds.rear.primary_color, FloatOutBoyLedColor::Azure);
     assert_eq!(
-        leds.headlights().primary_color(),
+        leds.headlights.primary_color,
         FloatOutBoyLedColor::WhiteFull
     );
-    assert_eq!(leds.taillights().primary_color(), FloatOutBoyLedColor::Red);
-    assert!(leds.status().shows_sensors_while_running());
-    assert_eq!(leds.status().idle_timeout(), 0);
+    assert_eq!(leds.taillights.primary_color, FloatOutBoyLedColor::Red);
+    assert!(leds.status.show_sensors_while_running);
+    assert_eq!(leds.status.idle_timeout, 0);
 }
 
 #[test]
@@ -75,18 +75,12 @@ fn decodes_hardware_mode_from_cutoff_byte_232() {
 
     let mode: FloatOutBoyLedMode = image.hardware_led_mode();
     assert_eq!(mode, FloatOutBoyLedMode::Both);
-    assert_eq!(hardware.mode(), FloatOutBoyLedMode::Both);
-    assert_eq!(hardware.pin(), FloatOutBoyLedPin::C9);
-    assert_eq!(hardware.pin_config(), FloatOutBoyLedPinConfig::NoPullup);
-    assert_eq!(
-        hardware.status_strip().order(),
-        FloatOutBoyLedStripOrder::Third
-    );
-    assert_eq!(
-        hardware.status_strip().color_order(),
-        FloatOutBoyLedColorOrder::Wrgb
-    );
-    assert!(hardware.status_strip().is_reversed());
+    assert_eq!(hardware.mode, FloatOutBoyLedMode::Both);
+    assert_eq!(hardware.pin, FloatOutBoyLedPin::C9);
+    assert_eq!(hardware.pin_config, FloatOutBoyLedPinConfig::NoPullup);
+    assert_eq!(hardware.status.order, FloatOutBoyLedStripOrder::Third);
+    assert_eq!(hardware.status.color_order, FloatOutBoyLedColorOrder::Wrgb);
+    assert!(hardware.status.reverse);
 }
 
 #[test]

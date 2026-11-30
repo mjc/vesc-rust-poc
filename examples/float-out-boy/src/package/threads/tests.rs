@@ -540,29 +540,34 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    let bar = crate::leds::FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(1.0),
-        crate::leds::FloatOutBoyLedColor::Blue,
-        crate::leds::FloatOutBoyLedColor::Black,
-        crate::leds::FloatOutBoyLedAnimationMode::Solid,
-        1.0,
-    );
-    let status = crate::leds::FloatOutBoyStatusBarConfig::new(
-        0,
-        Ratio::from_ratio_const(0.9),
-        Ratio::from_ratio_const(0.1),
-        Ratio::from_ratio_const(1.0),
-        Ratio::from_ratio_const(1.0),
-    );
-    let config = crate::leds::FloatOutBoyLedsConfig::new(bar, bar, bar, bar, status, bar).enabled();
-    let strip = crate::leds::FloatOutBoyLedStripConfig::new(
-        crate::leds::FloatOutBoyLedStripOrder::First,
-        1,
-        crate::leds::FloatOutBoyLedColorOrder::Grb,
-    );
-    let hardware =
-        crate::lcm::FloatOutBoyHardwareLedsConfig::new(crate::lcm::FloatOutBoyLedMode::Internal)
-            .with_front_strip(strip);
+    let bar = crate::leds::FloatOutBoyLedBarConfig {
+        primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+        ..Default::default()
+    };
+    let status = crate::leds::FloatOutBoyStatusBarConfig {
+        brightness_headlights_off: Ratio::FULL,
+        ..Default::default()
+    };
+    let config = crate::leds::FloatOutBoyLedsConfig {
+        on: true,
+        headlights: bar,
+        taillights: bar,
+        front: bar,
+        rear: bar,
+        status,
+        status_idle: bar,
+        ..Default::default()
+    };
+    let strip = crate::leds::FloatOutBoyLedStripConfig {
+        order: crate::leds::FloatOutBoyLedStripOrder::First,
+        count: 1,
+        ..Default::default()
+    };
+    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
+        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+        front: strip,
+        ..Default::default()
+    };
     state.configure_internal_leds(hardware, config);
     let mut paints = 0;
     let mut painted = [0; 4];
@@ -576,9 +581,9 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
         |renderer| {
             paints += 1;
             painted = renderer
-                .front()
+                .front
                 .physical_pixel(0)
-                .map(crate::leds::FloatOutBoyLedPixel::channels)
+                .map(|pixel| pixel.channels)
                 .unwrap_or_default();
         },
     );

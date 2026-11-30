@@ -4,27 +4,8 @@
 //! not a generic VESC or `vescpkg-rs` LED API. Raw config field packing stays at
 //! package/config boundaries.
 
-#[cfg(test)]
-macro_rules! assert_f32_eq {
-    ($actual:expr, $expected:expr $(,)?) => {{
-        let actual: f32 = $actual;
-        let expected: f32 = $expected;
-        let tolerance = f32::EPSILON * actual.abs().max(expected.abs()).max(1.0) * 4.0;
-        let exactly_equal = !actual.is_nan() && actual.to_bits() == expected.to_bits();
-        assert!(
-            exactly_equal
-                || (actual.is_finite()
-                    && expected.is_finite()
-                    && (actual - expected).abs() <= tolerance),
-            "expected {expected:?}, got {actual:?} (tolerance {tolerance:?})"
-        );
-    }};
-}
-
 mod hardware;
 mod mode;
-#[cfg(any(test, feature = "test-support"))]
-mod test_support;
 
 pub use self::hardware::FloatOutBoyHardwareLedsConfig;
 pub use self::mode::FloatOutBoyLedMode;
@@ -275,6 +256,19 @@ pub struct FloatOutBoyLedBarConfig {
     pub animation_speed: f32,
 }
 
+#[cfg(test)]
+impl Default for FloatOutBoyLedBarConfig {
+    fn default() -> Self {
+        Self {
+            brightness: Ratio::FULL,
+            primary_color: FloatOutBoyLedColor::Black,
+            secondary_color: FloatOutBoyLedColor::Black,
+            animation_mode: FloatOutBoyLedAnimationMode::Solid,
+            animation_speed: 1.0,
+        }
+    }
+}
+
 /// Float Out Boy status-bar configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatOutBoyStatusBarConfig {
@@ -290,6 +284,20 @@ pub struct FloatOutBoyStatusBarConfig {
     pub brightness_headlights_on: Ratio,
     /// Status brightness with headlights off.
     pub brightness_headlights_off: Ratio,
+}
+
+#[cfg(test)]
+impl Default for FloatOutBoyStatusBarConfig {
+    fn default() -> Self {
+        Self {
+            idle_timeout: 0,
+            duty_threshold: Ratio::from_ratio_const(0.9),
+            red_bar_percentage: Ratio::from_ratio_const(0.1),
+            show_sensors_while_running: false,
+            brightness_headlights_on: Ratio::FULL,
+            brightness_headlights_off: Ratio::FULL,
+        }
+    }
 }
 
 /// Lifted-board LED behavior.
@@ -328,6 +336,25 @@ pub struct FloatOutBoyLedsConfig {
     pub status_idle: FloatOutBoyLedBarConfig,
 }
 
+#[cfg(test)]
+impl Default for FloatOutBoyLedsConfig {
+    fn default() -> Self {
+        Self {
+            on: false,
+            headlights_on: false,
+            headlights_transition: FloatOutBoyLedTransition::Fade,
+            direction_transition: FloatOutBoyLedTransition::Fade,
+            lifted: FloatOutBoyLiftedLedsConfig::default(),
+            headlights: FloatOutBoyLedBarConfig::default(),
+            taillights: FloatOutBoyLedBarConfig::default(),
+            front: FloatOutBoyLedBarConfig::default(),
+            rear: FloatOutBoyLedBarConfig::default(),
+            status: FloatOutBoyStatusBarConfig::default(),
+            status_idle: FloatOutBoyLedBarConfig::default(),
+        }
+    }
+}
+
 /// Runtime LED enable overrides owned by package state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FloatOutBoyLedRuntimeStatus {
@@ -362,6 +389,18 @@ pub struct FloatOutBoyLedStripConfig {
     pub color_order: FloatOutBoyLedColorOrder,
     /// Whether logical pixels are reversed.
     pub reverse: bool,
+}
+
+#[cfg(test)]
+impl Default for FloatOutBoyLedStripConfig {
+    fn default() -> Self {
+        Self {
+            order: FloatOutBoyLedStripOrder::None,
+            count: 0,
+            color_order: FloatOutBoyLedColorOrder::Grb,
+            reverse: false,
+        }
+    }
 }
 
 // Refloat stores each strip length in one byte.
@@ -413,6 +452,25 @@ pub struct FloatOutBoyLedUpdate {
     pub battery_current_saturation: f32,
     /// Whether motor distance changed during this update.
     pub moving: bool,
+}
+
+#[cfg(test)]
+impl Default for FloatOutBoyLedUpdate {
+    fn default() -> Self {
+        Self {
+            run_state: crate::FloatOutBoyRunState::Disabled,
+            mode: crate::FloatOutBoyMode::Normal,
+            darkride: false,
+            footpad: crate::FloatOutBoyFootpadState::None,
+            pitch_degrees: 0.0,
+            distance: 0.0,
+            battery_level: 0.0,
+            duty_cycle: 0.0,
+            motor_current_saturation: 0.0,
+            battery_current_saturation: 0.0,
+            moving: false,
+        }
+    }
 }
 
 /// Pure 30 Hz state for Refloat's lifted-board, footpad, and direction decisions.
@@ -599,22 +657,6 @@ impl FloatOutBoyLedDynamics {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-/// Test-only split status input retained for compact renderer fixtures.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FloatOutBoyLedStatusUpdate {
-    /// Remaining battery fraction.
-    pub battery_level: f32,
-    /// Raw VESC duty-cycle fraction.
-    pub duty_cycle: f32,
-    /// Motor-current saturation fraction.
-    pub motor_current_saturation: f32,
-    /// Battery-current saturation fraction.
-    pub battery_current_saturation: f32,
-    /// Whether motor distance changed during this update.
-    pub moving: bool,
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct FloatOutBoyStatusDynamics {
     brightness: Ratio,
@@ -749,7 +791,7 @@ pub struct FloatOutBoyLedRenderer {
     front_bar: FloatOutBoyLedBarConfig,
     rear_bar: FloatOutBoyLedBarConfig,
     animation_start: f32,
-    confirmation_start: f32,
+    pub(crate) confirmation_start: f32,
     front_brightness: Ratio,
     rear_brightness: Ratio,
     status_on_front_blend: Ratio,
@@ -1010,6 +1052,14 @@ impl FloatOutBoyLedOverlay {
     }
 }
 
+const fn map_strip_index(index: usize, len: usize, reverse: bool) -> usize {
+    if reverse {
+        len.saturating_sub(index).saturating_sub(1)
+    } else {
+        index
+    }
+}
+
 impl FloatOutBoyLedStripFrame {
     /// Build a cleared frame for one strip configuration.
     #[must_use]
@@ -1027,12 +1077,9 @@ impl FloatOutBoyLedStripFrame {
         if index >= len {
             return None;
         }
-        let logical_index = if self.config.reverse {
-            len.saturating_sub(index).saturating_sub(1)
-        } else {
-            index
-        };
-        self.pixels.get(logical_index).copied()
+        self.pixels
+            .get(map_strip_index(index, len, self.config.reverse))
+            .copied()
     }
 
     fn pixels_mut(&mut self) -> &mut [FloatOutBoyLedPixel] {
@@ -1175,11 +1222,7 @@ impl FloatOutBoyLedStripFrame {
             } else {
                 (FloatOutBoyLedPixel::default(), 1.0)
             };
-            let physical_index = if reverse {
-                len.saturating_sub(index).saturating_sub(1)
-            } else {
-                index
-            };
+            let physical_index = map_strip_index(index, len, reverse);
             self.render_pixel_blended(
                 physical_index,
                 target,
@@ -1233,7 +1276,6 @@ impl FloatOutBoyLedStripFrame {
 
     /// Paint Refloat's status-confirm pulse over this strip.
     pub fn render_confirmation(&mut self, brightness: Ratio, progress: f32) {
-        let len = usize::from(self.config.count);
         let len_float = f32::from(self.config.count);
         let progress = progress.min(1.0);
         let blend_time = 0.06;
@@ -1263,17 +1305,15 @@ impl FloatOutBoyLedStripFrame {
         let offset = sides + length * (1.0 - pulse);
         let feather = len_float * 0.25;
         let confirm = FloatOutBoyLedPixel::rgb(0xa0, 0x40, 0xff);
-
-        for index in 0..len {
-            let index_float = f32::from(u8::try_from(index).unwrap_or_default());
-            let distance = (index_float - offset + 1.0).min(len_float - offset - index_float);
-            let target = FloatOutBoyLedPixel::blend(
-                FloatOutBoyLedPixel::default(),
-                confirm,
-                (distance / feather).clamp(0.0, 1.0),
-            );
-            self.render_pixel_blended(index, target, brightness, Ratio::clamped(blend));
-        }
+        self.render_feathered_pulse(
+            offset,
+            feather,
+            1.0,
+            FloatOutBoyLedPixel::default(),
+            confirm,
+            brightness,
+            Ratio::clamped(blend),
+        );
     }
 
     /// Render one currently implemented Refloat bar animation.
@@ -1369,13 +1409,12 @@ impl FloatOutBoyLedStripFrame {
         to_bar: FloatOutBoyLedBarConfig,
         on_off_fade: Ratio,
     ) {
-        const MAX_CIPHER_STRIP_PIXELS: usize = 60;
         let len = usize::from(self.config.count);
-        if len == 0 || len > MAX_CIPHER_STRIP_PIXELS {
+        if len == 0 || len > MAX_LED_STRIP_PIXELS {
             return;
         }
 
-        let mut map = [0_u8; MAX_CIPHER_STRIP_PIXELS * 2];
+        let mut map = [0_u8; MAX_LED_STRIP_PIXELS * 2];
         let (first, rest) = map.split_at_mut(len);
         for (value, (first, second)) in
             (0_u8..).zip(first.iter_mut().zip(rest.iter_mut().take(len)))
@@ -1421,7 +1460,7 @@ impl FloatOutBoyLedStripFrame {
                     }
                     FloatOutBoyLedPixel { channels }
                 };
-                self.render_pixel(target_index, pixel, mid_brightness);
+                self.render_pixel_blended(target_index, pixel, mid_brightness, Ratio::FULL);
             } else {
                 let offset = usize::try_from(index.saturating_sub(1)).unwrap_or_default();
                 let target_index = usize::from(
@@ -1429,13 +1468,9 @@ impl FloatOutBoyLedStripFrame {
                         .copied()
                         .unwrap_or_default(),
                 );
-                self.render_pixel(target_index, target, target_brightness);
+                self.render_pixel_blended(target_index, target, target_brightness, Ratio::FULL);
             }
         }
-    }
-
-    fn render_pixel(&mut self, index: usize, target: FloatOutBoyLedPixel, brightness: Ratio) {
-        self.render_pixel_blended(index, target, brightness, Ratio::FULL);
     }
 
     fn render_pixel_blended(
@@ -1447,6 +1482,31 @@ impl FloatOutBoyLedStripFrame {
     ) {
         if let Some(pixel) = self.pixels.get_mut(index) {
             *pixel = pixel.scaled_and_blended(target, brightness, blend);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared feathered-pulse helper for confirmation and pulse animations"
+    )]
+    fn render_feathered_pulse(
+        &mut self,
+        offset: f32,
+        feather: f32,
+        fade: f32,
+        from: FloatOutBoyLedPixel,
+        to: FloatOutBoyLedPixel,
+        brightness: Ratio,
+        blend: Ratio,
+    ) {
+        let len = usize::from(self.config.count);
+        let len_float = f32::from(self.config.count);
+        for index in 0..len {
+            let index_float = f32::from(u8::try_from(index).unwrap_or_default());
+            let distance = (index_float - offset + 1.0).min(len_float - offset - index_float);
+            let target =
+                FloatOutBoyLedPixel::blend(from, to, (distance / feather).clamp(0.0, 1.0) * fade);
+            self.render_pixel_blended(index, target, brightness, blend);
         }
     }
 
@@ -1475,13 +1535,15 @@ impl FloatOutBoyLedStripFrame {
         let feather = len_float / 4.0;
         let ratio = center / length;
         let fade = if time < ratio { time / ratio } else { 1.0 };
-        for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
-            let index = f32::from(u8::try_from(index).unwrap_or_default());
-            let distance = (index - offset + 1.0).min(len_float - offset - index);
-            let blend = (distance / feather).clamp(0.0, 1.0) * fade;
-            let target = FloatOutBoyLedPixel::blend(secondary, primary, blend);
-            *pixel = pixel.scaled_and_blended(target, brightness, Ratio::FULL);
-        }
+        self.render_feathered_pulse(
+            offset,
+            feather,
+            fade,
+            secondary,
+            primary,
+            brightness,
+            Ratio::FULL,
+        );
     }
 
     fn render_knight_rider(&mut self, bar: FloatOutBoyLedBarConfig, time: f32) {

@@ -102,10 +102,7 @@ impl LcmState {
     }
 
     const fn enabled(self) -> bool {
-        matches!(
-            self.hardware_mode,
-            FloatOutBoyLedMode::External | FloatOutBoyLedMode::Both
-        )
+        self.hardware_mode.uses_external_leds()
     }
 
     fn poll_request(&mut self, payload: &[u8]) {

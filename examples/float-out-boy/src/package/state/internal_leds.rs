@@ -98,10 +98,7 @@ impl FloatOutBoyPackageState {
         hardware: FloatOutBoyHardwareLedsConfig,
         config: FloatOutBoyLedsConfig,
     ) {
-        if matches!(
-            hardware.mode,
-            crate::lcm::FloatOutBoyLedMode::Internal | crate::lcm::FloatOutBoyLedMode::Both
-        ) {
+        if hardware.mode.uses_internal_leds() {
             self.configure_internal_leds(hardware, config);
         }
     }
@@ -158,7 +155,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn internal_led_confirmation_start_for_test(&self) -> Option<f32> {
         self.internal_leds
             .as_ref()
-            .map(|runtime| runtime.renderer.confirmation_start_for_test())
+            .map(|runtime| runtime.renderer.confirmation_start)
             .or_else(|| {
                 self.internal_led_confirmation_pending
                     .map(|timestamp| timestamp.as_vesc_seconds().as_seconds())

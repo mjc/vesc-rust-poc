@@ -717,12 +717,12 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
 
 #[test]
 fn package_author_reads_led_wiring_config_without_raw_numbers() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::Second,
-        24,
-        FloatOutBoyLedColorOrder::Grbw,
-    )
-    .with_reverse(true);
+    let strip = FloatOutBoyLedStripConfig {
+        order: FloatOutBoyLedStripOrder::Second,
+        count: 24,
+        color_order: FloatOutBoyLedColorOrder::Grbw,
+        reverse: true,
+    };
 
     assert_eq!(FloatOutBoyLedPin::B6.id(), 0);
     assert_eq!(FloatOutBoyLedPin::B7.id(), 1);
@@ -737,21 +737,21 @@ fn package_author_reads_led_wiring_config_without_raw_numbers() {
     assert_eq!(FloatOutBoyLedStripOrder::First.id(), 1);
     assert_eq!(FloatOutBoyLedStripOrder::Second.id(), 2);
     assert_eq!(FloatOutBoyLedStripOrder::Third.id(), 3);
-    assert_eq!(strip.order(), FloatOutBoyLedStripOrder::Second);
-    assert_eq!(strip.count(), 24);
-    assert_eq!(strip.color_order(), FloatOutBoyLedColorOrder::Grbw);
-    assert!(strip.is_reversed());
+    assert_eq!(strip.order, FloatOutBoyLedStripOrder::Second);
+    assert_eq!(strip.count, 24);
+    assert_eq!(strip.color_order, FloatOutBoyLedColorOrder::Grbw);
+    assert!(strip.reverse);
 }
 
 #[test]
 fn package_author_reads_led_bar_config_without_raw_ids() {
-    let bar = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.8),
-        FloatOutBoyLedColor::Gold,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Pulse,
-        1.5,
-    );
+    let bar = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.8),
+        primary_color: FloatOutBoyLedColor::Gold,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Pulse,
+        animation_speed: 1.5,
+    };
 
     let color_ids = [
         (FloatOutBoyLedColor::Black, 0),
@@ -820,91 +820,93 @@ fn package_author_reads_led_bar_config_without_raw_ids() {
             .iter()
             .all(|(transition, expected)| transition.id() == *expected)
     );
-    assert!((bar.brightness().as_ratio() - 0.8).abs() < f32::EPSILON);
-    assert_eq!(bar.primary_color(), FloatOutBoyLedColor::Gold);
-    assert_eq!(bar.secondary_color(), FloatOutBoyLedColor::Black);
-    assert_eq!(bar.animation_mode(), FloatOutBoyLedAnimationMode::Pulse);
-    assert!((bar.animation_speed() - 1.5).abs() < f32::EPSILON);
+    assert!((bar.brightness.as_ratio() - 0.8).abs() < f32::EPSILON);
+    assert_eq!(bar.primary_color, FloatOutBoyLedColor::Gold);
+    assert_eq!(bar.secondary_color, FloatOutBoyLedColor::Black);
+    assert_eq!(bar.animation_mode, FloatOutBoyLedAnimationMode::Pulse);
+    assert!((bar.animation_speed - 1.5).abs() < f32::EPSILON);
 }
 
 #[test]
 fn package_author_reads_status_bar_config_without_raw_scalars() {
-    let status = FloatOutBoyStatusBarConfig::new(
-        30,
-        Ratio::from_ratio_const(0.12),
-        Ratio::from_ratio_const(0.25),
-        Ratio::from_ratio_const(0.70),
-        Ratio::from_ratio_const(0.20),
-    )
-    .showing_sensors_while_running();
+    let status = FloatOutBoyStatusBarConfig {
+        idle_timeout: 30,
+        duty_threshold: Ratio::from_ratio_const(0.12),
+        red_bar_percentage: Ratio::from_ratio_const(0.25),
+        show_sensors_while_running: true,
+        brightness_headlights_on: Ratio::from_ratio_const(0.70),
+        brightness_headlights_off: Ratio::from_ratio_const(0.20),
+    };
 
-    assert_eq!(status.idle_timeout(), 30);
-    assert!((status.duty_threshold().as_ratio() - 0.12).abs() < f32::EPSILON);
-    assert!((status.red_bar_percentage().as_ratio() - 0.25).abs() < f32::EPSILON);
-    assert!(status.shows_sensors_while_running());
-    assert!((status.brightness_headlights_on().as_ratio() - 0.70).abs() < f32::EPSILON);
-    assert!((status.brightness_headlights_off().as_ratio() - 0.20).abs() < f32::EPSILON);
+    assert_eq!(status.idle_timeout, 30);
+    assert!((status.duty_threshold.as_ratio() - 0.12).abs() < f32::EPSILON);
+    assert!((status.red_bar_percentage.as_ratio() - 0.25).abs() < f32::EPSILON);
+    assert!(status.show_sensors_while_running);
+    assert!((status.brightness_headlights_on.as_ratio() - 0.70).abs() < f32::EPSILON);
+    assert!((status.brightness_headlights_off.as_ratio() - 0.20).abs() < f32::EPSILON);
 }
 
 #[test]
 fn package_author_composes_leds_config_without_raw_flags() {
-    let headlights = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.9),
-        FloatOutBoyLedColor::WhiteFull,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Solid,
-        1.0,
-    );
-    let taillights = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.5),
-        FloatOutBoyLedColor::Red,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Pulse,
-        1.5,
-    );
-    let status = FloatOutBoyStatusBarConfig::new(
-        45,
-        Ratio::from_ratio_const(0.10),
-        Ratio::from_ratio_const(0.20),
-        Ratio::from_ratio_const(0.75),
-        Ratio::from_ratio_const(0.25),
-    );
+    let headlights = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.9),
+        primary_color: FloatOutBoyLedColor::WhiteFull,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Solid,
+        animation_speed: 1.0,
+    };
+    let taillights = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.5),
+        primary_color: FloatOutBoyLedColor::Red,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Pulse,
+        animation_speed: 1.5,
+    };
+    let status = FloatOutBoyStatusBarConfig {
+        idle_timeout: 45,
+        duty_threshold: Ratio::from_ratio_const(0.10),
+        red_bar_percentage: Ratio::from_ratio_const(0.20),
+        show_sensors_while_running: false,
+        brightness_headlights_on: Ratio::from_ratio_const(0.75),
+        brightness_headlights_off: Ratio::from_ratio_const(0.25),
+    };
 
-    let leds = FloatOutBoyLedsConfig::new(
-        headlights, taillights, headlights, taillights, status, taillights,
-    )
-    .with_headlights_transition(FloatOutBoyLedTransition::FadeOutIn)
-    .with_direction_transition(FloatOutBoyLedTransition::Cipher)
-    .enabled()
-    .with_headlights_on()
-    .lights_off_when_lifted()
-    .status_on_front_when_lifted();
+    let leds = FloatOutBoyLedsConfig {
+        on: true,
+        headlights_on: true,
+        headlights_transition: FloatOutBoyLedTransition::FadeOutIn,
+        direction_transition: FloatOutBoyLedTransition::Cipher,
+        lifted: crate::leds::FloatOutBoyLiftedLedsConfig {
+            lights_off: true,
+            status_on_front: true,
+        },
+        headlights,
+        taillights,
+        front: headlights,
+        rear: taillights,
+        status,
+        status_idle: taillights,
+    };
 
-    assert!(leds.is_enabled());
-    assert!(leds.are_headlights_on());
+    assert!(leds.on);
+    assert!(leds.headlights_on);
     assert_eq!(
-        leds.headlights_transition(),
+        leds.headlights_transition,
         FloatOutBoyLedTransition::FadeOutIn
     );
+    assert_eq!(leds.direction_transition, FloatOutBoyLedTransition::Cipher);
+    assert!(leds.lifted.lights_off);
+    assert!(leds.lifted.status_on_front);
     assert_eq!(
-        leds.direction_transition(),
-        FloatOutBoyLedTransition::Cipher
-    );
-    assert!(leds.turns_lights_off_when_lifted());
-    assert!(leds.shows_status_on_front_when_lifted());
-    assert_eq!(
-        leds.headlights().primary_color(),
+        leds.headlights.primary_color,
         FloatOutBoyLedColor::WhiteFull
     );
-    assert_eq!(leds.taillights().primary_color(), FloatOutBoyLedColor::Red);
+    assert_eq!(leds.taillights.primary_color, FloatOutBoyLedColor::Red);
     assert_eq!(
-        leds.front().animation_mode(),
+        leds.front.animation_mode,
         FloatOutBoyLedAnimationMode::Solid
     );
-    assert_eq!(
-        leds.rear().animation_mode(),
-        FloatOutBoyLedAnimationMode::Pulse
-    );
-    assert_eq!(leds.status().idle_timeout(), 45);
-    assert_eq!(leds.status_idle().primary_color(), FloatOutBoyLedColor::Red);
+    assert_eq!(leds.rear.animation_mode, FloatOutBoyLedAnimationMode::Pulse);
+    assert_eq!(leds.status.idle_timeout, 45);
+    assert_eq!(leds.status_idle.primary_color, FloatOutBoyLedColor::Red);
 }

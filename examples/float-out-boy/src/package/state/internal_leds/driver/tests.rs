@@ -1,12 +1,11 @@
 use core::cell::Cell;
 
 use crate::{
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState,
+    FloatOutBoyRunState,
     lcm::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
-        FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
-        FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-        FloatOutBoyLedRenderer, FloatOutBoyLedStatusUpdate, FloatOutBoyLedStripConfig,
+        FloatOutBoyLedBarConfig, FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPin,
+        FloatOutBoyLedPinConfig, FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig,
         FloatOutBoyLedStripOrder, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
         FloatOutBoyStatusBarConfig,
     },
@@ -19,32 +18,48 @@ use super::{
 };
 
 fn solid_bar(color: FloatOutBoyLedColor) -> FloatOutBoyLedBarConfig {
-    FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(1.0),
-        color,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Solid,
-        1.0,
-    )
+    FloatOutBoyLedBarConfig {
+        primary_color: color,
+        ..Default::default()
+    }
 }
 
 fn enabled_config() -> FloatOutBoyLedsConfig {
     let black = solid_bar(FloatOutBoyLedColor::Black);
-    FloatOutBoyLedsConfig::new(
-        black,
-        black,
-        solid_bar(FloatOutBoyLedColor::Red),
-        black,
-        FloatOutBoyStatusBarConfig::new(
-            0,
-            Ratio::from_ratio_const(0.5),
-            Ratio::from_ratio_const(0.2),
-            Ratio::from_ratio_const(0.2),
-            Ratio::from_ratio_const(0.5),
-        ),
-        black,
-    )
-    .enabled()
+    FloatOutBoyLedsConfig {
+        on: true,
+        front: solid_bar(FloatOutBoyLedColor::Red),
+        status: FloatOutBoyStatusBarConfig {
+            duty_threshold: Ratio::from_ratio_const(0.5),
+            red_bar_percentage: Ratio::from_ratio_const(0.2),
+            brightness_headlights_on: Ratio::from_ratio_const(0.2),
+            brightness_headlights_off: Ratio::from_ratio_const(0.5),
+            ..Default::default()
+        },
+        headlights: black,
+        taillights: black,
+        rear: black,
+        status_idle: black,
+        ..Default::default()
+    }
+}
+
+fn strip_of(order: FloatOutBoyLedStripOrder, count: u8) -> FloatOutBoyLedStripConfig {
+    FloatOutBoyLedStripConfig {
+        order,
+        count,
+        ..Default::default()
+    }
+}
+
+fn first_strip_hardware() -> FloatOutBoyHardwareLedsConfig {
+    FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        status: FloatOutBoyLedStripConfig::default(),
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        rear: FloatOutBoyLedStripConfig::default(),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -59,22 +74,13 @@ fn ordered_strips_matches_refloat_priority_for_every_order_assignment() {
     for status_order in orders {
         for front_order in orders {
             for rear_order in orders {
-                let hardware = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-                    .with_status_strip(FloatOutBoyLedStripConfig::new(
-                        status_order,
-                        2,
-                        FloatOutBoyLedColorOrder::Grb,
-                    ))
-                    .with_front_strip(FloatOutBoyLedStripConfig::new(
-                        front_order,
-                        3,
-                        FloatOutBoyLedColorOrder::Grb,
-                    ))
-                    .with_rear_strip(FloatOutBoyLedStripConfig::new(
-                        rear_order,
-                        5,
-                        FloatOutBoyLedColorOrder::Grb,
-                    ));
+                let hardware = FloatOutBoyHardwareLedsConfig {
+                    mode: FloatOutBoyLedMode::Internal,
+                    status: strip_of(status_order, 2),
+                    front: strip_of(front_order, 3),
+                    rear: strip_of(rear_order, 5),
+                    ..Default::default()
+                };
                 let candidates = [
                     (FloatOutBoyLedStripRole::Status, status_order, 2),
                     (FloatOutBoyLedStripRole::Front, front_order, 3),
@@ -105,25 +111,21 @@ fn ordered_strips_matches_refloat_priority_for_every_order_assignment() {
 
 #[test]
 fn ordered_strips_ignores_disabled_counts_and_duplicate_orders() {
-    let disabled = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::None,
-        u8::MAX,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let first = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        2,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let duplicate_first = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        4,
-        FloatOutBoyLedColorOrder::Grbw,
-    );
-    let hardware = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-        .with_status_strip(first)
-        .with_front_strip(duplicate_first)
-        .with_rear_strip(disabled);
+    let disabled = strip_of(FloatOutBoyLedStripOrder::None, u8::MAX);
+    let first = strip_of(FloatOutBoyLedStripOrder::First, 2);
+    let duplicate_first = FloatOutBoyLedStripConfig {
+        order: FloatOutBoyLedStripOrder::First,
+        count: 4,
+        color_order: FloatOutBoyLedColorOrder::Grbw,
+        reverse: false,
+    };
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        status: first,
+        front: duplicate_first,
+        rear: disabled,
+        ..Default::default()
+    };
 
     assert_eq!(
         ordered_strips(hardware).collect::<std::vec::Vec<_>>(),
@@ -133,25 +135,19 @@ fn ordered_strips_ignores_disabled_counts_and_duplicate_orders() {
 
 #[test]
 fn setup_builds_source_sized_zero_pulse_buffer() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        2,
-        FloatOutBoyLedColorOrder::Grbw,
-    );
-    let hardware = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-        .with_pin(FloatOutBoyLedPin::C9)
-        .with_pin_config(FloatOutBoyLedPinConfig::NoPullup)
-        .with_front_strip(strip)
-        .with_status_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ))
-        .with_rear_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ));
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        pin: FloatOutBoyLedPin::C9,
+        pin_config: FloatOutBoyLedPinConfig::NoPullup,
+        status: FloatOutBoyLedStripConfig::default(),
+        front: FloatOutBoyLedStripConfig {
+            order: FloatOutBoyLedStripOrder::First,
+            count: 2,
+            color_order: FloatOutBoyLedColorOrder::Grbw,
+            reverse: false,
+        },
+        rear: FloatOutBoyLedStripConfig::default(),
+    };
     let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
     let mut setup = None;
 
@@ -174,28 +170,18 @@ fn setup_builds_source_sized_zero_pulse_buffer() {
 
 #[test]
 fn setup_rejects_zero_and_out_of_range_strip_counts_without_touching_hardware() {
-    let zero = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-        .with_status_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ))
-        .with_front_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ))
-        .with_rear_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ));
-    let too_many = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-        .with_status_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::First,
-            31,
-            FloatOutBoyLedColorOrder::Grb,
-        ));
+    let zero = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        status: FloatOutBoyLedStripConfig::default(),
+        front: FloatOutBoyLedStripConfig::default(),
+        rear: FloatOutBoyLedStripConfig::default(),
+        ..Default::default()
+    };
+    let too_many = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        status: strip_of(FloatOutBoyLedStripOrder::First, 31),
+        ..Default::default()
+    };
 
     for hardware in [zero, too_many] {
         let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
@@ -209,47 +195,14 @@ fn setup_rejects_zero_and_out_of_range_strip_counts_without_touching_hardware() 
 
 #[test]
 fn paint_encodes_gamma_ordered_renderer_pixels_and_restarts_once() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        1,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let hardware = FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal)
-        .with_front_strip(strip)
-        .with_status_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ))
-        .with_rear_strip(FloatOutBoyLedStripConfig::new(
-            FloatOutBoyLedStripOrder::None,
-            0,
-            FloatOutBoyLedColorOrder::Grb,
-        ));
+    let hardware = first_strip_hardware();
     let config = enabled_config();
     let mut renderer = FloatOutBoyLedRenderer::new(hardware, config, 0.0);
-    let frame = FloatOutBoyLedUpdate::with_status(
-        FloatOutBoyLedUpdate {
-            run_state: FloatOutBoyRunState::Ready,
-            mode: FloatOutBoyMode::Normal,
-            darkride: false,
-            footpad: FloatOutBoyFootpadState::None,
-            pitch_degrees: 0.0,
-            distance: 0.0,
-            battery_level: 0.0,
-            duty_cycle: 0.0,
-            motor_current_saturation: 0.0,
-            battery_current_saturation: 0.0,
-            moving: true,
-        },
-        FloatOutBoyLedStatusUpdate {
-            battery_level: 1.0,
-            duty_cycle: 0.0,
-            motor_current_saturation: 0.0,
-            battery_current_saturation: 0.0,
-            moving: false,
-        },
-    );
+    let frame = FloatOutBoyLedUpdate {
+        run_state: FloatOutBoyRunState::Ready,
+        battery_level: 1.0,
+        ..Default::default()
+    };
     for _ in 0..10 {
         renderer.update(config, frame, 0.0);
     }
@@ -275,13 +228,7 @@ fn paint_encodes_gamma_ordered_renderer_pixels_and_restarts_once() {
 
 #[test]
 fn failed_setup_and_successful_destroy_teardown_exactly_once() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        1,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let hardware =
-        FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal).with_front_strip(strip);
+    let hardware = first_strip_hardware();
     let mut failed = FloatOutBoyInternalLedDriver::new(hardware);
     let mut failed_teardowns = 0;
 
@@ -309,13 +256,7 @@ fn failed_setup_and_successful_destroy_teardown_exactly_once() {
 
 #[test]
 fn failed_destroy_retains_dma_storage_and_can_retry() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        1,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let hardware =
-        FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal).with_front_strip(strip);
+    let hardware = first_strip_hardware();
     let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
     assert!(driver.setup(|_, _, _| true, |_| {}));
     let pulse_count = driver.pulses().len();
@@ -338,13 +279,7 @@ fn failed_destroy_retains_dma_storage_and_can_retry() {
 
 #[test]
 fn paint_quiesces_before_mutating_pulses_and_faults_still_teardown() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::First,
-        1,
-        FloatOutBoyLedColorOrder::Grb,
-    );
-    let hardware =
-        FloatOutBoyHardwareLedsConfig::new(FloatOutBoyLedMode::Internal).with_front_strip(strip);
+    let hardware = first_strip_hardware();
     let config = enabled_config();
     let renderer = FloatOutBoyLedRenderer::new(hardware, config, 0.0);
     let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
