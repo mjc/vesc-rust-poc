@@ -169,4 +169,8 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
     drop(guard);
     assert!(state.saw_nvm_missing);
     assert!(state.saw_expected_eeprom);
+
+    firmware.set_presence(VescIfPresence::empty());
+    assert_eq!(firmware.capabilities().presence(), VescIfPresence::empty());
+    assert!(firmware.capabilities().motor().is_err());
 }

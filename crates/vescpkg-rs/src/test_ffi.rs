@@ -334,8 +334,8 @@ static SEMAPHORE_RESET_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SEMAPHORE_FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SHUTDOWN_DISABLE_SUPPORTED: AtomicBool = AtomicBool::new(true);
 static PRESENCE_OVERRIDE_SET: AtomicBool = AtomicBool::new(false);
-static PRESENCE_OVERRIDE_WORDS: [AtomicUsize; vescpkg_rs_sys::VescIfAbi::FIELD_COUNT] =
-    [const { AtomicUsize::new(0) }; vescpkg_rs_sys::VescIfAbi::FIELD_COUNT];
+static PRESENCE_OVERRIDE_BITS: [AtomicU64; vescpkg_rs_sys::VescIfPresence::WORD_COUNT] =
+    [const { AtomicU64::new(0) }; vescpkg_rs_sys::VescIfPresence::WORD_COUNT];
 static SHUTDOWN_DISABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct MotorOutputState {
@@ -563,8 +563,8 @@ fn reset_storage_and_sync() {
     SHUTDOWN_DISABLE_SUPPORTED.store(true, Ordering::Relaxed);
     SHUTDOWN_DISABLED.store(false, Ordering::Relaxed);
     PRESENCE_OVERRIDE_SET.store(false, Ordering::Relaxed);
-    for slot in &PRESENCE_OVERRIDE_WORDS {
-        slot.store(0, Ordering::Relaxed);
+    for word in &PRESENCE_OVERRIDE_BITS {
+        word.store(0, Ordering::Relaxed);
     }
 }
 
@@ -1427,11 +1427,8 @@ pub(crate) fn set_nvm_available(available: bool) {
 }
 
 pub(crate) fn set_presence(presence: vescpkg_rs_sys::VescIfPresence) {
-    for (index, slot) in PRESENCE_OVERRIDE_WORDS.iter().enumerate() {
-        slot.store(
-            usize::from(presence.contains_index(index)),
-            Ordering::Relaxed,
-        );
+    for (slot, word) in PRESENCE_OVERRIDE_BITS.iter().zip(presence.into_bits()) {
+        slot.store(word, Ordering::Relaxed);
     }
     PRESENCE_OVERRIDE_SET.store(true, Ordering::Release);
 }
@@ -1484,11 +1481,11 @@ pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
     use vescpkg_rs_sys::{VescIfAbi, VescIfPresence, VescIfSlot};
 
     if PRESENCE_OVERRIDE_SET.load(Ordering::Acquire) {
-        let mut words = [0_usize; VescIfAbi::FIELD_COUNT];
-        for (word, slot) in words.iter_mut().zip(&PRESENCE_OVERRIDE_WORDS) {
-            *word = slot.load(Ordering::Relaxed);
+        let mut bits = [0_u64; VescIfPresence::WORD_COUNT];
+        for (dst, src) in bits.iter_mut().zip(&PRESENCE_OVERRIDE_BITS) {
+            *dst = src.load(Ordering::Relaxed);
         }
-        return VescIfPresence::from_words(&words);
+        return VescIfPresence::from_bits(bits);
     }
 
     let mut words = [1_usize; VescIfAbi::FIELD_COUNT];

@@ -317,6 +317,8 @@ impl Default for Firmware {
 pub struct StatelessThreadContext {
     #[cfg(not(test))]
     threads: ThreadApi<RealThreadBindings>,
+    #[cfg(all(not(test), target_arch = "arm"))]
+    gpio_leases: Option<&'static core::sync::atomic::AtomicU32>,
 }
 
 impl StatelessThreadContext {
@@ -324,7 +326,14 @@ impl StatelessThreadContext {
     #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> Firmware {
-        Firmware::new()
+        #[cfg(target_arch = "arm")]
+        {
+            Firmware::from_gpio_leases(self.gpio_leases)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            Firmware::new()
+        }
     }
 
     /// Access firmware capabilities during a stateless thread.
@@ -345,15 +354,31 @@ impl StatelessThreadContext {
         &mut self,
         operation: impl for<'effects> FnOnce(&'effects crate::FirmwareEffects) -> R,
     ) -> R {
-        crate::FirmwareEffects::with(operation)
+        #[cfg(all(not(test), target_arch = "arm"))]
+        {
+            crate::FirmwareEffects::with_gpio_leases(self.gpio_leases, operation)
+        }
+        #[cfg(not(all(not(test), target_arch = "arm")))]
+        {
+            crate::FirmwareEffects::with(operation)
+        }
     }
 
     /// Build a stateless thread context backed by the live VESC package ABI.
     #[cfg(not(test))]
     #[must_use]
     pub fn new() -> Self {
+        Self::with_gpio_leases(None)
+    }
+
+    #[cfg(not(test))]
+    fn with_gpio_leases(gpio_leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
+        #[cfg(not(target_arch = "arm"))]
+        let _ = gpio_leases;
         Self {
             threads: ThreadApi::new(RealThreadBindings),
+            #[cfg(target_arch = "arm")]
+            gpio_leases,
         }
     }
 
@@ -502,18 +527,32 @@ pub(crate) unsafe extern "C" fn firmware_thread_entry<T: FirmwareThread>(arg: *m
 ///
 /// # Safety
 ///
-/// `arg` is ignored. The firmware must still call this with the native package
-/// thread ABI.
+/// `arg` must be null or point to the package runtime's shared `'static` GPIO lease bitmap.
 pub(crate) unsafe extern "C" fn stateless_firmware_thread_entry<T: StatelessFirmwareThread>(
-    _arg: *mut c_void,
+    arg: *mut c_void,
 ) {
     #[cfg(test)]
-    T::run(StatelessThreadContext::test());
+    {
+        let _ = arg;
+        T::run(StatelessThreadContext::test());
+    }
     #[cfg(not(test))]
-    run_stateless_firmware_thread_until_terminated::<T>(
-        StatelessThreadContext::new(),
-        &ThreadApi::new(RealThreadBindings),
-    );
+    {
+        #[cfg(target_arch = "arm")]
+        let leases = NonNull::new(arg.cast::<core::sync::atomic::AtomicU32>())
+            // SAFETY: `ThreadSpec::stateless` supplies either null or the
+            // runtime's `'static` `gpio_leases` pointer.
+            .map(|ptr| unsafe { &*ptr.as_ptr().cast_const() });
+        #[cfg(not(target_arch = "arm"))]
+        let leases = {
+            let _ = arg;
+            None
+        };
+        run_stateless_firmware_thread_until_terminated::<T>(
+            StatelessThreadContext::with_gpio_leases(leases),
+            &ThreadApi::new(RealThreadBindings),
+        );
+    }
 }
 
 /// Firmware-owned native package thread handle.
@@ -706,6 +745,8 @@ pub struct ThreadSpec<S: 'static> {
 #[derive(Debug, Clone, Copy)]
 enum ThreadArgument {
     PackageState,
+    GpioLeases,
+    #[cfg(test)]
     None,
 }
 
@@ -740,7 +781,7 @@ impl<S: 'static> ThreadSpec<S> {
             stateless_firmware_thread_entry::<T>,
             stack_size,
             name,
-            ThreadArgument::None,
+            ThreadArgument::GpioLeases,
         )
     }
 
@@ -977,6 +1018,23 @@ impl<B: ThreadBindings> ThreadApi<B> {
         for (slot, spec) in threads.handles.iter_mut().zip(specs) {
             let arg = match spec.argument {
                 ThreadArgument::PackageState => state.as_ptr().cast::<c_void>(),
+                ThreadArgument::GpioLeases => {
+                    #[cfg(target_arch = "arm")]
+                    {
+                        // SAFETY: `state` is the runtime-installed package state for this group.
+                        unsafe {
+                            crate::runtime::firmware_runtime_untyped_gpio_leases(state.cast())
+                        }
+                        .map_or(core::ptr::null_mut(), |leases| {
+                            core::ptr::from_ref(leases).cast_mut().cast::<c_void>()
+                        })
+                    }
+                    #[cfg(not(target_arch = "arm"))]
+                    {
+                        core::ptr::null_mut()
+                    }
+                }
+                #[cfg(test)]
                 ThreadArgument::None => core::ptr::null_mut(),
             };
             // C map: lispif_spawn consumes the runtime entry, name, and

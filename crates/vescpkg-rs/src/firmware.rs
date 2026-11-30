@@ -90,7 +90,6 @@ pub struct AppDataReply<'a> {
 }
 
 impl AppDataReply<'_> {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     fn new(buffer: &mut AppDataReplyBuffer) -> AppDataReply<'_> {
         AppDataReply { buffer }
     }
@@ -191,6 +190,7 @@ pub struct FirmwareEffects {
 }
 
 impl FirmwareEffects {
+    #[cfg(not(all(not(test), target_arch = "arm")))]
     pub(crate) const fn new() -> Self {
         Self {
             #[cfg(all(not(test), target_arch = "arm"))]
@@ -210,6 +210,7 @@ impl FirmwareEffects {
         })
     }
 
+    #[cfg(not(all(not(test), target_arch = "arm")))]
     pub(crate) fn with<R>(operation: impl for<'effects> FnOnce(&'effects Self) -> R) -> R {
         operation(&Self::new())
     }
