@@ -3,10 +3,7 @@
 use vesc_protocol::audio_smoke::{
     BEEP_COMMAND, BEEP_RESPONSE_BYTES, BeepStatus, encode_beep_response,
 };
-use vescpkg_rs::{
-    AudioDuration, AudioFrequency, AudioVoltage, FocAudio, FocAudioError, Frequency, VescSeconds,
-    Voltage,
-};
+use vescpkg_rs::prelude::*;
 
 /// Error returned before the fixed audio request reaches firmware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

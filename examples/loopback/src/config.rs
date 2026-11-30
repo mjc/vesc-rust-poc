@@ -6,7 +6,7 @@
 //! [`c_libs/examples/config`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/config/code.c)
 //! example without carrying its generated application-specific schema into the SDK.
 
-use vescpkg_rs::{CustomConfigImage, CustomEeprom, CustomEepromAddress, FirmwareEffects};
+use vescpkg_rs::prelude::*;
 
 const LOOPBACK_CONFIG_LEN: usize = 8;
 const LOOPBACK_CONFIG_SIGNATURE: [u8; 4] = *b"VSC!";
@@ -23,7 +23,7 @@ pub struct LoopbackConfig(CustomConfigImage<LOOPBACK_CONFIG_LEN>);
 impl LoopbackConfig {
     /// Build a configuration image for one probe value.
     #[must_use]
-    pub fn new(probe: u32) -> Self {
+    pub const fn new(probe: u32) -> Self {
         let [signature_0, signature_1, signature_2, signature_3] = LOOPBACK_CONFIG_SIGNATURE;
         let [probe_0, probe_1, probe_2, probe_3] = probe.to_ne_bytes();
         Self(CustomConfigImage::new([
@@ -46,25 +46,29 @@ impl LoopbackConfig {
 
     /// Return the configured probe value.
     #[must_use]
-    pub fn probe(self) -> u32 {
+    pub const fn probe(self) -> u32 {
         let [_, _, _, _, probe_0, probe_1, probe_2, probe_3] = *self.0.as_bytes();
         u32::from_ne_bytes([probe_0, probe_1, probe_2, probe_3])
     }
 
     fn read_from(eeprom: CustomEeprom, effects: &FirmwareEffects) -> Option<Self> {
-        let address = CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD)?;
-        let mut bytes = [0_u8; LOOPBACK_CONFIG_LEN];
-        eeprom.read_bytes_at(effects, address, &mut bytes).ok()?;
+        let bytes = eeprom
+            .read_image_at::<LOOPBACK_CONFIG_LEN>(
+                effects,
+                EepromWordOffset::from_index(LOOPBACK_CONFIG_EEPROM_WORD),
+            )
+            .ok()?;
         Self::from_serialized(&bytes)
     }
 
     fn write_to(self, eeprom: CustomEeprom, effects: &FirmwareEffects) -> bool {
-        let address = CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD);
-        address.is_some_and(|address| {
-            eeprom
-                .write_bytes_at(effects, address, self.0.as_bytes())
-                .is_ok()
-        })
+        eeprom
+            .write_image_at(
+                effects,
+                EepromWordOffset::from_index(LOOPBACK_CONFIG_EEPROM_WORD),
+                self.0.as_bytes(),
+            )
+            .is_ok()
     }
 }
 
@@ -82,6 +86,7 @@ pub fn write_probe(effects: &FirmwareEffects, value: u32) -> bool {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{LOOPBACK_CONFIG_EEPROM_WORD, LoopbackConfig, read_probe, write_probe};
+    use vescpkg_rs::prelude::*;
     use vescpkg_rs::test_support::FirmwareTest;
 
     #[test]
@@ -105,7 +110,7 @@ mod tests {
         let firmware = FirmwareTest::new();
         let eeprom = firmware.eeprom();
         let effects = firmware.effects();
-        assert!(eeprom.write_bytes(effects, &[0; 8]).is_ok());
+        assert!(eeprom.write_image(effects, &[0; 8]).is_ok());
         assert_eq!(LoopbackConfig::read_from(eeprom, effects), None);
     }
 
@@ -114,7 +119,7 @@ mod tests {
         let firmware = FirmwareTest::new();
         let eeprom = firmware.eeprom();
         let effects = firmware.effects();
-        let failed = vescpkg_rs::CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD + 1)
+        let failed = CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD + 1)
             .expect("probe word fits");
         firmware.fail_eeprom_write(failed);
 

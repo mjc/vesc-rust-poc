@@ -1,7 +1,6 @@
 //! Usage-shaped RAII synchronization for package code.
 
-use vescpkg_rs::prelude::SystemTicks;
-use vescpkg_rs::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
+use vescpkg_rs::prelude::*;
 
 /// Run a package operation while holding a firmware-owned mutex.
 pub fn with_probe_lock<R>(operation: impl FnOnce() -> R) -> Option<R> {

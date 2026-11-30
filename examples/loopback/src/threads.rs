@@ -8,12 +8,12 @@
 //! example.
 
 use core::time::Duration;
-use vescpkg_rs::{FirmwareThreads, ThreadWorkingAreaSize};
+use vescpkg_rs::prelude::*;
 
 struct LoopbackWorker;
 
-impl vescpkg_rs::StatelessFirmwareThread for LoopbackWorker {
-    fn run(ctx: vescpkg_rs::StatelessThreadContext) {
+impl StatelessFirmwareThread for LoopbackWorker {
+    fn run(ctx: StatelessThreadContext) {
         let threads = ctx.threads();
         while !threads.should_terminate() {
             threads.sleep_for(Duration::from_secs(1));
@@ -27,13 +27,9 @@ impl vescpkg_rs::StatelessFirmwareThread for LoopbackWorker {
 ///
 /// Returns an error when the working area is invalid or the firmware cannot
 /// spawn and retain the worker.
-pub fn register(
-    start: &mut vescpkg_rs::PackageStart<'_>,
-) -> Result<(), vescpkg_rs::PackageStartError> {
+pub fn register(start: &mut PackageStart<'_>) -> Result<(), PackageStartError> {
     const STACK: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(1_024);
-    start.spawn_threads(
-        [vescpkg_rs::ThreadSpec::<crate::LoopbackState>::stateless::<
-            LoopbackWorker,
-        >(STACK, vescpkg_rs::thread_name!("Loopback Worker"))],
-    )
+    start.spawn_threads([ThreadSpec::<crate::LoopbackState>::stateless::<
+        LoopbackWorker,
+    >(STACK, vescpkg_rs::thread_name!("Loopback Worker"))])
 }
