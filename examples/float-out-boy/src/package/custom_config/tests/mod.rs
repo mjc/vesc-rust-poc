@@ -3,20 +3,26 @@ use super::{
     lock_test_float_out_boy_config_state, set_float_out_boy_custom_config_for_test,
 };
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML};
-use crate::domain::{FloatOutBoyAllDataPayloads, FloatOutBoyMode, FloatOutBoyRunState};
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
     FloatOutBoyConfigTestBytes, default_float_out_boy_config_bytes, editable_config_from_state,
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
+use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::test_support::{FirmwareTest, invoke_stateful_custom_config_handler};
 use vescpkg_rs::{StatefulCustomConfigCallback, TimestampTicks};
 
 fn nondefault_float_out_boy_config() -> [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
     let mut config = default_float_out_boy_config_bytes();
     config.edit_float_out_boy_config(|config| {
-        assert!(config.set_startup_pitch_tolerance(vescpkg_rs::AngleDegrees::from_degrees(7.0)));
-        assert!(config.set_meta_is_default(false));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            vescpkg_rs::AngleDegrees::from_degrees(7.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
+            false
+        ));
     });
     config
 }
@@ -63,7 +69,10 @@ fn stateful_custom_config_current_callback_reads_runtime_slot_state() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_meta_is_default(false));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
+            false
+        ));
     });
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &incoming
@@ -152,12 +161,15 @@ fn custom_config_current_callback_reads_state_serialized_config() {
 fn custom_config_set_callback_stores_serialized_config_in_state() {
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(1_500);
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    state.replace_idle_epoch_for_test(TimestampTicks::from_ticks(7));
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     let mut incoming = default_float_out_boy_config_bytes();
-    incoming[232] = crate::lcm::FloatOutBoyLedMode::Internal.id();
+    incoming[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_meta_is_default(false));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
+            false
+        ));
     });
 
     assert!(set_float_out_boy_custom_config_for_test(
@@ -170,7 +182,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     // bad signature before reading the field bytes.
     assert_eq!(*current.as_bytes(), incoming);
     assert_eq!(
-        state.idle_epoch_for_test(),
+        state.idle_ticks.started(),
         TimestampTicks::from_ticks(1_500)
     );
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
@@ -198,7 +210,10 @@ fn custom_config_set_callback_rejects_zero_filter_time_constant_before_persisten
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_atr_filter_time_constant(vescpkg_rs::VescSeconds::ZERO));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_TIME_CONSTANT_FIELD,
+            vescpkg_rs::VescSeconds::ZERO
+        ));
     });
 
     assert!(!set_float_out_boy_custom_config_for_test(
@@ -217,7 +232,10 @@ fn custom_config_set_callback_rejects_full_input_deadband() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_input_tilt_deadband(vescpkg_rs::Ratio::from_ratio_const(1.0)));
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_DEADBAND_FIELD,
+            vescpkg_rs::Ratio::from_ratio_const(1.0)
+        ));
     });
 
     assert!(!set_float_out_boy_custom_config_for_test(
@@ -269,7 +287,10 @@ fn custom_config_set_callback_resets_is_default_flag_like_float_out_boy() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_meta_is_default(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
+            true
+        ));
     });
 
     assert!(set_float_out_boy_custom_config_for_test(
@@ -289,7 +310,10 @@ fn custom_config_set_callback_keeps_package_enabled_while_running_like_float_out
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
-        assert!(config.set_disabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyMetadataConfig::DISABLED_FIELD,
+            true
+        ));
     });
 
     assert!(set_float_out_boy_custom_config_for_test(

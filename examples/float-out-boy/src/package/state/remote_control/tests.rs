@@ -1,10 +1,9 @@
 use super::{PhysicalRemoteInput, RemoteControlState};
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
-    FloatOutBoyRealtimeRemoteInput,
-};
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::state::FloatOutBoyPackageState;
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
+};
 use vescpkg_rs::prelude::{
     AngleDegrees, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
@@ -24,9 +23,7 @@ fn physical_input(value: f32) -> SignedRatio {
 #[test]
 fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
     let mut remote_control = RemoteControlState::default();
-    remote_control.set_input(FloatOutBoyRealtimeRemoteInput::new(
-        SignedRatio::from_ratio_const(1.0),
-    ));
+    remote_control.set_input(SignedRatio::from_ratio_const(1.0));
 
     let setpoint = remote_control.update_input_tilt(
         AngleDegrees::from_degrees(10.0),
@@ -40,7 +37,7 @@ fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
 
 #[test]
 fn input_tilt_uses_serialized_filter_time_constant() {
-    let input = FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(1.0));
+    let input = SignedRatio::from_ratio_const(1.0);
     let mut faster = RemoteControlState::default();
     let mut slower = RemoteControlState::default();
     faster.set_input(input);
@@ -66,9 +63,7 @@ fn input_tilt_uses_serialized_filter_time_constant() {
 #[test]
 fn input_tilt_reversal_eventually_crosses_zero() {
     let mut remote_control = RemoteControlState::default();
-    remote_control.set_input(FloatOutBoyRealtimeRemoteInput::new(
-        SignedRatio::from_ratio_const(1.0),
-    ));
+    remote_control.set_input(SignedRatio::from_ratio_const(1.0));
     let angle_limit = AngleDegrees::from_degrees(10.0);
     let sample_rate = SampleRate::from_hertz(500.0);
     for _ in 0..100 {
@@ -80,9 +75,7 @@ fn input_tilt_reversal_eventually_crosses_zero() {
         );
     }
     let rising = remote_control.tilt_setpoint.value();
-    remote_control.set_input(FloatOutBoyRealtimeRemoteInput::new(
-        SignedRatio::from_ratio_const(-1.0),
-    ));
+    remote_control.set_input(SignedRatio::from_ratio_const(-1.0));
     for _ in 0..500 {
         remote_control.update_input_tilt(
             angle_limit,
@@ -102,7 +95,7 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
     let angle_limit = AngleDegrees::from_degrees(10.0);
     let mut nominal = RemoteControlState::default();
     let mut delayed = RemoteControlState::default();
-    let input = FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(1.0));
+    let input = SignedRatio::from_ratio_const(1.0);
     nominal.set_input(input);
     delayed.set_input(input);
 
@@ -136,7 +129,7 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
 fn darkride_mirrors_the_remote_tilt_setpoint() {
     let mut upright = RemoteControlState::default();
     let mut darkride = RemoteControlState::default();
-    let input = FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.5));
+    let input = SignedRatio::from_ratio_const(0.5);
     upright.set_input(input);
     darkride.set_input(input);
     let elapsed = VescSeconds::from_seconds(0.002);
@@ -164,9 +157,7 @@ fn darkride_mirrors_the_remote_tilt_setpoint() {
 #[test]
 fn runtime_reset_clears_remote_tilt_motion() {
     let mut remote_control = RemoteControlState::default();
-    remote_control.set_input(FloatOutBoyRealtimeRemoteInput::new(
-        SignedRatio::from_ratio_const(1.0),
-    ));
+    remote_control.set_input(SignedRatio::from_ratio_const(1.0));
     remote_control.update_input_tilt(
         AngleDegrees::from_degrees(10.0),
         VescSeconds::from_seconds(0.2),
@@ -181,7 +172,7 @@ fn runtime_reset_clears_remote_tilt_motion() {
 
 #[test]
 fn cutoff_remote_config_decodes_zero_move_limit_and_ten_second_grace() {
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     assert_eq!(
         state.serialized_config.remote().max_move_speed(),
@@ -218,10 +209,7 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
             99
         ],
     ));
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
 }
 
 #[test]
@@ -235,20 +223,14 @@ fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
         Speed::ZERO,
         &remote_packet(-127),
     ));
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(-1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
     assert!(remote_control.handle_packet(
         TimestampTicks::from_ticks(35_000),
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
         &remote_packet(i8::MIN),
     ));
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(-1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
         now: TimestampTicks::from_ticks(35_002),
@@ -258,10 +240,7 @@ fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
         maximum_move_speed: Speed::ZERO,
         move_grace: VescSeconds::from_seconds(0.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
 }
 
 #[test]
@@ -323,10 +302,7 @@ fn command_input_owns_remote_through_the_exact_half_second_boundary() {
         maximum_move_speed: Speed::ZERO,
         move_grace: VescSeconds::from_seconds(0.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
         now: TimestampTicks::from_ticks(35_002),
@@ -336,10 +312,7 @@ fn command_input_owns_remote_through_the_exact_half_second_boundary() {
         maximum_move_speed: Speed::ZERO,
         move_grace: VescSeconds::from_seconds(0.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(-1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
 }
 
 #[test]
@@ -355,7 +328,7 @@ fn physical_remote_applies_deadband_and_tilt_inversion_but_not_move_inversion() 
         move_grace: VescSeconds::from_seconds(2.0),
     });
 
-    assert!((remote_control.input().ratio().as_ratio() + 0.5).abs() < 0.000_001);
+    assert!((remote_control.input().as_ratio() + 0.5).abs() < 0.000_001);
     assert!(
         (remote_control
             .move_target
@@ -416,10 +389,7 @@ fn command_priority_timeout_uses_wrapping_system_ticks() {
         maximum_move_speed: Speed::ZERO,
         move_grace: VescSeconds::from_seconds(0.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
         now: TimestampTicks::from_ticks(4_000),
@@ -429,10 +399,7 @@ fn command_priority_timeout_uses_wrapping_system_ticks() {
         maximum_move_speed: Speed::ZERO,
         move_grace: VescSeconds::from_seconds(0.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(-1.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
 }
 
 #[test]
@@ -490,10 +457,7 @@ fn stale_physical_remote_clears_tilt_and_move_immediately() {
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
         move_grace: VescSeconds::from_seconds(2.0),
     });
-    assert_eq!(
-        remote_control.input().ratio(),
-        SignedRatio::from_ratio_const(0.0)
-    );
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(0.0));
     assert_eq!(remote_control.move_target, None);
 }
 

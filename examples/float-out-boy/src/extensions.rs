@@ -9,7 +9,9 @@
 use crate::bms::ExtBms;
 use crate::package::FloatOutBoyPackageState;
 
-use vescpkg_rs::{ExtensionDescriptor, FirmwareVersion, LispArgs, LispValue};
+#[cfg(test)]
+use vescpkg_rs::FirmwareVersion;
+use vescpkg_rs::{ExtensionDescriptor, LispArgs, LispValue};
 
 /// Called from Float Out Boy's Lisp loader to pass firmware version components.
 ///
@@ -22,6 +24,7 @@ impl vescpkg_rs::StatefulLbmExtension for ExtSetFwVersion {
     type State = FloatOutBoyPackageState;
 
     fn call(state: &mut Self::State, args: LispArgs<'_>) -> LispValue {
+        #[cfg(test)]
         if args.len() > 2 {
             let mut values = args.iter();
             if let (Some(major), Some(minor), Some(beta)) = (
@@ -32,10 +35,13 @@ impl vescpkg_rs::StatefulLbmExtension for ExtSetFwVersion {
                 record_float_out_boy_firmware_version(state, &[major, minor, beta]);
             }
         }
+        #[cfg(not(test))]
+        let _ = (state, args);
         LispValue::true_value()
     }
 }
 
+#[cfg(test)]
 fn record_float_out_boy_firmware_version(
     state: &mut FloatOutBoyPackageState,
     args: &[i32],

@@ -1,5 +1,5 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::FloatOutBoyRunState;
+use crate::protocol::FloatOutBoyRunState;
 
 pub(super) fn refresh(state: &mut FloatOutBoyPackageState) {
     state

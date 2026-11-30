@@ -1,7 +1,7 @@
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
-use crate::domain::{FloatOutBoyAppDataCommand, FloatOutBoyMode, FloatOutBoyRunState};
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
 #[cfg(test)]
@@ -75,29 +75,21 @@ pub(in crate::package) enum FirmwareImuMigration {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::package) struct FirmwareImuMigration;
 
-#[cfg(test)]
-macro_rules! migration_outcome {
-    ($outcome:expr) => {
-        $outcome
-    };
-}
-
-#[cfg(not(test))]
-macro_rules! migration_outcome {
-    ($outcome:expr) => {
-        FirmwareImuMigration
-    };
-}
-
 pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     effects: &FirmwareEffects,
 ) -> FirmwareImuMigration {
     let settings = effects.settings();
     let Ok(gain) = settings.imu_mahony_proportional_gain() else {
-        return migration_outcome!(FirmwareImuMigration::InvalidRead);
+        #[cfg(test)]
+        return FirmwareImuMigration::InvalidRead;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
     };
     if gain.value() <= 1.0 {
-        return migration_outcome!(FirmwareImuMigration::NotRequired);
+        #[cfg(test)]
+        return FirmwareImuMigration::NotRequired;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
     }
     let proportional_gain = vescpkg_rs::ImuMahonyProportionalGain::new_const(0.2);
     let integral_gain = vescpkg_rs::ImuMahonyIntegralGain::new_const(0.0);
@@ -110,9 +102,9 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     let decay_failed = settings
         .set_imu_acceleration_confidence_decay(effects, vescpkg_rs::Ratio::from_ratio_const(0.1))
         .is_err();
-    let _ = (proportional_failed, integral_failed, decay_failed);
 
-    migration_outcome!(if proportional_failed || integral_failed || decay_failed {
+    #[cfg(test)]
+    if proportional_failed || integral_failed || decay_failed {
         FirmwareImuMigration::UnexpectedRejection {
             proportional_gain: proportional_failed,
             integral_gain: integral_failed,
@@ -120,7 +112,12 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         }
     } else {
         FirmwareImuMigration::Applied
-    })
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (proportional_failed, integral_failed, decay_failed);
+        FirmwareImuMigration
+    }
 }
 
 #[cfg(test)]
@@ -171,8 +168,6 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn acknowledge_command_config_write(&mut self, now: TimestampTicks) {
         self.alert_beeper(FloatOutBoyBeeperAlert::Short(1));
         self.start_internal_led_confirmation(now);
-        #[cfg(not(any(test, target_arch = "arm")))]
-        let _ = now;
     }
 
     pub(in crate::package) const fn active_config_image(&self) -> FloatOutBoyConfigImage {
@@ -245,14 +240,7 @@ impl FloatOutBoyPackageState {
         self.config_eeprom_read_state = ConfigEepromReadState::Idle;
     }
 
-    pub(super) fn retry_failed_config_persistence_after_ride(&mut self) {
-        self.deferred_config_persistence.retry_failed();
-    }
-
-    pub(in crate::package) fn finish_configure_without_firmware_migration(&mut self) {
-        self.alert_after_configure();
-    }
-
+    #[cfg(test)]
     pub(in crate::package) fn record_firmware_imu_migration(
         &mut self,
         migration: FirmwareImuMigration,
@@ -290,7 +278,10 @@ impl FloatOutBoyPackageState {
     ) {
         let config = *loaded.value();
         self.serialized_config = config;
-        self.config_load_outcome = loaded.outcome();
+        #[cfg(test)]
+        {
+            self.config_load_outcome = loaded.outcome();
+        }
         self.deferred_config_persistence.supersede(config);
     }
 
@@ -309,7 +300,10 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) fn finish_configure_active(&mut self, migration: FirmwareImuMigration) {
-        self.firmware_imu_migration = migration;
+        #[cfg(test)]
+        self.record_firmware_imu_migration(migration);
+        #[cfg(not(test))]
+        let _ = migration;
         self.alert_after_configure();
     }
 
@@ -357,12 +351,11 @@ impl FloatOutBoyPackageState {
         if self.is_running() {
             return false;
         }
-        self.apply_persisted_config(loaded);
-        self.serialized_config
+        loaded
+            .value_mut()
             .editor()
             .set(Metadata::DISABLED_FIELD, disabled);
-        *loaded.value_mut() = self.serialized_config;
-        self.begin_configure_active(now);
+        self.begin_restore_persisted_config(loaded, now);
         true
     }
 
@@ -379,7 +372,10 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) fn finish_startup_configure(&mut self, migration: FirmwareImuMigration) {
-        self.firmware_imu_migration = migration;
+        #[cfg(test)]
+        self.record_firmware_imu_migration(migration);
+        #[cfg(not(test))]
+        let _ = migration;
         self.alert_after_configure();
         self.startup_configured = true;
     }
@@ -415,7 +411,7 @@ impl FloatOutBoyPackageState {
         self.apply_pending_internal_led_refresh();
     }
 
-    pub(super) fn alert_after_configure(&mut self) {
+    pub(in crate::package) fn alert_after_configure(&mut self) {
         let run_state = self.all_data_payloads.ride_state().run_state();
         let alert = match run_state {
             FloatOutBoyRunState::Disabled => FloatOutBoyBeeperAlert::Short(3),
@@ -427,23 +423,6 @@ impl FloatOutBoyPackageState {
             }
         };
         self.alert_beeper(alert);
-    }
-
-    pub(super) fn handle_config_command(
-        &mut self,
-        command: FloatOutBoyAppDataCommand,
-        now: &mut impl FnMut() -> TimestampTicks,
-    ) -> bool {
-        match command {
-            FloatOutBoyAppDataCommand::TuneDefaults => {
-                let mut config = self.serialized_config;
-                config.reset_tune_defaults();
-                self.replace_active_config(&config);
-                self.refresh_idle_epoch(now());
-            }
-            _ => return false,
-        }
-        true
     }
 
     pub(crate) fn bms_enabled(&self) -> bool {

@@ -5,14 +5,14 @@
 
 use super::{
     FloatOutBoyAllDataPayloads, FloatOutBoyBeepReason, FloatOutBoyChargingState as ChargingState,
-    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFatalErrorState,
-    FloatOutBoyFootpadState, FloatOutBoyPacket, FloatOutBoyRideState,
-    FloatOutBoyRunState as RunState, FloatOutBoyWheelSlipState,
+    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFootpadState,
+    FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState as RunState,
+    FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngleRadians, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode,
-    MosfetTemperature, MotorCurrent, MotorTemperature, MotorTorque, SampleRate, SignedRatio,
-    TimestampTicks, VescSeconds,
+    AngleDegrees, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode,
+    MosfetTemperature, MotorCurrent, MotorTemperature, SampleRate, SignedRatio, TimestampTicks,
+    VescSeconds,
 };
 use vescpkg_rs::protocol_buffer::flag_if;
 
@@ -34,54 +34,14 @@ impl FloatOutBoyRealtimePrecision {
     }
 }
 
-vescpkg_rs::typed_newtypes! {
-    attributes { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
-    /// Opaque command 33 control byte.
-    pub struct FloatOutBoyRealtimeControlFlags(u8) => from_wire(wire_value), wire_value;
-    /// First command 33 selection mask.
-    pub struct FloatOutBoyRealtimeMask1(u32) => from_wire(wire_value), wire_value;
-    /// Second command 33 selection mask.
-    pub struct FloatOutBoyRealtimeMask2(u32) => from_wire(wire_value), wire_value;
-}
-
-impl FloatOutBoyRealtimeControlFlags {
-    /// Return the selected numeric precision.
-    #[must_use]
-    pub const fn precision(self) -> FloatOutBoyRealtimePrecision {
-        if self.wire_value() & 1 == 0 {
-            FloatOutBoyRealtimePrecision::Float16
-        } else {
-            FloatOutBoyRealtimePrecision::Float32
-        }
-    }
-}
-
-impl FloatOutBoyRealtimeMask1 {
-    pub(crate) const fn selects(self, bit: u32) -> bool {
-        self.wire_value() & bit != 0
-    }
-}
-
-impl FloatOutBoyRealtimeMask2 {
-    const GNSS_FIELDS: u32 = 0x0000_7e00;
-
-    pub(crate) const fn selects(self, bit: u32) -> bool {
-        self.wire_value() & bit != 0
-    }
-
-    /// Return whether any selected field needs a GNSS snapshot.
-    #[must_use]
-    pub const fn selects_gnss(self) -> bool {
-        self.wire_value() & Self::GNSS_FIELDS != 0
-    }
-}
+const GNSS_FIELDS_MASK2: u32 = 0x0000_7e00;
 
 /// Parsed command 33 payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FloatOutBoyRealtimeSelectedRequest {
-    control_flags: FloatOutBoyRealtimeControlFlags,
-    mask1: FloatOutBoyRealtimeMask1,
-    mask2: FloatOutBoyRealtimeMask2,
+    control_flags: u8,
+    mask1: u32,
+    mask2: u32,
 }
 
 impl FloatOutBoyRealtimeSelectedRequest {
@@ -98,19 +58,35 @@ impl FloatOutBoyRealtimeSelectedRequest {
             .and_then(|bytes| <&[u8; 4]>::try_from(bytes).ok())
             .map_or(0, |bytes| u32::from_be_bytes(*bytes));
         Some(Self {
-            control_flags: FloatOutBoyRealtimeControlFlags::from_wire(*flags),
-            mask1: FloatOutBoyRealtimeMask1::from_wire(u32::from_be_bytes([*a, *b, *c, *d])),
-            mask2: FloatOutBoyRealtimeMask2::from_wire(mask2),
+            control_flags: *flags,
+            mask1: u32::from_be_bytes([*a, *b, *c, *d]),
+            mask2,
         })
     }
 
     vescpkg_rs::const_field_getters! {
         /// Return the opaque control byte.
-        pub fn control_flags -> FloatOutBoyRealtimeControlFlags = control_flags;
+        pub fn control_flags -> u8 = control_flags;
         /// Return selection mask one.
-        pub fn mask1 -> FloatOutBoyRealtimeMask1 = mask1;
+        pub fn mask1 -> u32 = mask1;
         /// Return selection mask two.
-        pub fn mask2 -> FloatOutBoyRealtimeMask2 = mask2;
+        pub fn mask2 -> u32 = mask2;
+    }
+
+    /// Return the selected numeric precision.
+    #[must_use]
+    pub const fn precision(self) -> FloatOutBoyRealtimePrecision {
+        if self.control_flags & 1 == 0 {
+            FloatOutBoyRealtimePrecision::Float16
+        } else {
+            FloatOutBoyRealtimePrecision::Float32
+        }
+    }
+
+    /// Return whether any selected field needs a GNSS snapshot.
+    #[must_use]
+    pub const fn selects_gnss(self) -> bool {
+        self.mask2 & GNSS_FIELDS_MASK2 != 0
     }
 }
 
@@ -174,38 +150,38 @@ macro_rules! realtime_data_items {
 realtime_data_items! {
     project(payloads, live);
     always {
-        ControlDt => "control.dt" => live.control_period().period().as_seconds(),
-        ControlFrequency => "control.freq" => live.control_frequency().frequency().as_hertz(),
+        ControlDt => "control.dt" => live.control_period().as_seconds(),
+        ControlFrequency => "control.freq" => live.control_frequency().as_hertz(),
         ControlLatency => "control.latency" => live.control_latency().milliseconds(),
         MotorSpeed => "speed" => payloads.vehicle_speed().speed().as_kilometers_per_hour(),
         MotorErpm => "erpm" => payloads.electrical_speed().rpm().as_revolutions_per_minute(),
         MotorCurrent => "current" => payloads.motor_current().current().as_amps(),
         MotorDirectionalCurrent => "dir_current" => payloads.directional_motor_current().current().as_amps(),
-        MotorFilteredCurrent => "filt_current" => payloads.filtered_motor_current().current().current().as_amps(),
+        MotorFilteredCurrent => "filt_current" => payloads.filtered_motor_current().current().as_amps(),
         MotorDutyCycle => "duty_cycle" => payloads.duty_cycle().ratio().as_ratio(),
         MotorBatteryVoltage => "batt_voltage" => payloads.motor_battery_voltage().voltage().as_volts(),
         MotorBatteryCurrent => "batt_current" => payloads.battery_current().current().as_amps(),
         MotorMosfetTemperature => "mosfet_temp" => payloads.temperatures().mosfet().temperature().as_degrees_celsius(),
         MotorTemperature => "motor_temp" => payloads.temperatures().motor().temperature().as_degrees_celsius(),
         ImuPitch => "pitch" => super::degrees(payloads.pitch()),
-        ImuBalancePitch => "balance_pitch" => super::degrees(payloads.balance_pitch().angle()),
+        ImuBalancePitch => "balance_pitch" => super::degrees(payloads.balance_pitch()),
         ImuRoll => "roll" => super::degrees(payloads.roll()),
         FootpadAdc1 => "adc_left" => payloads.footpad().left_voltage().as_volts(),
         FootpadAdc2 => "adc_right" => payloads.footpad().right_voltage().as_volts(),
-        RemoteInput => "remote.input" => live.remote_input().ratio().as_ratio(),
+        RemoteInput => "remote.input" => live.remote_input().as_ratio(),
     }
     runtime {
-        Setpoint => "setpoint" => payloads.setpoints().board().angle().as_degrees(),
-        AtrSetpoint => "atr.setpoint" => payloads.setpoints().atr().angle().as_degrees(),
-        BrakeTiltSetpoint => "brake_tilt.setpoint" => payloads.setpoints().brake_tilt().angle().as_degrees(),
-        TorqueTiltSetpoint => "torque_tilt.setpoint" => payloads.setpoints().torque_tilt().angle().as_degrees(),
-        TurnTiltSetpoint => "turn_tilt.setpoint" => payloads.setpoints().turn_tilt().angle().as_degrees(),
-        RemoteSetpoint => "remote.setpoint" => payloads.setpoints().remote().angle().as_degrees(),
-        BalanceCurrent => "balance_current" => payloads.balance_current().current().current().as_amps(),
+        Setpoint => "setpoint" => payloads.setpoints().board().as_degrees(),
+        AtrSetpoint => "atr.setpoint" => payloads.setpoints().atr().as_degrees(),
+        BrakeTiltSetpoint => "brake_tilt.setpoint" => payloads.setpoints().brake_tilt().as_degrees(),
+        TorqueTiltSetpoint => "torque_tilt.setpoint" => payloads.setpoints().torque_tilt().as_degrees(),
+        TurnTiltSetpoint => "turn_tilt.setpoint" => payloads.setpoints().turn_tilt().as_degrees(),
+        RemoteSetpoint => "remote.setpoint" => payloads.setpoints().remote().as_degrees(),
+        BalanceCurrent => "balance_current" => payloads.balance_current().current().as_amps(),
         AtrAccelDiff => "atr.accel_diff" => live.atr_accel_diff().as_erpm_delta(),
         AtrSpeedBoost => "atr.speed_boost" => live.atr_speed_boost().as_units(),
         AtrTransitionBoost => "atr.transition_boost" => live.atr_transition_boost().factor(),
-        BoosterTorque => "booster.torque" => payloads.booster_torque().torque().as_newton_meters(),
+        BoosterTorque => "booster.torque" => payloads.booster_torque().as_newton_meters(),
     }
     recorded {
         ControlDt,
@@ -229,26 +205,10 @@ vescpkg_rs::typed_newtypes! {
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
         #[repr(transparent)]
     }
-    /// Float Out Boy `motor.filt_current` realtime value.
-    pub struct FloatOutBoyRealtimeFilteredMotorCurrent(DirectionalMotorCurrent) => new(current), current;
-    /// Float Out Boy `imu.balance_pitch` realtime value.
-    pub struct FloatOutBoyRealtimeBalancePitch(AngleRadians) => new(angle), angle;
-    /// Float Out Boy `remote.input` realtime value.
-    pub struct FloatOutBoyRealtimeRemoteInput(SignedRatio) => new(ratio), ratio;
-    /// Float Out Boy runtime setpoint angle value.
-    pub struct FloatOutBoyRealtimeRuntimeSetpoint(AngleDegrees) => new(angle), angle;
-    /// Float Out Boy `balance_current` runtime realtime value.
-    pub struct FloatOutBoyRealtimeBalanceCurrent(MotorCurrent) => new(current), current;
-    /// Pinned Refloat cutoff `booster.torque` runtime realtime value.
-    pub struct FloatOutBoyRealtimeBoosterTorque(MotorTorque) => new(torque), torque;
     /// Live cutoff ATR acceleration-difference value in ERPM delta units.
     pub struct FloatOutBoyRealtimeAtrAccelerationDiff(f32) => from_erpm_delta(value), as_erpm_delta;
     /// Live cutoff ATR speed-boost value.
     pub struct FloatOutBoyRealtimeAtrSpeedBoost(f32) => from_units(value), as_units;
-    /// Measured cutoff control-loop period.
-    pub struct FloatOutBoyRealtimeControlPeriod(VescSeconds) => new(period), period;
-    /// Measured cutoff control-loop frequency.
-    pub struct FloatOutBoyRealtimeControlFrequency(SampleRate) => new(frequency), frequency;
     /// Measured control-loop delivery latency in milliseconds.
     pub struct FloatOutBoyRealtimeControlLatency(f32) => from_milliseconds(milliseconds), milliseconds;
     /// Live cutoff ATR transition multiplier.
@@ -262,7 +222,7 @@ vescpkg_rs::typed_field_groups! {
     pub struct FloatOutBoyRealtimeMotorCurrents {
         motor: MotorCurrent => motor,
         directional: DirectionalMotorCurrent => directional,
-        filtered: FloatOutBoyRealtimeFilteredMotorCurrent => filtered,
+        filtered: DirectionalMotorCurrent => filtered,
         battery: BatteryCurrent => battery,
     }
     /// Float Out Boy realtime motor-temperature values that are always sent.
@@ -274,19 +234,19 @@ vescpkg_rs::typed_field_groups! {
     /// Float Out Boy runtime setpoint values sent only while running.
     #[derive(Default)]
     pub struct FloatOutBoyRealtimeRuntimeSetpoints {
-        board: FloatOutBoyRealtimeRuntimeSetpoint => board => with_board,
-        atr: FloatOutBoyRealtimeRuntimeSetpoint => atr,
-        brake_tilt: FloatOutBoyRealtimeRuntimeSetpoint => brake_tilt,
-        torque_tilt: FloatOutBoyRealtimeRuntimeSetpoint => torque_tilt,
-        turn_tilt: FloatOutBoyRealtimeRuntimeSetpoint => turn_tilt,
-        remote: FloatOutBoyRealtimeRuntimeSetpoint => remote,
+        board: AngleDegrees => board => with_board,
+        atr: AngleDegrees => atr,
+        brake_tilt: AngleDegrees => brake_tilt,
+        torque_tilt: AngleDegrees => torque_tilt,
+        turn_tilt: AngleDegrees => turn_tilt,
+        remote: AngleDegrees => remote,
     }
     /// Live values outside the cached all-data payload.
     pub struct FloatOutBoyRealtimeLiveValues {
-        control_period: FloatOutBoyRealtimeControlPeriod => control_period,
-        control_frequency: FloatOutBoyRealtimeControlFrequency => control_frequency,
+        control_period: VescSeconds => control_period,
+        control_frequency: SampleRate => control_frequency,
         control_latency: FloatOutBoyRealtimeControlLatency => control_latency,
-        remote_input: FloatOutBoyRealtimeRemoteInput => remote_input,
+        remote_input: SignedRatio => remote_input,
         atr_accel_diff: FloatOutBoyRealtimeAtrAccelerationDiff => atr_accel_diff,
         atr_speed_boost: FloatOutBoyRealtimeAtrSpeedBoost => atr_speed_boost,
         atr_transition_boost: FloatOutBoyRealtimeAtrTransitionBoost => atr_transition_boost,
@@ -302,14 +262,6 @@ vescpkg_rs::typed_field_groups! {
     }
 }
 
-impl FloatOutBoyRealtimeBalancePitch {
-    /// Return the balance pitch in degrees for Float Out Boy PID and booster math.
-    #[must_use]
-    pub fn angle_degrees(self) -> AngleDegrees {
-        AngleDegrees::from(self.0)
-    }
-}
-
 /// Float Out Boy realtime-data header fields.
 ///
 /// Source map: upstream `cmd_realtime_data` emits these header bytes at
@@ -320,7 +272,7 @@ pub struct FloatOutBoyRealtimeDataHeader {
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
     beep_reason: FloatOutBoyBeepReason,
-    fatal_error: FloatOutBoyFatalErrorState,
+    fatal_error: bool,
     data_recorder: FloatOutBoyDataRecorderFlags,
 }
 
@@ -338,14 +290,14 @@ impl FloatOutBoyRealtimeDataHeader {
             ride_state,
             footpad_state,
             beep_reason,
-            fatal_error: FloatOutBoyFatalErrorState::None,
+            fatal_error: false,
             data_recorder: FloatOutBoyDataRecorderFlags::empty(),
         }
     }
 
     vescpkg_rs::const_field_builders! {
         /// Return this header with fatal-error state.
-        pub fn with_fatal_error(fatal_error: FloatOutBoyFatalErrorState) => fatal_error;
+        pub fn with_fatal_error(fatal_error: bool) => fatal_error;
         /// Return this header with data-recorder flags.
         pub fn with_data_recorder(data_recorder: FloatOutBoyDataRecorderFlags) => data_recorder;
     }
@@ -380,7 +332,7 @@ impl FloatOutBoyRealtimeDataHeader {
     #[must_use]
     pub fn state_flags_compat(self) -> u32 {
         let charging = u32::from(self.ride_state.charging() == ChargingState::Charging);
-        let fatal_error = u32::from(self.fatal_error == FloatOutBoyFatalErrorState::Present);
+        let fatal_error = u32::from(self.fatal_error);
         let darkride = u32::from(self.ride_state.darkride() == FloatOutBoyDarkRideState::Active);
         let wheelslip =
             u32::from(self.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected);
@@ -412,13 +364,10 @@ mod selected_request_tests {
     fn reads_required_fields_and_ignores_partial_second_mask() {
         let request =
             FloatOutBoyRealtimeSelectedRequest::parse(&[0x80, 1, 2, 3, 4, 0xaa]).expect("request");
-        assert_eq!(request.control_flags().wire_value(), 0x80);
-        assert_eq!(
-            request.control_flags().precision(),
-            FloatOutBoyRealtimePrecision::Float16
-        );
-        assert_eq!(request.mask1().wire_value(), 0x0102_0304);
-        assert_eq!(request.mask2().wire_value(), 0);
+        assert_eq!(request.control_flags(), 0x80);
+        assert_eq!(request.precision(), FloatOutBoyRealtimePrecision::Float16);
+        assert_eq!(request.mask1(), 0x0102_0304);
+        assert_eq!(request.mask2(), 0);
     }
 
     #[test]
@@ -427,11 +376,8 @@ mod selected_request_tests {
             1, 0, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
         ])
         .expect("request");
-        assert_eq!(
-            request.control_flags().precision(),
-            FloatOutBoyRealtimePrecision::Float32
-        );
-        assert_eq!(request.mask2().wire_value(), 0xaabb_ccdd);
+        assert_eq!(request.precision(), FloatOutBoyRealtimePrecision::Float32);
+        assert_eq!(request.mask2(), 0xaabb_ccdd);
     }
 
     #[test]
@@ -440,7 +386,7 @@ mod selected_request_tests {
             .expect("request");
         let gnss = FloatOutBoyRealtimeSelectedRequest::parse(&[0, 0, 0, 0, 0, 0, 0, 2, 0])
             .expect("request");
-        assert!(!no_gnss.mask2().selects_gnss());
-        assert!(gnss.mask2().selects_gnss());
+        assert!(!no_gnss.selects_gnss());
+        assert!(gnss.selects_gnss());
     }
 }

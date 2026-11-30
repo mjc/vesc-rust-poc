@@ -1,8 +1,18 @@
-use super::*;
-use crate::motor_torque::{
-    REFLOAT_COMPAT_TORQUE_CONSTANT, motor_torque_constant_from_firmware_config,
+use super::super::{
+    booster::Branch,
+    loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState, PidState},
+    pid::PitchRate,
 };
-use vescpkg_rs::prelude::{AngleRadians, Rpm};
+use crate::motor_torque::{
+    MotorTorque, MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT,
+    motor_torque_constant_from_firmware_config,
+};
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use vescpkg_rs::prelude::{
+    AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, ElectricalSpeed,
+    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
+    VescSeconds,
+};
 
 fn motor_current(current: Current) -> MotorCurrent {
     MotorCurrent::new(current)
@@ -26,14 +36,6 @@ fn electrical_speed(speed: Rpm) -> ElectricalSpeed {
     ElectricalSpeed::new(speed)
 }
 
-fn setpoint(angle: AngleDegrees) -> FloatOutBoyRealtimeRuntimeSetpoint {
-    FloatOutBoyRealtimeRuntimeSetpoint::new(angle)
-}
-
-fn roll(angle: AngleRadians) -> AngleRadians {
-    angle
-}
-
 fn base_config() -> LoopConfig {
     LoopConfig {
         kp: AngleCurrentGain::new(0.0),
@@ -48,19 +50,16 @@ fn base_config() -> LoopConfig {
         brkbooster_angle: AngleDegrees::from_degrees(0.0),
         brkbooster_ramp: AngleDegrees::from_degrees(0.0),
         brkbooster_current: motor_current(Current::from_amps(0.0)),
-        hertz: SampleRate::from_hertz(100.0),
     }
 }
 
 fn base_input() -> LoopInput {
     LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(0.0)),
-        brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(
-            0.0,
-        )),
+        setpoint: AngleDegrees::from_degrees(0.0),
+        brake_tilt_setpoint: AngleDegrees::from_degrees(0.0),
         balance_pitch: AngleDegrees::from_degrees(0.0),
         raw_pitch: AngleDegrees::from_degrees(0.0),
-        roll: roll(AngleRadians::from_radians(0.0)),
+        roll: AngleRadians::from_radians(0.0),
         gyro_pitch: AngularVelocity::from_degrees_per_second(0.0),
         gyro_yaw: AngularVelocity::from_degrees_per_second(0.0),
         motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
@@ -80,7 +79,7 @@ fn base_state() -> LoopState {
     LoopState {
         balance_current: motor_current(Current::from_amps(0.0)),
         booster_torque: MotorTorque::ZERO,
-        pid: PidState::source_startup(),
+        pid: PidState::default(),
         softstart_pid_limit: motor_current(Current::from_amps(100.0)),
     }
 }
@@ -110,14 +109,11 @@ fn assert_scale(actual: PidScale, expected: PidScale) {
 }
 
 fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> LoopOutput {
-    state.advance_balance_loop(config, input)
+    state.advance_balance_loop_elapsed(config, input, base_elapsed())
 }
 
 fn base_elapsed() -> VescSeconds {
-    base_config()
-        .hertz
-        .sample_period()
-        .expect("positive test rate")
+    VescSeconds::from_seconds(0.01)
 }
 
 fn alpha(cutoff_hertz: f32) -> f32 {
@@ -151,7 +147,7 @@ fn pid_integral_matches_over_equal_elapsed_time_at_different_cadences() {
         ..base_config()
     };
     let input = LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+        setpoint: AngleDegrees::from_degrees(1.0),
         ..base_input()
     };
     let mut fast = base_state();
@@ -236,7 +232,7 @@ fn balance_loop_unit_persists_pid_integral_across_ticks_like_float_out_boy_pid()
         ..base_config()
     };
     let input = LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+        setpoint: AngleDegrees::from_degrees(1.0),
         ..base_input()
     };
 
@@ -258,7 +254,7 @@ fn pid_torque_converts_to_current_with_the_firmware_motor_constant() {
     let compatibility = advance_loop(
         config,
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+            setpoint: AngleDegrees::from_degrees(1.0),
             ..base_input()
         },
         base_state(),
@@ -266,7 +262,7 @@ fn pid_torque_converts_to_current_with_the_firmware_motor_constant() {
     let configured = advance_loop(
         config,
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+            setpoint: AngleDegrees::from_degrees(1.0),
             motor_torque_constant: low_torque_constant(),
             ..base_input()
         },
@@ -292,7 +288,7 @@ fn pid_integral_stays_in_torque_when_the_output_motor_constant_changes() {
     let compatibility = advance_loop(
         config,
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+            setpoint: AngleDegrees::from_degrees(1.0),
             ..base_input()
         },
         base_state(),
@@ -300,7 +296,7 @@ fn pid_integral_stays_in_torque_when_the_output_motor_constant_changes() {
     let configured = advance_loop(
         config,
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+            setpoint: AngleDegrees::from_degrees(1.0),
             motor_torque_constant: low_torque_constant(),
             ..base_input()
         },
@@ -325,7 +321,7 @@ fn firmware_current_limit_still_clamps_after_torque_conversion() {
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(10.0)),
+            setpoint: AngleDegrees::from_degrees(10.0),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(3.0),
                 Current::from_amps(100.0),
@@ -355,27 +351,27 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
     };
     let inputs = [
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(4.25)),
+            setpoint: AngleDegrees::from_degrees(4.25),
             balance_pitch: AngleDegrees::from_degrees(1.5),
-            roll: roll(AngleRadians::from_radians(0.3)),
+            roll: AngleRadians::from_radians(0.3),
             gyro_pitch: AngularVelocity::from_degrees_per_second(12.5),
             gyro_yaw: AngularVelocity::from_degrees_per_second(-4.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_200.0)),
             ..base_input()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(-2.0)),
+            setpoint: AngleDegrees::from_degrees(-2.0),
             balance_pitch: AngleDegrees::from_degrees(0.75),
-            roll: roll(AngleRadians::from_radians(-0.4)),
+            roll: AngleRadians::from_radians(-0.4),
             gyro_pitch: AngularVelocity::from_degrees_per_second(-6.0),
             gyro_yaw: AngularVelocity::from_degrees_per_second(8.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(-1_500.0)),
             ..base_input()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(1.0)),
+            setpoint: AngleDegrees::from_degrees(1.0),
             balance_pitch: AngleDegrees::from_degrees(-0.25),
-            roll: roll(AngleRadians::from_radians(0.7)),
+            roll: AngleRadians::from_radians(0.7),
             gyro_pitch: AngularVelocity::from_degrees_per_second(3.0),
             gyro_yaw: AngularVelocity::from_degrees_per_second(9.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(250.0)),
@@ -437,11 +433,11 @@ fn balance_loop_unit_zero_ki_limit_keeps_integrating_like_float_out_boy_pid() {
         ..base_config()
     };
     let positive = LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(2.0)),
+        setpoint: AngleDegrees::from_degrees(2.0),
         ..base_input()
     };
     let negative = LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(-3.0)),
+        setpoint: AngleDegrees::from_degrees(-3.0),
         ..base_input()
     };
 
@@ -472,13 +468,13 @@ fn balance_loop_unit_limits_normal_current_like_float_out_boy_main_loop() {
     let cases = [
         (
             motor_current(Current::from_amps(1.0)),
-            setpoint(AngleDegrees::from_degrees(10.0)),
+            AngleDegrees::from_degrees(10.0),
             motor_current(Current::from_amps(3.0)),
             motor_current(Current::from_amps(3.0 * alpha(25.0))),
         ),
         (
             motor_current(Current::from_amps(-1.0)),
-            setpoint(AngleDegrees::from_degrees(-10.0)),
+            AngleDegrees::from_degrees(-10.0),
             motor_current(Current::from_amps(2.0)),
             motor_current(Current::from_amps(-2.0 * alpha(25.0))),
         ),
@@ -515,7 +511,7 @@ fn balance_loop_unit_treats_motor_current_min_as_magnitude_like_float_out_boy_ma
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(-10.0)),
+            setpoint: AngleDegrees::from_degrees(-10.0),
             motor_current: motor_current(Current::from_amps(-1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(100.0),
@@ -543,7 +539,7 @@ fn balance_loop_unit_clamps_to_a_zero_firmware_current_limit() {
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(10.0)),
+            setpoint: AngleDegrees::from_degrees(10.0),
             motor_current_limits: motor_current_limits(Current::ZERO, Current::from_amps(100.0)),
             ..base_input()
         },
@@ -612,7 +608,7 @@ fn balance_loop_unit_filters_booster_and_softstart_like_float_out_boy_main_loop(
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(3.0)),
+            setpoint: AngleDegrees::from_degrees(3.0),
             motor_current: motor_current(Current::from_amps(1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(3.0),
@@ -658,8 +654,8 @@ fn balance_loop_unit_booster_proportional_subtracts_raw_pitch_like_float_out_boy
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(5.0)),
-            brake_tilt_setpoint: setpoint(AngleDegrees::from_degrees(2.0)),
+            setpoint: AngleDegrees::from_degrees(5.0),
+            brake_tilt_setpoint: AngleDegrees::from_degrees(2.0),
             raw_pitch: AngleDegrees::from_degrees(3.0),
             ..base_input()
         },
@@ -687,10 +683,8 @@ fn balance_loop_unit_booster_subtracts_brake_tilt_like_float_out_boy_main_loop()
             ..base_config()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(5.0)),
-            brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint::new(
-                AngleDegrees::from_degrees(5.0),
-            ),
+            setpoint: AngleDegrees::from_degrees(5.0),
+            brake_tilt_setpoint: AngleDegrees::from_degrees(5.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1000.0)),
             motor_current: motor_current(Current::from_amps(1.0)),
             ..base_input()
@@ -745,24 +739,24 @@ fn balance_loop_preserves_multisample_booster_trajectory() {
     };
     let inputs = [
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(3.0)),
+            setpoint: AngleDegrees::from_degrees(3.0),
             motor_current: motor_current(Current::from_amps(1.0)),
             ..base_input()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(5.0)),
+            setpoint: AngleDegrees::from_degrees(5.0),
             motor_current: motor_current(Current::from_amps(1.0)),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(8_000.0)),
             ..base_input()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(-5.0)),
+            setpoint: AngleDegrees::from_degrees(-5.0),
             motor_current: motor_current(Current::from_amps(-1.0)),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(8_000.0)),
             ..base_input()
         },
         LoopInput {
-            setpoint: setpoint(AngleDegrees::from_degrees(-10.0)),
+            setpoint: AngleDegrees::from_degrees(-10.0),
             motor_current: motor_current(Current::from_amps(-1.0)),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(15_000.0)),
             ..base_input()
@@ -787,13 +781,13 @@ fn balance_loop_preserves_multisample_booster_trajectory() {
 #[test]
 fn balance_loop_unit_pitch_rate_mixes_axes_and_darkride_like_float_out_boy_imu() {
     let upright = PitchRate::from_imu(
-        roll(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
         AngularVelocity::from_degrees_per_second(12.0),
         AngularVelocity::from_degrees_per_second(100.0),
         FloatOutBoyDarkRideState::Upright,
     );
     let darkride = PitchRate::from_imu(
-        roll(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
         AngularVelocity::from_degrees_per_second(12.0),
         AngularVelocity::from_degrees_per_second(100.0),
         FloatOutBoyDarkRideState::Active,
@@ -813,7 +807,7 @@ fn balance_loop_unit_darkride_and_traction_control_match_float_out_boy_main_loop
         ..base_config()
     };
     let base_input = LoopInput {
-        setpoint: setpoint(AngleDegrees::from_degrees(10.0)),
+        setpoint: AngleDegrees::from_degrees(10.0),
         darkride: FloatOutBoyDarkRideState::Active,
         ..base_input()
     };

@@ -3,10 +3,10 @@ use super::super::test_support::{
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
-use crate::domain::{
-    FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataStatus,
-    FloatOutBoyDarkRideState, FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRunState, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+use crate::protocol::{
+    FloatOutBoyAllDataPayloads, FloatOutBoyDarkRideState, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoyStopCondition,
+    FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -17,70 +17,25 @@ fn running_payloads(mode: FloatOutBoyMode) -> FloatOutBoyAllDataPayloads {
 
 fn darkride_payloads(mode: FloatOutBoyMode) -> FloatOutBoyAllDataPayloads {
     let payloads = running_payloads(mode);
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_darkride(FloatOutBoyDarkRideState::Active);
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-            base.footpad(),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    payloads.with_ride_state(ride_state)
 }
 
 fn darkride_no_footpads_payloads(mode: FloatOutBoyMode) -> FloatOutBoyAllDataPayloads {
-    let payloads = darkride_payloads(mode);
-    let base = payloads.base();
     let no_footpads = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.0),
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::None,
     );
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            no_footpads,
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    darkride_payloads(mode).with_footpad(no_footpads)
 }
 
 fn upright_no_footpads_payloads() -> FloatOutBoyAllDataPayloads {
-    let payloads = running_payloads(FloatOutBoyMode::Normal);
-    let base = payloads.base();
     let no_footpads =
         FloatOutBoyFootpadSample::new(Voltage::ZERO, Voltage::ZERO, FloatOutBoyFootpadState::None);
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            no_footpads,
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    running_payloads(FloatOutBoyMode::Normal).with_footpad(no_footpads)
 }
 
 #[test]
@@ -107,8 +62,14 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
         let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
         state.initialize_time_epochs(TimestampTicks::from_ticks(0));
         edit_config(&mut state, |config| {
-            assert!(config.set_simplestart_enabled(true));
-            assert!(config.set_dual_switch(false));
+            assert!(config.set(
+                crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
+                true
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD,
+                false
+            ));
         });
 
         assert!(tick_float_out_boy_state_and_handle_packet(
@@ -117,8 +78,8 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
             telemetry.telemetry(),
             telemetry.imu(),
             &[
-                crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-                crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+                crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
         state.refresh_footpad_runtime_state(
@@ -126,7 +87,7 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
             AdcVoltage::new(Voltage::from_volts(adc2)),
         );
         assert_eq!(
-            state.all_data_payloads().base().footpad().state(),
+            state.all_data_payloads().footpad().state(),
             expected_footpad
         );
 
@@ -140,28 +101,18 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
                 telemetry.telemetry(),
                 telemetry.imu(),
                 &[
-                    crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-                    crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+                    crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                    crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
                 ],
             ));
             assert_eq!(
-                state
-                    .all_data_payloads()
-                    .base()
-                    .status()
-                    .ride_state()
-                    .run_state(),
+                state.all_data_payloads().ride_state().run_state(),
                 expected_run_state,
                 "footpad={expected_footpad:?} ticks={ticks}",
             );
         }
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .stop_condition(),
+            state.all_data_payloads().ride_state().stop_condition(),
             if should_dismount {
                 FloatOutBoyStopCondition::SwitchHalf
             } else {
@@ -191,8 +142,8 @@ fn running_both_footpads_at_zero_erpm_keep_balancing_past_refloat_switch_delays(
             telemetry.telemetry(),
             telemetry.imu(),
             &[
-                crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-                crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+                crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
         let ride_state = state.all_data_payloads().ride_state();
@@ -215,11 +166,11 @@ fn running_darkride_activates_and_clears_with_float_out_boy_roll_hysteresis() {
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     edit_config(&mut state, |config| {
-        assert!(config.set_darkride_enabled(true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
     let packet = [
-        crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
     ];
 
     for (ticks, roll, expected) in [
@@ -242,12 +193,7 @@ fn running_darkride_activates_and_clears_with_float_out_boy_roll_hysteresis() {
             &packet,
         ));
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .darkride(),
+            state.all_data_payloads().ride_state().darkride(),
             expected,
             "roll={roll}"
         );
@@ -261,8 +207,8 @@ fn running_darkride_stays_upright_when_feature_is_disabled() {
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     let packet = [
-        crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
     ];
 
     for (ticks, roll) in [(0, 0.0), (1, 151.0)] {
@@ -281,12 +227,7 @@ fn running_darkride_stays_upright_when_feature_is_disabled() {
     }
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .darkride(),
+        state.all_data_payloads().ride_state().darkride(),
         FloatOutBoyDarkRideState::Upright
     );
 }
@@ -302,26 +243,10 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
     );
     telemetry.set_imu_ready(true);
     let payloads = darkride_no_footpads_payloads(FloatOutBoyMode::Normal);
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
     state.upside_down_flags.started = true;
     state
         .upside_down_fault_ticks
@@ -336,8 +261,8 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
         telemetry.telemetry(),
         telemetry.imu(),
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -360,26 +285,10 @@ fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
     );
     telemetry.set_imu_ready(true);
     let payloads = running_payloads(FloatOutBoyMode::Normal);
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
     state.upside_down_flags.started = true;
     state
         .upside_down_fault_ticks
@@ -394,18 +303,13 @@ fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
         telemetry.telemetry(),
         telemetry.imu(),
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Running
     );
 }
@@ -429,8 +333,8 @@ fn app_data_running_flywheel_pressed_footpad_stops_like_upstream_fix() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -454,26 +358,10 @@ fn app_data_running_flywheel_stop_clears_wheelslip_like_float_out_boy_state_stop
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Flywheel,
     );
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -481,8 +369,8 @@ fn app_data_running_flywheel_stop_clears_wheelslip_like_float_out_boy_state_stop
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -507,8 +395,8 @@ fn app_data_running_darkride_footpads_stop_like_float_out_boy_fault_check() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -542,8 +430,8 @@ fn app_data_running_darkride_timed_low_erpm_stops_like_float_out_boy_fault_check
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -570,28 +458,14 @@ fn app_data_running_darkride_enabled_high_roll_stops_like_float_out_boy_fault_ch
     );
     let imu = telemetry.imu();
     let payloads = running_payloads(FloatOutBoyMode::Normal);
-    let base = payloads.base();
     let no_footpads = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.0),
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::None,
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            no_footpads,
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(payloads.with_footpad(no_footpads));
     edit_config(&mut state, |config| {
-        assert!(config.set_darkride_enabled(true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -600,8 +474,8 @@ fn app_data_running_darkride_enabled_high_roll_stops_like_float_out_boy_fault_ch
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -627,8 +501,8 @@ fn app_data_running_darkride_no_footpads_does_not_use_normal_full_switch_fault()
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -653,8 +527,14 @@ fn full_switch_stopped_state_with_pitch(
     telemetry.set_imu_attitude(AngleRadians::ZERO, pitch, AngleRadians::ZERO);
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
-        assert!(config.set_dirty_landings_enabled(dirty_landings_enabled));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            dirty_landings_enabled
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -663,43 +543,26 @@ fn full_switch_stopped_state_with_pitch(
         telemetry.telemetry(),
         telemetry.imu(),
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .stop_condition(),
+        state.all_data_payloads().ride_state().stop_condition(),
         FloatOutBoyStopCondition::SwitchFull
     );
     (state, telemetry, stop_ticks)
 }
 
 fn prepare_ready_engagement(state: &mut FloatOutBoyPackageState, pitch: AngleRadians) {
-    let payloads = state.all_data_payloads();
-    let base = payloads.base();
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            FloatOutBoyFootpadSample::new(
+    state.all_data_payloads =
+        state
+            .all_data_payloads()
+            .with_footpad(FloatOutBoyFootpadSample::new(
                 Voltage::from_volts(0.8),
                 Voltage::from_volts(0.8),
                 FloatOutBoyFootpadState::Both,
-            ),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+            ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(pitch));
 }
 
@@ -714,8 +577,8 @@ fn tick_ready_engagement(
         telemetry.telemetry(),
         telemetry.imu(),
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
     state.all_data_payloads().ride_state().run_state()
@@ -793,7 +656,10 @@ fn dirty_landing_window_uses_current_config_instead_of_refloat_stale_cache() {
     let (mut state, telemetry, stop_ticks) = full_switch_stopped_state(true);
     prepare_ready_engagement(&mut state, AngleRadians::from_degrees(8.0));
     edit_config(&mut state, |config| {
-        assert!(config.set_dirty_landings_enabled(false));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            false
+        ));
     });
 
     assert_eq!(
@@ -828,8 +694,8 @@ fn app_data_running_roll_stopped_after_delay_like_float_out_boy_fault_check() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -838,10 +704,7 @@ fn app_data_running_roll_stopped_after_delay_like_float_out_boy_fault_check() {
     assert_eq!(ride_state.stop_condition(), FloatOutBoyStopCondition::Roll);
     // Upstream `state_stop` leaves modifier state intact; READY suppresses motor
     // output, and the next `engage` clears it through `reset_runtime_vars`.
-    assert_eq!(
-        state.all_data_payloads().base().setpoints(),
-        setpoints_before_stop
-    );
+    assert_eq!(state.all_data_payloads().setpoints(), setpoints_before_stop);
     assert!(!state.apply_requested_motor_current(telemetry.motor()));
     assert_eq!(telemetry.current_command_count(), 0);
 }
@@ -867,8 +730,14 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     );
     configure_startup_click(&mut state, WireByte::new(6));
     edit_config(&mut state, |config| {
-        assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
-        assert!(config.set_dirty_landings_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -877,8 +746,8 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -913,9 +782,7 @@ fn app_data_running_darkride_simple_start_single_footpad_stops_during_engage_gra
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_darkride(FloatOutBoyDarkRideState::Active);
     let single_footpad = FloatOutBoyFootpadSample::new(
@@ -923,22 +790,16 @@ fn app_data_running_darkride_simple_start_single_footpad_stops_during_engage_gra
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::Left,
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-            single_footpad,
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_ride_state(ride_state)
+            .with_footpad(single_footpad),
+    );
     edit_config(&mut state, |config| {
-        assert!(config.set_simplestart_enabled(true));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
+            true
+        ));
     });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -947,8 +808,8 @@ fn app_data_running_darkride_simple_start_single_footpad_stops_during_engage_gra
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -982,8 +843,8 @@ fn app_data_running_darkride_high_erpm_stops_like_float_out_boy_fault_check() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -1024,8 +885,8 @@ fn engage_refreshes_switch_fault_timers() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -1070,7 +931,7 @@ fn imu_timeout_stops_running_and_requires_recovery_grace_before_engaging() {
     );
     assert_eq!(
         state.all_data_payloads().beep_reason(),
-        crate::domain::FloatOutBoyBeepReason::Error
+        crate::protocol::FloatOutBoyBeepReason::Error
     );
     assert_eq!(state.alert_tracker.active_alert_mask(), 0b10);
 
@@ -1140,7 +1001,7 @@ fn imu_timeout_keeps_darkride_ready_until_settled_and_preserves_fw_fault_beep_pr
     );
     assert_eq!(
         state.all_data_payloads().beep_reason(),
-        crate::domain::FloatOutBoyBeepReason::FirmwareFault
+        crate::protocol::FloatOutBoyBeepReason::FirmwareFault
     );
 }
 
@@ -1177,7 +1038,7 @@ fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
 
     assert_eq!(
         state.all_data_payloads().beep_reason(),
-        crate::domain::FloatOutBoyBeepReason::Error
+        crate::protocol::FloatOutBoyBeepReason::Error
     );
 
     let telemetry =
@@ -1192,6 +1053,6 @@ fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
     );
     assert_eq!(
         state.all_data_payloads().beep_reason(),
-        crate::domain::FloatOutBoyBeepReason::FirmwareFault
+        crate::protocol::FloatOutBoyBeepReason::FirmwareFault
     );
 }

@@ -1,8 +1,8 @@
 use super::*;
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyMode, FloatOutBoyRunState};
 use crate::package::test_support::{
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
 
@@ -24,11 +24,11 @@ fn charging_state_command_updates_status_and_mode4_payload_like_float_out_boy() 
     .expect("charging state packet should decode");
 
     assert_eq!(
-        payloads.base().status().ride_state().charging(),
+        payloads.ride_state().charging(),
         FloatOutBoyChargingState::Charging
     );
-    assert_f32_eq!(payloads.mode4().current().current().as_amps(), 12.3);
-    assert_f32_eq!(payloads.mode4().voltage().voltage().as_volts(), 50.0);
+    assert_f32_eq!(payloads.charging_current().current().as_amps(), 12.3);
+    assert_f32_eq!(payloads.charging_voltage().voltage().as_volts(), 50.0);
 }
 
 #[test]
@@ -51,11 +51,11 @@ fn charging_packet_preserves_signed_current_and_zeroes_inactive_measurements() {
     };
 
     let charging = packet(1, (-123_i16).to_be_bytes());
-    assert_f32_eq!(charging.mode4().current().current().as_amps(), -12.3);
+    assert_f32_eq!(charging.charging_current().current().as_amps(), -12.3);
 
     let inactive = packet(0, 123_i16.to_be_bytes());
-    assert_f32_eq!(inactive.mode4().current().current().as_amps(), 0.0);
-    assert_f32_eq!(inactive.mode4().voltage().voltage().as_volts(), 0.0);
+    assert_f32_eq!(inactive.charging_current().current().as_amps(), 0.0);
+    assert_f32_eq!(inactive.charging_voltage().voltage().as_volts(), 0.0);
 }
 
 #[test]

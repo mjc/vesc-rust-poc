@@ -88,16 +88,13 @@ mod balance;
 mod beeper;
 pub mod bms;
 mod config;
-pub mod domain;
 pub mod extensions;
-pub use domain::{FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState};
-pub mod lcm;
+pub use protocol::{FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState};
 pub mod leds;
 mod motor_control;
 mod motor_torque;
 pub mod package;
 pub mod protocol;
-mod wire;
 
 vescpkg_rs::package_start!(
     crate::package::start,

@@ -1,6 +1,6 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::package::test_support::sample_all_data_payloads;
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{SampleRate, TimestampTicks};
@@ -139,7 +139,7 @@ fn recorder_status_and_each_control_return_the_complete_cutoff_state() {
 #[test]
 fn recorder_auto_decimation_tracks_live_rate_until_manually_overridden() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.initialize_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
 
     let (_, initial) = handle(
         &mut state,
@@ -147,7 +147,7 @@ fn recorder_auto_decimation_tracks_live_rate_until_manually_overridden() {
     );
     assert_eq!(initial, [vec![101, 41, 1, 0b110, 20, 0, 50]]);
 
-    state.refresh_data_recorder_sample_rate(SampleRate::from_hertz(24.0));
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(24.0));
     let (_, refreshed) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
@@ -158,7 +158,7 @@ fn recorder_auto_decimation_tracks_live_rate_until_manually_overridden() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 7]),
     );
-    state.refresh_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(48.0));
     let (_, manual) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
@@ -282,7 +282,7 @@ fn print_info_command_is_recognized_as_the_source_noop() {
 #[test]
 fn unavailable_recorder_fails_closed_across_commands_flags_and_capability() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.disable_data_recorder_for_test();
+    state.stop_data_recorder();
 
     let (handled, recorder_response) = handle(
         &mut state,

@@ -1,10 +1,10 @@
 use super::*;
-use crate::domain::{FloatOutBoyAllDataPayloads, FloatOutBoyRunState};
+use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyRunState};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
 
 fn external_state() -> FloatOutBoyPackageState {
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::External);
     state
 }
@@ -134,9 +134,9 @@ fn startup_lights_control_reflects_serialized_led_flags() {
 #[test]
 fn external_lcm_configuration_uses_serialized_led_brightness_like_refloat() {
     let firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::lcm::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -152,9 +152,9 @@ fn external_lcm_configuration_uses_serialized_led_brightness_like_refloat() {
 #[test]
 fn lights_control_is_temporary_across_later_config_writes() {
     let firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::lcm::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -199,9 +199,9 @@ fn lights_control_is_temporary_across_later_config_writes() {
 #[test]
 fn lights_control_partial_mask_tracks_unoverridden_config_field() {
     let firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::lcm::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -242,28 +242,16 @@ fn lights_control_preserves_live_internal_renderer_state_like_refloat() {
             FloatOutBoyMode::Normal,
         ),
     );
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        crate::domain::FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            crate::domain::FloatOutBoyFootpadSample::new(
+    state.all_data_payloads =
+        state
+            .all_data_payloads
+            .with_footpad(crate::protocol::FloatOutBoyFootpadSample::new(
                 vescpkg_rs::prelude::Voltage::ZERO,
                 vescpkg_rs::prelude::Voltage::ZERO,
-                crate::domain::FloatOutBoyFootpadState::None,
-            ),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+                crate::protocol::FloatOutBoyFootpadState::None,
+            ));
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::lcm::FloatOutBoyLedMode::Both.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     let backup_due = crate::package::threads::prepare_float_out_boy_aux_thread_tick(
         &mut state,

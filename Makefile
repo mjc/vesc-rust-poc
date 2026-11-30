@@ -16,7 +16,7 @@ ifdef DEVICE_ADDRESS
 DEVICE_FLAGS += --address $(DEVICE_ADDRESS)
 endif
 
-.PHONY: check check-full pre-commit fmt clippy clippy-pedantic vescpkg-rs-sys-target-check thumb-dispatch-smoke safe-example-check arm-clippy arm-noalloc-check arm-math-check arm-alloc-check arm-alloc-math-check arm-gates test math-test alloc-math-test doc-test doc-all fob-production-loc package package-only package-examples deploy clean status
+.PHONY: check check-full pre-commit fmt clippy clippy-pedantic vescpkg-rs-sys-target-check thumb-dispatch-smoke safe-example-check arm-clippy arm-noalloc-check arm-math-check arm-alloc-check arm-alloc-math-check arm-gates test release-eeprom-test math-test alloc-math-test doc-test doc-all fob-production-loc package package-only package-examples deploy clean status
 
 # --- verification -----------------------------------------------------------
 #
@@ -26,7 +26,7 @@ endif
 
 check: fmt clippy test doc-test
 
-check-full: check arm-gates safe-example-check math-test alloc-math-test doc-all
+check-full: check arm-gates safe-example-check release-eeprom-test math-test alloc-math-test doc-all
 
 pre-commit: check-full
 
@@ -85,6 +85,9 @@ safe-example-check:
 
 test:
 	$(CARGO) nextest run --workspace --features test-support
+
+release-eeprom-test:
+	$(CARGO) nextest run -p vesc-example-float-out-boy --release --features test-support -E 'test(flywheel_and_handtest_restore_claim_eeprom_read_lock)'
 
 math-test:
 	$(CARGO) nextest run -p vescpkg-rs --features 'test-support math'

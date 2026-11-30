@@ -12,16 +12,15 @@ use super::limits::{
 use super::{
     AngleRadians, Current, FloatOutBoyAllDataPayloads, FloatOutBoyBeeperAlert,
     FloatOutBoyChargingState, FloatOutBoyDarkRideState, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyPackageState, FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
-    FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeRuntimeSetpoint,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyStopEvent,
-    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm, TimestampTicks,
-    float_out_boy_first_stop_event, float_out_boy_state_transition,
+    FloatOutBoyPackageState, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
+    FloatOutBoyStopEvent, FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm,
+    TimestampTicks, float_out_boy_first_stop_event, float_out_boy_state_transition,
 };
-use crate::bms::FloatOutBoyBmsFaults as BmsFaults;
-use crate::domain::{FloatOutBoyBeepReason, FloatOutBoyRideState};
-use crate::wire::saturating_trunc_f32_to_u8;
+use crate::motor_torque::MotorTorque;
+use crate::protocol::saturating_trunc_f32_to_u8;
+use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
+use vescpkg_rs::BmsFaults;
 use vescpkg_rs::prelude::{
     AngleDegrees, BatteryCellCount, DutyCycle, SignedRatio, Temperature, VescSeconds, Voltage,
 };
@@ -96,21 +95,10 @@ fn refresh_ready_alert(
         return None;
     }
 
-    let mut alert = None;
-    if let Some(fault) = state
+    let mut alert = state
         .bms
-        .take_ready_alert_fault(system_time_ticks, state.disengage_ticks)
-    {
-        let reason = match fault {
-            super::bms_runtime::BmsReadyAlertFault::Connection => {
-                FloatOutBoyBeepReason::BmsConnection
-            }
-            super::bms_runtime::BmsReadyAlertFault::CellBalance => {
-                FloatOutBoyBeepReason::CellBalance
-            }
-        };
-        alert = Some((reason, FloatOutBoyBeeperAlert::Short(4)));
-    }
+        .take_ready_alert_reason(system_time_ticks, state.disengage_ticks)
+        .map(|reason| (reason, FloatOutBoyBeeperAlert::Short(4)));
 
     // READY nags after 30 idle minutes, at most once per minute, and suppresses
     // the alert while pack voltage rises.
@@ -140,7 +128,7 @@ struct TransitionPhase {
     state_engage: bool,
     state_stop_fault: bool,
     ready_flywheel_stop: bool,
-    balance_pitch: FloatOutBoyRealtimeBalancePitch,
+    balance_pitch: AngleRadians,
     #[cfg(test)]
     pitch_degrees: AngleDegrees,
     imu_pitch: AngleRadians,
@@ -200,11 +188,9 @@ fn evaluate_faults(
         && input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop;
     let flywheel_footpad = running && flywheel && footpad.is_pressed();
     let reverse_no_footpads = reverse_active && !footpad.is_pressed();
-    let reverse_pitch = false;
     let reverse_timer = !input.darkride_active
         && reverse_active
         && state.reverse_stop.should_stop(system_time_ticks);
-    let reverse_total = false;
 
     let single_footpad = matches!(
         footpad,
@@ -305,9 +291,7 @@ fn evaluate_faults(
             FloatOutBoyStopEvent::ReverseStopNoFootpads,
             reverse_no_footpads,
         ),
-        (FloatOutBoyStopEvent::ReverseStopPitch, reverse_pitch),
         (FloatOutBoyStopEvent::ReverseStopTimer, reverse_timer),
-        (FloatOutBoyStopEvent::ReverseStopTotalErpm, reverse_total),
         (FloatOutBoyStopEvent::FullSwitch, full_fault),
         (FloatOutBoyStopEvent::QuickStop, quickstop_fault),
         (FloatOutBoyStopEvent::HalfSwitch, half_fault),
@@ -423,9 +407,9 @@ fn evaluate_transition_phase(
     // Float Out Boy normally uses its balance filter, while FLYWHEEL uses raw
     // pitch (`src/imu.c:35-41,56-58`).
     let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-        FloatOutBoyRealtimeBalancePitch::new(pitch)
+        pitch
     } else {
-        FloatOutBoyRealtimeBalancePitch::new(state.balance_filter.pitch())
+        state.balance_filter.pitch()
     };
     let ready_flywheel_stop = run_state == FloatOutBoyRunState::Ready
         && ride_state.mode() == FloatOutBoyMode::Flywheel
@@ -444,7 +428,7 @@ fn evaluate_transition_phase(
         pitch,
         pitch_abs,
         roll_abs,
-        remote_setpoint_abs: payloads.setpoints().remote().angle().abs(),
+        remote_setpoint_abs: payloads.setpoints().remote().abs(),
         motor_erpm,
         darkride_active,
     };
@@ -479,13 +463,13 @@ fn evaluate_transition_phase(
         && run_state == FloatOutBoyRunState::Ready
         && !ready_flywheel_stop
         && fault_evaluation.can_engage
-        && balance_pitch.angle_degrees().abs() < pitch_tolerance
+        && AngleDegrees::from(balance_pitch).abs() < pitch_tolerance
         && roll_abs < roll_tolerance;
     let ready_darkride = !startup_became_ready
         && run_state == FloatOutBoyRunState::Ready
         && ride_state.darkride() == FloatOutBoyDarkRideState::Active
         && state.imu_timeout.data_settled(system_time_ticks)
-        && balance_pitch.angle_degrees().abs() < pitch_tolerance
+        && AngleDegrees::from(balance_pitch).abs() < pitch_tolerance
         && {
             // READY darkride either ignores roll during its initial grace or
             // requires upside-down roll within startup tolerance.
@@ -502,7 +486,7 @@ fn evaluate_transition_phase(
         && startup.pushstart_enabled()
         && motor_erpm.abs() > push_start::ERPM_MIN
         && fault_evaluation.can_engage
-        && balance_pitch.angle_degrees().abs() < push_start::ANGLE
+        && AngleDegrees::from(balance_pitch).abs() < push_start::ANGLE
         && roll_abs < push_start::ANGLE
         && !(faults.reversestop_enabled() && motor_erpm.is_negative());
     let state_engage = (ready_engage || ready_darkride || ready_push_start)
@@ -906,8 +890,8 @@ fn advance_running_control(
         .ride_state
         .setpoint_adjustment()
         .is_centering_or_reverse_stop()
-        && !wheelslip_branch
         && phase.ride_state.wheelslip() != FloatOutBoyWheelSlipState::Detected
+        && !wheelslip_branch
     {
         apply_protective_setpoint(
             state,
@@ -937,11 +921,11 @@ fn advance_running_control(
         RideModifierInput {
             base_setpoint: board_setpoint,
             remote_setpoint,
-            balance_pitch: phase.balance_pitch.angle_degrees(),
+            balance_pitch: AngleDegrees::from(phase.balance_pitch),
             motor_erpm: phase.motor_erpm,
             filtered_torque: state
                 .motor_torque_constant()
-                .torque_from_current(payloads.filtered_motor_current().current().current()),
+                .torque_from_current(payloads.filtered_motor_current().current()),
             motor_current: payloads.motor_current(),
             acceleration: phase.motor_acceleration,
             darkride: phase.darkride_active,
@@ -969,14 +953,14 @@ fn advance_running_control(
     {
         let gyro = imu.angular_rate();
         let mut loop_state = state.balance_loop;
-        loop_state.balance_current = payloads.balance_current().current();
-        loop_state.booster_torque = payloads.booster_torque().torque();
+        loop_state.balance_current = payloads.balance_current();
+        loop_state.booster_torque = payloads.booster_torque();
         let balance_loop = loop_state.advance_balance_loop_elapsed(
             state.runtime_balance_loop_config(),
             LoopInput {
                 setpoint: payloads.setpoints().board(),
                 brake_tilt_setpoint: payloads.setpoints().brake_tilt(),
-                balance_pitch: phase.balance_pitch.angle_degrees(),
+                balance_pitch: AngleDegrees::from(phase.balance_pitch),
                 raw_pitch: phase.pitch_degrees,
                 roll: imu.roll(),
                 gyro_pitch: gyro.pitch(),
@@ -993,12 +977,8 @@ fn advance_running_control(
         );
         state.balance_loop = balance_loop.state;
         *payloads = payloads
-            .with_booster_torque(FloatOutBoyRealtimeBoosterTorque::new(
-                state.balance_loop.booster_torque,
-            ))
-            .with_balance_current(FloatOutBoyRealtimeBalanceCurrent::new(
-                state.balance_loop.balance_current,
-            ));
+            .with_booster_torque(state.balance_loop.booster_torque)
+            .with_balance_current(state.balance_loop.balance_current);
         state.request_motor_current(balance_loop.requested_current);
     }
     #[cfg(not(test))]
@@ -1031,15 +1011,14 @@ pub(super) fn refresh(
         state.traction_control = false;
         state.remote_control.reset_runtime_vars();
         state.ride_modifiers.reset();
-        let balance_pitch = phase.balance_pitch.angle_degrees();
+        let balance_pitch = AngleDegrees::from(phase.balance_pitch);
         state.runtime_board_setpoint = balance_pitch;
-        let board_setpoint = FloatOutBoyRealtimeRuntimeSetpoint::new(balance_pitch);
         payloads = payloads
-            .with_balance_current(FloatOutBoyRealtimeBalanceCurrent::default())
+            .with_balance_current(MotorCurrent::default())
             .with_setpoints(
-                FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint),
+                FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(balance_pitch),
             )
-            .with_booster_torque(FloatOutBoyRealtimeBoosterTorque::default())
+            .with_booster_torque(MotorTorque::default())
             .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.0)));
     }
 

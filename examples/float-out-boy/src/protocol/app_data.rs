@@ -126,28 +126,7 @@ impl FloatOutBoyAllDataRequest {
         let &[mode] = payload else { return None };
         Some(Self::new(FloatOutBoyAllDataMode::from_source_id(mode)))
     }
-
-    /// Parse a Float Out Boy `COMMAND_GET_ALLDATA` app-data packet.
-    ///
-    /// Upstream dispatches this command at `third_party/float-out-boy/src/main.c:2210-2215`
-    /// and encodes responses in `third_party/float-out-boy/src/main.c:1313-1399`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FloatOutBoyAllDataRequestError`] when the packet has the wrong
-    /// length, package ID, or command ID.
-    pub fn parse(bytes: &[u8]) -> Result<Self, FloatOutBoyAllDataRequestError> {
-        let &[mode] = vesc_protocol::app_data::parse_fixed_app_data_request(
-            bytes,
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::GetAllData.id(),
-        )?;
-        Ok(Self::new(FloatOutBoyAllDataMode::from_source_id(mode)))
-    }
 }
-
-/// Error returned when a Float Out Boy all-data request cannot be parsed.
-pub use vesc_protocol::app_data::FixedAppDataRequestError as FloatOutBoyAllDataRequestError;
 
 #[cfg(test)]
 mod tests;

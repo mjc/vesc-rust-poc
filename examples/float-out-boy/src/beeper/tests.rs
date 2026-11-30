@@ -45,7 +45,10 @@ fn beeper_enable_decodes_exact_float_out_boy_generated_offset() {
     let mut config = FloatOutBoyConfigImage::defaults();
     assert!(!config.beeper_enabled());
 
-    assert!(config.editor().set_beeper_enabled(true));
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+        true
+    ));
 
     assert!(config.beeper_enabled());
     assert_eq!(config.as_bytes()[248], 1);

@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use super::limits::traction_loss;
 use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
-use crate::domain::{FloatOutBoyRealtimeFilteredMotorCurrent, FloatOutBoyRealtimeMotorCurrents};
+use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
 use vescpkg_rs::prelude::{
     BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DirectionalMotorCurrent, DutyCycle,
     DutyCycleLimit, Frequency, InputCurrent, MotorCurrent, MotorCurrentLimit, SampleRate,
@@ -64,12 +64,8 @@ pub(in crate::package) fn snapshot_motor_config(
     }
 }
 
-pub(super) fn apply_motor_config(state: &mut FloatOutBoyPackageState, config: MotorConfigSnapshot) {
-    state.motor_config = config;
-}
-
 pub(super) fn refresh_config(state: &mut FloatOutBoyPackageState, telemetry: &impl MotorTelemetry) {
-    apply_motor_config(state, snapshot_motor_config(telemetry));
+    state.motor_config = snapshot_motor_config(telemetry);
 }
 
 pub(super) fn refresh(
@@ -100,13 +96,11 @@ pub(super) fn refresh(
         CURRENT_FILTER_Q,
     );
     let directional_current = telemetry.directional_motor_current();
-    let filtered_current = FloatOutBoyRealtimeFilteredMotorCurrent::new(
-        DirectionalMotorCurrent::new(Current::from_amps(
-            state
-                .motor_current_filter
-                .process(directional_current.current().as_amps()),
-        )),
-    );
+    let filtered_current = DirectionalMotorCurrent::new(Current::from_amps(
+        state
+            .motor_current_filter
+            .process(directional_current.current().as_amps()),
+    ));
     let electrical_speed = telemetry.electrical_speed();
     let motor_erpm = electrical_speed.rpm();
     // Upstream averages acceleration over `ACCEL_ARRAY_SIZE == 40` samples

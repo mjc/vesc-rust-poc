@@ -731,7 +731,7 @@ seconds_type!(AudioDuration, "Audio/haptic playback duration.");
 mod tests {
     use super::{
         FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode, MotorCurrent, MotorCurrentLimit,
-        MotorTorque, MotorTorqueConstant,
+        MotorTorque, MotorTorqueConstant, MotorTorqueLimit,
     };
     use crate::Current;
 
@@ -819,6 +819,39 @@ mod tests {
                 .torque_limit_from_current_limit(MotorCurrentLimit::new(Current::from_amps(-4.0)))
                 .torque(),
             MotorTorque::from_newton_meters(2.0)
+        );
+    }
+
+    #[test]
+    fn torque_sign_and_arithmetic_stay_in_the_torque_domain() {
+        let torque = MotorTorque::from_newton_meters(-2.0);
+
+        assert!(torque.is_negative());
+        assert_f32_eq!(torque.abs().as_newton_meters(), 2.0);
+        assert_f32_eq!(torque.signum(), -1.0);
+        assert_f32_eq!(
+            (torque + MotorTorque::from_newton_meters(3.0)).as_newton_meters(),
+            1.0
+        );
+        assert!(MotorTorque::from_newton_meters(1.0).is_positive());
+        assert_eq!(-torque, MotorTorque::from_newton_meters(2.0));
+    }
+
+    #[test]
+    fn torque_limits_are_magnitudes_and_preserve_requested_sign() {
+        let limit = MotorTorqueLimit::new(MotorTorque::from_newton_meters(-2.0));
+
+        assert_eq!(
+            MotorTorque::from_newton_meters(3.0).clamped_to(limit),
+            MotorTorque::from_newton_meters(2.0)
+        );
+        assert_eq!(
+            MotorTorque::from_newton_meters(-3.0).clamped_to(limit),
+            MotorTorque::from_newton_meters(-2.0)
+        );
+        assert_eq!(
+            MotorTorque::from_newton_meters(1.0).clamped_to(limit),
+            MotorTorque::from_newton_meters(1.0)
         );
     }
 

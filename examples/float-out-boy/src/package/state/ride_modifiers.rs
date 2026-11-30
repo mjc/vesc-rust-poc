@@ -1,9 +1,6 @@
 use crate::config::FloatOutBoyConfigImage;
-use crate::domain::{
-    FloatOutBoyRealtimeRuntimeSetpoint, FloatOutBoyRealtimeRuntimeSetpoints,
-    FloatOutBoyWheelSlipState,
-};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
+use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
 use vescpkg_rs::WrappedAngleMotion;
 #[cfg(test)]
 use vescpkg_rs::prelude::Current;
@@ -231,8 +228,8 @@ impl ModifierMotorState {
 impl RideModifierState {
     pub(super) const fn atr_transition_boost(
         &self,
-    ) -> crate::domain::FloatOutBoyRealtimeAtrTransitionBoost {
-        crate::domain::FloatOutBoyRealtimeAtrTransitionBoost::from_factor(
+    ) -> crate::protocol::FloatOutBoyRealtimeAtrTransitionBoost {
+        crate::protocol::FloatOutBoyRealtimeAtrTransitionBoost::from_factor(
             self.atr.transition_boost.factor(),
         )
     }
@@ -265,12 +262,11 @@ impl RideModifierState {
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
-        let elapsed = config
-            .startup()
-            .sample_rate()
-            .sample_period()
-            .unwrap_or(VescSeconds::ZERO);
-        self.advance_elapsed(config, input, elapsed)
+        self.advance_elapsed(
+            config,
+            input,
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        )
     }
 
     pub(super) fn advance_elapsed(
@@ -333,12 +329,12 @@ impl RideModifierState {
         };
         let board = input.base_setpoint + input.remote_setpoint + modifier;
         FloatOutBoyRealtimeRuntimeSetpoints::new(
-            FloatOutBoyRealtimeRuntimeSetpoint::new(board),
-            FloatOutBoyRealtimeRuntimeSetpoint::new(self.atr.angle.value()),
-            FloatOutBoyRealtimeRuntimeSetpoint::new(self.brake.value()),
-            FloatOutBoyRealtimeRuntimeSetpoint::new(self.torque.value()),
-            FloatOutBoyRealtimeRuntimeSetpoint::new(self.turn.angle.value()),
-            FloatOutBoyRealtimeRuntimeSetpoint::new(input.remote_setpoint),
+            board,
+            self.atr.angle.value(),
+            self.brake.value(),
+            self.torque.value(),
+            self.turn.angle.value(),
+            input.remote_setpoint,
         )
     }
 

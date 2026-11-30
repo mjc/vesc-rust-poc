@@ -3,12 +3,9 @@ use super::super::test_support::{
     tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload,
-    FloatOutBoyAllDataPayloads, FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand,
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
     FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
-    FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeRuntimeSetpoint,
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
@@ -24,7 +21,7 @@ fn output_alpha() -> f32 {
 fn requested_current_applies_like_float_out_boy_motor_control() {
     let motor = FirmwareTest::new();
     let bindings = motor.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     state.request_motor_current(MotorCurrent::new(Current::from_amps(6.25)));
     assert!(state.apply_requested_motor_current(bindings));
@@ -57,23 +54,13 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
-    );
-    let base = payloads.base();
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        base.status(),
-        FloatOutBoyFootpadSample::new(Voltage::ZERO, Voltage::ZERO, FloatOutBoyFootpadState::None),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
+    )
+    .with_footpad(FloatOutBoyFootpadSample::new(
+        Voltage::ZERO,
+        Voltage::ZERO,
+        FloatOutBoyFootpadState::None,
     ));
+    let mut state = FloatOutBoyPackageState::new(payloads);
     let command_time = TimestampTicks::from_ticks(30_001);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -114,8 +101,6 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
         state.motor_torque_constant().as_newton_meters_per_amp(),
         state
             .all_data_payloads()
-            .base()
-            .motor()
             .vehicle_speed()
             .speed()
             .as_kilometers_per_hour(),
@@ -194,52 +179,40 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         );
-        let base = payloads.base();
-        let setpoint = FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(
-            10.0 * motor_current.signum(),
-        ));
+        let setpoint = AngleDegrees::from_degrees(10.0 * motor_current.signum());
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
-        let base = FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(0.0))),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.0)),
-                base.attitude().roll(),
-                base.attitude().pitch(),
-            ),
-            FloatOutBoyAllDataStatus::new(
-                FloatOutBoyRideState::new(
+        let mut state = FloatOutBoyPackageState::new(
+            payloads
+                .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
+                .with_balance_pitch(AngleRadians::from_radians(0.0))
+                .with_ride_state(FloatOutBoyRideState::new(
                     FloatOutBoyRunState::Running,
                     FloatOutBoyMode::Normal,
                     FloatOutBoySetpointAdjustment::Centering,
                     FloatOutBoyStopCondition::None,
-                ),
-                base.status().beep_reason(),
-            ),
-            FloatOutBoyFootpadSample::new(
-                Voltage::from_volts(0.0),
-                Voltage::from_volts(0.0),
-                FloatOutBoyFootpadState::None,
-            ),
-            setpoints,
-            FloatOutBoyRealtimeBoosterTorque::new(
-                crate::motor_torque::MotorTorque::from_newton_meters(0.0),
-            ),
-            base.motor(),
+                ))
+                .with_footpad(FloatOutBoyFootpadSample::new(
+                    Voltage::from_volts(0.0),
+                    Voltage::from_volts(0.0),
+                    FloatOutBoyFootpadState::None,
+                ))
+                .with_setpoints(setpoints)
+                .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0)),
         );
-        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-            base,
-            payloads.mode2(),
-            payloads.mode3(),
-            payloads.mode4(),
-        ));
         let mut config = *state.serialized_config();
         config.edit_float_out_boy_config(|config| {
-            assert!(config.set_kp2(vescpkg_rs::RateCurrentGain::new(0.0)));
+            assert!(config.set(
+                crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+                vescpkg_rs::RateCurrentGain::new(0.0)
+            ));
         });
         config.edit_float_out_boy_config(|config| {
-            assert!(config.set_ki(vescpkg_rs::IntegralCurrentGain::new(0.0)));
+            assert!(config.set(
+                crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+                vescpkg_rs::IntegralCurrentGain::new(0.0)
+            ));
         });
         assert!(state.store_serialized_config(&config));
 

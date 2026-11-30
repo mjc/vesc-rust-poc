@@ -27,8 +27,34 @@ pub struct FloatOutBoyHardwareLedsConfig {
     pub rear: FloatOutBoyLedStripConfig,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-mod test_support;
+#[cfg(test)]
+impl Default for FloatOutBoyHardwareLedsConfig {
+    fn default() -> Self {
+        Self {
+            mode: FloatOutBoyLedMode::Off,
+            pin: FloatOutBoyLedPin::B7,
+            pin_config: FloatOutBoyLedPinConfig::PullupTo5v,
+            status: FloatOutBoyLedStripConfig {
+                order: super::FloatOutBoyLedStripOrder::First,
+                count: 10,
+                color_order: super::FloatOutBoyLedColorOrder::Grb,
+                reverse: false,
+            },
+            front: FloatOutBoyLedStripConfig {
+                order: super::FloatOutBoyLedStripOrder::Second,
+                count: 20,
+                color_order: super::FloatOutBoyLedColorOrder::Grb,
+                reverse: false,
+            },
+            rear: FloatOutBoyLedStripConfig {
+                order: super::FloatOutBoyLedStripOrder::Third,
+                count: 20,
+                color_order: super::FloatOutBoyLedColorOrder::Grb,
+                reverse: false,
+            },
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

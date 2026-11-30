@@ -1,78 +1,50 @@
 use super::FloatOutBoyPackageState;
 #[cfg(test)]
 use super::float_out_boy_command_payload;
-use crate::config::FloatOutBoyConfigImage;
 #[cfg(test)]
-use crate::domain::FloatOutBoyAppDataCommand;
-use crate::domain::{FloatOutBoyMode, FloatOutBoyRunState};
+use crate::protocol::FloatOutBoyAppDataCommand;
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FloatOutBoyHandtestRequest {
-    Enable,
-    Disable,
-}
-
-impl FloatOutBoyHandtestRequest {
-    fn from_payload(payload: &[u8]) -> Option<Self> {
-        // C map: `COMMAND_HANDTEST` uses the first payload byte as the on/off
-        // flag at `third_party/float-out-boy/src/main.c:2226-2228`.
-        match payload {
-            [on, ..] => Some(Self::from_flag(*on)),
-            _ => None,
-        }
-    }
-
-    const fn from_flag(on: u8) -> Self {
-        // C map: `cmd_handtest` treats nonzero as HANDTEST and zero as NORMAL
-        // at `third_party/float-out-boy/src/main.c:1430-1449`.
-        match on {
-            0 => Self::Disable,
-            _ => Self::Enable,
-        }
-    }
-
+impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
-    fn apply_to(self, state: &mut FloatOutBoyPackageState) -> bool {
+    fn apply_handtest_request(&mut self, enable: bool) -> bool {
         // C map: `cmd_handtest` only applies when the board is READY and mode
         // is NORMAL or HANDTEST at `third_party/float-out-boy/src/main.c:1426-1430`.
-        let ride_state = state.all_data_payloads.ride_state();
+        let ride_state = self.all_data_payloads.ride_state();
         if ride_state.run_state() == FloatOutBoyRunState::Ready
             && matches!(
                 ride_state.mode(),
                 FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest
             )
         {
-            let mode = match self {
-                Self::Enable => FloatOutBoyMode::HandTest,
-                Self::Disable => FloatOutBoyMode::Normal,
-            };
-            state.set_ride_mode(mode);
-            match self {
-                Self::Enable => {
-                    state.apply_handtest_safety_config();
-                    false
-                }
-                Self::Disable => true,
+            if enable {
+                self.set_ride_mode(FloatOutBoyMode::HandTest);
+                self.apply_handtest_safety_config();
+                false
+            } else {
+                self.set_ride_mode(FloatOutBoyMode::Normal);
+                true
             }
         } else {
             false
         }
     }
-}
 
-impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn prepare_handtest_command(&mut self, payload: &[u8]) -> Option<bool> {
         // QML sends `[101, COMMAND_HANDTEST, on]` from `ui.qml.in:764-768`;
         // Float Out Boy C dispatches it at `third_party/float-out-boy/src/main.c:2226-2228`
         // and applies READY/NORMAL/HANDTEST gates at `third_party/float-out-boy/src/main.c:1421-1430`.
-        let request = FloatOutBoyHandtestRequest::from_payload(payload)?;
+        let [on, ..] = payload else {
+            return None;
+        };
         if self.config_eeprom_operation_in_progress() {
             return None;
         }
-        let restore = request.apply_to(self);
+        let restore = self.apply_handtest_request(*on != 0);
         if restore {
-            debug_assert!(self.begin_config_eeprom_read());
+            let started = self.begin_config_eeprom_read();
+            debug_assert!(started);
         }
         Some(restore)
     }
@@ -116,8 +88,10 @@ impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn apply_handtest_safety_config(&mut self) {
         // C map: enabling HANDTEST applies temporary safety overrides at
-        // `third_party/float-out-boy/src/main.c:1431-1446`.
-        if let Some(config) = Self::handtest_safety_config(&self.serialized_config) {
+        // `third_party/float-out-boy/src/main.c:1431-1446` and restores from EEPROM on off at
+        // `third_party/float-out-boy/src/main.c:1447-1449`.
+        let mut config = self.serialized_config;
+        if config.editor().apply_handtest_safety_overrides() {
             self.serialized_config = config;
         }
     }
@@ -133,20 +107,8 @@ impl FloatOutBoyPackageState {
         {
             return false;
         }
-        self.apply_persisted_config(loaded);
-        self.begin_configure_active(now);
+        self.begin_restore_persisted_config(loaded, now);
         true
-    }
-
-    fn handtest_safety_config(config: &FloatOutBoyConfigImage) -> Option<FloatOutBoyConfigImage> {
-        // Float Out Boy C applies temporary HANDTEST safety config at
-        // `third_party/float-out-boy/src/main.c:1431-1446` and restores from EEPROM on off at
-        // `third_party/float-out-boy/src/main.c:1447-1449`.
-        let mut config = *config;
-        config
-            .editor()
-            .apply_handtest_safety_overrides()
-            .then_some(config)
     }
 }
 

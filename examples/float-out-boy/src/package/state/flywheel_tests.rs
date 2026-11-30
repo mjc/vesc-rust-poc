@@ -1,18 +1,14 @@
 use super::*;
-use crate::domain::{
-    FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataMotorPayload,
-    FloatOutBoyAllDataStatus, FloatOutBoyFootpadSample, FloatOutBoyFootpadState,
-    FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRideState,
-};
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::test_support::{
-    imu_angular_rate, imu_pitch_rate, imu_roll_rate, imu_yaw_rate,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
+use crate::protocol::{FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyRideState};
 use vescpkg_rs::WireByte;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, DutyCycle,
-    MotorCurrent, RateCurrentGain, Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
+    ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, MotorCurrent,
+    RateCurrentGain, Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
 };
 use vescpkg_rs::test_support::FirmwareTest;
 
@@ -22,30 +18,9 @@ fn output_alpha() -> f32 {
 }
 
 fn ready_at(pitch: AngleDegrees, roll: AngleDegrees) -> FloatOutBoyAllDataPayloads {
-    let payloads = sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Ready,
-        FloatOutBoyMode::Normal,
-    );
-    let base = payloads.base();
-    let attitude = FloatOutBoyAllDataAttitude::new(
-        base.attitude().balance_pitch(),
-        AngleRadians::from(roll),
-        AngleRadians::from(pitch),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            attitude,
-            FloatOutBoyAllDataStatus::new(base.status().ride_state(), base.status().beep_reason()),
-            base.footpad(),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Ready, FloatOutBoyMode::Normal)
+        .with_roll(AngleRadians::from(roll))
+        .with_pitch(AngleRadians::from(pitch))
 }
 
 fn flywheel_packet(payload: &[u8]) -> std::vec::Vec<u8> {
@@ -58,9 +33,7 @@ fn flywheel_packet(payload: &[u8]) -> std::vec::Vec<u8> {
 }
 
 fn set_ride_state(state: &mut FloatOutBoyPackageState, run_state: FloatOutBoyRunState) {
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    let previous = base.status().ride_state();
+    let previous = state.all_data_payloads.ride_state();
     let ride_state = FloatOutBoyRideState::new(
         run_state,
         previous.mode(),
@@ -70,39 +43,17 @@ fn set_ride_state(state: &mut FloatOutBoyPackageState, run_state: FloatOutBoyRun
     .with_charging(previous.charging())
     .with_wheelslip(previous.wheelslip())
     .with_darkride(previous.darkride());
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-            base.footpad(),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+    state.all_data_payloads = state.all_data_payloads.with_ride_state(ride_state);
 }
 
 fn set_footpad(state: &mut FloatOutBoyPackageState, footpad: FloatOutBoyFootpadState) {
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            FloatOutBoyFootpadSample::new(Voltage::ZERO, Voltage::ZERO, footpad),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+    state.all_data_payloads = state
+        .all_data_payloads
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::ZERO,
+            Voltage::ZERO,
+            footpad,
+        ));
 }
 
 fn refresh_imu_and_finish_flywheel_restore(
@@ -126,31 +77,10 @@ fn refresh_konami_at(state: &mut FloatOutBoyPackageState, pitch: AngleDegrees, t
 }
 
 fn set_duty_cycle(state: &mut FloatOutBoyPackageState, duty_cycle: DutyCycle) {
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    let motor = base.motor();
-    let motor = FloatOutBoyAllDataMotorPayload::new(
-        BatteryVoltage::new(Voltage::from_volts(60.0)),
-        motor.electrical_speed(),
-        motor.vehicle_speed(),
-        motor.currents(),
-        duty_cycle,
-        motor.foc_id_current(),
-    );
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            base.attitude(),
-            base.status(),
-            base.footpad(),
-            base.setpoints(),
-            base.booster_torque(),
-            motor,
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+    state.all_data_payloads = state
+        .all_data_payloads
+        .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(60.0)))
+        .with_duty_cycle(duty_cycle);
 }
 
 #[test]
@@ -288,12 +218,7 @@ fn flywheel_start_rejects_first_calibration_below_seventy_degrees() {
     ));
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal,
     );
     assert_eq!(state.serialized_config, before);
@@ -350,13 +275,14 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
             AngleDegrees::ZERO,
         ));
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-        );
-        assert!(state.serialized_config.editor().set_beeper_enabled(true));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(12.0)
+        ));
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
+            true
+        ));
         let requested = state.serialized_config;
         assert!(state.store_serialized_config(requested.as_bytes()));
         for _ in 0..240 {
@@ -390,12 +316,7 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
         assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(42));
 
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .mode(),
+            state.all_data_payloads().ride_state().mode(),
             FloatOutBoyMode::Normal,
         );
         assert_eq!(state.serialized_config, persisted);
@@ -430,12 +351,10 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         AngleDegrees::from_degrees(80.0),
         AngleDegrees::ZERO,
     ));
-    assert!(
-        state
-            .serialized_config
-            .editor()
-            .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-    );
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(12.0)
+    ));
     let persisted = *state.serialized_config.as_bytes();
     assert!(state.store_serialized_config(&persisted));
     assert!(state.handle_packet_with_telemetry(
@@ -444,33 +363,12 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         &mut |_bytes| true,
         &flywheel_packet(&[0x81, 90, 50, 30, 20, 1]),
     ));
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            FloatOutBoyAllDataAttitude::new(
-                base.attitude().balance_pitch(),
-                AngleRadians::ZERO,
-                AngleRadians::ZERO,
-            ),
-            FloatOutBoyAllDataStatus::new(base.status().ride_state(), base.status().beep_reason()),
-            base.footpad(),
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+    state.all_data_payloads = state
+        .all_data_payloads
+        .with_roll(AngleRadians::ZERO)
+        .with_pitch(AngleRadians::ZERO);
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Flywheel,
     );
     assert_f32_eq!(
@@ -486,12 +384,7 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
     ));
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal,
     );
     assert_f32_eq!(
@@ -522,17 +415,17 @@ fn flywheel_runtime_applies_calibrated_pitch_and_roll_offsets() {
 
     state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(1));
 
-    let attitude = state.all_data_payloads().base().attitude();
+    let payloads = state.all_data_payloads();
     assert!(
-        (AngleDegrees::from(attitude.pitch()) - AngleDegrees::from_degrees(5.0)).abs()
+        (AngleDegrees::from(payloads.pitch()) - AngleDegrees::from_degrees(5.0)).abs()
             < AngleDegrees::from_degrees(0.001)
     );
     assert!(
-        (AngleDegrees::from(attitude.roll()) - AngleDegrees::from_degrees(3.0)).abs()
+        (AngleDegrees::from(payloads.roll()) - AngleDegrees::from_degrees(3.0)).abs()
             < AngleDegrees::from_degrees(0.001)
     );
     assert!(
-        (attitude.balance_pitch().angle_degrees() - AngleDegrees::from_degrees(5.0)).abs()
+        (AngleDegrees::from(payloads.balance_pitch()) - AngleDegrees::from_degrees(5.0)).abs()
             < AngleDegrees::from_degrees(0.001)
     );
 }
@@ -559,10 +452,10 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
             AngleRadians::from_degrees(80.0),
             AngleRadians::ZERO,
         );
-        firmware.set_imu_angular_rate(imu_angular_rate(
-            imu_roll_rate(AngularVelocity::ZERO),
-            imu_pitch_rate(gyro_pitch),
-            imu_yaw_rate(AngularVelocity::ZERO),
+        firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(gyro_pitch),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
         ));
 
         assert!(!refresh_imu_and_finish_flywheel_restore(
@@ -609,18 +502,18 @@ fn flywheel_applies_duty_pushback_without_exposing_pushback_status() {
         &mut state,
         DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
     );
-    let initial_board_setpoint = state.all_data_payloads().setpoints().board().angle();
+    let initial_board_setpoint = state.all_data_payloads().setpoints().board();
     let duty_step = AngleDegrees::from_degrees(5.0 / 500.0);
 
     state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(1));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         initial_board_setpoint + duty_step
     );
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None
     );
 
@@ -631,7 +524,7 @@ fn flywheel_applies_duty_pushback_without_exposing_pushback_status() {
     state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(2));
 
     assert_eq!(
-        state.all_data_payloads().base().setpoints().board().angle(),
+        state.all_data_payloads().setpoints().board(),
         initial_board_setpoint + duty_step - duty_step,
     );
 }
@@ -783,12 +676,7 @@ fn flywheel_konami_uses_the_typed_start_path_after_invalid_sequence_reset() {
     set_footpad(&mut konami, FloatOutBoyFootpadState::Right);
     refresh_konami_at(&mut konami, AngleDegrees::from_degrees(80.0), 3_002);
     assert_eq!(
-        konami
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        konami.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal,
     );
 
@@ -820,12 +708,7 @@ fn flywheel_konami_uses_the_typed_start_path_after_invalid_sequence_reset() {
     assert!(direct.handle_flywheel_packet(&flywheel_packet(&[0x82, 0, 0, 0, 0, 1,])));
 
     assert_eq!(
-        konami
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        konami.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Flywheel,
     );
     assert_eq!(konami.serialized_config, direct.serialized_config);
@@ -879,12 +762,7 @@ fn flywheel_konami_uses_the_current_imu_pitch_like_float_out_boy() {
     // `main.c:775,947-953`; the previous tick's 80-degree payload must not
     // arm Flywheel after the current sample has returned to zero.
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal,
     );
 }
@@ -895,7 +773,7 @@ fn headlight_konami_actions_are_temporary_and_start_confirmation() {
     let mut state = FloatOutBoyPackageState::new(ready_at(AngleDegrees::ZERO, AngleDegrees::ZERO));
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::lcm::FloatOutBoyLedMode::Both.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     assert!(state.serialized_config.headlights_enabled());
 
@@ -918,7 +796,7 @@ fn headlight_konami_actions_are_temporary_and_start_confirmation() {
     }
 
     assert!(state.serialized_config.headlights_enabled());
-    assert!(!state.led_runtime_status().headlights_enabled());
+    assert!(!state.led_runtime_status().headlights_enabled);
     assert_eq!(
         state.internal_led_confirmation_start_for_test(),
         Some(0.7505)
@@ -944,7 +822,7 @@ fn headlight_konami_actions_are_temporary_and_start_confirmation() {
     }
 
     assert!(state.serialized_config.headlights_enabled());
-    assert!(state.led_runtime_status().headlights_enabled());
+    assert!(state.led_runtime_status().headlights_enabled);
     assert_eq!(
         state.internal_led_confirmation_start_for_test(),
         Some(1.7505)
@@ -960,10 +838,10 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
         AngleRadians::from_degrees(79.0),
         AngleRadians::ZERO,
     );
-    firmware.set_imu_angular_rate(imu_angular_rate(
-        imu_roll_rate(AngularVelocity::ZERO),
-        imu_pitch_rate(AngularVelocity::ZERO),
-        imu_yaw_rate(AngularVelocity::ZERO),
+    firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+        ImuAngularRateRoll::new(AngularVelocity::ZERO),
+        ImuAngularRatePitch::new(AngularVelocity::ZERO),
+        ImuAngularRateYaw::new(AngularVelocity::ZERO),
     ));
     let mut state = FloatOutBoyPackageState::new(ready_at(
         AngleDegrees::from_degrees(80.0),
@@ -972,22 +850,10 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     assert!(state.handle_flywheel_packet(&flywheel_packet(&[0x81, 80, 30, 0, 100, 1,])));
     set_ride_state(&mut state, FloatOutBoyRunState::Running);
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
-    let payloads = state.all_data_payloads;
-    let base = payloads.base();
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::ZERO)),
-            base.attitude(),
-            base.status(),
-            base.footpad(),
-            base.setpoints(),
-            FloatOutBoyRealtimeBoosterTorque::new(crate::motor_torque::MotorTorque::ZERO),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
+    state.all_data_payloads = state
+        .all_data_payloads
+        .with_balance_current(MotorCurrent::new(Current::ZERO))
+        .with_booster_torque(crate::motor_torque::MotorTorque::ZERO);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -1001,9 +867,9 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     ));
     assert!(state.apply_requested_motor_current(firmware.motor()));
 
-    let base = state.all_data_payloads().base();
-    let error = base.setpoints().board().angle().as_degrees()
-        - base.attitude().balance_pitch().angle_degrees().as_degrees();
+    let payloads = state.all_data_payloads();
+    let error = payloads.setpoints().board().as_degrees()
+        - AngleDegrees::from(payloads.balance_pitch()).as_degrees();
     let torque_output_scale = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
         / state.motor_torque_constant().as_newton_meters_per_amp();
     let expected = error * 8.0 * torque_output_scale * output_alpha();
@@ -1013,12 +879,12 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     // EMA, the final motor command follows the signed setpoint error.
     assert!(expected < 0.0, "error={error}");
     assert_eq!(
-        base.booster_torque().torque(),
+        payloads.booster_torque(),
         crate::motor_torque::MotorTorque::ZERO
     );
     assert!(
         (actual - expected).abs() < 0.000_1,
-        "actual={actual}, expected={expected}, base={base:?}",
+        "actual={actual}, expected={expected}, payloads={payloads:?}",
     );
 }
 
@@ -1039,12 +905,10 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
             AngleDegrees::from_degrees(80.0),
             AngleDegrees::ZERO,
         ));
-        assert!(
-            state
-                .serialized_config
-                .editor()
-                .set_kp(vescpkg_rs::AngleCurrentGain::new(12.0))
-        );
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::AngleCurrentGain::new(12.0)
+        ));
         let requested = state.serialized_config;
         assert!(state.store_serialized_config(requested.as_bytes()));
         let persisted = state.serialized_config;
@@ -1089,12 +953,7 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
         state.all_data_payloads = ready_at(AngleDegrees::from_degrees(80.0), AngleDegrees::ZERO);
         assert!(state.handle_flywheel_packet(&flywheel_packet(&[0x81, 90, 0, 0, 0, 1,])));
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .mode(),
+            state.all_data_payloads().ride_state().mode(),
             FloatOutBoyMode::Flywheel,
         );
     }

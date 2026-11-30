@@ -1,6 +1,6 @@
 #[cfg(test)]
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
-use crate::domain::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
+use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
 use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::TimestampTicks;
 use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};

@@ -6,11 +6,10 @@ use super::super::protocol::{
     encode_float_out_boy_realtime_selected_response,
 };
 use super::FloatOutBoyPackageState;
-use crate::domain::{
+use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand as Command,
-    FloatOutBoyFatalErrorState as FatalError, FloatOutBoyRealtimeDataHeader,
-    FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeSelectedRequest,
-    FloatOutBoyRealtimeTail,
+    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeMotorTemperatures,
+    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
 };
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{BatteryVoltage, FirmwareFault, TimestampTicks};
@@ -19,7 +18,7 @@ use vescpkg_rs::prelude::{BatteryVoltage, FirmwareFault, TimestampTicks};
 fn test_command(bytes: &[u8]) -> Option<(Command, &[u8])> {
     vescpkg_rs::protocol_app_data::parse_app_data_command(
         bytes,
-        crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
     )
 }
 
@@ -35,11 +34,7 @@ impl FloatOutBoyPackageState {
             payloads.footpad().state(),
             payloads.beep_reason(),
         )
-        .with_fatal_error(if self.alert_tracker.fatal_error() {
-            FatalError::Present
-        } else {
-            FatalError::None
-        })
+        .with_fatal_error(self.alert_tracker.fatal_error())
         .with_data_recorder(self.data_recorder.0.available_flags())
     }
 
@@ -143,7 +138,7 @@ impl FloatOutBoyPackageState {
         let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
             return false;
         };
-        let gnss = if request.mask2().selects_gnss() {
+        let gnss = if request.selects_gnss() {
             let Ok(snapshot) = vescpkg_rs::Gnss.snapshot() else {
                 return false;
             };

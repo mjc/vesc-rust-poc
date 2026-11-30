@@ -1,7 +1,6 @@
 //! Float Out Boy mapping into shared VESC package motor control.
 
-use crate::domain::FloatOutBoyRunState;
-pub(crate) use vescpkg_rs::MotorControl as FloatOutBoyMotorControl;
+use crate::protocol::FloatOutBoyRunState;
 use vescpkg_rs::MotorControlRunState;
 
 impl From<FloatOutBoyRunState> for MotorControlRunState {

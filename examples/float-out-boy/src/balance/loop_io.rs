@@ -1,11 +1,9 @@
-use crate::domain::{
-    FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRealtimeRuntimeSetpoint,
-};
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use vescpkg_rs::DirectionalCurrentLimits;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, ElectricalSpeed,
-    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
+    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain,
 };
 
 /// Config inputs consumed by one Float Out Boy RUNNING balance-current step.
@@ -28,7 +26,6 @@ pub(crate) struct LoopConfig {
     pub(crate) brkbooster_angle: AngleDegrees,
     pub(crate) brkbooster_ramp: AngleDegrees,
     pub(crate) brkbooster_current: MotorCurrent,
-    pub(crate) hertz: SampleRate,
 }
 
 /// Runtime inputs consumed by one Float Out Boy RUNNING balance-current step.
@@ -38,8 +35,8 @@ pub(crate) struct LoopConfig {
 /// is prepared by `third_party/float-out-boy/src/imu.c:43-53`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopInput {
-    pub(crate) setpoint: FloatOutBoyRealtimeRuntimeSetpoint,
-    pub(crate) brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint,
+    pub(crate) setpoint: AngleDegrees,
+    pub(crate) brake_tilt_setpoint: AngleDegrees,
     pub(crate) balance_pitch: AngleDegrees,
     pub(crate) raw_pitch: AngleDegrees,
     pub(crate) roll: AngleRadians,
@@ -65,13 +62,6 @@ pub(crate) struct PidState {
     pub(crate) kp2_brake_scale: PidScale,
     pub(crate) kp_accel_scale: PidScale,
     pub(crate) kp2_accel_scale: PidScale,
-}
-
-impl PidState {
-    #[cfg(test)]
-    pub(crate) fn source_startup() -> Self {
-        Self::default()
-    }
 }
 
 impl Default for PidState {

@@ -5,7 +5,7 @@
 //! `third_party/float-out-boy/src/main.c:957-1067`; `state_stop` and `state_engage`
 //! write the shared state fields in `third_party/float-out-boy/src/state.c:29-39`.
 
-use crate::domain::{
+use crate::protocol::{
     FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
@@ -19,9 +19,7 @@ use crate::domain::{
 pub(crate) enum FloatOutBoyStopEvent {
     FlywheelFootpad,
     ReverseStopNoFootpads,
-    ReverseStopPitch,
     ReverseStopTimer,
-    ReverseStopTotalErpm,
     FullSwitch,
     QuickStop,
     HalfSwitch,
@@ -44,11 +42,9 @@ impl FloatOutBoyStopEvent {
                 FloatOutBoyStopCondition::SwitchHalf
             }
             Self::ReverseStopNoFootpads | Self::FullSwitch => FloatOutBoyStopCondition::SwitchFull,
-            Self::ReverseStopPitch
-            | Self::ReverseStopTimer
-            | Self::ReverseStopTotalErpm
-            | Self::DarkrideHighErpm
-            | Self::DarkrideLowErpm => FloatOutBoyStopCondition::ReverseStop,
+            Self::ReverseStopTimer | Self::DarkrideHighErpm | Self::DarkrideLowErpm => {
+                FloatOutBoyStopCondition::ReverseStop
+            }
             Self::QuickStop => FloatOutBoyStopCondition::QuickStop,
             Self::Roll | Self::DarkrideRoll => FloatOutBoyStopCondition::Roll,
             Self::Pitch => FloatOutBoyStopCondition::Pitch,

@@ -1,16 +1,13 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload,
-    FloatOutBoyAllDataMode, FloatOutBoyAllDataMotorPayload, FloatOutBoyAllDataPayloads,
-    FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand, FloatOutBoyDarkRideState,
-    FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
-    FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeRuntimeSetpoint,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
-};
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::test_support::{
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
+};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads,
+    FloatOutBoyAppDataCommand, FloatOutBoyDarkRideState, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeRuntimeSetpoints,
+    FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
 use std::vec::Vec;
 use vescpkg_rs::prelude::*;
@@ -315,7 +312,7 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
         BatteryCellCount::try_new(18).ok()
     );
     assert_eq!(
-        state.all_data_payloads.base().motor().electrical_speed(),
+        state.all_data_payloads.electrical_speed(),
         initial_electrical_speed
     );
     assert_f32_eq!(
@@ -354,7 +351,7 @@ fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
         MotorTemperature::new(Temperature::from_degrees_celsius(48.5)),
     );
     let telemetry = bindings.telemetry();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut packet = Vec::new();
     let mut now = || now;
     let mut reply = |bytes: &[u8]| {
@@ -402,18 +399,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let source_motor = base.motor();
-    let motor = FloatOutBoyAllDataMotorPayload::new(
-        source_motor.battery_voltage(),
-        source_motor.electrical_speed(),
-        source_motor.vehicle_speed(),
-        source_motor.currents(),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.5)),
-        source_motor.foc_id_current(),
-    );
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_darkride(FloatOutBoyDarkRideState::Active);
     let no_footpads = FloatOutBoyFootpadSample::new(
@@ -421,30 +407,20 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::None,
     );
-    let setpoint = FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0));
+    let setpoint = AngleDegrees::from_degrees(1.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(10.0))),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.0)),
-                base.attitude().roll(),
-                base.attitude().pitch(),
-            ),
-            FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-            no_footpads,
-            setpoints,
-            FloatOutBoyRealtimeBoosterTorque::new(
-                crate::motor_torque::MotorTorque::from_newton_meters(0.0),
-            ),
-            motor,
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
+            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_ride_state(ride_state)
+            .with_footpad(no_footpads)
+            .with_setpoints(setpoints)
+            .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0))
+            .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.5))),
+    );
 
     state.refresh_runtime_state(telemetry, imu, now);
     let expected_wheelslip_ticks = now;
@@ -469,7 +445,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     assert_eq!(ride_state.wheelslip(), FloatOutBoyWheelSlipState::Detected);
     assert_eq!(
         ride_state.setpoint_adjustment(),
-        crate::domain::FloatOutBoySetpointAdjustment::None
+        crate::protocol::FloatOutBoySetpointAdjustment::None
     );
     assert_eq!(state.wheelslip_ticks.started(), expected_wheelslip_ticks);
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);

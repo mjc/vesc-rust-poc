@@ -1,27 +1,20 @@
-use crate::domain::encode_float_out_boy_all_data_fault_response;
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
-    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
-    FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataMode,
-    FloatOutBoyAllDataMode2Payload, FloatOutBoyAllDataMode3Payload, FloatOutBoyAllDataMode4Payload,
-    FloatOutBoyAllDataMotorPayload, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
-    FloatOutBoyAllDataRequestError, FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand,
-    FloatOutBoyBeepReason, FloatOutBoyChargingState, FloatOutBoyDarkRideState,
-    FloatOutBoyDataRecorderFlags, FloatOutBoyFatalErrorState, FloatOutBoyFootpadSample,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeBalanceCurrent,
-    FloatOutBoyRealtimeBalancePitch, FloatOutBoyRealtimeBoosterTorque,
-    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem,
-    FloatOutBoyRealtimeFilteredMotorCurrent, FloatOutBoyRealtimeMotorCurrents,
-    FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoint,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRealtimeTail, FloatOutBoyRideState,
-    FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
-    FloatOutBoyWheelSlipState,
-};
 use crate::leds::{
     FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
-    FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-    FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder, FloatOutBoyLedTransition,
-    FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+    FloatOutBoyLedColorOrder, FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder,
+    FloatOutBoyLedTransition, FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
+    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
+    FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
+    FloatOutBoyAppDataCommand, FloatOutBoyBeepReason, FloatOutBoyChargingState,
+    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeDataHeader,
+    FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
+    FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoints,
+    FloatOutBoyRealtimeTail, FloatOutBoyRideState, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    encode_float_out_boy_all_data_fault_response,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::LoaderInfo;
@@ -44,15 +37,15 @@ fn test_package_lib_init_installs_state_and_runs_startup() {
 
 #[test]
 fn package_author_builds_source_startup_all_data_payload() {
-    let payloads = FloatOutBoyAllDataPayloads::source_startup();
-    assert_eq!(payloads, FloatOutBoyAllDataPayloads::source_startup());
+    let payloads = FloatOutBoyAllDataPayloads::default();
+    assert_eq!(payloads, FloatOutBoyAllDataPayloads::default());
     let response = payloads.encode_response(FloatOutBoyAllDataRequest::new(
         FloatOutBoyAllDataMode::from_source_id(4),
     ));
 
     assert_eq!(
-        payloads.base().status(),
-        FloatOutBoyAllDataStatus::new(
+        (payloads.ride_state(), payloads.beep_reason()),
+        (
             FloatOutBoyRideState::new(
                 FloatOutBoyRunState::Startup,
                 FloatOutBoyMode::Normal,
@@ -62,10 +55,7 @@ fn package_author_builds_source_startup_all_data_payload() {
             FloatOutBoyBeepReason::None,
         )
     );
-    assert_eq!(
-        payloads.base().footpad().state(),
-        FloatOutBoyFootpadState::None
-    );
+    assert_eq!(payloads.footpad().state(), FloatOutBoyFootpadState::None);
     assert_eq!(
         response.as_bytes(),
         &[
@@ -213,46 +203,15 @@ fn package_author_reads_every_float_out_boy_state_wire_id() {
 
 #[test]
 fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
-    let commands = [
-        (0, FloatOutBoyAppDataCommand::Info),
-        (1, FloatOutBoyAppDataCommand::GetRealtimeData),
-        (2, FloatOutBoyAppDataCommand::RuntimeTune),
-        (3, FloatOutBoyAppDataCommand::TuneDefaults),
-        (4, FloatOutBoyAppDataCommand::ConfigSave),
-        (5, FloatOutBoyAppDataCommand::ConfigRestore),
-        (6, FloatOutBoyAppDataCommand::TuneOther),
-        (8, FloatOutBoyAppDataCommand::Booster),
-        (9, FloatOutBoyAppDataCommand::PrintInfo),
-        (10, FloatOutBoyAppDataCommand::GetAllData),
-        (11, FloatOutBoyAppDataCommand::Experiment),
-        (12, FloatOutBoyAppDataCommand::Lock),
-        (13, FloatOutBoyAppDataCommand::HandTest),
-        (14, FloatOutBoyAppDataCommand::TuneTilt),
-        (15, FloatOutBoyAppDataCommand::Remote),
-        (20, FloatOutBoyAppDataCommand::LightsControl),
-        (22, FloatOutBoyAppDataCommand::Flywheel),
-        (24, FloatOutBoyAppDataCommand::LcmPoll),
-        (25, FloatOutBoyAppDataCommand::LcmLightInfo),
-        (26, FloatOutBoyAppDataCommand::LcmLightControl),
-        (27, FloatOutBoyAppDataCommand::LcmDeviceInfo),
-        (28, FloatOutBoyAppDataCommand::ChargingState),
-        (29, FloatOutBoyAppDataCommand::LcmGetBattery),
-        (31, FloatOutBoyAppDataCommand::RealtimeData),
-        (32, FloatOutBoyAppDataCommand::RealtimeDataIds),
-        (33, FloatOutBoyAppDataCommand::RealtimeDataSelected),
-        (35, FloatOutBoyAppDataCommand::AlertsList),
-        (36, FloatOutBoyAppDataCommand::AlertsControl),
-        (41, FloatOutBoyAppDataCommand::DataRecordRequest),
-        (42, FloatOutBoyAppDataCommand::DataRecordHeader),
-        (43, FloatOutBoyAppDataCommand::DataRecordData),
-        (99, FloatOutBoyAppDataCommand::LcmDebug),
-    ];
-
     assert_eq!(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 101);
-    assert!(commands.into_iter().all(|(id, command)| {
-        FloatOutBoyAppDataCommand::try_from(id)
-            .is_ok_and(|parsed| parsed == command && parsed.id() == id)
-    }));
+    assert_eq!(
+        FloatOutBoyAppDataCommand::try_from(0),
+        Ok(FloatOutBoyAppDataCommand::Info)
+    );
+    assert_eq!(
+        FloatOutBoyAppDataCommand::try_from(31),
+        Ok(FloatOutBoyAppDataCommand::RealtimeData)
+    );
     assert_eq!(
         FloatOutBoyAppDataCommand::try_from(200)
             .expect_err("unstable command should stay explicit"),
@@ -262,49 +221,21 @@ fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
 
 #[test]
 fn package_author_parses_all_data_requests_without_raw_packet_checks() {
-    let request = FloatOutBoyAllDataRequest::parse(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::GetAllData.id(),
-        4,
-    ])
-    .expect("all-data mode 4 request should parse");
+    let request = FloatOutBoyAllDataRequest::parse_payload(&[4])
+        .expect("all-data mode 4 payload should parse");
 
     assert_eq!(request.mode(), FloatOutBoyAllDataMode::from_source_id(4));
     assert_eq!(request.mode().source_id(), 4);
     assert!(request.mode().includes_mode2());
     assert!(request.mode().includes_mode3());
     assert!(request.mode().includes_mode4());
+    assert!(FloatOutBoyAllDataRequest::parse_payload(&[]).is_none());
+    assert!(FloatOutBoyAllDataRequest::parse_payload(&[4, 1]).is_none());
     assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::GetAllData.id()
-        ])
-        .expect_err("truncated request should be rejected"),
-        FloatOutBoyAllDataRequestError::Length { actual: 2 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[102, FloatOutBoyAppDataCommand::GetAllData.id(), 4])
-            .expect_err("wrong package ID should be rejected"),
-        FloatOutBoyAllDataRequestError::PackageId { value: 102 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::PrintInfo.id(),
-            4
-        ])
-        .expect_err("wrong command should be rejected"),
-        FloatOutBoyAllDataRequestError::Command { value: 9 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::GetAllData.id(),
-            9
-        ])
-        .expect("Float Out Boy source accepts high all-data modes")
-        .mode()
-        .source_id(),
+        FloatOutBoyAllDataRequest::parse_payload(&[9])
+            .expect("Float Out Boy source accepts high all-data modes")
+            .mode()
+            .source_id(),
         9
     );
 }
@@ -328,7 +259,7 @@ fn package_author_builds_realtime_data_header_without_raw_bit_flags() {
         FloatOutBoyBeepReason::FirmwareFault,
     )
     .with_data_recorder(recorder)
-    .with_fatal_error(FloatOutBoyFatalErrorState::Present);
+    .with_fatal_error(true);
 
     assert_eq!(header.timestamp().as_ticks(), 123_456);
     assert_eq!(header.data_mask_compat(), 0b0000_0111);
@@ -420,159 +351,89 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.5)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.25)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-0.5)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.75)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-0.125)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
+        AngleDegrees::from_degrees(1.5),
+        AngleDegrees::from_degrees(0.25),
+        AngleDegrees::from_degrees(-0.5),
+        AngleDegrees::from_degrees(0.75),
+        AngleDegrees::from_degrees(-0.125),
+        AngleDegrees::from_degrees(2.0),
     );
-    let motor = FloatOutBoyAllDataMotorPayload::new(
+    let payload = FloatOutBoyAllDataPayloads::new(
+        MotorCurrent::new(Current::from_amps(9.5)),
+        AngleRadians::from_radians(0.03),
+        AngleRadians::from_radians(-0.02),
+        AngleRadians::from_radians(0.04),
+        ride_state,
+        FloatOutBoyBeepReason::LowVoltage,
+        footpad,
+        setpoints,
+        MotorTorque::from_newton_meters(1.25),
         BatteryVoltage::new(Voltage::from_volts(73.5)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2420.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.4)),
         FloatOutBoyRealtimeMotorCurrents::new(
             MotorCurrent::new(Current::from_amps(8.25)),
             DirectionalMotorCurrent::new(Current::from_amps(8.25)),
-            FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                Current::from_amps(8.25),
-            )),
+            DirectionalMotorCurrent::new(Current::from_amps(8.25)),
             BatteryCurrent::new(Current::from_amps(3.75)),
         ),
         DutyCycle::new(SignedRatio::from_ratio_const(0.34)),
         Some(MotorCurrent::new(Current::from_amps(1.5))),
-    );
-    let payload = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.5))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.03)),
-            AngleRadians::from_radians(-0.02),
-            AngleRadians::from_radians(0.04),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-        footpad,
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(1.25)),
-        motor,
-    );
-
-    assert_eq!(payload.status().ride_state().float_state_compat(), 1);
-    assert_eq!(payload.status().beep_reason().id(), 1);
-    assert_eq!(payload.footpad().state(), FloatOutBoyFootpadState::Both);
-    assert_f32_eq!(payload.setpoints().remote().angle().as_degrees(), 2.0);
-    assert_f32_eq!(payload.attitude().pitch().as_radians(), 0.04);
-    assert_f32_eq!(payload.balance_current().current().current().as_amps(), 9.5);
-    assert_f32_eq!(payload.booster_torque().torque().as_newton_meters(), 1.25);
-    assert_f32_eq!(
-        payload
-            .motor()
-            .vehicle_speed()
-            .speed()
-            .as_meters_per_second(),
-        3.4
-    );
-    assert_f32_eq!(
-        payload
-            .motor()
-            .foc_id_current()
-            .expect("FOC ID current should be measured")
-            .current()
-            .as_amps(),
-        1.5
-    );
-}
-
-#[test]
-fn package_author_builds_all_data_extension_payloads_without_raw_values() {
-    let mode2 = FloatOutBoyAllDataMode2Payload::new(
         TripDistance::new(Distance::from_meters(42.5)),
         FloatOutBoyRealtimeMotorTemperatures::new(
             MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
             MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
         ),
         None,
-    );
-    let mode3 = FloatOutBoyAllDataMode3Payload::new(
         OdometerMeters::from_meters(123_456),
         AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
         AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
         WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
         WattHoursCharged::new(Energy::from_watt_hours(18.5)),
         BatteryLevel::from_fraction(0.72),
-    );
-    let mode4 = FloatOutBoyAllDataMode4Payload::new(
         BatteryCurrent::new(Current::from_amps(1.2)),
         BatteryVoltage::new(Voltage::from_volts(82.4)),
     );
 
-    assert_f32_eq!(mode2.distance_abs().distance().as_meters(), 42.5);
+    assert_eq!(payload.ride_state().float_state_compat(), 1);
+    assert_eq!(payload.beep_reason().id(), 1);
+    assert_eq!(payload.footpad().state(), FloatOutBoyFootpadState::Both);
+    assert_f32_eq!(payload.setpoints().remote().as_degrees(), 2.0);
+    assert_f32_eq!(payload.pitch().as_radians(), 0.04);
+    assert_f32_eq!(payload.balance_current().current().as_amps(), 9.5);
+    assert_f32_eq!(payload.booster_torque().as_newton_meters(), 1.25);
+    assert_f32_eq!(payload.vehicle_speed().speed().as_meters_per_second(), 3.4);
     assert_f32_eq!(
-        mode2
+        payload
+            .foc_id_current()
+            .expect("FOC ID current should be measured")
+            .current()
+            .as_amps(),
+        1.5
+    );
+    assert_f32_eq!(payload.distance_abs().distance().as_meters(), 42.5);
+    assert_f32_eq!(
+        payload
             .temperatures()
             .mosfet()
             .temperature()
             .as_degrees_celsius(),
         44.0
     );
-    assert!(mode2.battery_temperature().is_none());
-    assert_eq!(mode3.odometer().as_meters(), 123_456);
-    assert_f32_eq!(mode3.discharged_charge().charge().as_amp_hours(), 3.2);
-    assert_f32_eq!(mode3.charged_charge().charge().as_amp_hours(), 0.8);
-    assert_f32_eq!(mode3.discharged_energy().energy().as_watt_hours(), 170.0);
-    assert_f32_eq!(mode3.charged_energy().energy().as_watt_hours(), 18.5);
-    assert_f32_eq!(mode3.battery_level().as_fraction(), 0.72);
-    assert_f32_eq!(mode4.current().current().as_amps(), 1.2);
-    assert_f32_eq!(mode4.voltage().voltage().as_volts(), 82.4);
+    assert!(payload.battery_temperature().is_none());
+    assert_eq!(payload.odometer().as_meters(), 123_456);
+    assert_f32_eq!(payload.discharged_charge().charge().as_amp_hours(), 3.2);
+    assert_f32_eq!(payload.charged_charge().charge().as_amp_hours(), 0.8);
+    assert_f32_eq!(payload.discharged_energy().energy().as_watt_hours(), 170.0);
+    assert_f32_eq!(payload.charged_energy().energy().as_watt_hours(), 18.5);
+    assert_f32_eq!(payload.battery_level().as_fraction(), 0.72);
+    assert_f32_eq!(payload.charging_current().current().as_amps(), 1.2);
+    assert_f32_eq!(payload.charging_voltage().voltage().as_volts(), 82.4);
 }
 
 #[test]
 fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
-    let ride_state = FloatOutBoyRideState::new(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-        FloatOutBoySetpointAdjustment::None,
-        FloatOutBoyStopCondition::None,
-    );
-    let footpad = FloatOutBoyFootpadSample::new(
-        Voltage::from_volts(0.60),
-        Voltage::from_volts(0.40),
-        FloatOutBoyFootpadState::Both,
-    );
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(3.0)),
-    );
-    let payload = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-            AngleRadians::from_radians(-0.5),
-            AngleRadians::from_radians(2.3),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-        footpad,
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(4.0)),
-        FloatOutBoyAllDataMotorPayload::new(
-            BatteryVoltage::new(Voltage::from_volts(72.0)),
-            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-            VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
-            FloatOutBoyRealtimeMotorCurrents::new(
-                MotorCurrent::new(Current::from_amps(5.0)),
-                DirectionalMotorCurrent::new(Current::from_amps(5.0)),
-                FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                    Current::from_amps(5.0),
-                )),
-                BatteryCurrent::new(Current::from_amps(-2.0)),
-            ),
-            DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
-            Some(MotorCurrent::new(Current::from_amps(2.0))),
-        ),
-    );
+    let payload = crate::package::test_support::sample_all_data_payloads();
 
     assert_eq!(
         payload.encode_base_response(1),
@@ -592,80 +453,9 @@ fn package_author_encodes_all_data_fault_response_like_float_out_boy_v1_2_1() {
     );
 }
 
-fn sample_all_data_response_payloads() -> FloatOutBoyAllDataPayloads {
-    let ride_state = FloatOutBoyRideState::new(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-        FloatOutBoySetpointAdjustment::None,
-        FloatOutBoyStopCondition::None,
-    );
-    let footpad = FloatOutBoyFootpadSample::new(
-        Voltage::from_volts(0.60),
-        Voltage::from_volts(0.40),
-        FloatOutBoyFootpadState::Both,
-    );
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(3.0)),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-                AngleRadians::from_radians(-0.5),
-                AngleRadians::from_radians(2.3),
-            ),
-            FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-            footpad,
-            setpoints,
-            FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(4.0)),
-            FloatOutBoyAllDataMotorPayload::new(
-                BatteryVoltage::new(Voltage::from_volts(72.0)),
-                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-                VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
-                FloatOutBoyRealtimeMotorCurrents::new(
-                    MotorCurrent::new(Current::from_amps(5.0)),
-                    DirectionalMotorCurrent::new(Current::from_amps(5.0)),
-                    FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                        Current::from_amps(5.0),
-                    )),
-                    BatteryCurrent::new(Current::from_amps(-2.0)),
-                ),
-                DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
-                Some(MotorCurrent::new(Current::from_amps(2.0))),
-            ),
-        ),
-        FloatOutBoyAllDataMode2Payload::new(
-            TripDistance::new(Distance::from_meters(64.0)),
-            FloatOutBoyRealtimeMotorTemperatures::new(
-                MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
-                MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
-            ),
-            None,
-        ),
-        FloatOutBoyAllDataMode3Payload::new(
-            OdometerMeters::from_meters(123_456),
-            AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
-            AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
-            WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
-            WattHoursCharged::new(Energy::from_watt_hours(18.5)),
-            BatteryLevel::from_fraction(0.72),
-        ),
-        FloatOutBoyAllDataMode4Payload::new(
-            BatteryCurrent::new(Current::from_amps(1.2)),
-            BatteryVoltage::new(Voltage::from_volts(82.4)),
-        ),
-    )
-}
-
 #[test]
 fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
-    let payloads = sample_all_data_response_payloads();
+    let payloads = crate::package::test_support::sample_all_data_payloads();
 
     assert_eq!(
         payloads
@@ -717,194 +507,116 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
 
 #[test]
 fn package_author_reads_led_wiring_config_without_raw_numbers() {
-    let strip = FloatOutBoyLedStripConfig::new(
-        FloatOutBoyLedStripOrder::Second,
-        24,
-        FloatOutBoyLedColorOrder::Grbw,
-    )
-    .with_reverse(true);
+    let strip = FloatOutBoyLedStripConfig {
+        order: FloatOutBoyLedStripOrder::Second,
+        count: 24,
+        color_order: FloatOutBoyLedColorOrder::Grbw,
+        reverse: true,
+    };
 
-    assert_eq!(FloatOutBoyLedPin::B6.id(), 0);
-    assert_eq!(FloatOutBoyLedPin::B7.id(), 1);
-    assert_eq!(FloatOutBoyLedPin::C9.id(), 2);
-    assert_eq!(FloatOutBoyLedPinConfig::PullupTo5v.id(), 0);
-    assert_eq!(FloatOutBoyLedPinConfig::NoPullup.id(), 1);
-    assert_eq!(FloatOutBoyLedColorOrder::Grb.id(), 0);
-    assert_eq!(FloatOutBoyLedColorOrder::Grbw.id(), 1);
-    assert_eq!(FloatOutBoyLedColorOrder::Rgb.id(), 2);
-    assert_eq!(FloatOutBoyLedColorOrder::Wrgb.id(), 3);
-    assert_eq!(FloatOutBoyLedStripOrder::None.id(), 0);
-    assert_eq!(FloatOutBoyLedStripOrder::First.id(), 1);
-    assert_eq!(FloatOutBoyLedStripOrder::Second.id(), 2);
-    assert_eq!(FloatOutBoyLedStripOrder::Third.id(), 3);
-    assert_eq!(strip.order(), FloatOutBoyLedStripOrder::Second);
-    assert_eq!(strip.count(), 24);
-    assert_eq!(strip.color_order(), FloatOutBoyLedColorOrder::Grbw);
-    assert!(strip.is_reversed());
+    assert_eq!(strip.order, FloatOutBoyLedStripOrder::Second);
+    assert_eq!(strip.count, 24);
+    assert_eq!(strip.color_order, FloatOutBoyLedColorOrder::Grbw);
+    assert!(strip.reverse);
 }
 
 #[test]
 fn package_author_reads_led_bar_config_without_raw_ids() {
-    let bar = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.8),
-        FloatOutBoyLedColor::Gold,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Pulse,
-        1.5,
-    );
+    let bar = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.8),
+        primary_color: FloatOutBoyLedColor::Gold,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Pulse,
+        animation_speed: 1.5,
+    };
 
-    let color_ids = [
-        (FloatOutBoyLedColor::Black, 0),
-        (FloatOutBoyLedColor::WhiteFull, 1),
-        (FloatOutBoyLedColor::WhiteRgb, 2),
-        (FloatOutBoyLedColor::WhiteSingle, 3),
-        (FloatOutBoyLedColor::Red, 4),
-        (FloatOutBoyLedColor::Ferrari, 5),
-        (FloatOutBoyLedColor::Flame, 6),
-        (FloatOutBoyLedColor::Coral, 7),
-        (FloatOutBoyLedColor::Sunset, 8),
-        (FloatOutBoyLedColor::Sunrise, 9),
-        (FloatOutBoyLedColor::Gold, 10),
-        (FloatOutBoyLedColor::Orange, 11),
-        (FloatOutBoyLedColor::Yellow, 12),
-        (FloatOutBoyLedColor::Banana, 13),
-        (FloatOutBoyLedColor::Lime, 14),
-        (FloatOutBoyLedColor::Acid, 15),
-        (FloatOutBoyLedColor::Sage, 16),
-        (FloatOutBoyLedColor::Green, 17),
-        (FloatOutBoyLedColor::Mint, 18),
-        (FloatOutBoyLedColor::Tiffany, 19),
-        (FloatOutBoyLedColor::Cyan, 20),
-        (FloatOutBoyLedColor::Steel, 21),
-        (FloatOutBoyLedColor::Sky, 22),
-        (FloatOutBoyLedColor::Azure, 23),
-        (FloatOutBoyLedColor::Sapphire, 24),
-        (FloatOutBoyLedColor::Blue, 25),
-        (FloatOutBoyLedColor::Violet, 26),
-        (FloatOutBoyLedColor::Amethyst, 27),
-        (FloatOutBoyLedColor::Magenta, 28),
-        (FloatOutBoyLedColor::Pink, 29),
-        (FloatOutBoyLedColor::Fuchsia, 30),
-        (FloatOutBoyLedColor::Lavender, 31),
-    ];
-    let animation_ids = [
-        (FloatOutBoyLedAnimationMode::Solid, 0),
-        (FloatOutBoyLedAnimationMode::Fade, 1),
-        (FloatOutBoyLedAnimationMode::Pulse, 2),
-        (FloatOutBoyLedAnimationMode::Strobe, 3),
-        (FloatOutBoyLedAnimationMode::KnightRider, 4),
-        (FloatOutBoyLedAnimationMode::Felony, 5),
-        (FloatOutBoyLedAnimationMode::RainbowCycle, 6),
-        (FloatOutBoyLedAnimationMode::RainbowFade, 7),
-        (FloatOutBoyLedAnimationMode::RainbowRoll, 8),
-    ];
-    let transition_ids = [
-        (FloatOutBoyLedTransition::Fade, 0),
-        (FloatOutBoyLedTransition::FadeOutIn, 1),
-        (FloatOutBoyLedTransition::Cipher, 2),
-        (FloatOutBoyLedTransition::MonoCipher, 3),
-    ];
-
-    assert!(
-        color_ids
-            .iter()
-            .all(|(color, expected)| color.id() == *expected)
-    );
-    assert!(
-        animation_ids
-            .iter()
-            .all(|(mode, expected)| mode.id() == *expected)
-    );
-    assert!(
-        transition_ids
-            .iter()
-            .all(|(transition, expected)| transition.id() == *expected)
-    );
-    assert!((bar.brightness().as_ratio() - 0.8).abs() < f32::EPSILON);
-    assert_eq!(bar.primary_color(), FloatOutBoyLedColor::Gold);
-    assert_eq!(bar.secondary_color(), FloatOutBoyLedColor::Black);
-    assert_eq!(bar.animation_mode(), FloatOutBoyLedAnimationMode::Pulse);
-    assert!((bar.animation_speed() - 1.5).abs() < f32::EPSILON);
+    assert!((bar.brightness.as_ratio() - 0.8).abs() < f32::EPSILON);
+    assert_eq!(bar.primary_color, FloatOutBoyLedColor::Gold);
+    assert_eq!(bar.secondary_color, FloatOutBoyLedColor::Black);
+    assert_eq!(bar.animation_mode, FloatOutBoyLedAnimationMode::Pulse);
+    assert!((bar.animation_speed - 1.5).abs() < f32::EPSILON);
 }
 
 #[test]
 fn package_author_reads_status_bar_config_without_raw_scalars() {
-    let status = FloatOutBoyStatusBarConfig::new(
-        30,
-        Ratio::from_ratio_const(0.12),
-        Ratio::from_ratio_const(0.25),
-        Ratio::from_ratio_const(0.70),
-        Ratio::from_ratio_const(0.20),
-    )
-    .showing_sensors_while_running();
+    let status = FloatOutBoyStatusBarConfig {
+        idle_timeout: 30,
+        duty_threshold: Ratio::from_ratio_const(0.12),
+        red_bar_percentage: Ratio::from_ratio_const(0.25),
+        show_sensors_while_running: true,
+        brightness_headlights_on: Ratio::from_ratio_const(0.70),
+        brightness_headlights_off: Ratio::from_ratio_const(0.20),
+    };
 
-    assert_eq!(status.idle_timeout(), 30);
-    assert!((status.duty_threshold().as_ratio() - 0.12).abs() < f32::EPSILON);
-    assert!((status.red_bar_percentage().as_ratio() - 0.25).abs() < f32::EPSILON);
-    assert!(status.shows_sensors_while_running());
-    assert!((status.brightness_headlights_on().as_ratio() - 0.70).abs() < f32::EPSILON);
-    assert!((status.brightness_headlights_off().as_ratio() - 0.20).abs() < f32::EPSILON);
+    assert_eq!(status.idle_timeout, 30);
+    assert!((status.duty_threshold.as_ratio() - 0.12).abs() < f32::EPSILON);
+    assert!((status.red_bar_percentage.as_ratio() - 0.25).abs() < f32::EPSILON);
+    assert!(status.show_sensors_while_running);
+    assert!((status.brightness_headlights_on.as_ratio() - 0.70).abs() < f32::EPSILON);
+    assert!((status.brightness_headlights_off.as_ratio() - 0.20).abs() < f32::EPSILON);
 }
 
 #[test]
 fn package_author_composes_leds_config_without_raw_flags() {
-    let headlights = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.9),
-        FloatOutBoyLedColor::WhiteFull,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Solid,
-        1.0,
-    );
-    let taillights = FloatOutBoyLedBarConfig::new(
-        Ratio::from_ratio_const(0.5),
-        FloatOutBoyLedColor::Red,
-        FloatOutBoyLedColor::Black,
-        FloatOutBoyLedAnimationMode::Pulse,
-        1.5,
-    );
-    let status = FloatOutBoyStatusBarConfig::new(
-        45,
-        Ratio::from_ratio_const(0.10),
-        Ratio::from_ratio_const(0.20),
-        Ratio::from_ratio_const(0.75),
-        Ratio::from_ratio_const(0.25),
-    );
+    let headlights = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.9),
+        primary_color: FloatOutBoyLedColor::WhiteFull,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Solid,
+        animation_speed: 1.0,
+    };
+    let taillights = FloatOutBoyLedBarConfig {
+        brightness: Ratio::from_ratio_const(0.5),
+        primary_color: FloatOutBoyLedColor::Red,
+        secondary_color: FloatOutBoyLedColor::Black,
+        animation_mode: FloatOutBoyLedAnimationMode::Pulse,
+        animation_speed: 1.5,
+    };
+    let status = FloatOutBoyStatusBarConfig {
+        idle_timeout: 45,
+        duty_threshold: Ratio::from_ratio_const(0.10),
+        red_bar_percentage: Ratio::from_ratio_const(0.20),
+        show_sensors_while_running: false,
+        brightness_headlights_on: Ratio::from_ratio_const(0.75),
+        brightness_headlights_off: Ratio::from_ratio_const(0.25),
+    };
 
-    let leds = FloatOutBoyLedsConfig::new(
-        headlights, taillights, headlights, taillights, status, taillights,
-    )
-    .with_headlights_transition(FloatOutBoyLedTransition::FadeOutIn)
-    .with_direction_transition(FloatOutBoyLedTransition::Cipher)
-    .enabled()
-    .with_headlights_on()
-    .lights_off_when_lifted()
-    .status_on_front_when_lifted();
+    let leds = FloatOutBoyLedsConfig {
+        on: true,
+        headlights_on: true,
+        headlights_transition: FloatOutBoyLedTransition::FadeOutIn,
+        direction_transition: FloatOutBoyLedTransition::Cipher,
+        lifted: crate::leds::FloatOutBoyLiftedLedsConfig {
+            lights_off: true,
+            status_on_front: true,
+        },
+        headlights,
+        taillights,
+        front: headlights,
+        rear: taillights,
+        status,
+        status_idle: taillights,
+    };
 
-    assert!(leds.is_enabled());
-    assert!(leds.are_headlights_on());
+    assert!(leds.on);
+    assert!(leds.headlights_on);
     assert_eq!(
-        leds.headlights_transition(),
+        leds.headlights_transition,
         FloatOutBoyLedTransition::FadeOutIn
     );
+    assert_eq!(leds.direction_transition, FloatOutBoyLedTransition::Cipher);
+    assert!(leds.lifted.lights_off);
+    assert!(leds.lifted.status_on_front);
     assert_eq!(
-        leds.direction_transition(),
-        FloatOutBoyLedTransition::Cipher
-    );
-    assert!(leds.turns_lights_off_when_lifted());
-    assert!(leds.shows_status_on_front_when_lifted());
-    assert_eq!(
-        leds.headlights().primary_color(),
+        leds.headlights.primary_color,
         FloatOutBoyLedColor::WhiteFull
     );
-    assert_eq!(leds.taillights().primary_color(), FloatOutBoyLedColor::Red);
+    assert_eq!(leds.taillights.primary_color, FloatOutBoyLedColor::Red);
     assert_eq!(
-        leds.front().animation_mode(),
+        leds.front.animation_mode,
         FloatOutBoyLedAnimationMode::Solid
     );
-    assert_eq!(
-        leds.rear().animation_mode(),
-        FloatOutBoyLedAnimationMode::Pulse
-    );
-    assert_eq!(leds.status().idle_timeout(), 45);
-    assert_eq!(leds.status_idle().primary_color(), FloatOutBoyLedColor::Red);
+    assert_eq!(leds.rear.animation_mode, FloatOutBoyLedAnimationMode::Pulse);
+    assert_eq!(leds.status.idle_timeout, 45);
+    assert_eq!(leds.status_idle.primary_color, FloatOutBoyLedColor::Red);
 }

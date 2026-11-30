@@ -1,5 +1,5 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::{
+use crate::protocol::{
     FloatOutBoyFootpadAdcMapping, FloatOutBoyFootpadSample, FloatOutBoyFootpadState,
 };
 use vescpkg_rs::prelude::AdcVoltage;

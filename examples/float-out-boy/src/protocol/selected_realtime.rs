@@ -4,8 +4,8 @@ use super::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
     FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
     FloatOutBoyPacket, FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeMask1, FloatOutBoyRealtimeMask2,
-    FloatOutBoyRealtimePrecision, FloatOutBoyRealtimeSelectedRequest, realtime_value,
+    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimePrecision,
+    FloatOutBoyRealtimeSelectedRequest, realtime_value,
 };
 use vescpkg_rs::GnssSnapshot;
 
@@ -24,6 +24,10 @@ const MASK2_GNSS_LAT: u32 = 1 << 9;
 const MASK2_GNSS_LON: u32 = 1 << 10;
 const MASK2_GNSS_LAST_UPDATE: u32 = 1 << 14;
 
+const fn has_bit(mask: u32, bit: u32) -> bool {
+    mask & bit != 0
+}
+
 /// Encode one cutoff command 33 response.
 #[must_use]
 pub fn encode_float_out_boy_realtime_selected_response(
@@ -34,17 +38,16 @@ pub fn encode_float_out_boy_realtime_selected_response(
     gnss: Option<GnssSnapshot>,
 ) -> FloatOutBoyRealtimeSelectedResponse {
     let mut packet = FloatOutBoyPacket::new();
-    let flags = request.control_flags();
     packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
     packet.push(FloatOutBoyAppDataCommand::RealtimeDataSelected.id());
-    packet.push(flags.wire_value());
-    packet.push_u32(request.mask1().wire_value());
-    packet.push_u32(request.mask2().wire_value());
+    packet.push(request.control_flags());
+    packet.push_u32(request.mask1());
+    packet.push_u32(request.mask2());
     packet.push_u32(header.timestamp().as_ticks());
     append_mask1(
         &mut packet,
         request.mask1(),
-        flags.precision(),
+        request.precision(),
         payloads,
         header,
         live,
@@ -52,7 +55,7 @@ pub fn encode_float_out_boy_realtime_selected_response(
     append_mask2(
         &mut packet,
         request.mask2(),
-        flags.precision(),
+        request.precision(),
         payloads,
         gnss,
     );
@@ -61,26 +64,26 @@ pub fn encode_float_out_boy_realtime_selected_response(
 
 fn append_mask1(
     packet: &mut FloatOutBoyRealtimeSelectedResponse,
-    mask: FloatOutBoyRealtimeMask1,
+    mask: u32,
     precision: FloatOutBoyRealtimePrecision,
     payloads: &FloatOutBoyAllDataPayloads,
     header: FloatOutBoyRealtimeDataHeader,
     live: FloatOutBoyRealtimeLiveValues,
 ) {
-    if mask.selects(MASK1_EXTRA_FLAGS) {
+    if has_bit(mask, MASK1_EXTRA_FLAGS) {
         packet.push(header.extra_flags_compat());
     }
-    if mask.selects(MASK1_STATE_FLAGS) {
+    if has_bit(mask, MASK1_STATE_FLAGS) {
         packet.push_u32(header.state_flags_compat());
     }
     for (_, item) in (6..14)
         .map(|shift| 1_u32.wrapping_shl(shift))
         .zip(FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[3..11].iter().copied())
-        .filter(|(bit, _)| mask.selects(*bit))
+        .filter(|(bit, _)| has_bit(mask, *bit))
     {
         precision.push(packet, realtime_value(payloads, item, live));
     }
-    if mask.selects(MASK1_BATTERY_SOC) {
+    if has_bit(mask, MASK1_BATTERY_SOC) {
         precision.push(packet, payloads.battery_level().as_fraction());
     }
     let after_soc = FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[11..]
@@ -89,19 +92,19 @@ fn append_mask1(
         .copied()
         .chain([FloatOutBoyRealtimeDataItem::ControlFrequency]);
     let bits = (15..31).map(|shift| 1_u32.wrapping_shl(shift));
-    for (_, item) in bits.zip(after_soc).filter(|(bit, _)| mask.selects(*bit)) {
+    for (_, item) in bits.zip(after_soc).filter(|(bit, _)| has_bit(mask, *bit)) {
         precision.push(packet, realtime_value(payloads, item, live));
     }
 }
 
 fn append_mask2(
     packet: &mut FloatOutBoyRealtimeSelectedResponse,
-    mask: FloatOutBoyRealtimeMask2,
+    mask: u32,
     precision: FloatOutBoyRealtimePrecision,
     payloads: &FloatOutBoyAllDataPayloads,
     gnss: Option<GnssSnapshot>,
 ) {
-    if mask.selects(MASK2_ODOMETER) {
+    if has_bit(mask, MASK2_ODOMETER) {
         packet.push_u32(super::truncating_u64_to_u32(
             payloads.odometer().as_meters(),
         ));
@@ -120,15 +123,15 @@ fn append_mask2(
                 .foc_id_current()
                 .map_or(0.0, |current| current.current().as_amps()),
         ])
-        .filter(|(bit, _)| mask.selects(*bit))
+        .filter(|(bit, _)| has_bit(mask, *bit))
     {
         precision.push(packet, value);
     }
     let Some(gnss) = gnss else { return };
-    if mask.selects(MASK2_GNSS_LAT) {
+    if has_bit(mask, MASK2_GNSS_LAT) {
         packet.extend(&gnss.latitude().latitude().as_degrees().to_be_bytes());
     }
-    if mask.selects(MASK2_GNSS_LON) {
+    if has_bit(mask, MASK2_GNSS_LON) {
         packet.extend(&gnss.longitude().longitude().as_degrees().to_be_bytes());
     }
     let bits = (11..14).map(|shift| 1_u32.wrapping_shl(shift));
@@ -138,11 +141,11 @@ fn append_mask2(
             gnss.speed().speed().as_kilometers_per_hour(),
             gnss.hdop().as_unitless(),
         ])
-        .filter(|(bit, _)| mask.selects(*bit))
+        .filter(|(bit, _)| has_bit(mask, *bit))
     {
         precision.push(packet, value);
     }
-    if mask.selects(MASK2_GNSS_LAST_UPDATE) {
+    if has_bit(mask, MASK2_GNSS_LAST_UPDATE) {
         packet.push_u32(gnss.last_update().as_ticks());
     }
 }

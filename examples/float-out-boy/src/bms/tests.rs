@@ -1,31 +1,29 @@
-use super::{
-    ExtBms, FloatOutBoyBmsFaults, FloatOutBoyBmsSample, FloatOutBoyBmsStartupGrace,
-    FloatOutBoyBmsTemperature, FloatOutBoyBmsThresholds,
-};
+use super::ExtBms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 use crate::package::test_support::sample_all_data_payloads;
 use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
+use vescpkg_rs::{BmsFaults, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
 use vescpkg_rs::{LispArgs, LispValue, StatefulLbmExtension, TimestampTicks, VescSeconds, Voltage};
 
-fn sample() -> FloatOutBoyBmsSample {
-    FloatOutBoyBmsSample::new(
+fn sample() -> BmsSample {
+    BmsSample::new(
         Voltage::from_volts(2.8),
         Voltage::from_volts(4.1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-2),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(43),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(55),
+        BmsTemperature::from_degrees_celsius(-2),
+        BmsTemperature::from_degrees_celsius(43),
+        BmsTemperature::from_degrees_celsius(55),
         VescSeconds::from_seconds(0.2),
     )
 }
 
-fn thresholds() -> FloatOutBoyBmsThresholds {
-    FloatOutBoyBmsThresholds::new(
+fn thresholds() -> BmsThresholds {
+    BmsThresholds::new(
         Voltage::from_volts(2.7),
         Voltage::from_volts(4.3),
         Voltage::from_volts(0.2),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(45),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(60),
+        BmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(45),
+        BmsTemperature::from_degrees_celsius(60),
     )
 }
 
@@ -52,13 +50,13 @@ fn encoded_sample() -> [LispValue; 6] {
     ]
 }
 
-fn decoded_integer_sample() -> FloatOutBoyBmsSample {
-    FloatOutBoyBmsSample::new(
+fn decoded_integer_sample() -> BmsSample {
+    BmsSample::new(
         Voltage::from_volts(3.0),
         Voltage::from_volts(4.0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-2),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(43),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(55),
+        BmsTemperature::from_degrees_celsius(-2),
+        BmsTemperature::from_degrees_celsius(43),
+        BmsTemperature::from_degrees_celsius(55),
         VescSeconds::from_seconds(1.0),
     )
 }
@@ -84,182 +82,144 @@ fn bms_thresholds_decode_exact_generated_offsets_and_signed_temperatures() {
 
     assert_eq!(
         config.bms().thresholds(),
-        FloatOutBoyBmsThresholds::new(
+        BmsThresholds::new(
             Voltage::from_volts(3.1),
             Voltage::from_volts(4.2),
             Voltage::from_volts(0.15),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(-10),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(50),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(70),
+            BmsTemperature::from_degrees_celsius(-10),
+            BmsTemperature::from_degrees_celsius(50),
+            BmsTemperature::from_degrees_celsius(70),
         )
     );
 }
 
 #[test]
 fn disabled_bms_clears_every_fault_like_float_out_boy_bms_update() {
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        false,
-        sample(),
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Elapsed,
-    );
+    let faults = BmsFaults::evaluate(false, sample(), thresholds(), BmsStartupGrace::Elapsed);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::empty());
+    assert_eq!(faults, BmsFaults::empty());
 }
 
 #[test]
 fn stale_bms_after_startup_timeout_reports_connection_only() {
-    let stale = FloatOutBoyBmsSample::new(
+    let stale = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(46),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(61),
+        BmsTemperature::from_degrees_celsius(-1),
+        BmsTemperature::from_degrees_celsius(46),
+        BmsTemperature::from_degrees_celsius(61),
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        stale,
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Elapsed,
-    );
+    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Elapsed);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::CONNECTION);
+    assert_eq!(faults, BmsFaults::CONNECTION);
 }
 
 #[test]
 fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
-    let stale = FloatOutBoyBmsSample::new(
+    let stale = BmsSample::new(
         Voltage::ZERO,
         Voltage::ZERO,
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-100),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(100),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(100),
+        BmsTemperature::from_degrees_celsius(-100),
+        BmsTemperature::from_degrees_celsius(100),
+        BmsTemperature::from_degrees_celsius(100),
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        stale,
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Active,
-    );
+    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::empty());
+    assert_eq!(faults, BmsFaults::empty());
 }
 
 #[test]
 fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
-    let stale = FloatOutBoyBmsSample::new(
+    let stale = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(46),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(61),
+        BmsTemperature::from_degrees_celsius(-1),
+        BmsTemperature::from_degrees_celsius(46),
+        BmsTemperature::from_degrees_celsius(61),
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        stale,
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Active,
-    );
+    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::empty());
+    assert_eq!(faults, BmsFaults::empty());
 }
 
 #[test]
 fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
-    let at_timeout = FloatOutBoyBmsSample::new(
+    let at_timeout = BmsSample::new(
         Voltage::ZERO,
         Voltage::ZERO,
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
         VescSeconds::from_seconds(5.0),
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        at_timeout,
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Elapsed,
-    );
+    let faults = BmsFaults::evaluate(true, at_timeout, thresholds(), BmsStartupGrace::Elapsed);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::CELL_UNDER_VOLTAGE);
+    assert_eq!(faults, BmsFaults::CELL_UNDER_VOLTAGE);
 }
 
 #[test]
 fn bms_threshold_crossings_set_every_float_out_boy_fault() {
-    let sample = FloatOutBoyBmsSample::new(
+    let sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(46),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(61),
+        BmsTemperature::from_degrees_celsius(-1),
+        BmsTemperature::from_degrees_celsius(46),
+        BmsTemperature::from_degrees_celsius(61),
         VescSeconds::ZERO,
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        sample,
-        thresholds(),
-        FloatOutBoyBmsStartupGrace::Active,
-    );
+    let faults = BmsFaults::evaluate(true, sample, thresholds(), BmsStartupGrace::Active);
 
     for fault in [
-        FloatOutBoyBmsFaults::BMS_OVER_TEMPERATURE,
-        FloatOutBoyBmsFaults::CELL_OVER_VOLTAGE,
-        FloatOutBoyBmsFaults::CELL_UNDER_VOLTAGE,
-        FloatOutBoyBmsFaults::CELL_OVER_TEMPERATURE,
-        FloatOutBoyBmsFaults::CELL_UNDER_TEMPERATURE,
-        FloatOutBoyBmsFaults::CELL_BALANCE,
+        BmsFaults::BMS_OVER_TEMPERATURE,
+        BmsFaults::CELL_OVER_VOLTAGE,
+        BmsFaults::CELL_UNDER_VOLTAGE,
+        BmsFaults::CELL_OVER_TEMPERATURE,
+        BmsFaults::CELL_UNDER_TEMPERATURE,
+        BmsFaults::CELL_BALANCE,
     ] {
         assert!(faults.contains(fault));
     }
-    assert!(!faults.contains(FloatOutBoyBmsFaults::CONNECTION));
-    assert_eq!(FloatOutBoyBmsFaults::all().bits(), 0x7f);
+    assert!(!faults.contains(BmsFaults::CONNECTION));
+    assert_eq!(BmsFaults::all().bits(), 0x7f);
 }
 
 #[test]
 fn equal_or_disabled_bms_thresholds_do_not_fault() {
-    let sample = FloatOutBoyBmsSample::new(
+    let sample = BmsSample::new(
         Voltage::from_volts(3.0),
         Voltage::from_volts(4.0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(-20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(80),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(80),
+        BmsTemperature::from_degrees_celsius(-20),
+        BmsTemperature::from_degrees_celsius(80),
+        BmsTemperature::from_degrees_celsius(80),
         VescSeconds::ZERO,
     );
-    let thresholds = FloatOutBoyBmsThresholds::new(
+    let thresholds = BmsThresholds::new(
         Voltage::from_volts(3.0),
         Voltage::from_volts(4.0),
         Voltage::from_volts(1.0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
+        BmsTemperature::from_degrees_celsius(0),
     );
 
-    let faults = FloatOutBoyBmsFaults::evaluate(
-        true,
-        sample,
-        thresholds,
-        FloatOutBoyBmsStartupGrace::Active,
-    );
+    let faults = BmsFaults::evaluate(true, sample, thresholds, BmsStartupGrace::Active);
 
-    assert_eq!(faults, FloatOutBoyBmsFaults::empty());
+    assert_eq!(faults, BmsFaults::empty());
 }
 
 #[test]
 fn bms_state_starts_like_float_out_boy_bms_init() {
     let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    assert_eq!(
-        state.bms_sample_for_test(),
-        FloatOutBoyBmsSample::source_startup()
-    );
+    assert_eq!(state.bms_sample_for_test(), BmsSample::source_startup());
 }
 
 #[test]
@@ -335,15 +295,15 @@ fn ext_bms_ignores_extra_arguments_like_refloat() {
 fn bms_sample_rejects_non_finite_numeric_inputs() {
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(
-            FloatOutBoyBmsSample::try_from_telemetry(invalid, 4.1, -2, 43, 55, 0.2),
+            BmsSample::try_from_telemetry(invalid, 4.1, -2, 43, 55, 0.2),
             None
         );
         assert_eq!(
-            FloatOutBoyBmsSample::try_from_telemetry(2.8, invalid, -2, 43, 55, 0.2),
+            BmsSample::try_from_telemetry(2.8, invalid, -2, 43, 55, 0.2),
             None
         );
         assert_eq!(
-            FloatOutBoyBmsSample::try_from_telemetry(2.8, 4.1, -2, 43, 55, invalid),
+            BmsSample::try_from_telemetry(2.8, 4.1, -2, 43, 55, invalid),
             None
         );
     }
@@ -352,20 +312,13 @@ fn bms_sample_rejects_non_finite_numeric_inputs() {
 #[test]
 fn bms_sample_accepts_finite_numeric_extremes() {
     assert_eq!(
-        FloatOutBoyBmsSample::try_from_telemetry(
-            f32::MIN,
-            f32::MAX,
-            i32::MIN,
-            i32::MAX,
-            i32::MIN,
-            f32::MAX,
-        ),
-        Some(FloatOutBoyBmsSample::new(
+        BmsSample::try_from_telemetry(f32::MIN, f32::MAX, i32::MIN, i32::MAX, i32::MIN, f32::MAX,),
+        Some(BmsSample::new(
             Voltage::from_volts(f32::MIN),
             Voltage::from_volts(f32::MAX),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(i32::MIN),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(i32::MAX),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(i32::MIN),
+            BmsTemperature::from_degrees_celsius(i32::MIN),
+            BmsTemperature::from_degrees_celsius(i32::MAX),
+            BmsTemperature::from_degrees_celsius(i32::MIN),
             VescSeconds::from_seconds(f32::MAX),
         ))
     );
@@ -437,41 +390,35 @@ fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
     ));
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(10_000));
-    assert_eq!(state.bms_faults_for_test(), FloatOutBoyBmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(60_000));
-    assert_eq!(state.bms_faults_for_test(), FloatOutBoyBmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(60_001));
-    assert_eq!(
-        state.bms_faults_for_test(),
-        FloatOutBoyBmsFaults::CONNECTION
-    );
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::CONNECTION);
 }
 
 #[test]
 fn runtime_bms_sample_age_includes_time_since_last_push() {
     let mut state = enabled_state();
-    let fresh = FloatOutBoyBmsSample::new(
+    let fresh = BmsSample::new(
         Voltage::from_volts(3.9),
         Voltage::from_volts(4.0),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(0.2),
     );
     state.record_bms_sample(fresh);
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
-    assert_eq!(state.bms_faults_for_test(), FloatOutBoyBmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
-    assert_eq!(
-        state.bms_faults_for_test(),
-        FloatOutBoyBmsFaults::CONNECTION
-    );
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::CONNECTION);
 
     state.record_bms_sample(fresh);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_002));
-    assert_eq!(state.bms_faults_for_test(), FloatOutBoyBmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }
