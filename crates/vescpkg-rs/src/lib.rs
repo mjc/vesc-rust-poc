@@ -254,10 +254,11 @@ pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount,
-    BatteryCellCountError, Charge, Current, Distance, DistancePerEnergy, Energy, EnergyPerDistance,
-    FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity,
-    OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
-    SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
+    BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
+    DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
+    Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio, Resistance,
+    Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
+    TimestampTicks, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -386,8 +387,6 @@ pub use types::*;
 /// Common package-author imports for code running inside the controller.
 #[allow(deprecated)]
 pub mod prelude {
-    #[cfg(feature = "alloc")]
-    pub use crate::OwnedPacketRegistration;
     pub use crate::types::*;
     pub use crate::units::{
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BoundedUnitError, Charge,
@@ -396,32 +395,56 @@ pub mod prelude {
         OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
         SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
     };
-    #[cfg(feature = "math")]
-    pub use crate::{Ahrs, Madgwick};
     pub use crate::{
-        AnalogPin, AppDataHandler, AppDataReplyError, CanBus, CanError, CanReceiverHandler,
-        CanReceiverId, CanRemoteMotor, CanStatus, CanStatusStore, CommandError,
-        CommandReplyHandler, Commands, ConfigBytes, ConfigXml, ControllerInput, CustomEeprom,
-        CustomEepromAddress, DigitalOutputLevel, DigitalPin, EepromError, EepromWord,
-        EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
+        AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,
+        AppDataPacket, AppDataReply, AppDataReplyError, BmsFaults, BmsMonitor, BmsSample,
+        BmsStartupGrace, BmsTemperature, BmsThresholds, CanBus, CanError, CanHardwareType,
+        CanReceiverCallback, CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanRemoteMotor,
+        CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5, CanStatus6, CanStatusStore,
+        CommandError, CommandReplyHandler, CommandReplyLease, Commands, ConfigBytes, ConfigXml,
+        ControllerInput, CustomEeprom, CustomEepromAddress, DataRecorder, DataRecorderFlags,
+        DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing, DeferredPersistence,
+        DigitalGpioLease, DigitalOutputLevel, DigitalPin, DirectionalCurrentLimits, EepromError,
+        EepromWord, EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
         ExtensionDescriptor, ExtensionName, ExtensionRegistration, Firmware, FirmwareAhrs,
         FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareCapabilities,
-        FirmwareClock, FirmwareEffects, FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting,
-        FirmwareLog, FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore, FirmwareSettings,
-        FirmwareStr, FirmwareThread, FirmwareThreads, FocAudio, FocAudioError, FocAudioSampleTable,
-        FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio, Imu, ImuReadCallback,
-        ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension,
-        LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError, LispList,
-        LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError, MotorOutput,
+        FirmwareClock, FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
+        FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FirmwareEffects,
+        FirmwareFaultHistory, FirmwareFaultRecord, FirmwareFloatSetting, FirmwareInputs,
+        FirmwareIntSetting, FirmwareLog, FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore,
+        FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads, FixedRateLoopTiming,
+        FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio, FocAudioError,
+        FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio, GpioError,
+        GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Imu,
+        ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
+        ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension, LispArgs, LispContextId,
+        LispFlatValue, LispFlatValueError, LispIntegerError, LispList, LispListError,
+        LispMessageError, LispProcess, LispSymbol, LispValue, LogError, MAX_APP_DATA_PAYLOAD_LEN,
+        MotorCommandError, MotorControl, MotorControlRunState, MotorKinematics, MotorOutput,
         MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmError, NvmOffset,
-        PackageStartError, PacketCodec, PacketError, PacketHandler, Plot, PlotError, PpmSnapshot,
-        PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, RemoteInput, RemoteInputSnapshot,
-        SemaphoreWaitOutcome, SettingsError, ShutdownInhibit, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatelessFirmwareThread, StatelessThreadContext, Terminal,
-        TerminalError, TerminalHandler, TerminalRegistration, ThreadContext, ThreadError,
-        ThreadName, ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot,
-        TimerInstant, TypedPwmCallbackLease, Uart, UartError, UartSession,
+        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
+        PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
+        PacketRegistration, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue, Plot,
+        PlotError, PpmSnapshot, PwmCallback, PwmCallbackError, PwmCallbackHandler,
+        PwmCallbackLease, RemoteInput, RemoteInputSnapshot, RingCursor, SampleRateTracker,
+        SampleRateTrackingPolicy, SemaphoreWaitOutcome, SettingsError, ShutdownInhibit,
+        SmoothAngle, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+        SmoothSetpointMultiplier, SmoothedAngleSlew, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatelessFirmwareThread,
+        StatelessThreadContext, Stm32AbiRevision, Terminal, TerminalArgs, TerminalError,
+        TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
+        ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot, TimerInstant,
+        TypedPwmCallbackLease, Uart, UartDuplexMode, UartError, UartSession, VescIfPresence,
+        WrappedAngleMotion, WrappingTimer, angle_step, current_limit_saturation, ema_alpha,
+        expire_timer_whole_seconds, haptic_strength_scale, register_imu_read_callback, slew_toward,
+        timer_older, timer_older_whole_seconds,
     };
+    #[cfg(feature = "math")]
+    pub use crate::{
+        Ahrs, AhrsParameterError, AxisMahony, BiquadLowPass, Madgwick, MotorKinematicsConfig,
+    };
+    #[cfg(feature = "alloc")]
+    pub use crate::{FallibleBox, OwnedPacketRegistration, VescAllocator};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.
@@ -450,10 +473,10 @@ mod tests {
         DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FocMotorFluxLinkage,
         FocMotorInductance, FocMotorResistance, GearRatio, GnssAccuracy, GnssHdop, GnssLatitude,
         GnssLongitude, GnssSpeed, HandbrakeRelative, ImuAcceleration, ImuAngularRate, ImuAttitude,
-        ImuOrientation, ImuPitch, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
-        ImuQuaternionZ, ImuRoll, ImuYaw, JoystickX, JoystickY, MechanicalSpeed, MotorCurrent,
-        MotorPoleCount, OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmAge, PpmInput, Pwm,
-        QVoltage, RemoteAge, SystemDuration, ThreadPriority, TimeoutDuration, TotalMotorCurrent,
+        ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
+        ImuQuaternionZ, JoystickX, JoystickY, MechanicalSpeed, MotorCurrent, MotorPoleCount,
+        OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmAge, PpmInput, Pwm, QVoltage,
+        RemoteAge, SystemDuration, ThreadPriority, TimeoutDuration, TotalMotorCurrent,
         TripDistance, VehicleSpeed, WattHoursDischarged, WheelDiameter,
     };
     use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
@@ -481,6 +504,19 @@ mod tests {
     fn package_author_prelude_exports_runtime_surface() {
         use crate::prelude::*;
 
+        struct DummyState;
+        static DUMMY_STATE: PackageStateStore<DummyState> = PackageStateStore::new();
+        impl PackageRuntimeState for DummyState {
+            fn runtime_store() -> &'static PackageStateStore<Self> {
+                &DUMMY_STATE
+            }
+        }
+        struct DummyPacketHandler;
+        impl PacketHandler for DummyPacketHandler {
+            fn send(_data: &[u8]) {}
+            fn process(_data: &[u8]) {}
+        }
+
         let switch = BrakeSwitch::Released;
         let _: Option<FirmwareInputs> = None;
         let _address = CustomEepromAddress::from_index(0);
@@ -500,6 +536,30 @@ mod tests {
         let _: Option<RemoteInputSnapshot> = None;
         let _: Option<ShutdownInhibit> = None;
         let _: Option<TimeoutSnapshot> = None;
+        let _: Option<FirmwareStr<'_>> = None;
+        let _: Option<UartDuplexMode> = None;
+        let _: Option<FirmwareCapabilities> = None;
+        let _: Option<FirmwareEffects> = None;
+        let _: Option<AppDataPacket<'_>> = None;
+        let _: Option<AppDataReply<'_>> = None;
+        let _: Option<fn(&mut StatefulCallbackContext<'_, DummyState>)> = None;
+        let _: Option<PackageStart> = None;
+        let _: Option<PackageStopDisposition> = None;
+        let _: Option<MotorControl> = None;
+        let _: Option<ParkingBrakeMode> = None;
+        let _: Option<WrappingTimer> = None;
+        let _: Option<FixedRateLoopTiming> = None;
+        let _: Option<GpioError> = None;
+        let _: Option<GpioMode> = None;
+        let _: Option<PwmCallback> = None;
+        let _: Option<fn(PacketRegistration<'_, DummyPacketHandler>)> = None;
+        let _: Option<DirectionalCurrentLimits<MotorCurrentLimit>> = None;
+        let _: Option<MotorCommandError> = None;
+        let _: Option<FirmwareFaultHistory<8>> = None;
+        let _: Option<BmsMonitor> = None;
+        let _: Option<DataRecorder<(), 8>> = None;
+        let _: Option<SampleRateTracker> = None;
+        let _: Option<CustomConfigScaledField<AngleDegrees>> = None;
 
         assert_eq!(switch, BrakeSwitch::Released);
     }
@@ -709,9 +769,9 @@ mod tests {
         let adc_level = AdcDecodedLevel::new(Ratio::from_ratio(0.5).expect("normalized level"));
         let brake_lever = BrakeLeverLevel::new(Ratio::from_ratio(0.35).expect("brake lever level"));
         let brake_switch = BrakeSwitch::Pressed;
-        let roll = ImuRoll::new(AngleRadians::from_radians(0.25));
-        let pitch = ImuPitch::new(AngleRadians::from_radians(-0.125));
-        let yaw = ImuYaw::new(AngleRadians::from_radians(1.0));
+        let roll = AngleRadians::from_radians(0.25);
+        let pitch = AngleRadians::from_radians(-0.125);
+        let yaw = AngleRadians::from_radians(1.0);
         let accel = ImuAcceleration::from_axes(
             ImuAccelerationX::new(AccelerationG::from_g(0.0)),
             ImuAccelerationY::new(AccelerationG::from_g(0.0)),
@@ -734,9 +794,9 @@ mod tests {
         assert_eq!(adc_level.ratio().as_ratio(), 0.5);
         assert_eq!(brake_lever.ratio().as_ratio(), 0.35);
         assert_eq!(brake_switch, BrakeSwitch::Pressed);
-        assert_eq!(roll.angle().as_radians(), 0.25);
-        assert_eq!(pitch.angle().as_radians(), -0.125);
-        assert_eq!(yaw.angle().as_radians(), 1.0);
+        assert_eq!(roll.as_radians(), 0.25);
+        assert_eq!(pitch.as_radians(), -0.125);
+        assert_eq!(yaw.as_radians(), 1.0);
         accel.map_axes(|_, _, z| assert_eq!(z.acceleration().as_g(), 1.0));
         gyro.map_axes(|_, pitch, yaw| {
             assert_eq!(pitch.angular_velocity().as_degrees_per_second(), 2.0);

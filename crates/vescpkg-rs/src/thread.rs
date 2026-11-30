@@ -37,11 +37,6 @@ impl TimerInstant {
         Self(raw)
     }
 
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) const fn raw(self) -> u32 {
-        self.0
-    }
-
     /// Return the firmware timer counter tick value wrapped in this instant.
     #[must_use]
     pub const fn raw_ticks(self) -> u32 {
@@ -57,13 +52,6 @@ pub struct FirmwareClock {
 }
 
 impl FirmwareClock {
-    /// Return the current firmware system timestamp without retaining a clock handle.
-    #[cfg(not(test))]
-    #[must_use]
-    pub fn current_timestamp() -> TimestampTicks {
-        ClockApi::new(crate::bindings::RealBindings).system_timestamp()
-    }
-
     #[cfg(not(test))]
     pub(crate) fn new() -> Self {
         Self {
@@ -75,7 +63,7 @@ impl FirmwareClock {
     #[cfg(not(test))]
     #[must_use]
     pub fn now(&self) -> TimestampTicks {
-        Self::current_timestamp()
+        self.api.system_timestamp()
     }
 
     /// Return firmware uptime in the native floating-point seconds domain.
@@ -146,7 +134,10 @@ impl<B: AppDataBindings> ClockApi<B> {
     /// Return high-resolution elapsed time since a timer instant.
     #[cfg(not(test))]
     fn timer_elapsed_since(&self, earlier: TimerInstant) -> VescSeconds {
-        VescSeconds::from_seconds(self.bindings.timer_seconds_elapsed_since(earlier.raw()))
+        VescSeconds::from_seconds(
+            self.bindings
+                .timer_seconds_elapsed_since(earlier.raw_ticks()),
+        )
     }
 }
 

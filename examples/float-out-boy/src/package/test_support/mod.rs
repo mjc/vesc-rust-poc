@@ -57,8 +57,8 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
             FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
             FloatOutBoyAllDataAttitude::new(
                 FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-                ImuRoll::new(AngleRadians::from_radians(-0.5)),
-                ImuPitch::new(AngleRadians::from_radians(2.3)),
+                AngleRadians::from_radians(-0.5),
+                AngleRadians::from_radians(2.3),
             ),
             FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
             footpad,

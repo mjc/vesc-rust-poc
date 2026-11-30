@@ -2,7 +2,7 @@ use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::domain::FloatOutBoyDarkRideState;
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{AngularVelocity, ElectricalSpeed, ImuRoll, PidScale};
+use vescpkg_rs::prelude::{AngleRadians, AngularVelocity, ElectricalSpeed, PidScale};
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
 /// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
@@ -53,14 +53,14 @@ pub(super) struct PitchRate(AngularVelocity);
 impl PitchRate {
     #[inline]
     pub(super) fn from_imu(
-        roll: ImuRoll,
+        roll: AngleRadians,
         gyro_pitch: AngularVelocity,
         gyro_yaw: AngularVelocity,
         darkride: FloatOutBoyDarkRideState,
     ) -> Self {
         // C map: `imu_update` projects yaw through roll at `imu.c:46-51`, then
         // flips pitch rate for darkride at `imu.c:52-54`.
-        let (sin, cos) = bounded_sin_cos(roll.angle().as_radians());
+        let (sin, cos) = bounded_sin_cos(roll.as_radians());
         let rate = gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos);
         Self(match darkride {
             FloatOutBoyDarkRideState::Active => -rate,

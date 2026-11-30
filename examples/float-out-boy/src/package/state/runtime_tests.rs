@@ -55,9 +55,9 @@ fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.25)),
-        ImuPitch::new(AngleRadians::from_radians(-0.125)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.25),
+        AngleRadians::from_radians(-0.125),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
@@ -78,11 +78,8 @@ fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
         payloads.base().status().ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
-    assert_f32_eq!(payloads.base().attitude().roll().angle().as_radians(), 0.25);
-    assert_f32_eq!(
-        payloads.base().attitude().pitch().angle().as_radians(),
-        -0.125
-    );
+    assert_f32_eq!(payloads.base().attitude().roll().as_radians(), 0.25);
+    assert_f32_eq!(payloads.base().attitude().pitch().as_radians(), -0.125);
 }
 
 #[test]
@@ -241,9 +238,9 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.25)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.25),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
@@ -358,9 +355,9 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     );
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let bindings = telemetry.motor();

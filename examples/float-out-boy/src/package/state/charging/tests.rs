@@ -3,7 +3,7 @@ use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyMode, FloatOut
 use crate::package::test_support::{
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
-use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, ImuPitch, ImuRoll, ImuYaw, TimestampTicks};
+use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
 
 #[test]
@@ -78,11 +78,7 @@ fn charging_packet_rejects_short_inactive_measurements_like_float_out_boy() {
 fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
-    );
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     let mut state =
         crate::package::FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Ready,

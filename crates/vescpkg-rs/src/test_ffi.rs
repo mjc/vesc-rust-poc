@@ -13,11 +13,11 @@ use core::sync::atomic::{
 };
 
 use crate::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, DCurrent, DirectionalMotorCurrent,
-    DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate, ImuOrientation, ImuPitch, ImuRoll,
-    ImuYaw, InputCurrent, InputCurrentLimit, InputVoltage, MosfetTemperature, MotorCurrentLimit,
-    MotorTemperature, OdometerMeters, TotalMotorCurrent, TripDistance, VehicleSpeed,
-    WattHoursCharged, WattHoursDischarged, WattHoursRemaining,
+    AmpHoursCharged, AmpHoursDischarged, AngleRadians, BatteryLevel, DCurrent,
+    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate,
+    ImuOrientation, InputCurrent, InputCurrentLimit, InputVoltage, MosfetTemperature,
+    MotorCurrentLimit, MotorTemperature, OdometerMeters, TotalMotorCurrent, TripDistance,
+    VehicleSpeed, WattHoursCharged, WattHoursDischarged, WattHoursRemaining,
 };
 use vescpkg_rs_sys::raw::{
     AttitudeInfo, CanStatusMsg, CanStatusMsg2, CanStatusMsg3, CanStatusMsg4, CanStatusMsg5,
@@ -1574,10 +1574,10 @@ pub(crate) fn set_imu_calibration_valid(valid: bool) {
     IMU_CALIBRATION_VALID.store(valid, Ordering::Relaxed);
 }
 
-pub(crate) fn set_imu_attitude(roll: ImuRoll, pitch: ImuPitch, yaw: ImuYaw) {
-    store(&IMU_ROLL, roll.angle().as_radians());
-    store(&IMU_PITCH, pitch.angle().as_radians());
-    store(&IMU_YAW, yaw.angle().as_radians());
+pub(crate) fn set_imu_attitude(roll: AngleRadians, pitch: AngleRadians, yaw: AngleRadians) {
+    store(&IMU_ROLL, roll.as_radians());
+    store(&IMU_PITCH, pitch.as_radians());
+    store(&IMU_YAW, yaw.as_radians());
 }
 
 pub(crate) fn set_imu_angular_rate(rate: ImuAngularRate) {

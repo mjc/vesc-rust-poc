@@ -114,7 +114,7 @@ fn float_out_boy_set_cfg_payload_with_state(
     let Some(config) = state.prepare_serialized_config(config.as_bytes()) else {
         return false;
     };
-    let now = vescpkg_rs::FirmwareClock::current_timestamp();
+    let now = vescpkg_rs::Firmware::new().clock().now();
     state.commit_custom_config(config, false, now);
     let Some(config) = state.begin_active_config_persistence(now) else {
         state.finish_configure_without_firmware_migration();

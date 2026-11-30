@@ -110,64 +110,39 @@ impl ImuAngularRateOffset {
     }
 }
 
-macro_rules! attitude_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(AngleRadians);
-
-        impl $name {
-            /// Wrap a generic radian angle with VESC IMU meaning.
-            pub const fn new(angle: AngleRadians) -> Self {
-                Self(angle)
-            }
-
-            /// Return the typed angle without erasing it to a primitive.
-            pub const fn angle(self) -> AngleRadians {
-                self.0
-            }
-        }
-    };
-}
-
-attitude_type!(ImuRoll, "IMU roll angle returned by firmware in radians.");
-attitude_type!(ImuPitch, "IMU pitch angle returned by firmware in radians.");
-attitude_type!(ImuYaw, "IMU yaw angle returned by firmware in radians.");
-
-/// Firmware IMU attitude as roll, pitch, and yaw angles.
+/// Firmware IMU attitude as roll, pitch, and yaw angles in radians.
 ///
 /// C map: VESC exposes these angles through `imu_get_roll`,
 /// `imu_get_pitch`, and `imu_get_yaw` at
 /// `third_party/vesc/imu/imu.c:375-384`; those values are radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImuAttitude {
-    roll: ImuRoll,
-    pitch: ImuPitch,
-    yaw: ImuYaw,
+    roll: AngleRadians,
+    pitch: AngleRadians,
+    yaw: AngleRadians,
 }
 impl ImuAttitude {
     /// Group firmware IMU roll, pitch, and yaw into one attitude sample.
     #[must_use]
-    pub const fn new(roll: ImuRoll, pitch: ImuPitch, yaw: ImuYaw) -> Self {
+    pub const fn new(roll: AngleRadians, pitch: AngleRadians, yaw: AngleRadians) -> Self {
         Self { roll, pitch, yaw }
     }
 
     /// Return firmware IMU roll.
     #[must_use]
-    pub const fn roll(self) -> ImuRoll {
+    pub const fn roll(self) -> AngleRadians {
         self.roll
     }
 
     /// Return firmware IMU pitch.
     #[must_use]
-    pub const fn pitch(self) -> ImuPitch {
+    pub const fn pitch(self) -> AngleRadians {
         self.pitch
     }
 
     /// Return firmware IMU yaw.
     #[must_use]
-    pub const fn yaw(self) -> ImuYaw {
+    pub const fn yaw(self) -> AngleRadians {
         self.yaw
     }
 }

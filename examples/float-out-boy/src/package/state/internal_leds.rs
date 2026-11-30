@@ -194,7 +194,7 @@ impl FloatOutBoyPackageState {
             mode: ride_state.mode(),
             darkride: ride_state.darkride() == FloatOutBoyDarkRideState::Active,
             footpad: payloads.footpad().state(),
-            pitch_degrees: crate::wire::degrees(payloads.pitch().angle()),
+            pitch_degrees: crate::wire::degrees(payloads.pitch()),
             distance: telemetry.signed_trip_distance().distance().as_meters(),
             battery_level: telemetry.battery_level().as_fraction(),
             duty_cycle: payloads.duty_cycle().ratio().as_ratio(),

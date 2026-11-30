@@ -8,8 +8,8 @@ use crate::types::ImuQuaternion;
 use crate::types::{
     ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
     ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuAttitude, ImuMagneticField,
-    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuOrientation, ImuPitch,
-    ImuReadSample, ImuRoll, ImuSamplePeriod, ImuYaw,
+    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuOrientation, ImuReadSample,
+    ImuSamplePeriod,
 };
 use crate::units::{AccelerationG, AngularVelocity, MagneticFluxDensity, VescSeconds};
 use crate::units::{AngleDegrees, AngleRadians};
@@ -317,15 +317,15 @@ impl FirmwareAhrs {
     #[must_use]
     pub fn attitude(&self) -> ImuAttitude {
         ImuAttitude::new(
-            ImuRoll::new(AngleRadians::from_radians(unsafe {
+            AngleRadians::from_radians(unsafe {
                 crate::ffi::ahrs_get_roll(&raw const self.attitude)
-            })),
-            ImuPitch::new(AngleRadians::from_radians(unsafe {
+            }),
+            AngleRadians::from_radians(unsafe {
                 crate::ffi::ahrs_get_pitch(&raw const self.attitude)
-            })),
-            ImuYaw::new(AngleRadians::from_radians(unsafe {
+            }),
+            AngleRadians::from_radians(unsafe {
                 crate::ffi::ahrs_get_yaw(&raw const self.attitude)
-            })),
+            }),
         )
     }
 
@@ -519,35 +519,35 @@ pub trait ImuBindings {
     /// `vesc_pkg_lib/vesc_c_if.h:510`.
     fn is_ready(&self) -> bool;
 
-    /// Return firmware IMU roll.
+    /// Return firmware IMU roll in radians.
     ///
     /// Float Out Boy v1.2.1 reads roll from `VESC_IF->imu_get_roll()` at
     /// `src/imu.c:35-38`; the VESC ABI slot is declared at
     /// `vesc_pkg_lib/vesc_c_if.h:511`.
-    fn roll(&self) -> ImuRoll;
+    fn roll(&self) -> AngleRadians;
 
-    /// Return firmware IMU pitch.
+    /// Return firmware IMU pitch in radians.
     ///
     /// Float Out Boy v1.2.1 reads pitch from `VESC_IF->imu_get_pitch()` at
     /// `src/imu.c:37-38`; the VESC ABI slot is declared at
     /// `vesc_pkg_lib/vesc_c_if.h:512`.
-    fn pitch(&self) -> ImuPitch;
+    fn pitch(&self) -> AngleRadians;
 
-    /// Return firmware IMU yaw.
+    /// Return firmware IMU yaw in radians.
     ///
     /// Float Out Boy v1.2.1 reads yaw from `VESC_IF->imu_get_yaw()` at
     /// `src/imu.c:39-40`; the VESC ABI slot is declared at
     /// `vesc_pkg_lib/vesc_c_if.h:513`.
-    fn yaw(&self) -> ImuYaw;
+    fn yaw(&self) -> AngleRadians;
 
     /// Return roll, pitch, and yaw from one firmware snapshot call.
     fn rpy(&self) -> ImuAttitude {
         let mut values = [0.0; 3];
         unsafe { crate::ffi::imu_get_rpy(values.as_mut_ptr()) };
         ImuAttitude::new(
-            ImuRoll::new(AngleRadians::from_radians(values[0])),
-            ImuPitch::new(AngleRadians::from_radians(values[1])),
-            ImuYaw::new(AngleRadians::from_radians(values[2])),
+            AngleRadians::from_radians(values[0]),
+            AngleRadians::from_radians(values[1]),
+            AngleRadians::from_radians(values[2]),
         )
     }
 
@@ -587,7 +587,7 @@ pub trait ImuBindings {
     /// Return derotated firmware gyro axes in degrees/sec.
     fn derotated_angular_rate(&self) -> ImuAngularRate;
     /// Set the firmware estimator yaw reference.
-    fn set_yaw(&self, yaw: ImuYaw);
+    fn set_yaw(&self, yaw: AngleRadians);
 }
 
 #[cfg(not(test))]
@@ -596,15 +596,15 @@ impl<B: ImuBindings + ?Sized> ImuBindings for &B {
         (**self).is_ready()
     }
 
-    fn roll(&self) -> ImuRoll {
+    fn roll(&self) -> AngleRadians {
         (**self).roll()
     }
 
-    fn pitch(&self) -> ImuPitch {
+    fn pitch(&self) -> AngleRadians {
         (**self).pitch()
     }
 
-    fn yaw(&self) -> ImuYaw {
+    fn yaw(&self) -> AngleRadians {
         (**self).yaw()
     }
 
@@ -640,7 +640,7 @@ impl<B: ImuBindings + ?Sized> ImuBindings for &B {
         (**self).derotate_acceleration(input)
     }
 
-    fn set_yaw(&self, yaw: ImuYaw) {
+    fn set_yaw(&self, yaw: AngleRadians) {
         (**self).set_yaw(yaw);
     }
 
@@ -921,16 +921,16 @@ impl ImuBindings for RealImuBindings {
         call_vesc_ffi!(imu_startup_done())
     }
 
-    fn roll(&self) -> ImuRoll {
-        ImuRoll::new(AngleRadians::from_radians(call_vesc_ffi!(imu_get_roll())))
+    fn roll(&self) -> AngleRadians {
+        AngleRadians::from_radians(call_vesc_ffi!(imu_get_roll()))
     }
 
-    fn pitch(&self) -> ImuPitch {
-        ImuPitch::new(AngleRadians::from_radians(call_vesc_ffi!(imu_get_pitch())))
+    fn pitch(&self) -> AngleRadians {
+        AngleRadians::from_radians(call_vesc_ffi!(imu_get_pitch()))
     }
 
-    fn yaw(&self) -> ImuYaw {
-        ImuYaw::new(AngleRadians::from_radians(call_vesc_ffi!(imu_get_yaw())))
+    fn yaw(&self) -> AngleRadians {
+        AngleRadians::from_radians(call_vesc_ffi!(imu_get_yaw()))
     }
 
     fn angular_rate(&self) -> ImuAngularRate {
@@ -1006,8 +1006,8 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn set_yaw(&self, yaw: ImuYaw) {
-        unsafe { crate::ffi::imu_set_yaw(yaw.angle().as_degrees()) };
+    fn set_yaw(&self, yaw: AngleRadians) {
+        unsafe { crate::ffi::imu_set_yaw(yaw.as_degrees()) };
     }
 }
 
@@ -1025,12 +1025,12 @@ mod private {
 pub trait Imu: private::Imu {
     /// Return whether firmware IMU startup has completed.
     fn is_ready(&self) -> bool;
-    /// Return the current typed roll angle.
-    fn roll(&self) -> ImuRoll;
-    /// Return the current typed pitch angle.
-    fn pitch(&self) -> ImuPitch;
-    /// Return the current typed yaw angle.
-    fn yaw(&self) -> ImuYaw;
+    /// Return the current roll angle in radians.
+    fn roll(&self) -> AngleRadians;
+    /// Return the current pitch angle in radians.
+    fn pitch(&self) -> AngleRadians;
+    /// Return the current yaw angle in radians.
+    fn yaw(&self) -> AngleRadians;
     /// Return one copied firmware roll/pitch/yaw snapshot.
     fn rpy(&self) -> ImuAttitude;
     /// Run firmware calibration and copy its owned result.
@@ -1050,7 +1050,7 @@ pub trait Imu: private::Imu {
     /// Derotate a caller-provided acceleration vector into the firmware frame.
     fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration;
     /// Set the firmware estimator yaw reference.
-    fn set_yaw(&self, yaw: ImuYaw);
+    fn set_yaw(&self, yaw: AngleRadians);
     /// Return derotated firmware gyro axes in degrees/sec.
     fn derotated_angular_rate(&self) -> ImuAngularRate;
 }
@@ -1067,18 +1067,18 @@ impl<B: ImuBindings> ImuApi<B> {
         self.bindings.is_ready()
     }
 
-    /// Return firmware IMU roll.
-    pub fn roll(&self) -> ImuRoll {
+    /// Return firmware IMU roll in radians.
+    pub fn roll(&self) -> AngleRadians {
         self.bindings.roll()
     }
 
-    /// Return firmware IMU pitch.
-    pub fn pitch(&self) -> ImuPitch {
+    /// Return firmware IMU pitch in radians.
+    pub fn pitch(&self) -> AngleRadians {
         self.bindings.pitch()
     }
 
-    /// Return firmware IMU yaw.
-    pub fn yaw(&self) -> ImuYaw {
+    /// Return firmware IMU yaw in radians.
+    pub fn yaw(&self) -> AngleRadians {
         self.bindings.yaw()
     }
 
@@ -1128,7 +1128,7 @@ impl<B: ImuBindings> ImuApi<B> {
     }
 
     /// Set the firmware estimator yaw reference.
-    pub fn set_yaw(&self, yaw: ImuYaw) {
+    pub fn set_yaw(&self, yaw: AngleRadians) {
         self.bindings.set_yaw(yaw);
     }
 
@@ -1147,15 +1147,15 @@ impl<B: ImuBindings> Imu for ImuApi<B> {
         self.is_ready()
     }
 
-    fn roll(&self) -> ImuRoll {
+    fn roll(&self) -> AngleRadians {
         self.roll()
     }
 
-    fn pitch(&self) -> ImuPitch {
+    fn pitch(&self) -> AngleRadians {
         self.pitch()
     }
 
-    fn yaw(&self) -> ImuYaw {
+    fn yaw(&self) -> AngleRadians {
         self.yaw()
     }
 
@@ -1195,7 +1195,7 @@ impl<B: ImuBindings> Imu for ImuApi<B> {
         self.derotate_acceleration(input)
     }
 
-    fn set_yaw(&self, yaw: ImuYaw) {
+    fn set_yaw(&self, yaw: AngleRadians) {
         self.set_yaw(yaw);
     }
 

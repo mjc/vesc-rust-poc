@@ -9,12 +9,12 @@ use crate::package::test_support::{
     imu_angular_rate, imu_pitch_rate, imu_roll_rate, imu_yaw_rate,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
+use vescpkg_rs::WireByte;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, DutyCycle,
     MotorCurrent, RateCurrentGain, Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
 };
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{ImuPitch, ImuRoll, ImuYaw, WireByte};
 
 fn output_alpha() -> f32 {
     let omega = 2.0 * core::f32::consts::PI * 25.0 / 500.0;
@@ -29,8 +29,8 @@ fn ready_at(pitch: AngleDegrees, roll: AngleDegrees) -> FloatOutBoyAllDataPayloa
     let base = payloads.base();
     let attitude = FloatOutBoyAllDataAttitude::new(
         base.attitude().balance_pitch(),
-        ImuRoll::new(AngleRadians::from(roll)),
-        ImuPitch::new(AngleRadians::from(pitch)),
+        AngleRadians::from(roll),
+        AngleRadians::from(pitch),
     );
     FloatOutBoyAllDataPayloads::from_groups(
         FloatOutBoyAllDataBasePayload::new(
@@ -121,10 +121,8 @@ fn refresh_imu_and_finish_flywheel_restore(
 }
 
 fn refresh_konami_at(state: &mut FloatOutBoyPackageState, pitch: AngleDegrees, ticks: u32) {
-    state.refresh_konami_runtime_state(
-        ImuPitch::new(AngleRadians::from(pitch)),
-        TimestampTicks::from_ticks(ticks),
-    );
+    state
+        .refresh_konami_runtime_state(AngleRadians::from(pitch), TimestampTicks::from_ticks(ticks));
 }
 
 fn set_duty_cycle(state: &mut FloatOutBoyPackageState, duty_cycle: DutyCycle) {
@@ -453,8 +451,8 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
             base.balance_current(),
             FloatOutBoyAllDataAttitude::new(
                 base.attitude().balance_pitch(),
-                ImuRoll::new(AngleRadians::ZERO),
-                ImuPitch::new(AngleRadians::ZERO),
+                AngleRadians::ZERO,
+                AngleRadians::ZERO,
             ),
             FloatOutBoyAllDataStatus::new(base.status().ride_state(), base.status().beep_reason()),
             base.footpad(),
@@ -517,20 +515,20 @@ fn flywheel_runtime_applies_calibrated_pitch_and_roll_offsets() {
         &flywheel_packet(&[0x81, 0, 0, 0, 0, 1]),
     ));
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(15.0)),
-        ImuPitch::new(AngleRadians::from_degrees(75.0)),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::from_degrees(15.0),
+        AngleRadians::from_degrees(75.0),
+        AngleRadians::ZERO,
     );
 
     state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(1));
 
     let attitude = state.all_data_payloads().base().attitude();
     assert!(
-        (AngleDegrees::from(attitude.pitch().angle()) - AngleDegrees::from_degrees(5.0)).abs()
+        (AngleDegrees::from(attitude.pitch()) - AngleDegrees::from_degrees(5.0)).abs()
             < AngleDegrees::from_degrees(0.001)
     );
     assert!(
-        (AngleDegrees::from(attitude.roll().angle()) - AngleDegrees::from_degrees(3.0)).abs()
+        (AngleDegrees::from(attitude.roll()) - AngleDegrees::from_degrees(3.0)).abs()
             < AngleDegrees::from_degrees(0.001)
     );
     assert!(
@@ -557,9 +555,9 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
         set_ride_state(&mut state, FloatOutBoyRunState::Running);
         set_footpad(&mut state, FloatOutBoyFootpadState::None);
         firmware.set_imu_attitude(
-            ImuRoll::new(AngleRadians::from_degrees(90.0)),
-            ImuPitch::new(AngleRadians::from_degrees(80.0)),
-            ImuYaw::new(AngleRadians::ZERO),
+            AngleRadians::from_degrees(90.0),
+            AngleRadians::from_degrees(80.0),
+            AngleRadians::ZERO,
         );
         firmware.set_imu_angular_rate(imu_angular_rate(
             imu_roll_rate(AngularVelocity::ZERO),
@@ -593,9 +591,9 @@ fn flywheel_applies_duty_pushback_without_exposing_pushback_status() {
     );
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::from_degrees(80.0)),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(80.0),
+        AngleRadians::ZERO,
     );
     let mut state = FloatOutBoyPackageState::new(ready_at(
         AngleDegrees::from_degrees(80.0),
@@ -958,9 +956,9 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     let firmware = FirmwareTest::new();
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::from_degrees(79.0)),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(79.0),
+        AngleRadians::ZERO,
     );
     firmware.set_imu_angular_rate(imu_angular_rate(
         imu_roll_rate(AngularVelocity::ZERO),
@@ -1033,9 +1031,9 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
         let firmware = FirmwareTest::new();
         firmware.set_imu_ready(true);
         firmware.set_imu_attitude(
-            ImuRoll::new(AngleRadians::ZERO),
-            ImuPitch::new(AngleRadians::from_degrees(80.0)),
-            ImuYaw::new(AngleRadians::ZERO),
+            AngleRadians::ZERO,
+            AngleRadians::from_degrees(80.0),
+            AngleRadians::ZERO,
         );
         let mut state = FloatOutBoyPackageState::new(ready_at(
             AngleDegrees::from_degrees(80.0),

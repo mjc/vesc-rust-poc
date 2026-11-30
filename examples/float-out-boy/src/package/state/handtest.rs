@@ -91,7 +91,7 @@ impl FloatOutBoyPackageState {
         if restore {
             let loaded =
                 vescpkg_rs::test_support::with_firmware_effects(super::load_persisted_config);
-            let now = vescpkg_rs::FirmwareClock::current_timestamp();
+            let now = vescpkg_rs::Firmware::new().clock().now();
             if self.commit_handtest_restore(&loaded, now) {
                 self.finish_config_eeprom_read();
                 let migration = vescpkg_rs::test_support::with_firmware_effects(

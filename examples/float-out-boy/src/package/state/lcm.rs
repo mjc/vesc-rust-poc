@@ -154,7 +154,7 @@ impl LcmState {
         let duty_or_pitch = if ride_state.run_state() == FloatOutBoyRunState::Running {
             (telemetry.duty_cycle().ratio().as_ratio().abs() * 100.0).clamp(0.0, 100.0) as u8
         } else if self.lights_off_when_lifted {
-            degrees(payloads.pitch().angle()).abs().min(255.0) as u8
+            degrees(payloads.pitch()).abs().min(255.0) as u8
         } else {
             0
         };

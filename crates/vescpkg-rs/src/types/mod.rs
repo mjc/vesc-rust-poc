@@ -51,17 +51,13 @@ pub use can::{
 };
 pub use config::{
     BatteryCellCount, BatteryCellCountError, BatteryChemistry, CanApplicationMode, CanBaudRate,
-    CustomConfigAngleCurrentGainField, CustomConfigAngleField, CustomConfigAngularVelocityField,
     CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigFrequencyField, CustomConfigImage, CustomConfigIntegralCurrentGainField,
-    CustomConfigMahonyPitchGainField, CustomConfigMahonyRollGainField,
-    CustomConfigMotorCurrentField, CustomConfigPidScaleField, CustomConfigRateCurrentGainField,
-    CustomConfigRatioField, CustomConfigResetField, CustomConfigSampleRateField,
-    CustomConfigScaledVoltageField, CustomConfigSecondsField, CustomConfigVoltageField,
-    CustomConfigWireByteField, FocMotorFluxLinkage, FocMotorInductance, FocMotorResistance,
-    GearRatio, GearRatioError, ImuAhrsMode, MotorPoleCount, MotorPoleCountError, ShutdownMode,
-    WheelDiameter, WireByte,
+    CustomConfigImage, CustomConfigResetField, CustomConfigSampleRateField,
+    CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
+    CustomConfigWireByteField, CustomConfigWritableField, FocMotorFluxLinkage, FocMotorInductance,
+    FocMotorResistance, GearRatio, GearRatioError, ImuAhrsMode, MotorPoleCount,
+    MotorPoleCountError, ShutdownMode, WheelDiameter, WireByte,
 };
 pub use control::{
     AngleCurrentGain, IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, PidScale,
@@ -73,8 +69,8 @@ pub use imu::{
     ImuAngularRate, ImuAngularRateOffset, ImuAngularRatePitch, ImuAngularRateRoll,
     ImuAngularRateYaw, ImuAttitude, ImuMadgwickBeta, ImuMagneticField, ImuMagneticFieldX,
     ImuMagneticFieldY, ImuMagneticFieldZ, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
-    ImuOrientation, ImuPitch, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
-    ImuQuaternionZ, ImuReadSample, ImuRoll, ImuSamplePeriod, ImuSampleRate, ImuYaw,
+    ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
+    ImuReadSample, ImuSamplePeriod, ImuSampleRate,
 };
 pub use io::{
     BaudRate, BaudRateError, PacketLength, PacketLengthError, ThreadPriority, ThreadPriorityError,

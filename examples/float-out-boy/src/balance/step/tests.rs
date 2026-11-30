@@ -30,8 +30,8 @@ fn setpoint(angle: AngleDegrees) -> FloatOutBoyRealtimeRuntimeSetpoint {
     FloatOutBoyRealtimeRuntimeSetpoint::new(angle)
 }
 
-fn roll(angle: AngleRadians) -> ImuRoll {
-    ImuRoll::new(angle)
+fn roll(angle: AngleRadians) -> AngleRadians {
+    angle
 }
 
 fn base_config() -> LoopConfig {

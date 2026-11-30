@@ -13,8 +13,8 @@ use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 
 #[cfg(test)]
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, ElectricalSpeed, ImuRoll,
-    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
+    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
+    MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
 };
 
 impl LoopState {

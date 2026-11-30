@@ -376,12 +376,12 @@ impl FirmwareTest {
         crate::test_ffi::set_imu_calibration_valid(valid);
     }
 
-    /// Configure the typed firmware IMU attitude.
+    /// Configure the typed firmware IMU attitude in radians.
     pub fn set_imu_attitude(
         &self,
-        roll: crate::ImuRoll,
-        pitch: crate::ImuPitch,
-        yaw: crate::ImuYaw,
+        roll: crate::AngleRadians,
+        pitch: crate::AngleRadians,
+        yaw: crate::AngleRadians,
     ) {
         crate::test_ffi::set_imu_attitude(roll, pitch, yaw);
     }

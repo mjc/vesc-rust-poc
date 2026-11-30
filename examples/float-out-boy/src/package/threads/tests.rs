@@ -35,9 +35,9 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     telemetry.terminate_threads_after_checks(2);
     let threads = telemetry.threads();
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.9)),
-        ImuPitch::new(AngleRadians::from_radians(14.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.9),
+        AngleRadians::from_radians(14.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
@@ -58,11 +58,11 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     );
     assert_eq!(
         payloads.base().attitude().roll(),
-        ImuRoll::new(AngleRadians::from_radians(0.9)),
+        AngleRadians::from_radians(0.9),
     );
     assert_eq!(
         payloads.base().attitude().pitch(),
-        ImuPitch::new(AngleRadians::from_radians(14.0)),
+        AngleRadians::from_radians(14.0),
     );
     assert_eq!(telemetry.thread_termination_check_count(), 2);
     assert_eq!(telemetry.thread_sleep_count(), 1);

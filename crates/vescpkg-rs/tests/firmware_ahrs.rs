@@ -59,8 +59,8 @@ fn firmware_ahrs_copies_initialized_and_updated_state() {
         .unwrap();
     assert!(updated.initial_update_done());
     assert_eq!(f32::from(updated.orientation().quaternion().w()), 0.9);
-    assert_eq!(updated.attitude().pitch().angle().as_radians(), 0.2);
-    assert_eq!(ahrs.attitude().roll().angle().as_radians(), 0.1);
+    assert_eq!(updated.attitude().pitch().as_radians(), 0.2);
+    assert_eq!(ahrs.attitude().roll().as_radians(), 0.1);
 
     let mahony = ahrs.update_mahony(sample(0.5)).unwrap();
     assert!((mahony.integral_feedback().roll().as_radians_per_second() - 0.5).abs() < 1e-5);

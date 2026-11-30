@@ -77,9 +77,9 @@ fn configure_ready_imu(firmware: &FirmwareTest, roll: AngleRadians) {
     // pitch/roll sample while leaving yaw at zero.
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        ImuRoll::new(roll),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        roll,
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
 }
 
