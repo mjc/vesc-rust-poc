@@ -13,11 +13,11 @@ use core::sync::atomic::{
 };
 
 use crate::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, DCurrent, DirectionalMotorCurrent,
-    DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate, ImuOrientation, ImuPitch, ImuRoll,
-    ImuYaw, InputCurrent, InputCurrentLimit, InputVoltage, MosfetTemperature, MotorCurrentLimit,
-    MotorTemperature, OdometerMeters, TotalMotorCurrent, TripDistance, VehicleSpeed,
-    WattHoursCharged, WattHoursDischarged, WattHoursRemaining,
+    AmpHoursCharged, AmpHoursDischarged, AngleRadians, BatteryLevel, DCurrent,
+    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate,
+    ImuOrientation, InputCurrent, InputCurrentLimit, InputVoltage, MosfetTemperature,
+    MotorCurrentLimit, MotorTemperature, OdometerMeters, TotalMotorCurrent, TripDistance,
+    VehicleSpeed, WattHoursCharged, WattHoursDischarged, WattHoursRemaining,
 };
 use vescpkg_rs_sys::raw::{
     AttitudeInfo, CanStatusMsg, CanStatusMsg2, CanStatusMsg3, CanStatusMsg4, CanStatusMsg5,
@@ -333,6 +333,9 @@ static SEMAPHORE_SIGNAL_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SEMAPHORE_RESET_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SEMAPHORE_FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SHUTDOWN_DISABLE_SUPPORTED: AtomicBool = AtomicBool::new(true);
+static PRESENCE_OVERRIDE_SET: AtomicBool = AtomicBool::new(false);
+static PRESENCE_OVERRIDE_BITS: [AtomicU64; vescpkg_rs_sys::VescIfPresence::WORD_COUNT] =
+    [const { AtomicU64::new(0) }; vescpkg_rs_sys::VescIfPresence::WORD_COUNT];
 static SHUTDOWN_DISABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct MotorOutputState {
@@ -559,6 +562,10 @@ fn reset_storage_and_sync() {
     SEMAPHORE_TIMEOUT_FAILURE.store(false, Ordering::Relaxed);
     SHUTDOWN_DISABLE_SUPPORTED.store(true, Ordering::Relaxed);
     SHUTDOWN_DISABLED.store(false, Ordering::Relaxed);
+    PRESENCE_OVERRIDE_SET.store(false, Ordering::Relaxed);
+    for word in &PRESENCE_OVERRIDE_BITS {
+        word.store(0, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn copy_last_log(output: &mut [u8]) -> usize {
@@ -1419,6 +1426,143 @@ pub(crate) fn set_nvm_available(available: bool) {
     NVM_AVAILABLE.store(available, Ordering::Relaxed);
 }
 
+pub(crate) fn set_presence(presence: vescpkg_rs_sys::VescIfPresence) {
+    for (slot, word) in PRESENCE_OVERRIDE_BITS.iter().zip(presence.into_bits()) {
+        slot.store(word, Ordering::Relaxed);
+    }
+    PRESENCE_OVERRIDE_SET.store(true, Ordering::Release);
+}
+
+const CAN_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 14] = [
+    vescpkg_rs_sys::VescIfAbi::CAN_TRANSMIT_SID,
+    vescpkg_rs_sys::VescIfAbi::CAN_TRANSMIT_EID,
+    vescpkg_rs_sys::VescIfAbi::CAN_PING,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_SID_CB,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_EID_CB,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_REL,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_DUTY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_RPM,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_POS,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_REL_OFF_DELAY,
+];
+const NVM_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 3] = [
+    vescpkg_rs_sys::VescIfAbi::READ_NVM,
+    vescpkg_rs_sys::VescIfAbi::WRITE_NVM,
+    vescpkg_rs_sys::VescIfAbi::WIPE_NVM,
+];
+const AUDIO_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 5] = [
+    vescpkg_rs_sys::VescIfAbi::FOC_BEEP,
+    vescpkg_rs_sys::VescIfAbi::FOC_PLAY_TONE,
+    vescpkg_rs_sys::VescIfAbi::FOC_PLAY_AUDIO_SAMPLES,
+    vescpkg_rs_sys::VescIfAbi::FOC_SET_AUDIO_SAMPLE_TABLE,
+    vescpkg_rs_sys::VescIfAbi::FOC_GET_AUDIO_SAMPLE_TABLE,
+];
+const OPEN_LOOP_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 4] = [
+    vescpkg_rs_sys::VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
+    vescpkg_rs_sys::VescIfAbi::FOC_SET_OPENLOOP_PHASE,
+    vescpkg_rs_sys::VescIfAbi::FOC_SET_OPENLOOP_DUTY,
+    vescpkg_rs_sys::VescIfAbi::FOC_SET_OPENLOOP_DUTY_PHASE,
+];
+const UART_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 3] = [
+    vescpkg_rs_sys::VescIfAbi::UART_START,
+    vescpkg_rs_sys::VescIfAbi::UART_READ,
+    vescpkg_rs_sys::VescIfAbi::UART_WRITE,
+];
+const COMMAND_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 2] = [
+    vescpkg_rs_sys::VescIfAbi::COMMANDS_PROCESS_PACKET,
+    vescpkg_rs_sys::VescIfAbi::COMMANDS_UNREGISTER_REPLY_FUNC,
+];
+
+pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
+    use vescpkg_rs_sys::{VescIfAbi, VescIfPresence, VescIfSlot};
+
+    if PRESENCE_OVERRIDE_SET.load(Ordering::Acquire) {
+        let mut bits = [0_u64; VescIfPresence::WORD_COUNT];
+        for (dst, src) in bits.iter_mut().zip(&PRESENCE_OVERRIDE_BITS) {
+            *dst = src.load(Ordering::Relaxed);
+        }
+        return VescIfPresence::from_bits(bits);
+    }
+
+    let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let gated_slots: [(bool, &[VescIfSlot]); 17] = [
+        (CAN_AVAILABLE.load(Ordering::Relaxed), &CAN_PRESENCE_SLOTS),
+        (
+            NVM_SUPPORTED.load(Ordering::Relaxed) && NVM_AVAILABLE.load(Ordering::Relaxed),
+            &NVM_PRESENCE_SLOTS,
+        ),
+        (
+            FOC_AUDIO_AVAILABLE.load(Ordering::Relaxed),
+            &AUDIO_PRESENCE_SLOTS,
+        ),
+        (
+            FOC_AUDIO_STOP_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::FOC_STOP_AUDIO],
+        ),
+        (
+            FOC_OPEN_LOOP_AVAILABLE.load(Ordering::Relaxed),
+            &OPEN_LOOP_PRESENCE_SLOTS,
+        ),
+        (
+            FOC_FW_OVERRIDE_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::FOC_SET_FW_OVERRIDE],
+        ),
+        (UART_AVAILABLE.load(Ordering::Relaxed), &UART_PRESENCE_SLOTS),
+        (
+            REMOTE_SUPPORTED.load(Ordering::Relaxed),
+            &[VescIfAbi::GET_REMOTE_STATE],
+        ),
+        (
+            PPM_SUPPORTED.load(Ordering::Relaxed) && PPM_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::GET_PPM],
+        ),
+        (
+            PPM_SUPPORTED.load(Ordering::Relaxed) && PPM_AGE_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::GET_PPM_AGE],
+        ),
+        (
+            OUTPUT_DISABLED_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::APP_IS_OUTPUT_DISABLED],
+        ),
+        (
+            BACKUP_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::STORE_BACKUP_DATA],
+        ),
+        (
+            SHUTDOWN_DISABLE_SUPPORTED.load(Ordering::Relaxed),
+            &[VescIfAbi::SHUTDOWN_DISABLE],
+        ),
+        (
+            COMMANDS_AVAILABLE.load(Ordering::Relaxed),
+            &COMMAND_PRESENCE_SLOTS,
+        ),
+        (
+            ENCODER_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::ENCODER_SET_CUSTOM_CALLBACKS],
+        ),
+        (
+            PWM_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::MC_SET_PWM_CALLBACK],
+        ),
+        (
+            GNSS_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::MC_GNSS],
+        ),
+    ];
+    for (available, slots) in gated_slots {
+        if !available {
+            for slot in slots {
+                words[slot.slot_index()] = 0;
+            }
+        }
+    }
+    VescIfPresence::from_words(&words)
+}
+
 pub(crate) fn set_imu_startup_done(done: bool) {
     IMU_STARTUP_DONE.store(done, Ordering::Relaxed);
 }
@@ -1427,10 +1571,10 @@ pub(crate) fn set_imu_calibration_valid(valid: bool) {
     IMU_CALIBRATION_VALID.store(valid, Ordering::Relaxed);
 }
 
-pub(crate) fn set_imu_attitude(roll: ImuRoll, pitch: ImuPitch, yaw: ImuYaw) {
-    store(&IMU_ROLL, roll.angle().as_radians());
-    store(&IMU_PITCH, pitch.angle().as_radians());
-    store(&IMU_YAW, yaw.angle().as_radians());
+pub(crate) fn set_imu_attitude(roll: AngleRadians, pitch: AngleRadians, yaw: AngleRadians) {
+    store(&IMU_ROLL, roll.as_radians());
+    store(&IMU_PITCH, pitch.as_radians());
+    store(&IMU_YAW, yaw.as_radians());
 }
 
 pub(crate) fn set_imu_angular_rate(rate: ImuAngularRate) {
@@ -2432,3 +2576,35 @@ pub unsafe fn vesc_thread_set_priority(priority: i32) -> bool {
         true
     })
 }
+
+pub unsafe fn lbm_add_extension(
+    _name: *const c_char,
+    _handler: vescpkg_rs_sys::ExtensionHandler,
+) -> bool {
+    true
+}
+
+pub unsafe fn vesc_set_app_data_handler(_handler: vescpkg_rs_sys::AppDataHandler) -> bool {
+    true
+}
+
+pub unsafe fn vesc_clear_app_data_handler() {}
+
+pub unsafe fn conf_custom_add_config(
+    _get_cfg: vescpkg_rs_sys::raw::CustomConfigGet,
+    _set_cfg: vescpkg_rs_sys::raw::CustomConfigSet,
+    _get_cfg_xml: vescpkg_rs_sys::raw::CustomConfigXml,
+) {
+}
+
+pub unsafe fn conf_custom_clear_configs() {}
+
+pub unsafe fn vesc_set_imu_read_callback(_handler: vescpkg_rs_sys::raw::ImuReadCallback) {}
+
+pub unsafe fn vesc_clear_imu_read_callback() {}
+
+pub unsafe fn vesc_get_arg(_prog_addr: u32) -> *mut *mut c_void {
+    core::ptr::null_mut()
+}
+
+pub unsafe fn vesc_send_app_data(_data: *const u8, _len: u32) {}

@@ -812,43 +812,99 @@ impl CustomConfigResetField {
     }
 }
 
-// Float Out Boy's generated float16 fields store a signed big-endian integer and a
-// generated scale. C map: `third_party/float-out-boy/src/conf/buffer.c:182-210`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CustomConfigScaledField {
-    offset: CustomConfigOffset,
-    scale: f32,
+mod private {
+    pub trait Sealed {}
 }
 
-impl CustomConfigScaledField {
-    const fn new<const LEN: usize>(offset: usize, scale: f32) -> Self {
+/// Semantic value encoded as a scaled signed 16-bit big-endian custom-config field.
+///
+/// C map: Float Out Boy decodes generated float16 values in big-endian order
+/// at `third_party/float-out-boy/src/conf/buffer.c:182-210`.
+pub trait CustomConfigScaledValue: private::Sealed + Sized {
+    /// Decode a scaled wire value into this semantic type, rejecting invalid values.
+    fn decode_scaled(value: f32) -> Option<Self>;
+
+    /// Return the unscaled scalar before multiplying by the field scale factor.
+    fn encode_scaled(self) -> f32;
+}
+
+/// Generated scaled signed 16-bit custom-config field descriptor.
+///
+/// C map: Float Out Boy's generated float16 fields store a signed big-endian
+/// integer and a generated scale at
+/// `third_party/float-out-boy/src/conf/buffer.c:182-210`.
+pub struct CustomConfigScaledField<T> {
+    offset: CustomConfigOffset,
+    scale: f32,
+    _value: PhantomData<fn() -> T>,
+}
+
+impl<T> core::fmt::Debug for CustomConfigScaledField<T> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("CustomConfigScaledField")
+            .field("offset", &self.offset)
+            .field("scale", &self.scale)
+            .finish()
+    }
+}
+
+impl<T> Clone for CustomConfigScaledField<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for CustomConfigScaledField<T> {}
+
+impl<T> PartialEq for CustomConfigScaledField<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.offset == other.offset && self.scale == other.scale
+    }
+}
+
+impl<T> CustomConfigScaledField<T> {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __from_generated<const LEN: usize>(offset: usize, scale: f32) -> Self {
         if scale.is_finite() && scale > 0.0 {
             Self {
                 offset: generated_offset::<LEN>(offset, 2),
                 scale,
+                _value: PhantomData,
             }
         } else {
             Self {
                 offset: CustomConfigOffset::new(usize::MAX),
                 scale: 1.0,
+                _value: PhantomData,
             }
         }
     }
 
-    fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<f32> {
+    /// Decode the field directly into its semantic value.
+    #[must_use]
+    pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<T>
+    where
+        T: CustomConfigScaledValue,
+    {
         image
             .be_u16_at(self.offset.get())
-            .map(|value| f32::from(value.cast_signed()) / self.scale)
+            .and_then(|value| T::decode_scaled(f32::from(value.cast_signed()) / self.scale))
     }
 
-    fn write<const LEN: usize>(
+    /// Encode a semantic value into its generated scaled field.
+    pub fn write<const LEN: usize>(
         self,
         editor: &mut CustomConfigEditor<'_, LEN>,
-        value: f32,
-    ) -> Option<()> {
+        value: T,
+    ) -> Option<()>
+    where
+        T: CustomConfigScaledValue,
+    {
         editor.set_be_u16_at(
             self.offset.get(),
-            finite_rounded_i16(value * self.scale)?.cast_unsigned(),
+            finite_rounded_i16(value.encode_scaled() * self.scale)?.cast_unsigned(),
         )
     }
 }
@@ -918,36 +974,6 @@ fn truncated_f32_magnitude(value: f32) -> Option<u32> {
     let exponent = encoded_exponent.checked_sub(127)?;
     let significand = (bits & 0x7f_ffff) | (1 << 23);
     significand.checked_shr(23_u32.checked_sub(exponent)?)
-}
-
-macro_rules! semantic_scaled_config_field {
-    ($name:ident, $value:ty, $decode:expr, $encode:expr, $docs:literal) => {
-        #[doc = $docs]
-        #[derive(Debug, Clone, Copy, PartialEq)]
-        #[repr(transparent)]
-        pub struct $name(CustomConfigScaledField);
-
-        impl $name {
-            #[doc(hidden)]
-            pub const fn __from_generated<const LEN: usize>(offset: usize, scale: f32) -> Self {
-                Self(CustomConfigScaledField::new::<LEN>(offset, scale))
-            }
-
-            /// Decode the field directly into its semantic value.
-            pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<$value> {
-                self.0.read(image).map($decode)
-            }
-
-            /// Encode a semantic value into its generated scaled field.
-            pub fn write<const LEN: usize>(
-                self,
-                editor: &mut CustomConfigEditor<'_, LEN>,
-                value: $value,
-            ) -> Option<()> {
-                self.0.write(editor, ($encode)(value))
-            }
-        }
-    };
 }
 
 /// Define a package-local descriptor from generated custom-config metadata.
@@ -1069,118 +1095,61 @@ macro_rules! generated_custom_config_image_fields {
     };
 }
 
-semantic_scaled_config_field!(
-    CustomConfigMotorCurrentField,
-    crate::MotorCurrent,
-    |value| crate::MotorCurrent::new(crate::Current::from_amps(value)),
-    |value: crate::MotorCurrent| value.current().as_amps(),
-    "Generated scaled motor-current field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigAngleField,
-    crate::AngleDegrees,
-    crate::AngleDegrees::from_degrees,
-    crate::AngleDegrees::as_degrees,
-    "Generated scaled angle field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigAngularVelocityField,
-    crate::AngularVelocity,
-    crate::AngularVelocity::from_degrees_per_second,
-    crate::AngularVelocity::as_degrees_per_second,
-    "Generated scaled angular-velocity field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigSecondsField,
-    crate::VescSeconds,
-    crate::VescSeconds::from_seconds,
-    crate::VescSeconds::as_seconds,
-    "Generated scaled-seconds field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigScaledVoltageField,
-    crate::Voltage,
-    crate::Voltage::from_volts,
-    crate::Voltage::as_volts,
-    "Generated scaled-voltage field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigFrequencyField,
-    crate::Frequency,
-    crate::Frequency::from_hertz,
-    crate::Frequency::as_hertz,
-    "Generated scaled-frequency field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigMahonyPitchGainField,
-    crate::MahonyPitchGain,
-    crate::MahonyPitchGain::new,
-    crate::MahonyPitchGain::value,
-    "Generated Mahony pitch-gain field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigMahonyRollGainField,
-    crate::MahonyRollGain,
-    crate::MahonyRollGain::new,
-    crate::MahonyRollGain::value,
-    "Generated Mahony roll-gain field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigAngleCurrentGainField,
-    crate::AngleCurrentGain,
-    crate::AngleCurrentGain::new,
-    crate::AngleCurrentGain::as_amps_per_degree,
-    "Generated angle-current-gain field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigRateCurrentGainField,
-    crate::RateCurrentGain,
-    crate::RateCurrentGain::new,
-    crate::RateCurrentGain::as_amps_per_degree_per_second,
-    "Generated rate-current-gain field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigIntegralCurrentGainField,
-    crate::IntegralCurrentGain,
-    crate::IntegralCurrentGain::new,
-    crate::IntegralCurrentGain::as_amps_per_degree_per_tick,
-    "Generated integral-current-gain field descriptor."
-);
-semantic_scaled_config_field!(
-    CustomConfigPidScaleField,
-    crate::PidScale,
-    crate::PidScale::new,
-    crate::PidScale::value,
-    "Generated PID-scale field descriptor."
-);
+macro_rules! impl_scaled_config_value {
+    ($($value:ty => ($decode:expr, $encode:expr);)*) => {$(
+        impl private::Sealed for $value {}
 
-/// Generated unsigned-ratio field descriptor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(transparent)]
-pub struct CustomConfigRatioField(CustomConfigScaledField);
+        impl CustomConfigScaledValue for $value {
+            fn decode_scaled(value: f32) -> Option<Self> {
+                ($decode)(value)
+            }
 
-impl CustomConfigRatioField {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __from_generated<const LEN: usize>(offset: usize, scale: f32) -> Self {
-        Self(CustomConfigScaledField::new::<LEN>(offset, scale))
-    }
+            fn encode_scaled(self) -> f32 {
+                ($encode)(self)
+            }
+        }
+    )*};
+}
 
-    /// Decode the field directly into an unsigned ratio.
-    #[must_use]
-    pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<crate::Ratio> {
-        self.0
-            .read(image)
-            .and_then(|value| crate::Ratio::from_ratio(value).ok())
-    }
+impl_scaled_config_value! {
+    crate::MotorCurrent => (
+        |value| Some(Self::new(crate::Current::from_amps(value))),
+        |value: Self| value.current().as_amps()
+    );
+    crate::AngleDegrees => (|value| Some(Self::from_degrees(value)), Self::as_degrees);
+    crate::AngularVelocity => (
+        |value| Some(Self::from_degrees_per_second(value)),
+        Self::as_degrees_per_second
+    );
+    crate::VescSeconds => (|value| Some(Self::from_seconds(value)), Self::as_seconds);
+    crate::Voltage => (|value| Some(Self::from_volts(value)), Self::as_volts);
+    crate::Frequency => (|value| Some(Self::from_hertz(value)), Self::as_hertz);
+    crate::MahonyPitchGain => (|value| Some(Self::new(value)), Self::value);
+    crate::MahonyRollGain => (|value| Some(Self::new(value)), Self::value);
+    crate::AngleCurrentGain => (|value| Some(Self::new(value)), Self::as_amps_per_degree);
+    crate::RateCurrentGain => (
+        |value| Some(Self::new(value)),
+        Self::as_amps_per_degree_per_second
+    );
+    crate::IntegralCurrentGain => (
+        |value| Some(Self::new(value)),
+        Self::as_amps_per_degree_per_tick
+    );
+    crate::PidScale => (|value| Some(Self::new(value)), Self::value);
+    crate::Ratio => (|value| Self::from_ratio(value).ok(), Self::as_ratio);
+}
 
-    /// Encode an unsigned ratio into its generated scaled field.
-    pub fn write<const LEN: usize>(
+impl<const LEN: usize, T: CustomConfigScaledValue> CustomConfigWritableField<LEN>
+    for CustomConfigScaledField<T>
+{
+    type Value = T;
+
+    fn write_field(
         self,
         editor: &mut CustomConfigEditor<'_, LEN>,
-        value: crate::Ratio,
+        value: Self::Value,
     ) -> Option<()> {
-        self.0.write(editor, value.as_ratio())
+        self.write(editor, value)
     }
 }
 
@@ -1207,19 +1176,6 @@ writable_config_fields! {
     CustomConfigSampleRateField => crate::SampleRate;
     CustomConfigFlagField => bool;
     CustomConfigWireByteField => WireByte;
-    CustomConfigMotorCurrentField => crate::MotorCurrent;
-    CustomConfigAngleField => crate::AngleDegrees;
-    CustomConfigAngularVelocityField => crate::AngularVelocity;
-    CustomConfigSecondsField => crate::VescSeconds;
-    CustomConfigScaledVoltageField => crate::Voltage;
-    CustomConfigFrequencyField => crate::Frequency;
-    CustomConfigMahonyPitchGainField => crate::MahonyPitchGain;
-    CustomConfigMahonyRollGainField => crate::MahonyRollGain;
-    CustomConfigAngleCurrentGainField => crate::AngleCurrentGain;
-    CustomConfigRateCurrentGainField => crate::RateCurrentGain;
-    CustomConfigIntegralCurrentGainField => crate::IntegralCurrentGain;
-    CustomConfigPidScaleField => crate::PidScale;
-    CustomConfigRatioField => crate::Ratio;
 }
 
 /// Gear reduction ratio configured for speed/distance calculations.
@@ -1312,14 +1268,9 @@ unit_type!(
 #[cfg(test)]
 mod tests {
     use super::{
-        CustomConfigAngleCurrentGainField, CustomConfigAngleField,
-        CustomConfigAngularVelocityField, CustomConfigCursor, CustomConfigDurationField,
-        CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-        CustomConfigFrequencyField, CustomConfigImage, CustomConfigIntegralCurrentGainField,
-        CustomConfigMahonyPitchGainField, CustomConfigMahonyRollGainField,
-        CustomConfigMotorCurrentField, CustomConfigPidScaleField, CustomConfigRateCurrentGainField,
-        CustomConfigRatioField, CustomConfigResetField, CustomConfigSampleRateField,
-        CustomConfigScaledVoltageField, CustomConfigSecondsField, CustomConfigVoltageField,
+        CustomConfigCursor, CustomConfigDurationField, CustomConfigElectricalSpeedField,
+        CustomConfigEnumField, CustomConfigFlagField, CustomConfigImage, CustomConfigResetField,
+        CustomConfigSampleRateField, CustomConfigScaledField, CustomConfigVoltageField,
         CustomConfigWireByteField, WireByte, finite_i16, finite_u16,
     };
     use crate::{ElectricalSpeed, Frequency, Rpm, SampleRate, VescSeconds, Voltage};
@@ -1332,7 +1283,7 @@ mod tests {
         len: 3;
         fields {
             ENABLED_FIELD: CustomConfigFlagField => enabled -> bool, offset: 0;
-            ANGLE_FIELD: CustomConfigAngleField => angle -> crate::AngleDegrees,
+            ANGLE_FIELD: CustomConfigScaledField<crate::AngleDegrees> => angle -> crate::AngleDegrees,
                 offset: 1, scale: 10.0;
         }
     }
@@ -1352,7 +1303,7 @@ mod tests {
             len: 3;
             visibility: pub(super),
             ENABLED_FIELD: CustomConfigFlagField => enabled -> bool, offset: 0;
-            ANGLE_FIELD: CustomConfigAngleField => angle -> crate::AngleDegrees,
+            ANGLE_FIELD: CustomConfigScaledField<crate::AngleDegrees> => angle -> crate::AngleDegrees,
                 offset: 1, scale: 10.0;
             #[cfg(test)]
             BYTE_FIELD: CustomConfigWireByteField => byte -> u8, offset: 2,
@@ -1455,7 +1406,7 @@ mod tests {
     #[test]
     fn scaled_frequency_field_round_trips_hertz() {
         let field = crate::generated_custom_config_field!(
-            CustomConfigFrequencyField,
+            CustomConfigScaledField<Frequency>,
             len: 2,
             offset: 0,
             scale: 100.0
@@ -1564,9 +1515,9 @@ mod tests {
     #[test]
     fn scaled_fields_decode_and_encode_semantic_values() {
         macro_rules! field {
-            ($field:ty) => {
+            ($value:ty) => {
                 crate::generated_custom_config_field!(
-                    $field,
+                    CustomConfigScaledField<$value>,
                     len: 2,
                     offset: 0,
                     scale: 10.0
@@ -1577,63 +1528,62 @@ mod tests {
         let mut image = CustomConfigImage::new([0x00, 0x7b]);
 
         assert_eq!(
-            field!(CustomConfigMotorCurrentField).read(&image),
+            field!(crate::MotorCurrent).read(&image),
             Some(crate::MotorCurrent::new(crate::Current::from_amps(12.3)))
         );
         assert_eq!(
-            field!(CustomConfigAngleField).read(&image),
+            field!(crate::AngleDegrees).read(&image),
             Some(crate::AngleDegrees::from_degrees(12.3))
         );
         assert_eq!(
-            field!(CustomConfigAngularVelocityField).read(&image),
+            field!(crate::AngularVelocity).read(&image),
             Some(crate::AngularVelocity::from_degrees_per_second(12.3))
         );
         assert_eq!(
-            field!(CustomConfigSecondsField).read(&image),
+            field!(crate::VescSeconds).read(&image),
             Some(crate::VescSeconds::from_seconds(12.3))
         );
         assert_eq!(
-            field!(CustomConfigScaledVoltageField).read(&image),
+            field!(crate::Voltage).read(&image),
             Some(crate::Voltage::from_volts(12.3))
         );
         assert_eq!(
-            field!(CustomConfigMahonyPitchGainField).read(&image),
+            field!(crate::MahonyPitchGain).read(&image),
             Some(crate::MahonyPitchGain::new(12.3))
         );
         assert_eq!(
-            field!(CustomConfigMahonyRollGainField).read(&image),
+            field!(crate::MahonyRollGain).read(&image),
             Some(crate::MahonyRollGain::new(12.3))
         );
         assert_eq!(
-            field!(CustomConfigAngleCurrentGainField).read(&image),
+            field!(crate::AngleCurrentGain).read(&image),
             Some(crate::AngleCurrentGain::new(12.3))
         );
         assert_eq!(
-            field!(CustomConfigRateCurrentGainField).read(&image),
+            field!(crate::RateCurrentGain).read(&image),
             Some(crate::RateCurrentGain::new(12.3))
         );
         assert_eq!(
-            field!(CustomConfigIntegralCurrentGainField).read(&image),
+            field!(crate::IntegralCurrentGain).read(&image),
             Some(crate::IntegralCurrentGain::new(12.3))
         );
         assert_eq!(
-            field!(CustomConfigPidScaleField).read(&image),
+            field!(crate::PidScale).read(&image),
             Some(crate::PidScale::new(12.3))
         );
 
         image = CustomConfigImage::new([0x00, 0x08]);
         assert_eq!(
-            field!(CustomConfigRatioField).read(&image),
+            field!(crate::Ratio).read(&image),
             Some(crate::Ratio::from_ratio_const(0.8))
         );
         assert_eq!(
-            field!(CustomConfigRatioField)
-                .write(&mut image.editor(), crate::Ratio::from_ratio_const(0.5),),
+            field!(crate::Ratio).write(&mut image.editor(), crate::Ratio::from_ratio_const(0.5)),
             Some(())
         );
         assert_eq!(image.as_bytes(), &[0x00, 0x05]);
 
-        field!(CustomConfigAngleField)
+        field!(crate::AngleDegrees)
             .write(&mut image.editor(), crate::AngleDegrees::from_degrees(-4.2))
             .expect("valid generated field");
         assert_eq!(image.as_bytes(), &[0xff, 0xd6]);
@@ -1674,7 +1624,7 @@ mod tests {
         );
         assert!(
             crate::generated_custom_config_field!(
-                CustomConfigAngleField,
+                CustomConfigScaledField<crate::AngleDegrees>,
                 len: 2,
                 offset: 0,
                 scale: 10.0

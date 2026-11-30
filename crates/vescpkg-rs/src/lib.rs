@@ -138,6 +138,8 @@ pub mod test_support;
 pub(crate) mod ffi {
     #[cfg(any(test, not(feature = "test-support")))]
     pub use vescpkg_rs_sys::raw::printf_data;
+    #[cfg(all(not(test), target_arch = "arm"))]
+    pub use vescpkg_rs_sys::raw::vesc_if_presence;
     pub use vescpkg_rs_sys::raw::{
         CustomConfigGet, CustomConfigSet, CustomConfigXml, ImuReadCallback,
     };
@@ -158,10 +160,7 @@ pub(crate) mod ffi {
     };
     #[allow(unused_imports)]
     pub use vescpkg_rs_sys::raw::{
-        conf_custom_add_config, conf_custom_clear_configs, lbm_add_extension, lbm_enc_sym_eerror,
-        lbm_enc_sym_nil, lbm_enc_sym_true, vesc_clear_app_data_handler,
-        vesc_clear_imu_read_callback, vesc_get_arg, vesc_malloc, vesc_send_app_data,
-        vesc_set_app_data_handler, vesc_set_imu_read_callback,
+        lbm_enc_sym_eerror, lbm_enc_sym_nil, lbm_enc_sym_true, vesc_malloc,
     };
     pub use vescpkg_rs_sys::{AppDataHandler, LibInfo, NativeImage};
 
@@ -183,21 +182,22 @@ pub(crate) mod ffi {
     pub use selected_ffi::{
         ahrs_get_pitch, ahrs_get_roll, ahrs_get_yaw, ahrs_init_attitude_info,
         ahrs_update_initial_orientation, ahrs_update_madgwick_imu, ahrs_update_mahony_imu,
-        commands_process_packet, commands_unregister_reply_func, encoder_set_custom_callbacks, f_b,
-        f_cons, f_float, f_i, f_i32, f_i64, f_lbm_array, f_sym, f_u32, f_u64, foc_beep,
-        foc_get_audio_sample_table, foc_get_id, foc_get_iq, foc_get_vd, foc_get_vq,
-        foc_play_audio_samples, foc_play_tone, foc_set_audio_sample_table, foc_set_fw_override,
-        foc_set_openloop_current, foc_set_openloop_duty, foc_set_openloop_duty_phase,
-        foc_set_openloop_phase, foc_stop_audio, foc_stop_audio_available, get_cfg_float,
-        get_cfg_int, gnss_snapshot, imu_derotate, imu_get_accel, imu_get_accel_derotated,
-        imu_get_calibration, imu_get_gyro, imu_get_gyro_derotated, imu_get_mag, imu_get_pitch,
-        imu_get_roll, imu_get_rpy, imu_get_yaw, imu_set_read_callback, imu_set_yaw,
-        imu_startup_done, lbm_block_ctx_from_extension, lbm_car, lbm_cdr, lbm_cons,
-        lbm_continue_eval, lbm_create_byte_array, lbm_dec_as_float, lbm_dec_as_i32, lbm_dec_as_u32,
-        lbm_dec_char, lbm_dec_str, lbm_dec_sym, lbm_enc_char, lbm_enc_float, lbm_enc_i,
-        lbm_enc_sym, lbm_enc_u32, lbm_eval_is_paused, lbm_finish_flatten, lbm_get_current_cid,
-        lbm_get_symbol_by_name, lbm_is_byte_array, lbm_is_char, lbm_is_cons, lbm_is_number,
-        lbm_is_symbol, lbm_list_destructive_reverse, lbm_pause_eval_with_gc, lbm_send_message,
+        commands_process_packet, commands_unregister_reply_func, conf_custom_add_config,
+        conf_custom_clear_configs, encoder_set_custom_callbacks, f_b, f_cons, f_float, f_i, f_i32,
+        f_i64, f_lbm_array, f_sym, f_u32, f_u64, foc_beep, foc_get_audio_sample_table, foc_get_id,
+        foc_get_iq, foc_get_vd, foc_get_vq, foc_play_audio_samples, foc_play_tone,
+        foc_set_audio_sample_table, foc_set_fw_override, foc_set_openloop_current,
+        foc_set_openloop_duty, foc_set_openloop_duty_phase, foc_set_openloop_phase, foc_stop_audio,
+        foc_stop_audio_available, get_cfg_float, get_cfg_int, gnss_snapshot, imu_derotate,
+        imu_get_accel, imu_get_accel_derotated, imu_get_calibration, imu_get_gyro,
+        imu_get_gyro_derotated, imu_get_mag, imu_get_pitch, imu_get_roll, imu_get_rpy, imu_get_yaw,
+        imu_set_read_callback, imu_set_yaw, imu_startup_done, lbm_add_extension,
+        lbm_block_ctx_from_extension, lbm_car, lbm_cdr, lbm_cons, lbm_continue_eval,
+        lbm_create_byte_array, lbm_dec_as_float, lbm_dec_as_i32, lbm_dec_as_u32, lbm_dec_char,
+        lbm_dec_str, lbm_dec_sym, lbm_enc_char, lbm_enc_float, lbm_enc_i, lbm_enc_sym, lbm_enc_u32,
+        lbm_eval_is_paused, lbm_finish_flatten, lbm_get_current_cid, lbm_get_symbol_by_name,
+        lbm_is_byte_array, lbm_is_char, lbm_is_cons, lbm_is_number, lbm_is_symbol,
+        lbm_list_destructive_reverse, lbm_pause_eval_with_gc, lbm_send_message,
         lbm_set_error_reason, lbm_start_flatten, lbm_unblock_ctx, lbm_unblock_ctx_unboxed,
         mc_dccal_done, mc_fault_to_string, mc_get_amp_hours, mc_get_amp_hours_charged,
         mc_get_battery_level, mc_get_distance, mc_get_distance_abs, mc_get_duty_cycle_now,
@@ -218,10 +218,12 @@ pub(crate) mod ffi {
         packet_process_byte, packet_reset, packet_send_packet, plot_add_graph, plot_init,
         plot_send_points, plot_set_graph, read_eeprom_word, read_nvm, set_cfg_float, set_cfg_int,
         shutdown_disable, store_cfg, store_eeprom_word, terminal_register_command_callback,
-        terminal_unregister_callback, uart_read, uart_start, uart_write, vesc_free,
+        terminal_unregister_callback, uart_read, uart_start, uart_write,
+        vesc_clear_app_data_handler, vesc_clear_imu_read_callback, vesc_free, vesc_get_arg,
         vesc_imu_get_quaternions, vesc_mutex_create, vesc_mutex_lock, vesc_mutex_unlock,
         vesc_request_terminate, vesc_sem_create, vesc_sem_reset, vesc_sem_signal, vesc_sem_wait,
-        vesc_sem_wait_to, vesc_should_terminate, vesc_sleep_us, vesc_spawn,
+        vesc_sem_wait_to, vesc_send_app_data, vesc_set_app_data_handler,
+        vesc_set_imu_read_callback, vesc_should_terminate, vesc_sleep_us, vesc_spawn,
         vesc_system_time_seconds, vesc_system_time_ticks, vesc_thread_set_priority,
         vesc_timer_seconds_elapsed_since, vesc_timer_time_now, vesc_timestamp_age_seconds,
         wipe_nvm, write_nvm,
@@ -252,10 +254,11 @@ pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount,
-    BatteryCellCountError, Charge, Current, Distance, DistancePerEnergy, Energy, EnergyPerDistance,
-    FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity,
-    OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
-    SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
+    BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
+    DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
+    Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio, Resistance,
+    Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
+    TimestampTicks, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -384,8 +387,6 @@ pub use types::*;
 /// Common package-author imports for code running inside the controller.
 #[allow(deprecated)]
 pub mod prelude {
-    #[cfg(feature = "alloc")]
-    pub use crate::OwnedPacketRegistration;
     pub use crate::types::*;
     pub use crate::units::{
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BoundedUnitError, Charge,
@@ -394,32 +395,56 @@ pub mod prelude {
         OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
         SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
     };
-    #[cfg(feature = "math")]
-    pub use crate::{Ahrs, Madgwick};
     pub use crate::{
-        AnalogPin, AppDataHandler, AppDataReplyError, CanBus, CanError, CanReceiverHandler,
-        CanReceiverId, CanRemoteMotor, CanStatus, CanStatusStore, CommandError,
-        CommandReplyHandler, Commands, ConfigBytes, ConfigXml, ControllerInput, CustomEeprom,
-        CustomEepromAddress, DigitalOutputLevel, DigitalPin, EepromError, EepromWord,
-        EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
+        AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,
+        AppDataPacket, AppDataReply, AppDataReplyError, BmsFaults, BmsMonitor, BmsSample,
+        BmsStartupGrace, BmsTemperature, BmsThresholds, CanBus, CanError, CanHardwareType,
+        CanReceiverCallback, CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanRemoteMotor,
+        CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5, CanStatus6, CanStatusStore,
+        CommandError, CommandReplyHandler, CommandReplyLease, Commands, ConfigBytes, ConfigXml,
+        ControllerInput, CustomEeprom, CustomEepromAddress, DataRecorder, DataRecorderFlags,
+        DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing, DeferredPersistence,
+        DigitalGpioLease, DigitalOutputLevel, DigitalPin, DirectionalCurrentLimits, EepromError,
+        EepromWord, EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
         ExtensionDescriptor, ExtensionName, ExtensionRegistration, Firmware, FirmwareAhrs,
         FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareCapabilities,
-        FirmwareClock, FirmwareEffects, FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting,
-        FirmwareLog, FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore, FirmwareSettings,
-        FirmwareStr, FirmwareThread, FirmwareThreads, FocAudio, FocAudioError, FocAudioSampleTable,
-        FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio, Imu, ImuReadCallback,
-        ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension,
-        LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError, LispList,
-        LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError, MotorOutput,
+        FirmwareClock, FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
+        FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FirmwareEffects,
+        FirmwareFaultHistory, FirmwareFaultRecord, FirmwareFloatSetting, FirmwareInputs,
+        FirmwareIntSetting, FirmwareLog, FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore,
+        FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads, FixedRateLoopTiming,
+        FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio, FocAudioError,
+        FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio, GpioError,
+        GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Imu,
+        ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
+        ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension, LispArgs, LispContextId,
+        LispFlatValue, LispFlatValueError, LispIntegerError, LispList, LispListError,
+        LispMessageError, LispProcess, LispSymbol, LispValue, LogError, MAX_APP_DATA_PAYLOAD_LEN,
+        MotorCommandError, MotorControl, MotorControlRunState, MotorKinematics, MotorOutput,
         MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmError, NvmOffset,
-        PackageStartError, PacketCodec, PacketError, PacketHandler, Plot, PlotError, PpmSnapshot,
-        PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, RemoteInput, RemoteInputSnapshot,
-        SemaphoreWaitOutcome, SettingsError, ShutdownInhibit, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatelessFirmwareThread, StatelessThreadContext, Terminal,
-        TerminalError, TerminalHandler, TerminalRegistration, ThreadContext, ThreadError,
-        ThreadName, ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot,
-        TimerInstant, TypedPwmCallbackLease, Uart, UartError, UartSession,
+        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
+        PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
+        PacketRegistration, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue, Plot,
+        PlotError, PpmSnapshot, PwmCallback, PwmCallbackError, PwmCallbackHandler,
+        PwmCallbackLease, RemoteInput, RemoteInputSnapshot, RingCursor, SampleRateTracker,
+        SampleRateTrackingPolicy, SemaphoreWaitOutcome, SettingsError, ShutdownInhibit,
+        SmoothAngle, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+        SmoothSetpointMultiplier, SmoothedAngleSlew, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatelessFirmwareThread,
+        StatelessThreadContext, Stm32AbiRevision, Terminal, TerminalArgs, TerminalError,
+        TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
+        ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot, TimerInstant,
+        TypedPwmCallbackLease, Uart, UartDuplexMode, UartError, UartSession, VescIfPresence,
+        WrappedAngleMotion, WrappingTimer, angle_step, current_limit_saturation, ema_alpha,
+        expire_timer_whole_seconds, haptic_strength_scale, register_imu_read_callback, slew_toward,
+        timer_older, timer_older_whole_seconds,
     };
+    #[cfg(feature = "math")]
+    pub use crate::{
+        Ahrs, AhrsParameterError, AxisMahony, BiquadLowPass, Madgwick, MotorKinematicsConfig,
+    };
+    #[cfg(feature = "alloc")]
+    pub use crate::{FallibleBox, OwnedPacketRegistration, VescAllocator};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.
@@ -448,10 +473,10 @@ mod tests {
         DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FocMotorFluxLinkage,
         FocMotorInductance, FocMotorResistance, GearRatio, GnssAccuracy, GnssHdop, GnssLatitude,
         GnssLongitude, GnssSpeed, HandbrakeRelative, ImuAcceleration, ImuAngularRate, ImuAttitude,
-        ImuOrientation, ImuPitch, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
-        ImuQuaternionZ, ImuRoll, ImuYaw, JoystickX, JoystickY, MechanicalSpeed, MotorCurrent,
-        MotorPoleCount, OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmAge, PpmInput, Pwm,
-        QVoltage, RemoteAge, SystemDuration, ThreadPriority, TimeoutDuration, TotalMotorCurrent,
+        ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
+        ImuQuaternionZ, JoystickX, JoystickY, MechanicalSpeed, MotorCurrent, MotorPoleCount,
+        OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmAge, PpmInput, Pwm, QVoltage,
+        RemoteAge, SystemDuration, ThreadPriority, TimeoutDuration, TotalMotorCurrent,
         TripDistance, VehicleSpeed, WattHoursDischarged, WheelDiameter,
     };
     use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
@@ -479,6 +504,19 @@ mod tests {
     fn package_author_prelude_exports_runtime_surface() {
         use crate::prelude::*;
 
+        struct DummyState;
+        static DUMMY_STATE: PackageStateStore<DummyState> = PackageStateStore::new();
+        impl PackageRuntimeState for DummyState {
+            fn runtime_store() -> &'static PackageStateStore<Self> {
+                &DUMMY_STATE
+            }
+        }
+        struct DummyPacketHandler;
+        impl PacketHandler for DummyPacketHandler {
+            fn send(_data: &[u8]) {}
+            fn process(_data: &[u8]) {}
+        }
+
         let switch = BrakeSwitch::Released;
         let _: Option<FirmwareInputs> = None;
         let _address = CustomEepromAddress::from_index(0);
@@ -498,6 +536,30 @@ mod tests {
         let _: Option<RemoteInputSnapshot> = None;
         let _: Option<ShutdownInhibit> = None;
         let _: Option<TimeoutSnapshot> = None;
+        let _: Option<FirmwareStr<'_>> = None;
+        let _: Option<UartDuplexMode> = None;
+        let _: Option<FirmwareCapabilities> = None;
+        let _: Option<FirmwareEffects> = None;
+        let _: Option<AppDataPacket<'_>> = None;
+        let _: Option<AppDataReply<'_>> = None;
+        let _: Option<fn(&mut StatefulCallbackContext<'_, DummyState>)> = None;
+        let _: Option<PackageStart> = None;
+        let _: Option<PackageStopDisposition> = None;
+        let _: Option<MotorControl> = None;
+        let _: Option<ParkingBrakeMode> = None;
+        let _: Option<WrappingTimer> = None;
+        let _: Option<FixedRateLoopTiming> = None;
+        let _: Option<GpioError> = None;
+        let _: Option<GpioMode> = None;
+        let _: Option<PwmCallback> = None;
+        let _: Option<fn(PacketRegistration<'_, DummyPacketHandler>)> = None;
+        let _: Option<DirectionalCurrentLimits<MotorCurrentLimit>> = None;
+        let _: Option<MotorCommandError> = None;
+        let _: Option<FirmwareFaultHistory<8>> = None;
+        let _: Option<BmsMonitor> = None;
+        let _: Option<DataRecorder<(), 8>> = None;
+        let _: Option<SampleRateTracker> = None;
+        let _: Option<CustomConfigScaledField<AngleDegrees>> = None;
 
         assert_eq!(switch, BrakeSwitch::Released);
     }
@@ -707,9 +769,9 @@ mod tests {
         let adc_level = AdcDecodedLevel::new(Ratio::from_ratio(0.5).expect("normalized level"));
         let brake_lever = BrakeLeverLevel::new(Ratio::from_ratio(0.35).expect("brake lever level"));
         let brake_switch = BrakeSwitch::Pressed;
-        let roll = ImuRoll::new(AngleRadians::from_radians(0.25));
-        let pitch = ImuPitch::new(AngleRadians::from_radians(-0.125));
-        let yaw = ImuYaw::new(AngleRadians::from_radians(1.0));
+        let roll = AngleRadians::from_radians(0.25);
+        let pitch = AngleRadians::from_radians(-0.125);
+        let yaw = AngleRadians::from_radians(1.0);
         let accel = ImuAcceleration::from_axes(
             ImuAccelerationX::new(AccelerationG::from_g(0.0)),
             ImuAccelerationY::new(AccelerationG::from_g(0.0)),
@@ -732,9 +794,9 @@ mod tests {
         assert_eq!(adc_level.ratio().as_ratio(), 0.5);
         assert_eq!(brake_lever.ratio().as_ratio(), 0.35);
         assert_eq!(brake_switch, BrakeSwitch::Pressed);
-        assert_eq!(roll.angle().as_radians(), 0.25);
-        assert_eq!(pitch.angle().as_radians(), -0.125);
-        assert_eq!(yaw.angle().as_radians(), 1.0);
+        assert_eq!(roll.as_radians(), 0.25);
+        assert_eq!(pitch.as_radians(), -0.125);
+        assert_eq!(yaw.as_radians(), 1.0);
         accel.map_axes(|_, _, z| assert_eq!(z.acceleration().as_g(), 1.0));
         gyro.map_axes(|_, pitch, yaw| {
             assert_eq!(pitch.angular_velocity().as_degrees_per_second(), 2.0);

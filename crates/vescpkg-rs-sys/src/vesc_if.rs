@@ -125,12 +125,27 @@ pub struct VescIfPresence {
 }
 
 impl VescIfPresence {
+    /// Number of 64-bit words needed to store one presence bitmap.
+    pub const WORD_COUNT: usize = PRESENCE_WORD_COUNT;
+
     /// Construct a bitmap with no observed entries.
     #[must_use]
     pub const fn empty() -> Self {
         Self {
             bits: [0; PRESENCE_WORD_COUNT],
         }
+    }
+
+    /// Reconstruct a presence bitmap from its raw 64-bit words.
+    #[must_use]
+    pub const fn from_bits(bits: [u64; PRESENCE_WORD_COUNT]) -> Self {
+        Self { bits }
+    }
+
+    /// Return the raw 64-bit words of this presence bitmap.
+    #[must_use]
+    pub const fn into_bits(self) -> [u64; PRESENCE_WORD_COUNT] {
+        self.bits
     }
 
     /// Inspect pointer-sized table words, preserving holes and scalar entries.

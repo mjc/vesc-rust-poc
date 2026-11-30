@@ -3,9 +3,8 @@
 //! Integration coverage for typed firmware IMU vectors.
 
 use vescpkg_rs::{
-    AngleDegrees, AngleRadians, Imu, ImuCalibrationError, ImuOrientation, ImuPitch, ImuQuaternion,
-    ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, ImuRoll, ImuYaw,
-    test_support::FirmwareTest,
+    AngleDegrees, AngleRadians, Imu, ImuCalibrationError, ImuOrientation, ImuQuaternion,
+    ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, test_support::FirmwareTest,
 };
 
 #[test]
@@ -15,17 +14,17 @@ fn firmware_imu_exposes_vectors_and_derotated_samples() {
     assert!(!imu.is_ready());
     firmware.set_imu_ready(true);
     assert!(imu.is_ready());
-    imu.set_yaw(ImuYaw::new(AngleRadians::from_radians(0.5)));
-    assert!((imu.yaw().angle().as_radians() - 0.5).abs() < 1.0e-6);
+    imu.set_yaw(AngleRadians::from_radians(0.5));
+    assert!((imu.yaw().as_radians() - 0.5).abs() < 1.0e-6);
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.1)),
-        ImuPitch::new(AngleRadians::from_radians(-0.2)),
-        ImuYaw::new(AngleRadians::from_radians(0.3)),
+        AngleRadians::from_radians(0.1),
+        AngleRadians::from_radians(-0.2),
+        AngleRadians::from_radians(0.3),
     );
     let rpy = imu.rpy();
-    assert!((rpy.roll().angle().as_radians() - 0.1).abs() < 1.0e-6);
-    assert!((rpy.pitch().angle().as_radians() + 0.2).abs() < 1.0e-6);
-    assert!((rpy.yaw().angle().as_radians() - 0.3).abs() < 1.0e-6);
+    assert!((rpy.roll().as_radians() - 0.1).abs() < 1.0e-6);
+    assert!((rpy.pitch().as_radians() + 0.2).abs() < 1.0e-6);
+    assert!((rpy.yaw().as_radians() - 0.3).abs() < 1.0e-6);
 
     let first_orientation = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
         ImuQuaternionW::new(0.9),

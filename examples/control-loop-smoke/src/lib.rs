@@ -11,10 +11,8 @@
 #[cfg(test)]
 extern crate std;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 use core::time::Duration;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 use vescpkg_rs::FirmwareThreads;
 
 pub use vesc_protocol::control_loop::{
@@ -139,10 +137,8 @@ pub fn handle_command(
     }
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 struct ControlLoopThread;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 impl vescpkg_rs::FirmwareThread for ControlLoopThread {
     type State = ControlLoopState;
 
@@ -155,10 +151,8 @@ impl vescpkg_rs::FirmwareThread for ControlLoopThread {
     }
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 struct ControlLoopAppData;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 impl vescpkg_rs::AppDataHandler for ControlLoopAppData {
     type State = ControlLoopState;
 
@@ -177,36 +171,22 @@ impl vescpkg_rs::AppDataHandler for ControlLoopAppData {
     }
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
-vescpkg_rs::firmware_stateful_app_data_callback!(
-    control_loop_app_data_callback,
-    ControlLoopAppData
-);
+vescpkg_rs::firmware_stateful_app_data_callback!(ControlLoopAppData);
 
-vescpkg_rs::package_start!(crate::start, ControlLoopState);
+vescpkg_rs::package_start!(crate::start, ControlLoopState = ControlLoopState::new());
 
 /// Initialize the example package.
 ///
 /// # Errors
 ///
-/// Returns an error when runtime-state installation, thread creation, or
-/// app-data callback registration fails.
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
+/// Returns an error when thread creation or app-data callback registration fails.
 pub fn start(start: &mut vescpkg_rs::PackageStart) -> Result<(), vescpkg_rs::PackageStartError> {
-    start.install_runtime_state(ControlLoopState::new())?;
-    #[cfg(all(not(test), target_arch = "arm"))]
-    {
-        let stack = vescpkg_rs::ThreadWorkingAreaSize::try_from_bytes(1_024)
-            .map_err(|_| vescpkg_rs::PackageStartError::ThreadSpawnFailed)?;
-        start.spawn_threads([vescpkg_rs::ThreadSpec::<ControlLoopState>::new::<
-            ControlLoopThread,
-        >(stack, vescpkg_rs::thread_name!("Control Loop"))])?;
-        start
-            .app_data_callback::<ControlLoopAppData>()
-            .ok_or(vescpkg_rs::PackageStartError::StateTypeMismatch)?
-            .register()?;
-    }
-    Ok(())
+    const STACK: vescpkg_rs::ThreadWorkingAreaSize =
+        vescpkg_rs::ThreadWorkingAreaSize::new_const(1_024);
+    start.spawn_threads([vescpkg_rs::ThreadSpec::<ControlLoopState>::new::<
+        ControlLoopThread,
+    >(STACK, vescpkg_rs::thread_name!("Control Loop"))])?;
+    start.register_app_data::<ControlLoopAppData>()
 }
 
 #[cfg(test)]
@@ -300,11 +280,11 @@ mod tests {
 
     #[test]
     fn package_start_installs_the_shared_state_on_host() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-        let mut start = vescpkg_rs::PackageStart::from_info(&mut info);
 
-        assert_eq!(super::start(&mut start), Ok(()));
-        assert!(start.finish_start(true));
+        assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
+        assert!(vescpkg_rs::test_support::stop_package(&mut info));
     }
 }

@@ -19,7 +19,7 @@ impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
     }
 }
 
-vescpkg_rs::firmware_imu_read_callback!(float_out_boy_imu_read_callback, FloatOutBoyImuRead);
+vescpkg_rs::firmware_imu_read_callback!(FloatOutBoyImuRead);
 
 #[cfg(test)]
 pub(super) fn float_out_boy_imu_callback_with_state(
@@ -33,7 +33,6 @@ pub(super) fn float_out_boy_imu_callback_with_state(
 ///
 /// Upstream registers `imu_ref_callback` at `third_party/float-out-boy/src/main.c:2454`; that callback
 /// maintains the balance filter used by `imu_update` at `third_party/float-out-boy/src/imu.c:35-41`.
-#[cfg(all(not(test), target_arch = "arm"))]
 pub fn register_float_out_boy_imu_callback(
     start: &mut vescpkg_rs::PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {

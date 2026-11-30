@@ -44,9 +44,9 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let bindings = telemetry.motor();
@@ -126,9 +126,9 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let bindings = telemetry.motor();
     let payloads = sample_all_data_payloads_with_ride_state(
@@ -216,9 +216,9 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let bindings = telemetry.motor();
@@ -286,9 +286,9 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let bindings = telemetry.motor();
@@ -362,9 +362,9 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let bindings = telemetry.motor();
@@ -439,9 +439,9 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
     );
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_degrees(1.5)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_degrees(1.5),
+        AngleRadians::from_radians(0.0),
     );
     telemetry.set_imu_angular_rate(imu_angular_rate(
         imu_roll_rate(AngularVelocity::from_degrees_per_second(0.0)),

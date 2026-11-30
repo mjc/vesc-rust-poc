@@ -98,6 +98,16 @@ Firmware-effect permission cannot be constructed by package code:
 let _ = vescpkg_rs::FirmwareEffects { _private: () };
 ```
 
+Firmware-effect permission cannot escape an effect phase:
+
+```compile_fail
+fn escape_effects(
+    ctx: &mut vescpkg_rs::StatelessThreadContext,
+) -> &vescpkg_rs::FirmwareEffects {
+    ctx.with_effects(|effects| effects)
+}
+```
+
 An effect phase cannot be nested inside a callback state phase:
 
 ```compile_fail

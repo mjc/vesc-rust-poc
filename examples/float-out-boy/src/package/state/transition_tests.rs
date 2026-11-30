@@ -181,11 +181,7 @@ fn running_both_footpads_at_zero_erpm_keep_balancing_past_refloat_switch_delays(
         DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
     );
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
-    );
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
 
     for ticks in [0, 2_501, 10_001] {
@@ -234,9 +230,9 @@ fn running_darkride_activates_and_clears_with_float_out_boy_roll_hysteresis() {
         (4, 119.0, FloatOutBoyDarkRideState::Upright),
     ] {
         telemetry.set_imu_attitude(
-            ImuRoll::new(AngleRadians::from_degrees(roll)),
-            ImuPitch::new(AngleRadians::ZERO),
-            ImuYaw::new(AngleRadians::ZERO),
+            AngleRadians::from_degrees(roll),
+            AngleRadians::ZERO,
+            AngleRadians::ZERO,
         );
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
@@ -271,9 +267,9 @@ fn running_darkride_stays_upright_when_feature_is_disabled() {
 
     for (ticks, roll) in [(0, 0.0), (1, 151.0)] {
         telemetry.set_imu_attitude(
-            ImuRoll::new(AngleRadians::from_degrees(roll)),
-            ImuPitch::new(AngleRadians::ZERO),
-            ImuYaw::new(AngleRadians::ZERO),
+            AngleRadians::from_degrees(roll),
+            AngleRadians::ZERO,
+            AngleRadians::ZERO,
         );
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
@@ -568,9 +564,9 @@ fn app_data_running_darkride_enabled_high_roll_stops_like_float_out_boy_fault_ch
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(110.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_degrees(110.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let payloads = running_payloads(FloatOutBoyMode::Normal);
@@ -654,11 +650,7 @@ fn full_switch_stopped_state_with_pitch(
     let stop_ticks = TimestampTicks::from_ticks(100_000);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(pitch),
-        ImuYaw::new(AngleRadians::ZERO),
-    );
+    telemetry.set_imu_attitude(AngleRadians::ZERO, pitch, AngleRadians::ZERO);
     let mut state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
     edit_config(&mut state, |config| {
         assert!(config.set_startup_pitch_tolerance(AngleDegrees::from_degrees(4.0)));
@@ -783,11 +775,7 @@ fn dirty_landing_margin_expires_strictly_after_one_second_like_refloat() {
 fn full_switch_stop_refreshes_dirty_landing_window_while_pitch_fault_is_pending() {
     let (mut state, telemetry, stop_ticks) =
         full_switch_stopped_state_with_pitch(true, AngleRadians::from_degrees(70.0));
-    telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
-    );
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     prepare_ready_engagement(&mut state, AngleRadians::from_degrees(8.0));
 
     assert_eq!(
@@ -826,9 +814,9 @@ fn app_data_running_roll_stopped_after_delay_like_float_out_boy_fault_check() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(70.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
@@ -867,9 +855,9 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_degrees(70.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
@@ -900,11 +888,7 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     assert!(state.apply_motor_control(telemetry.motor(), ride_state.run_state(), lifecycle));
     assert_f32_eq!(telemetry.commanded_current().current().as_amps(), 6.0);
 
-    telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::ZERO),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
-    );
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     prepare_ready_engagement(&mut state, AngleRadians::from_degrees(8.0));
     assert_eq!(
         tick_ready_engagement(

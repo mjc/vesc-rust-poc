@@ -189,7 +189,7 @@ impl FloatOutBoyPackageState {
         if restore {
             let loaded =
                 vescpkg_rs::test_support::with_firmware_effects(super::load_persisted_config);
-            self.commit_flywheel_restore(&loaded, vescpkg_rs::FirmwareClock::current_timestamp());
+            self.commit_flywheel_restore(&loaded, vescpkg_rs::Firmware::new().clock().now());
             self.finish_config_eeprom_read();
             let migration = vescpkg_rs::test_support::with_firmware_effects(
                 super::migrate_legacy_firmware_imu_settings,
@@ -201,7 +201,7 @@ impl FloatOutBoyPackageState {
 
     fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
         if self.flywheel.offsets.needs_calibration() || recalibrate {
-            let pitch = AngleDegrees::from(self.all_data_payloads.pitch().angle());
+            let pitch = AngleDegrees::from(self.all_data_payloads.pitch());
             if pitch.abs() < AngleDegrees::from_degrees(70.0) {
                 if self.flywheel.config.is_some() {
                     self.prepare_flywheel_restore();
@@ -212,7 +212,7 @@ impl FloatOutBoyPackageState {
             }
             self.flywheel.offsets = FloatOutBoyFlywheelOffsets::calibrated(
                 pitch,
-                AngleDegrees::from(self.all_data_payloads.roll().angle()),
+                AngleDegrees::from(self.all_data_payloads.roll()),
             );
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         } else {

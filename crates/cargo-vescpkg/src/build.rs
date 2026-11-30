@@ -90,9 +90,10 @@ struct CargoArtifacts {
 
 #[derive(Default)]
 struct DisassembledFunction {
+    address: Option<u64>,
     name: String,
     stack_bytes: usize,
-    callees: Vec<String>,
+    callees: Vec<(Option<u64>, String)>,
 }
 
 pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathBuf, BuildError> {
@@ -672,12 +673,14 @@ fn disassembled_functions(report: &str) -> Result<Vec<DisassembledFunction>, Bui
     for line in report.lines() {
         let line = line.trim_end();
         if let Some((address, name)) = line.split_once(" <")
+            && !address.is_empty()
             && address
                 .chars()
                 .all(|character| character.is_ascii_hexdigit())
             && let Some(name) = name.strip_suffix(">:")
         {
             functions.push(DisassembledFunction {
+                address: u64::from_str_radix(address, 16).ok(),
                 name: name.to_owned(),
                 ..DisassembledFunction::default()
             });
@@ -722,56 +725,88 @@ fn disassembled_functions(report: &str) -> Result<Vec<DisassembledFunction>, Bui
             function.stack_bytes += bytes;
         }
 
-        if fields.iter().any(|field| matches!(*field, "bl" | "bl.w"))
+        if let Some(branch) = fields
+            .iter()
+            .position(|field| matches!(*field, "bl" | "bl.w"))
             && let (Some(start), Some(end)) = (line.find('<'), line.rfind('>'))
             && start < end
         {
+            let target_address = fields
+                .get(branch + 1)
+                .and_then(|value| u64::from_str_radix(value, 16).ok());
             let callee = line[start + 1..end]
                 .split_once("+0x")
                 .map_or(&line[start + 1..end], |(name, _)| name);
-            function.callees.push(callee.to_owned());
+            function.callees.push((target_address, callee.to_owned()));
         }
     }
 
     Ok(functions)
 }
 
-fn stack_through<'function>(
-    name: &'function str,
-    functions: &'function [DisassembledFunction],
-    active: &mut Vec<&'function str>,
+fn strip_rust_symbol_hash(name: &str) -> &str {
+    if let Some((stem, hash)) = name.rsplit_once("::h")
+        && hash.len() == 16
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        stem
+    } else {
+        name
+    }
+}
+
+fn stack_through_index(
+    index: usize,
+    functions: &[DisassembledFunction],
+    active: &mut Vec<usize>,
 ) -> usize {
-    if active.contains(&name) {
+    if active.contains(&index) {
         return 0;
     }
-    functions
+    let Some(function) = functions.get(index) else {
+        return 0;
+    };
+    active.push(index);
+    let callee_stack = function
+        .callees
         .iter()
-        .find(|function| function.name == name)
-        .map_or(0, |function| {
-            active.push(name);
-            let callee_stack = function
-                .callees
-                .iter()
-                .map(|callee| stack_through(callee, functions, active))
-                .max()
-                .unwrap_or(0);
-            active.pop();
-            function.stack_bytes + callee_stack
+        .map(|(address, callee)| {
+            let target_index = address
+                .and_then(|addr| {
+                    functions
+                        .iter()
+                        .position(|candidate| candidate.address == Some(addr))
+                })
+                .or_else(|| {
+                    functions
+                        .iter()
+                        .position(|candidate| candidate.name == *callee)
+                });
+            target_index.map_or(0, |target| stack_through_index(target, functions, active))
         })
+        .max()
+        .unwrap_or(0);
+    active.pop();
+    function.stack_bytes + callee_stack
 }
 
 fn validate_loader_init_stack_report(report: &str) -> Result<(), BuildError> {
     let functions = disassembled_functions(report)?;
 
-    let Some(initializer) = functions
+    let Some(initializer_index) = functions
         .iter()
-        .find(|function| function.name == "package_lib_init")
-        .or_else(|| functions.iter().find(|function| function.name == "init"))
+        .position(|function| function.name == "package_lib_init")
+        .or_else(|| {
+            functions
+                .iter()
+                .position(|function| function.name == "init")
+        })
     else {
         return Err(BuildError(
             "could not find native init entrypoint in loader disassembly".to_owned(),
         ));
     };
+    let initializer = &functions[initializer_index];
     if initializer.stack_bytes > LOADER_INIT_STACK_BUDGET {
         return Err(BuildError(format!(
             "{} uses {} bytes of stack; VESC native library init permits at most the {LOADER_INIT_STACK_BUDGET}-byte package budget within its {VESC_EVALUATOR_USABLE_STACK_BYTES} bytes of usable stack",
@@ -779,7 +814,7 @@ fn validate_loader_init_stack_report(report: &str) -> Result<(), BuildError> {
         )));
     }
 
-    let call_chain_bytes = stack_through(&initializer.name, &functions, &mut Vec::new());
+    let call_chain_bytes = stack_through_index(initializer_index, &functions, &mut Vec::new());
     if call_chain_bytes > VESC_EVALUATOR_USABLE_STACK_BYTES {
         return Err(BuildError(format!(
             "{} call chain uses {call_chain_bytes} bytes of stack, exceeding the VESC Lisp evaluator's {VESC_EVALUATOR_USABLE_STACK_BYTES} bytes of usable stack; its direct frame must also stay within the {LOADER_INIT_STACK_BUDGET}-byte package budget",
@@ -791,11 +826,10 @@ fn validate_loader_init_stack_report(report: &str) -> Result<(), BuildError> {
 
 fn validate_app_data_callback_stack_report(report: &str) -> Result<(), BuildError> {
     let functions = disassembled_functions(report)?;
-    for callback in functions
-        .iter()
-        .filter(|function| function.name.ends_with("app_data_callback"))
-    {
-        let call_chain_bytes = stack_through(&callback.name, &functions, &mut Vec::new());
+    for (index, callback) in functions.iter().enumerate().filter(|(_, function)| {
+        strip_rust_symbol_hash(&function.name).ends_with("app_data_callback")
+    }) {
+        let call_chain_bytes = stack_through_index(index, &functions, &mut Vec::new());
         if call_chain_bytes > APP_DATA_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack; cargo-vescpkg permits at most {APP_DATA_CALLBACK_STACK_BUDGET} package bytes so {VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_PACKET_THREAD_STACK_BYTES}-byte UART/USB packet thread",
@@ -808,11 +842,10 @@ fn validate_app_data_callback_stack_report(report: &str) -> Result<(), BuildErro
 
 fn validate_imu_callback_stack_report(report: &str) -> Result<(), BuildError> {
     let functions = disassembled_functions(report)?;
-    for callback in functions
-        .iter()
-        .filter(|function| function.name.ends_with("imu_read_callback"))
-    {
-        let call_chain_bytes = stack_through(&callback.name, &functions, &mut Vec::new());
+    for (index, callback) in functions.iter().enumerate().filter(|(_, function)| {
+        strip_rust_symbol_hash(&function.name).ends_with("imu_read_callback")
+    }) {
+        let call_chain_bytes = stack_through_index(index, &functions, &mut Vec::new());
         if call_chain_bytes > VESC_IMU_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {VESC_IMU_CALLBACK_STACK_BUDGET}-byte IMU callback budget; {VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_IMU_THREAD_STACK_BYTES}-byte IMU thread",
@@ -878,7 +911,8 @@ fn validate_image_offset_relocations(report: &str) -> Result<bool, BuildError> {
 }
 
 fn validate_relocation_report(report: &str) -> Result<(), BuildError> {
-    const NON_LOADABLE_PREFIXES: [&str; 2] = [".rel.debug", ".rel.comment"];
+    const NON_LOADABLE_PREFIXES: [&str; 3] =
+        [".rel.debug", ".rel.comment", ".rel.vescpkg.image_offsets"];
     const ABSOLUTE_RELOCATIONS: [&str; 4] = [
         "R_ARM_ABS32",
         "R_ARM_TARGET1",
@@ -928,6 +962,26 @@ fn section_header(line: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 fn image_offset_symbols(report: &str) -> Vec<&str> {
+    let mut relocation_section = "";
+    let mut marker_reloc_symbols = Vec::new();
+    for line in report.lines() {
+        if let Some(section) = line
+            .strip_prefix("Relocation section '")
+            .and_then(|line| line.split_once('\'').map(|(section, _)| section))
+        {
+            relocation_section = section;
+            continue;
+        }
+        if relocation_section == ".rel.vescpkg.image_offsets" {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if matches!(fields.get(2).copied(), Some("R_ARM_ABS32"))
+                && let Some(symbol) = fields.get(4).copied()
+            {
+                marker_reloc_symbols.push(symbol);
+            }
+        }
+    }
+
     let symbols = report
         .lines()
         .filter_map(|line| {
@@ -945,15 +999,16 @@ fn image_offset_symbols(report: &str) -> Vec<&str> {
         .iter()
         .filter_map(|(value, kind, section, name)| {
             (*kind == "FUNC"
-                && symbols
-                    .iter()
-                    .any(|(marker_value, _, marker_section, marker)| {
-                        *marker_value == *value
-                            && *marker_section == *section
-                            && marker
-                                .strip_prefix(IMAGE_OFFSET_MARKER_PREFIX)
-                                .is_some_and(|marked| marked == *name)
-                    }))
+                && (marker_reloc_symbols.contains(name)
+                    || symbols
+                        .iter()
+                        .any(|(marker_value, _, marker_section, marker)| {
+                            *marker_value == *value
+                                && *marker_section == *section
+                                && marker
+                                    .strip_prefix(IMAGE_OFFSET_MARKER_PREFIX)
+                                    .is_some_and(|marked| marked == *name)
+                        })))
             .then_some(*name)
         })
         .collect()
@@ -1867,6 +1922,29 @@ Symbol table '.symtab' contains 3 entries:\n\
     }
 
     #[test]
+    fn accepts_vescpkg_image_offsets_section_markers_and_skips_relocations() {
+        let report = "\
+Section Headers:\n\
+  [ 2] .text             PROGBITS 00000010 001010 000008 00  AX  0   0  4\n\
+  [ 5] .vescpkg.image_offsets PROGBITS 00000000 001020 000008 00      0   0  1\n\
+Relocation section '.rel.text' at offset 0x100 contains 2 entries:\n\
+ Offset     Info    Type                Sym. Value  Symbol's Name\n\
+00000000  00000160 R_ARM_GOT_PREL         00000010   _ZN4pkg1aE\n\
+00000004  00000260 R_ARM_GOT_PREL         00000014   _ZN4pkg1bE\n\
+Relocation section '.rel.vescpkg.image_offsets' at offset 0x120 contains 2 entries:\n\
+ Offset     Info    Type                Sym. Value  Symbol's Name\n\
+00000000  00000102 R_ARM_ABS32            00000010   _ZN4pkg1aE\n\
+00000004  00000202 R_ARM_ABS32            00000014   _ZN4pkg1bE\n\
+Symbol table '.symtab' contains 3 entries:\n\
+   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
+     1: 00000010     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1aE\n\
+     2: 00000014     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1bE\n";
+
+        assert!(validate_image_offset_relocations(report).expect("section markers"));
+        validate_relocation_report(report).expect("non-loadable marker section allowed");
+    }
+
+    #[test]
     fn staticlib_build_uses_cargo_rustc_without_overriding_configured_flags() {
         let package = PackageMetadata {
             id: "fixture".to_owned(),
@@ -2028,5 +2106,43 @@ Symbol table '.symtab' contains 3 entries:\n\
             cargo_message_artifacts(&artifact, &package),
             (Some("/tmp/libstatic_package.a".into()), None)
         );
+    }
+
+    #[test]
+    fn bundled_build_support_linker_script_matches_canonical_scripts() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for relative in [
+            "../vescpkg-build-support/vescpkg-link.ld",
+            "../../examples/vescpkg-link.ld",
+        ] {
+            let candidate = manifest_dir.join(relative);
+            if candidate.is_file() {
+                assert_eq!(
+                    super::STATICLIB_LINKER_SCRIPT,
+                    std::fs::read(&candidate).expect("read canonical linker script")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stack_validation_checks_duplicate_demangled_and_hashed_callbacks() {
+        let duplicate_app_data = "\
+00001000 <pkg::_::__vescpkg_app_data_callback>:\n\
+    1000: b510 push {r4, lr}\n\
+00002000 <pkg::_::__vescpkg_app_data_callback>:\n\
+    2000: b510 push {r4, lr}\n\
+    2002: b0ff sub sp, #0x700\n";
+        let err = validate_app_data_callback_stack_report(duplicate_app_data)
+            .expect_err("second colliding symbol exceeds budget");
+        assert!(err.to_string().contains("app_data_callback"));
+
+        let hashed_imu = "\
+00003000 <pkg::_::__vescpkg_imu_read_callback::h0123456789abcdef>:\n\
+    3000: b510 push {r4, lr}\n\
+    3002: b0ff sub sp, #0x400\n";
+        let err = validate_imu_callback_stack_report(hashed_imu)
+            .expect_err("legacy hashed IMU callback exceeds budget");
+        assert!(err.to_string().contains("imu_read_callback"));
     }
 }

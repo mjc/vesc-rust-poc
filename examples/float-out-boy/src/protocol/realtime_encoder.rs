@@ -41,7 +41,7 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     packet.push(FloatOutBoyAppDataCommand::GetRealtimeData.id());
     packet.push_float32_auto(payloads.balance_current().current().current().as_amps());
     packet.push_float32_auto(float_out_boy_degrees(payloads.balance_pitch().angle()));
-    packet.push_float32_auto(float_out_boy_degrees(payloads.roll().angle()));
+    packet.push_float32_auto(float_out_boy_degrees(payloads.roll()));
 
     packet.push(
         (ride_state.float_state_compat() & 0x0f) | (ride_state.setpoint_adjustment_compat() << 4),
@@ -64,7 +64,7 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     .map(|setpoint| setpoint.angle().as_degrees())
     .for_each(|value| packet.push_float32_auto(value));
 
-    packet.push_float32_auto(float_out_boy_degrees(payloads.pitch().angle()));
+    packet.push_float32_auto(float_out_boy_degrees(payloads.pitch()));
     // Upstream reads `d->motor.filt_current`, `d->atr.accel_diff`, and
     // `d->motor.dir_current` at `third_party/float-out-boy/src/main.c:1298-1306`.
     packet.push_float32_auto(

@@ -24,9 +24,7 @@ use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, BatteryVoltage, Current, MosfetTemperature, MotorCurrent,
     MotorTemperature, Ratio, Rpm, TimestampTicks,
 };
-use vescpkg_rs::{
-    Imu, ImuPitch, ImuReadSample, ImuRoll, MotorOutput, MotorTelemetry, WrappingTimer,
-};
+use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
 mod alert_tracker;
 mod alerts;
@@ -80,9 +78,9 @@ pub(in crate::package) use config_storage::{FloatOutBoyPersistedConfig, load_per
 use data_recorder::DataRecorderState;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 use internal_leds::FloatOutBoyInternalLedRuntime;
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 type InternalLedRuntime = FloatOutBoyInternalLedRuntime;
 #[cfg(target_arch = "arm")]
 type InternalLedRuntime = internal_leds::RuntimeAllocation;
@@ -360,13 +358,9 @@ impl FloatOutBoyPackageState {
         state
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "the capability reference keeps the package input seam explicit"
-    )]
     pub(crate) fn refresh_controller_input(
         &mut self,
-        input: &vescpkg_rs::FirmwareInputs,
+        input: vescpkg_rs::FirmwareInputs,
         now: TimestampTicks,
     ) {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,
@@ -403,7 +397,7 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(super) fn from_persisted_config(all_data_payloads: FloatOutBoyAllDataPayloads) -> Self {
         let mut state = Self::new(all_data_payloads);
-        state.load_persisted_config_on_main_thread(vescpkg_rs::FirmwareClock::current_timestamp());
+        state.load_persisted_config_on_main_thread(vescpkg_rs::Firmware::new().clock().now());
         state.configure_loaded_config_on_main_thread();
         state
     }
@@ -470,7 +464,6 @@ impl FloatOutBoyPackageState {
         self.beeper.off(false);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn tick_beeper_at(&mut self, now: TimestampTicks) -> Option<FloatOutBoyBeeperLevel> {
         self.beeper.tick_at(now)
     }
@@ -591,7 +584,6 @@ impl FloatOutBoyPackageState {
             .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn update_imu_latency(
         &mut self,
         imu_ready: bool,
@@ -614,8 +606,8 @@ impl FloatOutBoyPackageState {
         let ride_state = self.all_data_payloads.ride_state_ref();
         let (pitch, roll) = self.flywheel_attitude(
             ride_state.mode(),
-            AngleDegrees::from(imu.pitch().angle()),
-            AngleDegrees::from(imu.roll().angle()),
+            AngleDegrees::from(imu.pitch()),
+            AngleDegrees::from(imu.roll()),
         );
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
             FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from(pitch))
@@ -633,7 +625,7 @@ impl FloatOutBoyPackageState {
                     brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: balance_pitch.angle_degrees(),
                     raw_pitch: pitch,
-                    roll: ImuRoll::new(AngleRadians::from(roll)),
+                    roll: AngleRadians::from(roll),
                     gyro_pitch: angular_rate.pitch(),
                     gyro_yaw: angular_rate.yaw(),
                     motor_erpm: self.all_data_payloads.electrical_speed_ref(),
@@ -653,17 +645,15 @@ impl FloatOutBoyPackageState {
         self.all_data_payloads.update_imu_fields(
             FloatOutBoyRealtimeBalanceCurrent::new(self.balance_loop.balance_current),
             balance_pitch,
-            ImuRoll::new(AngleRadians::from(roll)),
-            ImuPitch::new(AngleRadians::from(pitch)),
+            AngleRadians::from(roll),
+            AngleRadians::from(pitch),
             FloatOutBoyRealtimeBoosterTorque::new(self.balance_loop.booster_torque),
         );
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
-        #[cfg(any(test, target_arch = "arm"))]
         self.sample_data_recorder(now);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn initialize_frequency_tracking(
         &mut self,
         imu_frequency: vescpkg_rs::prelude::SampleRate,
@@ -687,7 +677,6 @@ impl FloatOutBoyPackageState {
         self.initialize_data_recorder_sample_rate(imu_frequency);
     }
 
-    #[cfg(all(not(test), target_arch = "arm"))]
     pub(crate) fn recalibrate_imu_frequency(
         &mut self,
         configured: vescpkg_rs::prelude::SampleRate,
@@ -718,7 +707,6 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn initialize_imu_timeout(&mut self, now: TimestampTicks) {
         self.imu_timeout.init(now);
     }
@@ -978,7 +966,7 @@ impl FloatOutBoyPackageState {
 
     fn refresh_konami_runtime_state(
         &mut self,
-        current_pitch: ImuPitch,
+        current_pitch: AngleRadians,
         system_time_ticks: TimestampTicks,
     ) -> bool {
         let payloads = self.all_data_payloads;
@@ -1187,10 +1175,9 @@ impl FloatOutBoyPackageState {
                 if restore {
                     let loaded =
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
-                    if self.commit_handtest_restore(
-                        &loaded,
-                        vescpkg_rs::FirmwareClock::current_timestamp(),
-                    ) {
+                    if self
+                        .commit_handtest_restore(&loaded, vescpkg_rs::Firmware::new().clock().now())
+                    {
                         let migration = vescpkg_rs::test_support::with_firmware_effects(
                             migrate_legacy_firmware_imu_settings,
                         );
@@ -1208,7 +1195,7 @@ impl FloatOutBoyPackageState {
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
                     self.commit_flywheel_restore(
                         &loaded,
-                        vescpkg_rs::FirmwareClock::current_timestamp(),
+                        vescpkg_rs::Firmware::new().clock().now(),
                     );
                     self.finish_config_eeprom_read();
                     let migration = vescpkg_rs::test_support::with_firmware_effects(

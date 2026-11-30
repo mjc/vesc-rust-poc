@@ -6,15 +6,38 @@
 macro_rules! __vescpkg_image_offset {
     ($name:ident) => {
         #[cfg(all(not(test), target_arch = "arm"))]
-        core::arch::global_asm!(
-            concat!(".global __vescpkg_image_offset_", stringify!($name)),
-            concat!(
-                ".set __vescpkg_image_offset_",
-                stringify!($name),
-                ", ",
-                stringify!($name)
-            ),
-        );
+        const _: () = {
+            mod __vescpkg_image_offset_asm {
+                core::arch::global_asm!(
+                    concat!(".global __vescpkg_image_offset_", stringify!($name)),
+                    concat!(
+                        ".set __vescpkg_image_offset_",
+                        stringify!($name),
+                        ", ",
+                        stringify!($name)
+                    ),
+                );
+            }
+        };
+    };
+}
+
+/// Record a unique Rust-mangled callback symbol in `.vescpkg.image_offsets` when used on ARM.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __vescpkg_sym_image_offset {
+    ($func:path) => {
+        #[cfg(all(not(test), target_arch = "arm"))]
+        // SAFETY: assembler section directives emit metadata only and execute no instructions.
+        unsafe {
+            core::arch::asm!(
+                ".pushsection .vescpkg.image_offsets,\"R\",%progbits",
+                ".4byte {func}",
+                ".popsection",
+                func = sym $func,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     };
 }
 
@@ -35,9 +58,8 @@ pub const unsafe fn __package_state_access<T: Send + 'static>(
 
 #[cfg(not(test))]
 pub use crate::firmware::__firmware_package_state_ptr;
-#[cfg(all(not(any(test, feature = "test-support")), target_arch = "arm"))]
 pub use crate::firmware::app_data_handler;
 pub use crate::firmware::{PackageAppDataCallback, PackageCustomConfigCallback};
 pub use crate::imu::{PackageImuReadCallback, imu_read_callback};
-pub use crate::init::__package_start_from_raw;
+pub use crate::init::{__PackageStartReturn, __package_start_from_raw};
 pub use crate::types::loader::{LoaderInfo, PackageProgramAddress};

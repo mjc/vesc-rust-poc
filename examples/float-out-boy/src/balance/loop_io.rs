@@ -4,8 +4,8 @@ use crate::domain::{
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::DirectionalCurrentLimits;
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, ElectricalSpeed, ImuRoll, IntegralCurrentGain,
-    MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
+    AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, ElectricalSpeed,
+    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
 };
 
 /// Config inputs consumed by one Float Out Boy RUNNING balance-current step.
@@ -42,7 +42,7 @@ pub(crate) struct LoopInput {
     pub(crate) brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint,
     pub(crate) balance_pitch: AngleDegrees,
     pub(crate) raw_pitch: AngleDegrees,
-    pub(crate) roll: ImuRoll,
+    pub(crate) roll: AngleRadians,
     pub(crate) gyro_pitch: AngularVelocity,
     pub(crate) gyro_yaw: AngularVelocity,
     pub(crate) motor_erpm: ElectricalSpeed,

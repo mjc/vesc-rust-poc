@@ -27,15 +27,16 @@ use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::LoaderInfo;
 
 #[test]
-fn test_package_lib_init_installs_state_without_running_registration_tail() {
+fn test_package_lib_init_installs_state_and_runs_startup() {
     let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let mut info = LoaderInfo::new();
 
     assert!(crate::package_lib_init(&raw mut info));
     // Upstream Float Out Boy v1.2.1 installs `stop`/`Data *` at
     // `third_party/float-out-boy/src/main.c:2431-2432` before the registration tail at
-    // `third_party/float-out-boy/src/main.c:2456-2459`; the test build installs
-    // the real state boundary while keeping that registration tail side-effect free.
+    // `third_party/float-out-boy/src/main.c:2456-2459`; host test builds run
+    // the full startup sequence against the `test-support` firmware shims.
     assert!(info.has_stop_handler());
     assert!(info.argument().is_some());
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
@@ -83,9 +84,9 @@ fn package_author_models_float_out_boy_ride_inputs_without_raw_float_handoff() {
         FloatOutBoyFootpadState::Both,
     );
     let attitude = ImuAttitude::new(
-        ImuRoll::new(AngleRadians::from_radians(-0.01)),
-        ImuPitch::new(AngleRadians::from_radians(0.03)),
-        ImuYaw::new(AngleRadians::from_radians(1.25)),
+        AngleRadians::from_radians(-0.01),
+        AngleRadians::from_radians(0.03),
+        AngleRadians::from_radians(1.25),
     );
     let angular_rate = ImuAngularRate::from_axes(
         ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(12.0)),
@@ -97,7 +98,7 @@ fn package_author_models_float_out_boy_ride_inputs_without_raw_float_handoff() {
     let battery_current = BatteryCurrent::new(Current::from_amps(3.0));
 
     assert_eq!(footpad.state(), FloatOutBoyFootpadState::Both);
-    assert_f32_eq!(attitude.pitch().angle().as_radians(), 0.03);
+    assert_f32_eq!(attitude.pitch().as_radians(), 0.03);
     assert_f32_eq!(angular_rate.roll().as_degrees_per_second(), 12.0);
     assert_f32_eq!(electrical_speed.rpm().as_revolutions_per_minute(), 2400.0);
     assert_f32_eq!(motor_current.current().as_amps(), 8.0);
@@ -445,8 +446,8 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.5))),
         FloatOutBoyAllDataAttitude::new(
             FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.03)),
-            ImuRoll::new(AngleRadians::from_radians(-0.02)),
-            ImuPitch::new(AngleRadians::from_radians(0.04)),
+            AngleRadians::from_radians(-0.02),
+            AngleRadians::from_radians(0.04),
         ),
         FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
         footpad,
@@ -459,7 +460,7 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
     assert_eq!(payload.status().beep_reason().id(), 1);
     assert_eq!(payload.footpad().state(), FloatOutBoyFootpadState::Both);
     assert_f32_eq!(payload.setpoints().remote().angle().as_degrees(), 2.0);
-    assert_f32_eq!(payload.attitude().pitch().angle().as_radians(), 0.04);
+    assert_f32_eq!(payload.attitude().pitch().as_radians(), 0.04);
     assert_f32_eq!(payload.balance_current().current().current().as_amps(), 9.5);
     assert_f32_eq!(payload.booster_torque().torque().as_newton_meters(), 1.25);
     assert_f32_eq!(
@@ -549,8 +550,8 @@ fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
         FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
         FloatOutBoyAllDataAttitude::new(
             FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-            ImuRoll::new(AngleRadians::from_radians(-0.5)),
-            ImuPitch::new(AngleRadians::from_radians(2.3)),
+            AngleRadians::from_radians(-0.5),
+            AngleRadians::from_radians(2.3),
         ),
         FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
         footpad,
@@ -616,8 +617,8 @@ fn sample_all_data_response_payloads() -> FloatOutBoyAllDataPayloads {
             FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
             FloatOutBoyAllDataAttitude::new(
                 FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-                ImuRoll::new(AngleRadians::from_radians(-0.5)),
-                ImuPitch::new(AngleRadians::from_radians(2.3)),
+                AngleRadians::from_radians(-0.5),
+                AngleRadians::from_radians(2.3),
             ),
             FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
             footpad,

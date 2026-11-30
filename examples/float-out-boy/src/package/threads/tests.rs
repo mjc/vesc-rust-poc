@@ -18,7 +18,7 @@ fn float_out_boy_runtime_threads_reserve_their_measured_rust_working_areas() {
     // The persisted-config call chain measured 1976 bytes before ChibiOS's
     // thread metadata, saved contexts, and interrupt reserve. The aux LED
     // reconfiguration chain measures 1948 bytes.
-    let working_area = super::FLOAT_OUT_BOY_WORKING_AREA.expect("valid working area");
+    let working_area = super::FLOAT_OUT_BOY_WORKING_AREA;
     assert_eq!(working_area.usable_stack_bytes(), 2_656);
 }
 
@@ -35,9 +35,9 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     telemetry.terminate_threads_after_checks(2);
     let threads = telemetry.threads();
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.9)),
-        ImuPitch::new(AngleRadians::from_radians(14.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.9),
+        AngleRadians::from_radians(14.0),
+        AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
@@ -58,11 +58,11 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     );
     assert_eq!(
         payloads.base().attitude().roll(),
-        ImuRoll::new(AngleRadians::from_radians(0.9)),
+        AngleRadians::from_radians(0.9),
     );
     assert_eq!(
         payloads.base().attitude().pitch(),
-        ImuPitch::new(AngleRadians::from_radians(14.0)),
+        AngleRadians::from_radians(14.0),
     );
     assert_eq!(telemetry.thread_termination_check_count(), 2);
     assert_eq!(telemetry.thread_sleep_count(), 1);

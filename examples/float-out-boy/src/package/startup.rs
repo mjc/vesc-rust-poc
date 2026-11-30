@@ -15,9 +15,9 @@ fn allocate_float_out_boy_startup_state(
     start: &mut PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     start.install_runtime_state_in_place(FloatOutBoyPackageState::default_in_place())?;
-    #[cfg(target_arch = "arm")]
+    let buffer = start.take_data_recorder_buffer();
+    #[cfg(not(test))]
     {
-        let buffer = start.take_data_recorder_buffer();
         start
             .with_runtime_state::<FloatOutBoyPackageState, _>(|state| {
                 state.initialize_data_recorder(buffer);
@@ -26,6 +26,7 @@ fn allocate_float_out_boy_startup_state(
     }
     #[cfg(test)]
     {
+        let _ = buffer;
         Ok(())
     }
 }
@@ -45,7 +46,6 @@ pub fn install_float_out_boy_package_state(
 /// Upstream registers these callbacks at `third_party/float-out-boy/src/main.c:2455-2456`, after runtime
 /// thread startup at `third_party/float-out-boy/src/main.c:2439-2449` and IMU setup at
 /// `third_party/float-out-boy/src/main.c:2454`.
-#[cfg(all(not(test), target_arch = "arm"))]
 pub fn register_float_out_boy_app_data_callbacks(start: &mut PackageStart) -> bool {
     super::custom_config::register_float_out_boy_callbacks(start).is_ok()
 }

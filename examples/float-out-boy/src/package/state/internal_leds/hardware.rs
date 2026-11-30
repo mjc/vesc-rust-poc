@@ -1,7 +1,7 @@
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 use crate::leds::{FloatOutBoyLedPin, FloatOutBoyLedPinConfig};
 
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 pub(super) fn setup(
     _pin: FloatOutBoyLedPin,
     _pin_config: FloatOutBoyLedPinConfig,
@@ -10,17 +10,17 @@ pub(super) fn setup(
     true
 }
 
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 pub(super) fn quiesce(_pin: FloatOutBoyLedPin) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 pub(super) fn restart(_pin: FloatOutBoyLedPin, _pulses: &[u16]) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 pub(super) fn teardown(_pin: FloatOutBoyLedPin) -> bool {
     true
 }

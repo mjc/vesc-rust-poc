@@ -25,7 +25,6 @@ use crate::wire::saturating_trunc_f32_to_u8;
 use vescpkg_rs::prelude::{
     AngleDegrees, BatteryCellCount, DutyCycle, SignedRatio, Temperature, VescSeconds, Voltage,
 };
-use vescpkg_rs::{ImuPitch, ImuRoll};
 
 fn pack_voltage_threshold(
     configured: Voltage,
@@ -144,8 +143,8 @@ struct TransitionPhase {
     balance_pitch: FloatOutBoyRealtimeBalancePitch,
     #[cfg(test)]
     pitch_degrees: AngleDegrees,
-    imu_pitch: ImuPitch,
-    imu_roll: ImuRoll,
+    imu_pitch: AngleRadians,
+    imu_roll: AngleRadians,
     motor_erpm: Rpm,
     reverse_stop_entry_pending: bool,
     traction_loss_detected: bool,
@@ -383,22 +382,19 @@ fn evaluate_transition_phase(
     let (imu_pitch, imu_roll) = if ride_state.mode() == FloatOutBoyMode::Flywheel {
         let (pitch, roll) = state.flywheel_attitude(
             ride_state.mode(),
-            AngleDegrees::from(imu.pitch().angle()),
-            AngleDegrees::from(imu.roll().angle()),
+            AngleDegrees::from(imu.pitch()),
+            AngleDegrees::from(imu.roll()),
         );
-        (
-            ImuPitch::new(AngleRadians::from(pitch)),
-            ImuRoll::new(AngleRadians::from(roll)),
-        )
+        (AngleRadians::from(pitch), AngleRadians::from(roll))
     } else {
         (imu.pitch(), imu.roll())
     };
-    let pitch = imu_pitch.angle();
+    let pitch = imu_pitch;
     let pitch_degrees = AngleDegrees::from(pitch);
     let pitch_abs = pitch_degrees.abs();
-    let roll_abs = AngleDegrees::from(imu_roll.angle()).abs();
+    let roll_abs = AngleDegrees::from(imu_roll).abs();
     state.ride_modifiers.aggregate_yaw(
-        AngleDegrees::from(imu.yaw().angle()),
+        AngleDegrees::from(imu.yaw()),
         elapsed,
         state.frequency_trackers.main.filter_frequency(),
     );
@@ -620,8 +616,6 @@ fn protection_signals(
     use FloatOutBoyBeepReason as Reason;
 
     let bms_faults = state.bms.faults();
-    #[cfg(not(any(test, target_arch = "arm")))]
-    let bms_faults = BmsFaults::empty();
     let bms_temperature_reason = [
         (
             BmsFaults::CELL_OVER_TEMPERATURE,
@@ -1096,10 +1090,5 @@ pub(super) fn refresh(
         .with_pitch(phase.imu_pitch)
         .with_ride_state(phase.ride_state)
         .with_beep_reason(beep_reason);
-    #[cfg(any(test, target_arch = "arm"))]
-    return phase.ready_flywheel_stop;
-    #[cfg(not(any(test, target_arch = "arm")))]
-    {
-        false
-    }
+    phase.ready_flywheel_stop
 }

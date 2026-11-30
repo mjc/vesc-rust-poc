@@ -1,10 +1,10 @@
 //! POC-specific `LispBM` extensions for the BLE loopback package.
 //!
-//! `OfficialExtTest` ports VESC's official
+//! `official_ext_test` ports VESC's official
 //! [`c_libs/examples/extension`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/extension/code.c)
 //! callback through the typed SDK surface.
 
-use vescpkg_rs::{ExtensionDescriptor, ExtensionName, LbmExtension, LispArgs, LispValue};
+use vescpkg_rs::{ExtensionDescriptor, ExtensionName, LispArgs, LispValue};
 
 /// `LispBM` extension name registered on device (`ext-rust-probe-diag-v4`).
 const EXT_RUST_PROBE_DIAG_NAME: ExtensionName =
@@ -19,45 +19,37 @@ pub const PACKAGE_EXTENSION_NAMES: [ExtensionName; PACKAGE_EXTENSION_COUNT] =
 
 const _: () = assert!(PACKAGE_EXTENSION_COUNT == 2);
 
-struct RustProbeDiag;
-
-impl LbmExtension for RustProbeDiag {
-    fn call(_args: LispArgs<'_>) -> LispValue {
-        LispValue::try_from(42).unwrap_or_else(|_| LispValue::nil())
-    }
+fn rust_probe_diag(_args: LispArgs<'_>) -> LispValue {
+    LispValue::try_from(42).unwrap_or_else(|_| LispValue::nil())
 }
 
 /// Port of the official `c_libs/examples/extension` `LispBM` callback.
-struct OfficialExtTest;
-
-impl LbmExtension for OfficialExtTest {
-    fn call(args: LispArgs<'_>) -> LispValue {
-        let Some(value) = (args.len() == 1)
-            .then(|| args.get(0))
-            .flatten()
-            .filter(|value| value.is_number())
-            .and_then(LispValue::decode_number_as_i32)
-            .and_then(|value| value.checked_mul(3))
-            .and_then(|value| LispValue::try_from(value).ok())
-        else {
-            return LispValue::error_value();
-        };
-        value
-    }
+fn official_ext_test(args: LispArgs<'_>) -> LispValue {
+    let Some(value) = (args.len() == 1)
+        .then(|| args.get(0))
+        .flatten()
+        .filter(|value| value.is_number())
+        .and_then(LispValue::decode_number_as_i32)
+        .and_then(|value| value.checked_mul(3))
+        .and_then(|value| LispValue::try_from(value).ok())
+    else {
+        return LispValue::error_value();
+    };
+    value
 }
 
 /// Returns extension descriptors registered by the loopback example package.
 #[must_use]
-pub fn package_extension_descriptors() -> [ExtensionDescriptor; PACKAGE_EXTENSION_COUNT] {
+pub const fn package_extension_descriptors() -> [ExtensionDescriptor; PACKAGE_EXTENSION_COUNT] {
     [
-        ExtensionDescriptor::typed::<RustProbeDiag>(EXT_RUST_PROBE_DIAG_NAME),
-        ExtensionDescriptor::typed::<OfficialExtTest>(EXT_TEST_NAME),
+        ExtensionDescriptor::stateless(EXT_RUST_PROBE_DIAG_NAME, rust_probe_diag),
+        ExtensionDescriptor::stateless(EXT_TEST_NAME, official_ext_test),
     ]
 }
 
 /// Returns the diagnostic probe extension descriptor used by tests and fixtures.
 #[must_use]
-pub fn rust_probe_diag_descriptor() -> ExtensionDescriptor {
+pub const fn rust_probe_diag_descriptor() -> ExtensionDescriptor {
     package_extension_descriptors()[0]
 }
 
@@ -74,9 +66,9 @@ fn rust_add_extension_value() -> LispValue {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{
-        EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME, LbmExtension, LispArgs, LispValue,
-        OfficialExtTest, PACKAGE_EXTENSION_NAMES, RustProbeDiag, package_extension_descriptors,
-        rust_add_extension_value,
+        EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME, LispArgs, LispValue, PACKAGE_EXTENSION_NAMES,
+        official_ext_test, package_extension_descriptors, rust_add_extension_value,
+        rust_probe_diag,
     };
     use vescpkg_rs::test_support::{LoaderInfo, TestExtensionRegistry};
 
@@ -125,7 +117,7 @@ mod tests {
     #[test]
     fn rust_probe_diag_ignores_lisp_arguments() {
         assert_eq!(
-            RustProbeDiag::call(LispArgs::empty()),
+            rust_probe_diag(LispArgs::empty()),
             LispValue::try_from(42).unwrap()
         );
     }
@@ -133,7 +125,7 @@ mod tests {
     #[test]
     fn official_extension_rejects_wrong_arity_with_canonical_error() {
         assert_eq!(
-            OfficialExtTest::call(LispArgs::empty()),
+            official_ext_test(LispArgs::empty()),
             LispValue::error_value()
         );
     }

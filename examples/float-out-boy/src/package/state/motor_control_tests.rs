@@ -184,9 +184,9 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             );
         telemetry.set_imu_ready(true);
         telemetry.set_imu_attitude(
-            ImuRoll::new(AngleRadians::from_radians(0.0)),
-            ImuPitch::new(AngleRadians::from_radians(0.0)),
-            ImuYaw::new(AngleRadians::from_radians(0.0)),
+            AngleRadians::from_radians(0.0),
+            AngleRadians::from_radians(0.0),
+            AngleRadians::from_radians(0.0),
         );
         let imu = telemetry.imu();
         let bindings = telemetry.motor();

@@ -33,58 +33,30 @@
     )
 )]
 
-#[cfg(test)]
-extern crate std;
-
 #[cfg(not(target_arch = "arm"))]
 fn main() {}
 
 mod app_data;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod audio;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod config;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod custom_data;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod display;
 pub mod extensions;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod sync;
-#[cfg(any(test, target_arch = "arm"))]
 pub mod threads;
 
 pub use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
 
-#[cfg(any(test, target_arch = "arm"))]
 pub(crate) struct LoopbackState;
 
-#[cfg(any(test, target_arch = "arm"))]
-vescpkg_rs::package_start!(crate::start, LoopbackState);
+vescpkg_rs::package_start!(crate::start, LoopbackState = LoopbackState);
 
-#[cfg(test)]
 pub(crate) fn start(
     start: &mut vescpkg_rs::PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
-    start.install_runtime_state(LoopbackState)
-}
-
-#[cfg(all(not(test), target_arch = "arm"))]
-pub(crate) fn start(
-    start: &mut vescpkg_rs::PackageStart,
-) -> Result<(), vescpkg_rs::PackageStartError> {
-    start.install_runtime_state(LoopbackState)?;
     threads::register(start)?;
     app_data::register(start)?;
-    if !start
-        .register_extensions(extensions::package_extension_descriptors())?
-        .is_complete()
-    {
-        return Err(vescpkg_rs::PackageStartError::ExtensionRegistrationIncomplete);
-    }
-    // Extension registration can run other firmware setup; register again so
-    // the loopback handler remains the active app-data callback.
-    app_data::register(start)
+    start.register_extensions(extensions::package_extension_descriptors())
 }
 
 #[cfg(test)]
@@ -99,9 +71,23 @@ mod tests {
 
     #[test]
     fn package_lib_init_runs_the_device_loopback_entrypoint_path() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let mut info = vescpkg_rs::test_support::LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
+        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    }
+
+    #[test]
+    fn loopback_start_returns_ok_without_duplicate_app_data_claim() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
+        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+        let mut start = vescpkg_rs::PackageStart::from_info(&mut info);
+        start.install_runtime_state(super::LoopbackState).unwrap();
+
+        assert_eq!(super::start(&mut start), Ok(()));
+        assert!(start.finish_start(true));
+        assert!(vescpkg_rs::test_support::stop_package(&mut info));
     }
 }

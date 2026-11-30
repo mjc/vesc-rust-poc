@@ -391,9 +391,9 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     );
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_radians(0.0)),
-        ImuPitch::new(AngleRadians::from_radians(0.0)),
-        ImuYaw::new(AngleRadians::from_radians(0.0)),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
+        AngleRadians::from_radians(0.0),
     );
     let telemetry = firmware.telemetry();
     let imu = firmware.imu();

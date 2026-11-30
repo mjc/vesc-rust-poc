@@ -767,7 +767,6 @@ impl TryFrom<i32> for LispValue {
 
 /// Errors returned when extension registration fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 pub(crate) enum ExtensionRegistrationError {
     /// Firmware rejected the registration request.
     FirmwareRejected,
@@ -785,7 +784,6 @@ pub struct ExtensionRegistration {
 }
 
 impl ExtensionRegistration {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     pub(crate) const fn new(requested: usize, registered: usize) -> Self {
         Self {
             requested,
@@ -833,7 +831,6 @@ impl ExtensionName {
         Self(b"ext-invalid\0")
     }
 
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     pub(crate) const fn as_cstr(self) -> &'static CStr {
         // SAFETY: the macro support hook validates the terminating NUL byte.
         unsafe { CStr::from_bytes_with_nul_unchecked(self.0) }
@@ -871,26 +868,55 @@ macro_rules! extension_name {
 #[derive(Clone, Copy)]
 pub struct ExtensionDescriptor {
     name: ExtensionName,
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     handler: ExtensionHandler,
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     state_type: Option<fn() -> core::any::TypeId>,
 }
 
 impl ExtensionDescriptor {
-    pub(crate) fn from_handler(name: ExtensionName, handler: ExtensionHandler) -> Self {
-        #[cfg(not(any(test, feature = "test-support", target_arch = "arm")))]
-        let _ = handler;
+    pub(crate) const fn from_handler(name: ExtensionName, handler: ExtensionHandler) -> Self {
         Self {
             name,
-            #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
             handler,
-            #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
             state_type: None,
         }
     }
 
+    /// Build a descriptor for a stateless extension function without a trait wrapper.
+    ///
+    /// Pass a zero-sized `Send + Sync` function item or non-capturing closure
+    /// directly; capturing closures, non-thread-safe ZST tokens, and coerced
+    /// function pointers are rejected at compile time.
+    ///
+    /// ```compile_fail
+    /// use core::marker::PhantomData;
+    /// use vescpkg_rs::{ExtensionDescriptor, LispArgs, LispValue, extension_name};
+    ///
+    /// #[derive(Clone, Copy)]
+    /// struct NotSend(PhantomData<*mut ()>);
+    ///
+    /// let token = NotSend(PhantomData);
+    /// let _ = ExtensionDescriptor::stateless(extension_name!("bad"), move |_args: LispArgs<'_>| {
+    ///     let _ = token;
+    ///     LispValue::nil()
+    /// });
+    /// ```
+    #[must_use]
+    pub const fn stateless<F>(name: ExtensionName, func: F) -> Self
+    where
+        F: Fn(LispArgs<'_>) -> LispValue + Copy + Send + Sync + 'static,
+    {
+        const {
+            assert!(
+                core::mem::size_of::<F>() == 0,
+                "stateless extension callback must be a zero-sized function item or non-capturing closure"
+            );
+        }
+        let _ = func;
+        Self::from_handler(name, stateless_lbm_extension_handler::<F>)
+    }
+
     /// Build a descriptor for a stateless typed extension callback.
+    #[must_use]
     pub fn typed<T: LbmExtension>(name: ExtensionName) -> Self {
         Self::from_handler(name, lbm_extension_handler::<T>)
     }
@@ -900,9 +926,7 @@ impl ExtensionDescriptor {
     pub fn stateful<T: StatefulLbmExtension>(name: ExtensionName) -> Self {
         Self {
             name,
-            #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
             handler: stateful_lbm_extension_handler::<T>,
-            #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
             state_type: Some(runtime_state_type::<T::State>),
         }
     }
@@ -913,24 +937,22 @@ impl ExtensionDescriptor {
         self.name
     }
 
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     /// Return the descriptor handler.
     pub(crate) const fn handler(self) -> ExtensionHandler {
         self.handler
     }
 
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     pub(crate) fn state_type(self) -> Option<core::any::TypeId> {
         self.state_type.map(|state_type| state_type())
     }
 }
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 fn runtime_state_type<T: 'static>() -> core::any::TypeId {
     core::any::TypeId::of::<T>()
 }
 
 /// Typed `LispBM` extension callback arguments.
+#[derive(Clone, Copy)]
 pub struct LispArgs<'a> {
     values: &'a [LbmValue],
 }
@@ -1019,6 +1041,23 @@ pub unsafe extern "C" fn lbm_extension_handler<T: LbmExtension>(
     arg_count: u32,
 ) -> u32 {
     LispArgs::from_raw(args, arg_count).map_or_else(canonical_nil_raw, |args| T::call(args).raw().0)
+}
+
+unsafe extern "C" fn stateless_lbm_extension_handler<F>(args: *mut u32, arg_count: u32) -> u32
+where
+    F: Fn(LispArgs<'_>) -> LispValue + Copy + Send + Sync + 'static,
+{
+    const {
+        assert!(core::mem::size_of::<F>() == 0);
+    }
+    // SAFETY: `ExtensionDescriptor::stateless` requires an inhabited value of
+    // `F`, and the const assertion above guarantees `F` is zero-sized.
+    #[expect(
+        clippy::uninit_assumed_init,
+        reason = "const assertion above guarantees F is an inhabited zero-sized type"
+    )]
+    let func: F = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+    LispArgs::from_raw(args, arg_count).map_or_else(canonical_nil_raw, |args| func(args).raw().0)
 }
 
 /// Firmware ABI trampoline for a state-backed `LispBM` extension callback.
@@ -1191,6 +1230,42 @@ mod tests {
                 super::stateful_lbm_extension_handler::<TestExtension>(core::ptr::null_mut(), 1)
             },
             nil
+        );
+    }
+
+    #[test]
+    fn stateless_extension_descriptor_invokes_plain_function_and_closure() {
+        fn add_one(args: LispArgs<'_>) -> LispValue {
+            args.get(0)
+                .and_then(LispValue::decode_i32_exact)
+                .and_then(|value| value.checked_add(1))
+                .and_then(|value| LispValue::try_from(value).ok())
+                .unwrap_or_else(LispValue::error_value)
+        }
+
+        let fn_desc =
+            super::ExtensionDescriptor::stateless(crate::extension_name!("ext-fn"), add_one);
+        let closure_desc =
+            super::ExtensionDescriptor::stateless(crate::extension_name!("ext-closure"), |args| {
+                if args.is_empty() {
+                    LispValue::true_value()
+                } else {
+                    LispValue::nil()
+                }
+            });
+
+        let mut arg = [super::encode_integer(41)];
+        assert_eq!(
+            unsafe { (fn_desc.handler())(arg.as_mut_ptr(), 1) },
+            super::encode_integer(42)
+        );
+        assert_eq!(
+            unsafe { (fn_desc.handler())(core::ptr::null_mut(), 1) },
+            LispValue::nil().raw().0
+        );
+        assert_eq!(
+            unsafe { (closure_desc.handler())(core::ptr::null_mut(), 0) },
+            super::LBM_TRUE
         );
     }
 

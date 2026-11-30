@@ -50,9 +50,9 @@ fn configure_ready_darkride_imu(firmware: &FirmwareTest) {
     // sample while pitch and yaw stay neutral.
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(170.0)),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
     );
 }
 
@@ -113,9 +113,9 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(90.0)),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::from_degrees(90.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
     );
     let imu = telemetry.imu();
 
@@ -156,9 +156,9 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        ImuRoll::new(AngleRadians::from_degrees(151.0)),
-        ImuPitch::new(AngleRadians::ZERO),
-        ImuYaw::new(AngleRadians::ZERO),
+        AngleRadians::from_degrees(151.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
     );
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,

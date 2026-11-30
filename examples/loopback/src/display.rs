@@ -181,10 +181,11 @@ mod tests {
     #[test]
     fn display_bus_uses_exclusive_gpio_leases() {
         let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-        let bus = open_display_bus(firmware.gpio()).expect("display bus leases");
+        let gpio = firmware.gpio();
+        let bus = open_display_bus(&gpio).expect("display bus leases");
         bus.idle().expect("idle levels");
         bus.pulse_clock().expect("clock pulse");
         drop(bus);
-        open_display_bus(firmware.gpio()).expect("leases released on drop");
+        open_display_bus(&gpio).expect("leases released on drop");
     }
 }

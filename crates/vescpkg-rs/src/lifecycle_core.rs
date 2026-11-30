@@ -1,13 +1,10 @@
 //! Package lifecycle helpers built on binding traits.
 
 use crate::bindings::LbmBindings;
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use crate::extension::{ExtensionDescriptor, ExtensionRegistration, ExtensionRegistrationError};
 use vescpkg_rs_sys::LbmValue;
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use vescpkg_rs_sys::{ExtensionHandler, NativeImage};
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 #[expect(
     clippy::as_conversions,
     reason = "Rust provides no non-cast conversion from a function pointer to its code address"
@@ -79,13 +76,11 @@ impl<B: LbmBindings> LbmApi<B> {
     }
 }
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 /// Package lifecycle controller that owns the shared `LispBM` API wrapper.
 pub(crate) struct PackageLifecycle<B> {
     api: LbmApi<B>,
 }
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 impl<B: LbmBindings> PackageLifecycle<B> {
     /// Construct a package lifecycle controller.
     pub fn new(bindings: B) -> Self {

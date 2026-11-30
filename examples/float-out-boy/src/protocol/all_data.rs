@@ -21,8 +21,8 @@ use super::{
 };
 use super::{FloatOutBoyBeepReason, FloatOutBoyMode};
 use vescpkg_rs::prelude::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryCurrent, BatteryLevel, BatteryVoltage,
-    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, ImuPitch, ImuRoll,
+    AmpHoursCharged, AmpHoursDischarged, AngleRadians, BatteryCurrent, BatteryLevel,
+    BatteryVoltage, DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode,
     MotorCurrent, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
     WattHoursDischarged,
 };
@@ -51,8 +51,8 @@ vescpkg_rs::typed_field_groups! {
     pub struct FloatOutBoyAllDataPayloads {
         balance_current: FloatOutBoyRealtimeBalanceCurrent => balance_current => with_balance_current,
         balance_pitch: FloatOutBoyRealtimeBalancePitch => balance_pitch => with_balance_pitch,
-        roll: ImuRoll => roll => with_roll,
-        pitch: ImuPitch => pitch => with_pitch,
+        roll: AngleRadians => roll => with_roll,
+        pitch: AngleRadians => pitch => with_pitch,
         ride_state: FloatOutBoyRideState => ride_state => with_ride_state,
         beep_reason: FloatOutBoyBeepReason => beep_reason => with_beep_reason,
         footpad: FloatOutBoyFootpadSample => footpad => with_footpad,
@@ -84,8 +84,8 @@ vescpkg_rs::typed_field_groups! {
     /// Test-fixture compatibility group for attitude fields.
     pub struct FloatOutBoyAllDataAttitude {
         balance_pitch: FloatOutBoyRealtimeBalancePitch => balance_pitch,
-        roll: ImuRoll => roll,
-        pitch: ImuPitch => pitch,
+        roll: AngleRadians => roll,
+        pitch: AngleRadians => pitch,
     }
     /// Test-fixture compatibility group for status fields.
     #[derive(Eq)]
@@ -287,7 +287,7 @@ impl FloatOutBoyAllDataPayloads {
         packet.push(mode);
         packet.push_scaled_i16(self.balance_current().current().current().as_amps(), 10.0);
         packet.push_scaled_i16(float_out_boy_degrees(self.balance_pitch().angle()), 10.0);
-        packet.push_scaled_i16(float_out_boy_degrees(self.roll().angle()), 10.0);
+        packet.push_scaled_i16(float_out_boy_degrees(self.roll()), 10.0);
 
         let ride_state = self.ride_state();
         packet.push(
@@ -319,7 +319,7 @@ impl FloatOutBoyAllDataPayloads {
             packet.push(value);
         }
 
-        packet.push_scaled_i16(float_out_boy_degrees(self.pitch().angle()), 10.0);
+        packet.push_scaled_i16(float_out_boy_degrees(self.pitch()), 10.0);
         packet.push(float_out_boy_offset_scaled_u8(
             self.booster_torque().torque().as_newton_meters(),
             1.0,
@@ -390,8 +390,8 @@ impl FloatOutBoyAllDataPayloads {
         &mut self,
         balance_current: FloatOutBoyRealtimeBalanceCurrent,
         balance_pitch: FloatOutBoyRealtimeBalancePitch,
-        roll: ImuRoll,
-        pitch: ImuPitch,
+        roll: AngleRadians,
+        pitch: AngleRadians,
         booster_torque: FloatOutBoyRealtimeBoosterTorque,
     ) {
         self.balance_current = balance_current;

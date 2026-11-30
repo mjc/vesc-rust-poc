@@ -1,6 +1,5 @@
 //! Testable binding traits and the live firmware binding set.
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use core::ffi::c_char;
 
 use crate::ffi::{CustomConfigGet, CustomConfigSet, CustomConfigXml, ImuReadCallback};
@@ -8,13 +7,11 @@ use crate::firmware::MAX_APP_DATA_PAYLOAD_LEN;
 use crate::{PackageArgument, PackageProgramAddress};
 use core::ptr::NonNull;
 use vescpkg_rs_sys::AppDataHandler;
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use vescpkg_rs_sys::ExtensionHandler;
 use vescpkg_rs_sys::LbmValue;
 
 /// LispBM-related firmware calls required by the SDK lifecycle layer.
 pub(crate) trait LbmBindings {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     /// # Safety
     /// `name` must be a valid NUL-terminated string for the duration of the call,
     /// and `handler` must obey the firmware's extension callback ABI.
@@ -37,7 +34,6 @@ pub(crate) trait LbmBindings {
 }
 
 impl<B: LbmBindings + ?Sized> LbmBindings for &B {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     unsafe fn add_extension(&self, name: *const c_char, handler: ExtensionHandler) -> bool {
         // SAFETY: the caller supplied a NUL-terminated name and a handler with
         // the firmware callback ABI; forwarding both values preserves that guarantee.
@@ -280,11 +276,11 @@ impl<B: ImuReadCallbackBindings + ?Sized> ImuReadCallbackBindings for &B {
 
 #[cfg(not(test))]
 /// Concrete bindings that forward calls into the live `vescpkg-rs-sys` ABI.
+#[derive(Clone, Copy)]
 pub struct RealBindings;
 
 #[cfg(not(test))]
 impl LbmBindings for RealBindings {
-    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     unsafe fn add_extension(&self, name: *const c_char, handler: ExtensionHandler) -> bool {
         call_vesc_ffi!(lbm_add_extension(name, handler))
     }

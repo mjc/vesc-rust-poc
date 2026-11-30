@@ -38,7 +38,6 @@ pub(crate) struct CallbackRegistrations {
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 impl CallbackRegistrations {
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn clear_registered<B>(self, bindings: &B)
     where
         B: crate::bindings::AppDataBindings
@@ -246,6 +245,11 @@ impl CallbackRecorder {
         Self(state.cast())
     }
 
+    pub(crate) fn gpio_leases(self) -> Option<&'static AtomicU32> {
+        // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
+        unsafe { firmware_runtime_untyped_gpio_leases(self.0) }
+    }
+
     fn update(self, flag: u8, registered: bool) -> bool {
         // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
         unsafe {
@@ -335,6 +339,14 @@ pub(crate) unsafe fn firmware_runtime_gpio_leases<T: 'static>(
     // SAFETY: the state pointer is supplied by the typed thread entrypoint and
     // was allocated with the runtime backlink immediately before `T`.
     unsafe { firmware_runtime_from_state(state) }.map(|runtime| &runtime.gpio_leases)
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn firmware_runtime_untyped_gpio_leases(
+    state: NonNull<core::ffi::c_void>,
+) -> Option<&'static AtomicU32> {
+    // SAFETY: the caller guarantees `state` was allocated via `firmware_runtime_state_pointer`.
+    unsafe { firmware_runtime_from_untyped_state(state) }.map(|runtime| &runtime.gpio_leases)
 }
 
 #[cfg(target_arch = "arm")]
@@ -659,6 +671,12 @@ pub(crate) struct PackageStateSession<'a, T: Send + 'static> {
 }
 
 impl<T: Send + 'static> PackageStateSession<'_, T> {
+    #[cfg(target_arch = "arm")]
+    pub(crate) fn gpio_leases(&self) -> Option<&'static AtomicU32> {
+        // SAFETY: `self.state` stays live for the admitted callback session.
+        unsafe { firmware_runtime_gpio_leases(self.state) }
+    }
+
     pub(crate) fn with_state<R>(
         &mut self,
         operation: impl for<'state> FnOnce(&'state mut T) -> R,
@@ -1068,7 +1086,7 @@ impl<T: Send + 'static> PackageStateStore<T> {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
     pub(crate) fn take_callbacks(&self, state: NonNull<T>) -> CallbackRegistrations {
         let _borrow = self.borrow_exclusive();
         let callbacks = {

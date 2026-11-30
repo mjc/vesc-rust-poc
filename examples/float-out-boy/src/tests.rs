@@ -14,6 +14,7 @@ fn float_assertions_handle_non_finite_values_without_nan_arithmetic() {
 #[test]
 fn package_lib_init_runs_float_out_boy_start() {
     let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let mut info = LoaderInfo::new();
 
     assert!(super::package_lib_init(&raw mut info));
