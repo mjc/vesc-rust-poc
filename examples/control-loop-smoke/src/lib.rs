@@ -5,15 +5,38 @@
 //! expose a bounded status response suitable for a host probe.
 
 #![no_std]
+#![deny(warnings, clippy::pedantic)]
 #![forbid(unsafe_code)]
 #![forbid(unused_extern_crates)]
+// An embedded package cannot unwind or print a useful panic report. Keep
+// explicit crash shortcuts out of the production entrypoint and its modules.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::mem_forget,
+        clippy::missing_safety_doc,
+        clippy::multiple_unsafe_ops_per_block,
+        clippy::panic,
+        clippy::todo,
+        clippy::undocumented_unsafe_blocks,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
 
 #[cfg(test)]
 extern crate std;
 
 use core::time::Duration;
 
-use vescpkg_rs::FirmwareThreads;
+use vescpkg_rs::prelude::*;
 
 pub use vesc_protocol::control_loop::{
     CommandError, ControlLoopStatus, SETPOINT_COMMAND, STATUS_BYTES, STATUS_COMMAND,
@@ -80,7 +103,7 @@ impl ControlLoopState {
 
     /// Advance the deliberately simple proportional control step.
     pub fn tick(&mut self) {
-        let error = i32::from(self.setpoint) - i32::from(self.sampled_input);
+        let error = i32::from(self.setpoint).saturating_sub(i32::from(self.sampled_input));
         self.sampled_input = self.sampled_input.saturating_add(saturating_i16(error / 2));
         self.output = saturating_i16(error);
         self.tick_count = self.tick_count.wrapping_add(1);
@@ -109,28 +132,28 @@ pub fn handle_command(
     let command = packet.first().copied().ok_or(CommandError::InvalidLength)?;
     match command {
         SETPOINT_COMMAND => {
-            if packet.len() != 3 {
+            let [_, lo, hi] = *packet else {
                 return Err(CommandError::InvalidLength);
-            }
-            if response.len() < ACK_BYTES {
-                return Err(CommandError::ResponseTooShort);
-            }
-            state.set_setpoint(i16::from_le_bytes([packet[1], packet[2]]));
-            response[..ACK_BYTES].copy_from_slice(&[SETPOINT_COMMAND, 0]);
+            };
+            let ack = response
+                .get_mut(..ACK_BYTES)
+                .ok_or(CommandError::ResponseTooShort)?;
+            state.set_setpoint(i16::from_le_bytes([lo, hi]));
+            ack.copy_from_slice(&[SETPOINT_COMMAND, 0]);
             Ok(ACK_BYTES)
         }
         STATUS_COMMAND => {
             if packet.len() != 1 {
                 return Err(CommandError::InvalidLength);
             }
-            if response.len() < STATUS_BYTES {
-                return Err(CommandError::ResponseTooShort);
-            }
-            response[0] = STATUS_COMMAND;
-            response[1..3].copy_from_slice(&state.setpoint.to_le_bytes());
-            response[3..5].copy_from_slice(&state.sampled_input.to_le_bytes());
-            response[5..7].copy_from_slice(&state.output.to_le_bytes());
-            response[7..11].copy_from_slice(&state.tick_count.to_le_bytes());
+            let status = response
+                .get_mut(..STATUS_BYTES)
+                .ok_or(CommandError::ResponseTooShort)?;
+            let [s0, s1] = state.setpoint.to_le_bytes();
+            let [i0, i1] = state.sampled_input.to_le_bytes();
+            let [o0, o1] = state.output.to_le_bytes();
+            let [t0, t1, t2, t3] = state.tick_count.to_le_bytes();
+            status.copy_from_slice(&[STATUS_COMMAND, s0, s1, i0, i1, o0, o1, t0, t1, t2, t3]);
             Ok(STATUS_BYTES)
         }
         _ => Err(CommandError::UnknownCommand),
@@ -139,10 +162,10 @@ pub fn handle_command(
 
 struct ControlLoopThread;
 
-impl vescpkg_rs::FirmwareThread for ControlLoopThread {
+impl FirmwareThread for ControlLoopThread {
     type State = ControlLoopState;
 
-    fn run(ctx: vescpkg_rs::ThreadContext<Self::State>) {
+    fn run(ctx: ThreadContext<Self::State>) {
         let threads = ctx.firmware().threads();
         while !threads.should_terminate() {
             let _ = ctx.with_state_mut(ControlLoopState::tick);
@@ -153,13 +176,13 @@ impl vescpkg_rs::FirmwareThread for ControlLoopThread {
 
 struct ControlLoopAppData;
 
-impl vescpkg_rs::AppDataHandler for ControlLoopAppData {
+impl AppDataHandler for ControlLoopAppData {
     type State = ControlLoopState;
 
     fn handle(
-        context: &mut vescpkg_rs::StatefulCallbackContext<'_, Self::State>,
-        packet: vescpkg_rs::AppDataPacket<'_>,
-        reply: &mut vescpkg_rs::AppDataReply<'_>,
+        context: &mut StatefulCallbackContext<'_, Self::State>,
+        packet: AppDataPacket<'_>,
+        reply: &mut AppDataReply<'_>,
     ) {
         let mut bytes = [0_u8; STATUS_BYTES];
         let Ok(response_len) =
@@ -167,7 +190,9 @@ impl vescpkg_rs::AppDataHandler for ControlLoopAppData {
         else {
             return;
         };
-        let _ = reply.write(&bytes[..response_len]);
+        if let Some(response) = bytes.get(..response_len) {
+            let _ = reply.write(response);
+        }
     }
 }
 
@@ -180,12 +205,12 @@ vescpkg_rs::package_start!(crate::start, ControlLoopState = ControlLoopState::ne
 /// # Errors
 ///
 /// Returns an error when thread creation or app-data callback registration fails.
-pub fn start(start: &mut vescpkg_rs::PackageStart) -> Result<(), vescpkg_rs::PackageStartError> {
-    const STACK: vescpkg_rs::ThreadWorkingAreaSize =
-        vescpkg_rs::ThreadWorkingAreaSize::new_const(1_024);
-    start.spawn_threads([vescpkg_rs::ThreadSpec::<ControlLoopState>::new::<
-        ControlLoopThread,
-    >(STACK, vescpkg_rs::thread_name!("Control Loop"))])?;
+pub fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
+    const STACK: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(1_024);
+    start.spawn_threads([ThreadSpec::<ControlLoopState>::new::<ControlLoopThread>(
+        STACK,
+        vescpkg_rs::thread_name!("Control Loop"),
+    )])?;
     start.register_app_data::<ControlLoopAppData>()
 }
 
@@ -280,11 +305,13 @@ mod tests {
 
     #[test]
     fn package_start_installs_the_shared_state_on_host() {
-        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+        use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, stop_package};
+
+        let _firmware = FirmwareTest::new();
+        let mut info = LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));
         assert!(info.has_stop_handler());
-        assert!(vescpkg_rs::test_support::stop_package(&mut info));
+        assert!(stop_package(&mut info));
     }
 }
