@@ -11,11 +11,9 @@ use crate::{
     },
 };
 use vescpkg_rs::Ratio;
+use vescpkg_rs::stm32::ws2812::{ONE_PULSE, RESET_PULSE, ZERO_PULSE};
 
-use super::{
-    FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, WS2812_ONE, WS2812_RESET, WS2812_ZERO,
-    ordered_strips,
-};
+use super::{FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, ordered_strips};
 
 fn solid_bar(color: FloatOutBoyLedColor) -> FloatOutBoyLedBarConfig {
     FloatOutBoyLedBarConfig {
@@ -163,8 +161,8 @@ fn setup_builds_source_sized_zero_pulse_buffer() {
         setup,
         Some((FloatOutBoyLedPin::C9, FloatOutBoyLedPinConfig::NoPullup, 65,))
     );
-    assert_eq!(driver.pulses()[..64], [WS2812_ZERO; 64]);
-    assert_eq!(driver.pulses()[64], WS2812_RESET);
+    assert_eq!(driver.pulses()[..64], [ZERO_PULSE; 64]);
+    assert_eq!(driver.pulses()[64], RESET_PULSE);
     assert!(driver.is_operational());
 }
 
@@ -215,10 +213,10 @@ fn paint_encodes_gamma_ordered_renderer_pixels_and_restarts_once() {
         |_| true,
         |_, pulses| {
             restarted += 1;
-            assert_eq!(pulses[..8], [WS2812_ZERO; 8]);
-            assert_eq!(pulses[8..16], [WS2812_ONE; 8]);
-            assert_eq!(pulses[16..24], [WS2812_ZERO; 8]);
-            assert_eq!(pulses[24], WS2812_RESET);
+            assert_eq!(pulses[..8], [ZERO_PULSE; 8]);
+            assert_eq!(pulses[8..16], [ONE_PULSE; 8]);
+            assert_eq!(pulses[16..24], [ZERO_PULSE; 8]);
+            assert_eq!(pulses[24], RESET_PULSE);
             true
         }
     ));

@@ -18,6 +18,28 @@ fn output_alpha() -> f32 {
 }
 
 #[test]
+fn float_out_boy_run_states_map_to_shared_motor_control_states() {
+    use vescpkg_rs::MotorControlRunState;
+
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Disabled),
+        MotorControlRunState::Disabled
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Startup),
+        MotorControlRunState::Idle
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Ready),
+        MotorControlRunState::Idle
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Running),
+        MotorControlRunState::Running
+    );
+}
+
+#[test]
 fn requested_current_applies_like_float_out_boy_motor_control() {
     let motor = FirmwareTest::new();
     let bindings = motor.motor();

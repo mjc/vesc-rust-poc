@@ -95,15 +95,8 @@ impl LatencyTracker {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct BalanceFilterAccelSmoothing(pub(super) Ratio);
-
-impl Default for BalanceFilterAccelSmoothing {
-    fn default() -> Self {
-        Self(balance_filter_accel_smoothing(SampleRate::from_hertz(
-            620.0,
-        )))
-    }
+pub(super) fn default_balance_filter_accel_smoothing() -> Ratio {
+    balance_filter_accel_smoothing(SampleRate::from_hertz(620.0))
 }
 
 pub(super) fn balance_filter_accel_smoothing(imu_frequency: SampleRate) -> Ratio {

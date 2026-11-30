@@ -34,12 +34,6 @@ fn ordered_strips(
     })
 }
 
-#[cfg(test)]
-const WS2812_ZERO: u16 = 31;
-#[cfg(test)]
-const WS2812_ONE: u16 = 72;
-#[cfg(test)]
-const WS2812_RESET: u16 = 0;
 const MAX_STRIP_PIXELS: usize = 30;
 const MAX_PULSES: usize = MAX_STRIP_PIXELS * 3 * 32 + 1;
 

@@ -22,7 +22,7 @@ fn imu_frequency_change_updates_balance_filter_accel_smoothing_and_recorder() {
         SampleRate::from_hertz(620.0),
         TimestampTicks::from_ticks(0),
     );
-    let initial = state.balance_filter_accel_smoothing.0;
+    let initial = state.balance_filter_accel_smoothing;
 
     for _ in 0..500 {
         state
@@ -39,8 +39,8 @@ fn imu_frequency_change_updates_balance_filter_accel_smoothing_and_recorder() {
         state.frequency_trackers.imu.filter_frequency(),
     ))
     .unwrap();
-    assert_eq!(state.balance_filter_accel_smoothing.0, expected);
-    assert!(state.balance_filter_accel_smoothing.0 > initial);
+    assert_eq!(state.balance_filter_accel_smoothing, expected);
+    assert!(state.balance_filter_accel_smoothing > initial);
 }
 
 #[test]

@@ -24,7 +24,6 @@ use vescpkg_rs::prelude::{
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
-mod alert_tracker;
 mod alerts;
 #[cfg(test)]
 mod balance_tests;
@@ -66,7 +65,6 @@ mod tuning;
 #[cfg(test)]
 mod tuning_tests;
 
-use alert_tracker::AlertTrackerState;
 pub(in crate::package) use alerts::ALERTS_RESPONSE_CAPACITY;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 #[cfg(test)]
@@ -95,7 +93,7 @@ type TestAuxBackupFailures = ();
 type TestFirmwareVersion = Option<FirmwareVersion>;
 #[cfg(not(test))]
 type TestFirmwareVersion = ();
-use data_recorder::DataRecorderState;
+use data_recorder::FloatOutBoyDataRecorder;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 #[cfg(not(target_arch = "arm"))]
@@ -212,7 +210,7 @@ impl ImuTimeoutTracker {
 /// Float Out Boy package state.
 #[pin_init::pin_init]
 #[derive(Debug)]
-#[cfg_attr(test, derive(Default, Clone, Copy, PartialEq))]
+#[cfg_attr(test, derive(Clone, Copy, PartialEq))]
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
@@ -221,8 +219,8 @@ pub struct FloatOutBoyPackageState {
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     firmware_imu_migration: TestFirmwareImuMigration,
-    data_recorder: DataRecorderState,
-    alert_tracker: AlertTrackerState,
+    data_recorder: FloatOutBoyDataRecorder,
+    alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
     lcm: LcmState,
     led_runtime_overrides: LedRuntimeOverrides,
     konami: KonamiRuntime,
@@ -234,7 +232,7 @@ pub struct FloatOutBoyPackageState {
     traction_control: bool,
     motor_control: vescpkg_rs::MotorControl,
     balance_filter: BalanceFilter,
-    balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
+    balance_filter_accel_smoothing: Ratio,
     imu_timeout: ImuTimeoutTracker,
     latency_tracker: frequency_tracker::LatencyTracker,
     balance_loop: LoopState,
@@ -275,6 +273,11 @@ pub struct FloatOutBoyPackageState {
 }
 
 impl FloatOutBoyPackageState {
+    #[cfg(test)]
+    fn default_test_value() -> Self {
+        use pin_init::PtrPinWith;
+        *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
+    }
     #[expect(
         clippy::default_trait_access,
         reason = "the in-place initializer infers every field type without duplicating the state declaration"
@@ -301,7 +304,8 @@ impl FloatOutBoyPackageState {
             traction_control: Default::default(),
             motor_control: Default::default(),
             balance_filter: Default::default(),
-            balance_filter_accel_smoothing: Default::default(),
+            balance_filter_accel_smoothing:
+                frequency_tracker::default_balance_filter_accel_smoothing(),
             imu_timeout: Default::default(),
             latency_tracker: Default::default(),
             balance_loop: Default::default(),
@@ -596,7 +600,7 @@ impl FloatOutBoyPackageState {
             .imu
             .update(sample.period().duration());
         self.balance_filter
-            .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
+            .update(sample, self.balance_filter_accel_smoothing, 0.02);
     }
 
     pub(crate) fn update_imu_latency(
@@ -684,10 +688,8 @@ impl FloatOutBoyPackageState {
             now,
             frequency_tracker::TRACKING_POLICY,
         );
-        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-            frequency_tracker::balance_filter_accel_smoothing(
-                self.frequency_trackers.imu.filter_frequency(),
-            ),
+        self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
+            self.frequency_trackers.imu.filter_frequency(),
         );
         self.configure_data_recorder_sample_rate(imu_frequency);
     }
@@ -730,9 +732,8 @@ impl FloatOutBoyPackageState {
                 .imu
                 .check(running, now, frequency_tracker::TRACKING_POLICY)
         {
-            self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-                frequency_tracker::balance_filter_accel_smoothing(frequency),
-            );
+            self.balance_filter_accel_smoothing =
+                frequency_tracker::balance_filter_accel_smoothing(frequency);
             self.configure_data_recorder_sample_rate(frequency);
         }
     }
@@ -749,7 +750,7 @@ impl FloatOutBoyPackageState {
             crate::protocol::FloatOutBoyBeepReason::FirmwareFault
         } else if self
             .alert_tracker
-            .is_alert_active(alert_tracker::FloatOutBoyAlertId::ImuTimeout)
+            .is_alert_active(alerts::IMU_TIMEOUT_ALERT_ID)
         {
             crate::protocol::FloatOutBoyBeepReason::Error
         } else {
@@ -774,7 +775,8 @@ impl FloatOutBoyPackageState {
             let run_state = self.all_data_payloads.ride_state().run_state();
             self.apply_motor_control(motor, run_state, now);
         }
-        self.alert_tracker.set_imu_timeout(timed_out, now);
+        self.alert_tracker
+            .record_alert(alerts::IMU_TIMEOUT_ALERT_ID, timed_out, now);
         let beep_reason = self.resolve_alert_beep_reason(self.all_data_payloads.beep_reason());
         self.all_data_payloads = self.all_data_payloads.with_beep_reason(beep_reason);
     }
@@ -788,10 +790,8 @@ impl FloatOutBoyPackageState {
         let filter = self.serialized_config.filter();
         self.balance_filter
             .configure(filter.mahony_kp(), filter.mahony_kp_roll());
-        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-            frequency_tracker::balance_filter_accel_smoothing(
-                self.frequency_trackers.imu.filter_frequency(),
-            ),
+        self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
+            self.frequency_trackers.imu.filter_frequency(),
         );
     }
 
@@ -1356,6 +1356,23 @@ impl FloatOutBoyPackageState {
             }
             None => false,
         }
+    }
+}
+
+impl From<FloatOutBoyRunState> for vescpkg_rs::MotorControlRunState {
+    fn from(state: FloatOutBoyRunState) -> Self {
+        match state {
+            FloatOutBoyRunState::Disabled => Self::Disabled,
+            FloatOutBoyRunState::Running => Self::Running,
+            FloatOutBoyRunState::Startup | FloatOutBoyRunState::Ready => Self::Idle,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for FloatOutBoyPackageState {
+    fn default() -> Self {
+        Self::default_test_value()
     }
 }
 

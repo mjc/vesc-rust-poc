@@ -49,7 +49,7 @@ pub use self::realtime::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeMotorCurrents,
     FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimePrecision,
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRealtimeSelectedRequest,
-    FloatOutBoyRealtimeTail, realtime_value,
+    FloatOutBoyRealtimeTail, counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
 pub use self::realtime_encoder::{
     FloatOutBoyRealtimeDataResponse, encode_float_out_boy_get_realtime_data_response_with_remote,

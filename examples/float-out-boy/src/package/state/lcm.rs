@@ -46,7 +46,9 @@ fn configured_brightness(config: crate::leds::FloatOutBoyLedsConfig) -> [u8; 3] 
     } else {
         (front, config.status.brightness_headlights_off)
     };
-    [active, front, status].map(|ratio| (ratio.as_ratio() * 100.0).clamp(0.0, 100.0) as u8)
+    [active, front, status].map(|ratio| {
+        crate::protocol::saturating_trunc_f32_to_u8((ratio.as_ratio() * 100.0).clamp(0.0, 100.0))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +63,9 @@ pub(super) struct LcmState {
 
 impl Default for LcmState {
     fn default() -> Self {
-        let defaults = crate::config::FloatOutBoyConfigImage::defaults();
         Self::new(
-            defaults.hardware_led_mode(),
-            defaults.lights_off_when_lifted(),
+            crate::config::FloatOutBoyConfigImage::default_hardware_led_mode(),
+            crate::config::FloatOutBoyConfigImage::default_lights_off_when_lifted(),
         )
     }
 }

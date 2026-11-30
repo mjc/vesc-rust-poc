@@ -12,7 +12,6 @@
 mod callbacks;
 mod custom_config;
 mod imu_callback;
-mod protocol;
 mod startup;
 mod state;
 mod threads;

@@ -4,6 +4,7 @@ use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{FirmwareFaultWireCode, TimestampTicks};
 
 pub(in crate::package) const ALERTS_RESPONSE_CAPACITY: usize = 511;
+pub(super) const IMU_TIMEOUT_ALERT_ID: u8 = 2;
 const FAULT_NAME_MAX_BYTES: usize = 50;
 const FAULT_NAME_PREFIX_BYTES: usize = 11;
 

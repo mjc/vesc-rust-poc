@@ -45,32 +45,21 @@ fn bounded_sin_cos(angle: f32) -> (f32, f32) {
     (sin_mag.copysign(half_angle), cos_sign * cos_mag)
 }
 
-/// Float Out Boy pitch rate after roll/yaw mixing and darkride sign handling.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[repr(transparent)]
-pub(super) struct PitchRate(AngularVelocity);
-
-impl PitchRate {
-    #[inline]
-    pub(super) fn from_imu(
-        roll: AngleRadians,
-        gyro_pitch: AngularVelocity,
-        gyro_yaw: AngularVelocity,
-        darkride: FloatOutBoyDarkRideState,
-    ) -> Self {
-        // C map: `imu_update` projects yaw through roll at `imu.c:46-51`, then
-        // flips pitch rate for darkride at `imu.c:52-54`.
-        let (sin, cos) = bounded_sin_cos(roll.as_radians());
-        let rate = gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos);
-        Self(match darkride {
-            FloatOutBoyDarkRideState::Active => -rate,
-            FloatOutBoyDarkRideState::Upright => rate,
-        })
-    }
-
-    #[inline]
-    pub(super) const fn rate(self) -> AngularVelocity {
-        self.0
+/// Compute Float Out Boy pitch rate after roll/yaw mixing and darkride sign handling.
+#[inline]
+pub(super) fn pitch_rate(
+    roll: AngleRadians,
+    gyro_pitch: AngularVelocity,
+    gyro_yaw: AngularVelocity,
+    darkride: FloatOutBoyDarkRideState,
+) -> AngularVelocity {
+    // C map: `imu_update` projects yaw through roll at `imu.c:46-51`, then
+    // flips pitch rate for darkride at `imu.c:52-54`.
+    let (sin, cos) = bounded_sin_cos(roll.as_radians());
+    let rate = gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos);
+    match darkride {
+        FloatOutBoyDarkRideState::Active => -rate,
+        FloatOutBoyDarkRideState::Upright => rate,
     }
 }
 
@@ -88,8 +77,8 @@ const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> Pid
 
 impl LoopInput {
     #[inline]
-    pub(super) fn pitch_rate(&self) -> PitchRate {
-        PitchRate::from_imu(self.roll, self.gyro_pitch, self.gyro_yaw, self.darkride)
+    pub(super) fn pitch_rate(&self) -> AngularVelocity {
+        pitch_rate(self.roll, self.gyro_pitch, self.gyro_yaw, self.darkride)
     }
 }
 
@@ -114,7 +103,7 @@ impl LoopState {
             .torque_from_motor_current(error * config.kp.scaled_by(angle_scale));
 
         let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(input.pitch_rate().rate() * -config.kp2);
+            .torque_from_motor_current(input.pitch_rate() * -config.kp2);
         let rate_scale = selected_scale(
             rate_damping.is_positive(),
             self.pid.kp2_accel_scale,

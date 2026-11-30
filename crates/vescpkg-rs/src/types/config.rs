@@ -463,11 +463,6 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         Some(u16::from_be_bytes(*bytes))
     }
 
-    /// Read a generated boolean flag.
-    fn flag_at(&self, offset: usize) -> Option<bool> {
-        self.0.get(offset).map(|value| *value != 0)
-    }
-
     /// Edit this config image in place.
     pub fn editor(&mut self) -> CustomConfigEditor<'_, LEN> {
         CustomConfigEditor(&mut self.0)
@@ -636,7 +631,13 @@ impl CustomConfigFlagField {
     /// Read the field, returning `None` when its generated offset is invalid.
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<bool> {
-        image.flag_at(self.0.get())
+        self.read_bytes(&image.0)
+    }
+
+    /// Read the field directly from raw serialized bytes.
+    #[must_use]
+    pub fn read_bytes(self, bytes: &[u8]) -> Option<bool> {
+        bytes.get(self.0.get()).map(|value| *value != 0)
     }
 
     /// Write the field, returning `None` when its generated offset is invalid.
@@ -664,7 +665,13 @@ impl CustomConfigWireByteField {
     /// Read the field without erasing its wire type.
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<WireByte> {
-        image.0.get(self.0.get()).copied().map(WireByte::new)
+        self.read_bytes(&image.0)
+    }
+
+    /// Read the field directly from raw serialized bytes.
+    #[must_use]
+    pub fn read_bytes(self, bytes: &[u8]) -> Option<WireByte> {
+        bytes.get(self.0.get()).copied().map(WireByte::new)
     }
 
     /// Write the field without exposing primitive conversion to package code.

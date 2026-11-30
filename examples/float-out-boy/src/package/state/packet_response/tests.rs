@@ -479,9 +479,11 @@ fn metadata_packet_response_sends_realtime_ids_directly() {
 #[test]
 fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state
-        .alert_tracker
-        .set_imu_timeout(true, TimestampTicks::from_ticks(75));
+    state.alert_tracker.record_alert(
+        crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID,
+        true,
+        TimestampTicks::from_ticks(75),
+    );
     let mut packet = Vec::new();
 
     assert!(state.handle_packet_with_telemetry(

@@ -1,15 +1,13 @@
-use super::super::protocol::{
-    encode_float_out_boy_all_data_fault_response,
-    encode_float_out_boy_get_realtime_data_response_with_remote,
-    encode_float_out_boy_info_response, encode_float_out_boy_realtime_data_ids_response,
-    encode_float_out_boy_realtime_data_response_with_runtime,
-    encode_float_out_boy_realtime_selected_response,
-};
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand as Command,
     FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeMotorTemperatures,
     FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
+    encode_float_out_boy_all_data_fault_response,
+    encode_float_out_boy_get_realtime_data_response_with_remote,
+    encode_float_out_boy_info_response, encode_float_out_boy_realtime_data_ids_response,
+    encode_float_out_boy_realtime_data_response_with_runtime,
+    encode_float_out_boy_realtime_selected_response,
 };
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{BatteryVoltage, FirmwareFault, TimestampTicks};
@@ -35,7 +33,7 @@ impl FloatOutBoyPackageState {
             payloads.beep_reason(),
         )
         .with_fatal_error(self.alert_tracker.fatal_error())
-        .with_data_recorder(self.data_recorder.0.available_flags())
+        .with_data_recorder(self.data_recorder.available_flags())
     }
 
     pub(super) fn reply_to_metadata_command(
@@ -53,7 +51,7 @@ impl FloatOutBoyPackageState {
                 payload,
                 self.serialized_config.hardware_led_mode().id(),
                 self.internal_leds_operational(),
-                self.data_recorder.0.has_capability(),
+                self.data_recorder.has_capability(),
             );
             return reply(response.as_bytes());
         }
