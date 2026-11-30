@@ -1,13 +1,32 @@
 use super::float_out_boy_imu_callback_with_state;
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
-    balance_filter_with_pitch, edit_config, imu_accel_x, imu_accel_y, imu_accel_z,
-    imu_acceleration, imu_angular_rate, imu_period, imu_pitch_rate, imu_read_sample, imu_roll_rate,
-    imu_yaw_rate, sample_all_data_payloads_with_ride_state,
+    balance_filter_with_pitch, edit_config, sample_all_data_payloads_with_ride_state,
 };
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+
+fn pitch_rate_imu_sample() -> ImuReadSample {
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(1.0)),
+            ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(0.0)),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
+        ),
+        ImuSamplePeriod::new(VescSeconds::from_seconds(0.1)),
+    )
+}
 
 #[test]
 fn imu_read_handler_updates_float_out_boy_balance_filter() {
@@ -43,19 +62,7 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
 
     <super::FloatOutBoyImuRead as vescpkg_rs::ImuReadHandler>::read(
         &mut state,
-        imu_read_sample(
-            imu_acceleration(
-                imu_accel_x(AccelerationG::from_g(0.0)),
-                imu_accel_y(AccelerationG::from_g(0.0)),
-                imu_accel_z(AccelerationG::from_g(1.0)),
-            ),
-            imu_angular_rate(
-                imu_roll_rate(AngularVelocity::from_degrees_per_second(0.0)),
-                imu_pitch_rate(AngularVelocity::from_degrees_per_second(1.0)),
-                imu_yaw_rate(AngularVelocity::from_degrees_per_second(0.0)),
-            ),
-            imu_period(VescSeconds::from_seconds(0.1)),
-        ),
+        pitch_rate_imu_sample(),
     );
     assert_eq!(telemetry.current_command_count(), 1);
     assert!(!telemetry.commanded_current().current().is_zero());
@@ -75,22 +82,7 @@ fn imu_callback_state_update_feeds_normal_balance_pitch_like_float_out_boy_loop(
         FloatOutBoyMode::Normal,
     ));
 
-    float_out_boy_imu_callback_with_state(
-        &mut state,
-        imu_read_sample(
-            imu_acceleration(
-                imu_accel_x(AccelerationG::from_g(0.0)),
-                imu_accel_y(AccelerationG::from_g(0.0)),
-                imu_accel_z(AccelerationG::from_g(1.0)),
-            ),
-            imu_angular_rate(
-                imu_roll_rate(AngularVelocity::from_degrees_per_second(0.0)),
-                imu_pitch_rate(AngularVelocity::from_degrees_per_second(1.0)),
-                imu_yaw_rate(AngularVelocity::from_degrees_per_second(0.0)),
-            ),
-            imu_period(VescSeconds::from_seconds(0.1)),
-        ),
-    );
+    float_out_boy_imu_callback_with_state(&mut state, pitch_rate_imu_sample());
     state.refresh_runtime_state(telemetry.telemetry(), imu, TimestampTicks::from_ticks(0));
 
     // Upstream `imu_ref_callback` updates the balance filter at

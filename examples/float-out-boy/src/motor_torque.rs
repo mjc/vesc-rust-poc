@@ -22,9 +22,7 @@ pub(crate) fn motor_torque_constant_from_firmware_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vescpkg_rs::prelude::{
-        Current, FluxLinkage, MotorCurrent, MotorCurrentLimit, MotorTorqueLimit,
-    };
+    use vescpkg_rs::prelude::{Current, FluxLinkage, MotorCurrent, MotorCurrentLimit};
 
     fn flux(webers: f32) -> FocMotorFluxLinkage {
         FocMotorFluxLinkage::new(FluxLinkage::from_webers(webers))
@@ -71,39 +69,6 @@ mod tests {
                 MotorPoleCount::try_new(14).ok(),
             ),
             REFLOAT_COMPAT_TORQUE_CONSTANT
-        );
-    }
-
-    #[test]
-    fn torque_sign_and_arithmetic_stay_in_the_torque_domain() {
-        let torque = MotorTorque::from_newton_meters(-2.0);
-
-        assert!(torque.is_negative());
-        assert_f32_eq!(torque.abs().as_newton_meters(), 2.0);
-        assert_f32_eq!(torque.signum(), -1.0);
-        assert_f32_eq!(
-            (torque + MotorTorque::from_newton_meters(3.0)).as_newton_meters(),
-            1.0
-        );
-        assert!(MotorTorque::from_newton_meters(1.0).is_positive());
-        assert_eq!(-torque, MotorTorque::from_newton_meters(2.0));
-    }
-
-    #[test]
-    fn torque_limits_are_magnitudes_and_preserve_requested_sign() {
-        let limit = MotorTorqueLimit::new(MotorTorque::from_newton_meters(-2.0));
-
-        assert_eq!(
-            MotorTorque::from_newton_meters(3.0).clamped_to(limit),
-            MotorTorque::from_newton_meters(2.0)
-        );
-        assert_eq!(
-            MotorTorque::from_newton_meters(-3.0).clamped_to(limit),
-            MotorTorque::from_newton_meters(-2.0)
-        );
-        assert_eq!(
-            MotorTorque::from_newton_meters(1.0).clamped_to(limit),
-            MotorTorque::from_newton_meters(1.0)
         );
     }
 

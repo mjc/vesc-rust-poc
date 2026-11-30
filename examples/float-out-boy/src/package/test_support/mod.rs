@@ -106,7 +106,7 @@ pub(super) fn balance_filter_with_pitch(pitch: AngleRadians) -> BalanceFilter {
 
 pub(super) fn default_float_out_boy_config_bytes() -> [u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN]
 {
-    *include_bytes!("../../conf/default_config.dat")
+    crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG
 }
 
 pub(super) fn editable_config_from_bytes(bytes: &[u8]) -> FloatOutBoyConfigImage {
@@ -165,66 +165,5 @@ pub(super) fn configure_startup_click(state: &mut FloatOutBoyPackageState, curre
             current
         ));
     });
-}
-
-pub(super) fn imu_accel_x(acceleration: AccelerationG) -> ImuAccelerationX {
-    ImuAccelerationX::new(acceleration)
-}
-
-pub(super) fn imu_accel_y(acceleration: AccelerationG) -> ImuAccelerationY {
-    ImuAccelerationY::new(acceleration)
-}
-
-pub(super) fn imu_accel_z(acceleration: AccelerationG) -> ImuAccelerationZ {
-    ImuAccelerationZ::new(acceleration)
-}
-
-pub(super) fn imu_acceleration(
-    x: ImuAccelerationX,
-    y: ImuAccelerationY,
-    z: ImuAccelerationZ,
-) -> ImuAcceleration {
-    ImuAcceleration::from_axes(x, y, z)
-}
-
-pub(super) fn imu_period(period: VescSeconds) -> ImuSamplePeriod {
-    ImuSamplePeriod::new(period)
-}
-
-pub(super) fn imu_read_sample(
-    acceleration: ImuAcceleration,
-    angular_rate: ImuAngularRate,
-    period: ImuSamplePeriod,
-) -> ImuReadSample {
-    ImuReadSample::from_parts(
-        acceleration,
-        angular_rate,
-        ImuMagneticField::from_axes(
-            ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(0.0)),
-            ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
-            ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
-        ),
-        period,
-    )
-}
-
-pub(super) fn imu_roll_rate(rate: AngularVelocity) -> ImuAngularRateRoll {
-    ImuAngularRateRoll::new(rate)
-}
-
-pub(super) fn imu_pitch_rate(rate: AngularVelocity) -> ImuAngularRatePitch {
-    ImuAngularRatePitch::new(rate)
-}
-
-pub(super) fn imu_yaw_rate(rate: AngularVelocity) -> ImuAngularRateYaw {
-    ImuAngularRateYaw::new(rate)
-}
-
-pub(super) fn imu_angular_rate(
-    roll: ImuAngularRateRoll,
-    pitch: ImuAngularRatePitch,
-    yaw: ImuAngularRateYaw,
-) -> ImuAngularRate {
-    ImuAngularRate::from_axes(roll, pitch, yaw)
 }
 use vescpkg_rs::{cos, sin};

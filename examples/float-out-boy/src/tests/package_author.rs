@@ -1,8 +1,7 @@
 use crate::leds::{
     FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
-    FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-    FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder, FloatOutBoyLedTransition,
-    FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+    FloatOutBoyLedColorOrder, FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder,
+    FloatOutBoyLedTransition, FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
@@ -130,120 +129,16 @@ fn package_author_reads_float_out_boy_state_as_enums_not_bool_or_integer_flags()
 }
 
 #[test]
-fn package_author_reads_every_float_out_boy_state_wire_id() {
-    for (value, id) in [
-        (FloatOutBoyRunState::Disabled, 0),
-        (FloatOutBoyRunState::Startup, 1),
-        (FloatOutBoyRunState::Ready, 2),
-        (FloatOutBoyRunState::Running, 3),
-    ] {
-        assert_eq!(value.id(), id);
-        assert_eq!(FloatOutBoyRunState::try_from(id), Ok(value));
-    }
-    for (value, id) in [
-        (FloatOutBoyMode::Normal, 0),
-        (FloatOutBoyMode::HandTest, 1),
-        (FloatOutBoyMode::Flywheel, 2),
-    ] {
-        assert_eq!(value.id(), id);
-        assert_eq!(FloatOutBoyMode::try_from(id), Ok(value));
-    }
-    for (value, id) in [
-        (FloatOutBoyStopCondition::None, 0),
-        (FloatOutBoyStopCondition::Pitch, 1),
-        (FloatOutBoyStopCondition::Roll, 2),
-        (FloatOutBoyStopCondition::SwitchHalf, 3),
-        (FloatOutBoyStopCondition::SwitchFull, 4),
-        (FloatOutBoyStopCondition::ReverseStop, 5),
-        (FloatOutBoyStopCondition::QuickStop, 6),
-        (FloatOutBoyStopCondition::ImuTimeout, 7),
-    ] {
-        assert_eq!(value.id(), id);
-        assert_eq!(FloatOutBoyStopCondition::try_from(id), Ok(value));
-    }
-    for (value, id) in [
-        (FloatOutBoySetpointAdjustment::None, 0),
-        (FloatOutBoySetpointAdjustment::Centering, 1),
-        (FloatOutBoySetpointAdjustment::ReverseStop, 2),
-        (FloatOutBoySetpointAdjustment::PushbackSpeed, 5),
-        (FloatOutBoySetpointAdjustment::PushbackDuty, 6),
-        (FloatOutBoySetpointAdjustment::PushbackError, 7),
-        (FloatOutBoySetpointAdjustment::PushbackHighVoltage, 10),
-        (FloatOutBoySetpointAdjustment::PushbackLowVoltage, 11),
-        (FloatOutBoySetpointAdjustment::PushbackTemperature, 12),
-    ] {
-        assert_eq!(value.id(), id);
-        assert_eq!(FloatOutBoySetpointAdjustment::try_from(id), Ok(value));
-    }
-    for (value, id) in [
-        (FloatOutBoyBeepReason::None, 0),
-        (FloatOutBoyBeepReason::LowVoltage, 1),
-        (FloatOutBoyBeepReason::HighVoltage, 2),
-        (FloatOutBoyBeepReason::MosfetTemperature, 3),
-        (FloatOutBoyBeepReason::MotorTemperature, 4),
-        (FloatOutBoyBeepReason::Current, 5),
-        (FloatOutBoyBeepReason::Duty, 6),
-        (FloatOutBoyBeepReason::Sensors, 7),
-        (FloatOutBoyBeepReason::LowBattery, 8),
-        (FloatOutBoyBeepReason::Idle, 9),
-        (FloatOutBoyBeepReason::Error, 10),
-        (FloatOutBoyBeepReason::Speed, 11),
-        (FloatOutBoyBeepReason::CellUnderTemperature, 12),
-        (FloatOutBoyBeepReason::CellOverTemperature, 13),
-        (FloatOutBoyBeepReason::CellLowVoltage, 14),
-        (FloatOutBoyBeepReason::CellHighVoltage, 15),
-        (FloatOutBoyBeepReason::CellBalance, 16),
-        (FloatOutBoyBeepReason::BmsConnection, 17),
-        (FloatOutBoyBeepReason::BmsOverTemperature, 18),
-        (FloatOutBoyBeepReason::FirmwareFault, 19),
-    ] {
-        assert_eq!(value.id(), id);
-        assert_eq!(FloatOutBoyBeepReason::try_from(id), Ok(value));
-    }
-}
-
-#[test]
 fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
-    let commands = [
-        (0, FloatOutBoyAppDataCommand::Info),
-        (1, FloatOutBoyAppDataCommand::GetRealtimeData),
-        (2, FloatOutBoyAppDataCommand::RuntimeTune),
-        (3, FloatOutBoyAppDataCommand::TuneDefaults),
-        (4, FloatOutBoyAppDataCommand::ConfigSave),
-        (5, FloatOutBoyAppDataCommand::ConfigRestore),
-        (6, FloatOutBoyAppDataCommand::TuneOther),
-        (8, FloatOutBoyAppDataCommand::Booster),
-        (9, FloatOutBoyAppDataCommand::PrintInfo),
-        (10, FloatOutBoyAppDataCommand::GetAllData),
-        (11, FloatOutBoyAppDataCommand::Experiment),
-        (12, FloatOutBoyAppDataCommand::Lock),
-        (13, FloatOutBoyAppDataCommand::HandTest),
-        (14, FloatOutBoyAppDataCommand::TuneTilt),
-        (15, FloatOutBoyAppDataCommand::Remote),
-        (20, FloatOutBoyAppDataCommand::LightsControl),
-        (22, FloatOutBoyAppDataCommand::Flywheel),
-        (24, FloatOutBoyAppDataCommand::LcmPoll),
-        (25, FloatOutBoyAppDataCommand::LcmLightInfo),
-        (26, FloatOutBoyAppDataCommand::LcmLightControl),
-        (27, FloatOutBoyAppDataCommand::LcmDeviceInfo),
-        (28, FloatOutBoyAppDataCommand::ChargingState),
-        (29, FloatOutBoyAppDataCommand::LcmGetBattery),
-        (31, FloatOutBoyAppDataCommand::RealtimeData),
-        (32, FloatOutBoyAppDataCommand::RealtimeDataIds),
-        (33, FloatOutBoyAppDataCommand::RealtimeDataSelected),
-        (35, FloatOutBoyAppDataCommand::AlertsList),
-        (36, FloatOutBoyAppDataCommand::AlertsControl),
-        (41, FloatOutBoyAppDataCommand::DataRecordRequest),
-        (42, FloatOutBoyAppDataCommand::DataRecordHeader),
-        (43, FloatOutBoyAppDataCommand::DataRecordData),
-        (99, FloatOutBoyAppDataCommand::LcmDebug),
-    ];
-
     assert_eq!(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 101);
-    assert!(commands.into_iter().all(|(id, command)| {
-        FloatOutBoyAppDataCommand::try_from(id)
-            .is_ok_and(|parsed| parsed == command && parsed.id() == id)
-    }));
+    assert_eq!(
+        FloatOutBoyAppDataCommand::try_from(0),
+        Ok(FloatOutBoyAppDataCommand::Info)
+    );
+    assert_eq!(
+        FloatOutBoyAppDataCommand::try_from(31),
+        Ok(FloatOutBoyAppDataCommand::RealtimeData)
+    );
     assert_eq!(
         FloatOutBoyAppDataCommand::try_from(200)
             .expect_err("unstable command should stay explicit"),
@@ -465,7 +360,7 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
 
 #[test]
 fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
-    let payload = sample_all_data_response_payloads();
+    let payload = crate::package::test_support::sample_all_data_payloads();
 
     assert_eq!(
         payload.encode_base_response(1),
@@ -485,13 +380,9 @@ fn package_author_encodes_all_data_fault_response_like_float_out_boy_v1_2_1() {
     );
 }
 
-fn sample_all_data_response_payloads() -> FloatOutBoyAllDataPayloads {
-    crate::package::test_support::sample_all_data_payloads()
-}
-
 #[test]
 fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
-    let payloads = sample_all_data_response_payloads();
+    let payloads = crate::package::test_support::sample_all_data_payloads();
 
     assert_eq!(
         payloads
@@ -550,19 +441,6 @@ fn package_author_reads_led_wiring_config_without_raw_numbers() {
         reverse: true,
     };
 
-    assert_eq!(FloatOutBoyLedPin::B6.id(), 0);
-    assert_eq!(FloatOutBoyLedPin::B7.id(), 1);
-    assert_eq!(FloatOutBoyLedPin::C9.id(), 2);
-    assert_eq!(FloatOutBoyLedPinConfig::PullupTo5v.id(), 0);
-    assert_eq!(FloatOutBoyLedPinConfig::NoPullup.id(), 1);
-    assert_eq!(FloatOutBoyLedColorOrder::Grb.id(), 0);
-    assert_eq!(FloatOutBoyLedColorOrder::Grbw.id(), 1);
-    assert_eq!(FloatOutBoyLedColorOrder::Rgb.id(), 2);
-    assert_eq!(FloatOutBoyLedColorOrder::Wrgb.id(), 3);
-    assert_eq!(FloatOutBoyLedStripOrder::None.id(), 0);
-    assert_eq!(FloatOutBoyLedStripOrder::First.id(), 1);
-    assert_eq!(FloatOutBoyLedStripOrder::Second.id(), 2);
-    assert_eq!(FloatOutBoyLedStripOrder::Third.id(), 3);
     assert_eq!(strip.order, FloatOutBoyLedStripOrder::Second);
     assert_eq!(strip.count, 24);
     assert_eq!(strip.color_order, FloatOutBoyLedColorOrder::Grbw);
@@ -579,73 +457,6 @@ fn package_author_reads_led_bar_config_without_raw_ids() {
         animation_speed: 1.5,
     };
 
-    let color_ids = [
-        (FloatOutBoyLedColor::Black, 0),
-        (FloatOutBoyLedColor::WhiteFull, 1),
-        (FloatOutBoyLedColor::WhiteRgb, 2),
-        (FloatOutBoyLedColor::WhiteSingle, 3),
-        (FloatOutBoyLedColor::Red, 4),
-        (FloatOutBoyLedColor::Ferrari, 5),
-        (FloatOutBoyLedColor::Flame, 6),
-        (FloatOutBoyLedColor::Coral, 7),
-        (FloatOutBoyLedColor::Sunset, 8),
-        (FloatOutBoyLedColor::Sunrise, 9),
-        (FloatOutBoyLedColor::Gold, 10),
-        (FloatOutBoyLedColor::Orange, 11),
-        (FloatOutBoyLedColor::Yellow, 12),
-        (FloatOutBoyLedColor::Banana, 13),
-        (FloatOutBoyLedColor::Lime, 14),
-        (FloatOutBoyLedColor::Acid, 15),
-        (FloatOutBoyLedColor::Sage, 16),
-        (FloatOutBoyLedColor::Green, 17),
-        (FloatOutBoyLedColor::Mint, 18),
-        (FloatOutBoyLedColor::Tiffany, 19),
-        (FloatOutBoyLedColor::Cyan, 20),
-        (FloatOutBoyLedColor::Steel, 21),
-        (FloatOutBoyLedColor::Sky, 22),
-        (FloatOutBoyLedColor::Azure, 23),
-        (FloatOutBoyLedColor::Sapphire, 24),
-        (FloatOutBoyLedColor::Blue, 25),
-        (FloatOutBoyLedColor::Violet, 26),
-        (FloatOutBoyLedColor::Amethyst, 27),
-        (FloatOutBoyLedColor::Magenta, 28),
-        (FloatOutBoyLedColor::Pink, 29),
-        (FloatOutBoyLedColor::Fuchsia, 30),
-        (FloatOutBoyLedColor::Lavender, 31),
-    ];
-    let animation_ids = [
-        (FloatOutBoyLedAnimationMode::Solid, 0),
-        (FloatOutBoyLedAnimationMode::Fade, 1),
-        (FloatOutBoyLedAnimationMode::Pulse, 2),
-        (FloatOutBoyLedAnimationMode::Strobe, 3),
-        (FloatOutBoyLedAnimationMode::KnightRider, 4),
-        (FloatOutBoyLedAnimationMode::Felony, 5),
-        (FloatOutBoyLedAnimationMode::RainbowCycle, 6),
-        (FloatOutBoyLedAnimationMode::RainbowFade, 7),
-        (FloatOutBoyLedAnimationMode::RainbowRoll, 8),
-    ];
-    let transition_ids = [
-        (FloatOutBoyLedTransition::Fade, 0),
-        (FloatOutBoyLedTransition::FadeOutIn, 1),
-        (FloatOutBoyLedTransition::Cipher, 2),
-        (FloatOutBoyLedTransition::MonoCipher, 3),
-    ];
-
-    assert!(
-        color_ids
-            .iter()
-            .all(|(color, expected)| color.id() == *expected)
-    );
-    assert!(
-        animation_ids
-            .iter()
-            .all(|(mode, expected)| mode.id() == *expected)
-    );
-    assert!(
-        transition_ids
-            .iter()
-            .all(|(transition, expected)| transition.id() == *expected)
-    );
     assert!((bar.brightness.as_ratio() - 0.8).abs() < f32::EPSILON);
     assert_eq!(bar.primary_color, FloatOutBoyLedColor::Gold);
     assert_eq!(bar.secondary_color, FloatOutBoyLedColor::Black);

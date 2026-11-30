@@ -1,6 +1,5 @@
 use super::super::test_support::{
-    balance_filter_with_pitch, edit_config, imu_angular_rate, imu_pitch_rate, imu_roll_rate,
-    imu_yaw_rate, sample_all_data_payloads_with_ride_state,
+    balance_filter_with_pitch, edit_config, sample_all_data_payloads_with_ride_state,
     tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
@@ -384,10 +383,10 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
         AngleRadians::from_degrees(1.5),
         AngleRadians::from_radians(0.0),
     );
-    telemetry.set_imu_angular_rate(imu_angular_rate(
-        imu_roll_rate(AngularVelocity::from_degrees_per_second(0.0)),
-        imu_pitch_rate(AngularVelocity::from_degrees_per_second(0.0)),
-        imu_yaw_rate(AngularVelocity::from_degrees_per_second(0.0)),
+    telemetry.set_imu_angular_rate(ImuAngularRate::from_axes(
+        ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
+        ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(0.0)),
+        ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(0.0)),
     ));
 
     let payloads = sample_all_data_payloads_with_ride_state(

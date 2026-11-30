@@ -1,14 +1,14 @@
 use super::*;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::test_support::{
-    imu_angular_rate, imu_pitch_rate, imu_roll_rate, imu_yaw_rate,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use crate::protocol::{FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyRideState};
 use vescpkg_rs::WireByte;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, DutyCycle,
-    MotorCurrent, RateCurrentGain, Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
+    ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, MotorCurrent,
+    RateCurrentGain, Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
 };
 use vescpkg_rs::test_support::FirmwareTest;
 
@@ -452,10 +452,10 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
             AngleRadians::from_degrees(80.0),
             AngleRadians::ZERO,
         );
-        firmware.set_imu_angular_rate(imu_angular_rate(
-            imu_roll_rate(AngularVelocity::ZERO),
-            imu_pitch_rate(gyro_pitch),
-            imu_yaw_rate(AngularVelocity::ZERO),
+        firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(gyro_pitch),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
         ));
 
         assert!(!refresh_imu_and_finish_flywheel_restore(
@@ -838,10 +838,10 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
         AngleRadians::from_degrees(79.0),
         AngleRadians::ZERO,
     );
-    firmware.set_imu_angular_rate(imu_angular_rate(
-        imu_roll_rate(AngularVelocity::ZERO),
-        imu_pitch_rate(AngularVelocity::ZERO),
-        imu_yaw_rate(AngularVelocity::ZERO),
+    firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+        ImuAngularRateRoll::new(AngularVelocity::ZERO),
+        ImuAngularRatePitch::new(AngularVelocity::ZERO),
+        ImuAngularRateYaw::new(AngularVelocity::ZERO),
     ));
     let mut state = FloatOutBoyPackageState::new(ready_at(
         AngleDegrees::from_degrees(80.0),
