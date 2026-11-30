@@ -6,19 +6,17 @@
 use super::state::FloatOutBoyPackageState;
 use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 #[cfg(test)]
-use vescpkg_rs::{Imu, MotorTelemetry};
+use vescpkg_rs::MotorTelemetry;
 
 #[cfg(test)]
 pub(crate) fn handle_float_out_boy_app_data_packet(
     state: &mut FloatOutBoyPackageState,
     telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
     reply: &mut impl FnMut(&[u8]) -> bool,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
 ) -> bool {
-    let _ = imu;
     state.handle_command_with_telemetry(telemetry, now, reply, command, payload)
 }
 
@@ -163,9 +161,10 @@ fn handle_lock_packet(
         let mut loaded = context.with_effects(super::state::load_persisted_config);
         let restored_at = now();
         let applied = context.with_state(|state| {
-            state.apply_lock_from_persisted(&mut loaded, *disabled != 0, restored_at)
+            let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, restored_at);
+            state.finish_config_eeprom_read();
+            applied
         });
-        context.with_state(super::state::FloatOutBoyPackageState::finish_config_eeprom_read);
         if applied {
             let stored = context.with_effects(|effects| {
                 super::state::store_persisted_config(effects, loaded.value())
@@ -192,9 +191,11 @@ fn handle_handtest_packet(
     if restore {
         let loaded = context.with_effects(super::state::load_persisted_config);
         let restored_at = now();
-        let committed =
-            context.with_state(|state| state.commit_handtest_restore(&loaded, restored_at));
-        context.with_state(super::state::FloatOutBoyPackageState::finish_config_eeprom_read);
+        let committed = context.with_state(|state| {
+            let committed = state.commit_handtest_restore(&loaded, restored_at);
+            state.finish_config_eeprom_read();
+            committed
+        });
         finish_restored_config(context, committed);
     }
     true
@@ -212,8 +213,10 @@ fn handle_flywheel_packet(
     if restore {
         let loaded = context.with_effects(super::state::load_persisted_config);
         let restored_at = now();
-        context.with_state(|state| state.commit_flywheel_restore(&loaded, restored_at));
-        context.with_state(super::state::FloatOutBoyPackageState::finish_config_eeprom_read);
+        context.with_state(|state| {
+            state.commit_flywheel_restore(&loaded, restored_at);
+            state.finish_config_eeprom_read();
+        });
         finish_restored_config(context, true);
     }
     true

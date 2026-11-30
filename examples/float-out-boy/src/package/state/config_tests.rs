@@ -157,6 +157,29 @@ fn eeprom_read_and_write_phases_are_mutually_exclusive() {
 }
 
 #[test]
+fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
+    let mut flywheel_state =
+        FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Flywheel,
+        ));
+    assert_eq!(
+        flywheel_state.prepare_flywheel_command(&[0x80, 0, 0, 0, 0, 0]),
+        Some(true)
+    );
+    assert!(flywheel_state.config_eeprom_operation_in_progress());
+    flywheel_state.finish_config_eeprom_read();
+
+    let mut handtest_state =
+        FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::HandTest,
+        ));
+    assert_eq!(handtest_state.prepare_handtest_command(&[0]), Some(true));
+    assert!(handtest_state.config_eeprom_operation_in_progress());
+}
+
+#[test]
 fn config_restore_is_skipped_while_an_eeprom_write_is_in_progress() {
     let now = TimestampTicks::from_ticks(0);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(

@@ -22,21 +22,6 @@ pub use self::custom_config::FloatOutBoyCustomConfig;
 pub(crate) use self::custom_config::set_float_out_boy_custom_config_for_test;
 pub use self::state::FloatOutBoyPackageState;
 
-/// Finish Float Out Boy startup after the required state and thread setup succeeds.
-///
-/// C map: upstream only returns failure for allocation or either thread spawn at
-/// `third_party/float-out-boy/src/main.c:2419-2453`; IMU, config, app-data, and
-/// extension registration at `third_party/float-out-boy/src/main.c:2455-2459` are
-/// best-effort side effects.
-fn finish_startup(
-    required_setup: Result<(), vescpkg_rs::PackageStartError>,
-    registrations: impl FnOnce(),
-) -> Result<(), vescpkg_rs::PackageStartError> {
-    required_setup?;
-    registrations();
-    Ok(())
-}
-
 pub(crate) fn stop(state: &mut FloatOutBoyPackageState) -> vescpkg_rs::PackageStopDisposition {
     stop_with(state, FloatOutBoyPackageState::destroy_internal_leds)
 }
@@ -63,13 +48,14 @@ pub(crate) fn start(
     // VESC calls native init at `base + 4 | 1` without relocating data words at
     // `third_party/vesc/lispBM/lispif_c_lib.c:1087-1100`, so keep this as direct calls;
     // a function-pointer table would contain image-relative addresses.
+    // Best-effort tail: upstream registers IMU, config/app-data, and extensions
+    // at `third_party/float-out-boy/src/main.c:2454-2459` without failing init.
     startup::install_float_out_boy_package_state(start)?;
     threads::start_float_out_boy_runtime_threads(start)?;
-    finish_startup(Ok(()), || {
-        let _ = imu_callback::register_float_out_boy_imu_callback(start);
-        let _ = startup::register_float_out_boy_app_data_callbacks(start);
-        let _ = crate::extensions::register_float_out_boy_loader_extensions(start);
-    })
+    let _ = imu_callback::register_float_out_boy_imu_callback(start);
+    let _ = custom_config::register_float_out_boy_callbacks(start);
+    let _ = crate::extensions::register_float_out_boy_loader_extensions(start);
+    Ok(())
 }
 
 #[cfg(test)]

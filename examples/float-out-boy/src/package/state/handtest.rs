@@ -72,7 +72,8 @@ impl FloatOutBoyPackageState {
         }
         let restore = request.apply_to(self);
         if restore {
-            debug_assert!(self.begin_config_eeprom_read());
+            let started = self.begin_config_eeprom_read();
+            debug_assert!(started);
         }
         Some(restore)
     }

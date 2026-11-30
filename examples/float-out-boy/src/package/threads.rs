@@ -8,7 +8,9 @@ use super::state::snapshot_motor_config;
 use core::time::Duration;
 use vescpkg_rs::FixedRateLoopTiming;
 use vescpkg_rs::ThreadWorkingAreaSize;
-use vescpkg_rs::prelude::{OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{
+    AdcVoltage, OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds,
+};
 use vescpkg_rs::{AnalogPin, DigitalPin};
 use vescpkg_rs::{FirmwareThreads, Imu, MotorOutput, MotorTelemetry};
 
@@ -17,7 +19,6 @@ use vescpkg_rs::{FirmwareThreads, Imu, MotorOutput, MotorTelemetry};
 const FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ: u32 = 30;
 const FLOAT_OUT_BOY_AUX_LOOP_TIME_US: u32 = 1_000_000 / FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ;
 
-use vescpkg_rs::prelude::AdcVoltage;
 const FLOAT_OUT_BOY_WORKING_AREA: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(3_072);
 
 /// Describe the Float Out Boy runtime threads.
