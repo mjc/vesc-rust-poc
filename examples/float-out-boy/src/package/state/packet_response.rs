@@ -12,14 +12,6 @@ use crate::protocol::{
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{BatteryVoltage, FirmwareFault, TimestampTicks};
 
-#[cfg(test)]
-fn test_command(bytes: &[u8]) -> Option<(Command, &[u8])> {
-    vescpkg_rs::protocol_app_data::parse_app_data_command(
-        bytes,
-        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    )
-}
-
 impl FloatOutBoyPackageState {
     fn realtime_header(
         &self,
@@ -186,44 +178,6 @@ impl FloatOutBoyPackageState {
                 // later command-7 readers after its active condition ends.
                 reply(payloads.encode_response(request).as_bytes())
             }
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_metadata_packet(
-        &self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        test_command(bytes).is_some_and(|(command, payload)| {
-            self.reply_to_metadata_command(reply, command, payload)
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_realtime_data_packet(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        matches!(test_command(bytes), Some((Command::RealtimeData, _)))
-            && self.reply_to_realtime_data_command(telemetry, now, reply)
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_all_data_packet(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        match test_command(bytes) {
-            Some((Command::GetAllData, payload)) => {
-                self.reply_to_all_data_command(telemetry, reply, payload)
-            }
-            _ => false,
         }
     }
 

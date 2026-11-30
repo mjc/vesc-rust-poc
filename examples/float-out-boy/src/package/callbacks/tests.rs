@@ -309,14 +309,7 @@ fn assert_real_handtest_restore_context() {
         FloatOutBoyMode::Normal,
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
-    assert_eq!(
-        state.prepare_handtest_packet(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::HandTest.id(),
-            1,
-        ]),
-        Some(false)
-    );
+    assert_eq!(state.prepare_handtest_command(&[1]), Some(false));
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());
@@ -340,16 +333,7 @@ fn assert_real_flywheel_restore_context() {
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
     assert_eq!(
-        state.prepare_flywheel_packet(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::Flywheel.id(),
-            0x81,
-            90,
-            50,
-            30,
-            20,
-            1,
-        ]),
+        state.prepare_flywheel_command(&[0x81, 90, 50, 30, 20, 1]),
         Some(false)
     );
     let installed =

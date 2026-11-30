@@ -2,7 +2,8 @@ use super::super::state::FloatOutBoyPackageState;
 use super::prepare_float_out_boy_aux_thread_tick;
 use crate::beeper::FloatOutBoyBeeperAlert;
 use crate::package::test_support::{
-    default_float_out_boy_config_bytes, sample_all_data_payloads_with_ride_state,
+    FloatOutBoyFirmwareTestExt, default_float_out_boy_config_bytes, run_stationary_imu_tick,
+    sample_all_data_payloads_with_ride_state, strip_of,
 };
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyBeepReason, FloatOutBoyFootpadState, FloatOutBoyMode,
@@ -78,7 +79,7 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
     state.request_motor_current(MotorCurrent::new(Current::from_amps(3.5)));
 
     super::run_float_out_boy_main_thread_with(threads, || {
-        super::tick_float_out_boy_main_thread_with(
+        let sleep_us = super::tick_float_out_boy_main_thread_with(
             &mut state,
             telemetry.telemetry(),
             imu,
@@ -87,12 +88,13 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
             AdcVoltage::new(Voltage::from_volts(0.0)),
             TimestampTicks::from_ticks(0),
         )
-        .sleep_us
+        .sleep_us;
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+        sleep_us
     });
 
-    // Upstream `float_out_boy_thd` applies motor control after the state switch at
-    // `third_party/float-out-boy/src/main.c:1075`, before sleeping at
-    // `third_party/float-out-boy/src/main.c:1080`.
+    // Upstream `float_out_boy_thd` refreshes footpad/state while `imu_ref_callback`
+    // applies the requested motor control sample.
     assert_eq!(telemetry.current_command_count(), 1);
     assert_f32_eq!(telemetry.commanded_current().current().as_amps(), 3.5);
     assert_eq!(
@@ -248,13 +250,7 @@ fn enabling_the_beeper_after_startup_acquires_ppm_instead_of_reproducing_refloat
 
 #[test]
 fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_boy() {
-    let firmware = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(3_000.0)),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let firmware = FirmwareTest::new().with_motor_erpm(3_000.0);
     firmware.set_imu_ready(true);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
@@ -347,13 +343,7 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
     );
     assert!(warning_tick.is_some());
 
-    firmware = firmware.with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_200.0)),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    firmware = firmware.with_motor_erpm(1_200.0);
     let release_tick = (401..=800).find(|tick| {
         super::tick_float_out_boy_main_thread_with(
             &mut state,
@@ -535,11 +525,7 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
         status_idle: bar,
         ..Default::default()
     };
-    let strip = crate::leds::FloatOutBoyLedStripConfig {
-        order: crate::leds::FloatOutBoyLedStripOrder::First,
-        count: 1,
-        ..Default::default()
-    };
+    let strip = strip_of(crate::leds::FloatOutBoyLedStripOrder::First, 1);
     let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
         mode: crate::leds::FloatOutBoyLedMode::Internal,
         front: strip,

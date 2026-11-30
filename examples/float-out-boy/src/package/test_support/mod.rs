@@ -3,6 +3,7 @@ use crate::balance::BalanceFilter;
 use crate::config::{FloatOutBoyConfigEditor, FloatOutBoyConfigImage};
 use crate::protocol::*;
 use vescpkg_rs::prelude::*;
+use vescpkg_rs::test_support::FirmwareTest;
 
 static FLOAT_OUT_BOY_RUNTIME_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -166,4 +167,126 @@ pub(super) fn configure_startup_click(state: &mut FloatOutBoyPackageState, curre
         ));
     });
 }
+
+pub(super) fn stationary_imu_sample(pitch: AngleRadians) -> vescpkg_rs::ImuReadSample {
+    let pitch_radians = pitch.as_radians();
+    vescpkg_rs::ImuReadSample::from_parts(
+        vescpkg_rs::ImuAcceleration::from_axes(
+            vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(-vescpkg_rs::sin(
+                pitch_radians,
+            ))),
+            vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(vescpkg_rs::cos(
+                pitch_radians,
+            ))),
+        ),
+        vescpkg_rs::ImuAngularRate::from_axes(
+            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        vescpkg_rs::ImuMagneticField::from_axes(
+            vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::from_microteslas(
+                0.0,
+            )),
+            vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::from_microteslas(
+                0.0,
+            )),
+            vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::from_microteslas(
+                0.0,
+            )),
+        ),
+        vescpkg_rs::ImuSamplePeriod::new(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD),
+    )
+}
+
+pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: AngleRadians) {
+    super::imu_callback::float_out_boy_imu_callback_with_state(state, stationary_imu_sample(pitch));
+}
+
+pub(super) fn output_alpha() -> f32 {
+    vescpkg_rs::ema_alpha(
+        vescpkg_rs::Frequency::from_hertz(25.0),
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
+    )
+}
+
+pub(super) fn collect_beeper_ticks(
+    state: &mut FloatOutBoyPackageState,
+    ticks: impl IntoIterator<Item = usize>,
+) -> std::vec::Vec<(usize, crate::beeper::FloatOutBoyBeeperLevel)> {
+    ticks
+        .into_iter()
+        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
+        .collect()
+}
+
+pub(super) fn send_app_data_reply(
+    state: &mut FloatOutBoyPackageState,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    now: TimestampTicks,
+    packet: &[u8],
+) -> (bool, std::vec::Vec<u8>) {
+    let mut reply = std::vec::Vec::new();
+    let handled = state.handle_packet_with_telemetry(
+        telemetry,
+        &mut || now,
+        &mut |bytes| {
+            reply.extend_from_slice(bytes);
+            true
+        },
+        packet,
+    );
+    (handled, reply)
+}
+
+pub(crate) fn set_float_out_boy_custom_config_for_test(
+    state: &mut FloatOutBoyPackageState,
+    config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
+) -> bool {
+    let _state_lock = lock_float_out_boy_runtime_state();
+    let _runtime_state = super::custom_config::install_test_float_out_boy_runtime_state(state);
+    vescpkg_rs::test_support::invoke_stateful_custom_config_handler::<
+        super::FloatOutBoyCustomConfig,
+        { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
+    >(config)
+}
+
+pub(crate) trait FloatOutBoyFirmwareTestExt {
+    fn with_zero_motor(self) -> Self;
+    fn with_motor_erpm(self, erpm: f32) -> Self;
+    fn with_motor_erpm_duty(self, erpm: f32, duty: f32) -> Self;
+}
+
+impl FloatOutBoyFirmwareTestExt for FirmwareTest {
+    fn with_zero_motor(self) -> Self {
+        self.with_motor_erpm_duty(0.0, 0.0)
+    }
+
+    fn with_motor_erpm(self, erpm: f32) -> Self {
+        self.with_motor_erpm_duty(erpm, 0.0)
+    }
+
+    fn with_motor_erpm_duty(self, erpm: f32, duty: f32) -> Self {
+        self.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm)),
+            VehicleSpeed::new(Speed::ZERO),
+            TotalMotorCurrent::new(Current::ZERO),
+            InputCurrent::new(Current::ZERO),
+            DutyCycle::new(SignedRatio::from_ratio_const(duty)),
+        )
+    }
+}
+
+pub(crate) fn strip_of(
+    order: crate::leds::FloatOutBoyLedStripOrder,
+    count: u8,
+) -> crate::leds::FloatOutBoyLedStripConfig {
+    crate::leds::FloatOutBoyLedStripConfig {
+        order,
+        count,
+        ..Default::default()
+    }
+}
+
 use vescpkg_rs::{cos, sin};

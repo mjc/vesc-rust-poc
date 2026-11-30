@@ -17,9 +17,9 @@ mod state;
 mod threads;
 
 pub use self::custom_config::FloatOutBoyCustomConfig;
-#[cfg(test)]
-pub(crate) use self::custom_config::set_float_out_boy_custom_config_for_test;
 pub use self::state::FloatOutBoyPackageState;
+#[cfg(test)]
+pub(crate) use self::test_support::set_float_out_boy_custom_config_for_test;
 
 pub(crate) fn stop(state: &mut FloatOutBoyPackageState) -> vescpkg_rs::PackageStopDisposition {
     stop_with(state, FloatOutBoyPackageState::destroy_internal_leds)

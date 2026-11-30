@@ -42,13 +42,7 @@ fn enabled_config() -> FloatOutBoyLedsConfig {
     }
 }
 
-fn strip_of(order: FloatOutBoyLedStripOrder, count: u8) -> FloatOutBoyLedStripConfig {
-    FloatOutBoyLedStripConfig {
-        order,
-        count,
-        ..Default::default()
-    }
-}
+use crate::package::test_support::strip_of;
 
 fn first_strip_hardware() -> FloatOutBoyHardwareLedsConfig {
     FloatOutBoyHardwareLedsConfig {

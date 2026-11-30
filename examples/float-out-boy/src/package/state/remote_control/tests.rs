@@ -20,6 +20,23 @@ fn physical_input(value: f32) -> SignedRatio {
     SignedRatio::clamped(value)
 }
 
+fn handle_packet(
+    remote_control: &mut RemoteControlState,
+    now: TimestampTicks,
+    disengage_epoch: TimestampTicks,
+    maximum_move_speed: Speed,
+    bytes: &[u8],
+) -> bool {
+    vescpkg_rs::protocol_app_data::parse_app_data_command::<FloatOutBoyAppDataCommand>(
+        bytes,
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+    )
+    .filter(|(command, _)| *command == FloatOutBoyAppDataCommand::Remote)
+    .is_some_and(|(_, payload)| {
+        remote_control.handle_command(now, disengage_epoch, maximum_move_speed, payload)
+    })
+}
+
 #[test]
 fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
     let mut remote_control = RemoteControlState::default();
@@ -185,7 +202,8 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
     let mut remote_control = RemoteControlState::default();
     let now = TimestampTicks::from_ticks(30_001);
 
-    assert!(!remote_control.handle_packet(
+    assert!(!handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -194,7 +212,8 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
             FloatOutBoyAppDataCommand::Remote.id()
         ],
     ));
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -213,14 +232,16 @@ fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
     let now = TimestampTicks::from_ticks(30_001);
     let mut remote_control = RemoteControlState::default();
 
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
         &remote_packet(-127),
     ));
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(35_000),
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -244,14 +265,16 @@ fn command_move_requires_strict_two_second_disengage_grace() {
     let mut remote_control = RemoteControlState::default();
     let disengage = TimestampTicks::from_ticks(1_000);
 
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(21_000),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
         &remote_packet(127),
     ));
     assert_eq!(remote_control.move_target, None);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(21_001),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
@@ -266,7 +289,8 @@ fn command_move_requires_strict_two_second_disengage_grace() {
 #[test]
 fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
     let mut remote_control = RemoteControlState::default();
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(20_001),
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -282,7 +306,8 @@ fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
 fn command_input_owns_remote_through_the_exact_half_second_boundary() {
     let mut remote_control = RemoteControlState::default();
     let command_time = TimestampTicks::from_ticks(30_001);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         command_time,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -370,7 +395,8 @@ fn physical_move_uses_the_configured_strict_disengage_grace_boundary() {
 fn command_priority_timeout_uses_wrapping_system_ticks() {
     let mut remote_control = RemoteControlState::default();
     let command_time = TimestampTicks::from_ticks(u32::MAX - 1_000);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         command_time,
         TimestampTicks::from_ticks(u32::MAX.wrapping_sub(30_000)),
         Speed::ZERO,

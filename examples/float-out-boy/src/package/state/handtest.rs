@@ -1,8 +1,4 @@
 use super::FloatOutBoyPackageState;
-#[cfg(test)]
-use super::float_out_boy_command_payload;
-#[cfg(test)]
-use crate::protocol::FloatOutBoyAppDataCommand;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 
 impl FloatOutBoyPackageState {
@@ -47,34 +43,6 @@ impl FloatOutBoyPackageState {
             debug_assert!(started);
         }
         Some(restore)
-    }
-
-    #[cfg(test)]
-    pub(in crate::package) fn prepare_handtest_packet(&mut self, bytes: &[u8]) -> Option<bool> {
-        let payload = float_out_boy_command_payload(bytes, FloatOutBoyAppDataCommand::HandTest)?;
-        self.prepare_handtest_command(payload)
-    }
-
-    #[cfg(test)]
-    pub(super) fn handle_handtest_packet(&mut self, bytes: &[u8]) -> bool {
-        let Some(restore) = self.prepare_handtest_packet(bytes) else {
-            return false;
-        };
-        if restore {
-            let loaded =
-                vescpkg_rs::test_support::with_firmware_effects(super::load_persisted_config);
-            let now = vescpkg_rs::Firmware::new().clock().now();
-            if self.commit_handtest_restore(&loaded, now) {
-                self.finish_config_eeprom_read();
-                let migration = vescpkg_rs::test_support::with_firmware_effects(
-                    super::migrate_legacy_firmware_imu_settings,
-                );
-                self.finish_configure_active(migration);
-            } else {
-                self.finish_config_eeprom_read();
-            }
-        }
-        true
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]

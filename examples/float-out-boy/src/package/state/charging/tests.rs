@@ -2,9 +2,24 @@ use super::*;
 use crate::package::test_support::{
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
-use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyMode, FloatOutBoyRunState};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
+    FloatOutBoyRunState,
+};
 use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
+
+fn handle_packet(
+    payloads: FloatOutBoyAllDataPayloads,
+    bytes: &[u8],
+) -> Option<FloatOutBoyAllDataPayloads> {
+    let (command, payload) = vescpkg_rs::protocol_app_data::parse_app_data_command::<
+        FloatOutBoyAppDataCommand,
+    >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
+    (command == FloatOutBoyAppDataCommand::ChargingState)
+        .then(|| handle_command(payloads, payload))
+        .flatten()
+}
 
 #[test]
 fn charging_state_command_updates_status_and_mode4_payload_like_float_out_boy() {

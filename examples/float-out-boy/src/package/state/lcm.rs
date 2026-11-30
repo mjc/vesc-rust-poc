@@ -256,22 +256,6 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn handle_lcm_packet(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        let Some((command, payload)) = vescpkg_rs::protocol_app_data::parse_app_data_command(
-            bytes,
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        ) else {
-            return false;
-        };
-        self.handle_lcm_command(telemetry, reply, command, payload)
-    }
-
-    #[cfg(test)]
     pub(super) fn set_lcm_hardware_mode_for_test(&mut self, mode: FloatOutBoyLedMode) {
         self.lcm.set_hardware_mode(mode);
     }

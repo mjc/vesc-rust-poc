@@ -108,21 +108,8 @@ fn prepare_float_out_boy_main_thread_tick(
 
 fn finish_float_out_boy_main_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    motor: &impl MotorOutput,
-    system_time_ticks: TimestampTicks,
     prepared: FloatOutBoyMainThreadPrepare,
 ) -> FloatOutBoyMainThreadTick {
-    #[cfg(test)]
-    {
-        let run_state = state.all_data_payloads().ride_state().run_state();
-        // Host main-loop fixtures preserve their existing deterministic control
-        // step. The ARM artifact applies motor output and records samples from
-        // the IMU callback, matching Refloat main.
-        state.apply_motor_control(motor, run_state, system_time_ticks);
-        state.sample_data_recorder(system_time_ticks);
-    }
-    #[cfg(not(test))]
-    let _ = (motor, system_time_ticks);
     let beeper_level = state.take_beeper_level().or(prepared.alert_level);
 
     let configure_beeper = state.take_beeper_configuration_request();
@@ -173,7 +160,7 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
         );
         state.finish_configure_active(migration);
     }
-    finish_float_out_boy_main_thread_tick(state, motor, system_time_ticks, prepared)
+    finish_float_out_boy_main_thread_tick(state, prepared)
 }
 
 /// Run Float Out Boy's source-backed auxiliary thread scheduler shell.
@@ -295,10 +282,7 @@ fn finish_pending_main_thread_tick(
         let _ = migration;
     }
 
-    let firmware = ctx.firmware();
-    ctx.with_state_mut(|state| {
-        finish_float_out_boy_main_thread_tick(state, firmware.motor(), system_time_ticks, prepared)
-    })
+    ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
 }
 
 struct FloatOutBoyMainThread;
@@ -365,10 +349,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                         && !state.deferred_config_persistence_ready(system_time_ticks)
                     {
                         MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(
-                            state,
-                            firmware.motor(),
-                            system_time_ticks,
-                            prepared,
+                            state, prepared,
                         ))
                     } else {
                         MainThreadTickOutcome::Pending(prepared)

@@ -4,8 +4,6 @@
 )]
 
 use super::BatteryVoltage;
-#[cfg(test)]
-use super::LoopInput;
 use super::limits::{
     MOVING_FAULT_ROLL, REMOTE_SETPOINT_FAULT_ANGLE, darkride, push_start, quick_stop, traction_loss,
 };
@@ -129,8 +127,6 @@ struct TransitionPhase {
     state_stop_fault: bool,
     ready_flywheel_stop: bool,
     balance_pitch: AngleRadians,
-    #[cfg(test)]
-    pitch_degrees: AngleDegrees,
     imu_pitch: AngleRadians,
     imu_roll: AngleRadians,
     motor_erpm: Rpm,
@@ -566,8 +562,6 @@ fn evaluate_transition_phase(
         state_stop_fault: transition.state_stopped,
         ready_flywheel_stop,
         balance_pitch,
-        #[cfg(test)]
-        pitch_degrees,
         imu_pitch,
         imu_roll,
         motor_erpm,
@@ -811,7 +805,6 @@ fn apply_protective_setpoint(
 )]
 fn advance_running_control(
     state: &mut FloatOutBoyPackageState,
-    imu: &impl Imu,
     payloads: &mut FloatOutBoyAllDataPayloads,
     system_time_ticks: TimestampTicks,
     phase: &mut TransitionPhase,
@@ -940,41 +933,6 @@ fn advance_running_control(
             state.release_beeper();
         }
     }
-
-    #[cfg(test)]
-    {
-        let gyro = imu.angular_rate();
-        let mut loop_state = state.balance_loop;
-        loop_state.balance_current = payloads.balance_current();
-        loop_state.booster_torque = payloads.booster_torque();
-        let balance_loop = loop_state.advance_balance_loop_elapsed(
-            state.runtime_balance_loop_config(),
-            LoopInput {
-                setpoint: payloads.setpoints().board(),
-                brake_tilt_setpoint: payloads.setpoints().brake_tilt(),
-                balance_pitch: AngleDegrees::from(phase.balance_pitch),
-                raw_pitch: phase.pitch_degrees,
-                roll: imu.roll(),
-                gyro_pitch: gyro.pitch(),
-                gyro_yaw: gyro.yaw(),
-                motor_erpm: payloads.electrical_speed(),
-                motor_current: payloads.motor_current(),
-                motor_current_limits: state.motor_config.motor_current_limits,
-                mode: phase.ride_state.mode(),
-                darkride: phase.ride_state.darkride(),
-                traction_control: state.traction_control,
-                motor_torque_constant: state.motor_torque_constant(),
-            },
-            elapsed,
-        );
-        state.balance_loop = balance_loop.state;
-        *payloads = payloads
-            .with_booster_torque(state.balance_loop.booster_torque)
-            .with_balance_current(state.balance_loop.balance_current);
-        state.request_motor_current(balance_loop.requested_current);
-    }
-    #[cfg(not(test))]
-    let _ = imu;
 }
 
 /// Float Out Boy runtime refresh of IMU-derived state and control-loop faults.
@@ -1018,14 +976,7 @@ pub(super) fn refresh(
         && !phase.state_engage
         && !phase.state_stop_fault
     {
-        advance_running_control(
-            state,
-            imu,
-            &mut payloads,
-            system_time_ticks,
-            &mut phase,
-            elapsed,
-        );
+        advance_running_control(state, &mut payloads, system_time_ticks, &mut phase, elapsed);
     } else if phase.run_state == FloatOutBoyRunState::Ready
         && !phase.state_stop_fault
         && let Some(current) = state.remote_control.request_ready_current(

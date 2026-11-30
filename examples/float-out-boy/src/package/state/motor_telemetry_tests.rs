@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::test_support::{
-    sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
+    run_stationary_imu_tick, sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads,
@@ -394,7 +394,6 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     );
     let telemetry = firmware.telemetry();
     let imu = firmware.imu();
-    let bindings = firmware.motor();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -436,7 +435,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    assert!(state.apply_requested_motor_current(bindings));
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let ride_state = state.all_data_payloads().ride_state();
     // Upstream detects traction loss from acceleration, ERPM, and duty at

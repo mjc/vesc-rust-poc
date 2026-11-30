@@ -1,8 +1,9 @@
 use super::*;
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::package::test_support::{
-    balance_filter_with_pitch, editable_config_from_bytes, editable_config_from_state,
-    sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
+    balance_filter_with_pitch, collect_beeper_ticks, editable_config_from_bytes,
+    editable_config_from_state, sample_all_data_payloads_with_ride_state,
+    tick_float_out_boy_state_and_handle_packet,
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
@@ -41,7 +42,7 @@ fn handtest_request_selects_mode_only_while_ready_like_float_out_boy() {
 
 #[test]
 fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml() {
-    let _firmware = FirmwareTest::new();
+    let firmware = FirmwareTest::new();
     // QML sends COMMAND_HANDTEST at `float-out-boy/ui.qml.in:764-768`; C toggles
     // mode and temporary safety config at `third_party/float-out-boy/src/main.c:1421-1450`.
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
@@ -50,11 +51,16 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     ));
     let original_config = *state.serialized_config();
 
-    assert!(state.handle_handtest_packet(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::HandTest.id(),
-        1,
-    ]));
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::HandTest.id(),
+            1,
+        ],
+    ));
     assert_eq!(
         state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::HandTest
@@ -70,11 +76,16 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
         expected_handtest_config.as_bytes()
     );
 
-    assert!(state.handle_handtest_packet(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::HandTest.id(),
-        0,
-    ]));
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::HandTest.id(),
+            0,
+        ],
+    ));
     assert_eq!(
         state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal
@@ -119,7 +130,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
 
 #[test]
 fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy() {
-    let _firmware = FirmwareTest::new();
+    let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
@@ -146,24 +157,32 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     ));
     state.replace_serialized_config_for_test(&volatile);
 
-    assert!(state.handle_handtest_packet(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::HandTest.id(),
-        1,
-    ]));
-    assert!(state.handle_handtest_packet(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::HandTest.id(),
-        0,
-    ]));
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::HandTest.id(),
+            1,
+        ],
+    ));
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::HandTest.id(),
+            0,
+        ],
+    ));
 
     assert_f32_eq!(
         state.serialized_config.balance().kp().as_amps_per_degree(),
         1.2
     );
-    let changes: Vec<_> = (1..=18)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=18);
     assert_eq!(
         changes,
         [

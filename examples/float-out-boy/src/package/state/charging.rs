@@ -1,5 +1,3 @@
-#[cfg(test)]
-use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
 use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::TimestampTicks;
@@ -65,19 +63,6 @@ pub(super) fn handle_command(
             .with_charging_current(current)
             .with_charging_voltage(voltage),
     )
-}
-
-#[cfg(test)]
-pub(super) fn handle_packet(
-    payloads: FloatOutBoyAllDataPayloads,
-    bytes: &[u8],
-) -> Option<FloatOutBoyAllDataPayloads> {
-    let (command, payload) = vescpkg_rs::protocol_app_data::parse_app_data_command::<
-        FloatOutBoyAppDataCommand,
-    >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
-    (command == FloatOutBoyAppDataCommand::ChargingState)
-        .then(|| handle_command(payloads, payload))
-        .flatten()
 }
 
 pub(super) fn timeout(

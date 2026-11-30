@@ -73,26 +73,6 @@ pub(in crate::package) use config_storage::{
     FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
     store_persisted_config,
 };
-
-#[cfg(test)]
-type TestConfigLoadOutcome = FloatOutBoyConfigLoadOutcome;
-#[cfg(not(test))]
-type TestConfigLoadOutcome = ();
-
-#[cfg(test)]
-type TestFirmwareImuMigration = FirmwareImuMigration;
-#[cfg(not(test))]
-type TestFirmwareImuMigration = ();
-
-#[cfg(test)]
-type TestAuxBackupFailures = u32;
-#[cfg(not(test))]
-type TestAuxBackupFailures = ();
-
-#[cfg(test)]
-type TestFirmwareVersion = Option<FirmwareVersion>;
-#[cfg(not(test))]
-type TestFirmwareVersion = ();
 use data_recorder::FloatOutBoyDataRecorder;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
@@ -117,20 +97,6 @@ use transition::{
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
 const FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS: u64 = 200;
-
-#[inline]
-#[cfg(test)]
-/// C map: `on_command_received` in `third_party/float-out-boy/src/main.c:2143-2225` filters
-/// app-data packets by package byte and command ID before dispatching to per-command handlers.
-fn float_out_boy_command_payload(
-    bytes: &[u8],
-    command: FloatOutBoyAppDataCommand,
-) -> Option<&[u8]> {
-    let (actual, payload) = vescpkg_rs::protocol_app_data::parse_app_data_command::<
-        FloatOutBoyAppDataCommand,
-    >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
-    (actual == command).then_some(payload)
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct BeeperRuntimeFlags {
@@ -214,11 +180,13 @@ impl ImuTimeoutTracker {
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
-    config_load_outcome: TestConfigLoadOutcome,
+    #[cfg(test)]
+    config_load_outcome: FloatOutBoyConfigLoadOutcome,
     deferred_config_persistence: DeferredConfigPersistence,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
-    firmware_imu_migration: TestFirmwareImuMigration,
+    #[cfg(test)]
+    firmware_imu_migration: FirmwareImuMigration,
     data_recorder: FloatOutBoyDataRecorder,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
     lcm: LcmState,
@@ -264,12 +232,14 @@ pub struct FloatOutBoyPackageState {
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_odometer: OdometerMeters,
-    aux_backup_failures: TestAuxBackupFailures,
+    #[cfg(test)]
+    aux_backup_failures: u32,
     aux_motor_config_refresh_ticks: WrappingTimer,
     internal_leds: Option<InternalLedRuntime>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
-    firmware_version: TestFirmwareVersion,
+    #[cfg(test)]
+    firmware_version: Option<FirmwareVersion>,
 }
 
 impl FloatOutBoyPackageState {
@@ -278,71 +248,81 @@ impl FloatOutBoyPackageState {
         use pin_init::PtrPinWith;
         *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
     }
-    #[expect(
-        clippy::default_trait_access,
-        reason = "the in-place initializer infers every field type without duplicating the state declaration"
-    )]
     pub(crate) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
-        pin_init::init_pin!(FloatOutBoyPackageState {
-            all_data_payloads: Default::default(),
-            serialized_config: Default::default(),
-            config_load_outcome: Default::default(),
-            deferred_config_persistence: Default::default(),
-            config_eeprom_read_state: Default::default(),
-            startup_configured: Default::default(),
-            firmware_imu_migration: Default::default(),
-            data_recorder: data_recorder::default_data_recorder(),
-            alert_tracker: Default::default(),
-            lcm: Default::default(),
-            led_runtime_overrides: Default::default(),
-            konami: Default::default(),
-            haptic_feedback: Default::default(),
-            beeper: Default::default(),
-            beeper_flags: Default::default(),
-            bms: Default::default(),
-            flywheel: Default::default(),
-            traction_control: Default::default(),
-            motor_control: Default::default(),
-            balance_filter: Default::default(),
-            balance_filter_accel_smoothing:
-                frequency_tracker::default_balance_filter_accel_smoothing(),
-            imu_timeout: Default::default(),
-            latency_tracker: Default::default(),
-            balance_loop: Default::default(),
-            frequency_trackers: Default::default(),
-            reverse_stop: Default::default(),
-            motor_distance_meters: Default::default(),
-            motor_kinematics: MotorKinematicsTracker::default_in_place(),
-            motor_current_filter: Default::default(),
-            motor_config: Default::default(),
-            remote_control: Default::default(),
-            runtime_board_setpoint: Default::default(),
-            ride_modifiers: Default::default(),
-            charging_ticks: Default::default(),
-            engage_ticks: Default::default(),
-            disengage_ticks: Default::default(),
-            idle_ticks: Default::default(),
-            nag_ticks: Default::default(),
-            idle_voltage: Default::default(),
-            fault_switch_ticks: Default::default(),
-            fault_switch_half_ticks: Default::default(),
-            fault_angle_pitch_ticks: Default::default(),
-            fault_angle_roll_ticks: Default::default(),
-            high_voltage_ticks: Default::default(),
-            wheelslip_ticks: Default::default(),
-            upside_down_fault_ticks: Default::default(),
-            upside_down_flags: Default::default(),
-            motor_duty_raw: Default::default(),
-            mosfet_temperature: Default::default(),
-            motor_temperature: Default::default(),
-            aux_odometer: Default::default(),
-            aux_backup_failures: Default::default(),
-            aux_motor_config_refresh_ticks: Default::default(),
-            internal_leds: Default::default(),
-            internal_led_refresh_pending: Default::default(),
-            internal_led_confirmation_pending: Default::default(),
-            firmware_version: Default::default(),
-        })
+        macro_rules! init_state {
+            ($($test_field:ident : $test_init:expr,)*) => {
+                pin_init::init_pin!(FloatOutBoyPackageState {
+                    all_data_payloads: Default::default(),
+                    serialized_config: Default::default(),
+                    deferred_config_persistence: Default::default(),
+                    config_eeprom_read_state: Default::default(),
+                    startup_configured: Default::default(),
+                    data_recorder: data_recorder::default_data_recorder(),
+                    alert_tracker: Default::default(),
+                    lcm: Default::default(),
+                    led_runtime_overrides: Default::default(),
+                    konami: Default::default(),
+                    haptic_feedback: Default::default(),
+                    beeper: Default::default(),
+                    beeper_flags: Default::default(),
+                    bms: Default::default(),
+                    flywheel: Default::default(),
+                    traction_control: Default::default(),
+                    motor_control: Default::default(),
+                    balance_filter: Default::default(),
+                    balance_filter_accel_smoothing:
+                        frequency_tracker::default_balance_filter_accel_smoothing(),
+                    imu_timeout: Default::default(),
+                    latency_tracker: Default::default(),
+                    balance_loop: Default::default(),
+                    frequency_trackers: Default::default(),
+                    reverse_stop: Default::default(),
+                    motor_distance_meters: Default::default(),
+                    motor_kinematics: MotorKinematicsTracker::default_in_place(),
+                    motor_current_filter: Default::default(),
+                    motor_config: Default::default(),
+                    remote_control: Default::default(),
+                    runtime_board_setpoint: Default::default(),
+                    ride_modifiers: Default::default(),
+                    charging_ticks: Default::default(),
+                    engage_ticks: Default::default(),
+                    disengage_ticks: Default::default(),
+                    idle_ticks: Default::default(),
+                    nag_ticks: Default::default(),
+                    idle_voltage: Default::default(),
+                    fault_switch_ticks: Default::default(),
+                    fault_switch_half_ticks: Default::default(),
+                    fault_angle_pitch_ticks: Default::default(),
+                    fault_angle_roll_ticks: Default::default(),
+                    high_voltage_ticks: Default::default(),
+                    wheelslip_ticks: Default::default(),
+                    upside_down_fault_ticks: Default::default(),
+                    upside_down_flags: Default::default(),
+                    motor_duty_raw: Default::default(),
+                    mosfet_temperature: Default::default(),
+                    motor_temperature: Default::default(),
+                    aux_odometer: Default::default(),
+                    aux_motor_config_refresh_ticks: Default::default(),
+                    internal_leds: Default::default(),
+                    internal_led_refresh_pending: Default::default(),
+                    internal_led_confirmation_pending: Default::default(),
+                    $($test_field: $test_init,)*
+                })
+            };
+        }
+        #[cfg(test)]
+        {
+            init_state!(
+                config_load_outcome: FloatOutBoyConfigLoadOutcome::default(),
+                firmware_imu_migration: FirmwareImuMigration::default(),
+                aux_backup_failures: 0,
+                firmware_version: Option::default(),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            init_state!()
+        }
     }
 
     fn motor_torque_constant(&self) -> MotorTorqueConstant {
@@ -644,7 +624,7 @@ impl FloatOutBoyPackageState {
                     brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
-                    roll: AngleRadians::from(roll),
+                    roll: imu.roll(),
                     gyro_pitch: angular_rate.pitch(),
                     gyro_yaw: angular_rate.yaw(),
                     motor_erpm: self.all_data_payloads.electrical_speed(),

@@ -1,6 +1,6 @@
 use super::{
     FloatOutBoyCustomConfig, install_test_float_out_boy_runtime_state,
-    lock_test_float_out_boy_config_state, set_float_out_boy_custom_config_for_test,
+    lock_test_float_out_boy_config_state,
 };
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML};
 use crate::package::FloatOutBoyPackageState;
@@ -74,11 +74,9 @@ fn stateful_custom_config_current_callback_reads_runtime_slot_state() {
             false
         ));
     });
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
     let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
     assert!(runtime_state.is_some());
+    assert!(runtime_set_config(&incoming));
 
     let current = runtime_current_config();
 
@@ -159,6 +157,7 @@ fn custom_config_current_callback_reads_state_serialized_config() {
 
 #[test]
 fn custom_config_set_callback_stores_serialized_config_in_state() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(1_500);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
@@ -172,10 +171,13 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
         ));
     });
 
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
-    let current = FloatOutBoyCustomConfig::current_config(&state);
+    let current = {
+        let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+        assert!(runtime_state.is_some());
+        assert!(runtime_set_config(&incoming));
+        drop(runtime_state);
+        FloatOutBoyCustomConfig::current_config(&state)
+    };
 
     // Upstream `set_cfg` deserializes into `d->float_conf` at
     // `third_party/float-out-boy/src/main.c:2368`; generated `conf/confparser.c:187-190` rejects a
@@ -190,13 +192,15 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
 
 #[test]
 fn custom_config_set_callback_rejects_bad_signature_like_float_out_boy() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming[0] ^= 0xff;
 
-    assert!(!set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(!runtime_set_config(&incoming));
+    drop(runtime_state);
     let current = FloatOutBoyCustomConfig::current_config(&state);
 
     // C map: `third_party/float-out-boy/src/conf/confparser.c:187-190` rejects bad signatures before
@@ -206,6 +210,7 @@ fn custom_config_set_callback_rejects_bad_signature_like_float_out_boy() {
 
 #[test]
 fn custom_config_set_callback_rejects_zero_filter_time_constant_before_persistence() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
@@ -216,9 +221,10 @@ fn custom_config_set_callback_rejects_zero_filter_time_constant_before_persisten
         ));
     });
 
-    assert!(!set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(!runtime_set_config(&incoming));
+    drop(runtime_state);
     assert_ne!(FloatOutBoyPackageState::configured_loop_time_us(), u32::MAX);
     assert_eq!(
         *FloatOutBoyCustomConfig::current_config(&state).as_bytes(),
@@ -228,6 +234,7 @@ fn custom_config_set_callback_rejects_zero_filter_time_constant_before_persisten
 
 #[test]
 fn custom_config_set_callback_rejects_full_input_deadband() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
@@ -238,9 +245,10 @@ fn custom_config_set_callback_rejects_full_input_deadband() {
         ));
     });
 
-    assert!(!set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(!runtime_set_config(&incoming));
+    drop(runtime_state);
     assert_eq!(
         *FloatOutBoyCustomConfig::current_config(&state).as_bytes(),
         default_float_out_boy_config_bytes()
@@ -283,6 +291,7 @@ fn custom_config_set_callback_rejects_invalid_modes_and_led_layout() {
 
 #[test]
 fn custom_config_set_callback_resets_is_default_flag_like_float_out_boy() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
@@ -293,9 +302,10 @@ fn custom_config_set_callback_resets_is_default_flag_like_float_out_boy() {
         ));
     });
 
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(runtime_set_config(&incoming));
+    drop(runtime_state);
 
     // Upstream clears `d->float_conf.meta.is_default` for every config
     // write at `third_party/float-out-boy/src/main.c:2375-2377`; C map:
@@ -306,6 +316,7 @@ fn custom_config_set_callback_resets_is_default_flag_like_float_out_boy() {
 
 #[test]
 fn custom_config_set_callback_keeps_package_enabled_while_running_like_float_out_boy() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
@@ -316,9 +327,10 @@ fn custom_config_set_callback_keeps_package_enabled_while_running_like_float_out
         ));
     });
 
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(runtime_set_config(&incoming));
+    drop(runtime_state);
 
     // Upstream refuses to persist `disabled = true` while running at
     // `third_party/float-out-boy/src/main.c:2369-2372`; `disabled` is serialized at
@@ -329,6 +341,7 @@ fn custom_config_set_callback_keeps_package_enabled_while_running_like_float_out
 
 #[test]
 fn custom_config_set_callback_rejects_special_modes_like_float_out_boy() {
+    let _state_lock = lock_test_float_out_boy_config_state();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::HandTest,
@@ -336,9 +349,10 @@ fn custom_config_set_callback_rejects_special_modes_like_float_out_boy() {
     let mut incoming = default_float_out_boy_config_bytes();
     incoming[4] = 0x12;
 
-    assert!(!set_float_out_boy_custom_config_for_test(
-        &mut state, &incoming
-    ));
+    let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
+    assert!(runtime_state.is_some());
+    assert!(!runtime_set_config(&incoming));
+    drop(runtime_state);
     let current = FloatOutBoyCustomConfig::current_config(&state);
 
     // Upstream rejects VESC Tool config writes outside `MODE_NORMAL` at

@@ -1,6 +1,4 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-#[cfg(test)]
-use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::prelude::{
     AngleDegrees, AngularVelocity, MotorCurrent, SampleRate, SignedRatio, Speed, TimestampTicks,
@@ -95,24 +93,6 @@ impl RemoteControlState {
         }
         self.command_epoch = Some(now);
         true
-    }
-
-    #[cfg(test)]
-    pub(super) fn handle_packet(
-        &mut self,
-        now: TimestampTicks,
-        disengage_epoch: TimestampTicks,
-        maximum_move_speed: Speed,
-        bytes: &[u8],
-    ) -> bool {
-        vescpkg_rs::protocol_app_data::parse_app_data_command::<FloatOutBoyAppDataCommand>(
-            bytes,
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        )
-        .filter(|(command, _)| *command == FloatOutBoyAppDataCommand::Remote)
-        .is_some_and(|(_, payload)| {
-            self.handle_command(now, disengage_epoch, maximum_move_speed, payload)
-        })
     }
 
     pub(super) fn refresh_physical_input(&mut self, sample: PhysicalRemoteInput) {
