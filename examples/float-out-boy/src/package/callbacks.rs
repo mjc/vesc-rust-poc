@@ -249,7 +249,7 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
         // C map: upstream `on_command_received` recovers `Data *` through
         // `ARG(PROG_ADDR)` before app-data dispatch at
         // `third_party/float-out-boy/src/main.c:2143-2225`.
-        let firmware = vescpkg_rs::Firmware::new();
+        let firmware = context.firmware();
         let mut now = || firmware.clock().now();
         let bytes = packet.as_bytes();
         let (command, payload) = match float_out_boy_command(bytes) {

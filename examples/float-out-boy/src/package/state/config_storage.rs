@@ -92,7 +92,7 @@ macro_rules! migration_outcome {
 pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     effects: &FirmwareEffects,
 ) -> FirmwareImuMigration {
-    let settings = vescpkg_rs::FirmwareSettings;
+    let settings = effects.settings();
     let Ok(gain) = settings.imu_mahony_proportional_gain() else {
         return migration_outcome!(FirmwareImuMigration::InvalidRead);
     };
@@ -145,7 +145,8 @@ pub(in crate::package) type FloatOutBoyPersistedConfig =
 pub(in crate::package) fn load_persisted_config(
     effects: &FirmwareEffects,
 ) -> FloatOutBoyPersistedConfig {
-    let loaded = vescpkg_rs::CustomEeprom::new()
+    let loaded = effects
+        .eeprom()
         .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(
             effects,
             |image| FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN]),
@@ -158,7 +159,8 @@ pub(in crate::package) fn store_persisted_config(
     effects: &FirmwareEffects,
     config: &FloatOutBoyConfigImage,
 ) -> bool {
-    let stored = vescpkg_rs::CustomEeprom::new()
+    let stored = effects
+        .eeprom()
         .write_signature_committed_prefix::<FLOAT_OUT_BOY_EEPROM_LEN>(effects, config.as_bytes())
         .is_ok();
     log_config_store_result(effects, stored);

@@ -6,7 +6,7 @@
 //! [`c_libs/examples/config`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/config/code.c)
 //! example without carrying its generated application-specific schema into the SDK.
 
-use vescpkg_rs::{CustomConfigImage, CustomEeprom, CustomEepromAddress, Firmware, FirmwareEffects};
+use vescpkg_rs::{CustomConfigImage, CustomEeprom, CustomEepromAddress, FirmwareEffects};
 
 const LOOPBACK_CONFIG_LEN: usize = 8;
 const LOOPBACK_CONFIG_SIGNATURE: [u8; 4] = *b"VSC!";
@@ -69,19 +69,19 @@ impl LoopbackConfig {
 }
 
 /// Read the loopback package's persisted probe value.
-pub fn read_probe(firmware: &Firmware, effects: &FirmwareEffects) -> Option<u32> {
-    LoopbackConfig::read_from(*firmware.eeprom(), effects).map(LoopbackConfig::probe)
+pub fn read_probe(effects: &FirmwareEffects) -> Option<u32> {
+    LoopbackConfig::read_from(effects.eeprom(), effects).map(LoopbackConfig::probe)
 }
 
 /// Persist one loopback package probe value explicitly.
 #[must_use]
-pub fn write_probe(firmware: &Firmware, effects: &FirmwareEffects, value: u32) -> bool {
-    LoopbackConfig::new(value).write_to(*firmware.eeprom(), effects)
+pub fn write_probe(effects: &FirmwareEffects, value: u32) -> bool {
+    LoopbackConfig::new(value).write_to(effects.eeprom(), effects)
 }
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
-    use super::{LOOPBACK_CONFIG_EEPROM_WORD, LoopbackConfig};
+    use super::{LOOPBACK_CONFIG_EEPROM_WORD, LoopbackConfig, read_probe, write_probe};
     use vescpkg_rs::test_support::FirmwareTest;
 
     #[test]
@@ -96,6 +96,8 @@ mod tests {
             LoopbackConfig::read_from(eeprom, effects).map(LoopbackConfig::probe),
             Some(0xfeed_beef)
         );
+        assert!(write_probe(effects, 0x1234_5678));
+        assert_eq!(read_probe(effects), Some(0x1234_5678));
     }
 
     #[test]

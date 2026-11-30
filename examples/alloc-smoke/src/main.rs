@@ -41,7 +41,7 @@ use vescpkg_rs::VescAllocator;
 
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
 use vescpkg_rs::{
-    AppDataHandler, AppDataPacket, AppDataReply, Firmware, PackageStart, StatefulCallbackContext,
+    AppDataHandler, AppDataPacket, AppDataReply, PackageStart, StatefulCallbackContext,
 };
 
 #[cfg(target_arch = "arm")]
@@ -63,11 +63,11 @@ impl AppDataHandler for AllocSmokeAppData {
     type State = AllocSmokeState;
 
     fn handle(
-        _context: &mut StatefulCallbackContext<'_, Self::State>,
+        context: &mut StatefulCallbackContext<'_, Self::State>,
         packet: AppDataPacket<'_>,
         reply: &mut AppDataReply<'_>,
     ) {
-        let firmware = Firmware::new();
+        let firmware = context.firmware();
         let now_ms = u64::from(firmware.clock().now().as_ticks()) / 10;
         let Ok((bytes, response_len)) = alloc_smoke_loopback(packet.as_bytes(), now_ms) else {
             return;

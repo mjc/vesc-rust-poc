@@ -3,7 +3,8 @@
 use vescpkg_rs::{FirmwareClock, TimerInstant, TimestampTicks, VescSeconds};
 
 /// Read system ticks, firmware float uptime, and the high-resolution timer together.
-pub fn read_probe(clock: &FirmwareClock) -> (TimestampTicks, VescSeconds, TimerInstant) {
+#[must_use]
+pub fn read_probe(clock: FirmwareClock) -> (TimestampTicks, VescSeconds, TimerInstant) {
     (clock.now(), clock.uptime(), clock.timer_now())
 }
 

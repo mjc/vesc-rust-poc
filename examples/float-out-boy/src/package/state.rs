@@ -360,13 +360,9 @@ impl FloatOutBoyPackageState {
         state
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "the capability reference keeps the package input seam explicit"
-    )]
     pub(crate) fn refresh_controller_input(
         &mut self,
-        input: &vescpkg_rs::FirmwareInputs,
+        input: vescpkg_rs::FirmwareInputs,
         now: TimestampTicks,
     ) {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,

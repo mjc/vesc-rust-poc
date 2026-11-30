@@ -1,6 +1,6 @@
 use vesc_protocol::ble_loopback::handle_loopback_frame;
 use vescpkg_rs::{
-    AppDataHandler, AppDataPacket, AppDataReply, Firmware, PackageStart, StatefulCallbackContext,
+    AppDataHandler, AppDataPacket, AppDataReply, PackageStart, StatefulCallbackContext,
 };
 
 struct LoopbackAppData;
@@ -9,11 +9,11 @@ impl AppDataHandler for LoopbackAppData {
     type State = crate::LoopbackState;
 
     fn handle(
-        _context: &mut StatefulCallbackContext<'_, Self::State>,
+        context: &mut StatefulCallbackContext<'_, Self::State>,
         packet: AppDataPacket<'_>,
         reply: &mut AppDataReply<'_>,
     ) {
-        let firmware = Firmware::new();
+        let firmware = context.firmware();
         let mut audio_response = [0_u8; vesc_protocol::audio_smoke::BEEP_RESPONSE_BYTES];
         match crate::audio::handle_audio_smoke_command(
             firmware.audio(),
