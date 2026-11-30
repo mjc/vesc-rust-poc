@@ -29,7 +29,7 @@ pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfig
 )]
 #[inline(always)]
 fn log_config_message(effects: &FirmwareEffects, message: &[u8]) {
-    let mut log = vescpkg_rs::FirmwareLog::<48>::new();
+    let mut log = vescpkg_rs::FirmwareLog::<16>::new();
     log.write_bytes(message);
     let _ = log.flush(effects);
 }
@@ -198,6 +198,17 @@ impl FloatOutBoyPackageState {
         self.deferred_config_persistence.request(config, can_begin)
     }
 
+    pub(in crate::package) fn deferred_config_persistence_ready(
+        &self,
+        now: TimestampTicks,
+    ) -> bool {
+        matches!(
+            self.deferred_config_persistence,
+            vescpkg_rs::DeferredPersistence::Pending(_)
+        ) && self.config_can_persist_now(now)
+            && matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle)
+    }
+
     pub(in crate::package) fn begin_deferred_config_persistence(
         &mut self,
         now: TimestampTicks,
@@ -326,21 +337,11 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn commit_custom_config(
         &mut self,
-        mut config: FloatOutBoyConfigImage,
-        stored: bool,
+        config: &FloatOutBoyConfigImage,
         now: TimestampTicks,
     ) {
-        if self.is_running() {
-            config.editor().keep_enabled_while_running();
-        }
-        if stored {
-            self.alert_beeper(FloatOutBoyBeeperAlert::Short(1));
-        }
-        self.serialized_config = config;
+        self.serialized_config = *config;
         self.begin_configure_active(now);
-        if stored {
-            self.start_internal_led_confirmation(now);
-        }
     }
 
     pub(in crate::package) fn apply_lock_from_persisted(

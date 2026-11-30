@@ -1,68 +1,101 @@
 use super::FloatOutBoyPackageState;
-use crate::protocol::FloatOutBoyPacket;
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{FirmwareFaultWireCode, TimestampTicks};
 
-const ALERTS_RESPONSE_CAPACITY: usize = 511;
+pub(in crate::package) const ALERTS_RESPONSE_CAPACITY: usize = 511;
 const FAULT_NAME_MAX_BYTES: usize = 50;
 const FAULT_NAME_PREFIX_BYTES: usize = 11;
 
-impl FloatOutBoyPackageState {
-    pub(super) fn handle_alert_packet(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        if command == FloatOutBoyAppDataCommand::AlertsList {
-            let since = match payload {
-                [a, b, c, d, ..] => {
-                    TimestampTicks::from_ticks(u32::from_be_bytes([*a, *b, *c, *d]))
-                }
-                _ => TimestampTicks::from_ticks(0),
-            };
-            let mut response = FloatOutBoyPacket::<ALERTS_RESPONSE_CAPACITY>::new();
-            response.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
-            response.push(FloatOutBoyAppDataCommand::AlertsList.id());
-            response.push_u32(self.alert_tracker.active_alert_mask());
-            response.push_u32(0);
-            let fault = self.alert_tracker.firmware_fault_code();
-            response.push(fault.wire_code());
-            push_fault_name(&mut response, telemetry, fault);
-            let count_index = response.len();
-            response.push(0);
-            let mut count = 0_u8;
-            self.alert_tracker.for_each_record_since(since, |record| {
-                if response.remaining() < 58 {
-                    return false;
-                }
-                response.push_u32(record.timestamp.as_ticks());
-                response.push(record.id);
-                response.push(u8::from(record.active));
-                response.push(record.code.wire_code());
-                push_fault_name(&mut response, telemetry, record.code);
-                count = count.saturating_add(1);
-                true
-            });
-            let _ = response.set(count_index, count);
-            return reply(response.as_bytes());
-        }
+struct AlertsScratch<'a> {
+    bytes: &'a mut [u8; ALERTS_RESPONSE_CAPACITY],
+    len: usize,
+}
 
-        if command == FloatOutBoyAppDataCommand::AlertsControl {
-            if payload.first() == Some(&1) {
-                self.alert_tracker.clear_fatal();
-            }
-            return true;
-        }
+impl<'a> AlertsScratch<'a> {
+    fn new(bytes: &'a mut [u8; ALERTS_RESPONSE_CAPACITY]) -> Self {
+        Self { bytes, len: 0 }
+    }
 
-        false
+    fn push(&mut self, value: u8) {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = value;
+        }
+        self.len = self.len.saturating_add(1);
+    }
+
+    fn extend(&mut self, values: &[u8]) {
+        for &value in values {
+            self.push(value);
+        }
+    }
+
+    fn push_u32(&mut self, value: u32) {
+        self.extend(&value.to_be_bytes());
+    }
+
+    fn set(&mut self, index: usize, value: u8) {
+        if let Some(slot) = self.bytes.get_mut(index) {
+            *slot = value;
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.len)
+    }
+
+    fn written_len(&self) -> usize {
+        self.len.min(self.bytes.len())
     }
 }
 
-fn push_fault_name<const N: usize>(
-    packet: &mut FloatOutBoyPacket<N>,
+impl FloatOutBoyPackageState {
+    pub(in crate::package) fn encode_alerts_list(
+        &self,
+        telemetry: &impl MotorTelemetry,
+        payload: &[u8],
+        buf: &mut [u8; ALERTS_RESPONSE_CAPACITY],
+    ) -> usize {
+        let since = match payload {
+            [a, b, c, d, ..] => TimestampTicks::from_ticks(u32::from_be_bytes([*a, *b, *c, *d])),
+            _ => TimestampTicks::from_ticks(0),
+        };
+        let mut response = AlertsScratch::new(buf);
+        response.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
+        response.push(FloatOutBoyAppDataCommand::AlertsList.id());
+        response.push_u32(self.alert_tracker.active_alert_mask());
+        response.push_u32(0);
+        let fault = self.alert_tracker.firmware_fault_code();
+        response.push(fault.wire_code());
+        push_fault_name(&mut response, telemetry, fault);
+        let count_index = response.len;
+        response.push(0);
+        let mut count = 0_u8;
+        self.alert_tracker.for_each_record_since(since, |record| {
+            if response.remaining() < 58 {
+                return false;
+            }
+            response.push_u32(record.timestamp.as_ticks());
+            response.push(record.id);
+            response.push(u8::from(record.active));
+            response.push(record.code.wire_code());
+            push_fault_name(&mut response, telemetry, record.code);
+            count = count.saturating_add(1);
+            true
+        });
+        response.set(count_index, count);
+        response.written_len()
+    }
+
+    pub(super) fn handle_alerts_control(&mut self, payload: &[u8]) {
+        if payload.first() == Some(&1) {
+            self.alert_tracker.clear_fatal();
+        }
+    }
+}
+
+fn push_fault_name(
+    packet: &mut AlertsScratch<'_>,
     telemetry: &impl MotorTelemetry,
     code: FirmwareFaultWireCode,
 ) {

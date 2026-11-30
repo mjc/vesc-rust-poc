@@ -63,7 +63,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     ));
 
     for config in [first, second] {
-        state.commit_custom_config(config, false, started);
+        state.commit_custom_config(&config, started);
         assert!(state.begin_active_config_persistence(started).is_none());
         state.alert_after_configure();
     }
@@ -231,7 +231,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
         AngleDegrees::from_degrees(7.0)
     ));
-    state.commit_custom_config(pending, false, started);
+    state.commit_custom_config(&pending, started);
     assert!(state.begin_active_config_persistence(started).is_none());
     state.all_data_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
@@ -294,7 +294,7 @@ fn restart_before_the_safe_flush_restores_the_previous_persisted_config() {
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
         AngleDegrees::from_degrees(7.0)
     ));
-    running.commit_custom_config(pending, false, started);
+    running.commit_custom_config(&pending, started);
     assert!(running.begin_active_config_persistence(started).is_none());
 
     let loaded = firmware.with_effects(super::load_persisted_config);

@@ -128,6 +128,27 @@ fn handle_config_save_packet(
     true
 }
 
+fn restore_persisted_config_in_context<F>(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    commit: F,
+) where
+    F: FnOnce(
+        &mut FloatOutBoyPackageState,
+        &super::state::FloatOutBoyPersistedConfig,
+        vescpkg_rs::TimestampTicks,
+    ) -> bool,
+{
+    let loaded = context.with_effects(super::state::load_persisted_config);
+    let restored_at = now();
+    let committed = context.with_state(|state| {
+        let committed = commit(state, &loaded, restored_at);
+        state.finish_config_eeprom_read();
+        committed
+    });
+    finish_restored_config(context, committed);
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_config_restore_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
@@ -136,13 +157,10 @@ fn handle_config_restore_packet(
     if !context.with_state(super::state::FloatOutBoyPackageState::begin_config_eeprom_read) {
         return true;
     }
-    let loaded = context.with_effects(super::state::load_persisted_config);
-    let restored_at = now();
-    context.with_state(|state| {
-        state.begin_restore_persisted_config(&loaded, restored_at);
-        state.finish_config_eeprom_read();
+    restore_persisted_config_in_context(context, now, |state, loaded, restored_at| {
+        state.begin_restore_persisted_config(loaded, restored_at);
+        true
     });
-    finish_restored_config(context, true);
     true
 }
 
@@ -169,11 +187,15 @@ fn handle_lock_packet(
             let stored = context.with_effects(|effects| {
                 super::state::store_persisted_config(effects, loaded.value())
             });
-            if stored {
-                let written_at = now();
-                context.with_state(|state| state.acknowledge_command_config_write(written_at));
-            }
-            finish_restored_config(context, true);
+            let written_at = stored.then(now);
+            let migration =
+                context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
+            context.with_state(|state| {
+                if let Some(written_at) = written_at {
+                    state.acknowledge_command_config_write(written_at);
+                }
+                state.finish_configure_active(migration);
+            });
         }
     }
     true
@@ -189,14 +211,11 @@ fn handle_handtest_packet(
         return false;
     };
     if restore {
-        let loaded = context.with_effects(super::state::load_persisted_config);
-        let restored_at = now();
-        let committed = context.with_state(|state| {
-            let committed = state.commit_handtest_restore(&loaded, restored_at);
-            state.finish_config_eeprom_read();
-            committed
-        });
-        finish_restored_config(context, committed);
+        restore_persisted_config_in_context(
+            context,
+            now,
+            super::state::FloatOutBoyPackageState::commit_handtest_restore,
+        );
     }
     true
 }
@@ -211,13 +230,10 @@ fn handle_flywheel_packet(
         return false;
     };
     if restore {
-        let loaded = context.with_effects(super::state::load_persisted_config);
-        let restored_at = now();
-        context.with_state(|state| {
-            state.commit_flywheel_restore(&loaded, restored_at);
-            state.finish_config_eeprom_read();
+        restore_persisted_config_in_context(context, now, |state, loaded, restored_at| {
+            state.begin_restore_persisted_config(loaded, restored_at);
+            true
         });
-        finish_restored_config(context, true);
     }
     true
 }
@@ -269,6 +285,15 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
             return;
         }
         if handle_phased_tune_packet(context, reply, command, payload, &mut now).is_some() {
+            return;
+        }
+        if command == FloatOutBoyAppDataCommand::AlertsList {
+            let _ =
+                reply.write_with_scratch::<{ super::state::ALERTS_RESPONSE_CAPACITY }>(|scratch| {
+                    Some(context.with_state(|state| {
+                        state.encode_alerts_list(firmware.telemetry(), payload, scratch)
+                    }))
+                });
             return;
         }
         let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();

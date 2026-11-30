@@ -67,6 +67,7 @@ mod tuning;
 mod tuning_tests;
 
 use alert_tracker::AlertTrackerState;
+pub(in crate::package) use alerts::ALERTS_RESPONSE_CAPACITY;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
@@ -1095,15 +1096,54 @@ impl FloatOutBoyPackageState {
         if let Some(handled) = self.handle_effectful_packet_for_test(now, command, payload) {
             return handled;
         }
-        if self.handle_control_command(now, command, payload) {
-            return true;
-        }
         #[cfg(test)]
         if self.handle_tuning_command(now, command, payload) {
             return true;
         }
-        self.handle_query_command(telemetry, now, reply, command, payload)
-            || self.reply_to_all_data_command(telemetry, reply, command, payload)
+        match command {
+            FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => true,
+            FloatOutBoyAppDataCommand::ChargingState => {
+                self.handle_charging_state_command(now, payload)
+            }
+            FloatOutBoyAppDataCommand::Remote => self.handle_remote_command(now, payload),
+            #[cfg(test)]
+            FloatOutBoyAppDataCommand::AlertsList => {
+                let mut scratch = [0_u8; ALERTS_RESPONSE_CAPACITY];
+                let len = self.encode_alerts_list(telemetry, payload, &mut scratch);
+                reply(scratch.get(..len).unwrap_or(&scratch))
+            }
+            FloatOutBoyAppDataCommand::AlertsControl => {
+                self.handle_alerts_control(payload);
+                true
+            }
+            FloatOutBoyAppDataCommand::LcmPoll
+            | FloatOutBoyAppDataCommand::LcmLightInfo
+            | FloatOutBoyAppDataCommand::LcmLightControl
+            | FloatOutBoyAppDataCommand::LcmDeviceInfo
+            | FloatOutBoyAppDataCommand::LcmGetBattery
+            | FloatOutBoyAppDataCommand::LightsControl => {
+                self.handle_lcm_command(telemetry, reply, command, payload)
+            }
+            FloatOutBoyAppDataCommand::DataRecordRequest => {
+                self.handle_data_recorder_packet(reply, payload)
+            }
+            FloatOutBoyAppDataCommand::Info | FloatOutBoyAppDataCommand::RealtimeDataIds => {
+                self.reply_to_metadata_command(reply, command, payload)
+            }
+            FloatOutBoyAppDataCommand::GetRealtimeData => {
+                self.reply_to_legacy_realtime_data_command(reply)
+            }
+            FloatOutBoyAppDataCommand::RealtimeData => {
+                self.reply_to_realtime_data_command(telemetry, now, reply)
+            }
+            FloatOutBoyAppDataCommand::RealtimeDataSelected => {
+                self.reply_to_realtime_selected_command(telemetry, now, reply, payload)
+            }
+            FloatOutBoyAppDataCommand::GetAllData => {
+                self.reply_to_all_data_command(telemetry, reply, payload)
+            }
+            _ => false,
+        }
     }
 
     #[cfg(test)]
@@ -1208,7 +1248,7 @@ impl FloatOutBoyPackageState {
                 if restore {
                     let loaded =
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
-                    self.commit_flywheel_restore(
+                    self.begin_restore_persisted_config(
                         &loaded,
                         vescpkg_rs::Firmware::new().clock().now(),
                     );
@@ -1224,22 +1264,6 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn handle_control_command(
-        &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        matches!(
-            command,
-            FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment
-        ) || command == FloatOutBoyAppDataCommand::ChargingState
-            && self.handle_charging_state_command(now, payload)
-            || command == FloatOutBoyAppDataCommand::Remote
-                && self.handle_remote_command(now, payload)
-    }
-
     #[cfg(test)]
     fn handle_tuning_command(
         &mut self,
@@ -1253,25 +1277,6 @@ impl FloatOutBoyPackageState {
         };
         self.commit_prepared_tune(&config, commit, now());
         true
-    }
-
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn handle_query_command(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        self.handle_alert_packet(telemetry, reply, command, payload)
-            || self.handle_lcm_command(telemetry, reply, command, payload)
-            || command == FloatOutBoyAppDataCommand::DataRecordRequest
-                && self.handle_data_recorder_packet(reply, payload)
-            || self.reply_to_metadata_command(reply, command, payload)
-            || self.reply_to_legacy_realtime_data_command(reply, command)
-            || self.reply_to_realtime_data_command(telemetry, now, reply, command)
-            || self.reply_to_realtime_selected_command(telemetry, now, reply, command, payload)
     }
 
     #[cfg(test)]

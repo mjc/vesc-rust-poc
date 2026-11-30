@@ -72,11 +72,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn reply_to_legacy_realtime_data_command(
         &self,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
     ) -> bool {
-        if command != Command::GetRealtimeData {
-            return false;
-        }
         // C map: `on_command_received` dispatches legacy `COMMAND_GET_RTDATA` at
         // `third_party/float-out-boy/src/main.c:2162-2164`.
         reply(
@@ -93,11 +89,7 @@ impl FloatOutBoyPackageState {
         telemetry: &impl MotorTelemetry,
         now: &mut impl FnMut() -> TimestampTicks,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
     ) -> bool {
-        if command != Command::RealtimeData {
-            return false;
-        }
         let payloads = self
             .all_data_payloads
             .with_motor_battery_voltage(BatteryVoltage::new(telemetry.input_voltage().voltage()))
@@ -129,12 +121,8 @@ impl FloatOutBoyPackageState {
         telemetry: &impl MotorTelemetry,
         now: &mut impl FnMut() -> TimestampTicks,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
         payload: &[u8],
     ) -> bool {
-        if command != Command::RealtimeDataSelected {
-            return false;
-        }
         let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
             return false;
         };
@@ -172,14 +160,11 @@ impl FloatOutBoyPackageState {
         &self,
         telemetry: &impl MotorTelemetry,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
         payload: &[u8],
     ) -> bool {
         // C map: `on_command_received` only calls `cmd_send_all_data` for
         // three-byte COMMAND_GET_ALLDATA packets at `third_party/float-out-boy/src/main.c:2212-2218`.
-        let request = (command == Command::GetAllData)
-            .then_some(FloatOutBoyAllDataRequest::parse_payload(payload))
-            .flatten();
+        let request = FloatOutBoyAllDataRequest::parse_payload(payload);
         match (request, telemetry.firmware_fault()) {
             (None, _) | (Some(_), FirmwareFault::Unknown) => false,
             (Some(_), FirmwareFault::Active(fault)) => {
@@ -225,9 +210,8 @@ impl FloatOutBoyPackageState {
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool {
-        test_command(bytes).is_some_and(|(command, _)| {
-            self.reply_to_realtime_data_command(telemetry, now, reply, command)
-        })
+        matches!(test_command(bytes), Some((Command::RealtimeData, _)))
+            && self.reply_to_realtime_data_command(telemetry, now, reply)
     }
 
     #[cfg(test)]
@@ -237,9 +221,12 @@ impl FloatOutBoyPackageState {
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool {
-        test_command(bytes).is_some_and(|(command, payload)| {
-            self.reply_to_all_data_command(telemetry, reply, command, payload)
-        })
+        match test_command(bytes) {
+            Some((Command::GetAllData, payload)) => {
+                self.reply_to_all_data_command(telemetry, reply, payload)
+            }
+            _ => false,
+        }
     }
 
     fn runtime_all_data_payloads(

@@ -41,7 +41,7 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
         let now = firmware.clock().now();
         let Some(config) = context.with_state(|state| {
             let config = state.prepare_serialized_config(config.as_bytes())?;
-            state.commit_custom_config(config, false, now);
+            state.commit_custom_config(&config, now);
             let config = state.begin_active_config_persistence(now);
             if config.is_none() {
                 state.alert_after_configure();
@@ -115,7 +115,7 @@ fn float_out_boy_set_cfg_payload_with_state(
         return false;
     };
     let now = vescpkg_rs::Firmware::new().clock().now();
-    state.commit_custom_config(config, false, now);
+    state.commit_custom_config(&config, now);
     let Some(config) = state.begin_active_config_persistence(now) else {
         state.alert_after_configure();
         return true;

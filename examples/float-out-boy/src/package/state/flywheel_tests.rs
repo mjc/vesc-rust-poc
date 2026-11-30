@@ -64,7 +64,7 @@ fn refresh_imu_and_finish_flywheel_restore(
     let restore = state.refresh_imu_runtime_state(firmware.imu(), now);
     if restore {
         let loaded = firmware.with_effects(load_persisted_config);
-        state.commit_flywheel_restore(&loaded, now);
+        state.begin_restore_persisted_config(&loaded, now);
         let migration = firmware.with_effects(migrate_legacy_firmware_imu_settings);
         state.finish_configure_active(migration);
     }

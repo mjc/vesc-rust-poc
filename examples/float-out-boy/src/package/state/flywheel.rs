@@ -190,7 +190,7 @@ impl FloatOutBoyPackageState {
         if restore {
             let loaded =
                 vescpkg_rs::test_support::with_firmware_effects(super::load_persisted_config);
-            self.commit_flywheel_restore(&loaded, vescpkg_rs::Firmware::new().clock().now());
+            self.begin_restore_persisted_config(&loaded, vescpkg_rs::Firmware::new().clock().now());
             self.finish_config_eeprom_read();
             let migration = vescpkg_rs::test_support::with_firmware_effects(
                 super::migrate_legacy_firmware_imu_settings,
@@ -247,14 +247,6 @@ impl FloatOutBoyPackageState {
         self.set_ride_mode(FloatOutBoyMode::Normal);
         self.flywheel.config = None;
         self.flywheel.abort = false;
-    }
-
-    pub(in crate::package) fn commit_flywheel_restore(
-        &mut self,
-        loaded: &super::FloatOutBoyPersistedConfig,
-        now: vescpkg_rs::TimestampTicks,
-    ) {
-        self.begin_restore_persisted_config(loaded, now);
     }
 
     pub(super) fn runtime_duty_pushback_threshold(&self) -> Ratio {
