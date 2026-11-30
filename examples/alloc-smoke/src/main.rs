@@ -120,6 +120,7 @@ mod tests {
 
     #[test]
     fn package_lib_init_runs_alloc_smoke_start() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let mut info = vescpkg_rs::test_support::LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));

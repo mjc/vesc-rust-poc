@@ -55,7 +55,10 @@ pub(crate) fn start(
     start: &mut vescpkg_rs::PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     threads::register(start)?;
+    app_data::register(start)?;
     start.register_extensions(extensions::package_extension_descriptors())?;
+    // Extension registration can alter firmware state; re-install the app-data
+    // handler last while keeping the initial registration active if extensions fail.
     app_data::register(start)
 }
 
@@ -71,6 +74,7 @@ mod tests {
 
     #[test]
     fn package_lib_init_runs_the_device_loopback_entrypoint_path() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let mut info = vescpkg_rs::test_support::LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));

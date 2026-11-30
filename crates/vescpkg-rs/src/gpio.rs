@@ -212,6 +212,11 @@ impl Gpio {
         Self { leases }
     }
 
+    #[cfg(all(not(test), target_arch = "arm"))]
+    pub(crate) const fn runtime_leases(self) -> Option<&'static AtomicU32> {
+        self.leases
+    }
+
     #[cfg(test)]
     fn test(analog_pair: (f32, f32)) -> Self {
         Self {

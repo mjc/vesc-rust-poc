@@ -280,6 +280,7 @@ mod tests {
 
     #[test]
     fn package_start_installs_the_shared_state_on_host() {
+        let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let mut info = vescpkg_rs::test_support::LoaderInfo::new();
 
         assert!(super::package_lib_init(&raw mut info));

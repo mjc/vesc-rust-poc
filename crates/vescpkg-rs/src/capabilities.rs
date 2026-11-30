@@ -1284,6 +1284,11 @@ impl FirmwareSettings {
 
 impl FirmwareCapabilities {
     /// Inspect the active firmware ABI capabilities for the current execution target.
+    ///
+    /// On STM32 ARM targets this snapshots [`vescpkg_rs_sys::VescIfAbi::FIELD_COUNT`]
+    /// slots from `VESC_IF` assuming firmware zero-pads its `.vesc_if` region;
+    /// for custom or truncated tables with a shorter mapped span, pass a bounded
+    /// slice to [`Self::new`] via `vesc_if_presence_from`.
     pub(crate) fn current() -> Self {
         #[cfg(all(not(test), target_arch = "arm"))]
         {

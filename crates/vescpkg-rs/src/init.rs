@@ -268,11 +268,28 @@ impl LoadedAppDataCallback {
 }
 
 impl<'info> PackageStart<'info> {
+    #[cfg(all(not(test), target_arch = "arm"))]
+    fn runtime_gpio_leases(&self) -> Option<&'static core::sync::atomic::AtomicU32> {
+        let _ = self.state_type?;
+        // SAFETY: `self.info` is valid for `'info` when non-null.
+        let info = unsafe { crate::loader_info_mut(self.info.cast()) }?;
+        let state = core::ptr::NonNull::new(info.arg)?;
+        // SAFETY: `state_type.is_some()` confirms `info.arg` came from `install_runtime_state*`.
+        unsafe { crate::runtime::firmware_runtime_untyped_gpio_leases(state) }
+    }
+
     /// Access firmware capabilities during startup.
     #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> crate::Firmware {
-        crate::Firmware::new()
+        #[cfg(target_arch = "arm")]
+        {
+            crate::Firmware::from_gpio_leases(self.runtime_gpio_leases())
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            crate::Firmware::new()
+        }
     }
 
     /// Access firmware capabilities during startup.
@@ -315,7 +332,14 @@ impl<'info> PackageStart<'info> {
         &mut self,
         operation: impl for<'effects> FnOnce(&'effects crate::FirmwareEffects) -> R,
     ) -> R {
-        crate::FirmwareEffects::with(operation)
+        #[cfg(all(not(test), target_arch = "arm"))]
+        {
+            crate::FirmwareEffects::with_gpio_leases(self.runtime_gpio_leases(), operation)
+        }
+        #[cfg(not(all(not(test), target_arch = "arm")))]
+        {
+            crate::FirmwareEffects::with(operation)
+        }
     }
 
     #[cfg(test)]

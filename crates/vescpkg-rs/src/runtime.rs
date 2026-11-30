@@ -337,6 +337,14 @@ pub(crate) unsafe fn firmware_runtime_gpio_leases<T: 'static>(
 }
 
 #[cfg(target_arch = "arm")]
+pub(crate) unsafe fn firmware_runtime_untyped_gpio_leases(
+    state: NonNull<core::ffi::c_void>,
+) -> Option<&'static AtomicU32> {
+    // SAFETY: the caller guarantees `state` was allocated via `firmware_runtime_state_pointer`.
+    unsafe { firmware_runtime_from_untyped_state(state) }.map(|runtime| &runtime.gpio_leases)
+}
+
+#[cfg(target_arch = "arm")]
 pub(crate) unsafe fn reset_firmware_runtime_gpio_leases<T: 'static>(state: NonNull<T>) {
     if let Some(leases) = unsafe { firmware_runtime_gpio_leases(state) } {
         leases.store(0, Ordering::Release);
@@ -658,6 +666,12 @@ pub(crate) struct PackageStateSession<'a, T: Send + 'static> {
 }
 
 impl<T: Send + 'static> PackageStateSession<'_, T> {
+    #[cfg(target_arch = "arm")]
+    pub(crate) fn gpio_leases(&self) -> Option<&'static AtomicU32> {
+        // SAFETY: `self.state` stays live for the admitted callback session.
+        unsafe { firmware_runtime_gpio_leases(self.state) }
+    }
+
     pub(crate) fn with_state<R>(
         &mut self,
         operation: impl for<'state> FnOnce(&'state mut T) -> R,

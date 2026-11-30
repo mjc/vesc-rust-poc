@@ -22,6 +22,25 @@ macro_rules! __vescpkg_image_offset {
     };
 }
 
+/// Record a unique Rust-mangled callback symbol in `.vescpkg.image_offsets` when used on ARM.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __vescpkg_sym_image_offset {
+    ($func:path) => {
+        #[cfg(all(not(test), target_arch = "arm"))]
+        // SAFETY: assembler section directives emit metadata only and execute no instructions.
+        unsafe {
+            core::arch::asm!(
+                ".pushsection .vescpkg.image_offsets,\"\",%progbits",
+                ".4byte {func}",
+                ".popsection",
+                func = sym $func,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    };
+}
+
 /// Build package state access from a macro-generated firmware lookup.
 ///
 /// # Safety

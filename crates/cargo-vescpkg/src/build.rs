@@ -878,7 +878,8 @@ fn validate_image_offset_relocations(report: &str) -> Result<bool, BuildError> {
 }
 
 fn validate_relocation_report(report: &str) -> Result<(), BuildError> {
-    const NON_LOADABLE_PREFIXES: [&str; 2] = [".rel.debug", ".rel.comment"];
+    const NON_LOADABLE_PREFIXES: [&str; 3] =
+        [".rel.debug", ".rel.comment", ".rel.vescpkg.image_offsets"];
     const ABSOLUTE_RELOCATIONS: [&str; 4] = [
         "R_ARM_ABS32",
         "R_ARM_TARGET1",
@@ -928,6 +929,26 @@ fn section_header(line: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 fn image_offset_symbols(report: &str) -> Vec<&str> {
+    let mut relocation_section = "";
+    let mut marker_reloc_symbols = Vec::new();
+    for line in report.lines() {
+        if let Some(section) = line
+            .strip_prefix("Relocation section '")
+            .and_then(|line| line.split_once('\'').map(|(section, _)| section))
+        {
+            relocation_section = section;
+            continue;
+        }
+        if relocation_section == ".rel.vescpkg.image_offsets" {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if matches!(fields.get(2).copied(), Some("R_ARM_ABS32"))
+                && let Some(symbol) = fields.get(4).copied()
+            {
+                marker_reloc_symbols.push(symbol);
+            }
+        }
+    }
+
     let symbols = report
         .lines()
         .filter_map(|line| {
@@ -945,15 +966,16 @@ fn image_offset_symbols(report: &str) -> Vec<&str> {
         .iter()
         .filter_map(|(value, kind, section, name)| {
             (*kind == "FUNC"
-                && symbols
-                    .iter()
-                    .any(|(marker_value, _, marker_section, marker)| {
-                        *marker_value == *value
-                            && *marker_section == *section
-                            && marker
-                                .strip_prefix(IMAGE_OFFSET_MARKER_PREFIX)
-                                .is_some_and(|marked| marked == *name)
-                    }))
+                && (marker_reloc_symbols.contains(name)
+                    || symbols
+                        .iter()
+                        .any(|(marker_value, _, marker_section, marker)| {
+                            *marker_value == *value
+                                && *marker_section == *section
+                                && marker
+                                    .strip_prefix(IMAGE_OFFSET_MARKER_PREFIX)
+                                    .is_some_and(|marked| marked == *name)
+                        })))
             .then_some(*name)
         })
         .collect()
@@ -1867,6 +1889,29 @@ Symbol table '.symtab' contains 3 entries:\n\
     }
 
     #[test]
+    fn accepts_vescpkg_image_offsets_section_markers_and_skips_relocations() {
+        let report = "\
+Section Headers:\n\
+  [ 2] .text             PROGBITS 00000010 001010 000008 00  AX  0   0  4\n\
+  [ 5] .vescpkg.image_offsets PROGBITS 00000000 001020 000008 00      0   0  1\n\
+Relocation section '.rel.text' at offset 0x100 contains 2 entries:\n\
+ Offset     Info    Type                Sym. Value  Symbol's Name\n\
+00000000  00000160 R_ARM_GOT_PREL         00000010   _ZN4pkg1aE\n\
+00000004  00000260 R_ARM_GOT_PREL         00000014   _ZN4pkg1bE\n\
+Relocation section '.rel.vescpkg.image_offsets' at offset 0x120 contains 2 entries:\n\
+ Offset     Info    Type                Sym. Value  Symbol's Name\n\
+00000000  00000102 R_ARM_ABS32            00000010   _ZN4pkg1aE\n\
+00000004  00000202 R_ARM_ABS32            00000014   _ZN4pkg1bE\n\
+Symbol table '.symtab' contains 3 entries:\n\
+   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
+     1: 00000010     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1aE\n\
+     2: 00000014     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1bE\n";
+
+        assert!(validate_image_offset_relocations(report).expect("section markers"));
+        validate_relocation_report(report).expect("non-loadable marker section allowed");
+    }
+
+    #[test]
     fn staticlib_build_uses_cargo_rustc_without_overriding_configured_flags() {
         let package = PackageMetadata {
             id: "fixture".to_owned(),
@@ -2027,6 +2072,18 @@ Symbol table '.symtab' contains 3 entries:\n\
         assert_eq!(
             cargo_message_artifacts(&artifact, &package),
             (Some("/tmp/libstatic_package.a".into()), None)
+        );
+    }
+
+    #[test]
+    fn bundled_build_support_linker_script_matches_canonical_scripts() {
+        assert_eq!(
+            super::STATICLIB_LINKER_SCRIPT,
+            include_bytes!("../../vescpkg-build-support/vescpkg-link.ld")
+        );
+        assert_eq!(
+            super::STATICLIB_LINKER_SCRIPT,
+            include_bytes!("../../../examples/vescpkg-link.ld")
         );
     }
 }

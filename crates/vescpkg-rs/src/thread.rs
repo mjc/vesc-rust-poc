@@ -268,9 +268,14 @@ impl Firmware {
     }
 
     #[cfg(all(not(test), target_arch = "arm"))]
+    pub(crate) fn from_gpio_leases(leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
+        Self::with_gpio(crate::Gpio::from_runtime_leases(leases))
+    }
+
+    #[cfg(all(not(test), target_arch = "arm"))]
     fn from_state<S: PackageRuntimeState>(state: NonNull<S>) -> Self {
         let leases = unsafe { crate::runtime::firmware_runtime_gpio_leases(state) };
-        Self::with_gpio(crate::Gpio::from_runtime_leases(leases))
+        Self::from_gpio_leases(leases)
     }
 
     #[cfg(not(test))]
@@ -417,7 +422,14 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
         &mut self,
         operation: impl for<'effects> FnOnce(&'effects crate::FirmwareEffects) -> R,
     ) -> R {
-        crate::FirmwareEffects::with(operation)
+        #[cfg(all(not(test), target_arch = "arm"))]
+        {
+            crate::FirmwareEffects::with_gpio_leases(self.firmware.gpio.runtime_leases(), operation)
+        }
+        #[cfg(not(all(not(test), target_arch = "arm")))]
+        {
+            crate::FirmwareEffects::with(operation)
+        }
     }
 
     /// Return firmware capabilities for this package thread.

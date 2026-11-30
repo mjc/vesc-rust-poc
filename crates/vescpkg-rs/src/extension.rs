@@ -883,12 +883,27 @@ impl ExtensionDescriptor {
 
     /// Build a descriptor for a stateless extension function without a trait wrapper.
     ///
-    /// Pass a zero-sized function item or non-capturing closure directly; capturing
-    /// closures and coerced function pointers are rejected at compile time.
+    /// Pass a zero-sized `Send + Sync` function item or non-capturing closure
+    /// directly; capturing closures, non-thread-safe ZST tokens, and coerced
+    /// function pointers are rejected at compile time.
+    ///
+    /// ```compile_fail
+    /// use core::marker::PhantomData;
+    /// use vescpkg_rs::{ExtensionDescriptor, LispArgs, LispValue, extension_name};
+    ///
+    /// #[derive(Clone, Copy)]
+    /// struct NotSend(PhantomData<*mut ()>);
+    ///
+    /// let token = NotSend(PhantomData);
+    /// let _ = ExtensionDescriptor::stateless(extension_name!("bad"), move |_args: LispArgs<'_>| {
+    ///     let _ = token;
+    ///     LispValue::nil()
+    /// });
+    /// ```
     #[must_use]
     pub const fn stateless<F>(name: ExtensionName, func: F) -> Self
     where
-        F: Fn(LispArgs<'_>) -> LispValue + Copy + 'static,
+        F: Fn(LispArgs<'_>) -> LispValue + Copy + Send + Sync + 'static,
     {
         const {
             assert!(
@@ -1030,7 +1045,7 @@ pub unsafe extern "C" fn lbm_extension_handler<T: LbmExtension>(
 
 unsafe extern "C" fn stateless_lbm_extension_handler<F>(args: *mut u32, arg_count: u32) -> u32
 where
-    F: Fn(LispArgs<'_>) -> LispValue + Copy + 'static,
+    F: Fn(LispArgs<'_>) -> LispValue + Copy + Send + Sync + 'static,
 {
     const {
         assert!(core::mem::size_of::<F>() == 0);

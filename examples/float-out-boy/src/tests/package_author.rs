@@ -29,6 +29,7 @@ use vescpkg_rs::test_support::LoaderInfo;
 #[test]
 fn test_package_lib_init_installs_state_and_runs_startup() {
     let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let mut info = LoaderInfo::new();
 
     assert!(crate::package_lib_init(&raw mut info));

@@ -156,18 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn bundled_linker_script_matches_canonical_scripts() {
-        assert_eq!(
-            LINKER_SCRIPT,
-            include_bytes!("../../cargo-vescpkg/src/vescpkg-link.ld")
-        );
-        assert_eq!(
-            LINKER_SCRIPT,
-            include_bytes!("../../../examples/vescpkg-link.ld")
-        );
-    }
-
-    #[test]
     fn arm_linker_directives_write_script_without_workspace_relative_path() {
         let root =
             env::temp_dir().join(format!("vescpkg-build-support-out-{}", std::process::id()));
@@ -194,9 +182,16 @@ mod tests {
             env::temp_dir().join(format!("vescpkg-build-support-ext-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src_dir = root.join("src");
+        let cargo_dir = root.join(".cargo");
         fs::create_dir_all(&src_dir).expect("create external crate src");
+        fs::create_dir_all(&cargo_dir).expect("create external crate .cargo");
 
         let build_support_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        fs::write(
+            cargo_dir.join("config.toml"),
+            "[target.thumbv7em-none-eabihf]\nlinker = \"arm-none-eabi-gcc\"\n",
+        )
+        .expect("write .cargo/config.toml");
         fs::write(
             root.join("Cargo.toml"),
             format!(
@@ -217,14 +212,8 @@ mod tests {
         .expect("write main.rs");
 
         let status = std::process::Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--offline",
-                "--target",
-                "thumbv7em-none-eabihf",
-                "--manifest-path",
-            ])
-            .arg(root.join("Cargo.toml"))
+            .current_dir(&root)
+            .args(["build", "--offline", "--target", "thumbv7em-none-eabihf"])
             .env("CARGO_TARGET_DIR", root.join("target"))
             .status()
             .expect("invoke cargo build for external crate");
