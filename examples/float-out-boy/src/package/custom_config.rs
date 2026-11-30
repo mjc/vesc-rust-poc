@@ -2,7 +2,6 @@ use super::FloatOutBoyPackageState;
 use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML, FLOAT_OUT_BOY_DEFAULT_CONFIG,
 };
-#[cfg(all(not(test), target_arch = "arm"))]
 use vescpkg_rs::PackageStart;
 use vescpkg_rs::{ConfigBytes, ConfigXml};
 
@@ -70,14 +69,7 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
     }
 }
 
-// Keep concrete package-local callback symbols: firmware rebases these loaded-image
-// addresses before registration. C map: Float Out Boy defines `get_cfg`, `set_cfg`, and
-// `get_cfg_xml` at `third_party/float-out-boy/src/main.c:2334-2396`, then registers
-// those exact symbols at `third_party/float-out-boy/src/main.c:2455`.
 vescpkg_rs::firmware_stateful_custom_config_callbacks!(
-    float_out_boy_get_cfg,
-    float_out_boy_set_cfg,
-    float_out_boy_get_cfg_xml,
     FloatOutBoyCustomConfig,
     FLOAT_OUT_BOY_CONFIG_LEN
 );
@@ -86,7 +78,6 @@ vescpkg_rs::firmware_stateful_custom_config_callbacks!(
 ///
 /// C map: upstream registers custom config followed by `on_command_received`
 /// at `third_party/float-out-boy/src/main.c:2455-2456`.
-#[cfg(all(not(test), target_arch = "arm"))]
 pub(super) fn register_float_out_boy_callbacks(
     start: &mut PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
@@ -147,17 +138,11 @@ pub(crate) fn set_float_out_boy_custom_config_for_test(
     float_out_boy_set_cfg_payload_with_state(ConfigBytes::new(config), state)
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 fn runtime_float_out_boy_config_xml() -> ConfigXml<'static> {
     // C map: Float Out Boy returns generated `data_float_out_boy_config_` directly from
     // `third_party/float-out-boy/src/main.c:2388-2396`. VESC calls this function from
     // the loaded native image, so Rust's PC-relative static reference is already
     // a loaded pointer; adding the loader base would double-rebase it.
-    ConfigXml::new(&FLOAT_OUT_BOY_CONFIG_XML)
-}
-
-#[cfg(test)]
-fn runtime_float_out_boy_config_xml() -> ConfigXml<'static> {
     ConfigXml::new(&FLOAT_OUT_BOY_CONFIG_XML)
 }
 

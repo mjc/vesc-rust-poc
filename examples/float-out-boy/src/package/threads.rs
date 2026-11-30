@@ -4,14 +4,11 @@
 //! spawns the main and aux threads after loader metadata setup and before the registration tail.
 
 use super::state::FloatOutBoyPackageState;
-#[cfg(all(not(test), target_arch = "arm"))]
 use super::state::snapshot_motor_config;
 use core::time::Duration;
-#[cfg(all(not(test), target_arch = "arm"))]
 use vescpkg_rs::FixedRateLoopTiming;
 use vescpkg_rs::ThreadWorkingAreaSize;
 use vescpkg_rs::prelude::{OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds};
-#[cfg(all(not(test), target_arch = "arm"))]
 use vescpkg_rs::{AnalogPin, DigitalPin};
 use vescpkg_rs::{FirmwareThreads, Imu, MotorOutput, MotorTelemetry};
 
@@ -21,10 +18,7 @@ const FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ: u32 = 30;
 const FLOAT_OUT_BOY_AUX_LOOP_TIME_US: u32 = 1_000_000 / FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ;
 
 use vescpkg_rs::prelude::AdcVoltage;
-const FLOAT_OUT_BOY_WORKING_AREA: Result<
-    ThreadWorkingAreaSize,
-    vescpkg_rs::ThreadWorkingAreaSizeError,
-> = ThreadWorkingAreaSize::try_from_bytes(3072);
+const FLOAT_OUT_BOY_WORKING_AREA: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(3_072);
 
 /// Describe the Float Out Boy runtime threads.
 ///
@@ -39,22 +33,17 @@ const FLOAT_OUT_BOY_WORKING_AREA: Result<
 /// and retains 2656 usable bytes after VESC/ChibiOS working-area overhead. VESC
 /// forwards these byte counts directly to chThdCreateStatic at
 /// third_party/vesc/lispBM/lispif_c_lib.c:98-125.
-#[cfg(all(not(test), target_arch = "arm"))]
-fn float_out_boy_runtime_threads() -> Result<
-    [vescpkg_rs::ThreadSpec<FloatOutBoyPackageState>; 2],
-    vescpkg_rs::ThreadWorkingAreaSizeError,
-> {
-    let working_area = FLOAT_OUT_BOY_WORKING_AREA?;
-    Ok([
+fn float_out_boy_runtime_threads() -> [vescpkg_rs::ThreadSpec<FloatOutBoyPackageState>; 2] {
+    [
         vescpkg_rs::ThreadSpec::<FloatOutBoyPackageState>::new::<FloatOutBoyMainThread>(
-            working_area,
+            FLOAT_OUT_BOY_WORKING_AREA,
             vescpkg_rs::thread_name!("FOB main"),
         ),
         vescpkg_rs::ThreadSpec::<FloatOutBoyPackageState>::new::<FloatOutBoyAuxThread>(
-            working_area,
+            FLOAT_OUT_BOY_WORKING_AREA,
             vescpkg_rs::thread_name!("FOB aux"),
         ),
-    ])
+    ]
 }
 
 /// Run Float Out Boy's source-backed main thread tick loop.
@@ -242,14 +231,12 @@ fn initialize_float_out_boy_runtime_state(
     state.initialize_aux_odometer(odometer);
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 fn read_float_out_boy_footpads(gpio: &vescpkg_rs::Gpio) -> (AdcVoltage, AdcVoltage) {
     let zero = AdcVoltage::new(vescpkg_rs::Voltage::ZERO);
     let sample = |pin| gpio.sample_analog(pin).ok().flatten().unwrap_or(zero);
     (sample(AnalogPin::ADC1), sample(AnalogPin::ADC2))
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 pub fn start_float_out_boy_runtime_threads(
     start: &mut vescpkg_rs::PackageStart<'_>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
@@ -265,15 +252,11 @@ pub fn start_float_out_boy_runtime_threads(
             );
         })
         .ok_or(vescpkg_rs::PackageStartError::StateTypeMismatch)?;
-    let threads = float_out_boy_runtime_threads()
-        .map_err(|_| vescpkg_rs::PackageStartError::ThreadSpawnFailed)?;
-    start.spawn_threads(threads)
+    start.spawn_threads(float_out_boy_runtime_threads())
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 struct FloatOutBoyMainThread;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
     type State = FloatOutBoyPackageState;
 
@@ -382,10 +365,8 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
     }
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
 struct FloatOutBoyAuxThread;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
     type State = FloatOutBoyPackageState;
 

@@ -17,11 +17,11 @@ const TEST_SAMPLE_CAPACITY: usize = 24;
 
 #[cfg(test)]
 type DataRecorderStorage = Option<[u8; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]>;
-#[cfg(all(not(test), target_arch = "arm"))]
+#[cfg(not(test))]
 type DataRecorderStorage = Option<vescpkg_rs::FirmwareDataRecorderBuffer>;
 
 #[derive(Debug)]
-#[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy, PartialEq, Eq))]
+#[cfg_attr(test, derive(Clone, Copy, PartialEq, Eq))]
 pub(super) struct DataRecorderState(pub(super) DataRecorder<DataRecorderStorage, SAMPLE_SIZE>);
 
 pub(super) const fn default_data_recorder() -> DataRecorderState {
@@ -46,7 +46,7 @@ impl FloatOutBoyPackageState {
         self.data_recorder.0.replace_storage(None);
     }
 
-    #[cfg(all(not(test), target_arch = "arm"))]
+    #[cfg(not(test))]
     pub(crate) fn initialize_data_recorder(
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
@@ -62,7 +62,6 @@ impl FloatOutBoyPackageState {
         self.data_recorder.0.replace_storage(None);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn initialize_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
         self.data_recorder
             .0
@@ -70,7 +69,6 @@ impl FloatOutBoyPackageState {
             .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn refresh_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
         self.data_recorder
             .0

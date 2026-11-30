@@ -620,8 +620,6 @@ fn protection_signals(
     use FloatOutBoyBeepReason as Reason;
 
     let bms_faults = state.bms.faults();
-    #[cfg(not(any(test, target_arch = "arm")))]
-    let bms_faults = BmsFaults::empty();
     let bms_temperature_reason = [
         (
             BmsFaults::CELL_OVER_TEMPERATURE,
@@ -1096,10 +1094,5 @@ pub(super) fn refresh(
         .with_pitch(phase.imu_pitch)
         .with_ride_state(phase.ride_state)
         .with_beep_reason(beep_reason);
-    #[cfg(any(test, target_arch = "arm"))]
-    return phase.ready_flywheel_stop;
-    #[cfg(not(any(test, target_arch = "arm")))]
-    {
-        false
-    }
+    phase.ready_flywheel_stop
 }

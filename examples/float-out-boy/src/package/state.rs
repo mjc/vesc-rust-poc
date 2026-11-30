@@ -80,9 +80,9 @@ pub(in crate::package) use config_storage::{FloatOutBoyPersistedConfig, load_per
 use data_recorder::DataRecorderState;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 use internal_leds::FloatOutBoyInternalLedRuntime;
-#[cfg(test)]
+#[cfg(not(target_arch = "arm"))]
 type InternalLedRuntime = FloatOutBoyInternalLedRuntime;
 #[cfg(target_arch = "arm")]
 type InternalLedRuntime = internal_leds::RuntimeAllocation;
@@ -470,7 +470,6 @@ impl FloatOutBoyPackageState {
         self.beeper.off(false);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn tick_beeper_at(&mut self, now: TimestampTicks) -> Option<FloatOutBoyBeeperLevel> {
         self.beeper.tick_at(now)
     }
@@ -591,7 +590,6 @@ impl FloatOutBoyPackageState {
             .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn update_imu_latency(
         &mut self,
         imu_ready: bool,
@@ -659,11 +657,9 @@ impl FloatOutBoyPackageState {
         );
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
-        #[cfg(any(test, target_arch = "arm"))]
         self.sample_data_recorder(now);
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn initialize_frequency_tracking(
         &mut self,
         imu_frequency: vescpkg_rs::prelude::SampleRate,
@@ -687,7 +683,6 @@ impl FloatOutBoyPackageState {
         self.initialize_data_recorder_sample_rate(imu_frequency);
     }
 
-    #[cfg(all(not(test), target_arch = "arm"))]
     pub(crate) fn recalibrate_imu_frequency(
         &mut self,
         configured: vescpkg_rs::prelude::SampleRate,
@@ -718,7 +713,6 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn initialize_imu_timeout(&mut self, now: TimestampTicks) {
         self.imu_timeout.init(now);
     }

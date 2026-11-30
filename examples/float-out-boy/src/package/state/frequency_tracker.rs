@@ -29,7 +29,6 @@ impl Default for FrequencyTrackers {
     }
 }
 
-#[cfg(any(test, target_arch = "arm"))]
 const TIMER_HZ: f32 = 14_000_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,12 +57,10 @@ impl LatencyTracker {
         }
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(super) fn reset(&mut self) {
         *self = Self::new();
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(super) fn update(
         &mut self,
         imu_ready: bool,
@@ -117,7 +114,6 @@ pub(super) fn balance_filter_accel_smoothing(imu_frequency: SampleRate) -> Ratio
     .unwrap_or(Ratio::FULL)
 }
 
-#[cfg(any(test, target_arch = "arm"))]
 pub(super) fn imu_start_frequency(configured: SampleRate) -> SampleRate {
     if configured.as_hertz() == 0.0 {
         // Refloat uses 620 Hz as an intentionally approximate seed on VESC

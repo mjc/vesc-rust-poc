@@ -29,44 +29,36 @@
 
 extern crate alloc;
 
-#[cfg(any(test, not(target_arch = "arm")))]
+#[cfg(not(target_arch = "arm"))]
 extern crate std;
 
 #[cfg(not(target_arch = "arm"))]
 fn main() {}
 
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
 use alloc::vec::Vec;
-#[cfg(all(not(test), target_arch = "arm"))]
+#[cfg(target_arch = "arm")]
 use vescpkg_rs::VescAllocator;
 
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
-use vescpkg_rs::PackageStart;
-#[cfg(all(not(test), target_arch = "arm"))]
-use vescpkg_rs::{AppDataHandler, AppDataPacket, AppDataReply, Firmware, StatefulCallbackContext};
+use vescpkg_rs::{
+    AppDataHandler, AppDataPacket, AppDataReply, Firmware, PackageStart, StatefulCallbackContext,
+};
 
-#[cfg(all(not(test), target_arch = "arm"))]
+#[cfg(target_arch = "arm")]
 #[global_allocator]
 static ALLOCATOR: VescAllocator = VescAllocator;
-#[cfg(all(not(test), not(target_arch = "arm")))]
+#[cfg(not(target_arch = "arm"))]
 #[global_allocator]
 static ALLOCATOR: std::alloc::System = std::alloc::System;
 
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
 const ALLOC_SMOKE_CANDIDATES: usize = 5;
 
-#[cfg(all(not(test), target_arch = "arm"))]
 struct AllocSmokeAppData;
 
-#[cfg(any(test, target_arch = "arm"))]
 struct AllocSmokeState;
 
-#[cfg(any(test, target_arch = "arm"))]
-vescpkg_rs::package_start!(crate::start, AllocSmokeState);
+vescpkg_rs::package_start!(crate::start, AllocSmokeState = AllocSmokeState);
 
-#[cfg(all(not(test), target_arch = "arm"))]
 impl AppDataHandler for AllocSmokeAppData {
     type State = AllocSmokeState;
 
@@ -86,23 +78,13 @@ impl AppDataHandler for AllocSmokeAppData {
     }
 }
 
-vescpkg_rs::firmware_stateful_app_data_callback!(alloc_smoke_app_data_callback, AllocSmokeAppData);
+vescpkg_rs::firmware_stateful_app_data_callback!(AllocSmokeAppData);
 
 /// Initialize the alloc smoke package.
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
 fn start(start: &mut PackageStart) -> Result<(), vescpkg_rs::PackageStartError> {
-    start.install_runtime_state(AllocSmokeState)?;
-    #[cfg(all(not(test), target_arch = "arm"))]
-    {
-        start
-            .app_data_callback::<AllocSmokeAppData>()
-            .ok_or(vescpkg_rs::PackageStartError::StateTypeMismatch)?
-            .register()?;
-    }
-    Ok(())
+    start.register_app_data::<AllocSmokeAppData>()
 }
 
-#[cfg(any(test, all(not(test), target_arch = "arm")))]
 fn alloc_smoke_loopback(
     packet: &[u8],
     now_ms: u64,
@@ -134,5 +116,14 @@ mod tests {
         let request = [1, 2, 2, 9, 8];
         let (response, response_len) = super::alloc_smoke_loopback(&request, 0).expect("loopback");
         assert_eq!(&response[..response_len], &[1, 2, 2, 9, 8]);
+    }
+
+    #[test]
+    fn package_lib_init_runs_alloc_smoke_start() {
+        let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+
+        assert!(super::package_lib_init(&raw mut info));
+        assert!(info.has_stop_handler());
+        assert!(vescpkg_rs::test_support::stop_package(&mut info));
     }
 }

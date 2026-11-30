@@ -59,7 +59,7 @@ impl FloatOutBoyPackageState {
             return;
         }
         let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let runtime = self.internal_leds.as_mut();
         #[cfg(target_arch = "arm")]
         let runtime = self.internal_leds.as_deref_mut();
@@ -80,7 +80,7 @@ impl FloatOutBoyPackageState {
             config,
             driver: FloatOutBoyInternalLedDriver::new(hardware),
         };
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let mut runtime = runtime;
         #[cfg(target_arch = "arm")]
         let Ok(mut runtime) = vescpkg_rs::FallibleBox::try_new(runtime) else {
@@ -107,7 +107,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn update_internal_led_config(&mut self, config: FloatOutBoyLedsConfig) {
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let runtime = self.internal_leds.as_mut();
         #[cfg(target_arch = "arm")]
         let runtime = self.internal_leds.as_deref_mut();
@@ -124,7 +124,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         teardown: impl FnOnce(FloatOutBoyLedPin) -> bool,
     ) -> bool {
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let destroyed = self
             .internal_leds
             .as_mut()
@@ -142,7 +142,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn internal_leds_operational(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let runtime = self.internal_leds.as_ref();
         #[cfg(target_arch = "arm")]
         let runtime = self.internal_leds.as_deref();
@@ -207,7 +207,7 @@ impl FloatOutBoyPackageState {
                 .abs()
                 > 100.0,
         };
-        #[cfg(test)]
+        #[cfg(not(target_arch = "arm"))]
         let runtime = self.internal_leds.as_mut();
         #[cfg(target_arch = "arm")]
         let runtime = self.internal_leds.as_deref_mut();

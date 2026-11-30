@@ -53,15 +53,7 @@ fn stop_with(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn start(
-    start: &mut vescpkg_rs::PackageStart,
-) -> Result<(), vescpkg_rs::PackageStartError> {
-    startup::install_float_out_boy_package_state(start)
-}
-
-#[cfg(all(not(test), target_arch = "arm"))]
-#[inline(never)]
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn start(
     start: &mut vescpkg_rs::PackageStart,
 ) -> Result<(), vescpkg_rs::PackageStartError> {

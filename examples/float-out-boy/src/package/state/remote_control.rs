@@ -2,7 +2,6 @@ use crate::domain::FloatOutBoyRealtimeRemoteInput;
 #[cfg(test)]
 use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-#[cfg(any(test, target_arch = "arm"))]
 use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::prelude::{
     AngleDegrees, AngularVelocity, MotorCurrent, SampleRate, SignedRatio, Speed, TimestampTicks,
@@ -12,9 +11,7 @@ use vescpkg_rs::{
     SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
 };
 
-#[cfg(any(test, target_arch = "arm"))]
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
-#[cfg(any(test, target_arch = "arm"))]
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
@@ -43,7 +40,6 @@ fn advance_remote_move_integral(
     );
 }
 
-#[cfg(any(test, target_arch = "arm"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PhysicalRemoteInput {
     pub(super) raw: Option<SignedRatio>,
@@ -120,7 +116,6 @@ impl RemoteControlState {
         })
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
     pub(super) fn refresh_physical_input(&mut self, sample: PhysicalRemoteInput) {
         let PhysicalRemoteInput {
             raw: raw_input,

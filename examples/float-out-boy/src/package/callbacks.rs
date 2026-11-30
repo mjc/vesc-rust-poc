@@ -281,10 +281,7 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
     }
 }
 
-vescpkg_rs::firmware_stateful_app_data_callback!(
-    float_out_boy_app_data_callback,
-    FloatOutBoyAppData
-);
+vescpkg_rs::firmware_stateful_app_data_callback!(FloatOutBoyAppData);
 
 #[cfg(test)]
 mod tests;

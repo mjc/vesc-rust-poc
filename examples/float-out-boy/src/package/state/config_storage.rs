@@ -364,7 +364,6 @@ impl FloatOutBoyPackageState {
         true
     }
 
-    #[cfg(target_arch = "arm")]
     pub(in crate::package) fn begin_startup_configure(
         &mut self,
         loaded: &FloatOutBoyPersistedConfig,
