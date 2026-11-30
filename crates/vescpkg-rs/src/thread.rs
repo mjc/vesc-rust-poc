@@ -50,6 +50,7 @@ impl TimerInstant {
 }
 
 /// Firmware monotonic clock capability available to package code.
+#[derive(Clone, Copy)]
 pub struct FirmwareClock {
     #[cfg(not(test))]
     api: ClockApi<crate::bindings::RealBindings>,
@@ -107,6 +108,7 @@ impl FirmwareClock {
 }
 
 /// Internal firmware clock API built on a binding implementation.
+#[derive(Clone, Copy)]
 pub(crate) struct ClockApi<B> {
     bindings: B,
 }
@@ -177,11 +179,11 @@ pub struct Firmware {
 }
 
 impl Firmware {
-    /// Borrow the firmware CAN transport and status capability.
+    /// Return the firmware CAN transport and status capability.
     #[cfg(not(test))]
     #[must_use]
-    pub fn can(&self) -> &crate::CanBus {
-        &self.can
+    pub fn can(&self) -> crate::CanBus {
+        self.can
     }
 
     /// Borrow firmware thread capabilities without exposing the binding type.
@@ -191,39 +193,39 @@ impl Firmware {
         &self.threads
     }
 
-    /// Borrow the firmware monotonic clock.
+    /// Return the firmware monotonic clock.
     #[cfg(not(test))]
     #[must_use]
-    pub fn clock(&self) -> &FirmwareClock {
-        &self.clock
+    pub fn clock(&self) -> FirmwareClock {
+        self.clock
     }
 
-    /// Borrow the firmware byte-addressed NVM capability.
+    /// Return the firmware byte-addressed NVM capability.
     #[cfg(not(test))]
     #[must_use]
-    pub fn nvm(&self) -> &crate::Nvm {
-        &self.nvm
+    pub fn nvm(&self) -> crate::Nvm {
+        self.nvm
     }
 
-    /// Borrow the package custom-EEPROM capability.
+    /// Return the package custom-EEPROM capability.
     #[cfg(not(test))]
     #[must_use]
-    pub fn eeprom(&self) -> &crate::CustomEeprom {
-        &self.eeprom
+    pub fn eeprom(&self) -> crate::CustomEeprom {
+        self.eeprom
     }
 
-    /// Borrow firmware GPIO capabilities without exposing the binding type.
+    /// Return firmware GPIO capabilities without exposing the binding type.
     #[cfg(not(test))]
     #[must_use]
-    pub fn gpio(&self) -> &crate::Gpio {
-        &self.gpio
+    pub fn gpio(&self) -> crate::Gpio {
+        self.gpio
     }
 
-    /// Borrow typed PPM and UART controller inputs.
+    /// Return typed PPM and UART controller inputs.
     #[cfg(not(test))]
     #[must_use]
-    pub fn input(&self) -> &crate::ControllerInput {
-        &self.input
+    pub fn input(&self) -> crate::ControllerInput {
+        self.input
     }
 
     /// Borrow firmware IMU capabilities without exposing the binding type.
@@ -247,18 +249,24 @@ impl Firmware {
         &self.motor
     }
 
-    /// Borrow typed controller input and output-safety state.
+    /// Return typed controller input and output-safety state.
     #[cfg(not(test))]
     #[must_use]
-    pub fn inputs(&self) -> &crate::FirmwareInputs {
-        &self.inputs
+    pub fn inputs(&self) -> crate::FirmwareInputs {
+        self.inputs
     }
 
-    /// Borrow the typed live firmware settings capability.
+    /// Return the typed live firmware settings capability.
     #[cfg(not(test))]
     #[must_use]
-    pub fn settings(&self) -> &crate::FirmwareSettings {
-        &self.settings
+    pub fn settings(&self) -> crate::FirmwareSettings {
+        self.settings
+    }
+
+    /// Inspect observed VESC firmware ABI capabilities.
+    #[must_use]
+    pub fn capabilities(&self) -> crate::FirmwareCapabilities {
+        crate::FirmwareCapabilities::current()
     }
 
     /// Construct firmware capabilities backed by the live VESC package ABI.
@@ -297,7 +305,7 @@ impl Firmware {
     }
 
     #[cfg(test)]
-    fn test() -> Self {
+    pub(crate) fn test() -> Self {
         Self {}
     }
 }
@@ -316,6 +324,19 @@ pub struct StatelessThreadContext {
 }
 
 impl StatelessThreadContext {
+    /// Access firmware capabilities during a stateless thread.
+    #[cfg(not(test))]
+    #[must_use]
+    pub fn firmware(&self) -> Firmware {
+        Firmware::new()
+    }
+
+    /// Access firmware capabilities during a stateless thread.
+    #[cfg(test)]
+    #[must_use]
+    pub fn firmware(&self) -> Firmware {
+        Firmware::test()
+    }
     /// Borrow firmware thread capabilities without exposing the binding type.
     #[cfg(not(test))]
     #[must_use]

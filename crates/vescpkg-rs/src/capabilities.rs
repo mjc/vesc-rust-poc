@@ -1283,6 +1283,25 @@ impl FirmwareSettings {
 }
 
 impl FirmwareCapabilities {
+    /// Inspect the active firmware ABI capabilities for the current execution target.
+    pub(crate) fn current() -> Self {
+        #[cfg(all(not(test), target_arch = "arm"))]
+        {
+            // SAFETY: on VESC ARM targets, `VescIfAbi::BASE_ADDR` points to the
+            // live firmware function table of `VescIfAbi::FIELD_COUNT` 32-bit slots.
+            let presence = unsafe { crate::ffi::vesc_if_presence() };
+            Self::new(presence)
+        }
+        #[cfg(all(not(test), feature = "test-support", not(target_arch = "arm")))]
+        {
+            Self::new(crate::test_ffi::presence())
+        }
+        #[cfg(any(test, all(not(feature = "test-support"), not(target_arch = "arm"))))]
+        {
+            Self::new(VescIfPresence::empty())
+        }
+    }
+
     /// Construct capabilities from one bounded table-presence snapshot.
     #[must_use]
     pub const fn new(presence: VescIfPresence) -> Self {

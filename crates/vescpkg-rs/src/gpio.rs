@@ -190,6 +190,7 @@ impl DigitalOutputLevel {
 }
 
 /// Firmware GPIO capability.
+#[cfg_attr(not(test), derive(Clone, Copy))]
 pub struct Gpio {
     #[cfg(target_arch = "arm")]
     leases: Option<&'static AtomicU32>,
@@ -268,6 +269,13 @@ impl Gpio {
     // The host fixture uses one process-wide bitmap; firmware uses the
     // loader-owned runtime bitmap attached to this capability.
     #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "Gpio holds non-Copy test state under #[cfg(test)]"
+        )
+    )]
     fn lease_state(&self) -> Result<&'static AtomicU32, GpioError> {
         #[cfg(target_arch = "arm")]
         {
@@ -285,6 +293,13 @@ impl Gpio {
     // to the capability object while allowing the target-only receiver to be
     // unused.
     #[allow(clippy::unused_self)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "Gpio holds non-Copy test state under #[cfg(test)]"
+        )
+    )]
     fn read_analog(&self, pin: AnalogPin) -> Option<AdcVoltage> {
         let pin = pin.firmware_pin();
         #[cfg(test)]
@@ -419,6 +434,13 @@ pub(crate) fn reset_leases() {
 pub(crate) fn reset_leases() {}
 
 #[allow(clippy::used_underscore_binding)]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Gpio holds non-Copy test state under #[cfg(test)]"
+    )
+)]
 fn set_mode(_gpio: &Gpio, pin: VescPin, mode: GpioMode) -> bool {
     #[cfg(test)]
     {
@@ -432,6 +454,13 @@ fn set_mode(_gpio: &Gpio, pin: VescPin, mode: GpioMode) -> bool {
 }
 
 #[allow(clippy::used_underscore_binding)]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Gpio holds non-Copy test state under #[cfg(test)]"
+    )
+)]
 fn read(_gpio: &Gpio, pin: VescPin) -> bool {
     #[cfg(test)]
     {
@@ -446,6 +475,13 @@ fn read(_gpio: &Gpio, pin: VescPin) -> bool {
 }
 
 #[allow(clippy::used_underscore_binding)]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Gpio holds non-Copy test state under #[cfg(test)]"
+    )
+)]
 fn write(_gpio: &Gpio, pin: VescPin, level: DigitalOutputLevel) -> bool {
     #[cfg(test)]
     {

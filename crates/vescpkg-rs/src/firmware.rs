@@ -196,6 +196,38 @@ impl FirmwareEffects {
     pub(crate) fn with<R>(operation: impl for<'effects> FnOnce(&'effects Self) -> R) -> R {
         operation(&Self::new())
     }
+
+    /// Access firmware capabilities during this unlocked effect phase.
+    #[cfg(not(test))]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::new()
+    }
+
+    /// Access firmware capabilities during this unlocked effect phase.
+    #[cfg(test)]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::test()
+    }
+
+    /// Return the package custom-EEPROM capability.
+    ///
+    /// Operations on the returned handle still require this [`FirmwareEffects`]
+    /// permission token.
+    #[must_use]
+    pub const fn eeprom(&self) -> crate::CustomEeprom {
+        crate::CustomEeprom::new()
+    }
+
+    /// Return the live firmware settings capability.
+    ///
+    /// Mutating or persisting settings still requires this [`FirmwareEffects`]
+    /// permission token.
+    #[must_use]
+    pub const fn settings(&self) -> crate::FirmwareSettings {
+        crate::FirmwareSettings
+    }
 }
 
 /// One admitted firmware callback with short, exclusive package-state phases.
@@ -217,6 +249,20 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
             #[cfg(any(test, feature = "test-support"))]
             state_phase_count: 0,
         })
+    }
+
+    /// Access firmware capabilities for this callback.
+    #[cfg(not(test))]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::new()
+    }
+
+    /// Access firmware capabilities for this callback.
+    #[cfg(test)]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::test()
     }
 
     /// Run one short, exclusive package-state phase.

@@ -89,9 +89,9 @@ impl FirmwareTest {
         self.firmware.imu()
     }
 
-    /// Borrow typed PPM and UART controller inputs.
+    /// Return typed PPM and UART controller inputs.
     #[must_use]
-    pub fn input(&self) -> &crate::ControllerInput {
+    pub fn input(&self) -> crate::ControllerInput {
         self.firmware.input()
     }
 
@@ -118,7 +118,18 @@ impl FirmwareTest {
     /// Access the same package custom-EEPROM range used on hardware.
     #[must_use]
     pub fn eeprom(&self) -> crate::CustomEeprom {
-        *self.firmware.eeprom()
+        self.firmware.eeprom()
+    }
+
+    /// Inspect observed fake firmware ABI capabilities.
+    #[must_use]
+    pub fn capabilities(&self) -> crate::FirmwareCapabilities {
+        self.firmware.capabilities()
+    }
+
+    /// Override the observed ABI presence reported by `capabilities()`.
+    pub fn set_presence(&self, presence: vescpkg_rs_sys::VescIfPresence) {
+        crate::test_ffi::set_presence(presence);
     }
 
     /// Run package test code with the same scoped effect permission supplied
@@ -147,15 +158,15 @@ impl FirmwareTest {
         crate::Nvm::new()
     }
 
-    /// Borrow the fake firmware CAN transport used by package tests.
+    /// Return the fake firmware CAN transport used by package tests.
     #[must_use]
-    pub fn can(&self) -> &crate::CanBus {
+    pub fn can(&self) -> crate::CanBus {
         self.firmware.can()
     }
 
-    /// Borrow the fake firmware GPIO capability used by package tests.
+    /// Return the fake firmware GPIO capability used by package tests.
     #[must_use]
-    pub fn gpio(&self) -> &crate::Gpio {
+    pub fn gpio(&self) -> crate::Gpio {
         self.firmware.gpio()
     }
 
@@ -164,21 +175,21 @@ impl FirmwareTest {
         crate::test_ffi::set_analog_voltages(adc1, adc2);
     }
 
-    /// Borrow the typed controller input capability used by package code.
+    /// Return the typed controller input capability used by package code.
     #[must_use]
-    pub fn inputs(&self) -> &crate::FirmwareInputs {
+    pub fn inputs(&self) -> crate::FirmwareInputs {
         self.firmware.inputs()
     }
 
-    /// Borrow the same typed settings capability package code uses on hardware.
+    /// Return the same typed settings capability package code uses on hardware.
     #[must_use]
-    pub const fn settings(&self) -> &crate::FirmwareSettings {
-        &crate::FirmwareSettings
+    pub fn settings(&self) -> crate::FirmwareSettings {
+        self.firmware.settings()
     }
 
-    /// Borrow the firmware clock capability used on hardware.
+    /// Return the firmware clock capability used on hardware.
     #[must_use]
-    pub fn clock(&self) -> &crate::FirmwareClock {
+    pub fn clock(&self) -> crate::FirmwareClock {
         self.firmware.clock()
     }
 

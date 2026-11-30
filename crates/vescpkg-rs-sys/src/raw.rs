@@ -173,6 +173,18 @@ pub unsafe fn vesc_if_presence_from(base: usize, available_slots: usize) -> Vesc
     VescIfPresence::from_words(words)
 }
 
+/// Inspect the live firmware `VESC_IF` table for slot presence.
+///
+/// # Safety
+///
+/// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid and cover
+/// [`VescIfAbi::FIELD_COUNT`] pointer-sized slots.
+#[cfg(all(target_arch = "arm", not(test)))]
+#[must_use]
+pub unsafe fn vesc_if_presence() -> VescIfPresence {
+    unsafe { vesc_if_presence_from(VescIfAbi::BASE_ADDR.0, VescIfAbi::FIELD_COUNT) }
+}
+
 #[cfg(not(all(target_arch = "arm", not(test))))]
 #[inline(always)]
 unsafe fn vesc_if() -> *const VescIf {

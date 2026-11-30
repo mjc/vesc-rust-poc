@@ -138,6 +138,8 @@ pub mod test_support;
 pub(crate) mod ffi {
     #[cfg(any(test, not(feature = "test-support")))]
     pub use vescpkg_rs_sys::raw::printf_data;
+    #[cfg(all(not(test), target_arch = "arm"))]
+    pub use vescpkg_rs_sys::raw::vesc_if_presence;
     pub use vescpkg_rs_sys::raw::{
         CustomConfigGet, CustomConfigSet, CustomConfigXml, ImuReadCallback,
     };

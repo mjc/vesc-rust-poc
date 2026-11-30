@@ -9,7 +9,7 @@ use vescpkg_rs::{FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, Set
 #[allow(clippy::too_many_lines)]
 fn typed_settings_read_write_and_persist() {
     let firmware = FirmwareTest::new();
-    let settings: &FirmwareSettings = firmware.settings();
+    let settings: FirmwareSettings = firmware.settings();
 
     let effects = firmware.effects();
     assert_eq!(

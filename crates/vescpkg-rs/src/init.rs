@@ -268,6 +268,20 @@ impl LoadedAppDataCallback {
 }
 
 impl<'info> PackageStart<'info> {
+    /// Access firmware capabilities during startup.
+    #[cfg(not(test))]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::new()
+    }
+
+    /// Access firmware capabilities during startup.
+    #[cfg(test)]
+    #[must_use]
+    pub fn firmware(&self) -> crate::Firmware {
+        crate::Firmware::test()
+    }
+
     /// Build a startup context tied to borrowed loader metadata.
     #[doc(hidden)]
     pub fn from_info(info: &'info mut crate::LoaderInfo) -> Self {

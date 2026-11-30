@@ -32,7 +32,7 @@ impl PackageRuntimeState for PackageState {
 #[test]
 fn can_bus_transmits_bounded_payloads_and_copies_status() {
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let bus: &CanBus = firmware.can();
+    let bus: CanBus = firmware.can();
     let standard = CanStandardId::try_new(0x123).expect("valid standard id");
     let extended = CanExtendedId::try_new(0x12_3456).expect("valid extended id");
 
@@ -241,8 +241,9 @@ fn can_status_store_copies_available_messages_and_can_ping() {
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let mut store = CanStatusStore::new(CanControllerId::new(7));
 
-    assert_eq!(store.ping(firmware.can()), Ok(CanHardwareType::Vesc));
-    assert_eq!(store.refresh(firmware.can()), 6);
+    let bus = firmware.can();
+    assert_eq!(store.ping(&bus), Ok(CanHardwareType::Vesc));
+    assert_eq!(store.refresh(&bus), 6);
     assert!(store.status().is_some());
     assert!(store.status6().is_some());
     assert_eq!(store.controller().as_u8(), 7);

@@ -528,6 +528,7 @@ impl CanStatusStore {
 }
 
 /// Safe access to the firmware CAN table.
+#[derive(Debug, Clone, Copy)]
 pub struct CanBus;
 
 /// Controller-scoped remote-motor command and telemetry handle.

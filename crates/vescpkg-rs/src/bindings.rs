@@ -276,6 +276,7 @@ impl<B: ImuReadCallbackBindings + ?Sized> ImuReadCallbackBindings for &B {
 
 #[cfg(not(test))]
 /// Concrete bindings that forward calls into the live `vescpkg-rs-sys` ABI.
+#[derive(Clone, Copy)]
 pub struct RealBindings;
 
 #[cfg(not(test))]
