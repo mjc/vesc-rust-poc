@@ -1,7 +1,7 @@
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
-use crate::domain::{FloatOutBoyMode, FloatOutBoyRunState};
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
 #[cfg(test)]

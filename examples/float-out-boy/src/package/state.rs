@@ -1,31 +1,27 @@
 use crate::balance::{BalanceFilter, LoopConfig, LoopInput, LoopState};
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::beeper::{FloatOutBoyBeeper, FloatOutBoyBeeperAlert};
-use crate::bms::FloatOutBoyBmsSample;
 use crate::config::FloatOutBoyConfigImage;
+use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
 #[cfg(test)]
-use crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
-use crate::domain::{
+use crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyChargingState,
     FloatOutBoyDarkRideState, FloatOutBoyFootpadState, FloatOutBoyMode,
     FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
-    FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
-    FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeControlFrequency,
-    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeControlPeriod,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeRuntimeSetpoint,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues,
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
-use crate::motor_control::FloatOutBoyMotorControl;
-use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
+use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
-#[cfg(test)]
-use vescpkg_rs::prelude::FirmwareVersion;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, BatteryVoltage, Current, MosfetTemperature, MotorCurrent,
     MotorTemperature, Ratio, Rpm, TimestampTicks,
 };
+#[cfg(test)]
+use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
 mod alert_tracker;
@@ -235,7 +231,7 @@ pub struct FloatOutBoyPackageState {
     bms: bms_runtime::BmsRuntimeState,
     flywheel: FloatOutBoyFlywheelRuntime,
     traction_control: bool,
-    motor_control: FloatOutBoyMotorControl,
+    motor_control: vescpkg_rs::MotorControl,
     balance_filter: BalanceFilter,
     balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
     imu_timeout: ImuTimeoutTracker,
@@ -352,8 +348,8 @@ impl FloatOutBoyPackageState {
 
     fn realtime_live_values(&self) -> FloatOutBoyRealtimeLiveValues {
         FloatOutBoyRealtimeLiveValues::new(
-            FloatOutBoyRealtimeControlPeriod::new(self.frequency_trackers.imu.elapsed()),
-            FloatOutBoyRealtimeControlFrequency::new(self.frequency_trackers.imu.frequency()),
+            self.frequency_trackers.imu.elapsed(),
+            self.frequency_trackers.imu.frequency(),
             FloatOutBoyRealtimeControlLatency::from_milliseconds(self.latency_tracker.excess_ms()),
             self.remote_control.input(),
             FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(
@@ -370,7 +366,7 @@ impl FloatOutBoyPackageState {
     pub fn new(all_data_payloads: FloatOutBoyAllDataPayloads) -> Self {
         let mut state = Self::default();
         state.all_data_payloads = all_data_payloads;
-        state.runtime_board_setpoint = state.all_data_payloads.setpoints().board().angle();
+        state.runtime_board_setpoint = state.all_data_payloads.setpoints().board();
         state
     }
 
@@ -468,7 +464,7 @@ impl FloatOutBoyPackageState {
         self.firmware_version = Some(version);
     }
 
-    pub(crate) fn record_bms_sample(&mut self, sample: FloatOutBoyBmsSample) {
+    pub(crate) fn record_bms_sample(&mut self, sample: BmsSample) {
         self.bms.record_sample(sample);
     }
 
@@ -523,12 +519,12 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(crate) fn bms_sample_for_test(&self) -> FloatOutBoyBmsSample {
+    pub(crate) fn bms_sample_for_test(&self) -> BmsSample {
         self.bms.sample()
     }
 
     #[cfg(test)]
-    pub(crate) fn bms_faults_for_test(&self) -> crate::bms::FloatOutBoyBmsFaults {
+    pub(crate) fn bms_faults_for_test(&self) -> vescpkg_rs::BmsFaults {
         self.bms.faults()
     }
 
@@ -544,9 +540,7 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(in crate::package) const fn remote_input_for_test(
-        &self,
-    ) -> crate::domain::FloatOutBoyRealtimeRemoteInput {
+    pub(in crate::package) const fn remote_input_for_test(&self) -> SignedRatio {
         self.remote_control.input()
     }
 
@@ -623,33 +617,33 @@ impl FloatOutBoyPackageState {
         self.imu_timeout.record_sample(now);
         self.update_balance_filter(sample);
 
-        let ride_state = self.all_data_payloads.ride_state_ref();
+        let ride_state = self.all_data_payloads.ride_state();
         let (pitch, roll) = self.flywheel_attitude(
             ride_state.mode(),
             AngleDegrees::from(imu.pitch()),
             AngleDegrees::from(imu.roll()),
         );
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from(pitch))
+            AngleRadians::from(pitch)
         } else {
-            FloatOutBoyRealtimeBalancePitch::new(self.balance_filter.pitch())
+            self.balance_filter.pitch()
         };
 
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             let angular_rate = sample.angular_rate();
-            let setpoints = self.all_data_payloads.setpoints_ref();
+            let setpoints = self.all_data_payloads.setpoints();
             let output = self.balance_loop.advance_balance_loop_elapsed(
                 self.runtime_balance_loop_config(),
                 LoopInput {
                     setpoint: setpoints.board(),
                     brake_tilt_setpoint: setpoints.brake_tilt(),
-                    balance_pitch: balance_pitch.angle_degrees(),
+                    balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
                     roll: AngleRadians::from(roll),
                     gyro_pitch: angular_rate.pitch(),
                     gyro_yaw: angular_rate.yaw(),
-                    motor_erpm: self.all_data_payloads.electrical_speed_ref(),
-                    motor_current: self.all_data_payloads.motor_current_ref(),
+                    motor_erpm: self.all_data_payloads.electrical_speed(),
+                    motor_current: self.all_data_payloads.motor_current(),
                     motor_current_limits: self.motor_config.motor_current_limits,
                     mode: ride_state.mode(),
                     darkride: ride_state.darkride(),
@@ -663,11 +657,11 @@ impl FloatOutBoyPackageState {
         }
 
         self.all_data_payloads.update_imu_fields(
-            FloatOutBoyRealtimeBalanceCurrent::new(self.balance_loop.balance_current),
+            self.balance_loop.balance_current,
             balance_pitch,
             AngleRadians::from(roll),
             AngleRadians::from(pitch),
-            FloatOutBoyRealtimeBoosterTorque::new(self.balance_loop.booster_torque),
+            self.balance_loop.booster_torque,
         );
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
@@ -733,15 +727,15 @@ impl FloatOutBoyPackageState {
 
     pub(super) const fn resolve_alert_beep_reason(
         &self,
-        fallback: crate::domain::FloatOutBoyBeepReason,
-    ) -> crate::domain::FloatOutBoyBeepReason {
+        fallback: crate::protocol::FloatOutBoyBeepReason,
+    ) -> crate::protocol::FloatOutBoyBeepReason {
         if self.alert_tracker.firmware_fault_active() {
-            crate::domain::FloatOutBoyBeepReason::FirmwareFault
+            crate::protocol::FloatOutBoyBeepReason::FirmwareFault
         } else if self
             .alert_tracker
             .is_alert_active(alert_tracker::FloatOutBoyAlertId::ImuTimeout)
         {
-            crate::domain::FloatOutBoyBeepReason::Error
+            crate::protocol::FloatOutBoyBeepReason::Error
         } else {
             fallback
         }
@@ -798,7 +792,7 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(crate) const fn lcm_hardware_mode_for_test(&self) -> crate::lcm::FloatOutBoyLedMode {
+    pub(crate) const fn lcm_hardware_mode_for_test(&self) -> crate::leds::FloatOutBoyLedMode {
         self.lcm.hardware_mode()
     }
 
@@ -847,7 +841,7 @@ impl FloatOutBoyPackageState {
     fn effective_led_config(
         &self,
     ) -> Option<(
-        crate::lcm::FloatOutBoyHardwareLedsConfig,
+        crate::leds::FloatOutBoyHardwareLedsConfig,
         crate::leds::FloatOutBoyLedsConfig,
     )> {
         self.serialized_config
@@ -995,7 +989,7 @@ impl FloatOutBoyPackageState {
             false
         };
 
-        if self.serialized_config.hardware_led_mode() == crate::lcm::FloatOutBoyLedMode::Off {
+        if self.serialized_config.hardware_led_mode() == crate::leds::FloatOutBoyLedMode::Off {
             return restore_flywheel_config;
         }
         let status = self.led_runtime_status();
@@ -1028,7 +1022,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn current_saturations(&self) -> (Ratio, Ratio) {
         let payloads = self.all_data_payloads;
         let motor_config = self.motor_config;
-        let filtered_current = payloads.filtered_motor_current().current().current();
+        let filtered_current = payloads.filtered_motor_current().current();
         let motor_limit = motor_config
             .motor_current_limits
             .for_current(payloads.motor_current().current());

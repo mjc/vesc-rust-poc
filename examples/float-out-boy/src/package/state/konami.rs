@@ -4,7 +4,7 @@
 //! The sequence itself is borrowed from a promoted static array, so this remains
 //! allocation-free in the package image.
 
-use crate::domain::FloatOutBoyFootpadState;
+use crate::protocol::FloatOutBoyFootpadState;
 use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::{AngleRadians, TimestampTicks, VescSeconds};
 

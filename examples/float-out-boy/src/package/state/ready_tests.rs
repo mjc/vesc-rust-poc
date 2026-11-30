@@ -3,11 +3,9 @@ use super::super::test_support::{
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
-use crate::domain::{
-    FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataPayloads,
-    FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeBalancePitch, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStopCondition,
+use crate::protocol::{
+    FloatOutBoyAllDataPayloads, FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -19,27 +17,8 @@ fn ready_payloads(
     // C map: these READY fixtures build the same startup attitude and base payload
     // shape that Float Out Boy feeds into `can_engage(d)` before the READY branch in
     // `third_party/float-out-boy/src/main.c:1033-1067`.
-    let payloads = sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Ready, mode);
-    let base = payloads.base();
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from(balance_pitch)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Ready, mode)
+        .with_balance_pitch(AngleRadians::from(balance_pitch))
 }
 
 fn ready_payloads_with_footpads(
@@ -49,27 +28,7 @@ fn ready_payloads_with_footpads(
 ) -> FloatOutBoyAllDataPayloads {
     // C map: this variant keeps the same READY base shape while substituting the
     // footpad sample that Float Out Boy's READY loop inspects before engagement.
-    let payloads = sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Ready, mode);
-    let base = payloads.base();
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from(balance_pitch)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        footpad,
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    ready_payloads(mode, balance_pitch).with_footpad(footpad)
 }
 
 fn configure_ready_imu(firmware: &FirmwareTest, roll: AngleRadians) {
@@ -111,20 +70,15 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
     // Upstream READY engages only inside configured startup pitch/roll
     // tolerances at `third_party/float-out-boy/src/main.c:1033-1036`.
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
 }
@@ -159,8 +113,8 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -209,8 +163,8 @@ fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -238,8 +192,8 @@ fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditio
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -275,18 +229,13 @@ fn config_persistence_in_progress_blocks_ready_engagement() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
 }
@@ -314,8 +263,8 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -356,8 +305,8 @@ fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engag
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -381,30 +330,16 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Flywheel,
     );
-    let base = payloads.base();
     let pressed_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.0),
         Voltage::from_volts(1.0),
         FloatOutBoyFootpadState::Left,
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            base.balance_current(),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-                base.attitude().roll(),
-                base.attitude().pitch(),
-            ),
-            base.status(),
-            pressed_footpad,
-            base.setpoints(),
-            base.booster_torque(),
-            base.motor(),
-        ),
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_footpad(pressed_footpad),
+    );
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -412,8 +347,8 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -432,31 +367,16 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
     configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
     let imu = telemetry.imu();
     let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
-    let base = payloads.base();
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::Left,
     );
-    let upright_base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        single_footpad,
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_footpad(single_footpad),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        upright_base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD,
@@ -470,8 +390,8 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -492,31 +412,16 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
     configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
     let imu = telemetry.imu();
     let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
-    let base = payloads.base();
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::Left,
     );
-    let upright_base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        single_footpad,
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_footpad(single_footpad),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        upright_base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -524,8 +429,8 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -546,31 +451,16 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
     configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
     let imu = telemetry.imu();
     let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
-    let base = payloads.base();
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::Left,
     );
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        single_footpad,
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_footpad(single_footpad),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::SIMPLESTART_FIELD,
@@ -584,8 +474,8 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 

@@ -201,13 +201,3 @@ vesc_protocol::wire_enum! {
 
 /// Float Out Boy name for the standard VESC package recorder status bits.
 pub use vescpkg_rs::DataRecorderFlags as FloatOutBoyDataRecorderFlags;
-
-/// Float Out Boy fatal-error state for realtime-data extra flags.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FloatOutBoyFatalErrorState {
-    /// No fatal error is active.
-    #[default]
-    None,
-    /// Fatal error is active.
-    Present,
-}

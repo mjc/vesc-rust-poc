@@ -1,41 +1,7 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
 use vescpkg_rs::prelude::VescSeconds;
 
-#[cfg(test)]
-use super::{booster::Branch, loop_io::PidState, pid::PitchRate};
-
-#[cfg(test)]
-use crate::domain::{
-    FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRealtimeRuntimeSetpoint,
-};
-#[cfg(test)]
-use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-
-#[cfg(test)]
-use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
-    MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, SampleRate,
-};
-
 impl LoopState {
-    /// Advance one upstream Float Out Boy RUNNING balance-current step.
-    ///
-    /// Source map: upstream calls `pid_update`, `booster_update`, soft-start,
-    /// current limiting, darkride inversion, traction freewheel, and motor-current
-    /// request in `third_party/float-out-boy/src/main.c:918-956`; the subroutines are
-    /// `third_party/float-out-boy/src/pid.c:37-73`,
-    /// `third_party/float-out-boy/src/booster.c:32-75`, and
-    /// `third_party/float-out-boy/src/imu.c:43-53`.
-    #[inline]
-    #[cfg(test)]
-    pub(crate) fn advance_balance_loop(self, config: LoopConfig, input: LoopInput) -> LoopOutput {
-        let elapsed = config
-            .hertz
-            .sample_period()
-            .unwrap_or_else(|| VescSeconds::from_seconds(0.0));
-        self.advance_balance_loop_elapsed(config, input, elapsed)
-    }
-
     #[inline]
     pub(crate) fn advance_balance_loop_elapsed(
         self,

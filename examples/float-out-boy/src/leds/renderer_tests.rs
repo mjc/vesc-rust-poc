@@ -259,7 +259,7 @@ fn pixel_blend_matches_refloat_channel_math_for_every_byte_pair() {
                 } else if blend >= 1.0 {
                     second
                 } else {
-                    crate::wire::saturating_trunc_f32_to_u8(
+                    crate::protocol::saturating_trunc_f32_to_u8(
                         f32::from(first) * (1.0 - blend) + f32::from(second) * blend,
                     )
                 };
@@ -818,8 +818,8 @@ fn front_rear_renderer_composes_headlight_and_direction_transitions() {
         ..Default::default()
     };
     let strip = strip_first(3);
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         status: strip,
         front: strip,
         rear: strip,
@@ -918,8 +918,8 @@ fn composed_status_frame_layers_battery_duty_footpads_and_confirmation() {
         status_idle: bar_solid(FloatOutBoyLedColor::Blue),
         ..Default::default()
     };
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         status: strip_first(5),
         ..Default::default()
     };
@@ -1055,8 +1055,8 @@ fn composed_status_idle_and_sensor_fade_follow_source_order() {
         },
         ..Default::default()
     };
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         status: strip_first(2),
         ..Default::default()
     };
@@ -1116,8 +1116,8 @@ fn lifted_status_blends_onto_front_then_idles_and_restores_bars() {
         ..Default::default()
     };
     let strip = strip_first(2);
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         front: strip,
         rear: strip,
         ..Default::default()
@@ -1223,8 +1223,8 @@ fn fully_faded_leds_freeze_hidden_transitions_like_refloat() {
 
     assert_eq!(dynamics.headlights(), faded_out);
 
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         ..Default::default()
     };
     let mut renderer = super::FloatOutBoyLedRenderer::new(hardware, off, 0.0);
@@ -1235,8 +1235,8 @@ fn fully_faded_leds_freeze_hidden_transitions_like_refloat() {
 fn disabled_front_stays_dark_while_lifted_like_refloat() {
     let mut config = white_led_config(0);
     config.lifted.lights_off = true;
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         front: strip_first(1),
         ..Default::default()
     };
@@ -1283,8 +1283,8 @@ fn disabled_front_stays_dark_while_lifted_like_refloat() {
 #[test]
 fn first_ready_resets_animation_and_idle_epochs_like_refloat() {
     let config = white_led_config(1);
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         ..Default::default()
     };
     let frame = |run_state| {

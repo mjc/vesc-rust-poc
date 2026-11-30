@@ -1,12 +1,12 @@
 use super::{FloatOutBoyAppData, handle_float_out_boy_app_data_packet};
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataMode, FloatOutBoyAppDataCommand,
-    FloatOutBoyMode, FloatOutBoyRealtimeRemoteInput, FloatOutBoyRunState,
-};
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
     default_float_out_boy_config_bytes, editable_config_from_state, sample_all_data_payloads,
     sample_all_data_payloads_with_ride_state,
+};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataMode, FloatOutBoyAppDataCommand,
+    FloatOutBoyMode, FloatOutBoyRunState,
 };
 use std::vec::Vec;
 use vescpkg_rs::AppDataPacket;
@@ -119,7 +119,7 @@ fn app_data_callback_dispatches_legacy_realtime_data_like_float_out_boy() {
     let payloads = sample_all_data_payloads();
     let expected = crate::protocol::encode_float_out_boy_get_realtime_data_response_with_remote(
         &payloads,
-        FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.0)),
+        SignedRatio::from_ratio_const(0.0),
         0.0,
     );
     let mut state = FloatOutBoyPackageState::new(payloads);
@@ -184,7 +184,7 @@ fn app_data_callback_routes_unified_remote_without_reply_and_rejects_removed_rc_
         AppDataPacket::from_bytes(&command),
     ));
     assert_eq!(
-        state.remote_input_for_test().ratio(),
+        state.remote_input_for_test(),
         SignedRatio::from_ratio_const(1.0)
     );
     assert!(sent.is_empty());
@@ -228,12 +228,7 @@ fn app_data_callback_dispatches_without_main_loop_refresh_like_float_out_boy() {
     // `third_party/float-out-boy/src/main.c:2143-2225`; READY engage and
     // IMU/motor refresh stay in `float_out_boy_thd` at `third_party/float-out-boy/src/main.c:772-1080`.
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
 }
@@ -298,12 +293,7 @@ fn assert_real_lock_context() {
     ]));
     drop(installed);
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Disabled
     );
 }
@@ -333,12 +323,7 @@ fn assert_real_handtest_restore_context() {
     ]));
     drop(installed);
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal
     );
 }
@@ -378,12 +363,7 @@ fn assert_real_flywheel_restore_context() {
     ]));
     drop(installed);
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal
     );
 }

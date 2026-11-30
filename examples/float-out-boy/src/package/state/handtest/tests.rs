@@ -1,16 +1,13 @@
 use super::*;
 use crate::beeper::FloatOutBoyBeeperLevel;
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload,
-    FloatOutBoyAllDataPayloads, FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand,
-    FloatOutBoyMode, FloatOutBoyRealtimeBalanceCurrent, FloatOutBoyRealtimeBalancePitch,
-    FloatOutBoyRealtimeBoosterTorque, FloatOutBoyRealtimeRuntimeSetpoint,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
-};
 use crate::package::test_support::{
     balance_filter_with_pitch, editable_config_from_bytes, editable_config_from_state,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
+};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
+    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -38,15 +35,7 @@ fn handtest_request_selects_mode_only_while_ready_like_float_out_boy() {
         let mut state =
             FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(run_state, mode));
         assert!(!state.apply_handtest_request(true));
-        assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .mode(),
-            expected
-        );
+        assert_eq!(state.all_data_payloads().ride_state().mode(), expected);
     }
 }
 
@@ -67,12 +56,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
         1,
     ]));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::HandTest
     );
     let mut expected_handtest_config = editable_config_from_bytes(&original_config);
@@ -92,12 +76,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
         0,
     ]));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .mode(),
+        state.all_data_payloads().ride_state().mode(),
         FloatOutBoyMode::Normal
     );
     assert_eq!(state.serialized_config(), &original_config);
@@ -205,35 +184,23 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::HandTest,
     );
-    let base = payloads.base();
     let ride_state = FloatOutBoyRideState::new(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::HandTest,
         FloatOutBoySetpointAdjustment::Centering,
         FloatOutBoyStopCondition::None,
     );
-    let board = FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0));
-    let zero = FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0));
+    let board = AngleDegrees::from_degrees(2.0);
+    let zero = AngleDegrees::from_degrees(0.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(board, zero, zero, zero, zero, zero);
-    let base = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(0.0))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.0)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        base.footpad(),
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::ZERO),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
+            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_ride_state(ride_state)
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.0)));
     let mut config = editable_config_from_state(&state);
     assert!(config.editor().set(
@@ -253,7 +220,7 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
         ],
     ));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     // Float Out Boy RUNNING `SAT_CENTERING` uses startup speed and the fixed
     // 500 Hz main loop via
     // `get_setpoint_adjustment_step_size` at
@@ -261,9 +228,9 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
     // step toward target zero at `third_party/float-out-boy/src/utils.c:25-33`,
     // and the main loop publishes the new setpoint at
     // `third_party/float-out-boy/src/main.c:869-875`.
-    assert_f32_eq!(base.setpoints().board().angle().as_degrees(), 1.9);
+    assert_f32_eq!(payloads.setpoints().board().as_degrees(), 1.9);
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::Centering
     );
 }

@@ -5,7 +5,7 @@
 //! `third_party/float-out-boy/src/main.c:957-1067`; `state_stop` and `state_engage`
 //! write the shared state fields in `third_party/float-out-boy/src/state.c:29-39`.
 
-use crate::domain::{
+use crate::protocol::{
     FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };

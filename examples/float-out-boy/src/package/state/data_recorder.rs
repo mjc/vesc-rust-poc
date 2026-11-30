@@ -1,6 +1,6 @@
 use super::super::protocol::realtime_value;
 use super::FloatOutBoyPackageState;
-use crate::domain::{
+use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS,
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
@@ -65,9 +65,9 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
-        let ride_state = self.all_data_payloads.ride_state_ref();
+        let ride_state = self.all_data_payloads.ride_state();
         let flags = ride_state.setpoint_adjustment().id() << 4
-            | self.all_data_payloads.footpad_ref().state().id() << 2
+            | self.all_data_payloads.footpad().state().id() << 2
             | u8::from(ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected) << 1
             | u8::from(ride_state.run_state() == FloatOutBoyRunState::Running);
         let live_values = self.realtime_live_values();

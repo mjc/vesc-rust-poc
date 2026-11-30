@@ -1,7 +1,7 @@
 use super::state::FloatOutBoyPackageState;
 use crate::balance::BalanceFilter;
 use crate::config::{FloatOutBoyConfigEditor, FloatOutBoyConfigImage};
-use crate::domain::*;
+use crate::protocol::*;
 use vescpkg_rs::prelude::*;
 
 static FLOAT_OUT_BOY_RUNTIME_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -44,64 +44,49 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(3.0)),
+        AngleDegrees::from_degrees(1.0),
+        AngleDegrees::from_degrees(0.0),
+        AngleDegrees::from_degrees(-1.0),
+        AngleDegrees::from_degrees(2.0),
+        AngleDegrees::from_degrees(-2.0),
+        AngleDegrees::from_degrees(3.0),
     );
 
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-                AngleRadians::from_radians(-0.5),
-                AngleRadians::from_radians(2.3),
-            ),
-            FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-            footpad,
-            setpoints,
-            FloatOutBoyRealtimeBoosterTorque::new(
-                crate::motor_torque::MotorTorque::from_newton_meters(4.0),
-            ),
-            FloatOutBoyAllDataMotorPayload::new(
-                BatteryVoltage::new(Voltage::from_volts(72.0)),
-                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-                VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
-                FloatOutBoyRealtimeMotorCurrents::new(
-                    MotorCurrent::new(Current::from_amps(5.0)),
-                    DirectionalMotorCurrent::new(Current::from_amps(5.0)),
-                    FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                        Current::from_amps(5.0),
-                    )),
-                    BatteryCurrent::new(Current::from_amps(-2.0)),
-                ),
-                DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
-                Some(MotorCurrent::new(Current::from_amps(2.0))),
-            ),
+    FloatOutBoyAllDataPayloads::new(
+        MotorCurrent::new(Current::from_amps(9.0)),
+        AngleRadians::from_radians(1.2),
+        AngleRadians::from_radians(-0.5),
+        AngleRadians::from_radians(2.3),
+        ride_state,
+        FloatOutBoyBeepReason::LowVoltage,
+        footpad,
+        setpoints,
+        crate::motor_torque::MotorTorque::from_newton_meters(4.0),
+        BatteryVoltage::new(Voltage::from_volts(72.0)),
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+        FloatOutBoyRealtimeMotorCurrents::new(
+            MotorCurrent::new(Current::from_amps(5.0)),
+            DirectionalMotorCurrent::new(Current::from_amps(5.0)),
+            DirectionalMotorCurrent::new(Current::from_amps(5.0)),
+            BatteryCurrent::new(Current::from_amps(-2.0)),
         ),
-        FloatOutBoyAllDataMode2Payload::new(
-            TripDistance::new(Distance::from_meters(64.0)),
-            FloatOutBoyRealtimeMotorTemperatures::new(
-                MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
-                MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
-            ),
-            None,
+        DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
+        Some(MotorCurrent::new(Current::from_amps(2.0))),
+        TripDistance::new(Distance::from_meters(64.0)),
+        FloatOutBoyRealtimeMotorTemperatures::new(
+            MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
         ),
-        FloatOutBoyAllDataMode3Payload::new(
-            OdometerMeters::from_meters(123_456),
-            AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
-            AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
-            WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
-            WattHoursCharged::new(Energy::from_watt_hours(18.5)),
-            BatteryLevel::from_fraction(0.72),
-        ),
-        FloatOutBoyAllDataMode4Payload::new(
-            BatteryCurrent::new(Current::from_amps(1.2)),
-            BatteryVoltage::new(Voltage::from_volts(82.4)),
-        ),
+        None,
+        OdometerMeters::from_meters(123_456),
+        AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
+        AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
+        WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
+        WattHoursCharged::new(Energy::from_watt_hours(18.5)),
+        BatteryLevel::from_fraction(0.72),
+        BatteryCurrent::new(Current::from_amps(1.2)),
+        BatteryVoltage::new(Voltage::from_volts(82.4)),
     )
 }
 

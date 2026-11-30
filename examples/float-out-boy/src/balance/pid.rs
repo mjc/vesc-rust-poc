@@ -1,6 +1,6 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
-use crate::domain::FloatOutBoyDarkRideState;
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
+use crate::protocol::FloatOutBoyDarkRideState;
 use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{AngleRadians, AngularVelocity, ElectricalSpeed, PidScale};
 
@@ -104,7 +104,7 @@ impl LoopState {
     ) -> (Torques, Self) {
         // C map: `pid.c:37-73` computes currents from the old scales, then smooths
         // the direction-dependent scale targets for the next tick.
-        let error = input.setpoint.angle() - input.balance_pitch;
+        let error = input.setpoint - input.balance_pitch;
         let angle_scale = selected_scale(
             error.is_positive(),
             self.pid.kp_accel_scale,

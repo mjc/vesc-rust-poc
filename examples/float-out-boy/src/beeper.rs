@@ -1,7 +1,9 @@
 //! Float Out Boy external-beeper sequencing.
 
 pub(crate) use vescpkg_rs::DigitalOutputLevel as FloatOutBoyBeeperLevel;
-use vescpkg_rs::{SYSTEM_TICK_RATE_HZ, TimestampTicks};
+#[cfg(test)]
+use vescpkg_rs::SYSTEM_TICK_RATE_HZ;
+use vescpkg_rs::{TimestampTicks, VescSeconds, WrappingTimer};
 
 /// Source-defined alert sequences used by Float Out Boy's BMS paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,11 +13,11 @@ pub(crate) enum FloatOutBoyBeeperAlert {
 }
 
 // Refloat main uses 0.05 and 0.25 seconds after `0274273c`.
-const SHORT_BEEP_PERIOD: u32 = crate::wire::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ / 20);
-const LONG_BEEP_PERIOD: u32 = crate::wire::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ / 4);
+const SHORT_BEEP_PERIOD: VescSeconds = VescSeconds::from_seconds(0.05);
+const LONG_BEEP_PERIOD: VescSeconds = VescSeconds::from_seconds(0.25);
 
 impl FloatOutBoyBeeperAlert {
-    const fn sequence(self) -> (u8, u32) {
+    const fn sequence(self) -> (u8, VescSeconds) {
         match self {
             Self::Short(count) => (count.saturating_mul(2).saturating_add(1), SHORT_BEEP_PERIOD),
             Self::Long(count) => (count.saturating_mul(2).saturating_add(1), LONG_BEEP_PERIOD),
@@ -24,12 +26,12 @@ impl FloatOutBoyBeeperAlert {
 }
 
 /// Float Out Boy's source-compatible external-beeper state machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FloatOutBoyBeeper {
     enabled: bool,
     transitions: u8,
-    period: u32,
-    timer: TimestampTicks,
+    period: VescSeconds,
+    timer: WrappingTimer,
     now: TimestampTicks,
     pending_level: Option<FloatOutBoyBeeperLevel>,
 }
@@ -46,7 +48,7 @@ impl FloatOutBoyBeeper {
             enabled,
             transitions: 0,
             period: SHORT_BEEP_PERIOD,
-            timer: TimestampTicks::from_ticks(0),
+            timer: WrappingTimer::started_at(TimestampTicks::from_ticks(0)),
             now: TimestampTicks::from_ticks(0),
             pending_level: None,
         }
@@ -58,7 +60,7 @@ impl FloatOutBoyBeeper {
         }
 
         (self.transitions, self.period) = alert.sequence();
-        self.timer = self.now;
+        self.timer.restart(self.now);
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
@@ -89,11 +91,8 @@ impl FloatOutBoyBeeper {
 
     pub(crate) fn tick_at(&mut self, now: TimestampTicks) -> Option<FloatOutBoyBeeperLevel> {
         self.now = now;
-        if self.enabled
-            && self.transitions != 0
-            && now.wrapping_duration_since(self.timer).as_ticks() > self.period
-        {
-            self.timer = now;
+        if self.enabled && self.transitions != 0 && self.timer.older_than(now, self.period) {
+            self.timer.restart(now);
             self.transitions = self.transitions.saturating_sub(1);
             self.pending_level = Some(if self.transitions & 1 == 1 {
                 FloatOutBoyBeeperLevel::High
@@ -107,7 +106,7 @@ impl FloatOutBoyBeeper {
 
     #[cfg(test)]
     pub(crate) fn tick(&mut self) -> Option<FloatOutBoyBeeperLevel> {
-        let loop_ticks = crate::wire::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ / 100);
+        let loop_ticks = crate::protocol::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ / 100);
         self.tick_at(TimestampTicks::from_ticks(
             self.now.as_ticks().wrapping_add(loop_ticks),
         ))

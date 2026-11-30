@@ -1,5 +1,5 @@
 use crate::{
-    lcm::FloatOutBoyLedMode,
+    leds::FloatOutBoyLedMode,
     leds::{
         FloatOutBoyLedAnimationMode, FloatOutBoyLedColor, FloatOutBoyLedColorOrder,
         FloatOutBoyLedPin, FloatOutBoyLedPinConfig, FloatOutBoyLedStripOrder,

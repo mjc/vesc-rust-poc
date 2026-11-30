@@ -1,7 +1,7 @@
 use super::{FloatOutBoyPackageState, start, stop, stop_with};
 use crate::{
-    domain::FloatOutBoyAllDataPayloads,
     package::test_support::{default_float_out_boy_config_bytes, lock_float_out_boy_runtime_state},
+    protocol::FloatOutBoyAllDataPayloads,
 };
 use vescpkg_rs::prelude::TimestampTicks;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -65,9 +65,9 @@ fn start_installs_state_and_returns_ok_with_loader() {
 #[test]
 fn stop_tears_down_internal_led_runtime() {
     let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[232] = crate::lcm::FloatOutBoyLedMode::Internal.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&config));
     state.apply_pending_internal_led_refresh();
     assert!(state.internal_leds_operational());
@@ -80,9 +80,9 @@ fn stop_tears_down_internal_led_runtime() {
 #[test]
 fn stop_retains_state_when_internal_led_dma_cannot_quiesce() {
     let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[232] = crate::lcm::FloatOutBoyLedMode::Internal.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&config));
     state.apply_pending_internal_led_refresh();
 

@@ -4,7 +4,7 @@
 //! callbacks at `third_party/float-out-boy/src/main.c:2419-2461`.
 
 use super::state::FloatOutBoyPackageState;
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 #[cfg(test)]
 use vescpkg_rs::MotorTelemetry;
 

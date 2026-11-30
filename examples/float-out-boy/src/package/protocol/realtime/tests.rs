@@ -1,13 +1,11 @@
 use super::super::super::test_support::sample_all_data_payloads;
 use super::*;
-use crate::domain::{
-    FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY, FloatOutBoyAllDataBasePayload,
-    FloatOutBoyAllDataMotorPayload, FloatOutBoyAllDataPayloads,
+use crate::protocol::{
+    FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY, FloatOutBoyAllDataPayloads,
     FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
-    FloatOutBoyRealtimeAtrTransitionBoost, FloatOutBoyRealtimeControlFrequency,
-    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeControlPeriod,
+    FloatOutBoyRealtimeAtrTransitionBoost, FloatOutBoyRealtimeControlLatency,
     FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeLiveValues,
-    FloatOutBoyRealtimeRemoteInput, FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
+    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
 };
 use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed,
@@ -15,14 +13,14 @@ use vescpkg_rs::prelude::{
 };
 
 fn live_values(
-    remote: FloatOutBoyRealtimeRemoteInput,
+    remote: SignedRatio,
     period: f32,
     frequency: f32,
     transition_boost: f32,
 ) -> FloatOutBoyRealtimeLiveValues {
     FloatOutBoyRealtimeLiveValues::new(
-        FloatOutBoyRealtimeControlPeriod::new(VescSeconds::from_seconds(period)),
-        FloatOutBoyRealtimeControlFrequency::new(SampleRate::from_hertz(frequency)),
+        VescSeconds::from_seconds(period),
+        SampleRate::from_hertz(frequency),
         FloatOutBoyRealtimeControlLatency::from_milliseconds(0.0),
         remote,
         FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(0.0),
@@ -40,22 +38,16 @@ fn selected_request(flags: u8, mask1: u32, mask2: u32) -> FloatOutBoyRealtimeSel
 }
 
 fn selected_header(payloads: &FloatOutBoyAllDataPayloads) -> FloatOutBoyRealtimeDataHeader {
-    let base = payloads.base();
     FloatOutBoyRealtimeDataHeader::new(
         TimestampTicks::from_ticks(0x0102_0304),
-        base.status().ride_state(),
-        base.footpad().state(),
-        base.status().beep_reason(),
+        payloads.ride_state(),
+        payloads.footpad().state(),
+        payloads.beep_reason(),
     )
 }
 
 fn selected_live_values() -> FloatOutBoyRealtimeLiveValues {
-    live_values(
-        FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.5)),
-        0.004,
-        250.0,
-        1.0,
-    )
+    live_values(SignedRatio::from_ratio_const(0.5), 0.004, 250.0, 1.0)
 }
 
 fn encode_float_out_boy_get_realtime_data_response(
@@ -63,7 +55,7 @@ fn encode_float_out_boy_get_realtime_data_response(
 ) -> [u8; 72] {
     encode_float_out_boy_get_realtime_data_response_with_remote(
         payloads,
-        FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.0)),
+        SignedRatio::from_ratio_const(0.0),
         0.0,
     )
 }
@@ -81,42 +73,14 @@ fn encode_float_out_boy_realtime_data_response(
             payloads.beep_reason(),
         ),
         FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
-        live_values(
-            FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.0)),
-            0.002,
-            500.0,
-            1.0,
-        ),
+        live_values(SignedRatio::from_ratio_const(0.0), 0.002, 500.0, 1.0),
     )
 }
 
 fn sample_payloads_with_speed(meters_per_second: f32) -> FloatOutBoyAllDataPayloads {
-    let payloads = sample_all_data_payloads();
-    let base = payloads.base();
-    let motor = base.motor();
-    let motor = FloatOutBoyAllDataMotorPayload::new(
-        motor.battery_voltage(),
-        motor.electrical_speed(),
-        VehicleSpeed::new(Speed::from_meters_per_second(meters_per_second)),
-        motor.currents(),
-        motor.duty_cycle(),
-        motor.foc_id_current(),
-    );
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        base.status(),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        motor,
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    sample_all_data_payloads().with_vehicle_speed(VehicleSpeed::new(Speed::from_meters_per_second(
+        meters_per_second,
+    )))
 }
 
 #[test]
@@ -161,11 +125,10 @@ fn app_data_processes_legacy_get_rtdata_like_float_out_boy() {
 #[test]
 fn booster_telemetry_reports_newton_meters_separately_from_motor_current() {
     let payloads = sample_all_data_payloads();
-    let base = payloads.base();
-    let remote = FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.0));
+    let remote = SignedRatio::from_ratio_const(0.0);
 
-    assert_f32_eq!(base.booster_torque().torque().as_newton_meters(), 4.0);
-    assert_f32_eq!(base.motor().motor_current().current().as_amps(), 5.0);
+    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 4.0);
+    assert_f32_eq!(payloads.motor_current().current().as_amps(), 5.0);
     assert_f32_eq!(
         realtime_value(
             &payloads,
@@ -181,9 +144,7 @@ fn booster_telemetry_reports_newton_meters_separately_from_motor_current() {
 #[test]
 fn realtime_encoders_use_live_remote_input_like_float_out_boy() {
     let payloads = sample_all_data_payloads();
-    let input = crate::domain::FloatOutBoyRealtimeRemoteInput::new(
-        vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.5),
-    );
+    let input = vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.5);
     let legacy =
         encode_float_out_boy_get_realtime_data_response_with_remote(&payloads, input, 0.25);
 
@@ -229,7 +190,7 @@ fn legacy_and_internal_realtime_encode_every_live_modifier_with_source_signs() {
 #[test]
 fn float32_auto_zeros_small_normal_like_float_out_boy() {
     let value = 1.25e-38_f32;
-    let mut packet = crate::wire::FloatOutBoyPacket::<4>::new();
+    let mut packet = crate::protocol::FloatOutBoyPacket::<4>::new();
 
     packet.push_float32_auto(value);
 
@@ -239,7 +200,7 @@ fn float32_auto_zeros_small_normal_like_float_out_boy() {
 #[test]
 fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
     let response = encode_float_out_boy_realtime_data_response(
-        &FloatOutBoyAllDataPayloads::source_startup(),
+        &FloatOutBoyAllDataPayloads::default(),
         TimestampTicks::from_ticks(0),
     );
     let bytes = response.as_bytes();
@@ -264,22 +225,16 @@ fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
 #[test]
 fn internal_realtime_encodes_typed_control_timing_and_atr_transition_boost() {
     let payloads = sample_all_data_payloads();
-    let base = payloads.base();
     let response = encode_float_out_boy_realtime_data_response_with_runtime(
         &payloads,
         FloatOutBoyRealtimeDataHeader::new(
             TimestampTicks::from_ticks(7),
-            base.status().ride_state(),
-            base.footpad().state(),
-            base.status().beep_reason(),
+            payloads.ride_state(),
+            payloads.footpad().state(),
+            payloads.beep_reason(),
         ),
         FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
-        live_values(
-            FloatOutBoyRealtimeRemoteInput::new(SignedRatio::from_ratio_const(0.0)),
-            0.004,
-            250.0,
-            1.75,
-        ),
+        live_values(SignedRatio::from_ratio_const(0.0), 0.004, 250.0, 1.75),
     );
     let bytes = response.as_bytes();
 

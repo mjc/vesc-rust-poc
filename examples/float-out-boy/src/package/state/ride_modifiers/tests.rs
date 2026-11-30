@@ -48,12 +48,10 @@ fn nose_angling_uses_measured_elapsed_time_after_a_delayed_iteration() {
 
     let nominal = nominal
         .advance_elapsed(&config, input, VescSeconds::from_seconds(0.002))
-        .board()
-        .angle();
+        .board();
     let delayed = delayed
         .advance_elapsed(&config, input, VescSeconds::from_seconds(0.004))
-        .board()
-        .angle();
+        .board();
 
     assert_eq!(delayed, nominal * 2.0);
 }
@@ -92,8 +90,8 @@ fn turn_tilt_uses_filtered_yaw_and_erpm_direction_like_float_out_boy() {
     );
     let setpoints = state.advance(&config, input());
 
-    assert!(setpoints.turn_tilt().angle().is_positive());
-    assert_eq!(setpoints.board().angle(), setpoints.turn_tilt().angle());
+    assert!(setpoints.turn_tilt().is_positive());
+    assert_eq!(setpoints.board(), setpoints.turn_tilt());
 }
 
 #[test]
@@ -160,14 +158,14 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
         nominal_elapsed(),
         nominal_rate(),
     );
-    let active = state.advance(&config, input()).turn_tilt().angle();
+    let active = state.advance(&config, input()).turn_tilt();
     assert!(active.is_positive());
 
     assert!(config.editor().set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD,
         PidScale::new(0.0)
     ));
-    let disabled = state.advance(&config, input()).turn_tilt().angle();
+    let disabled = state.advance(&config, input()).turn_tilt();
 
     assert_eq!(disabled, active);
 }
@@ -189,7 +187,7 @@ fn brake_tilt_uses_balance_offset_while_regenerating_like_float_out_boy() {
         },
     );
 
-    assert!(setpoints.brake_tilt().angle().is_positive());
+    assert!(setpoints.brake_tilt().is_positive());
 }
 
 #[test]
@@ -224,23 +222,23 @@ fn wheelslip_winds_down_and_aggregates_the_stronger_matching_torque_like_float_o
 
     assert_eq!(state.nose, AngleDegrees::from_degrees(1.0));
     assert_eq!(
-        setpoints.turn_tilt().angle(),
+        setpoints.turn_tilt(),
         AngleDegrees::from_degrees(2.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
-        setpoints.torque_tilt().angle(),
+        setpoints.torque_tilt(),
         AngleDegrees::from_degrees(3.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
-        setpoints.atr().angle(),
+        setpoints.atr(),
         AngleDegrees::from_degrees(4.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
-        setpoints.brake_tilt().angle(),
+        setpoints.brake_tilt(),
         AngleDegrees::from_degrees(5.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
-        setpoints.board().angle(),
+        setpoints.board(),
         AngleDegrees::from_degrees(1.0 + 2.0 * (1.0 - 0.009_95) + (4.0 + 5.0) * (1.0 - 0.009_95)),
     );
 }
@@ -275,10 +273,10 @@ fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
         VescSeconds::ZERO,
     );
 
-    assert!(after.turn_tilt().angle() < before.turn_tilt().angle());
-    assert!(after.torque_tilt().angle() < before.torque_tilt().angle());
-    assert!(after.atr().angle() < before.atr().angle());
-    assert!(after.brake_tilt().angle() < before.brake_tilt().angle());
+    assert!(after.turn_tilt() < before.turn_tilt());
+    assert!(after.torque_tilt() < before.torque_tilt());
+    assert!(after.atr() < before.atr());
+    assert!(after.brake_tilt() < before.brake_tilt());
 }
 
 #[test]
@@ -307,8 +305,8 @@ fn darkride_keeps_remote_tilt_but_suppresses_ride_modifiers_like_float_out_boy()
     );
 
     assert_eq!(state, retained);
-    assert_eq!(setpoints.board().angle(), AngleDegrees::from_degrees(3.0));
-    assert_eq!(setpoints.remote().angle(), AngleDegrees::from_degrees(-1.0));
+    assert_eq!(setpoints.board(), AngleDegrees::from_degrees(3.0));
+    assert_eq!(setpoints.remote(), AngleDegrees::from_degrees(-1.0));
     assert_eq!(
         state
             .runtime_setpoints(RideModifierInput {
@@ -316,8 +314,7 @@ fn darkride_keeps_remote_tilt_but_suppresses_ride_modifiers_like_float_out_boy()
                 remote_setpoint: AngleDegrees::from_degrees(-1.0),
                 ..input()
             })
-            .board()
-            .angle(),
+            .board(),
         AngleDegrees::from_degrees(9.0),
     );
 }

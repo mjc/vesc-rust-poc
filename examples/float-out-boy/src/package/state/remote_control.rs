@@ -1,7 +1,6 @@
-use crate::domain::FloatOutBoyRealtimeRemoteInput;
-#[cfg(test)]
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
+#[cfg(test)]
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::prelude::{
     AngleDegrees, AngularVelocity, MotorCurrent, SampleRate, SignedRatio, Speed, TimestampTicks,
@@ -63,8 +62,8 @@ pub(super) struct RemoteControlState {
 
 impl RemoteControlState {
     #[cfg(test)]
-    pub(super) fn set_input(&mut self, input: FloatOutBoyRealtimeRemoteInput) {
-        self.input = input.ratio();
+    pub(super) fn set_input(&mut self, input: SignedRatio) {
+        self.input = input;
     }
 
     pub(super) fn reset_runtime_vars(&mut self) {
@@ -215,8 +214,8 @@ impl RemoteControlState {
         self.tilt_setpoint.value()
     }
 
-    pub(super) const fn input(self) -> FloatOutBoyRealtimeRemoteInput {
-        FloatOutBoyRealtimeRemoteInput::new(self.input)
+    pub(super) const fn input(self) -> SignedRatio {
+        self.input
     }
 
     #[cfg(test)]

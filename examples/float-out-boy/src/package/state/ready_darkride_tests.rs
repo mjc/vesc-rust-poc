@@ -3,10 +3,9 @@ use super::super::test_support::{
     tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
-use crate::domain::{
-    FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataPayloads,
-    FloatOutBoyAllDataStatus, FloatOutBoyDarkRideState, FloatOutBoyMode,
-    FloatOutBoyRealtimeBalancePitch, FloatOutBoyRunState, FloatOutBoyStopCondition,
+use crate::protocol::{
+    FloatOutBoyAllDataPayloads, FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRunState,
+    FloatOutBoyStopCondition,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -19,30 +18,12 @@ fn ready_darkride_payloads() -> FloatOutBoyAllDataPayloads {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let ride_state = base
-        .status()
+    let ride_state = payloads
         .ride_state()
         .with_darkride(FloatOutBoyDarkRideState::Active);
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::ZERO),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    )
+    payloads
+        .with_balance_pitch(AngleRadians::ZERO)
+        .with_ride_state(ride_state)
 }
 
 fn configure_ready_darkride_imu(firmware: &FirmwareTest) {
@@ -70,8 +51,8 @@ fn app_data_ready_darkride_first_second_engages_without_roll_gate_like_float_out
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -96,8 +77,8 @@ fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_
         telemetry.telemetry(),
         imu,
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 
@@ -136,8 +117,8 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
             telemetry.telemetry(),
             imu,
             &[
-                crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-                crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+                crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
 
@@ -178,8 +159,8 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
         telemetry.telemetry(),
         telemetry.imu(),
         &[
-            crate::domain::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::domain::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
 

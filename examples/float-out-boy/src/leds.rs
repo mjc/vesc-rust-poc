@@ -11,11 +11,6 @@ pub use self::hardware::FloatOutBoyHardwareLedsConfig;
 pub use self::mode::FloatOutBoyLedMode;
 pub use crate::protocol::{FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState};
 
-/// Compatibility namespace for FOB hardware LED configuration.
-pub mod lcm {
-    pub use super::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode};
-}
-
 use vescpkg_rs::prelude::Ratio;
 
 const LED_FADE_STEP: Ratio = Ratio::from_ratio_const(3.0 / 30.0);
@@ -178,12 +173,12 @@ impl FloatOutBoyLedPixel {
         let channels = core::array::from_fn(|index| {
             let target = target.channels.get(index).copied().unwrap_or_default();
             let scaled =
-                crate::wire::saturating_trunc_f32_to_u8(f32::from(target) * brightness + 0.5);
+                crate::protocol::saturating_trunc_f32_to_u8(f32::from(target) * brightness + 0.5);
             if blend >= 1.0 {
                 return scaled;
             }
             let original = self.channels.get(index).copied().unwrap_or_default();
-            crate::wire::saturating_trunc_f32_to_u8(
+            crate::protocol::saturating_trunc_f32_to_u8(
                 f32::from(scaled) * blend + f32::from(original) * (1.0 - blend),
             )
         });
@@ -803,7 +798,7 @@ impl FloatOutBoyLedRenderer {
     /// Build cleared frames and source-default front/rear bar roles.
     #[must_use]
     pub fn new(
-        hardware: crate::lcm::FloatOutBoyHardwareLedsConfig,
+        hardware: crate::leds::FloatOutBoyHardwareLedsConfig,
         config: FloatOutBoyLedsConfig,
         distance: f32,
     ) -> Self {
@@ -928,7 +923,7 @@ impl FloatOutBoyLedRenderer {
         self.front.render_bar(front_bar, fade, animation_time);
         self.rear.render_bar(rear_bar, fade, animation_time);
 
-        let seed = crate::wire::saturating_trunc_f32_to_u32(self.animation_start);
+        let seed = crate::protocol::saturating_trunc_f32_to_u32(self.animation_start);
         self.compose_transitions(config, input, previous, current_time, seed, fade);
         let blend = self.status_on_front_blend;
         if config.lifted.status_on_front && !blend.is_zero() {
@@ -1197,11 +1192,11 @@ impl FloatOutBoyLedStripFrame {
         let len = usize::from(self.config.count);
         let len_float = f32::from(self.config.count);
         let progress = len_float * value;
-        let offset = usize::from(crate::wire::saturating_trunc_f32_to_u8(progress));
+        let offset = usize::from(crate::protocol::saturating_trunc_f32_to_u8(progress));
         let remaining = (progress - vescpkg_rs::floor(progress)) * 0.7;
-        let red_count = usize::from(crate::wire::saturating_trunc_f32_to_u8(vescpkg_rs::round(
-            len_float * red_percentage.as_ratio(),
-        )));
+        let red_count = usize::from(crate::protocol::saturating_trunc_f32_to_u8(
+            vescpkg_rs::round(len_float * red_percentage.as_ratio()),
+        ));
         let red_offset = len.saturating_sub(red_count);
         let red = FloatOutBoyLedPixel::rgb(0xff, 0x38, 0x28);
         let base = match kind {
@@ -1429,7 +1424,7 @@ impl FloatOutBoyLedStripFrame {
         );
 
         let len_i16 = i16::try_from(len).unwrap_or_default();
-        let stop = crate::wire::saturating_trunc_f32_to_i16(progress * f32::from(len_i16));
+        let stop = crate::protocol::saturating_trunc_f32_to_i16(progress * f32::from(len_i16));
         let target = transition_target(to_bar);
         let mid_brightness = from_bar.brightness.lerp(to_bar.brightness, 0.5) * on_off_fade;
         let target_brightness = to_bar.brightness * on_off_fade;
@@ -1604,12 +1599,12 @@ impl FloatOutBoyLedStripFrame {
     fn render_rainbow(&mut self, bar: FloatOutBoyLedBarConfig, time: f32) {
         let target = match bar.animation_mode {
             FloatOutBoyLedAnimationMode::RainbowCycle => {
-                let step = crate::wire::saturating_trunc_f32_to_u8(time * 10.0) % 10;
-                let hue = crate::wire::saturating_trunc_f32_to_u8(f32::from(step) * 25.5);
+                let step = crate::protocol::saturating_trunc_f32_to_u8(time * 10.0) % 10;
+                let hue = crate::protocol::saturating_trunc_f32_to_u8(f32::from(step) * 25.5);
                 refloat_hue_to_pixel(hue)
             }
             FloatOutBoyLedAnimationMode::RainbowFade => {
-                let hue = crate::wire::saturating_trunc_f32_to_u8(
+                let hue = crate::protocol::saturating_trunc_f32_to_u8(
                     vescpkg_rs::remainder(time, 1.0) * 255.0,
                 );
                 refloat_hue_to_pixel(hue)
@@ -1622,7 +1617,7 @@ impl FloatOutBoyLedStripFrame {
                 let offset = vescpkg_rs::remainder(time, 1.0) * 255.0;
                 for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
                     let index = u8::try_from(index).unwrap_or_default();
-                    let hue = crate::wire::saturating_trunc_f32_to_u8(
+                    let hue = crate::protocol::saturating_trunc_f32_to_u8(
                         255.0 / f32::from(count) * f32::from(index) + offset,
                     );
                     *pixel = pixel.scaled_and_blended(
@@ -1693,7 +1688,7 @@ fn refloat_cosine_progress(time: f32) -> f32 {
     let mut x = (time - rounded) * core::f32::consts::PI;
     x *= x;
     let cosine = 2.5 * x / (x + core::f32::consts::PI * core::f32::consts::PI);
-    let rounded = crate::wire::saturating_trunc_f32_to_u32(rounded);
+    let rounded = crate::protocol::saturating_trunc_f32_to_u32(rounded);
     if rounded.checked_rem(2) == Some(1) {
         1.0 - cosine
     } else {
@@ -1716,7 +1711,7 @@ fn refloat_hue_to_pixel(hue: u8) -> FloatOutBoyLedPixel {
         }
     };
     let channel =
-        |value| crate::wire::saturating_trunc_f32_to_u8(refloat_cosine_progress(value) * 255.0);
+        |value| crate::protocol::saturating_trunc_f32_to_u8(refloat_cosine_progress(value) * 255.0);
     FloatOutBoyLedPixel::rgb(
         channel(tweak(red, 3.2)),
         channel(tweak(green, 2.4)),

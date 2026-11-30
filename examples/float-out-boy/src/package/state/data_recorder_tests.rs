@@ -1,6 +1,6 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::package::test_support::sample_all_data_payloads;
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{SampleRate, TimestampTicks};

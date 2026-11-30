@@ -3,18 +3,11 @@
 //! This module owns Float Out Boy-specific BMS extension behavior.
 
 use crate::package::FloatOutBoyPackageState;
-#[cfg(test)]
-pub(crate) use vescpkg_rs::BmsStartupGrace as FloatOutBoyBmsStartupGrace;
-use vescpkg_rs::LispArgs;
-use vescpkg_rs::LispValue;
-pub(crate) use vescpkg_rs::{
-    BmsFaults as FloatOutBoyBmsFaults, BmsSample as FloatOutBoyBmsSample,
-    BmsTemperature as FloatOutBoyBmsTemperature, BmsThresholds as FloatOutBoyBmsThresholds,
-};
+use vescpkg_rs::{BmsSample, LispArgs, LispValue};
 
-fn float_out_boy_bms_sample_from_lisp_args(args: &LispArgs<'_>) -> Option<FloatOutBoyBmsSample> {
+fn float_out_boy_bms_sample_from_lisp_args(args: &LispArgs<'_>) -> Option<BmsSample> {
     (args.len() > 5).then_some(())?;
-    FloatOutBoyBmsSample::try_from_telemetry(
+    BmsSample::try_from_telemetry(
         args.get(0)?.decode_number_as_f32()?,
         args.get(1)?.decode_number_as_f32()?,
         args.get(2)?.decode_number_as_i32()?,

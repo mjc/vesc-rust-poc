@@ -1,13 +1,13 @@
 use super::super::state::FloatOutBoyPackageState;
 use super::prepare_float_out_boy_aux_thread_tick;
 use crate::beeper::FloatOutBoyBeeperAlert;
-use crate::domain::{
-    FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataStatus,
-    FloatOutBoyBeepReason, FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRideState,
-    FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
-};
 use crate::package::test_support::{
     default_float_out_boy_config_bytes, sample_all_data_payloads_with_ride_state,
+};
+use crate::protocol::{
+    FloatOutBoyAllDataPayloads, FloatOutBoyBeepReason, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyStopCondition,
 };
 use core::time::Duration;
 use vescpkg_rs::prelude::*;
@@ -40,7 +40,7 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
         AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     super::run_float_out_boy_main_thread_with(threads, || {
         state.refresh_runtime_state(telemetry.telemetry(), imu, TimestampTicks::from_ticks(0));
@@ -49,21 +49,15 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
 
     let payloads = state.all_data_payloads();
     assert_eq!(
-        payloads.base().status().ride_state().run_state(),
+        payloads.ride_state().run_state(),
         FloatOutBoyRunState::Ready,
     );
     assert_eq!(
-        payloads.base().motor().electrical_speed(),
+        payloads.electrical_speed(),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0))
     );
-    assert_eq!(
-        payloads.base().attitude().roll(),
-        AngleRadians::from_radians(0.9),
-    );
-    assert_eq!(
-        payloads.base().attitude().pitch(),
-        AngleRadians::from_radians(14.0),
-    );
+    assert_eq!(payloads.roll(), AngleRadians::from_radians(0.9),);
+    assert_eq!(payloads.pitch(), AngleRadians::from_radians(14.0),);
     assert_eq!(telemetry.thread_termination_check_count(), 2);
     assert_eq!(telemetry.thread_sleep_count(), 1);
     assert_eq!(
@@ -80,7 +74,7 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
     let bindings = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.request_motor_current(MotorCurrent::new(Current::from_amps(3.5)));
 
     super::run_float_out_boy_main_thread_with(threads, || {
@@ -102,7 +96,7 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
     assert_eq!(telemetry.current_command_count(), 1);
     assert_f32_eq!(telemetry.commanded_current().current().as_amps(), 3.5);
     assert_eq!(
-        state.all_data_payloads().base().footpad().state(),
+        state.all_data_payloads().footpad().state(),
         FloatOutBoyFootpadState::Left,
     );
 }
@@ -120,31 +114,14 @@ fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio()
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
-    );
-    let base = payloads.base();
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        FloatOutBoyAllDataStatus::new(
-            FloatOutBoyRideState::new(
-                FloatOutBoyRunState::Running,
-                FloatOutBoyMode::Normal,
-                FloatOutBoySetpointAdjustment::PushbackDuty,
-                FloatOutBoyStopCondition::None,
-            ),
-            base.status().beep_reason(),
-        ),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
+    )
+    .with_ride_state(FloatOutBoyRideState::new(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::PushbackDuty,
+        FloatOutBoyStopCondition::None,
     ));
+    let mut state = FloatOutBoyPackageState::new(payloads);
 
     super::tick_float_out_boy_main_thread_with(
         &mut state,
@@ -171,7 +148,7 @@ fn float_out_boy_main_thread_drives_typed_ppm_beeper_levels_like_float_out_boy_l
     let telemetry = FirmwareTest::new();
     let imu = telemetry.imu();
     let motor = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
     config[248] = 1;
     assert!(state.store_serialized_config(&config));
@@ -214,7 +191,7 @@ fn main_thread_consumes_beeper_pin_setup_when_a_level_wins_the_same_tick() {
     let telemetry = FirmwareTest::new();
     let imu = telemetry.imu();
     let motor = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
     config[248] = 1;
     assert!(state.store_serialized_config(&config));
@@ -237,7 +214,7 @@ fn main_thread_consumes_beeper_pin_setup_when_a_level_wins_the_same_tick() {
 fn beeper_pin_setup_preserves_disabled_ppm_input_like_refloat_startup() {
     let _firmware = FirmwareTest::new();
     for (remote_type, expected) in [(0, true), (1, true), (2, false)] {
-        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         let mut config = default_float_out_boy_config_bytes();
         config[99] = remote_type;
         config[248] = 0;
@@ -255,7 +232,7 @@ fn beeper_pin_setup_preserves_disabled_ppm_input_like_refloat_startup() {
 #[test]
 fn enabling_the_beeper_after_startup_acquires_ppm_instead_of_reproducing_refloats_bug() {
     let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
     config[99] = 2;
     config[248] = 0;
@@ -301,7 +278,7 @@ fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_bo
     );
     assert_eq!(warning.beeper_pin_level, Some(DigitalOutputLevel::High));
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Sensors
     );
 
@@ -356,18 +333,18 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
             == Some(DigitalOutputLevel::High)
     });
 
-    let status = state.all_data_payloads().base().status();
-    assert_eq!(
-        status.ride_state().run_state(),
-        FloatOutBoyRunState::Running
-    );
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
     let duty = state.all_data_payloads().duty_cycle().ratio().as_ratio();
     assert!(duty > 0.8, "duty={duty}, warning_tick={warning_tick:?}");
     assert_eq!(
-        status.ride_state().setpoint_adjustment(),
+        ride_state.setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackDuty
     );
-    assert_eq!(status.beep_reason(), FloatOutBoyBeepReason::Duty);
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        FloatOutBoyBeepReason::Duty
+    );
     assert!(warning_tick.is_some());
 
     firmware = firmware.with_runtime_motor(
@@ -500,7 +477,7 @@ fn float_out_boy_aux_backup_threshold_matches_source_and_run_state() {
 
 #[test]
 fn failed_aux_backup_is_diagnosable_and_does_not_advance_threshold() {
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     state.record_aux_backup_result(OdometerMeters::from_meters(1_201), false);
 
@@ -563,8 +540,8 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
         count: 1,
         ..Default::default()
     };
-    let hardware = crate::lcm::FloatOutBoyHardwareLedsConfig {
-        mode: crate::lcm::FloatOutBoyLedMode::Internal,
+    let hardware = crate::leds::FloatOutBoyHardwareLedsConfig {
+        mode: crate::leds::FloatOutBoyLedMode::Internal,
         front: strip,
         ..Default::default()
     };
@@ -596,7 +573,7 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
 #[test]
 fn aux_tick_does_not_touch_backup_before_threshold() {
     let firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     let mut stores = 0;
 

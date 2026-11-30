@@ -1,6 +1,6 @@
 use super::FloatOutBoyPackageState;
-use crate::domain::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
-use crate::wire::FloatOutBoyPacket;
+use crate::protocol::FloatOutBoyPacket;
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{FirmwareFaultWireCode, TimestampTicks};
 

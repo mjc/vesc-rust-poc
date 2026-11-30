@@ -1,11 +1,11 @@
 use super::float_out_boy_imu_callback_with_state;
-use crate::domain::{FloatOutBoyMode, FloatOutBoyRunState};
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
     balance_filter_with_pitch, edit_config, imu_accel_x, imu_accel_y, imu_accel_z,
     imu_acceleration, imu_angular_rate, imu_period, imu_pitch_rate, imu_read_sample, imu_roll_rate,
     imu_yaw_rate, sample_all_data_payloads_with_ride_state,
 };
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
 
@@ -62,16 +62,7 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
 
     // C map: `imu_ref_callback` applies each sample to the balance filter,
     // runs PID, and applies motor control before returning.
-    assert!(
-        state
-            .all_data_payloads()
-            .base()
-            .attitude()
-            .balance_pitch()
-            .angle()
-            .as_radians()
-            > 0.0
-    );
+    assert!(state.all_data_payloads().balance_pitch().as_radians() > 0.0);
 }
 
 #[test]
@@ -106,14 +97,5 @@ fn imu_callback_state_update_feeds_normal_balance_pitch_like_float_out_boy_loop(
     // `third_party/float-out-boy/src/main.c:760-765`; the main loop copies that
     // filter into `imu.balance_pitch` at `third_party/float-out-boy/src/imu.c:35-41`
     // before RUNNING PID reads it at `third_party/float-out-boy/src/pid.c:40`.
-    assert!(
-        state
-            .all_data_payloads()
-            .base()
-            .attitude()
-            .balance_pitch()
-            .angle()
-            .as_radians()
-            > 0.0
-    );
+    assert!(state.all_data_payloads().balance_pitch().as_radians() > 0.0);
 }

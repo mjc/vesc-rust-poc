@@ -1,7 +1,7 @@
 use core::ops::{Deref, DerefMut};
 
-use crate::bms::FloatOutBoyBmsFaults;
-use crate::domain::FloatOutBoyBeepReason;
+use crate::protocol::FloatOutBoyBeepReason;
+use vescpkg_rs::BmsFaults;
 use vescpkg_rs::{BmsMonitor, TimestampTicks, WrappingTimer};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -30,8 +30,8 @@ impl BmsRuntimeState {
         system_time_ticks: TimestampTicks,
         disengage_ticks: WrappingTimer,
     ) -> Option<FloatOutBoyBeepReason> {
-        let connection = self.faults().contains(FloatOutBoyBmsFaults::CONNECTION);
-        let balance = self.faults().contains(FloatOutBoyBmsFaults::CELL_BALANCE)
+        let connection = self.faults().contains(BmsFaults::CONNECTION);
+        let balance = self.faults().contains(BmsFaults::CELL_BALANCE)
             && disengage_ticks.older_than_secs(system_time_ticks, 5);
         ((connection || balance) && self.alert_ticks.older_than_secs(system_time_ticks, 15)).then(
             || {

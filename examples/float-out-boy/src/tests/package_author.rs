@@ -1,27 +1,21 @@
-use crate::domain::encode_float_out_boy_all_data_fault_response;
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
-    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
-    FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload, FloatOutBoyAllDataMode,
-    FloatOutBoyAllDataMode2Payload, FloatOutBoyAllDataMode3Payload, FloatOutBoyAllDataMode4Payload,
-    FloatOutBoyAllDataMotorPayload, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
-    FloatOutBoyAllDataRequestError, FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand,
-    FloatOutBoyBeepReason, FloatOutBoyChargingState, FloatOutBoyDarkRideState,
-    FloatOutBoyDataRecorderFlags, FloatOutBoyFatalErrorState, FloatOutBoyFootpadSample,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeBalanceCurrent,
-    FloatOutBoyRealtimeBalancePitch, FloatOutBoyRealtimeBoosterTorque,
-    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem,
-    FloatOutBoyRealtimeFilteredMotorCurrent, FloatOutBoyRealtimeMotorCurrents,
-    FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoint,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRealtimeTail, FloatOutBoyRideState,
-    FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
-    FloatOutBoyWheelSlipState,
-};
 use crate::leds::{
     FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
     FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
     FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder, FloatOutBoyLedTransition,
     FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+};
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
+    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
+    FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
+    FloatOutBoyAppDataCommand, FloatOutBoyBeepReason, FloatOutBoyChargingState,
+    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeDataHeader,
+    FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
+    FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoints,
+    FloatOutBoyRealtimeTail, FloatOutBoyRideState, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    encode_float_out_boy_all_data_fault_response,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::LoaderInfo;
@@ -44,15 +38,15 @@ fn test_package_lib_init_installs_state_and_runs_startup() {
 
 #[test]
 fn package_author_builds_source_startup_all_data_payload() {
-    let payloads = FloatOutBoyAllDataPayloads::source_startup();
-    assert_eq!(payloads, FloatOutBoyAllDataPayloads::source_startup());
+    let payloads = FloatOutBoyAllDataPayloads::default();
+    assert_eq!(payloads, FloatOutBoyAllDataPayloads::default());
     let response = payloads.encode_response(FloatOutBoyAllDataRequest::new(
         FloatOutBoyAllDataMode::from_source_id(4),
     ));
 
     assert_eq!(
-        payloads.base().status(),
-        FloatOutBoyAllDataStatus::new(
+        (payloads.ride_state(), payloads.beep_reason()),
+        (
             FloatOutBoyRideState::new(
                 FloatOutBoyRunState::Startup,
                 FloatOutBoyMode::Normal,
@@ -62,10 +56,7 @@ fn package_author_builds_source_startup_all_data_payload() {
             FloatOutBoyBeepReason::None,
         )
     );
-    assert_eq!(
-        payloads.base().footpad().state(),
-        FloatOutBoyFootpadState::None
-    );
+    assert_eq!(payloads.footpad().state(), FloatOutBoyFootpadState::None);
     assert_eq!(
         response.as_bytes(),
         &[
@@ -262,49 +253,21 @@ fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
 
 #[test]
 fn package_author_parses_all_data_requests_without_raw_packet_checks() {
-    let request = FloatOutBoyAllDataRequest::parse(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::GetAllData.id(),
-        4,
-    ])
-    .expect("all-data mode 4 request should parse");
+    let request = FloatOutBoyAllDataRequest::parse_payload(&[4])
+        .expect("all-data mode 4 payload should parse");
 
     assert_eq!(request.mode(), FloatOutBoyAllDataMode::from_source_id(4));
     assert_eq!(request.mode().source_id(), 4);
     assert!(request.mode().includes_mode2());
     assert!(request.mode().includes_mode3());
     assert!(request.mode().includes_mode4());
+    assert!(FloatOutBoyAllDataRequest::parse_payload(&[]).is_none());
+    assert!(FloatOutBoyAllDataRequest::parse_payload(&[4, 1]).is_none());
     assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::GetAllData.id()
-        ])
-        .expect_err("truncated request should be rejected"),
-        FloatOutBoyAllDataRequestError::Length { actual: 2 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[102, FloatOutBoyAppDataCommand::GetAllData.id(), 4])
-            .expect_err("wrong package ID should be rejected"),
-        FloatOutBoyAllDataRequestError::PackageId { value: 102 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::PrintInfo.id(),
-            4
-        ])
-        .expect_err("wrong command should be rejected"),
-        FloatOutBoyAllDataRequestError::Command { value: 9 }
-    );
-    assert_eq!(
-        FloatOutBoyAllDataRequest::parse(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::GetAllData.id(),
-            9
-        ])
-        .expect("Float Out Boy source accepts high all-data modes")
-        .mode()
-        .source_id(),
+        FloatOutBoyAllDataRequest::parse_payload(&[9])
+            .expect("Float Out Boy source accepts high all-data modes")
+            .mode()
+            .source_id(),
         9
     );
 }
@@ -328,7 +291,7 @@ fn package_author_builds_realtime_data_header_without_raw_bit_flags() {
         FloatOutBoyBeepReason::FirmwareFault,
     )
     .with_data_recorder(recorder)
-    .with_fatal_error(FloatOutBoyFatalErrorState::Present);
+    .with_fatal_error(true);
 
     assert_eq!(header.timestamp().as_ticks(), 123_456);
     assert_eq!(header.data_mask_compat(), 0b0000_0111);
@@ -420,159 +383,89 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.5)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.25)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-0.5)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.75)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-0.125)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
+        AngleDegrees::from_degrees(1.5),
+        AngleDegrees::from_degrees(0.25),
+        AngleDegrees::from_degrees(-0.5),
+        AngleDegrees::from_degrees(0.75),
+        AngleDegrees::from_degrees(-0.125),
+        AngleDegrees::from_degrees(2.0),
     );
-    let motor = FloatOutBoyAllDataMotorPayload::new(
+    let payload = FloatOutBoyAllDataPayloads::new(
+        MotorCurrent::new(Current::from_amps(9.5)),
+        AngleRadians::from_radians(0.03),
+        AngleRadians::from_radians(-0.02),
+        AngleRadians::from_radians(0.04),
+        ride_state,
+        FloatOutBoyBeepReason::LowVoltage,
+        footpad,
+        setpoints,
+        MotorTorque::from_newton_meters(1.25),
         BatteryVoltage::new(Voltage::from_volts(73.5)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2420.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.4)),
         FloatOutBoyRealtimeMotorCurrents::new(
             MotorCurrent::new(Current::from_amps(8.25)),
             DirectionalMotorCurrent::new(Current::from_amps(8.25)),
-            FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                Current::from_amps(8.25),
-            )),
+            DirectionalMotorCurrent::new(Current::from_amps(8.25)),
             BatteryCurrent::new(Current::from_amps(3.75)),
         ),
         DutyCycle::new(SignedRatio::from_ratio_const(0.34)),
         Some(MotorCurrent::new(Current::from_amps(1.5))),
-    );
-    let payload = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.5))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.03)),
-            AngleRadians::from_radians(-0.02),
-            AngleRadians::from_radians(0.04),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-        footpad,
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(1.25)),
-        motor,
-    );
-
-    assert_eq!(payload.status().ride_state().float_state_compat(), 1);
-    assert_eq!(payload.status().beep_reason().id(), 1);
-    assert_eq!(payload.footpad().state(), FloatOutBoyFootpadState::Both);
-    assert_f32_eq!(payload.setpoints().remote().angle().as_degrees(), 2.0);
-    assert_f32_eq!(payload.attitude().pitch().as_radians(), 0.04);
-    assert_f32_eq!(payload.balance_current().current().current().as_amps(), 9.5);
-    assert_f32_eq!(payload.booster_torque().torque().as_newton_meters(), 1.25);
-    assert_f32_eq!(
-        payload
-            .motor()
-            .vehicle_speed()
-            .speed()
-            .as_meters_per_second(),
-        3.4
-    );
-    assert_f32_eq!(
-        payload
-            .motor()
-            .foc_id_current()
-            .expect("FOC ID current should be measured")
-            .current()
-            .as_amps(),
-        1.5
-    );
-}
-
-#[test]
-fn package_author_builds_all_data_extension_payloads_without_raw_values() {
-    let mode2 = FloatOutBoyAllDataMode2Payload::new(
         TripDistance::new(Distance::from_meters(42.5)),
         FloatOutBoyRealtimeMotorTemperatures::new(
             MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
             MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
         ),
         None,
-    );
-    let mode3 = FloatOutBoyAllDataMode3Payload::new(
         OdometerMeters::from_meters(123_456),
         AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
         AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
         WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
         WattHoursCharged::new(Energy::from_watt_hours(18.5)),
         BatteryLevel::from_fraction(0.72),
-    );
-    let mode4 = FloatOutBoyAllDataMode4Payload::new(
         BatteryCurrent::new(Current::from_amps(1.2)),
         BatteryVoltage::new(Voltage::from_volts(82.4)),
     );
 
-    assert_f32_eq!(mode2.distance_abs().distance().as_meters(), 42.5);
+    assert_eq!(payload.ride_state().float_state_compat(), 1);
+    assert_eq!(payload.beep_reason().id(), 1);
+    assert_eq!(payload.footpad().state(), FloatOutBoyFootpadState::Both);
+    assert_f32_eq!(payload.setpoints().remote().as_degrees(), 2.0);
+    assert_f32_eq!(payload.pitch().as_radians(), 0.04);
+    assert_f32_eq!(payload.balance_current().current().as_amps(), 9.5);
+    assert_f32_eq!(payload.booster_torque().as_newton_meters(), 1.25);
+    assert_f32_eq!(payload.vehicle_speed().speed().as_meters_per_second(), 3.4);
     assert_f32_eq!(
-        mode2
+        payload
+            .foc_id_current()
+            .expect("FOC ID current should be measured")
+            .current()
+            .as_amps(),
+        1.5
+    );
+    assert_f32_eq!(payload.distance_abs().distance().as_meters(), 42.5);
+    assert_f32_eq!(
+        payload
             .temperatures()
             .mosfet()
             .temperature()
             .as_degrees_celsius(),
         44.0
     );
-    assert!(mode2.battery_temperature().is_none());
-    assert_eq!(mode3.odometer().as_meters(), 123_456);
-    assert_f32_eq!(mode3.discharged_charge().charge().as_amp_hours(), 3.2);
-    assert_f32_eq!(mode3.charged_charge().charge().as_amp_hours(), 0.8);
-    assert_f32_eq!(mode3.discharged_energy().energy().as_watt_hours(), 170.0);
-    assert_f32_eq!(mode3.charged_energy().energy().as_watt_hours(), 18.5);
-    assert_f32_eq!(mode3.battery_level().as_fraction(), 0.72);
-    assert_f32_eq!(mode4.current().current().as_amps(), 1.2);
-    assert_f32_eq!(mode4.voltage().voltage().as_volts(), 82.4);
+    assert!(payload.battery_temperature().is_none());
+    assert_eq!(payload.odometer().as_meters(), 123_456);
+    assert_f32_eq!(payload.discharged_charge().charge().as_amp_hours(), 3.2);
+    assert_f32_eq!(payload.charged_charge().charge().as_amp_hours(), 0.8);
+    assert_f32_eq!(payload.discharged_energy().energy().as_watt_hours(), 170.0);
+    assert_f32_eq!(payload.charged_energy().energy().as_watt_hours(), 18.5);
+    assert_f32_eq!(payload.battery_level().as_fraction(), 0.72);
+    assert_f32_eq!(payload.charging_current().current().as_amps(), 1.2);
+    assert_f32_eq!(payload.charging_voltage().voltage().as_volts(), 82.4);
 }
 
 #[test]
 fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
-    let ride_state = FloatOutBoyRideState::new(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-        FloatOutBoySetpointAdjustment::None,
-        FloatOutBoyStopCondition::None,
-    );
-    let footpad = FloatOutBoyFootpadSample::new(
-        Voltage::from_volts(0.60),
-        Voltage::from_volts(0.40),
-        FloatOutBoyFootpadState::Both,
-    );
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(3.0)),
-    );
-    let payload = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-            AngleRadians::from_radians(-0.5),
-            AngleRadians::from_radians(2.3),
-        ),
-        FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-        footpad,
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(4.0)),
-        FloatOutBoyAllDataMotorPayload::new(
-            BatteryVoltage::new(Voltage::from_volts(72.0)),
-            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-            VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
-            FloatOutBoyRealtimeMotorCurrents::new(
-                MotorCurrent::new(Current::from_amps(5.0)),
-                DirectionalMotorCurrent::new(Current::from_amps(5.0)),
-                FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                    Current::from_amps(5.0),
-                )),
-                BatteryCurrent::new(Current::from_amps(-2.0)),
-            ),
-            DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
-            Some(MotorCurrent::new(Current::from_amps(2.0))),
-        ),
-    );
+    let payload = sample_all_data_response_payloads();
 
     assert_eq!(
         payload.encode_base_response(1),
@@ -593,74 +486,7 @@ fn package_author_encodes_all_data_fault_response_like_float_out_boy_v1_2_1() {
 }
 
 fn sample_all_data_response_payloads() -> FloatOutBoyAllDataPayloads {
-    let ride_state = FloatOutBoyRideState::new(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-        FloatOutBoySetpointAdjustment::None,
-        FloatOutBoyStopCondition::None,
-    );
-    let footpad = FloatOutBoyFootpadSample::new(
-        Voltage::from_volts(0.60),
-        Voltage::from_volts(0.40),
-        FloatOutBoyFootpadState::Both,
-    );
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(0.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-1.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(-2.0)),
-        FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(3.0)),
-    );
-    FloatOutBoyAllDataPayloads::from_groups(
-        FloatOutBoyAllDataBasePayload::new(
-            FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(9.0))),
-            FloatOutBoyAllDataAttitude::new(
-                FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(1.2)),
-                AngleRadians::from_radians(-0.5),
-                AngleRadians::from_radians(2.3),
-            ),
-            FloatOutBoyAllDataStatus::new(ride_state, FloatOutBoyBeepReason::LowVoltage),
-            footpad,
-            setpoints,
-            FloatOutBoyRealtimeBoosterTorque::new(MotorTorque::from_newton_meters(4.0)),
-            FloatOutBoyAllDataMotorPayload::new(
-                BatteryVoltage::new(Voltage::from_volts(72.0)),
-                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-                VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
-                FloatOutBoyRealtimeMotorCurrents::new(
-                    MotorCurrent::new(Current::from_amps(5.0)),
-                    DirectionalMotorCurrent::new(Current::from_amps(5.0)),
-                    FloatOutBoyRealtimeFilteredMotorCurrent::new(DirectionalMotorCurrent::new(
-                        Current::from_amps(5.0),
-                    )),
-                    BatteryCurrent::new(Current::from_amps(-2.0)),
-                ),
-                DutyCycle::new(SignedRatio::from_ratio_const(-0.25)),
-                Some(MotorCurrent::new(Current::from_amps(2.0))),
-            ),
-        ),
-        FloatOutBoyAllDataMode2Payload::new(
-            TripDistance::new(Distance::from_meters(64.0)),
-            FloatOutBoyRealtimeMotorTemperatures::new(
-                MosfetTemperature::new(Temperature::from_degrees_celsius(44.0)),
-                MotorTemperature::new(Temperature::from_degrees_celsius(51.5)),
-            ),
-            None,
-        ),
-        FloatOutBoyAllDataMode3Payload::new(
-            OdometerMeters::from_meters(123_456),
-            AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
-            AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
-            WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
-            WattHoursCharged::new(Energy::from_watt_hours(18.5)),
-            BatteryLevel::from_fraction(0.72),
-        ),
-        FloatOutBoyAllDataMode4Payload::new(
-            BatteryCurrent::new(Current::from_amps(1.2)),
-            BatteryVoltage::new(Voltage::from_volts(82.4)),
-        ),
-    )
+    crate::package::test_support::sample_all_data_payloads()
 }
 
 #[test]

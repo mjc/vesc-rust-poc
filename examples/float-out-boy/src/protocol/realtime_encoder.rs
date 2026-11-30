@@ -1,11 +1,12 @@
-use super::packet::FloatOutBoyPacket;
+use super::all_data::push_compat_state_and_switch_bytes;
 use super::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
     FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
-    FloatOutBoyChargingState, FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeLiveValues,
-    FloatOutBoyRealtimeTail, FloatOutBoyRunState, realtime_value,
+    FloatOutBoyChargingState, FloatOutBoyPacket, FloatOutBoyRealtimeDataHeader,
+    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeTail, FloatOutBoyRunState,
+    degrees as float_out_boy_degrees, realtime_value,
 };
-use super::{FloatOutBoyMode, degrees as float_out_boy_degrees};
+use vescpkg_rs::prelude::SignedRatio;
 
 // Float Out Boy v1.2.1 `send_realtime_data` declares its fixed buffer at
 // `third_party/float-out-boy/src/main.c:1267-1269`.
@@ -24,7 +25,7 @@ pub type FloatOutBoyRealtimeDataResponse =
 #[must_use]
 pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     payloads: &FloatOutBoyAllDataPayloads,
-    remote_input: super::FloatOutBoyRealtimeRemoteInput,
+    remote_input: SignedRatio,
     atr_accel_diff: f32,
 ) -> [u8; FLOAT_OUT_BOY_GET_REALTIME_DATA_RESPONSE_LEN] {
     let mut packet = FloatOutBoyPacket::new();
@@ -39,16 +40,11 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     // `third_party/float-out-boy/src/imu.c:35-41`.
     packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
     packet.push(FloatOutBoyAppDataCommand::GetRealtimeData.id());
-    packet.push_float32_auto(payloads.balance_current().current().current().as_amps());
-    packet.push_float32_auto(float_out_boy_degrees(payloads.balance_pitch().angle()));
+    packet.push_float32_auto(payloads.balance_current().current().as_amps());
+    packet.push_float32_auto(float_out_boy_degrees(payloads.balance_pitch()));
     packet.push_float32_auto(float_out_boy_degrees(payloads.roll()));
 
-    packet.push(
-        (ride_state.float_state_compat() & 0x0f) | (ride_state.setpoint_adjustment_compat() << 4),
-    );
-    let switch_state = footpad.state().switch_compat()
-        | u8::from(matches!(ride_state.mode(), FloatOutBoyMode::HandTest)) << 3;
-    packet.push((switch_state & 0x0f) | (payloads.beep_reason().id() << 4));
+    push_compat_state_and_switch_bytes(&mut packet, payloads);
     packet.push_float32_auto(footpad.left_voltage().as_volts());
     packet.push_float32_auto(footpad.right_voltage().as_volts());
 
@@ -61,28 +57,22 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
         setpoints.remote(),
     ]
     .into_iter()
-    .map(|setpoint| setpoint.angle().as_degrees())
+    .map(vescpkg_rs::prelude::AngleDegrees::as_degrees)
     .for_each(|value| packet.push_float32_auto(value));
 
     packet.push_float32_auto(float_out_boy_degrees(payloads.pitch()));
     // Upstream reads `d->motor.filt_current`, `d->atr.accel_diff`, and
     // `d->motor.dir_current` at `third_party/float-out-boy/src/main.c:1298-1306`.
-    packet.push_float32_auto(
-        payloads
-            .filtered_motor_current()
-            .current()
-            .current()
-            .as_amps(),
-    );
+    packet.push_float32_auto(payloads.filtered_motor_current().current().as_amps());
     packet.push_float32_auto(atr_accel_diff);
     if matches!(ride_state.charging(), FloatOutBoyChargingState::Charging) {
         packet.push_float32_auto(payloads.charging_current().current().as_amps());
         packet.push_float32_auto(payloads.charging_voltage().voltage().as_volts());
     } else {
-        packet.push_float32_auto(payloads.booster_torque().torque().as_newton_meters());
+        packet.push_float32_auto(payloads.booster_torque().as_newton_meters());
         packet.push_float32_auto(payloads.directional_motor_current().current().as_amps());
     }
-    packet.push_float32_auto(remote_input.ratio().as_ratio());
+    packet.push_float32_auto(remote_input.as_ratio());
 
     packet.into_bytes()
 }

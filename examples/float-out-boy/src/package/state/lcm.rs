@@ -13,12 +13,12 @@
 )]
 
 use super::FloatOutBoyPackageState;
-use crate::domain::{
+use crate::leds::FloatOutBoyLedMode;
+use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
     FloatOutBoyRunState,
 };
-use crate::lcm::FloatOutBoyLedMode;
-use crate::wire::{FloatOutBoyPacket, degrees};
+use crate::protocol::{FloatOutBoyPacket, degrees};
 use vescpkg_rs::MotorTelemetry;
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
@@ -130,7 +130,7 @@ impl LcmState {
 
     fn poll_response(
         &mut self,
-        payloads: crate::domain::FloatOutBoyAllDataPayloads,
+        payloads: crate::protocol::FloatOutBoyAllDataPayloads,
         telemetry: &impl MotorTelemetry,
     ) -> FloatOutBoyPacket<POLL_RESPONSE_CAPACITY> {
         let mut packet = lcm_packet(FloatOutBoyAppDataCommand::LcmPoll);

@@ -1,5 +1,5 @@
 use crate::{
-    lcm::FloatOutBoyHardwareLedsConfig,
+    leds::FloatOutBoyHardwareLedsConfig,
     leds::{
         FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
         FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig, FloatOutBoyLedStripFrame,
@@ -99,7 +99,7 @@ impl FloatOutBoyInternalLedDriver {
     fn required_pulse_count(&self) -> Option<usize> {
         if !matches!(
             self.hardware.mode,
-            crate::lcm::FloatOutBoyLedMode::Internal | crate::lcm::FloatOutBoyLedMode::Both
+            crate::leds::FloatOutBoyLedMode::Internal | crate::leds::FloatOutBoyLedMode::Both
         ) {
             return None;
         }

@@ -1,8 +1,18 @@
-use super::*;
-use crate::motor_torque::{
-    REFLOAT_COMPAT_TORQUE_CONSTANT, motor_torque_constant_from_firmware_config,
+use super::super::{
+    booster::Branch,
+    loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState, PidState},
+    pid::PitchRate,
 };
-use vescpkg_rs::prelude::{AngleRadians, Rpm};
+use crate::motor_torque::{
+    MotorTorque, MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT,
+    motor_torque_constant_from_firmware_config,
+};
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use vescpkg_rs::prelude::{
+    AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, ElectricalSpeed,
+    IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
+    VescSeconds,
+};
 
 fn motor_current(current: Current) -> MotorCurrent {
     MotorCurrent::new(current)
@@ -26,8 +36,8 @@ fn electrical_speed(speed: Rpm) -> ElectricalSpeed {
     ElectricalSpeed::new(speed)
 }
 
-fn setpoint(angle: AngleDegrees) -> FloatOutBoyRealtimeRuntimeSetpoint {
-    FloatOutBoyRealtimeRuntimeSetpoint::new(angle)
+fn setpoint(angle: AngleDegrees) -> AngleDegrees {
+    angle
 }
 
 fn roll(angle: AngleRadians) -> AngleRadians {
@@ -48,16 +58,13 @@ fn base_config() -> LoopConfig {
         brkbooster_angle: AngleDegrees::from_degrees(0.0),
         brkbooster_ramp: AngleDegrees::from_degrees(0.0),
         brkbooster_current: motor_current(Current::from_amps(0.0)),
-        hertz: SampleRate::from_hertz(100.0),
     }
 }
 
 fn base_input() -> LoopInput {
     LoopInput {
         setpoint: setpoint(AngleDegrees::from_degrees(0.0)),
-        brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(
-            0.0,
-        )),
+        brake_tilt_setpoint: AngleDegrees::from_degrees(0.0),
         balance_pitch: AngleDegrees::from_degrees(0.0),
         raw_pitch: AngleDegrees::from_degrees(0.0),
         roll: roll(AngleRadians::from_radians(0.0)),
@@ -80,7 +87,7 @@ fn base_state() -> LoopState {
     LoopState {
         balance_current: motor_current(Current::from_amps(0.0)),
         booster_torque: MotorTorque::ZERO,
-        pid: PidState::source_startup(),
+        pid: PidState::default(),
         softstart_pid_limit: motor_current(Current::from_amps(100.0)),
     }
 }
@@ -110,14 +117,11 @@ fn assert_scale(actual: PidScale, expected: PidScale) {
 }
 
 fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> LoopOutput {
-    state.advance_balance_loop(config, input)
+    state.advance_balance_loop_elapsed(config, input, base_elapsed())
 }
 
 fn base_elapsed() -> VescSeconds {
-    base_config()
-        .hertz
-        .sample_period()
-        .expect("positive test rate")
+    VescSeconds::from_seconds(0.01)
 }
 
 fn alpha(cutoff_hertz: f32) -> f32 {
@@ -688,9 +692,7 @@ fn balance_loop_unit_booster_subtracts_brake_tilt_like_float_out_boy_main_loop()
         },
         LoopInput {
             setpoint: setpoint(AngleDegrees::from_degrees(5.0)),
-            brake_tilt_setpoint: FloatOutBoyRealtimeRuntimeSetpoint::new(
-                AngleDegrees::from_degrees(5.0),
-            ),
+            brake_tilt_setpoint: AngleDegrees::from_degrees(5.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1000.0)),
             motor_current: motor_current(Current::from_amps(1.0)),
             ..base_input()

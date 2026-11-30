@@ -1,9 +1,9 @@
 use crate::{
-    domain::FloatOutBoyDarkRideState,
-    lcm::FloatOutBoyHardwareLedsConfig,
+    leds::FloatOutBoyHardwareLedsConfig,
     leds::{
         FloatOutBoyLedPin, FloatOutBoyLedRenderer, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
     },
+    protocol::FloatOutBoyDarkRideState,
 };
 use vescpkg_rs::{MotorTelemetry, TimestampTicks};
 
@@ -173,7 +173,7 @@ impl FloatOutBoyPackageState {
             mode: ride_state.mode(),
             darkride: ride_state.darkride() == FloatOutBoyDarkRideState::Active,
             footpad: payloads.footpad().state(),
-            pitch_degrees: crate::wire::degrees(payloads.pitch()),
+            pitch_degrees: crate::protocol::degrees(payloads.pitch()),
             distance: telemetry.signed_trip_distance().distance().as_meters(),
             battery_level: telemetry.battery_level().as_fraction(),
             duty_cycle: payloads.duty_cycle().ratio().as_ratio(),

@@ -2,7 +2,7 @@ use core::cell::Cell;
 
 use crate::{
     FloatOutBoyRunState,
-    lcm::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
+    leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
         FloatOutBoyLedBarConfig, FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPin,
         FloatOutBoyLedPinConfig, FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig,

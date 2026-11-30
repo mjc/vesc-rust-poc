@@ -1,8 +1,7 @@
 use core::num::NonZeroU32;
 
 use crate::config::FloatOutBoyHapticConfig;
-use crate::domain::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
-use crate::motor_control::FloatOutBoyMotorControl;
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
 use vescpkg_rs::prelude::{
     AudioChannel, AudioFrequency, AudioVoltage, Ratio, SYSTEM_TICK_RATE_HZ, SampleRate, Speed,
     TimestampTicks, Voltage,
@@ -12,7 +11,7 @@ use vescpkg_rs::{
     haptic_strength_scale,
 };
 
-const TONE_LENGTH_TICKS: u32 = crate::wire::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ) / 10;
+const TONE_LENGTH_TICKS: u32 = crate::protocol::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ) / 10;
 const TONE_LENGTH: HapticBeatDuration = match HapticBeatDuration::from_ticks(TONE_LENGTH_TICKS) {
     Some(duration) => duration,
     None => panic!("VESC haptic tone length must be nonzero"),
@@ -64,7 +63,7 @@ pub(super) fn update_haptic_feedback(
     state: &mut HapticFeedbackState,
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
-    motor_control: &mut FloatOutBoyMotorControl,
+    motor_control: &mut vescpkg_rs::MotorControl,
     now: TimestampTicks,
     sample_rate: SampleRate,
 ) {

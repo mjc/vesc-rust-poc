@@ -1,6 +1,6 @@
 use super::loop_io::LoopInput;
-use crate::domain::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use vescpkg_rs::prelude::{Current, MotorCurrent, MotorCurrentLimit, VescSeconds};
 
 // C map: upstream chooses these scalar current limits and ramp values inside

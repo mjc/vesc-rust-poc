@@ -20,7 +20,7 @@ fn duty_input() -> HapticFeedbackInput {
 fn duty_pushback_starts_the_scaled_warning_tone_like_float_out_boy() {
     let firmware = FirmwareTest::new();
     let mut haptic = HapticFeedbackState::new();
-    let mut motor_control = FloatOutBoyMotorControl::new();
+    let mut motor_control = vescpkg_rs::MotorControl::new();
 
     update_haptic_feedback(
         &mut haptic,
@@ -88,7 +88,7 @@ fn warning_pattern_stops_on_the_odd_beat_and_restarts_on_the_next_even_beat() {
     let firmware = FirmwareTest::new();
     let config = FloatOutBoyConfigImage::defaults();
     let mut haptic = HapticFeedbackState::new();
-    let mut motor_control = FloatOutBoyMotorControl::new();
+    let mut motor_control = vescpkg_rs::MotorControl::new();
     for tick in [0, TONE_LENGTH_TICKS, TONE_LENGTH_TICKS * 2] {
         update_haptic_feedback(
             &mut haptic,
@@ -130,7 +130,7 @@ fn haptic_player_keeps_the_original_fixed_state_size() {
 fn fatal_alert_uses_the_error_tone_before_pushback_selection() {
     let firmware = FirmwareTest::new();
     let mut haptic = HapticFeedbackState::new();
-    let mut motor_control = FloatOutBoyMotorControl::new();
+    let mut motor_control = vescpkg_rs::MotorControl::new();
     let mut input = duty_input();
     input.fatal_error = true;
 
@@ -157,7 +157,7 @@ fn handtest_stops_an_active_haptic_tone() {
     let firmware = FirmwareTest::new();
     let config = FloatOutBoyConfigImage::defaults();
     let mut haptic = HapticFeedbackState::new();
-    let mut motor_control = FloatOutBoyMotorControl::new();
+    let mut motor_control = vescpkg_rs::MotorControl::new();
     update_haptic_feedback(
         &mut haptic,
         config.haptic(),
@@ -193,7 +193,7 @@ fn configured_current_saturation_starts_the_continuous_warning() {
         Ratio::from_ratio_const(0.8),
     ));
     let mut haptic = HapticFeedbackState::new();
-    let mut motor_control = FloatOutBoyMotorControl::new();
+    let mut motor_control = vescpkg_rs::MotorControl::new();
     let mut input = duty_input();
     input.setpoint_adjustment = FloatOutBoySetpointAdjustment::None;
     input.current_saturation = Ratio::from_ratio_const(0.81);

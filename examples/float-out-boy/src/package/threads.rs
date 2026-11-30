@@ -209,7 +209,7 @@ pub(crate) fn prepare_float_out_boy_aux_thread_tick(
     paint_leds: impl FnOnce(&crate::leds::FloatOutBoyLedRenderer),
 ) -> bool {
     let running = state.all_data_payloads().ride_state().run_state()
-        == crate::domain::FloatOutBoyRunState::Running;
+        == crate::protocol::FloatOutBoyRunState::Running;
     state.check_frequency_tracking(running, system_time_ticks);
     state.apply_pending_internal_led_refresh();
     state.render_internal_leds(telemetry, current_time, paint_leds);

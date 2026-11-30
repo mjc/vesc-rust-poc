@@ -1,29 +1,27 @@
 use super::FloatOutBoyPackageState;
 use crate::beeper::FloatOutBoyBeeperLevel;
-use crate::bms::{FloatOutBoyBmsSample, FloatOutBoyBmsTemperature};
-use crate::domain::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataAttitude, FloatOutBoyAllDataBasePayload,
-    FloatOutBoyAllDataPayloads, FloatOutBoyAllDataStatus, FloatOutBoyAppDataCommand,
-    FloatOutBoyBeepReason, FloatOutBoyChargingState, FloatOutBoyFootpadSample,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeBalanceCurrent,
-    FloatOutBoyRealtimeBalancePitch, FloatOutBoyRealtimeBoosterTorque,
-    FloatOutBoyRealtimeRuntimeSetpoint, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState,
-    FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
-};
 use crate::package::test_support::{
     FloatOutBoyConfigTestBytes, balance_filter_with_pitch, default_float_out_boy_config_bytes,
     edit_config, editable_config_from_state, sample_all_data_payloads_with_ride_state,
     tick_float_out_boy_state_and_handle_packet,
 };
+use crate::protocol::{
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
+    FloatOutBoyBeepReason, FloatOutBoyChargingState, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeRuntimeSetpoints,
+    FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyWheelSlipState,
+};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{BmsSample, BmsTemperature};
 
 use std::vec::Vec;
 
 #[test]
 fn startup_expires_disengage_epoch_one_minute_like_fixed_refloat() {
     let now = TimestampTicks::from_ticks(1_000_000);
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     state.initialize_time_epochs(now);
 
@@ -37,7 +35,7 @@ fn startup_expires_disengage_epoch_one_minute_like_fixed_refloat() {
 
 #[test]
 fn startup_epoch_also_controls_bms_connection_grace_like_refloat() {
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     enable_bms(&mut state);
     state.initialize_time_epochs(TimestampTicks::from_ticks(10_000));
 
@@ -45,7 +43,7 @@ fn startup_epoch_also_controls_bms_connection_grace_like_refloat() {
 
     assert_eq!(
         state.bms_faults_for_test(),
-        crate::bms::FloatOutBoyBmsFaults::CONNECTION
+        vescpkg_rs::BmsFaults::CONNECTION
     );
 }
 
@@ -60,7 +58,7 @@ fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
         AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -75,11 +73,11 @@ fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
 
     let payloads = state.all_data_payloads();
     assert_eq!(
-        payloads.base().status().ride_state().run_state(),
+        payloads.ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
-    assert_f32_eq!(payloads.base().attitude().roll().as_radians(), 0.25);
-    assert_f32_eq!(payloads.base().attitude().pitch().as_radians(), -0.125);
+    assert_f32_eq!(payloads.roll().as_radians(), 0.25);
+    assert_f32_eq!(payloads.pitch().as_radians(), -0.125);
 }
 
 #[test]
@@ -88,7 +86,7 @@ fn startup_ready_above_low_voltage_margin_schedules_one_long_beep_like_float_out
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(60.0)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
     telemetry.set_imu_ready(true);
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     enable_beeper(&mut state);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -123,7 +121,7 @@ fn startup_ready_below_low_voltage_margin_reports_low_battery_and_beeps_twice() 
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(58.0)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
     telemetry.set_imu_ready(true);
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     enable_beeper(&mut state);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -138,7 +136,7 @@ fn startup_ready_below_low_voltage_margin_reports_low_battery_and_beeps_twice() 
     ));
 
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::LowBattery
     );
     let changes: Vec<_> = (1..=1_500)
@@ -183,7 +181,7 @@ fn startup_ready_beep_count_truncates_and_caps_voltage_deficit_like_float_out_bo
 
 #[test]
 fn startup_balance_filter_uses_firmware_orientation_like_float_out_boy_data_init() {
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.initialize_balance_filter(ImuOrientation::from_quaternion(
         ImuQuaternion::from_components(
             ImuQuaternionW::new(0.995_004_2),
@@ -222,12 +220,7 @@ fn startup_ready_gate_does_not_engage_active_footpads_until_next_loop() {
     // `third_party/float-out-boy/src/main.c:833-852`; READY engagement cannot run
     // until the next main-loop iteration.
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Ready,
     );
 }
@@ -243,7 +236,7 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
         AngleRadians::from_radians(0.0),
     );
     let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(1.2)));
     state.balance_loop.pid.integral_torque = state
         .motor_torque_constant()
@@ -264,9 +257,9 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
         ],
     ));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().run_state(),
+        payloads.ride_state().run_state(),
         FloatOutBoyRunState::Ready
     );
     // Float Out Boy calls `reset_runtime_vars(d)` before READY at
@@ -275,8 +268,8 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     // module setpoints at `third_party/float-out-boy/src/main.c:239-244`, then
     // seeds only the board setpoint from balance pitch at
     // `third_party/float-out-boy/src/main.c:249-252`.
-    assert_f32_eq!(base.balance_current().current().current().as_amps(), 0.0);
-    assert_f32_eq!(base.booster_torque().torque().as_newton_meters(), 0.0);
+    assert_f32_eq!(payloads.balance_current().current().as_amps(), 0.0);
+    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 0.0);
     assert_eq!(
         state
             .motor_torque_constant()
@@ -289,17 +282,15 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     assert_eq!(state.balance_loop.pid.kp_accel_scale, PidScale::new(1.0));
     assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
     let expected_startup_setpoint = AngleRadians::from_radians(1.2).as_degrees();
-    assert!(
-        (base.setpoints().board().angle().as_degrees() - expected_startup_setpoint).abs() < 0.0001
-    );
+    assert!((payloads.setpoints().board().as_degrees() - expected_startup_setpoint).abs() < 0.0001);
     for setpoint in [
-        base.setpoints().atr(),
-        base.setpoints().brake_tilt(),
-        base.setpoints().torque_tilt(),
-        base.setpoints().turn_tilt(),
-        base.setpoints().remote(),
+        payloads.setpoints().atr(),
+        payloads.setpoints().brake_tilt(),
+        payloads.setpoints().torque_tilt(),
+        payloads.setpoints().turn_tilt(),
+        payloads.setpoints().remote(),
     ] {
-        assert_f32_eq!(setpoint.angle().as_degrees(), 0.0);
+        assert_f32_eq!(setpoint.as_degrees(), 0.0);
     }
 }
 
@@ -316,7 +307,7 @@ fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
             true
         ));
     });
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     assert!(state.store_serialized_config(&incoming));
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -336,12 +327,7 @@ fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
     // cannot promote STARTUP to READY in this configuration.
     assert!(editable_config_from_state(&state).metadata().disabled());
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .run_state(),
+        state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Disabled,
     );
 }
@@ -368,26 +354,8 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let upright_base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        upright_base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let mut state =
+        FloatOutBoyPackageState::new(payloads.with_balance_pitch(AngleRadians::from_radians(0.05)));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.05)));
     state.balance_loop.pid.integral_torque = state
         .motor_torque_constant()
@@ -408,28 +376,28 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
         ],
     ));
 
-    let base = state.all_data_payloads().base();
-    let ride_state = base.status().ride_state();
+    let payloads = state.all_data_payloads();
+    let ride_state = payloads.ride_state();
     // Upstream `engage(d)` calls `reset_runtime_vars(d)` before
     // `state_engage(d)` at `third_party/float-out-boy/src/main.c:263-270`, then
     // breaks out of the READY branch without running the RUNNING
     // balance-current loop.
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
-    assert_f32_eq!(base.balance_current().current().current().as_amps(), 0.0);
-    assert_f32_eq!(base.booster_torque().torque().as_newton_meters(), 0.0);
+    assert_f32_eq!(payloads.balance_current().current().as_amps(), 0.0);
+    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 0.0);
     let expected_engage_setpoint = AngleRadians::from_radians(0.05).as_degrees();
     assert_f32_eq!(
-        base.setpoints().board().angle().as_degrees(),
+        payloads.setpoints().board().as_degrees(),
         expected_engage_setpoint
     );
     for setpoint in [
-        base.setpoints().atr(),
-        base.setpoints().brake_tilt(),
-        base.setpoints().torque_tilt(),
-        base.setpoints().turn_tilt(),
-        base.setpoints().remote(),
+        payloads.setpoints().atr(),
+        payloads.setpoints().brake_tilt(),
+        payloads.setpoints().torque_tilt(),
+        payloads.setpoints().turn_tilt(),
+        payloads.setpoints().remote(),
     ] {
-        assert_f32_eq!(setpoint.angle().as_degrees(), 0.0);
+        assert_f32_eq!(setpoint.as_degrees(), 0.0);
     }
     assert_eq!(
         state
@@ -444,7 +412,7 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
     assert_eq!(state.motor_kinematics.0.average(), Rpm::ZERO);
     assert_eq!(
-        base.motor().duty_cycle(),
+        payloads.duty_cycle(),
         DutyCycle::new(SignedRatio::from_ratio_const(0.0))
     );
     assert!(!state.apply_requested_motor_current(bindings));
@@ -460,30 +428,14 @@ fn ready_normal_charging_does_not_engage_like_float_out_boy_can_engage() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let charging_state = base
-        .status()
+    let charging_state = payloads
         .ride_state()
         .with_charging(FloatOutBoyChargingState::Charging);
-    let upright_base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_radians(0.05)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        FloatOutBoyAllDataStatus::new(charging_state, base.status().beep_reason()),
-        base.footpad(),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_ride_state(charging_state),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        upright_base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -516,7 +468,7 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
         )
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
     let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -530,25 +482,30 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
         ],
     ));
 
-    let motor = state.all_data_payloads().base().motor();
+    let payloads = state.all_data_payloads();
     assert_f32_eq!(
-        motor.electrical_speed().rpm().as_revolutions_per_minute(),
+        payloads
+            .electrical_speed()
+            .rpm()
+            .as_revolutions_per_minute(),
         1234.0
     );
-    assert_f32_eq!(motor.vehicle_speed().speed().as_meters_per_second(), 5.5);
-    assert_f32_eq!(motor.motor_current().current().as_amps(), 12.25);
-    assert_f32_eq!(motor.directional_motor_current().current().as_amps(), -6.75,);
+    assert_f32_eq!(payloads.vehicle_speed().speed().as_meters_per_second(), 5.5);
+    assert_f32_eq!(payloads.motor_current().current().as_amps(), 12.25);
+    assert_f32_eq!(
+        payloads.directional_motor_current().current().as_amps(),
+        -6.75
+    );
     let normalized_frequency = 5.0 / 500.0;
     let k = vescpkg_rs::tan(core::f32::consts::PI * normalized_frequency);
     let first_filtered_sample = -6.75 * k * k / (1.0 + k / 0.707 + k * k);
     assert!(
-        (motor.filtered_motor_current().current().current().as_amps() - first_filtered_sample)
-            .abs()
+        (payloads.filtered_motor_current().current().as_amps() - first_filtered_sample).abs()
             < 0.0001
     );
     let alpha = vescpkg_rs::ema_alpha(Frequency::from_hertz(1.0), SampleRate::from_hertz(500.0));
-    assert_f32_eq!(motor.battery_current().current().as_amps(), 4.0 * alpha);
-    assert_f32_eq!(motor.duty_cycle().ratio().as_ratio(), 0.375 * alpha);
+    assert_f32_eq!(payloads.battery_current().current().as_amps(), 4.0 * alpha);
+    assert_f32_eq!(payloads.duty_cycle().ratio().as_ratio(), 0.375 * alpha);
 }
 
 #[test]
@@ -559,7 +516,7 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
     let telemetry =
         FirmwareTest::new().with_d_axis_current(Some(DCurrent::new(Current::from_amps(-4.0))));
     let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.refresh_runtime_state(telemetry.telemetry(), imu, now);
 
     let mut packet = Vec::new();
@@ -580,9 +537,9 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
         ],
     ));
 
-    let motor = state.all_data_payloads().base().motor();
+    let payloads = state.all_data_payloads();
     assert_f32_eq!(
-        motor
+        payloads
             .foc_id_current()
             .expect("measured Id current")
             .current()
@@ -602,32 +559,17 @@ fn running_runtime_fixture() -> (TimestampTicks, FirmwareTest, FloatOutBoyPackag
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let setpoint = FloatOutBoyRealtimeRuntimeSetpoint::new(AngleDegrees::from_degrees(1.0));
+    let setpoint = AngleDegrees::from_degrees(1.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let base = FloatOutBoyAllDataBasePayload::new(
-        FloatOutBoyRealtimeBalanceCurrent::new(MotorCurrent::new(Current::from_amps(4.75))),
-        FloatOutBoyAllDataAttitude::new(
-            FloatOutBoyRealtimeBalancePitch::new(AngleRadians::from_degrees(1.0)),
-            base.attitude().roll(),
-            base.attitude().pitch(),
-        ),
-        base.status(),
-        base.footpad(),
-        setpoints,
-        FloatOutBoyRealtimeBoosterTorque::new(
-            crate::motor_torque::MotorTorque::from_newton_meters(0.0),
-        ),
-        base.motor(),
+    let mut state = FloatOutBoyPackageState::new(
+        payloads
+            .with_balance_current(MotorCurrent::new(Current::from_amps(4.75)))
+            .with_balance_pitch(AngleRadians::from_degrees(1.0))
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(1.0)));
 
     (now, telemetry, state)
@@ -640,22 +582,11 @@ fn ready_bms_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        base.status(),
-        FloatOutBoyFootpadSample::new(Voltage::ZERO, Voltage::ZERO, FloatOutBoyFootpadState::None),
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
+    let state = FloatOutBoyPackageState::new(payloads.with_footpad(FloatOutBoyFootpadSample::new(
+        Voltage::ZERO,
+        Voltage::ZERO,
+        FloatOutBoyFootpadState::None,
+    )));
 
     (telemetry, state)
 }
@@ -698,12 +629,7 @@ fn running_enters_reverse_stop_from_reverse_distance_like_refloat() {
     // Refloat starts reverse-stop after more than two approximate motor steps
     // of reverse travel.
     assert_eq!(
-        state
-            .all_data_payloads
-            .base()
-            .status()
-            .ride_state()
-            .setpoint_adjustment(),
+        state.all_data_payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::ReverseStop,
     );
 }
@@ -742,12 +668,7 @@ fn reverse_erpm_without_distance_does_not_enter_refloat_reverse_stop() {
     ));
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .setpoint_adjustment(),
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None,
     );
 }
@@ -775,22 +696,7 @@ fn running_protective_pushback_fixture(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let base = payloads.base();
-    let motor = base.motor();
-    let motor = crate::domain::FloatOutBoyAllDataMotorPayload::new(
-        motor.battery_voltage(),
-        motor.electrical_speed(),
-        motor.vehicle_speed(),
-        motor.currents(),
-        duty_cycle,
-        motor.foc_id_current(),
-    );
-    let status = FloatOutBoyAllDataStatus::new(
-        base.status()
-            .ride_state()
-            .with_setpoint_adjustment(adjustment),
-        base.status().beep_reason(),
-    );
+    let ride_state = payloads.ride_state().with_setpoint_adjustment(adjustment);
     let board_setpoint = match adjustment {
         FloatOutBoySetpointAdjustment::Centering => AngleDegrees::from_degrees(1.0),
         FloatOutBoySetpointAdjustment::PushbackDuty => AngleDegrees::from_degrees(5.0),
@@ -804,24 +710,13 @@ fn running_protective_pushback_fixture(
     } else {
         board_setpoint
     };
-    let setpoints = base
-        .setpoints()
-        .with_board(FloatOutBoyRealtimeRuntimeSetpoint::new(board_setpoint));
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        status,
-        base.footpad(),
-        setpoints,
-        base.booster_torque(),
-        motor,
+    let setpoints = payloads.setpoints().with_board(board_setpoint);
+    let state = FloatOutBoyPackageState::new(
+        payloads
+            .with_ride_state(ride_state)
+            .with_setpoints(setpoints)
+            .with_duty_cycle(duty_cycle),
     );
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    ));
 
     (app_data, telemetry, state)
 }
@@ -860,9 +755,7 @@ fn running_input_tilt_ramps_remote_and_board_setpoints_like_float_out_boy() {
     );
     state
         .remote_control
-        .set_input(crate::domain::FloatOutBoyRealtimeRemoteInput::new(
-            SignedRatio::from_ratio_const(0.5),
-        ));
+        .set_input(SignedRatio::from_ratio_const(0.5));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyConfigImage::INPUT_TILT_ANGLE_LIMIT_FIELD,
@@ -875,8 +768,8 @@ fn running_input_tilt_ramps_remote_and_board_setpoints_like_float_out_boy() {
     let setpoints = state.all_data_payloads().setpoints();
     // Pinned Refloat SmoothSetpoint first step at 500 Hz for a five-degree target.
     let expected = 0.000_089_363_82;
-    let remote = setpoints.remote().angle().as_degrees();
-    let board = setpoints.board().angle().as_degrees();
+    let remote = setpoints.remote().as_degrees();
+    let board = setpoints.board().as_degrees();
     assert!((remote - expected).abs() < 0.000_001, "remote={remote}");
     assert!((board - expected).abs() < 0.000_001, "board={board}");
 }
@@ -895,7 +788,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
             JoystickY::new(SignedRatio::from_ratio_const(uart)),
             RemoteAge::new(VescSeconds::from_seconds(0.4999)),
         );
-        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
             assert!(config.set(
                 crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
@@ -913,7 +806,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
 
-        let actual = state.remote_control.input().ratio().as_ratio();
+        let actual = state.remote_control.input().as_ratio();
         assert!(
             (actual - expected).abs() < 0.000_001,
             "remote_type={remote_type}, actual={actual}"
@@ -930,7 +823,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
             JoystickY::new(SignedRatio::from_ratio_const(0.8)),
             RemoteAge::new(VescSeconds::from_seconds(0.5)),
         );
-        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
             assert!(config.set(
                 crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
@@ -940,7 +833,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
 
-        assert!(state.remote_control.input().ratio().as_ratio().abs() < f32::EPSILON);
+        assert!(state.remote_control.input().as_ratio().abs() < f32::EPSILON);
     }
 }
 
@@ -950,7 +843,7 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         let firmware = FirmwareTest::new();
         firmware.set_remote_supported(remote_type != 1);
         firmware.set_ppm_available(remote_type != 2);
-        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
             assert!(config.set(
                 crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
@@ -960,7 +853,7 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
 
         state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
 
-        assert_f32_eq!(state.remote_control.input().ratio().as_ratio(), 0.0);
+        assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     }
 }
 
@@ -1008,12 +901,7 @@ fn running_nose_angling_changes_the_production_setpoint_like_float_out_boy() {
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
     let expected = 100.0 / crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE.as_hertz();
-    let board = state
-        .all_data_payloads()
-        .setpoints()
-        .board()
-        .angle()
-        .as_degrees();
+    let board = state.all_data_payloads().setpoints().board().as_degrees();
     assert!((board - expected).abs() < 0.000_001, "board={board}");
 }
 
@@ -1079,8 +967,8 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
     let setpoints = state.all_data_payloads().setpoints();
-    assert!(setpoints.torque_tilt().angle().is_positive());
-    assert!(setpoints.atr().angle().is_negative());
+    assert!(setpoints.torque_tilt().is_positive());
+    assert!(setpoints.atr().is_negative());
 }
 
 fn set_protective_ride_state(
@@ -1090,8 +978,7 @@ fn set_protective_ride_state(
     wheelslip: FloatOutBoyWheelSlipState,
 ) {
     let payloads = state.all_data_payloads();
-    let base = payloads.base();
-    let previous = base.status().ride_state();
+    let previous = payloads.ride_state();
     let ride_state = FloatOutBoyRideState::new(
         previous.run_state(),
         mode,
@@ -1101,26 +988,16 @@ fn set_protective_ride_state(
     .with_charging(previous.charging())
     .with_wheelslip(wheelslip)
     .with_darkride(previous.darkride());
-    let footpad = if matches!(mode, FloatOutBoyMode::Flywheel) {
-        FloatOutBoyFootpadSample::new(Voltage::ZERO, Voltage::ZERO, FloatOutBoyFootpadState::None)
+    let payloads = payloads.with_ride_state(ride_state);
+    state.all_data_payloads = if matches!(mode, FloatOutBoyMode::Flywheel) {
+        payloads.with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::ZERO,
+            Voltage::ZERO,
+            FloatOutBoyFootpadState::None,
+        ))
     } else {
-        base.footpad()
+        payloads
     };
-    let base = FloatOutBoyAllDataBasePayload::new(
-        base.balance_current(),
-        base.attitude(),
-        FloatOutBoyAllDataStatus::new(ride_state, base.status().beep_reason()),
-        footpad,
-        base.setpoints(),
-        base.booster_torque(),
-        base.motor(),
-    );
-    state.all_data_payloads = FloatOutBoyAllDataPayloads::from_groups(
-        base,
-        payloads.mode2(),
-        payloads.mode3(),
-        payloads.mode4(),
-    );
 }
 
 fn settle_motor_acceleration(state: &mut FloatOutBoyPackageState, motor_erpm: Rpm) {
@@ -1204,10 +1081,10 @@ fn running_temperature_warning_uses_float_out_boy_margin_priority_and_long_alert
 
         tick_running_protective_pushback(&mut state, &telemetry, app_data);
 
-        let base = state.all_data_payloads().base();
-        assert_eq!(base.status().beep_reason(), expected_reason);
+        let payloads = state.all_data_payloads();
+        assert_eq!(payloads.beep_reason(), expected_reason);
         assert_eq!(
-            base.status().ride_state().setpoint_adjustment(),
+            payloads.ride_state().setpoint_adjustment(),
             FloatOutBoySetpointAdjustment::None
         );
         assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
@@ -1218,12 +1095,12 @@ fn record_bms_sample(
     state: &mut FloatOutBoyPackageState,
     cell_low_voltage: Voltage,
     cell_high_voltage: Voltage,
-    cell_low_temperature: FloatOutBoyBmsTemperature,
-    cell_high_temperature: FloatOutBoyBmsTemperature,
-    bms_high_temperature: FloatOutBoyBmsTemperature,
+    cell_low_temperature: BmsTemperature,
+    cell_high_temperature: BmsTemperature,
+    bms_high_temperature: BmsTemperature,
     message_age: VescSeconds,
 ) {
-    state.record_bms_sample(FloatOutBoyBmsSample::new(
+    state.record_bms_sample(BmsSample::new(
         cell_low_voltage,
         cell_high_voltage,
         cell_low_temperature,
@@ -1255,13 +1132,13 @@ fn running_enters_duty_pushback_above_configured_threshold_like_float_out_boy() 
 
     // Default Float Out Boy duty pushback targets 5 degrees above 0.80 duty and
     // moves by `duty_pushback_speed / hertz` each loop.
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackDuty,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         state.runtime_duty_pushback_step(),
     );
 }
@@ -1276,19 +1153,16 @@ fn running_enters_pack_low_voltage_pushback_below_sag_allowance_like_float_out_b
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackLowVoltage
     );
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         AngleDegrees::from_degrees(10.0)
     );
-    assert_eq!(
-        base.status().beep_reason(),
-        FloatOutBoyBeepReason::LowVoltage
-    );
+    assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::LowVoltage);
 }
 
 #[test]
@@ -1307,14 +1181,14 @@ fn running_enters_speed_pushback_above_configured_threshold_like_float_out_boy()
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackSpeed
     );
-    assert_eq!(base.status().beep_reason(), FloatOutBoyBeepReason::Speed);
+    assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::Speed);
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         state.runtime_duty_pushback_step()
     );
 }
@@ -1341,12 +1215,7 @@ fn running_pack_low_voltage_sag_boundaries_match_float_out_boy() {
         tick_running_protective_pushback(&mut state, &telemetry, now);
 
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .setpoint_adjustment(),
+            state.all_data_payloads().ride_state().setpoint_adjustment(),
             expected,
             "volts={volts}, amps={amps}"
         );
@@ -1366,12 +1235,12 @@ fn running_pack_sag_clears_existing_low_voltage_pushback_like_float_out_boy() {
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None
     );
-    assert_eq!(base.setpoints().board().angle(), AngleDegrees::ZERO);
+    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
 }
 
 #[test]
@@ -1401,14 +1270,14 @@ fn running_speed_pushback_boundaries_direction_and_disable_match_float_out_boy()
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
 
-        let base = state.all_data_payloads().base();
+        let payloads = state.all_data_payloads();
         assert_eq!(
-            base.status().ride_state().setpoint_adjustment(),
+            payloads.ride_state().setpoint_adjustment(),
             expected,
             "threshold={threshold}, speed={speed}"
         );
         assert_eq!(
-            base.setpoints().board().angle(),
+            payloads.setpoints().board(),
             state.runtime_duty_pushback_step() * expected_angle,
             "threshold={threshold}, speed={speed}"
         );
@@ -1452,12 +1321,7 @@ fn running_protective_priority_is_duty_then_pack_voltage_then_speed_like_float_o
         tick_running_protective_pushback(&mut state, &telemetry, now);
 
         assert_eq!(
-            state
-                .all_data_payloads()
-                .base()
-                .status()
-                .ride_state()
-                .setpoint_adjustment(),
+            state.all_data_payloads().ride_state().setpoint_adjustment(),
             expected,
             "duty={duty}, voltage={voltage}"
         );
@@ -1481,12 +1345,7 @@ fn running_non_finite_speed_and_sag_current_fail_without_pushback_or_panic() {
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .setpoint_adjustment(),
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None
     );
 }
@@ -1514,8 +1373,8 @@ fn upright_wheelslip_after_darkride_keeps_freewheeling_like_refloat_main() {
     // resets the balance current EMA to zero until acceleration slows.
     assert!(state.traction_control);
     assert_eq!(
-        state.all_data_payloads().base().balance_current().current(),
-        MotorCurrent::new(Current::ZERO)
+        state.all_data_payloads().balance_current().current(),
+        Current::ZERO
     );
 }
 
@@ -1543,16 +1402,11 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
     assert_eq!(state.wheelslip_ticks.started(), now);
     assert!(!state.traction_control);
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .wheelslip(),
+        state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
     );
     assert_eq!(
-        state.all_data_payloads().base().setpoints().board().angle(),
+        state.all_data_payloads().setpoints().board(),
         AngleDegrees::ZERO
     );
 }
@@ -1576,23 +1430,13 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
 
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_000));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .wheelslip(),
+        state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
     );
 
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_001));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .wheelslip(),
+        state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::None
     );
     drop(telemetry);
@@ -1614,12 +1458,7 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
 
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_001));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .wheelslip(),
+        state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
     );
 }
@@ -1672,7 +1511,7 @@ fn running_duty_pushback_uses_negative_target_for_reverse_erpm_like_float_out_bo
     ));
 
     assert_eq!(
-        state.all_data_payloads().base().setpoints().board().angle(),
+        state.all_data_payloads().setpoints().board(),
         -state.runtime_duty_pushback_step(),
     );
 }
@@ -1697,12 +1536,12 @@ fn running_duty_at_threshold_does_not_push_back_like_float_out_boy() {
         ],
     ));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None,
     );
-    assert_eq!(base.setpoints().board().angle(), AngleDegrees::ZERO);
+    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
 }
 
 #[test]
@@ -1725,13 +1564,13 @@ fn running_duty_pushback_clears_below_threshold_like_float_out_boy() {
         ],
     ));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         AngleDegrees::from_degrees(5.0) - state.runtime_tiltback_return_step(),
     );
 }
@@ -1756,14 +1595,14 @@ fn running_enters_high_voltage_pushback_one_volt_above_threshold_like_float_out_
         ],
     ));
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
-        AngleDegrees::from_degrees(8.0),
+        payloads.setpoints().board(),
+        AngleDegrees::from_degrees(8.0)
     );
 }
 
@@ -1782,26 +1621,26 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
         &mut state,
         Voltage::from_volts(4.0),
         Voltage::from_volts(4.4),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::ZERO,
     );
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
-        AngleDegrees::from_degrees(8.0),
+        payloads.setpoints().board(),
+        AngleDegrees::from_degrees(8.0)
     );
     assert_eq!(
-        base.status().beep_reason(),
+        payloads.beep_reason(),
         FloatOutBoyBeepReason::CellHighVoltage
     );
     assert_eq!(
@@ -1825,9 +1664,9 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
         &mut state,
         Voltage::from_volts(4.0),
         Voltage::from_volts(4.1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
@@ -1836,19 +1675,16 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackError,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
-        AngleDegrees::from_degrees(8.0),
+        payloads.setpoints().board(),
+        AngleDegrees::from_degrees(8.0)
     );
-    assert_eq!(
-        base.status().beep_reason(),
-        FloatOutBoyBeepReason::BmsConnection
-    );
+    assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::BmsConnection);
     assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
 }
 
@@ -1856,21 +1692,21 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
 fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
     let cases = [
         (
-            FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(46),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+            BmsTemperature::from_degrees_celsius(20),
+            BmsTemperature::from_degrees_celsius(46),
+            BmsTemperature::from_degrees_celsius(35),
             FloatOutBoyBeepReason::CellOverTemperature,
         ),
         (
-            FloatOutBoyBmsTemperature::from_degrees_celsius(-1),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+            BmsTemperature::from_degrees_celsius(-1),
+            BmsTemperature::from_degrees_celsius(30),
+            BmsTemperature::from_degrees_celsius(35),
             FloatOutBoyBeepReason::CellUnderTemperature,
         ),
         (
-            FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-            FloatOutBoyBmsTemperature::from_degrees_celsius(61),
+            BmsTemperature::from_degrees_celsius(20),
+            BmsTemperature::from_degrees_celsius(30),
+            BmsTemperature::from_degrees_celsius(61),
             FloatOutBoyBeepReason::BmsOverTemperature,
         ),
     ];
@@ -1898,16 +1734,16 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
 
-        let base = state.all_data_payloads().base();
+        let payloads = state.all_data_payloads();
         assert_eq!(
-            base.status().ride_state().setpoint_adjustment(),
+            payloads.ride_state().setpoint_adjustment(),
             FloatOutBoySetpointAdjustment::PushbackTemperature,
         );
         assert_eq!(
-            base.setpoints().board().angle(),
+            payloads.setpoints().board(),
             AngleDegrees::from_degrees(10.0),
         );
-        assert_eq!(base.status().beep_reason(), expected_reason);
+        assert_eq!(payloads.beep_reason(), expected_reason);
         assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
     }
 }
@@ -1926,9 +1762,9 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
         &mut state,
         Voltage::from_volts(2.6),
         Voltage::from_volts(2.7),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::ZERO,
     );
     let now = TimestampTicks::from_ticks(0);
@@ -1936,17 +1772,17 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackLowVoltage,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         AngleDegrees::from_degrees(10.0),
     );
     assert_eq!(
-        base.status().beep_reason(),
+        payloads.beep_reason(),
         FloatOutBoyBeepReason::CellLowVoltage
     );
     assert_eq!(first_beeper_high_tick(&mut state, 12), Some(12));
@@ -1960,9 +1796,9 @@ fn ready_bms_connection_alert_uses_strict_fifteen_second_timer_like_float_out_bo
         &mut state,
         Voltage::from_volts(4.0),
         Voltage::from_volts(4.1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
@@ -1970,13 +1806,13 @@ fn ready_bms_connection_alert_uses_strict_fifteen_second_timer_like_float_out_bo
 
     state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_000));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
     );
 
     state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
     );
 }
@@ -1994,9 +1830,9 @@ fn ready_bms_connection_alert_schedules_four_short_beeps_like_float_out_boy() {
         &mut state,
         Voltage::from_volts(4.0),
         Voltage::from_volts(4.1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
@@ -2023,9 +1859,9 @@ fn ready_bms_cell_balance_alert_requires_disengage_and_alert_delays_like_float_o
         &mut state,
         Voltage::from_volts(3.8),
         Voltage::from_volts(4.1),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(20),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(30),
-        FloatOutBoyBmsTemperature::from_degrees_celsius(35),
+        BmsTemperature::from_degrees_celsius(20),
+        BmsTemperature::from_degrees_celsius(30),
+        BmsTemperature::from_degrees_celsius(35),
         VescSeconds::ZERO,
     );
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
@@ -2035,13 +1871,13 @@ fn ready_bms_cell_balance_alert_requires_disengage_and_alert_delays_like_float_o
 
     state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_000));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
     );
 
     state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
     );
 }
@@ -2054,31 +1890,31 @@ fn ready_idle_nag_waits_for_stable_voltage_and_beeps_every_minute_like_float_out
 
     state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_000_000));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
     state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_600_000));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
     state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_600_001));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
     state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(19_200_001));
     assert_ne!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
     state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(19_200_002));
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
     assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
@@ -2095,27 +1931,17 @@ fn running_high_voltage_pushback_uses_strict_half_second_delay_like_float_out_bo
 
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(5_000));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .setpoint_adjustment(),
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None,
     );
     assert_eq!(
-        state.all_data_payloads().base().status().beep_reason(),
+        state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::HighVoltage,
     );
 
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(5_001));
     assert_eq!(
-        state
-            .all_data_payloads()
-            .base()
-            .status()
-            .ride_state()
-            .setpoint_adjustment(),
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
     );
 }
@@ -2179,7 +2005,7 @@ fn running_high_voltage_pushback_uses_negative_target_for_reverse_erpm_like_floa
     tick_running_protective_pushback(&mut state, &telemetry, app_data);
 
     assert_eq!(
-        state.all_data_payloads().base().setpoints().board().angle(),
+        state.all_data_payloads().setpoints().board(),
         AngleDegrees::from_degrees(-8.0),
     );
 }
@@ -2195,13 +2021,13 @@ fn running_duty_pushback_precedes_high_voltage_like_float_out_boy() {
 
     tick_running_protective_pushback(&mut state, &telemetry, app_data);
 
-    let base = state.all_data_payloads().base();
+    let payloads = state.all_data_payloads();
     assert_eq!(
-        base.status().ride_state().setpoint_adjustment(),
+        payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackDuty,
     );
     assert_eq!(
-        base.setpoints().board().angle(),
+        payloads.setpoints().board(),
         state.runtime_duty_pushback_step(),
     );
 }
@@ -2228,7 +2054,7 @@ fn running_runtime_requests_balance_current_like_float_out_boy_loop() {
     // via `motor_control_request_current` at `third_party/float-out-boy/src/main.c:949-956`.
     assert_eq!(
         telemetry.commanded_current(),
-        state.all_data_payloads().base().balance_current().current()
+        state.all_data_payloads().balance_current()
     );
 }
 
@@ -2264,6 +2090,6 @@ fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
     assert_eq!(telemetry.duty_command_count(), 0);
     assert_eq!(
         telemetry.commanded_current(),
-        state.all_data_payloads().base().balance_current().current()
+        state.all_data_payloads().balance_current()
     );
 }

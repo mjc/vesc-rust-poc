@@ -15,7 +15,7 @@ fn fault_response_reports_its_wire_length() {
 #[test]
 fn telemetry_snapshot_updates_typed_ride_state_directly() {
     let ride_state = FloatOutBoyRideState::default().with_run_state(FloatOutBoyRunState::Ready);
-    let payloads = FloatOutBoyAllDataPayloads::source_startup().with_ride_state(ride_state);
+    let payloads = FloatOutBoyAllDataPayloads::default().with_ride_state(ride_state);
 
     assert_eq!(payloads.ride_state(), ride_state);
 }

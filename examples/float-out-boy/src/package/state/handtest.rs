@@ -2,8 +2,8 @@ use super::FloatOutBoyPackageState;
 #[cfg(test)]
 use super::float_out_boy_command_payload;
 #[cfg(test)]
-use crate::domain::FloatOutBoyAppDataCommand;
-use crate::domain::{FloatOutBoyMode, FloatOutBoyRunState};
+use crate::protocol::FloatOutBoyAppDataCommand;
+use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 
 impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::{FloatOutBoyChargingState, FloatOutBoyDarkRideState};
+use crate::protocol::{FloatOutBoyChargingState, FloatOutBoyDarkRideState};
 
 fn running_normal() -> FloatOutBoyRideState {
     FloatOutBoyRideState::new(
