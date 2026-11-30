@@ -37,7 +37,7 @@ fn handtest_request_selects_mode_only_while_ready_like_float_out_boy() {
     ] {
         let mut state =
             FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(run_state, mode));
-        FloatOutBoyHandtestRequest::Enable.apply_to(&mut state);
+        assert!(!state.apply_handtest_request(true));
         assert_eq!(
             state
                 .all_data_payloads()

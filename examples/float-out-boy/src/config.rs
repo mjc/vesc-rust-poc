@@ -180,10 +180,6 @@ impl FloatOutBoyConfigImage {
         self.0.as_bytes()
     }
 
-    pub(crate) fn reset_tune_defaults(&mut self) {
-        reset_tune_defaults(self.0.as_mut_bytes());
-    }
-
     pub(crate) fn copy_from_bytes(&mut self, bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
         self.0.as_mut_bytes().copy_from_slice(bytes);
     }

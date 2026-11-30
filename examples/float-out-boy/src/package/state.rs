@@ -18,8 +18,10 @@ use crate::domain::{
 };
 use crate::motor_control::FloatOutBoyMotorControl;
 use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
+use vescpkg_rs::prelude::AdcVoltage;
+#[cfg(test)]
+use vescpkg_rs::prelude::FirmwareVersion;
 use vescpkg_rs::prelude::OdometerMeters;
-use vescpkg_rs::prelude::{AdcVoltage, FirmwareVersion};
 use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, BatteryVoltage, Current, MosfetTemperature, MotorCurrent,
     MotorTemperature, Ratio, Rpm, TimestampTicks,
@@ -70,11 +72,32 @@ mod tuning_tests;
 
 use alert_tracker::AlertTrackerState;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
+#[cfg(test)]
+pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
 pub(in crate::package) use config_storage::{
-    FirmwareImuMigration, FloatOutBoyConfigLoadOutcome, migrate_legacy_firmware_imu_settings,
+    FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
     store_persisted_config,
 };
-pub(in crate::package) use config_storage::{FloatOutBoyPersistedConfig, load_persisted_config};
+
+#[cfg(test)]
+type TestConfigLoadOutcome = FloatOutBoyConfigLoadOutcome;
+#[cfg(not(test))]
+type TestConfigLoadOutcome = ();
+
+#[cfg(test)]
+type TestFirmwareImuMigration = FirmwareImuMigration;
+#[cfg(not(test))]
+type TestFirmwareImuMigration = ();
+
+#[cfg(test)]
+type TestAuxBackupFailures = u32;
+#[cfg(not(test))]
+type TestAuxBackupFailures = ();
+
+#[cfg(test)]
+type TestFirmwareVersion = Option<FirmwareVersion>;
+#[cfg(not(test))]
+type TestFirmwareVersion = ();
 use data_recorder::DataRecorderState;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
@@ -112,13 +135,6 @@ fn float_out_boy_command_payload(
         FloatOutBoyAppDataCommand,
     >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
     (actual == command).then_some(payload)
-}
-
-const fn float_out_boy_source_noop(command: FloatOutBoyAppDataCommand) -> bool {
-    matches!(
-        command,
-        FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment
-    )
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -203,11 +219,11 @@ impl ImuTimeoutTracker {
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
-    config_load_outcome: FloatOutBoyConfigLoadOutcome,
+    config_load_outcome: TestConfigLoadOutcome,
     deferred_config_persistence: DeferredConfigPersistence,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
-    firmware_imu_migration: FirmwareImuMigration,
+    firmware_imu_migration: TestFirmwareImuMigration,
     data_recorder: DataRecorderState,
     alert_tracker: AlertTrackerState,
     lcm: LcmState,
@@ -238,7 +254,7 @@ pub struct FloatOutBoyPackageState {
     charging_ticks: WrappingTimer,
     engage_ticks: WrappingTimer,
     disengage_ticks: WrappingTimer,
-    idle_ticks: WrappingTimer,
+    pub(in crate::package) idle_ticks: WrappingTimer,
     nag_ticks: WrappingTimer,
     idle_voltage: BatteryVoltage,
     fault_switch_ticks: WrappingTimer,
@@ -253,12 +269,12 @@ pub struct FloatOutBoyPackageState {
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_odometer: OdometerMeters,
-    aux_backup_failures: u32,
+    aux_backup_failures: TestAuxBackupFailures,
     aux_motor_config_refresh_ticks: WrappingTimer,
     internal_leds: Option<InternalLedRuntime>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
-    firmware_version: Option<FirmwareVersion>,
+    firmware_version: TestFirmwareVersion,
 }
 
 impl FloatOutBoyPackageState {
@@ -421,7 +437,10 @@ impl FloatOutBoyPackageState {
         if stored {
             self.aux_odometer = odometer;
         } else {
-            self.aux_backup_failures = self.aux_backup_failures.saturating_add(1);
+            #[cfg(test)]
+            {
+                self.aux_backup_failures = self.aux_backup_failures.saturating_add(1);
+            }
         }
     }
 
@@ -435,7 +454,7 @@ impl FloatOutBoyPackageState {
         config: MotorConfigSnapshot,
         now: TimestampTicks,
     ) {
-        motor_runtime::apply_motor_config(self, config);
+        self.motor_config = config;
         self.aux_motor_config_refresh_ticks.restart(now);
     }
 
@@ -444,6 +463,7 @@ impl FloatOutBoyPackageState {
         self.aux_backup_failures
     }
 
+    #[cfg(test)]
     pub(crate) fn record_firmware_version(&mut self, version: FirmwareVersion) {
         self.firmware_version = Some(version);
     }
@@ -674,7 +694,7 @@ impl FloatOutBoyPackageState {
                 self.frequency_trackers.imu.filter_frequency(),
             ),
         );
-        self.initialize_data_recorder_sample_rate(imu_frequency);
+        self.configure_data_recorder_sample_rate(imu_frequency);
     }
 
     pub(crate) fn recalibrate_imu_frequency(
@@ -703,7 +723,7 @@ impl FloatOutBoyPackageState {
             self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
                 frequency_tracker::balance_filter_accel_smoothing(frequency),
             );
-            self.refresh_data_recorder_sample_rate(frequency);
+            self.configure_data_recorder_sample_rate(frequency);
         }
     }
 
@@ -787,7 +807,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
-        self.retry_failed_config_persistence_after_ride();
+        self.deferred_config_persistence.retry_failed();
         self.disengage_ticks.restart(now);
         self.refresh_idle_epoch(now);
     }
@@ -799,16 +819,6 @@ impl FloatOutBoyPackageState {
         self.disengage_ticks.expire_whole_seconds(now, 60);
         self.idle_ticks.restart(now);
         self.bms.initialize_start_epoch(now);
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_idle_epoch_for_test(&mut self, now: TimestampTicks) {
-        self.idle_ticks.restart(now);
-    }
-
-    #[cfg(test)]
-    pub(super) const fn idle_epoch_for_test(&self) -> TimestampTicks {
-        self.idle_ticks.started()
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -942,7 +952,7 @@ impl FloatOutBoyPackageState {
         // their independent stack use inside VESC's fixed thread working area.
         self.refresh_config_runtime_state();
         self.refresh_motor_runtime_state_elapsed(telemetry, elapsed);
-        self.refresh_haptic_runtime_state(motor, system_time_ticks);
+        self.refresh_haptic_runtime_state(system_time_ticks);
         self.alert_tracker.update(
             telemetry.firmware_fault(),
             system_time_ticks,
@@ -1015,15 +1025,8 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn refresh_haptic_runtime_state(
-        &mut self,
-        motor: &impl MotorOutput,
-        system_time_ticks: TimestampTicks,
-    ) {
-        let config = self.serialized_config;
+    pub(super) fn current_saturations(&self) -> (Ratio, Ratio) {
         let payloads = self.all_data_payloads;
-        let ride_state = payloads.ride_state();
         let motor_config = self.motor_config;
         let filtered_current = payloads.filtered_motor_current().current().current();
         let motor_limit = motor_config
@@ -1037,6 +1040,15 @@ impl FloatOutBoyPackageState {
             .for_current(battery_current);
         let battery_saturation =
             vescpkg_rs::current_limit_saturation(battery_current, battery_limit.current());
+        (motor_saturation, battery_saturation)
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn refresh_haptic_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
+        let config = self.serialized_config;
+        let payloads = self.all_data_payloads;
+        let ride_state = payloads.ride_state();
+        let (motor_saturation, battery_saturation) = self.current_saturations();
         let duty_solid_threshold = Ratio::clamped(
             self.runtime_duty_pushback_threshold().as_ratio()
                 + config.haptic().duty_solid_offset().as_ratio(),
@@ -1054,7 +1066,6 @@ impl FloatOutBoyPackageState {
                 current_saturation: motor_saturation.max(battery_saturation),
                 fatal_error: self.alert_tracker.fatal_error(),
             },
-            motor,
             &mut self.motor_control,
             system_time_ticks,
             self.frequency_trackers.imu.filter_frequency(),
@@ -1075,9 +1086,7 @@ impl FloatOutBoyPackageState {
         if let Some(handled) = self.handle_effectful_packet_for_test(now, command, payload) {
             return handled;
         }
-        if self.handle_control_command(now, command, payload)
-            || self.handle_config_command_boundary(now, command)
-        {
+        if self.handle_control_command(now, command, payload) {
             return true;
         }
         #[cfg(test)]
@@ -1210,20 +1219,13 @@ impl FloatOutBoyPackageState {
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
     ) -> bool {
-        float_out_boy_source_noop(command)
-            || command == FloatOutBoyAppDataCommand::ChargingState
-                && self.handle_charging_state_command(now, payload)
+        matches!(
+            command,
+            FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment
+        ) || command == FloatOutBoyAppDataCommand::ChargingState
+            && self.handle_charging_state_command(now, payload)
             || command == FloatOutBoyAppDataCommand::Remote
                 && self.handle_remote_command(now, payload)
-    }
-
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn handle_config_command_boundary(
-        &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
-        command: FloatOutBoyAppDataCommand,
-    ) -> bool {
-        self.handle_config_command(command, now)
     }
 
     #[cfg(test)]

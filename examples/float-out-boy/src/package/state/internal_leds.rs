@@ -32,6 +32,20 @@ pub(super) struct FloatOutBoyInternalLedRuntime {
 }
 
 impl FloatOutBoyPackageState {
+    fn internal_leds_ref(&self) -> Option<&FloatOutBoyInternalLedRuntime> {
+        #[cfg(not(target_arch = "arm"))]
+        return self.internal_leds.as_ref();
+        #[cfg(target_arch = "arm")]
+        return self.internal_leds.as_deref();
+    }
+
+    fn internal_leds_mut(&mut self) -> Option<&mut FloatOutBoyInternalLedRuntime> {
+        #[cfg(not(target_arch = "arm"))]
+        return self.internal_leds.as_mut();
+        #[cfg(target_arch = "arm")]
+        return self.internal_leds.as_deref_mut();
+    }
+
     pub(super) fn request_internal_led_refresh(&mut self) {
         self.internal_led_refresh_pending = true;
     }
@@ -59,11 +73,7 @@ impl FloatOutBoyPackageState {
             return;
         }
         let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
-        #[cfg(not(target_arch = "arm"))]
-        let runtime = self.internal_leds.as_mut();
-        #[cfg(target_arch = "arm")]
-        let runtime = self.internal_leds.as_deref_mut();
-        if let Some(runtime) = runtime {
+        if let Some(runtime) = self.internal_leds_mut() {
             runtime.renderer.start_confirmation(current_time);
         }
     }
@@ -104,11 +114,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn update_internal_led_config(&mut self, config: FloatOutBoyLedsConfig) {
-        #[cfg(not(target_arch = "arm"))]
-        let runtime = self.internal_leds.as_mut();
-        #[cfg(target_arch = "arm")]
-        let runtime = self.internal_leds.as_deref_mut();
-        if let Some(runtime) = runtime {
+        if let Some(runtime) = self.internal_leds_mut() {
             runtime.config = config;
         }
     }
@@ -121,15 +127,8 @@ impl FloatOutBoyPackageState {
         &mut self,
         teardown: impl FnOnce(FloatOutBoyLedPin) -> bool,
     ) -> bool {
-        #[cfg(not(target_arch = "arm"))]
         let destroyed = self
-            .internal_leds
-            .as_mut()
-            .is_none_or(|runtime| runtime.driver.destroy(teardown));
-        #[cfg(target_arch = "arm")]
-        let destroyed = self
-            .internal_leds
-            .as_deref_mut()
+            .internal_leds_mut()
             .is_none_or(|runtime| runtime.driver.destroy(teardown));
 
         if destroyed {
@@ -139,11 +138,8 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn internal_leds_operational(&self) -> bool {
-        #[cfg(not(target_arch = "arm"))]
-        let runtime = self.internal_leds.as_ref();
-        #[cfg(target_arch = "arm")]
-        let runtime = self.internal_leds.as_deref();
-        runtime.is_some_and(|runtime| runtime.driver.is_operational())
+        self.internal_leds_ref()
+            .is_some_and(|runtime| runtime.driver.is_operational())
     }
 
     #[cfg(test)]
@@ -171,21 +167,7 @@ impl FloatOutBoyPackageState {
     ) {
         let payloads = self.all_data_payloads;
         let ride_state = payloads.ride_state();
-        let motor_config = self.motor_config;
-        let filtered_current = payloads.filtered_motor_current().current().current();
-        let motor_limit = motor_config
-            .motor_current_limits
-            .for_current(payloads.motor_current().current());
-        let motor_current_saturation =
-            vescpkg_rs::current_limit_saturation(filtered_current, motor_limit.current())
-                .as_ratio();
-        let battery_current = payloads.battery_current().current();
-        let battery_limit = motor_config
-            .battery_current_limits
-            .for_current(battery_current);
-        let battery_current_saturation =
-            vescpkg_rs::current_limit_saturation(battery_current, battery_limit.current())
-                .as_ratio();
+        let (motor_saturation, battery_saturation) = self.current_saturations();
         let frame = FloatOutBoyLedUpdate {
             run_state: ride_state.run_state(),
             mode: ride_state.mode(),
@@ -195,8 +177,8 @@ impl FloatOutBoyPackageState {
             distance: telemetry.signed_trip_distance().distance().as_meters(),
             battery_level: telemetry.battery_level().as_fraction(),
             duty_cycle: payloads.duty_cycle().ratio().as_ratio(),
-            motor_current_saturation,
-            battery_current_saturation,
+            motor_current_saturation: motor_saturation.as_ratio(),
+            battery_current_saturation: battery_saturation.as_ratio(),
             moving: telemetry
                 .electrical_speed()
                 .rpm()
@@ -204,11 +186,7 @@ impl FloatOutBoyPackageState {
                 .abs()
                 > 100.0,
         };
-        #[cfg(not(target_arch = "arm"))]
-        let runtime = self.internal_leds.as_mut();
-        #[cfg(target_arch = "arm")]
-        let runtime = self.internal_leds.as_deref_mut();
-        if let Some(runtime) = runtime
+        if let Some(runtime) = self.internal_leds_mut()
             && runtime.renderer.update(runtime.config, frame, current_time)
             && runtime
                 .driver

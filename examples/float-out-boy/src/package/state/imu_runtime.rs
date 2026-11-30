@@ -96,21 +96,10 @@ fn refresh_ready_alert(
         return None;
     }
 
-    let mut alert = None;
-    if let Some(fault) = state
+    let mut alert = state
         .bms
-        .take_ready_alert_fault(system_time_ticks, state.disengage_ticks)
-    {
-        let reason = match fault {
-            super::bms_runtime::BmsReadyAlertFault::Connection => {
-                FloatOutBoyBeepReason::BmsConnection
-            }
-            super::bms_runtime::BmsReadyAlertFault::CellBalance => {
-                FloatOutBoyBeepReason::CellBalance
-            }
-        };
-        alert = Some((reason, FloatOutBoyBeeperAlert::Short(4)));
-    }
+        .take_ready_alert_reason(system_time_ticks, state.disengage_ticks)
+        .map(|reason| (reason, FloatOutBoyBeeperAlert::Short(4)));
 
     // READY nags after 30 idle minutes, at most once per minute, and suppresses
     // the alert while pack voltage rises.
@@ -200,11 +189,9 @@ fn evaluate_faults(
         && input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop;
     let flywheel_footpad = running && flywheel && footpad.is_pressed();
     let reverse_no_footpads = reverse_active && !footpad.is_pressed();
-    let reverse_pitch = false;
     let reverse_timer = !input.darkride_active
         && reverse_active
         && state.reverse_stop.should_stop(system_time_ticks);
-    let reverse_total = false;
 
     let single_footpad = matches!(
         footpad,
@@ -305,9 +292,7 @@ fn evaluate_faults(
             FloatOutBoyStopEvent::ReverseStopNoFootpads,
             reverse_no_footpads,
         ),
-        (FloatOutBoyStopEvent::ReverseStopPitch, reverse_pitch),
         (FloatOutBoyStopEvent::ReverseStopTimer, reverse_timer),
-        (FloatOutBoyStopEvent::ReverseStopTotalErpm, reverse_total),
         (FloatOutBoyStopEvent::FullSwitch, full_fault),
         (FloatOutBoyStopEvent::QuickStop, quickstop_fault),
         (FloatOutBoyStopEvent::HalfSwitch, half_fault),
@@ -907,7 +892,6 @@ fn advance_running_control(
         .setpoint_adjustment()
         .is_centering_or_reverse_stop()
         && !wheelslip_branch
-        && phase.ride_state.wheelslip() != FloatOutBoyWheelSlipState::Detected
     {
         apply_protective_setpoint(
             state,

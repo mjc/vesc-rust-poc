@@ -1,13 +1,8 @@
 use core::ops::{Deref, DerefMut};
 
 use crate::bms::FloatOutBoyBmsFaults;
+use crate::domain::FloatOutBoyBeepReason;
 use vescpkg_rs::{BmsMonitor, TimestampTicks, WrappingTimer};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BmsReadyAlertFault {
-    Connection,
-    CellBalance,
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct BmsRuntimeState {
@@ -30,11 +25,11 @@ impl DerefMut for BmsRuntimeState {
 }
 
 impl BmsRuntimeState {
-    pub(super) fn take_ready_alert_fault(
+    pub(super) fn take_ready_alert_reason(
         &mut self,
         system_time_ticks: TimestampTicks,
         disengage_ticks: WrappingTimer,
-    ) -> Option<BmsReadyAlertFault> {
+    ) -> Option<FloatOutBoyBeepReason> {
         let connection = self.faults().contains(FloatOutBoyBmsFaults::CONNECTION);
         let balance = self.faults().contains(FloatOutBoyBmsFaults::CELL_BALANCE)
             && disengage_ticks.older_than_secs(system_time_ticks, 5);
@@ -42,9 +37,9 @@ impl BmsRuntimeState {
             || {
                 self.alert_ticks.restart(system_time_ticks);
                 if connection {
-                    BmsReadyAlertFault::Connection
+                    FloatOutBoyBeepReason::BmsConnection
                 } else {
-                    BmsReadyAlertFault::CellBalance
+                    FloatOutBoyBeepReason::CellBalance
                 }
             },
         )

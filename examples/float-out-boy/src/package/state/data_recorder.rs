@@ -57,19 +57,7 @@ impl FloatOutBoyPackageState {
         );
     }
 
-    #[cfg(test)]
-    pub(super) fn disable_data_recorder_for_test(&mut self) {
-        self.data_recorder.0.replace_storage(None);
-    }
-
-    pub(crate) fn initialize_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
-        self.data_recorder
-            .0
-            .records_mut()
-            .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
-    }
-
-    pub(crate) fn refresh_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
+    pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
         self.data_recorder
             .0
             .records_mut()

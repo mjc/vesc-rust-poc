@@ -254,8 +254,7 @@ impl FloatOutBoyPackageState {
         loaded: &super::FloatOutBoyPersistedConfig,
         now: vescpkg_rs::TimestampTicks,
     ) {
-        self.apply_persisted_config(loaded);
-        self.begin_configure_active(now);
+        self.begin_restore_persisted_config(loaded, now);
     }
 
     pub(super) fn runtime_duty_pushback_threshold(&self) -> Ratio {

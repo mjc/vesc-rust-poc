@@ -342,8 +342,11 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                 let finished_at = ctx.firmware().clock().now();
                 let _ = ctx.with_state_mut(|state| {
                     state.finish_config_persistence(&config, stored, finished_at);
+                    #[cfg(test)]
                     state.record_firmware_imu_migration(migration);
                 });
+                #[cfg(not(test))]
+                let _ = migration;
             }
 
             let tick = prepared.and_then(|prepared| {

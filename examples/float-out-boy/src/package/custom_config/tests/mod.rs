@@ -162,7 +162,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(1_500);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::source_startup());
-    state.replace_idle_epoch_for_test(TimestampTicks::from_ticks(7));
+    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     let mut incoming = default_float_out_boy_config_bytes();
     incoming[232] = crate::lcm::FloatOutBoyLedMode::Internal.id();
     incoming.edit_float_out_boy_config(|config| {
@@ -182,7 +182,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     // bad signature before reading the field bytes.
     assert_eq!(*current.as_bytes(), incoming);
     assert_eq!(
-        state.idle_epoch_for_test(),
+        state.idle_ticks.started(),
         TimestampTicks::from_ticks(1_500)
     );
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));

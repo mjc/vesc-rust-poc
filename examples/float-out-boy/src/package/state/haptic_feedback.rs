@@ -8,7 +8,7 @@ use vescpkg_rs::prelude::{
     TimestampTicks, Voltage,
 };
 use vescpkg_rs::{
-    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, MotorOutput,
+    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
     haptic_strength_scale,
 };
 
@@ -64,7 +64,6 @@ pub(super) fn update_haptic_feedback(
     state: &mut HapticFeedbackState,
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
-    motor: &impl MotorOutput,
     motor_control: &mut FloatOutBoyMotorControl,
     now: TimestampTicks,
     sample_rate: SampleRate,
@@ -77,7 +76,6 @@ pub(super) fn update_haptic_feedback(
         HapticPlayback::Silent => {}
         HapticPlayback::Stop => {
             play_foc_tone(
-                motor,
                 AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(1.0)),
                 AudioVoltage::new(Voltage::ZERO),
             );
@@ -103,7 +101,6 @@ pub(super) fn update_haptic_feedback(
             };
             if voltage.voltage().is_positive() {
                 play_foc_tone(
-                    motor,
                     frequency,
                     AudioVoltage::new(Voltage::from_volts(voltage.voltage().as_volts() * strength)),
                 );
@@ -156,7 +153,7 @@ fn feedback_type(
     })
 }
 
-fn play_foc_tone(_motor: &impl MotorOutput, frequency: AudioFrequency, voltage: AudioVoltage) {
+fn play_foc_tone(frequency: AudioFrequency, voltage: AudioVoltage) {
     let _ = vescpkg_rs::FocAudio.play_tone(AudioChannel::FIRST, frequency, voltage);
 }
 

@@ -64,12 +64,8 @@ pub(in crate::package) fn snapshot_motor_config(
     }
 }
 
-pub(super) fn apply_motor_config(state: &mut FloatOutBoyPackageState, config: MotorConfigSnapshot) {
-    state.motor_config = config;
-}
-
 pub(super) fn refresh_config(state: &mut FloatOutBoyPackageState, telemetry: &impl MotorTelemetry) {
-    apply_motor_config(state, snapshot_motor_config(telemetry));
+    state.motor_config = snapshot_motor_config(telemetry);
 }
 
 pub(super) fn refresh(

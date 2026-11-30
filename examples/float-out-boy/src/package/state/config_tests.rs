@@ -65,7 +65,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     for config in [first, second] {
         state.commit_custom_config(config, false, started);
         assert!(state.begin_active_config_persistence(started).is_none());
-        state.finish_configure_without_firmware_migration();
+        state.alert_after_configure();
     }
     state.replace_active_config(&volatile);
     state.all_data_payloads = sample_all_data_payloads_with_ride_state(
