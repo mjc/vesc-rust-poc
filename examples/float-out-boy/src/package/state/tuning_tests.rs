@@ -782,6 +782,11 @@ fn integer_ki_and_torque_rules_preserve_edge_values_in_semantic_reads() {
 #[test]
 fn integer_tilt_constant_rules_preserve_guard_edges() {
     let firmware = FirmwareTest::new();
+    let mut below = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let baseline = below.serialized_config.tiltback_constant();
+    apply_tune_packet(&mut below, &firmware, &other_tune_packet(79, 100));
+    assert_eq!(below.serialized_config.tiltback_constant(), baseline);
+
     for (encoded, expected) in [(80, -10.0), (100, 0.0), (120, 10.0)] {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         let mut packet = other_tune_packet(encoded, 0);
@@ -797,6 +802,33 @@ fn integer_tilt_constant_rules_preserve_guard_edges() {
         apply_tune_packet(&mut guarded, &firmware, &packet);
         assert_eq!(guarded.serialized_config.tiltback_constant(), baseline);
     }
+}
+
+#[test]
+fn tilt_tune_zero_return_speed_preserves_existing_value() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let expected = AngularVelocity::from_degrees_per_second(9.0);
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::TILTBACK_RETURN_SPEED_FIELD,
+        expected
+    ));
+
+    apply_tune_packet(
+        &mut state,
+        &firmware,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::TuneTilt.id(),
+            0,
+            0,
+            85,
+            25,
+            30,
+        ],
+    );
+
+    assert_eq!(state.serialized_config.tiltback_return_speed(), expected);
 }
 
 #[test]
