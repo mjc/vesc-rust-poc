@@ -1,4 +1,4 @@
-use super::{FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPixel};
+use super::{FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPixel, pow_unit};
 use vescpkg_rs::prelude::Ratio;
 
 fn bar_solid(color: FloatOutBoyLedColor) -> super::FloatOutBoyLedBarConfig {
@@ -81,6 +81,21 @@ fn hue_pixels_match_the_libm_power_reference_for_every_byte() {
         );
         assert_eq!(super::refloat_hue_to_pixel(hue), expected, "hue={hue}");
     }
+}
+
+#[test]
+fn pow_unit_preserves_subnormal_base_exponents() {
+    for base in [f32::from_bits(0x0040_0000), f32::from_bits(1)] {
+        let actual = pow_unit(base, 0.5);
+        let expected = vescpkg_rs::pow(base, 0.5);
+        assert!(actual > 0.0);
+        assert!(
+            (actual / expected - 1.0).abs() < 0.001,
+            "base={base:?} actual={actual:?} expected={expected:?}"
+        );
+    }
+
+    assert_eq!(pow_unit(f32::from_bits(1), 2.2).to_bits(), 0);
 }
 
 #[test]

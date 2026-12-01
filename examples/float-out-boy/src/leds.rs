@@ -1707,7 +1707,10 @@ fn pow_unit(base: f32, exponent: f32) -> f32 {
     let mut normalized_bits = bits;
     if binary_exponent == -127 {
         normalized_bits = (base * 8_388_608.0).to_bits();
-        binary_exponent = -149;
+        binary_exponent = i32::try_from((normalized_bits >> 23) & 0xff)
+            .unwrap_or_default()
+            .checked_sub(150)
+            .unwrap_or_default();
     }
     let mut mantissa = f32::from_bits((normalized_bits & 0x007f_ffff) | 0x3f80_0000);
     if mantissa > core::f32::consts::SQRT_2 {
