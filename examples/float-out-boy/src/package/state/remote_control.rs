@@ -9,6 +9,7 @@ use vescpkg_rs::{
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
+const PPM_AGE_TRUNCATION: VescSeconds = VescSeconds::from_seconds(0.001);
 const FRESHNESS_ROUNDING_MARGIN_SECONDS: f32 = 0.000_000_1;
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
@@ -83,7 +84,18 @@ impl ControllerInputSnapshot {
         let timeout_ticks = crate::protocol::saturating_trunc_f32_to_u32(
             REMOTE_INPUT_TIMEOUT.as_seconds() * tick_rate + 0.5,
         );
-        let remaining_ticks = timeout_ticks.saturating_sub(age_ticks);
+        // `servodec_get_time_since_update()` reports whole milliseconds, so
+        // the actual PPM age can approach one millisecond beyond its value.
+        let age_uncertainty_ticks = if self.source == ControllerInputSource::Ppm {
+            crate::protocol::saturating_trunc_f32_to_u32(
+                PPM_AGE_TRUNCATION.as_seconds() * tick_rate + 0.5,
+            )
+        } else {
+            0
+        };
+        let remaining_ticks = timeout_ticks
+            .saturating_sub(age_ticks)
+            .saturating_sub(age_uncertainty_ticks);
         // Firmware reports age as f32 seconds. Keep a small margin above the
         // strict cutoff so representation error cannot preserve an input at
         // exactly 0.5 s. This is 1/1000 of one 10 kHz system tick.

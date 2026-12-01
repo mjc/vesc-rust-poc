@@ -782,7 +782,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let firmware = FirmwareTest::new();
         firmware.set_ppm_input(
             PpmInput::new(SignedRatio::from_ratio_const(ppm)),
-            PpmAge::new(VescSeconds::from_seconds(0.4999)),
+            PpmAge::new(VescSeconds::from_seconds(0.498)),
         );
         firmware.set_remote_input(
             JoystickY::new(SignedRatio::from_ratio_const(uart)),
@@ -1024,6 +1024,45 @@ fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
         sample,
         TimestampTicks::from_ticks(2),
         VescSeconds::from_seconds(0.0002),
+    );
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
+fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
+    let firmware = FirmwareTest::new();
+    firmware.set_ppm_input(
+        PpmInput::new(SignedRatio::from_ratio_const(0.8)),
+        // The firmware reports PPM age as whole milliseconds. A reported
+        // 0.499 s may represent an actual age just under 0.500 s.
+        PpmAge::new(VescSeconds::from_seconds(0.499)),
+    );
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(2)
+        ));
+    });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.6));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
+
+    let sample = super::remote_control::ControllerInputSnapshot::sample(
+        state.controller_input_source(),
+        firmware.inputs(),
+        || firmware.clock().timer_now(),
+    );
+    firmware.set_timer_ticks(200);
+    state.refresh_controller_input(
+        sample,
+        firmware.clock().now(),
+        firmware.clock().timer_elapsed_since(sample.sampled_at),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
