@@ -1,26 +1,16 @@
-use super::super::protocol::{
+use super::FloatOutBoyPackageState;
+use crate::protocol::{
+    FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand as Command,
+    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeMotorTemperatures,
+    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
     encode_float_out_boy_all_data_fault_response,
     encode_float_out_boy_get_realtime_data_response_with_remote,
     encode_float_out_boy_info_response, encode_float_out_boy_realtime_data_ids_response,
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response,
 };
-use super::FloatOutBoyPackageState;
-use crate::protocol::{
-    FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand as Command,
-    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeMotorTemperatures,
-    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
-};
 use vescpkg_rs::MotorTelemetry;
 use vescpkg_rs::prelude::{BatteryVoltage, FirmwareFault, TimestampTicks};
-
-#[cfg(test)]
-fn test_command(bytes: &[u8]) -> Option<(Command, &[u8])> {
-    vescpkg_rs::protocol_app_data::parse_app_data_command(
-        bytes,
-        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    )
-}
 
 impl FloatOutBoyPackageState {
     fn realtime_header(
@@ -35,7 +25,7 @@ impl FloatOutBoyPackageState {
             payloads.beep_reason(),
         )
         .with_fatal_error(self.alert_tracker.fatal_error())
-        .with_data_recorder(self.data_recorder.0.available_flags())
+        .with_data_recorder(self.data_recorder.available_flags())
     }
 
     pub(super) fn reply_to_metadata_command(
@@ -53,7 +43,7 @@ impl FloatOutBoyPackageState {
                 payload,
                 self.serialized_config.hardware_led_mode().id(),
                 self.internal_leds_operational(),
-                self.data_recorder.0.has_capability(),
+                self.data_recorder.has_capability(),
             );
             return reply(response.as_bytes());
         }
@@ -72,11 +62,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn reply_to_legacy_realtime_data_command(
         &self,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
     ) -> bool {
-        if command != Command::GetRealtimeData {
-            return false;
-        }
         // C map: `on_command_received` dispatches legacy `COMMAND_GET_RTDATA` at
         // `third_party/float-out-boy/src/main.c:2162-2164`.
         reply(
@@ -93,11 +79,7 @@ impl FloatOutBoyPackageState {
         telemetry: &impl MotorTelemetry,
         now: &mut impl FnMut() -> TimestampTicks,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
     ) -> bool {
-        if command != Command::RealtimeData {
-            return false;
-        }
         let payloads = self
             .all_data_payloads
             .with_motor_battery_voltage(BatteryVoltage::new(telemetry.input_voltage().voltage()))
@@ -129,12 +111,8 @@ impl FloatOutBoyPackageState {
         telemetry: &impl MotorTelemetry,
         now: &mut impl FnMut() -> TimestampTicks,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
         payload: &[u8],
     ) -> bool {
-        if command != Command::RealtimeDataSelected {
-            return false;
-        }
         let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
             return false;
         };
@@ -172,14 +150,11 @@ impl FloatOutBoyPackageState {
         &self,
         telemetry: &impl MotorTelemetry,
         reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
         payload: &[u8],
     ) -> bool {
         // C map: `on_command_received` only calls `cmd_send_all_data` for
         // three-byte COMMAND_GET_ALLDATA packets at `third_party/float-out-boy/src/main.c:2212-2218`.
-        let request = (command == Command::GetAllData)
-            .then_some(FloatOutBoyAllDataRequest::parse_payload(payload))
-            .flatten();
+        let request = FloatOutBoyAllDataRequest::parse_payload(payload);
         match (request, telemetry.firmware_fault()) {
             (None, _) | (Some(_), FirmwareFault::Unknown) => false,
             (Some(_), FirmwareFault::Active(fault)) => {
@@ -204,42 +179,6 @@ impl FloatOutBoyPackageState {
                 reply(payloads.encode_response(request).as_bytes())
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_metadata_packet(
-        &self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        test_command(bytes).is_some_and(|(command, payload)| {
-            self.reply_to_metadata_command(reply, command, payload)
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_realtime_data_packet(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        test_command(bytes).is_some_and(|(command, _)| {
-            self.reply_to_realtime_data_command(telemetry, now, reply, command)
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_all_data_packet(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        test_command(bytes).is_some_and(|(command, payload)| {
-            self.reply_to_all_data_command(telemetry, reply, command, payload)
-        })
     }
 
     fn runtime_all_data_payloads(

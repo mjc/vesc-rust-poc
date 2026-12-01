@@ -1,10 +1,10 @@
 use super::{FloatOutBoyPackageState, config_storage::FLOAT_OUT_BOY_EEPROM_LEN};
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::config::FloatOutBoyParkingBrakeMode;
+use crate::package::test_support::collect_beeper_ticks;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
-use std::vec::Vec;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent,
     TimestampTicks,
@@ -188,7 +188,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut packet = RUNTIME_TUNE_PACKET.to_vec();
     packet.extend_from_slice(&[0x54, 0x63]);
-    FloatOutBoyPackageState::reset_config_reconfigure_count_for_test();
+    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     state.internal_led_refresh_pending = false;
 
     assert!(state.handle_packet_with_telemetry(
@@ -197,11 +197,12 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
         &mut |_| true,
         &packet,
     ));
-    assert_eq!(
-        FloatOutBoyPackageState::config_reconfigure_count_for_test(),
-        1
-    );
+    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(42));
     assert!(state.internal_led_refresh_pending);
+    assert_ne!(
+        state.serialized_config,
+        crate::config::FloatOutBoyConfigImage::defaults()
+    );
 }
 
 #[test]
@@ -279,9 +280,7 @@ fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
         MotorCurrent::new(Current::from_amps(12.0)),
     );
 
-    let changes: Vec<_> = (1..=240)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=240);
     assert_eq!(
         changes,
         [
@@ -381,9 +380,7 @@ fn runtime_tune_applies_all_three_float_out_boy_blocks_and_long_acknowledgement(
         assert_eq!(&bytes[offset..offset + 2], &expected);
     }
 
-    let changes: Vec<_> = (1..=900)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=900);
     assert_eq!(
         changes,
         [
@@ -623,9 +620,7 @@ fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
     let bytes = state.serialized_config.as_bytes();
     assert_eq!(&bytes[64..71], &[0x00, 0xFA, 0x01, 0x2C, 0x03, 0x52, 1]);
     assert_eq!(&bytes[84..86], &[0x00, 0x96]);
-    let changes: Vec<_> = (1..=560)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=560);
     assert_eq!(
         changes,
         [

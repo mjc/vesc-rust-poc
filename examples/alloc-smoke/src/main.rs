@@ -64,14 +64,11 @@ impl AppDataHandler for AllocSmokeAppData {
         reply: &mut AppDataReply<'_>,
     ) {
         let firmware = context.firmware();
-        let now_ms =
-            u64::from(SystemTicks::from_ticks(firmware.clock().now().as_ticks()).as_millis());
+        let now_ms = u64::from(firmware.clock().now().as_millis());
         let Ok((bytes, response_len)) = alloc_smoke_loopback(packet.as_bytes(), now_ms) else {
             return;
         };
-        if let Some(bytes) = bytes.get(..response_len) {
-            let _ = reply.write(bytes);
-        }
+        let _ = reply.write_prefix(&bytes, response_len);
     }
 }
 

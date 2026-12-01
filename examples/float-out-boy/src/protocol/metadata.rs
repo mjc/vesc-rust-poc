@@ -1,4 +1,8 @@
 use super::FloatOutBoyPacket;
+use super::realtime::{
+    FLOAT_OUT_BOY_REALTIME_DATA_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, counted_item_ids_len,
+    write_counted_item_ids,
+};
 use super::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::prelude::SYSTEM_TICK_RATE_HZ;
 
@@ -8,7 +12,9 @@ use vescpkg_rs::prelude::SYSTEM_TICK_RATE_HZ;
 pub const FLOAT_OUT_BOY_INFO_RESPONSE_V2_LEN: usize = 60;
 // The pinned cutoff writes this counted realtime-data ID-list packet.
 /// Length of the FOB realtime-data ID-list response.
-pub const FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN: usize = 386;
+pub const FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN: usize = 2
+    + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_DATA_ITEMS)
+    + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS);
 
 const FLOAT_OUT_BOY_PACKAGE_NAME: &[u8] = b"Float Out Boy";
 const FLOAT_OUT_BOY_VERSION_SUFFIX: &[u8] = b"";
@@ -19,6 +25,15 @@ const FLOAT_OUT_BOY_BUILD_NUMBER: u8 = 0;
 const FLOAT_OUT_BOY_GIT_HASH: u32 = 0x0ef6_e99d;
 const FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ: u32 = super::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ);
 
+const fn build_realtime_data_ids_response() -> [u8; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN] {
+    let mut bytes = [0; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN];
+    bytes[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    bytes[1] = FloatOutBoyAppDataCommand::RealtimeDataIds.id();
+    let (bytes, cursor) = write_counted_item_ids(bytes, 2, &FLOAT_OUT_BOY_REALTIME_DATA_ITEMS);
+    let (bytes, _) = write_counted_item_ids(bytes, cursor, &FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS);
+    bytes
+}
+
 // Float Out Boy C builds this exact packet in `third_party/float-out-boy/src/main.c:1876-1901`, using the ID
 // order from `third_party/float-out-boy/src/rt_data.h:38-66` and counted-string framing from
 // `third_party/float-out-boy/src/conf/buffer.c:147-155`. QML reads the same two string lists in
@@ -27,41 +42,8 @@ const FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ: u32 = super::truncating_u64_to_u32(SYST
 // has to dereference string-literal storage.
 vescpkg_rs::firmware_section_static!(
     ".text.float_out_boy_realtime_data_ids",
-    static FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_BYTES: [u8; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN] =
-        // Each leading byte is the following ASCII identifier's length. Keeping
-        // the complete packet as a compile-time byte string eliminates runtime
-        // construction and every potentially panicking indexed write.
-        *b"\x65\x20\
-            \x13\x0acontrol.dt\
-            \x0ccontrol.freq\
-            \x0fcontrol.latency\
-            \x05speed\
-            \x04erpm\
-            \x07current\
-            \x0bdir_current\
-            \x0cfilt_current\
-            \x0aduty_cycle\
-            \x0cbatt_voltage\
-            \x0cbatt_current\
-            \x0bmosfet_temp\
-            \x0amotor_temp\
-            \x05pitch\
-            \x0dbalance_pitch\
-            \x04roll\
-            \x08adc_left\
-            \x09adc_right\
-            \x0cremote.input\
-            \x0b\x08setpoint\
-            \x0catr.setpoint\
-            \x13brake_tilt.setpoint\
-            \x14torque_tilt.setpoint\
-            \x12turn_tilt.setpoint\
-            \x0fremote.setpoint\
-            \x0fbalance_current\
-            \x0eatr.accel_diff\
-            \x0fatr.speed_boost\
-            \x14atr.transition_boost\
-            \x0ebooster.torque"
+    static FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_BYTES:
+        [u8; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN] = build_realtime_data_ids_response()
 );
 
 /// Fixed-capacity FOB package-info response.

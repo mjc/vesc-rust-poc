@@ -127,6 +127,56 @@ macro_rules! realtime_data_items {
             }
         }
 
+        /// Return the serialized length of a `count`-prefixed list of counted item ID strings.
+        #[must_use]
+        pub const fn counted_item_ids_len(mut items: &[FloatOutBoyRealtimeDataItem]) -> usize {
+            let mut len = 1_usize;
+            while let [item, rest @ ..] = items {
+                len = len.saturating_add(1).saturating_add(item.id().len());
+                items = rest;
+            }
+            len
+        }
+
+        /// Write one `count`-prefixed list of counted item ID strings into `out` at `offset`.
+        #[must_use]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::indexing_slicing,
+                reason = "const buffer writer checks cursor bounds against out.len()"
+            )
+        )]
+        pub const fn write_counted_item_ids<const N: usize>(
+            mut out: [u8; N],
+            offset: usize,
+            mut items: &[FloatOutBoyRealtimeDataItem],
+        ) -> ([u8; N], usize) {
+            let mut cursor = offset;
+            let [count_byte, ..] = items.len().to_le_bytes();
+            if cursor < out.len() {
+                out[cursor] = count_byte;
+            }
+            cursor = cursor.saturating_add(1);
+            while let [item, rest @ ..] = items {
+                let mut bytes = item.id().as_bytes();
+                let [len_byte, ..] = bytes.len().to_le_bytes();
+                if cursor < out.len() {
+                    out[cursor] = len_byte;
+                }
+                cursor = cursor.saturating_add(1);
+                while let [byte, rest_bytes @ ..] = bytes {
+                    if cursor < out.len() {
+                        out[cursor] = *byte;
+                    }
+                    cursor = cursor.saturating_add(1);
+                    bytes = rest_bytes;
+                }
+                items = rest;
+            }
+            (out, cursor)
+        }
+
         /// Project one typed FOB realtime item to its protocol float value.
         #[must_use]
         pub fn realtime_value(
@@ -390,3 +440,7 @@ mod selected_request_tests {
         assert!(gnss.selects_gnss());
     }
 }
+
+#[cfg(test)]
+#[path = "realtime/tests.rs"]
+mod encoder_tests;

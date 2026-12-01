@@ -1,7 +1,7 @@
 use super::super::{
     booster::Branch,
     loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState, PidState},
-    pid::PitchRate,
+    pid::pitch_rate,
 };
 use crate::motor_torque::{
     MotorTorque, MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT,
@@ -780,13 +780,13 @@ fn balance_loop_preserves_multisample_booster_trajectory() {
 
 #[test]
 fn balance_loop_unit_pitch_rate_mixes_axes_and_darkride_like_float_out_boy_imu() {
-    let upright = PitchRate::from_imu(
+    let upright = pitch_rate(
         AngleRadians::from_radians(0.0),
         AngularVelocity::from_degrees_per_second(12.0),
         AngularVelocity::from_degrees_per_second(100.0),
         FloatOutBoyDarkRideState::Upright,
     );
-    let darkride = PitchRate::from_imu(
+    let darkride = pitch_rate(
         AngleRadians::from_radians(0.0),
         AngularVelocity::from_degrees_per_second(12.0),
         AngularVelocity::from_degrees_per_second(100.0),
@@ -796,8 +796,8 @@ fn balance_loop_unit_pitch_rate_mixes_axes_and_darkride_like_float_out_boy_imu()
     // Upstream mixes roll, gyro Y, and gyro Z at
     // `third_party/float-out-boy/src/imu.c:46-51`, then flips darkride at
     // `third_party/float-out-boy/src/imu.c:52-53`.
-    assert_f32_eq!(upright.rate().as_degrees_per_second(), 12.0);
-    assert_f32_eq!(darkride.rate().as_degrees_per_second(), -12.0);
+    assert_f32_eq!(upright.as_degrees_per_second(), 12.0);
+    assert_f32_eq!(darkride.as_degrees_per_second(), -12.0);
 }
 
 #[test]

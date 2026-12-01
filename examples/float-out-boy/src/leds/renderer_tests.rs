@@ -9,11 +9,7 @@ fn bar_solid(color: FloatOutBoyLedColor) -> super::FloatOutBoyLedBarConfig {
 }
 
 fn strip_first(count: u8) -> super::FloatOutBoyLedStripConfig {
-    super::FloatOutBoyLedStripConfig {
-        order: super::FloatOutBoyLedStripOrder::First,
-        count,
-        ..Default::default()
-    }
+    crate::package::test_support::strip_of(super::FloatOutBoyLedStripOrder::First, count)
 }
 
 fn set_logical_pixel(

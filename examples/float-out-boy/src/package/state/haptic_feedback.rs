@@ -3,15 +3,14 @@ use core::num::NonZeroU32;
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
 use vescpkg_rs::prelude::{
-    AudioChannel, AudioFrequency, AudioVoltage, Ratio, SYSTEM_TICK_RATE_HZ, SampleRate, Speed,
-    TimestampTicks, Voltage,
+    AudioChannel, AudioFrequency, AudioVoltage, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
 };
 use vescpkg_rs::{
     HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
     haptic_strength_scale,
 };
 
-const TONE_LENGTH_TICKS: u32 = crate::protocol::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ) / 10;
+const TONE_LENGTH_TICKS: u32 = 1_000;
 const TONE_LENGTH: HapticBeatDuration = match HapticBeatDuration::from_ticks(TONE_LENGTH_TICKS) {
     Some(duration) => duration,
     None => panic!("VESC haptic tone length must be nonzero"),

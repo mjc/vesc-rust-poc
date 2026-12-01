@@ -1,21 +1,26 @@
 use crate::RingCursor;
 use crate::prelude::{FirmwareFault, FirmwareFaultWireCode, TimestampTicks};
 
-/// One firmware-fault transition retained in chronological history.
+/// Primary alert identifier used for firmware faults in [`FirmwareFaultHistory`].
+pub const FIRMWARE_FAULT_ALERT_ID: u8 = 1;
+
+/// One firmware-fault or named-alert transition retained in chronological history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareFaultRecord {
     /// Firmware timestamp at which the transition was observed.
     pub timestamp: TimestampTicks,
-    /// Whether this record activates or clears a fault.
+    /// Alert stream identifier (`1` for firmware faults).
+    pub id: u8,
+    /// Whether this record activates or clears an alert.
     pub active: bool,
-    /// Firmware wire code, or zero for a clear transition.
+    /// Firmware wire code, or zero for a clear or non-firmware alert transition.
     pub code: FirmwareFaultWireCode,
 }
 
-/// Current firmware fault state plus a bounded transition history.
+/// Current firmware-fault / alert state plus a bounded transition history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareFaultHistory<const N: usize> {
-    active: bool,
+    active_alert_mask: u32,
     code: FirmwareFaultWireCode,
     fatal: bool,
     records: [Option<FirmwareFaultRecord>; N],
@@ -25,12 +30,19 @@ pub struct FirmwareFaultHistory<const N: usize> {
 impl<const N: usize> Default for FirmwareFaultHistory<N> {
     fn default() -> Self {
         Self {
-            active: false,
+            active_alert_mask: 0,
             code: FirmwareFaultWireCode::from_wire_code(0),
             fatal: false,
             records: [None; N],
             ring: RingCursor::default(),
         }
+    }
+}
+
+const fn alert_mask(id: u8) -> u32 {
+    match id.checked_sub(1) {
+        Some(shift) if shift < 32 => 1_u32.wrapping_shl(shift as u32),
+        _ => 0,
     }
 }
 
@@ -43,27 +55,58 @@ impl<const N: usize> FirmwareFaultHistory<N> {
         persistent_fatal: bool,
     ) {
         let (active, code) = fault.active_and_wire_code();
-        if active && (!self.active || code != self.code) {
+        let was_active = self.firmware_fault_active();
+        if active && (!was_active || code != self.code) {
             self.push(FirmwareFaultRecord {
                 timestamp,
+                id: FIRMWARE_FAULT_ALERT_ID,
                 active: true,
                 code,
             });
-        } else if self.active && !active {
+        } else if was_active && !active {
             self.push(FirmwareFaultRecord {
                 timestamp,
+                id: FIRMWARE_FAULT_ALERT_ID,
                 active: false,
                 code: FirmwareFaultWireCode::from_wire_code(0),
             });
         }
 
-        self.active = active;
-        self.code = if active {
-            code
+        let mask = alert_mask(FIRMWARE_FAULT_ALERT_ID);
+        if active {
+            self.active_alert_mask |= mask;
+            self.code = code;
         } else {
-            FirmwareFaultWireCode::from_wire_code(0)
-        };
+            self.active_alert_mask &= !mask;
+            self.code = FirmwareFaultWireCode::from_wire_code(0);
+        }
         self.fatal = active || (persistent_fatal && self.fatal);
+    }
+
+    /// Update one named alert bit (2..=32; ID 1 is reserved for firmware faults) and retain chronological transitions.
+    pub fn record_alert(&mut self, id: u8, active: bool, timestamp: TimestampTicks) {
+        if id <= FIRMWARE_FAULT_ALERT_ID {
+            return;
+        }
+        let mask = alert_mask(id);
+        let was_active = self.active_alert_mask & mask != 0;
+        if active && !was_active {
+            self.active_alert_mask |= mask;
+            self.push(FirmwareFaultRecord {
+                timestamp,
+                id,
+                active: true,
+                code: FirmwareFaultWireCode::from_wire_code(0),
+            });
+        } else if was_active && !active {
+            self.active_alert_mask &= !mask;
+            self.push(FirmwareFaultRecord {
+                timestamp,
+                id,
+                active: false,
+                code: FirmwareFaultWireCode::from_wire_code(0),
+            });
+        }
     }
 
     /// Clear the retained fatal latch without changing current fault state.
@@ -71,10 +114,22 @@ impl<const N: usize> FirmwareFaultHistory<N> {
         self.fatal = false;
     }
 
+    /// Return the bitmask of currently active alert identifiers.
+    #[must_use]
+    pub const fn active_alert_mask(&self) -> u32 {
+        self.active_alert_mask
+    }
+
+    /// Return whether alert identifier `id` (1..=32) is currently active.
+    #[must_use]
+    pub const fn is_alert_active(&self, id: u8) -> bool {
+        self.active_alert_mask & alert_mask(id) != 0
+    }
+
     /// Return whether a firmware fault is currently active.
     #[must_use]
     pub const fn firmware_fault_active(&self) -> bool {
-        self.active
+        self.is_alert_active(FIRMWARE_FAULT_ALERT_ID)
     }
 
     /// Return the active firmware wire code, or zero when clear.
@@ -187,5 +242,33 @@ mod tests {
         history.clear_fatal();
         assert!(!history.fatal_error());
         assert!(!history.firmware_fault_active());
+    }
+
+    #[test]
+    fn named_alerts_interleave_chronologically_and_update_mask() {
+        let mut history = FirmwareFaultHistory::<4>::default();
+        history.record_alert(1, true, TimestampTicks::from_ticks(5));
+        assert_eq!(history.active_alert_mask(), 0);
+        assert!(!history.firmware_fault_active());
+
+        history.update(
+            FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet),
+            TimestampTicks::from_ticks(10),
+            false,
+        );
+        history.record_alert(2, true, TimestampTicks::from_ticks(20));
+        history.record_alert(2, true, TimestampTicks::from_ticks(25));
+        assert_eq!(history.active_alert_mask(), 0b11);
+        assert!(history.is_alert_active(1));
+        assert!(history.is_alert_active(2));
+
+        history.record_alert(2, false, TimestampTicks::from_ticks(30));
+        assert_eq!(history.active_alert_mask(), 0b01);
+
+        let recorded = records(&history);
+        assert_eq!(recorded.len(), 3);
+        assert_eq!((recorded[0].id, recorded[0].active), (1, true));
+        assert_eq!((recorded[1].id, recorded[1].active), (2, true));
+        assert_eq!((recorded[2].id, recorded[2].active), (2, false));
     }
 }

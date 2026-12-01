@@ -279,7 +279,7 @@ pub use extension::{
     LispList, LispListError, LispMessageError, LispProcess, LispSymbol, LispValue,
     StatefulLbmExtension,
 };
-pub use fault_history::{FirmwareFaultHistory, FirmwareFaultRecord};
+pub use fault_history::{FIRMWARE_FAULT_ALERT_ID, FirmwareFaultHistory, FirmwareFaultRecord};
 #[allow(deprecated)]
 pub use input::{ControllerInput, RemoteInput};
 pub use inputs::{
@@ -294,7 +294,7 @@ pub use numeric::MotorKinematicsConfig;
 pub use numeric::{
     FixedRingIndex, MotorKinematics, SmoothAngle, SmoothSetpoint, SmoothSetpointConfig,
     SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
-    angle_step, ema_alpha, slew_toward,
+    angle_step, ema_alpha, ema_alpha_elapsed, slew_toward,
 };
 
 // Exported macros need public implementation hooks after downstream expansion.
@@ -406,26 +406,26 @@ pub mod prelude {
         DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing, DeferredPersistence,
         DigitalGpioLease, DigitalOutputLevel, DigitalPin, DirectionalCurrentLimits, EepromError,
         EepromWord, EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
-        ExtensionDescriptor, ExtensionName, ExtensionRegistration, Firmware, FirmwareAhrs,
-        FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareCapabilities,
-        FirmwareClock, FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
-        FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FirmwareEffects,
-        FirmwareFaultHistory, FirmwareFaultRecord, FirmwareFloatSetting, FirmwareInputs,
-        FirmwareIntSetting, FirmwareLog, FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore,
-        FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads, FixedRateLoopTiming,
-        FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio, FocAudioError,
-        FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio, GpioError,
-        GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Imu,
-        ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
-        ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension, LispArgs, LispContextId,
-        LispFlatValue, LispFlatValueError, LispIntegerError, LispList, LispListError,
-        LispMessageError, LispProcess, LispSymbol, LispValue, LogError, MAX_APP_DATA_PAYLOAD_LEN,
-        MotorCommandError, MotorControl, MotorControlRunState, MotorKinematics, MotorOutput,
-        MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmError, NvmOffset,
-        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
-        PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
-        PacketRegistration, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue, Plot,
-        PlotError, PpmSnapshot, PwmCallback, PwmCallbackError, PwmCallbackHandler,
+        ExtensionDescriptor, ExtensionName, ExtensionRegistration, FIRMWARE_FAULT_ALERT_ID,
+        Firmware, FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot,
+        FirmwareCapabilities, FirmwareClock, FirmwareDataRecorderBuffer,
+        FirmwareDataRecorderDescriptor, FirmwareDataRecorderDescriptorError,
+        FirmwareDataRecorderVersion, FirmwareEffects, FirmwareFaultHistory, FirmwareFaultRecord,
+        FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMutex,
+        FirmwareMutexGuard, FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread,
+        FirmwareThreads, FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex,
+        FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError,
+        GnssSnapshot, Gpio, GpioError, GpioMode, HapticBeatDuration, HapticPlayback,
+        HapticPulsePattern, HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError,
+        ImuReadCallback, ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError,
+        LbmExtension, LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError,
+        LispList, LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
+        MAX_APP_DATA_PAYLOAD_LEN, MotorCommandError, MotorControl, MotorControlRunState,
+        MotorKinematics, MotorOutput, MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity,
+        NvmError, NvmOffset, PackageRuntimeState, PackageStart, PackageStartError,
+        PackageStateAccess, PackageStateStore, PackageStopDisposition, PacketCodec, PacketError,
+        PacketHandler, PacketRegistration, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
+        Plot, PlotError, PpmSnapshot, PwmCallback, PwmCallbackError, PwmCallbackHandler,
         PwmCallbackLease, RemoteInput, RemoteInputSnapshot, RingCursor, SampleRateTracker,
         SampleRateTrackingPolicy, SemaphoreWaitOutcome, SettingsError, ShutdownInhibit,
         SmoothAngle, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,

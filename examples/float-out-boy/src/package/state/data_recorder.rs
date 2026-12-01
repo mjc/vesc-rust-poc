@@ -1,14 +1,14 @@
-use super::super::protocol::realtime_value;
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS,
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
+    counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
 use vescpkg_rs::{DataRecorder, DataRecorderProtocol, SampleRate, TimestampTicks};
 
 const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
 const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
-const HEADER_RESPONSE_LEN: usize = 172;
+const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
 const DATA_RESPONSE_CAPACITY: usize = 511;
 const DEFAULT_SAMPLE_RATE_HZ: u16 = 620;
 const TARGET_RECORDING_SECONDS: u16 = 10;
@@ -20,30 +20,21 @@ type DataRecorderStorage = Option<[u8; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]>;
 #[cfg(not(test))]
 type DataRecorderStorage = Option<vescpkg_rs::FirmwareDataRecorderBuffer>;
 
-#[derive(Debug)]
-#[cfg_attr(test, derive(Clone, Copy, PartialEq, Eq))]
-pub(super) struct DataRecorderState(pub(super) DataRecorder<DataRecorderStorage, SAMPLE_SIZE>);
+pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMPLE_SIZE>;
 
-pub(super) const fn default_data_recorder() -> DataRecorderState {
-    DataRecorderState(DataRecorder::new(
+pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
+    DataRecorder::new(
         #[cfg(test)]
         Some([0; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]),
         #[cfg(not(test))]
         None,
         DEFAULT_SAMPLE_RATE_HZ,
-    ))
-}
-
-#[cfg(test)]
-impl Default for DataRecorderState {
-    fn default() -> Self {
-        default_data_recorder()
-    }
+    )
 }
 
 impl FloatOutBoyPackageState {
     pub(crate) fn stop_data_recorder(&mut self) {
-        self.data_recorder.0.replace_storage(None);
+        self.data_recorder.replace_storage(None);
     }
 
     #[cfg(not(test))]
@@ -51,7 +42,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) {
-        self.data_recorder.0.initialize(
+        self.data_recorder.initialize(
             buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
             TARGET_RECORDING_SECONDS,
         );
@@ -59,7 +50,6 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
         self.data_recorder
-            .0
             .records_mut()
             .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
     }
@@ -84,11 +74,11 @@ impl FloatOutBoyPackageState {
         for (target, value) in sample[5..].chunks_exact_mut(2).zip(values) {
             target.copy_from_slice(&value.to_be_bytes());
         }
-        let _ = self.data_recorder.0.sample(sample);
+        let _ = self.data_recorder.sample(sample);
     }
 
     pub(super) fn trigger_data_recorder(&mut self, engage: bool) {
-        self.data_recorder.0.trigger(engage);
+        self.data_recorder.trigger(engage);
     }
 
     pub(super) fn handle_data_recorder_packet(
@@ -96,14 +86,14 @@ impl FloatOutBoyPackageState {
         reply: &mut impl FnMut(&[u8]) -> bool,
         payload: &[u8],
     ) -> bool {
-        if !self.data_recorder.0.has_capability() {
+        if !self.data_recorder.has_capability() {
             return true;
         }
         #[cfg(test)]
         let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
         #[cfg(not(test))]
         let reported_capacity = None;
-        self.data_recorder.0.reply_to_request(
+        self.data_recorder.reply_to_request(
             payload,
             &DATA_RECORDER_PROTOCOL,
             reported_capacity,
@@ -113,20 +103,14 @@ impl FloatOutBoyPackageState {
     }
 }
 
-const DATA_RECORD_HEADER_BYTES: [u8; HEADER_RESPONSE_LEN] = *b"\x65\0\0\0\0\0\x0d\
-    \x0acontrol.dt\
-    \x0ccontrol.freq\
-    \x04erpm\
-    \x0bdir_current\
-    \x0aduty_cycle\
-    \x0cbatt_voltage\
-    \x05pitch\
-    \x0dbalance_pitch\
-    \x08setpoint\
-    \x0catr.setpoint\
-    \x14torque_tilt.setpoint\
-    \x0fbalance_current\
-    \x14atr.transition_boost";
+const fn build_data_record_header() -> [u8; HEADER_RESPONSE_LEN] {
+    let mut bytes = [0; HEADER_RESPONSE_LEN];
+    bytes[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    let (bytes, _) = write_counted_item_ids(bytes, 6, &FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
+    bytes
+}
+
+const DATA_RECORD_HEADER_BYTES: [u8; HEADER_RESPONSE_LEN] = build_data_record_header();
 
 const DATA_RECORDER_PROTOCOL: DataRecorderProtocol<HEADER_RESPONSE_LEN, DATA_RESPONSE_CAPACITY> =
     DataRecorderProtocol::new(

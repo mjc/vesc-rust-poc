@@ -24,7 +24,6 @@ use vescpkg_rs::prelude::{
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
-mod alert_tracker;
 mod alerts;
 #[cfg(test)]
 mod balance_tests;
@@ -66,7 +65,7 @@ mod tuning;
 #[cfg(test)]
 mod tuning_tests;
 
-use alert_tracker::AlertTrackerState;
+pub(in crate::package) use alerts::ALERTS_RESPONSE_CAPACITY;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
@@ -74,27 +73,7 @@ pub(in crate::package) use config_storage::{
     FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
     store_persisted_config,
 };
-
-#[cfg(test)]
-type TestConfigLoadOutcome = FloatOutBoyConfigLoadOutcome;
-#[cfg(not(test))]
-type TestConfigLoadOutcome = ();
-
-#[cfg(test)]
-type TestFirmwareImuMigration = FirmwareImuMigration;
-#[cfg(not(test))]
-type TestFirmwareImuMigration = ();
-
-#[cfg(test)]
-type TestAuxBackupFailures = u32;
-#[cfg(not(test))]
-type TestAuxBackupFailures = ();
-
-#[cfg(test)]
-type TestFirmwareVersion = Option<FirmwareVersion>;
-#[cfg(not(test))]
-type TestFirmwareVersion = ();
-use data_recorder::DataRecorderState;
+use data_recorder::FloatOutBoyDataRecorder;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 #[cfg(not(target_arch = "arm"))]
@@ -118,20 +97,6 @@ use transition::{
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
 const FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS: u64 = 200;
-
-#[inline]
-#[cfg(test)]
-/// C map: `on_command_received` in `third_party/float-out-boy/src/main.c:2143-2225` filters
-/// app-data packets by package byte and command ID before dispatching to per-command handlers.
-fn float_out_boy_command_payload(
-    bytes: &[u8],
-    command: FloatOutBoyAppDataCommand,
-) -> Option<&[u8]> {
-    let (actual, payload) = vescpkg_rs::protocol_app_data::parse_app_data_command::<
-        FloatOutBoyAppDataCommand,
-    >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
-    (actual == command).then_some(payload)
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct BeeperRuntimeFlags {
@@ -211,17 +176,19 @@ impl ImuTimeoutTracker {
 /// Float Out Boy package state.
 #[pin_init::pin_init]
 #[derive(Debug)]
-#[cfg_attr(test, derive(Default, Clone, Copy, PartialEq))]
+#[cfg_attr(test, derive(Clone, Copy, PartialEq))]
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
-    config_load_outcome: TestConfigLoadOutcome,
+    #[cfg(test)]
+    config_load_outcome: FloatOutBoyConfigLoadOutcome,
     deferred_config_persistence: DeferredConfigPersistence,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
-    firmware_imu_migration: TestFirmwareImuMigration,
-    data_recorder: DataRecorderState,
-    alert_tracker: AlertTrackerState,
+    #[cfg(test)]
+    firmware_imu_migration: FirmwareImuMigration,
+    data_recorder: FloatOutBoyDataRecorder,
+    alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
     lcm: LcmState,
     led_runtime_overrides: LedRuntimeOverrides,
     konami: KonamiRuntime,
@@ -233,7 +200,7 @@ pub struct FloatOutBoyPackageState {
     traction_control: bool,
     motor_control: vescpkg_rs::MotorControl,
     balance_filter: BalanceFilter,
-    balance_filter_accel_smoothing: frequency_tracker::BalanceFilterAccelSmoothing,
+    balance_filter_accel_smoothing: Ratio,
     imu_timeout: ImuTimeoutTracker,
     latency_tracker: frequency_tracker::LatencyTracker,
     balance_loop: LoopState,
@@ -265,79 +232,97 @@ pub struct FloatOutBoyPackageState {
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_odometer: OdometerMeters,
-    aux_backup_failures: TestAuxBackupFailures,
+    #[cfg(test)]
+    aux_backup_failures: u32,
     aux_motor_config_refresh_ticks: WrappingTimer,
     internal_leds: Option<InternalLedRuntime>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
-    firmware_version: TestFirmwareVersion,
+    #[cfg(test)]
+    firmware_version: Option<FirmwareVersion>,
 }
 
 impl FloatOutBoyPackageState {
-    #[expect(
-        clippy::default_trait_access,
-        reason = "the in-place initializer infers every field type without duplicating the state declaration"
-    )]
+    #[cfg(test)]
+    fn default_test_value() -> Self {
+        use pin_init::PtrPinWith;
+        *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
+    }
     pub(crate) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
-        pin_init::init_pin!(FloatOutBoyPackageState {
-            all_data_payloads: Default::default(),
-            serialized_config: Default::default(),
-            config_load_outcome: Default::default(),
-            deferred_config_persistence: Default::default(),
-            config_eeprom_read_state: Default::default(),
-            startup_configured: Default::default(),
-            firmware_imu_migration: Default::default(),
-            data_recorder: data_recorder::default_data_recorder(),
-            alert_tracker: Default::default(),
-            lcm: Default::default(),
-            led_runtime_overrides: Default::default(),
-            konami: Default::default(),
-            haptic_feedback: Default::default(),
-            beeper: Default::default(),
-            beeper_flags: Default::default(),
-            bms: Default::default(),
-            flywheel: Default::default(),
-            traction_control: Default::default(),
-            motor_control: Default::default(),
-            balance_filter: Default::default(),
-            balance_filter_accel_smoothing: Default::default(),
-            imu_timeout: Default::default(),
-            latency_tracker: Default::default(),
-            balance_loop: Default::default(),
-            frequency_trackers: Default::default(),
-            reverse_stop: Default::default(),
-            motor_distance_meters: Default::default(),
-            motor_kinematics: MotorKinematicsTracker::default_in_place(),
-            motor_current_filter: Default::default(),
-            motor_config: Default::default(),
-            remote_control: Default::default(),
-            runtime_board_setpoint: Default::default(),
-            ride_modifiers: Default::default(),
-            charging_ticks: Default::default(),
-            engage_ticks: Default::default(),
-            disengage_ticks: Default::default(),
-            idle_ticks: Default::default(),
-            nag_ticks: Default::default(),
-            idle_voltage: Default::default(),
-            fault_switch_ticks: Default::default(),
-            fault_switch_half_ticks: Default::default(),
-            fault_angle_pitch_ticks: Default::default(),
-            fault_angle_roll_ticks: Default::default(),
-            high_voltage_ticks: Default::default(),
-            wheelslip_ticks: Default::default(),
-            upside_down_fault_ticks: Default::default(),
-            upside_down_flags: Default::default(),
-            motor_duty_raw: Default::default(),
-            mosfet_temperature: Default::default(),
-            motor_temperature: Default::default(),
-            aux_odometer: Default::default(),
-            aux_backup_failures: Default::default(),
-            aux_motor_config_refresh_ticks: Default::default(),
-            internal_leds: Default::default(),
-            internal_led_refresh_pending: Default::default(),
-            internal_led_confirmation_pending: Default::default(),
-            firmware_version: Default::default(),
-        })
+        macro_rules! init_state {
+            ($($test_field:ident : $test_init:expr,)*) => {
+                pin_init::init_pin!(FloatOutBoyPackageState {
+                    all_data_payloads: Default::default(),
+                    serialized_config: Default::default(),
+                    deferred_config_persistence: Default::default(),
+                    config_eeprom_read_state: Default::default(),
+                    startup_configured: Default::default(),
+                    data_recorder: data_recorder::default_data_recorder(),
+                    alert_tracker: Default::default(),
+                    lcm: Default::default(),
+                    led_runtime_overrides: Default::default(),
+                    konami: Default::default(),
+                    haptic_feedback: Default::default(),
+                    beeper: Default::default(),
+                    beeper_flags: Default::default(),
+                    bms: Default::default(),
+                    flywheel: Default::default(),
+                    traction_control: Default::default(),
+                    motor_control: Default::default(),
+                    balance_filter: Default::default(),
+                    balance_filter_accel_smoothing:
+                        frequency_tracker::default_balance_filter_accel_smoothing(),
+                    imu_timeout: Default::default(),
+                    latency_tracker: Default::default(),
+                    balance_loop: Default::default(),
+                    frequency_trackers: Default::default(),
+                    reverse_stop: Default::default(),
+                    motor_distance_meters: Default::default(),
+                    motor_kinematics: MotorKinematicsTracker::default_in_place(),
+                    motor_current_filter: Default::default(),
+                    motor_config: Default::default(),
+                    remote_control: Default::default(),
+                    runtime_board_setpoint: Default::default(),
+                    ride_modifiers: Default::default(),
+                    charging_ticks: Default::default(),
+                    engage_ticks: Default::default(),
+                    disengage_ticks: Default::default(),
+                    idle_ticks: Default::default(),
+                    nag_ticks: Default::default(),
+                    idle_voltage: Default::default(),
+                    fault_switch_ticks: Default::default(),
+                    fault_switch_half_ticks: Default::default(),
+                    fault_angle_pitch_ticks: Default::default(),
+                    fault_angle_roll_ticks: Default::default(),
+                    high_voltage_ticks: Default::default(),
+                    wheelslip_ticks: Default::default(),
+                    upside_down_fault_ticks: Default::default(),
+                    upside_down_flags: Default::default(),
+                    motor_duty_raw: Default::default(),
+                    mosfet_temperature: Default::default(),
+                    motor_temperature: Default::default(),
+                    aux_odometer: Default::default(),
+                    aux_motor_config_refresh_ticks: Default::default(),
+                    internal_leds: Default::default(),
+                    internal_led_refresh_pending: Default::default(),
+                    internal_led_confirmation_pending: Default::default(),
+                    $($test_field: $test_init,)*
+                })
+            };
+        }
+        #[cfg(test)]
+        {
+            init_state!(
+                config_load_outcome: FloatOutBoyConfigLoadOutcome::default(),
+                firmware_imu_migration: FirmwareImuMigration::default(),
+                aux_backup_failures: 0,
+                firmware_version: Option::default(),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            init_state!()
+        }
     }
 
     fn motor_torque_constant(&self) -> MotorTorqueConstant {
@@ -595,7 +580,7 @@ impl FloatOutBoyPackageState {
             .imu
             .update(sample.period().duration());
         self.balance_filter
-            .update(sample, self.balance_filter_accel_smoothing.0, 0.02);
+            .update(sample, self.balance_filter_accel_smoothing, 0.02);
     }
 
     pub(crate) fn update_imu_latency(
@@ -639,7 +624,7 @@ impl FloatOutBoyPackageState {
                     brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
-                    roll: AngleRadians::from(roll),
+                    roll: imu.roll(),
                     gyro_pitch: angular_rate.pitch(),
                     gyro_yaw: angular_rate.yaw(),
                     motor_erpm: self.all_data_payloads.electrical_speed(),
@@ -683,10 +668,8 @@ impl FloatOutBoyPackageState {
             now,
             frequency_tracker::TRACKING_POLICY,
         );
-        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-            frequency_tracker::balance_filter_accel_smoothing(
-                self.frequency_trackers.imu.filter_frequency(),
-            ),
+        self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
+            self.frequency_trackers.imu.filter_frequency(),
         );
         self.configure_data_recorder_sample_rate(imu_frequency);
     }
@@ -701,22 +684,36 @@ impl FloatOutBoyPackageState {
             .recalibrate(frequency_tracker::imu_start_frequency(configured), now);
     }
 
+    pub(super) fn reconfigure_main_loop_filters(
+        &mut self,
+        frequency: vescpkg_rs::prelude::SampleRate,
+    ) {
+        motor_runtime::reconfigure_filters(self, frequency);
+        self.ride_modifiers
+            .configure_smooth_setpoints(self.serialized_config.balance(), frequency);
+        self.remote_control.configure_input_tilt(
+            self.serialized_config
+                .balance()
+                .remote_filter_time_constant(),
+            frequency,
+        );
+    }
+
     pub(crate) fn check_frequency_tracking(&mut self, running: bool, now: TimestampTicks) {
         if let Some(frequency) =
             self.frequency_trackers
                 .main
                 .check(running, now, frequency_tracker::TRACKING_POLICY)
         {
-            motor_runtime::reconfigure_filters(self, frequency);
+            self.reconfigure_main_loop_filters(frequency);
         }
         if let Some(frequency) =
             self.frequency_trackers
                 .imu
                 .check(running, now, frequency_tracker::TRACKING_POLICY)
         {
-            self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-                frequency_tracker::balance_filter_accel_smoothing(frequency),
-            );
+            self.balance_filter_accel_smoothing =
+                frequency_tracker::balance_filter_accel_smoothing(frequency);
             self.configure_data_recorder_sample_rate(frequency);
         }
     }
@@ -733,7 +730,7 @@ impl FloatOutBoyPackageState {
             crate::protocol::FloatOutBoyBeepReason::FirmwareFault
         } else if self
             .alert_tracker
-            .is_alert_active(alert_tracker::FloatOutBoyAlertId::ImuTimeout)
+            .is_alert_active(alerts::IMU_TIMEOUT_ALERT_ID)
         {
             crate::protocol::FloatOutBoyBeepReason::Error
         } else {
@@ -758,7 +755,8 @@ impl FloatOutBoyPackageState {
             let run_state = self.all_data_payloads.ride_state().run_state();
             self.apply_motor_control(motor, run_state, now);
         }
-        self.alert_tracker.set_imu_timeout(timed_out, now);
+        self.alert_tracker
+            .record_alert(alerts::IMU_TIMEOUT_ALERT_ID, timed_out, now);
         let beep_reason = self.resolve_alert_beep_reason(self.all_data_payloads.beep_reason());
         self.all_data_payloads = self.all_data_payloads.with_beep_reason(beep_reason);
     }
@@ -772,10 +770,8 @@ impl FloatOutBoyPackageState {
         let filter = self.serialized_config.filter();
         self.balance_filter
             .configure(filter.mahony_kp(), filter.mahony_kp_roll());
-        self.balance_filter_accel_smoothing = frequency_tracker::BalanceFilterAccelSmoothing(
-            frequency_tracker::balance_filter_accel_smoothing(
-                self.frequency_trackers.imu.filter_frequency(),
-            ),
+        self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
+            self.frequency_trackers.imu.filter_frequency(),
         );
     }
 
@@ -1080,15 +1076,54 @@ impl FloatOutBoyPackageState {
         if let Some(handled) = self.handle_effectful_packet_for_test(now, command, payload) {
             return handled;
         }
-        if self.handle_control_command(now, command, payload) {
-            return true;
-        }
         #[cfg(test)]
         if self.handle_tuning_command(now, command, payload) {
             return true;
         }
-        self.handle_query_command(telemetry, now, reply, command, payload)
-            || self.reply_to_all_data_command(telemetry, reply, command, payload)
+        match command {
+            FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => true,
+            FloatOutBoyAppDataCommand::ChargingState => {
+                self.handle_charging_state_command(now, payload)
+            }
+            FloatOutBoyAppDataCommand::Remote => self.handle_remote_command(now, payload),
+            #[cfg(test)]
+            FloatOutBoyAppDataCommand::AlertsList => {
+                let mut scratch = [0_u8; ALERTS_RESPONSE_CAPACITY];
+                let len = self.encode_alerts_list(telemetry, payload, &mut scratch);
+                reply(scratch.get(..len).unwrap_or(&scratch))
+            }
+            FloatOutBoyAppDataCommand::AlertsControl => {
+                self.handle_alerts_control(payload);
+                true
+            }
+            FloatOutBoyAppDataCommand::LcmPoll
+            | FloatOutBoyAppDataCommand::LcmLightInfo
+            | FloatOutBoyAppDataCommand::LcmLightControl
+            | FloatOutBoyAppDataCommand::LcmDeviceInfo
+            | FloatOutBoyAppDataCommand::LcmGetBattery
+            | FloatOutBoyAppDataCommand::LightsControl => {
+                self.handle_lcm_command(telemetry, reply, command, payload)
+            }
+            FloatOutBoyAppDataCommand::DataRecordRequest => {
+                self.handle_data_recorder_packet(reply, payload)
+            }
+            FloatOutBoyAppDataCommand::Info | FloatOutBoyAppDataCommand::RealtimeDataIds => {
+                self.reply_to_metadata_command(reply, command, payload)
+            }
+            FloatOutBoyAppDataCommand::GetRealtimeData => {
+                self.reply_to_legacy_realtime_data_command(reply)
+            }
+            FloatOutBoyAppDataCommand::RealtimeData => {
+                self.reply_to_realtime_data_command(telemetry, now, reply)
+            }
+            FloatOutBoyAppDataCommand::RealtimeDataSelected => {
+                self.reply_to_realtime_selected_command(telemetry, now, reply, payload)
+            }
+            FloatOutBoyAppDataCommand::GetAllData => {
+                self.reply_to_all_data_command(telemetry, reply, payload)
+            }
+            _ => false,
+        }
     }
 
     #[cfg(test)]
@@ -1193,7 +1228,7 @@ impl FloatOutBoyPackageState {
                 if restore {
                     let loaded =
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
-                    self.commit_flywheel_restore(
+                    self.begin_restore_persisted_config(
                         &loaded,
                         vescpkg_rs::Firmware::new().clock().now(),
                     );
@@ -1209,22 +1244,6 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn handle_control_command(
-        &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        matches!(
-            command,
-            FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment
-        ) || command == FloatOutBoyAppDataCommand::ChargingState
-            && self.handle_charging_state_command(now, payload)
-            || command == FloatOutBoyAppDataCommand::Remote
-                && self.handle_remote_command(now, payload)
-    }
-
     #[cfg(test)]
     fn handle_tuning_command(
         &mut self,
@@ -1238,25 +1257,6 @@ impl FloatOutBoyPackageState {
         };
         self.commit_prepared_tune(&config, commit, now());
         true
-    }
-
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn handle_query_command(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        self.handle_alert_packet(telemetry, reply, command, payload)
-            || self.handle_lcm_command(telemetry, reply, command, payload)
-            || command == FloatOutBoyAppDataCommand::DataRecordRequest
-                && self.handle_data_recorder_packet(reply, payload)
-            || self.reply_to_metadata_command(reply, command, payload)
-            || self.reply_to_legacy_realtime_data_command(reply, command)
-            || self.reply_to_realtime_data_command(telemetry, now, reply, command)
-            || self.reply_to_realtime_selected_command(telemetry, now, reply, command, payload)
     }
 
     #[cfg(test)]
@@ -1336,6 +1336,23 @@ impl FloatOutBoyPackageState {
             }
             None => false,
         }
+    }
+}
+
+impl From<FloatOutBoyRunState> for vescpkg_rs::MotorControlRunState {
+    fn from(state: FloatOutBoyRunState) -> Self {
+        match state {
+            FloatOutBoyRunState::Disabled => Self::Disabled,
+            FloatOutBoyRunState::Running => Self::Running,
+            FloatOutBoyRunState::Startup | FloatOutBoyRunState::Ready => Self::Idle,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for FloatOutBoyPackageState {
+    fn default() -> Self {
+        Self::default_test_value()
     }
 }
 

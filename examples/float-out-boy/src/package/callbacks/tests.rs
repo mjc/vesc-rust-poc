@@ -286,11 +286,16 @@ fn assert_real_lock_context() {
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());
 
-    assert!(invoke_stateful_app_data_handler::<FloatOutBoyAppData>(&[
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::Lock.id(),
-        1,
-    ]));
+    assert_eq!(
+        vescpkg_rs::test_support::invoke_stateful_app_data_handler_with_phase_count::<
+            FloatOutBoyAppData,
+        >(&[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Lock.id(),
+            1,
+        ]),
+        Some(3)
+    );
     drop(installed);
     assert_eq!(
         state.all_data_payloads().ride_state().run_state(),
@@ -304,14 +309,7 @@ fn assert_real_handtest_restore_context() {
         FloatOutBoyMode::Normal,
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
-    assert_eq!(
-        state.prepare_handtest_packet(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::HandTest.id(),
-            1,
-        ]),
-        Some(false)
-    );
+    assert_eq!(state.prepare_handtest_command(&[1]), Some(false));
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());
@@ -335,16 +333,7 @@ fn assert_real_flywheel_restore_context() {
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
     assert_eq!(
-        state.prepare_flywheel_packet(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::Flywheel.id(),
-            0x81,
-            90,
-            50,
-            30,
-            20,
-            1,
-        ]),
+        state.prepare_flywheel_command(&[0x81, 90, 50, 30, 20, 1]),
         Some(false)
     );
     let installed =
@@ -475,4 +464,23 @@ fn tune_application_uses_one_state_phase() {
     }
     drop(installed);
     assert_eq!(state, expected);
+}
+
+#[test]
+fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
+    let _firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    assert_eq!(
+        vescpkg_rs::test_support::invoke_stateful_app_data_handler_with_phase_count::<
+            FloatOutBoyAppData,
+        >(&[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::AlertsList.id(),
+        ]),
+        Some(1)
+    );
 }

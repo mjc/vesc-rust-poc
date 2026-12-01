@@ -86,12 +86,10 @@ static FIRMWARE_ALLOCATOR: vescpkg_rs::VescAllocator = vescpkg_rs::VescAllocator
 
 mod balance;
 mod beeper;
-pub mod bms;
 mod config;
 pub mod extensions;
 pub use protocol::{FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState};
 pub mod leds;
-mod motor_control;
 mod motor_torque;
 pub mod package;
 pub mod protocol;

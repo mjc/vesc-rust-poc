@@ -4,11 +4,6 @@ use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
-#[cfg(test)]
-std::thread_local! {
-    static CONFIG_RECONFIGURE_COUNT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 
@@ -29,7 +24,7 @@ pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfig
 )]
 #[inline(always)]
 fn log_config_message(effects: &FirmwareEffects, message: &[u8]) {
-    let mut log = vescpkg_rs::FirmwareLog::<48>::new();
+    let mut log = vescpkg_rs::FirmwareLog::<16>::new();
     log.write_bytes(message);
     let _ = log.flush(effects);
 }
@@ -198,6 +193,17 @@ impl FloatOutBoyPackageState {
         self.deferred_config_persistence.request(config, can_begin)
     }
 
+    pub(in crate::package) fn deferred_config_persistence_ready(
+        &self,
+        now: TimestampTicks,
+    ) -> bool {
+        matches!(
+            self.deferred_config_persistence,
+            vescpkg_rs::DeferredPersistence::Pending(_)
+        ) && self.config_can_persist_now(now)
+            && matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle)
+    }
+
     pub(in crate::package) fn begin_deferred_config_persistence(
         &mut self,
         now: TimestampTicks,
@@ -255,21 +261,10 @@ impl FloatOutBoyPackageState {
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn reconfigure_active_config(&mut self) {
-        #[cfg(test)]
-        CONFIG_RECONFIGURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         self.refresh_led_config_runtime_state();
         self.refresh_config_runtime_state();
-    }
-
-    #[cfg(test)]
-    pub(super) fn reset_config_reconfigure_count_for_test() {
-        CONFIG_RECONFIGURE_COUNT.with(|count| count.set(0));
-    }
-
-    #[cfg(test)]
-    pub(super) fn config_reconfigure_count_for_test() -> u8 {
-        CONFIG_RECONFIGURE_COUNT.with(std::cell::Cell::get)
     }
 
     pub(in crate::package) fn apply_persisted_config(
@@ -325,21 +320,11 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn commit_custom_config(
         &mut self,
-        mut config: FloatOutBoyConfigImage,
-        stored: bool,
+        config: &FloatOutBoyConfigImage,
         now: TimestampTicks,
     ) {
-        if self.is_running() {
-            config.editor().keep_enabled_while_running();
-        }
-        if stored {
-            self.alert_beeper(FloatOutBoyBeeperAlert::Short(1));
-        }
-        self.serialized_config = config;
+        self.serialized_config = *config;
         self.begin_configure_active(now);
-        if stored {
-            self.start_internal_led_confirmation(now);
-        }
     }
 
     pub(in crate::package) fn apply_lock_from_persisted(
@@ -367,6 +352,7 @@ impl FloatOutBoyPackageState {
         self.apply_persisted_config(loaded);
         self.initialize_time_epochs(now);
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         super::config_runtime::refresh_led_effects(self);
         self.refresh_config_runtime_state();
     }
@@ -390,6 +376,7 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(in crate::package) fn configure_loaded_config_on_main_thread(&mut self) {
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         super::config_runtime::refresh_led_effects(self);
         self.refresh_config_runtime_state();
         let migration =

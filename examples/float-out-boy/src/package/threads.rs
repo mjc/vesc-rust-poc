@@ -108,21 +108,8 @@ fn prepare_float_out_boy_main_thread_tick(
 
 fn finish_float_out_boy_main_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    motor: &impl MotorOutput,
-    system_time_ticks: TimestampTicks,
     prepared: FloatOutBoyMainThreadPrepare,
 ) -> FloatOutBoyMainThreadTick {
-    #[cfg(test)]
-    {
-        let run_state = state.all_data_payloads().ride_state().run_state();
-        // Host main-loop fixtures preserve their existing deterministic control
-        // step. The ARM artifact applies motor output and records samples from
-        // the IMU callback, matching Refloat main.
-        state.apply_motor_control(motor, run_state, system_time_ticks);
-        state.sample_data_recorder(system_time_ticks);
-    }
-    #[cfg(not(test))]
-    let _ = (motor, system_time_ticks);
     let beeper_level = state.take_beeper_level().or(prepared.alert_level);
 
     let configure_beeper = state.take_beeper_configuration_request();
@@ -166,14 +153,14 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
     if prepared.restore_flywheel_config {
         let loaded =
             vescpkg_rs::test_support::with_firmware_effects(super::state::load_persisted_config);
-        state.commit_flywheel_restore(&loaded, system_time_ticks);
+        state.begin_restore_persisted_config(&loaded, system_time_ticks);
         state.finish_config_eeprom_read();
         let migration = vescpkg_rs::test_support::with_firmware_effects(
             super::state::migrate_legacy_firmware_imu_settings,
         );
         state.finish_configure_active(migration);
     }
-    finish_float_out_boy_main_thread_tick(state, motor, system_time_ticks, prepared)
+    finish_float_out_boy_main_thread_tick(state, prepared)
 }
 
 /// Run Float Out Boy's source-backed auxiliary thread scheduler shell.
@@ -256,6 +243,48 @@ pub fn start_float_out_boy_runtime_threads(
     start.spawn_threads(float_out_boy_runtime_threads())
 }
 
+enum MainThreadTickOutcome {
+    Finished(FloatOutBoyMainThreadTick),
+    Pending(FloatOutBoyMainThreadPrepare),
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn finish_pending_main_thread_tick(
+    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
+    system_time_ticks: TimestampTicks,
+    prepared: FloatOutBoyMainThreadPrepare,
+) -> Option<FloatOutBoyMainThreadTick> {
+    if prepared.restore_flywheel_config {
+        let loaded = ctx.with_effects(super::state::load_persisted_config);
+        let now = ctx.firmware().clock().now();
+        let _ = ctx.with_state_mut(|state| {
+            state.begin_restore_persisted_config(&loaded, now);
+            state.finish_config_eeprom_read();
+        });
+        let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
+        let _ = ctx.with_state_mut(|state| state.finish_configure_active(migration));
+    }
+
+    if let Some(config) = ctx
+        .with_state_mut(|state| state.begin_deferred_config_persistence(system_time_ticks))
+        .flatten()
+    {
+        let stored =
+            ctx.with_effects(|effects| super::state::store_persisted_config(effects, &config));
+        let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
+        let finished_at = ctx.firmware().clock().now();
+        let _ = ctx.with_state_mut(|state| {
+            state.finish_config_persistence(&config, stored, finished_at);
+            #[cfg(test)]
+            state.record_firmware_imu_migration(migration);
+        });
+        #[cfg(not(test))]
+        let _ = migration;
+    }
+
+    ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
+}
+
 struct FloatOutBoyMainThread;
 
 impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
@@ -301,13 +330,13 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
             // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
             // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
             // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
-            let prepared = {
+            let tick = {
                 let firmware = ctx.firmware();
                 let (footpad_voltage1, footpad_voltage2) =
                     read_float_out_boy_footpads(firmware.gpio());
-                ctx.with_state_mut(|state| {
+                let tick_or_pending = ctx.with_state_mut(|state| {
                     state.refresh_controller_input(firmware.inputs(), system_time_ticks);
-                    prepare_float_out_boy_main_thread_tick(
+                    let prepared = prepare_float_out_boy_main_thread_tick(
                         state,
                         firmware.telemetry(),
                         firmware.imu(),
@@ -315,51 +344,26 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                         (footpad_voltage1, footpad_voltage2),
                         system_time_ticks,
                         elapsed,
-                    )
-                })
+                    );
+                    if !prepared.restore_flywheel_config
+                        && !state.deferred_config_persistence_ready(system_time_ticks)
+                    {
+                        MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(
+                            state, prepared,
+                        ))
+                    } else {
+                        MainThreadTickOutcome::Pending(prepared)
+                    }
+                });
+
+                match tick_or_pending {
+                    Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
+                    Some(MainThreadTickOutcome::Pending(prepared)) => {
+                        finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                    }
+                    None => None,
+                }
             };
-
-            if prepared.is_some_and(|prepared| prepared.restore_flywheel_config) {
-                let loaded = ctx.with_effects(super::state::load_persisted_config);
-                let now = ctx.firmware().clock().now();
-                let _ = ctx.with_state_mut(|state| {
-                    state.commit_flywheel_restore(&loaded, now);
-                    state.finish_config_eeprom_read();
-                });
-                let migration =
-                    ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-                let _ = ctx.with_state_mut(|state| state.finish_configure_active(migration));
-            }
-
-            if let Some(config) = ctx
-                .with_state_mut(|state| state.begin_deferred_config_persistence(system_time_ticks))
-                .flatten()
-            {
-                let stored = ctx
-                    .with_effects(|effects| super::state::store_persisted_config(effects, &config));
-                let migration =
-                    ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-                let finished_at = ctx.firmware().clock().now();
-                let _ = ctx.with_state_mut(|state| {
-                    state.finish_config_persistence(&config, stored, finished_at);
-                    #[cfg(test)]
-                    state.record_firmware_imu_migration(migration);
-                });
-                #[cfg(not(test))]
-                let _ = migration;
-            }
-
-            let tick = prepared.and_then(|prepared| {
-                let firmware = ctx.firmware();
-                ctx.with_state_mut(|state| {
-                    finish_float_out_boy_main_thread_tick(
-                        state,
-                        firmware.motor(),
-                        system_time_ticks,
-                        prepared,
-                    )
-                })
-            });
             if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
                 let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
             }
@@ -409,30 +413,33 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
                     last_imu_sample_rate = current_imu_sample_rate;
                     current_imu_sample_rate
                 });
-            let backup_due = ctx
+            let (backup_due, mut refresh_motor_config) = ctx
                 .with_state_mut(|state| {
                     if let Some(rate) = changed_imu_sample_rate {
                         state.recalibrate_imu_frequency(rate, system_time_ticks);
                     }
-                    prepare_float_out_boy_aux_thread_tick(
+                    let backup_due = prepare_float_out_boy_aux_thread_tick(
                         state,
                         telemetry,
                         odometer,
                         system_time_ticks,
                         current_time,
                         |_| {},
-                    )
+                    );
+                    let refresh_motor_config =
+                        !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
+                    (backup_due, refresh_motor_config)
                 })
-                .unwrap_or(false);
-            let stored = backup_due.then(|| firmware.inputs().store_backup().is_ok());
-            let refresh_motor_config = ctx
-                .with_state_mut(|state| {
-                    if let Some(stored) = stored {
+                .unwrap_or((false, false));
+            if backup_due {
+                let stored = firmware.inputs().store_backup().is_ok();
+                refresh_motor_config = ctx
+                    .with_state_mut(|state| {
                         state.record_aux_backup_result(odometer, stored);
-                    }
-                    state.aux_motor_config_refresh_due(system_time_ticks)
-                })
-                .unwrap_or(false);
+                        state.aux_motor_config_refresh_due(system_time_ticks)
+                    })
+                    .unwrap_or(false);
+            }
             if refresh_motor_config {
                 let config = snapshot_motor_config(telemetry);
                 let _ = ctx.with_state_mut(|state| {

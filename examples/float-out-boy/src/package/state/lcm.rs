@@ -46,7 +46,9 @@ fn configured_brightness(config: crate::leds::FloatOutBoyLedsConfig) -> [u8; 3] 
     } else {
         (front, config.status.brightness_headlights_off)
     };
-    [active, front, status].map(|ratio| (ratio.as_ratio() * 100.0).clamp(0.0, 100.0) as u8)
+    [active, front, status].map(|ratio| {
+        crate::protocol::saturating_trunc_f32_to_u8((ratio.as_ratio() * 100.0).clamp(0.0, 100.0))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +63,9 @@ pub(super) struct LcmState {
 
 impl Default for LcmState {
     fn default() -> Self {
-        let defaults = crate::config::FloatOutBoyConfigImage::defaults();
         Self::new(
-            defaults.hardware_led_mode(),
-            defaults.lights_off_when_lifted(),
+            crate::config::FloatOutBoyConfigImage::default_hardware_led_mode(),
+            crate::config::FloatOutBoyConfigImage::default_lights_off_when_lifted(),
         )
     }
 }
@@ -252,22 +253,6 @@ impl FloatOutBoyPackageState {
             }
             _ => false,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn handle_lcm_packet(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        bytes: &[u8],
-    ) -> bool {
-        let Some((command, payload)) = vescpkg_rs::protocol_app_data::parse_app_data_command(
-            bytes,
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        ) else {
-            return false;
-        };
-        self.handle_lcm_command(telemetry, reply, command, payload)
     }
 
     #[cfg(test)]

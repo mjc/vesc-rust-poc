@@ -1,5 +1,5 @@
 use super::super::test_support::{
-    balance_filter_with_pitch, configure_startup_click, edit_config,
+    FloatOutBoyFirmwareTestExt, balance_filter_with_pitch, configure_startup_click, edit_config,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
@@ -86,13 +86,7 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
 #[test]
 fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(0);
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
-        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
-        TotalMotorCurrent::new(Current::from_amps(0.0)),
-        InputCurrent::new(Current::from_amps(0.0)),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(1200.0);
     configure_ready_imu(&telemetry, AngleRadians::ZERO);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
@@ -132,13 +126,7 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
 #[test]
 fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(0);
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-1200.0)),
-        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
-        TotalMotorCurrent::new(Current::from_amps(0.0)),
-        InputCurrent::new(Current::from_amps(0.0)),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(-1200.0);
     configure_ready_imu(&telemetry, AngleRadians::ZERO);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(

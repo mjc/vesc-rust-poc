@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::{FloatOutBoyAppDataCommand, float_out_boy_command_payload};
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyRunState};
 use super::{FloatOutBoyMode, FloatOutBoyPackageState, LoopConfig};
 use crate::config::FloatOutBoyFlywheelConfig;
@@ -176,30 +174,6 @@ impl FloatOutBoyPackageState {
         Some(restore)
     }
 
-    #[cfg(test)]
-    pub(in crate::package) fn prepare_flywheel_packet(&mut self, bytes: &[u8]) -> Option<bool> {
-        let payload = float_out_boy_command_payload(bytes, FloatOutBoyAppDataCommand::Flywheel)?;
-        self.prepare_flywheel_command(payload)
-    }
-
-    #[cfg(test)]
-    pub(super) fn handle_flywheel_packet(&mut self, bytes: &[u8]) -> bool {
-        let Some(restore) = self.prepare_flywheel_packet(bytes) else {
-            return false;
-        };
-        if restore {
-            let loaded =
-                vescpkg_rs::test_support::with_firmware_effects(super::load_persisted_config);
-            self.commit_flywheel_restore(&loaded, vescpkg_rs::Firmware::new().clock().now());
-            self.finish_config_eeprom_read();
-            let migration = vescpkg_rs::test_support::with_firmware_effects(
-                super::migrate_legacy_firmware_imu_settings,
-            );
-            self.finish_configure_active(migration);
-        }
-        true
-    }
-
     fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
         if self.flywheel.offsets.needs_calibration() || recalibrate {
             let pitch = AngleDegrees::from(self.all_data_payloads.pitch());
@@ -247,14 +221,6 @@ impl FloatOutBoyPackageState {
         self.set_ride_mode(FloatOutBoyMode::Normal);
         self.flywheel.config = None;
         self.flywheel.abort = false;
-    }
-
-    pub(in crate::package) fn commit_flywheel_restore(
-        &mut self,
-        loaded: &super::FloatOutBoyPersistedConfig,
-        now: vescpkg_rs::TimestampTicks,
-    ) {
-        self.begin_restore_persisted_config(loaded, now);
     }
 
     pub(super) fn runtime_duty_pushback_threshold(&self) -> Ratio {

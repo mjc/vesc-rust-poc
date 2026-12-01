@@ -7,10 +7,9 @@ use crate::protocol::FloatOutBoyFootpadAdcMapping;
 use crate::{
     leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
-        FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
-        FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-        FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder, FloatOutBoyLedTransition,
-        FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+        FloatOutBoyLedBarConfig, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
+        FloatOutBoyLedStripConfig, FloatOutBoyLedTransition, FloatOutBoyLedsConfig,
+        FloatOutBoyStatusBarConfig,
     },
 };
 use vescpkg_rs::CustomConfigVoltageField;
@@ -152,6 +151,19 @@ impl FloatOutBoyConfigImage {
         Self(CustomConfigImage::new(FLOAT_OUT_BOY_DEFAULT_CONFIG))
     }
 
+    pub(crate) fn default_hardware_led_mode() -> FloatOutBoyLedMode {
+        Self::HARDWARE_LED_MODE_FIELD
+            .read_bytes(&FLOAT_OUT_BOY_DEFAULT_CONFIG)
+            .and_then(|value| FloatOutBoyLedMode::try_from(value.as_u8()).ok())
+            .unwrap_or(FloatOutBoyLedMode::Off)
+    }
+
+    pub(crate) fn default_lights_off_when_lifted() -> bool {
+        Self::LEDS_LIGHTS_OFF_WHEN_LIFTED_FIELD
+            .read_bytes(&FLOAT_OUT_BOY_DEFAULT_CONFIG)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn from_serialized(bytes: &[u8]) -> Option<Self> {
         // C map: `read_cfg_from_eeprom` and `set_cfg` both accept only
         // successfully deserialized Float Out Boy config images at
@@ -159,21 +171,28 @@ impl FloatOutBoyConfigImage {
         // `third_party/float-out-boy/src/main.c:2368-2386`.
         let image =
             CustomConfigImage::from_serialized(bytes, FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES)?;
-        Self::has_valid_semantics(image.as_bytes()).then_some(Self(image))
+        let config = Self(image);
+        config.has_valid_semantics().then_some(config)
     }
 
-    fn has_valid_semantics(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> bool {
-        let sample_rate = u16::from_be_bytes([bytes[18], bytes[19]]);
-        (50..=4_000).contains(&sample_rate)
-            && u16::from_be_bytes([bytes[103], bytes[104]]) < 10_000
-            && bytes[99] <= 2
-            && bytes[118] <= 2
-            && validate_led_config(bytes).is_some()
-            && u16::from_be_bytes([bytes[153], bytes[154]]) > 0
-            && bytes[155] > 0
-            && u16::from_be_bytes([bytes[250], bytes[251]]) > 0
-            && u16::from_be_bytes([bytes[254], bytes[255]]) > 0
-            && u16::from_be_bytes([bytes[258], bytes[259]]) > 0
+    fn has_valid_semantics(&self) -> bool {
+        let balance = self.balance();
+        let haptic = self.haptic();
+        (0.05..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+            && Self::INPUT_TILT_DEADBAND_FIELD
+                .read(&self.0)
+                .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
+            && self.input_tilt_remote_type() <= 2
+            && u8::from(self.motor_control().parking_brake_mode()) <= 2
+            && validate_led_config(self.as_bytes()).is_some()
+            && balance
+                .turn_tilt_erpm_boost_end()
+                .as_revolutions_per_minute()
+                > 0.0
+            && balance.turn_tilt_yaw_aggregate().as_degrees() > 0.0
+            && haptic.duty_frequency().frequency().as_hertz() > 0.0
+            && haptic.error_frequency().frequency().as_hertz() > 0.0
+            && haptic.vibrate_frequency().frequency().as_hertz() > 0.0
     }
 
     pub(crate) const fn as_bytes(&self) -> &[u8; FLOAT_OUT_BOY_CONFIG_LEN] {
@@ -290,34 +309,34 @@ fn decode_led_config(
     (cursor.offset() == 247).then_some((hardware, leds))
 }
 
-// Validate LED enums and scaled ratios directly from `bytes` rather than calling
-// `decode_led_config`, keeping the decoded LED structs off the 1536-byte ARM
-// app-data callback stack budget.
+// Validate LED fields with the same cursor traversal as `decode_led_config`,
+// discarding the small per-bar/per-strip results so decoded LED structs stay off
+// the 1536-byte ARM app-data callback stack budget.
 fn validate_led_config(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Option<()> {
-    validate_led_enums::<FloatOutBoyLedTransition>(bytes, &[182, 183])?;
-    validate_led_enums::<FloatOutBoyLedAnimationMode>(bytes, &[186, 193, 200, 207, 225])?;
-    validate_led_enums::<FloatOutBoyLedColor>(
-        bytes,
-        &[189, 190, 196, 197, 203, 204, 210, 211, 228, 229],
-    )?;
-    validate_led_enums::<FloatOutBoyLedMode>(bytes, &[232])?;
-    validate_led_enums::<FloatOutBoyLedPin>(bytes, &[233])?;
-    validate_led_enums::<FloatOutBoyLedPinConfig>(bytes, &[234])?;
-    validate_led_enums::<FloatOutBoyLedStripOrder>(bytes, &[235, 239, 243])?;
-    validate_led_enums::<FloatOutBoyLedColorOrder>(bytes, &[237, 241, 245])?;
-    for offset in [187, 194, 201, 208, 214, 216, 219, 221, 226] {
-        let high = bytes.get(offset).copied()?;
-        let low = bytes.get(offset.saturating_add(1)).copied()?;
-        Ratio::from_ratio(f32::from(u16::from_be_bytes([high, low])) / 10_000.0).ok()?;
+    let mut cursor = CustomConfigCursor::new(bytes, 180);
+    cursor.boolean()?;
+    cursor.boolean()?;
+    cursor.enum_value::<FloatOutBoyLedTransition>()?;
+    cursor.enum_value::<FloatOutBoyLedTransition>()?;
+    cursor.boolean()?;
+    cursor.boolean()?;
+    for _ in 0..4 {
+        decode_led_bar(&mut cursor)?;
     }
-    Some(())
-}
-
-fn validate_led_enums<T: TryFrom<u8>>(bytes: &[u8], offsets: &[usize]) -> Option<()> {
-    for offset in offsets {
-        T::try_from(bytes.get(*offset).copied()?).ok()?;
+    cursor.scaled_ratio(10_000.0)?;
+    cursor.scaled_ratio(10_000.0)?;
+    cursor.boolean()?;
+    cursor.scaled_ratio(10_000.0)?;
+    cursor.scaled_ratio(10_000.0)?;
+    cursor.be_u16()?;
+    decode_led_bar(&mut cursor)?;
+    cursor.enum_value::<FloatOutBoyLedMode>()?;
+    cursor.enum_value::<FloatOutBoyLedPin>()?;
+    cursor.enum_value::<FloatOutBoyLedPinConfig>()?;
+    for _ in 0..3 {
+        decode_led_strip(&mut cursor)?;
     }
-    Some(())
+    (cursor.offset() == 247).then_some(())
 }
 
 fn decode_led_bar(cursor: &mut CustomConfigCursor<'_>) -> Option<FloatOutBoyLedBarConfig> {
@@ -565,8 +584,9 @@ vescpkg_rs::generated_custom_config_view! {
 
 impl FloatOutBoyBalanceConfig<'_> {
     pub(crate) fn turn_tilt_erpm_boost(self) -> u16 {
-        let bytes = self.0.as_bytes();
-        u16::from_be_bytes([bytes[151], bytes[152]])
+        CustomConfigCursor::new(self.0.as_bytes(), 151)
+            .be_u16()
+            .unwrap_or(0)
     }
 
     pub(crate) fn torque_tilt_filter(

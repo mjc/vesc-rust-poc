@@ -20,6 +20,23 @@ fn physical_input(value: f32) -> SignedRatio {
     SignedRatio::clamped(value)
 }
 
+fn handle_packet(
+    remote_control: &mut RemoteControlState,
+    now: TimestampTicks,
+    disengage_epoch: TimestampTicks,
+    maximum_move_speed: Speed,
+    bytes: &[u8],
+) -> bool {
+    vescpkg_rs::protocol_app_data::parse_app_data_command::<FloatOutBoyAppDataCommand>(
+        bytes,
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+    )
+    .filter(|(command, _)| *command == FloatOutBoyAppDataCommand::Remote)
+    .is_some_and(|(_, payload)| {
+        remote_control.handle_command(now, disengage_epoch, maximum_move_speed, payload)
+    })
+}
+
 #[test]
 fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
     let mut remote_control = RemoteControlState::default();
@@ -98,22 +115,20 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
     let input = SignedRatio::from_ratio_const(1.0);
     nominal.set_input(input);
     delayed.set_input(input);
+    nominal.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
+    delayed.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(250.0),
+    );
 
     for _ in 0..50 {
-        nominal.update_input_tilt_elapsed(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            VescSeconds::from_seconds(0.002),
-            false,
-        );
+        nominal.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.002), false);
     }
     for _ in 0..25 {
-        delayed.update_input_tilt_elapsed(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            VescSeconds::from_seconds(0.004),
-            false,
-        );
+        delayed.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.004), false);
     }
 
     let difference = (delayed.tilt_setpoint.value() - nominal.tilt_setpoint.value()).abs();
@@ -133,19 +148,17 @@ fn darkride_mirrors_the_remote_tilt_setpoint() {
     upright.set_input(input);
     darkride.set_input(input);
     let elapsed = VescSeconds::from_seconds(0.002);
+    upright.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
+    darkride.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
     for _ in 0..100 {
-        upright.update_input_tilt_elapsed(
-            AngleDegrees::from_degrees(10.0),
-            VescSeconds::from_seconds(0.2),
-            elapsed,
-            false,
-        );
-        darkride.update_input_tilt_elapsed(
-            AngleDegrees::from_degrees(10.0),
-            VescSeconds::from_seconds(0.2),
-            elapsed,
-            true,
-        );
+        upright.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, false);
+        darkride.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, true);
     }
 
     assert_eq!(
@@ -189,7 +202,8 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
     let mut remote_control = RemoteControlState::default();
     let now = TimestampTicks::from_ticks(30_001);
 
-    assert!(!remote_control.handle_packet(
+    assert!(!handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -198,7 +212,8 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
             FloatOutBoyAppDataCommand::Remote.id()
         ],
     ));
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -217,14 +232,16 @@ fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
     let now = TimestampTicks::from_ticks(30_001);
     let mut remote_control = RemoteControlState::default();
 
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         now,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
         &remote_packet(-127),
     ));
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(35_000),
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -248,14 +265,16 @@ fn command_move_requires_strict_two_second_disengage_grace() {
     let mut remote_control = RemoteControlState::default();
     let disengage = TimestampTicks::from_ticks(1_000);
 
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(21_000),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
         &remote_packet(127),
     ));
     assert_eq!(remote_control.move_target, None);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(21_001),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
@@ -270,7 +289,8 @@ fn command_move_requires_strict_two_second_disengage_grace() {
 #[test]
 fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
     let mut remote_control = RemoteControlState::default();
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         TimestampTicks::from_ticks(20_001),
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -286,7 +306,8 @@ fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
 fn command_input_owns_remote_through_the_exact_half_second_boundary() {
     let mut remote_control = RemoteControlState::default();
     let command_time = TimestampTicks::from_ticks(30_001);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         command_time,
         TimestampTicks::from_ticks(0),
         Speed::ZERO,
@@ -374,7 +395,8 @@ fn physical_move_uses_the_configured_strict_disengage_grace_boundary() {
 fn command_priority_timeout_uses_wrapping_system_ticks() {
     let mut remote_control = RemoteControlState::default();
     let command_time = TimestampTicks::from_ticks(u32::MAX - 1_000);
-    assert!(remote_control.handle_packet(
+    assert!(handle_packet(
+        &mut remote_control,
         command_time,
         TimestampTicks::from_ticks(u32::MAX.wrapping_sub(30_000)),
         Speed::ZERO,

@@ -20,12 +20,15 @@ pub const MAX_APP_DATA_PAYLOAD_LEN: usize = 511;
 pub enum AppDataReplyError {
     /// The reply exceeds the firmware's 511-byte app-data limit.
     PayloadTooLarge,
+    /// The requested response prefix length exceeds the caller's slice.
+    SliceOutOfBounds,
 }
 
 impl core::fmt::Display for AppDataReplyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::PayloadTooLarge => f.write_str("app-data reply exceeds 511 bytes"),
+            Self::SliceOutOfBounds => f.write_str("app-data reply length exceeds source slice"),
         }
     }
 }
@@ -110,6 +113,19 @@ impl AppDataReply<'_> {
         Ok(())
     }
 
+    /// Copy the first `len` bytes of `bytes` into owned reply storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::SliceOutOfBounds`] when `len > bytes.len()`,
+    /// or [`AppDataReplyError::PayloadTooLarge`] when `len` exceeds 511 bytes.
+    pub fn write_prefix(&mut self, bytes: &[u8], len: usize) -> Result<(), AppDataReplyError> {
+        let prefix = bytes
+            .get(..len)
+            .ok_or(AppDataReplyError::SliceOutOfBounds)?;
+        self.write(prefix)
+    }
+
     /// Borrow callback-owned scratch space without using the callback stack.
     ///
     /// The scratch bytes are discarded unless [`Self::write`] is called later.
@@ -120,6 +136,44 @@ impl AppDataReply<'_> {
     ) -> Option<R> {
         let scratch = <&mut [u8; LEN]>::try_from(self.buffer.bytes.get_mut(..LEN)?).ok()?;
         Some(operation(scratch))
+    }
+
+    /// Stage a variable-length response directly in a fixed-capacity app-data scratch array.
+    ///
+    /// Returns `Ok(true)` when `fill` returns `Some(len)` within `LEN`, `Ok(false)` when `fill`
+    /// produces no reply, and `Err(AppDataReplyError::SliceOutOfBounds)` when `len > LEN` or `LEN`
+    /// exceeds the firmware app-data buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::SliceOutOfBounds`] when `LEN` or the written length exceeds the
+    /// scratch buffer.
+    pub fn write_with_scratch<const LEN: usize>(
+        &mut self,
+        fill: impl FnOnce(&mut [u8; LEN]) -> Option<usize>,
+    ) -> Result<bool, AppDataReplyError> {
+        let Some(scratch) = self
+            .buffer
+            .bytes
+            .get_mut(..LEN)
+            .and_then(|slice| <&mut [u8; LEN]>::try_from(slice).ok())
+        else {
+            return Err(AppDataReplyError::SliceOutOfBounds);
+        };
+        // Invalidate any previously staged reply before letting the caller write into `scratch`.
+        self.buffer.len = None;
+        let Some(len) = fill(scratch) else {
+            return Ok(false);
+        };
+        if len > LEN {
+            return Err(AppDataReplyError::SliceOutOfBounds);
+        }
+        if len > MAX_APP_DATA_PAYLOAD_LEN {
+            return Err(AppDataReplyError::PayloadTooLarge);
+        }
+        let len = u16::try_from(len).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
+        self.buffer.len = Some(len);
+        Ok(true)
     }
 }
 
@@ -1361,6 +1415,12 @@ mod tests {
             reply.write(&[0; 512]),
             Err(AppDataReplyError::PayloadTooLarge)
         );
+        assert_eq!(reply.write_prefix(&[1, 2, 3], 2), Ok(()));
+        assert_eq!(
+            reply.write_prefix(&[1, 2, 3], 4),
+            Err(AppDataReplyError::SliceOutOfBounds)
+        );
+        assert_eq!(buffer.as_bytes(), Some(&[1, 2][..]));
     }
 
     #[test]
@@ -1729,5 +1789,49 @@ mod tests {
         assert!(!unsafe { stateful_custom_config_set::<TestCustomConfig, 5>(ptr::null_mut()) });
 
         FALLBACK.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    #[test]
+    fn app_data_reply_write_with_scratch_stages_bounded_lengths() {
+        let mut buffer = AppDataReplyBuffer::new();
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(reply.write_with_scratch::<4>(|_| None), Ok(false));
+            assert_eq!(
+                reply.write_with_scratch::<4>(|_| Some(5)),
+                Err(AppDataReplyError::SliceOutOfBounds)
+            );
+            assert_eq!(
+                reply.write_with_scratch::<{ MAX_APP_DATA_PAYLOAD_LEN + 1 }>(|_| Some(1)),
+                Err(AppDataReplyError::SliceOutOfBounds)
+            );
+            assert_eq!(
+                reply.write_with_scratch::<4>(|scratch| {
+                    scratch[..3].copy_from_slice(&[7, 8, 9]);
+                    Some(3)
+                }),
+                Ok(true)
+            );
+            assert_eq!(
+                reply.write_with_scratch::<4>(|scratch| {
+                    scratch[0] = 0;
+                    None
+                }),
+                Ok(false)
+            );
+        }
+        assert_eq!(buffer.as_bytes(), None);
+
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(
+                reply.write_with_scratch::<4>(|scratch| {
+                    scratch[..3].copy_from_slice(&[7, 8, 9]);
+                    Some(3)
+                }),
+                Ok(true)
+            );
+        }
+        assert_eq!(buffer.as_bytes(), Some(&[7, 8, 9][..]));
     }
 }

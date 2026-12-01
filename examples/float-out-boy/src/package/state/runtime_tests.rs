@@ -1,8 +1,9 @@
 use super::FloatOutBoyPackageState;
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::package::test_support::{
-    FloatOutBoyConfigTestBytes, balance_filter_with_pitch, default_float_out_boy_config_bytes,
-    edit_config, editable_config_from_state, sample_all_data_payloads_with_ride_state,
+    FloatOutBoyConfigTestBytes, balance_filter_with_pitch, collect_beeper_ticks,
+    default_float_out_boy_config_bytes, edit_config, editable_config_from_state,
+    run_stationary_imu_tick, sample_all_data_payloads_with_ride_state,
     tick_float_out_boy_state_and_handle_packet,
 };
 use crate::protocol::{
@@ -100,9 +101,7 @@ fn startup_ready_above_low_voltage_margin_schedules_one_long_beep_like_float_out
         ],
     ));
 
-    let changes: Vec<_> = (1..=900)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=900);
 
     assert_eq!(
         changes,
@@ -139,9 +138,7 @@ fn startup_ready_below_low_voltage_margin_reports_low_battery_and_beeps_twice() 
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::LowBattery
     );
-    let changes: Vec<_> = (1..=1_500)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=1_500);
     assert_eq!(
         changes,
         [
@@ -469,6 +466,7 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state.reconfigure_active_config();
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -764,6 +762,7 @@ fn running_input_tilt_ramps_remote_and_board_setpoints_like_float_out_boy() {
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let setpoints = state.all_data_payloads().setpoints();
     // Pinned Refloat SmoothSetpoint first step at 500 Hz for a five-degree target.
@@ -899,6 +898,7 @@ fn running_nose_angling_changes_the_production_setpoint_like_float_out_boy() {
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let expected = 100.0 / crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE.as_hertz();
     let board = state.all_data_payloads().setpoints().board().as_degrees();
@@ -965,6 +965,7 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let setpoints = state.all_data_payloads().setpoints();
     assert!(setpoints.torque_tilt().is_positive());
@@ -1152,6 +1153,7 @@ fn running_enters_pack_low_voltage_pushback_below_sag_allowance_like_float_out_b
     );
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1180,6 +1182,7 @@ fn running_enters_speed_pushback_above_configured_threshold_like_float_out_boy()
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1213,6 +1216,7 @@ fn running_pack_low_voltage_sag_boundaries_match_float_out_boy() {
         );
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         assert_eq!(
             state.all_data_payloads().ride_state().setpoint_adjustment(),
@@ -1234,6 +1238,7 @@ fn running_pack_sag_clears_existing_low_voltage_pushback_like_float_out_boy() {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(40.0)));
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1269,6 +1274,7 @@ fn running_speed_pushback_boundaries_direction_and_disable_match_float_out_boy()
         });
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         let payloads = state.all_data_payloads();
         assert_eq!(
@@ -1319,6 +1325,7 @@ fn running_protective_priority_is_duty_then_pack_voltage_then_speed_like_float_o
         });
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         assert_eq!(
             state.all_data_payloads().ride_state().setpoint_adjustment(),
@@ -1343,6 +1350,7 @@ fn running_non_finite_speed_and_sag_current_fail_without_pushback_or_panic() {
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     assert_eq!(
         state.all_data_payloads().ride_state().setpoint_adjustment(),
@@ -1368,6 +1376,7 @@ fn upright_wheelslip_after_darkride_keeps_freewheeling_like_refloat_main() {
     state.traction_control = true;
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     // Refloat main carries `traction_control` across an upright detection and
     // resets the balance current EMA to zero until acceleration slows.
@@ -1398,6 +1407,7 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
     let now = TimestampTicks::from_ticks(5_000);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     assert_eq!(state.wheelslip_ticks.started(), now);
     assert!(!state.traction_control);
@@ -1481,6 +1491,7 @@ fn reverse_stop_entry_precedes_wheelslip_detection_like_float_out_boy() {
     });
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(
@@ -1506,6 +1517,7 @@ fn running_reversestop_exit_with_active_wheelslip_skips_protective_setpoint() {
     );
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1658,6 +1670,7 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1703,6 +1716,7 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1762,6 +1776,7 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
         state.refresh_bms_runtime_state(now);
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         let payloads = state.all_data_payloads();
         assert_eq!(
@@ -1800,6 +1815,7 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let payloads = state.all_data_payloads();
     assert_eq!(
@@ -1868,9 +1884,7 @@ fn ready_bms_connection_alert_schedules_four_short_beeps_like_float_out_boy() {
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
     state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
 
-    let changes: Vec<_> = (1..=720)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=720);
 
     // The main loop's preceding footpad `beep_off(false)` writes low before
     // the BMS alert is queued; the four-beep sequence still contributes the
@@ -2011,6 +2025,7 @@ fn running_low_voltage_refreshes_high_voltage_timer_before_every_selection_branc
         );
         set_protective_ride_state(&mut state, mode, adjustment, wheelslip);
         tick_running_protective_pushback(&mut state, &telemetry, now);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         // Float Out Boy refreshes this timer before every setpoint-adjustment branch
         // at `third_party/float-out-boy/src/main.c:512-518`.
@@ -2065,7 +2080,6 @@ fn running_duty_pushback_precedes_high_voltage_like_float_out_boy() {
 fn running_runtime_requests_balance_current_like_float_out_boy_loop() {
     let (app_data, telemetry, mut state) = running_runtime_fixture();
     let imu = telemetry.imu();
-    let bindings = telemetry.motor();
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -2077,10 +2091,10 @@ fn running_runtime_requests_balance_current_like_float_out_boy_loop() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    assert!(state.apply_requested_motor_current(bindings));
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
-    // Upstream RUNNING computes `d->balance_current` and then requests it
-    // via `motor_control_request_current` at `third_party/float-out-boy/src/main.c:949-956`.
+    // Upstream RUNNING computes `d->balance_current` and applies it from the
+    // IMU control callback.
     assert_eq!(
         telemetry.commanded_current(),
         state.all_data_payloads().balance_current()
@@ -2091,7 +2105,6 @@ fn running_runtime_requests_balance_current_like_float_out_boy_loop() {
 fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
     let (app_data, telemetry, mut state) = running_runtime_fixture();
     let imu = telemetry.imu();
-    let bindings = telemetry.motor();
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -2103,22 +2116,91 @@ fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    assert!(state.apply_motor_control(
-        bindings,
-        FloatOutBoyRunState::Running,
-        TimestampTicks::from_ticks(1),
-    ));
+    telemetry.set_clock_ticks(1);
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
-    // Upstream RUNNING computes and requests balance current at
-    // `third_party/float-out-boy/src/main.c:918-956`, then `float_out_boy_thd` calls
-    // `motor_control_apply` at `third_party/float-out-boy/src/main.c:1076`; a
-    // current request takes the `mc_set_current` branch at
-    // `third_party/float-out-boy/src/motor_control.c:92-121`.
+    // Upstream RUNNING computes balance current and applies motor control via
+    // the current branch (`mc_set_current`) from the IMU callback.
     assert_eq!(telemetry.current_command_count(), 1);
     assert_eq!(telemetry.brake_current_command_count(), 0);
     assert_eq!(telemetry.duty_command_count(), 0);
     assert_eq!(
         telemetry.commanded_current(),
         state.all_data_payloads().balance_current()
+    );
+}
+
+#[test]
+fn engage_reset_preserves_configured_ride_modifier_filters() {
+    let firmware = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+            TotalMotorCurrent::new(Current::from_amps(60.0)),
+            InputCurrent::new(Current::from_amps(10.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(60.0)));
+    firmware.set_imu_ready(true);
+    firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    let mut state = FloatOutBoyPackageState::new(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+        )
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(3.0),
+            FloatOutBoyFootpadState::Both,
+        )),
+    );
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
+            MotorCurrent::new(Current::from_amps(1.0))
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
+            PidScale::new(0.1)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(3.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0),
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(50.0),
+        ));
+    });
+
+    for tick in 0..20 {
+        state.refresh_main_loop_runtime_state(
+            firmware.telemetry(),
+            firmware.imu(),
+            firmware.motor(),
+            AdcVoltage::new(Voltage::from_volts(3.0)),
+            AdcVoltage::new(Voltage::from_volts(3.0)),
+            TimestampTicks::from_ticks(tick * 20),
+        );
+    }
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert!(
+        payloads.filtered_motor_current().current().as_amps() > 1.0,
+        "filtered current did not advance: {:?}",
+        payloads.filtered_motor_current()
+    );
+    assert!(
+        payloads.setpoints().torque_tilt().as_degrees() > 0.0,
+        "torque tilt stayed unconfigured after engage reset: {:?}",
+        payloads.setpoints()
     );
 }

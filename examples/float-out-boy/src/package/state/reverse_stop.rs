@@ -1,5 +1,5 @@
 use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{AngleDegrees, Frequency, Rpm, SampleRate, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Frequency, Rpm, TimestampTicks, VescSeconds};
 
 const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
 const TARGET_STOP_ANGLE_DEGREES: f32 = 13.0;
@@ -95,10 +95,7 @@ impl ReverseStop {
             self.current_distance_meters = new_distance;
         }
         let target_progress = self.current_distance_meters / self.target_distance_meters;
-        let alpha = vescpkg_rs::ema_alpha(
-            Frequency::from_hertz(3.0),
-            SampleRate::from_hertz(1.0 / elapsed.as_seconds()),
-        );
+        let alpha = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(3.0), elapsed);
         self.progress += alpha * (target_progress - self.progress);
 
         if self.progress >= 1.0 {
@@ -113,8 +110,8 @@ impl ReverseStop {
     }
 
     pub(super) fn setpoint(self) -> AngleDegrees {
-        let progress = self.progress.clamp(0.0, 1.0);
-        self.start_setpoint + (self.target_setpoint - self.start_setpoint) * progress
+        self.start_setpoint
+            .lerp(self.target_setpoint, self.progress.clamp(0.0, 1.0))
     }
 
     pub(super) fn active(self) -> bool {

@@ -34,7 +34,7 @@ fn configure_modifiers(
 ) {
     state.configure_smooth_setpoints(
         config.balance(),
-        smooth_setpoint_frequency(elapsed).expect("positive test period"),
+        elapsed.as_sample_rate().expect("positive test period"),
     );
 }
 
@@ -74,6 +74,11 @@ fn turn_tilt_uses_filtered_yaw_and_erpm_direction_like_float_out_boy() {
     ));
 
     let mut state = RideModifierState::default();
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
     for tick in 1..100 {
         let tick = i16::try_from(tick).unwrap_or(i16::MAX);
         state.aggregate_yaw(
@@ -144,6 +149,11 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
     ));
 
     let mut state = RideModifierState::default();
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
     for tick in 1..100 {
         let tick = i16::try_from(tick).unwrap_or(i16::MAX);
         state.aggregate_yaw(
@@ -178,6 +188,11 @@ fn brake_tilt_uses_balance_offset_while_regenerating_like_float_out_boy() {
         PidScale::new(10.0)
     ));
     let mut state = RideModifierState::default();
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
     let setpoints = state.advance(
         &config,
         RideModifierInput {
@@ -211,6 +226,11 @@ fn wheelslip_winds_down_and_aggregates_the_stronger_matching_torque_like_float_o
         .torque
         .set_value_for_test(AngleDegrees::from_degrees(3.0));
     let config = FloatOutBoyConfigImage::defaults();
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
 
     let setpoints = state.advance(
         &config,
@@ -247,7 +267,11 @@ fn wheelslip_winds_down_and_aggregates_the_stronger_matching_torque_like_float_o
 fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
     let config = FloatOutBoyConfigImage::defaults();
     let mut state = RideModifierState::default();
-    configure_modifiers(&mut state, &config, nominal_elapsed());
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
     state
         .turn
         .angle
@@ -325,8 +349,8 @@ fn source_sign_treats_both_zero_encodings_as_nonnegative() {
     let positive_zero = AngleDegrees::from_degrees(0.0);
     let negative_zero = AngleDegrees::from_degrees(-0.0);
 
-    assert!(same_source_sign(positive_zero, positive));
-    assert!(same_source_sign(negative_zero, positive));
+    assert!(positive_zero.has_same_sign(positive));
+    assert!(negative_zero.has_same_sign(positive));
     assert_eq!(combine_torque_offsets(negative_zero, positive), positive,);
 }
 

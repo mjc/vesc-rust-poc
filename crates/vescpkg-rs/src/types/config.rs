@@ -463,11 +463,6 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         Some(u16::from_be_bytes(*bytes))
     }
 
-    /// Read a generated boolean flag.
-    fn flag_at(&self, offset: usize) -> Option<bool> {
-        self.0.get(offset).map(|value| *value != 0)
-    }
-
     /// Edit this config image in place.
     pub fn editor(&mut self) -> CustomConfigEditor<'_, LEN> {
         CustomConfigEditor(&mut self.0)
@@ -552,158 +547,74 @@ const fn generated_offset<const LEN: usize>(offset: usize, width: usize) -> Cust
 
 /// Generated custom-config millisecond-duration field descriptor.
 ///
-/// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
-/// order at `third_party/float-out-boy/src/conf/buffer.c:188-191`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct CustomConfigDurationField(CustomConfigOffset);
+macro_rules! unsigned_u16_config_field {
+    ($name:ident, $doc:literal, $ty:ty, |$raw:ident| $decode:expr, |$val:ident| $encode:expr) => {
+        #[doc = $doc]
+        ///
+        /// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
+        /// order at `third_party/float-out-boy/src/conf/buffer.c:188-191`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(transparent)]
+        pub struct $name(CustomConfigOffset);
 
-impl CustomConfigDurationField {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
-        Self(generated_offset::<LEN>(offset, 2))
-    }
+        impl $name {
+            #[doc(hidden)]
+            #[must_use]
+            pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
+                Self(generated_offset::<LEN>(offset, 2))
+            }
 
-    /// Decode the field directly into a duration.
-    #[must_use]
-    pub fn read<const LEN: usize>(
-        self,
-        image: &CustomConfigImage<LEN>,
-    ) -> Option<crate::VescSeconds> {
-        image
-            .be_u16_at(self.0.get())
-            .map(|value| crate::VescSeconds::from_seconds(f32::from(value) / 1000.0))
-    }
+            /// Decode this field into its semantic unit value.
+            #[must_use]
+            pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<$ty> {
+                image.be_u16_at(self.0.get()).map(|$raw| $decode)
+            }
 
-    /// Encode a semantic duration into its generated millisecond field.
-    pub fn write<const LEN: usize>(
-        self,
-        editor: &mut CustomConfigEditor<'_, LEN>,
-        duration: crate::VescSeconds,
-    ) -> Option<()> {
-        editor.set_be_u16_at(
-            self.0.get(),
-            finite_rounded_u16(duration.as_seconds() * 1000.0)?,
-        )
-    }
+            /// Encode a semantic value into this generated unsigned 16-bit field.
+            pub fn write<const LEN: usize>(
+                self,
+                editor: &mut CustomConfigEditor<'_, LEN>,
+                $val: $ty,
+            ) -> Option<()> {
+                editor.set_be_u16_at(self.0.get(), $encode?)
+            }
+        }
+    };
 }
 
-/// Generated custom-config voltage field descriptor.
-///
-/// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
-/// order at `third_party/float-out-boy/src/conf/buffer.c:188-191`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct CustomConfigVoltageField(CustomConfigOffset);
+unsigned_u16_config_field!(
+    CustomConfigDurationField,
+    "Generated custom-config duration field descriptor.",
+    crate::VescSeconds,
+    |value| crate::VescSeconds::from_seconds(f32::from(value) / 1000.0),
+    |duration| finite_rounded_u16(duration.as_seconds() * 1000.0)
+);
 
-impl CustomConfigVoltageField {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
-        Self(generated_offset::<LEN>(offset, 2))
-    }
+unsigned_u16_config_field!(
+    CustomConfigVoltageField,
+    "Generated custom-config voltage field descriptor.",
+    crate::units::Voltage,
+    |value| crate::units::Voltage::from_volts(f32::from(value) / 1000.0),
+    |voltage| finite_rounded_u16(voltage.as_volts() * 1000.0)
+);
 
-    /// Decode the field directly into voltage.
-    #[must_use]
-    pub fn read<const LEN: usize>(
-        self,
-        image: &CustomConfigImage<LEN>,
-    ) -> Option<crate::units::Voltage> {
-        image
-            .be_u16_at(self.0.get())
-            .map(|value| crate::units::Voltage::from_volts(f32::from(value) / 1000.0))
-    }
+unsigned_u16_config_field!(
+    CustomConfigElectricalSpeedField,
+    "Generated custom-config electrical-speed field descriptor.",
+    super::motion::ElectricalSpeed,
+    |value| super::motion::ElectricalSpeed::new(crate::units::Rpm::from_revolutions_per_minute(
+        f32::from(value)
+    )),
+    |speed| finite_u16(speed.rpm().as_revolutions_per_minute())
+);
 
-    /// Encode semantic voltage into its generated millivolt field.
-    pub fn write<const LEN: usize>(
-        self,
-        editor: &mut CustomConfigEditor<'_, LEN>,
-        voltage: crate::units::Voltage,
-    ) -> Option<()> {
-        editor.set_be_u16_at(
-            self.0.get(),
-            finite_rounded_u16(voltage.as_volts() * 1000.0)?,
-        )
-    }
-}
-
-/// Generated custom-config electrical-speed field descriptor.
-///
-/// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
-/// order at `third_party/float-out-boy/src/conf/buffer.c:188-191`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct CustomConfigElectricalSpeedField(CustomConfigOffset);
-
-impl CustomConfigElectricalSpeedField {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
-        Self(generated_offset::<LEN>(offset, 2))
-    }
-
-    /// Decode the field directly into electrical RPM.
-    #[must_use]
-    pub fn read<const LEN: usize>(
-        self,
-        image: &CustomConfigImage<LEN>,
-    ) -> Option<super::motion::ElectricalSpeed> {
-        image.be_u16_at(self.0.get()).map(|value| {
-            super::motion::ElectricalSpeed::new(crate::units::Rpm::from_revolutions_per_minute(
-                f32::from(value),
-            ))
-        })
-    }
-
-    /// Encode semantic electrical speed into its generated ERPM field.
-    pub fn write<const LEN: usize>(
-        self,
-        editor: &mut CustomConfigEditor<'_, LEN>,
-        speed: super::motion::ElectricalSpeed,
-    ) -> Option<()> {
-        editor.set_be_u16_at(
-            self.0.get(),
-            finite_u16(speed.rpm().as_revolutions_per_minute())?,
-        )
-    }
-}
-
-/// Generated custom-config sample-rate field descriptor.
-///
-/// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
-/// order at `third_party/float-out-boy/src/conf/buffer.c:188-191`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct CustomConfigSampleRateField(CustomConfigOffset);
-
-impl CustomConfigSampleRateField {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
-        Self(generated_offset::<LEN>(offset, 2))
-    }
-
-    /// Decode the field directly into its semantic sample-rate value.
-    #[must_use]
-    pub fn read<const LEN: usize>(
-        self,
-        image: &CustomConfigImage<LEN>,
-    ) -> Option<crate::SampleRate> {
-        image
-            .be_u16_at(self.0.get())
-            .map(|value| crate::SampleRate::from_hertz(f32::from(value)))
-    }
-
-    /// Encode a semantic sample rate into its generated unsigned field.
-    pub fn write<const LEN: usize>(
-        self,
-        editor: &mut CustomConfigEditor<'_, LEN>,
-        sample_rate: crate::SampleRate,
-    ) -> Option<()> {
-        editor.set_be_u16_at(self.0.get(), finite_u16(sample_rate.as_hertz())?)
-    }
-}
+unsigned_u16_config_field!(
+    CustomConfigSampleRateField,
+    "Generated custom-config sample-rate field descriptor.",
+    crate::SampleRate,
+    |value| crate::SampleRate::from_hertz(f32::from(value)),
+    |sample_rate| finite_u16(sample_rate.as_hertz())
+);
 
 /// Generated boolean custom-config field descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,7 +631,13 @@ impl CustomConfigFlagField {
     /// Read the field, returning `None` when its generated offset is invalid.
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<bool> {
-        image.flag_at(self.0.get())
+        self.read_bytes(&image.0)
+    }
+
+    /// Read the field directly from raw serialized bytes.
+    #[must_use]
+    pub fn read_bytes(self, bytes: &[u8]) -> Option<bool> {
+        bytes.get(self.0.get()).map(|value| *value != 0)
     }
 
     /// Write the field, returning `None` when its generated offset is invalid.
@@ -748,7 +665,13 @@ impl CustomConfigWireByteField {
     /// Read the field without erasing its wire type.
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<WireByte> {
-        image.0.get(self.0.get()).copied().map(WireByte::new)
+        self.read_bytes(&image.0)
+    }
+
+    /// Read the field directly from raw serialized bytes.
+    #[must_use]
+    pub fn read_bytes(self, bytes: &[u8]) -> Option<WireByte> {
+        bytes.get(self.0.get()).copied().map(WireByte::new)
     }
 
     /// Write the field without exposing primitive conversion to package code.

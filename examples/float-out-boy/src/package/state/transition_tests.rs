@@ -1,5 +1,5 @@
 use super::super::test_support::{
-    balance_filter_with_pitch, configure_startup_click, edit_config,
+    FloatOutBoyFirmwareTestExt, balance_filter_with_pitch, configure_startup_click, edit_config,
     sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
@@ -51,13 +51,7 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
         } else {
             FloatOutBoyRunState::Running
         };
-        let telemetry = FirmwareTest::new().with_runtime_motor(
-            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm)),
-            VehicleSpeed::new(Speed::ZERO),
-            TotalMotorCurrent::new(Current::ZERO),
-            InputCurrent::new(Current::ZERO),
-            DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-        );
+        let telemetry = FirmwareTest::new().with_motor_erpm(erpm);
         telemetry.set_imu_ready(true);
         let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
         state.initialize_time_epochs(TimestampTicks::from_ticks(0));
@@ -124,13 +118,7 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
 
 #[test]
 fn running_both_footpads_at_zero_erpm_keep_balancing_past_refloat_switch_delays() {
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::ZERO),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_zero_motor();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     let mut state = FloatOutBoyPackageState::new(running_payloads(FloatOutBoyMode::Normal));
@@ -234,13 +222,7 @@ fn running_darkride_stays_upright_when_feature_is_disabled() {
 
 #[test]
 fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop() {
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1500.0)),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(1500.0);
     telemetry.set_imu_ready(true);
     let payloads = darkride_no_footpads_payloads(FloatOutBoyMode::Normal);
     let ride_state = payloads
@@ -276,13 +258,7 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
 
 #[test]
 fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1500.0)),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(1500.0);
     telemetry.set_imu_ready(true);
     let payloads = running_payloads(FloatOutBoyMode::Normal);
     let ride_state = payloads
@@ -413,13 +389,7 @@ fn app_data_running_darkride_timed_low_erpm_stops_like_float_out_boy_fault_check
     // C map: darkride reverse-stops above 300 ERPM after 500ms at
     // `third_party/float-out-boy/src/main.c:374-383`.
     let lifecycle = TimestampTicks::from_ticks(5_001);
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(500.0)),
-        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
-        TotalMotorCurrent::new(Current::from_amps(0.0)),
-        InputCurrent::new(Current::from_amps(0.0)),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(500.0);
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(darkride_payloads(FloatOutBoyMode::Normal));
@@ -826,13 +796,7 @@ fn app_data_running_darkride_high_erpm_stops_like_float_out_boy_fault_check() {
     // C map: darkride high-ERPM stops through the reverse-stop branch at
     // `third_party/float-out-boy/src/main.c:361-380` before `state_stop` writes READY.
     let lifecycle = TimestampTicks::from_ticks(0);
-    let telemetry = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2100.0)),
-        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
-        TotalMotorCurrent::new(Current::from_amps(0.0)),
-        InputCurrent::new(Current::from_amps(0.0)),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let telemetry = FirmwareTest::new().with_motor_erpm(2100.0);
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(darkride_payloads(FloatOutBoyMode::Normal));

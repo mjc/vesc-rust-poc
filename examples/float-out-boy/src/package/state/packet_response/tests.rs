@@ -1,5 +1,5 @@
 use super::*;
-use crate::package::test_support::sample_all_data_payloads;
+use crate::package::test_support::{sample_all_data_payloads, send_app_data_reply};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
 use vescpkg_rs::prelude::{FirmwareFault, FirmwareFaultId};
@@ -127,23 +127,17 @@ fn selected_realtime_handler_fails_closed_without_requested_gnss() {
 fn realtime_packet_response_uses_system_ticks_like_float_out_boy() {
     let app_data = TimestampTicks::from_ticks(0x0102_0304);
     let telemetry = FirmwareTest::new();
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut packet = Vec::new();
-    let mut now = || app_data;
-    let mut reply = |bytes: &[u8]| {
-        packet.extend_from_slice(bytes);
-        true
-    };
-
-    assert!(state.reply_to_realtime_data_packet(
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         telemetry.telemetry(),
-        &mut now,
-        &mut reply,
+        app_data,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     // Float Out Boy v1.2.1 writes `d->time.now` into realtime packets at
     // `third_party/float-out-boy/src/main.c:1931`; VESC system ticks are 100 us ticks.
@@ -153,30 +147,26 @@ fn realtime_packet_response_uses_system_ticks_like_float_out_boy() {
 #[test]
 fn all_data_response_retains_last_beep_reason_like_upstream_fix() {
     let firmware = FirmwareTest::new();
-    let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
         FloatOutBoyAppDataCommand::GetAllData.id(),
         0,
     ];
-    let mut first = Vec::new();
-    assert!(state.reply_to_all_data_packet(
+    let (handled_first, first) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut |bytes| {
-            first.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(0),
         &request,
-    ));
-    let mut second = Vec::new();
-    assert!(state.reply_to_all_data_packet(
+    );
+    assert!(handled_first);
+    let (handled_second, second) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut |bytes| {
-            second.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(0),
         &request,
-    ));
+    );
+    assert!(handled_second);
 
     assert_ne!(first[10] >> 4, 0);
     assert_eq!(second[10] >> 4, first[10] >> 4);
@@ -186,60 +176,67 @@ fn all_data_response_retains_last_beep_reason_like_upstream_fix() {
 fn all_data_fault_response_preserves_pending_beep_reason_like_refloat() {
     let faulted = FirmwareTest::new()
         .with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
-    let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
         FloatOutBoyAppDataCommand::GetAllData.id(),
         0,
     ];
 
-    assert!(state.reply_to_all_data_packet(faulted.telemetry(), &mut |_| true, &request,));
+    assert!(state.handle_packet_with_telemetry(
+        faulted.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &request,
+    ));
     drop(faulted);
 
     let healthy = FirmwareTest::new();
-    let mut response = Vec::new();
-    assert!(state.reply_to_all_data_packet(
+    let (handled, response) = send_app_data_reply(
+        &mut state,
         healthy.telemetry(),
-        &mut |bytes| {
-            response.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(0),
         &request,
-    ));
+    );
+    assert!(handled);
     assert_ne!(response[10] >> 4, 0);
 }
 
 #[test]
 fn rejected_all_data_send_retains_last_beep_reason_like_upstream_fix() {
     let firmware = FirmwareTest::new();
-    let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
         FloatOutBoyAppDataCommand::GetAllData.id(),
         0,
     ];
 
-    assert!(!state.reply_to_all_data_packet(firmware.telemetry(), &mut |_| false, &request,));
-
-    let mut response = Vec::new();
-    assert!(state.reply_to_all_data_packet(
+    assert!(!state.handle_packet_with_telemetry(
         firmware.telemetry(),
-        &mut |bytes| {
-            response.extend_from_slice(bytes);
-            true
-        },
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| false,
         &request,
     ));
+
+    let (handled, response) = send_app_data_reply(
+        &mut state,
+        firmware.telemetry(),
+        TimestampTicks::from_ticks(0),
+        &request,
+    );
+    assert!(handled);
     assert_ne!(response[10] >> 4, 0);
 }
 
 #[test]
 fn malformed_all_data_request_preserves_pending_beep_reason_like_refloat() {
     let firmware = FirmwareTest::new();
-    let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    assert!(!state.reply_to_all_data_packet(
+    assert!(!state.handle_packet_with_telemetry(
         firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -247,19 +244,17 @@ fn malformed_all_data_request_preserves_pending_beep_reason_like_refloat() {
         ],
     ));
 
-    let mut response = Vec::new();
-    assert!(state.reply_to_all_data_packet(
+    let (handled, response) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut |bytes| {
-            response.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(0),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::GetAllData.id(),
             0,
         ],
-    ));
+    );
+    assert!(handled);
     assert_ne!(response[10] >> 4, 0);
 }
 
@@ -270,20 +265,16 @@ fn realtime_packet_reports_live_firmware_fault_alert_like_float_out_boy() {
         .with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.refresh_runtime_state(firmware.telemetry(), firmware.imu(), now);
-    let mut packet = Vec::new();
-
-    assert!(state.reply_to_realtime_data_packet(
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut || now,
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+        now,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     assert_ne!(
         u32::from_be_bytes([packet[8], packet[9], packet[10], packet[11]]) & (1 << 20),
@@ -297,20 +288,16 @@ fn realtime_packet_reports_live_firmware_fault_alert_like_float_out_boy() {
 fn alerts_list_command_returns_source_header_when_empty() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut packet = Vec::new();
-
-    assert!(state.handle_packet_with_telemetry(
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(0),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::AlertsList.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     assert_eq!(packet, [101, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
@@ -322,20 +309,16 @@ fn alerts_list_command_returns_firmware_fault_name_and_record() {
         .with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.refresh_runtime_state(firmware.telemetry(), firmware.imu(), now);
-    let mut packet = Vec::new();
-
-    assert!(state.handle_packet_with_telemetry(
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut || now,
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+        now,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::AlertsList.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     let name = b"OVER_TEMP_FET";
     assert_eq!(&packet[..11], &[101, 35, 0, 0, 0, 1, 0, 0, 0, 0, 5]);
@@ -362,20 +345,16 @@ fn alerts_list_uses_each_historical_fault_code_for_its_name() {
         firmware.imu(),
         TimestampTicks::from_ticks(2),
     );
-    let mut packet = Vec::new();
-
-    assert!(state.handle_packet_with_telemetry(
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(2),
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+        TimestampTicks::from_ticks(2),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::AlertsList.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     assert!(
         packet
@@ -408,19 +387,16 @@ fn alerts_control_clears_the_persistent_fatal_without_hiding_the_live_fault() {
         ],
     ));
 
-    let mut packet = Vec::new();
-    assert!(state.reply_to_realtime_data_packet(
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
         firmware.telemetry(),
-        &mut || now,
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+        now,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     assert_eq!(packet[3] & 0x08, 0);
     assert_eq!(&packet[packet.len() - 9..packet.len() - 5], &[0, 0, 0, 1]);
@@ -429,39 +405,36 @@ fn alerts_control_clears_the_persistent_fatal_without_hiding_the_live_fault() {
 
 #[test]
 fn metadata_packet_response_defaults_to_legacy_info_like_float_out_boy() {
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut packet = Vec::new();
-
-    assert!(state.reply_to_metadata_packet(
-        &mut |bytes| {
-            packet.extend_from_slice(bytes);
-            true
-        },
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        firmware.telemetry(),
+        TimestampTicks::from_ticks(0),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::Info.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     assert_eq!(packet, [101, 0, 1, 0, 0]);
 }
 
 #[test]
 fn metadata_packet_response_sends_realtime_ids_directly() {
-    let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut packet = Vec::new();
-    let mut reply = |bytes: &[u8]| {
-        packet.extend_from_slice(bytes);
-        true
-    };
-
-    assert!(state.reply_to_metadata_packet(
-        &mut reply,
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        firmware.telemetry(),
+        TimestampTicks::from_ticks(0),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeDataIds.id(),
         ],
-    ));
+    );
+    assert!(handled);
 
     // C map: QML asks for this packet at `ui.qml.in:704-705`; Float Out Boy C replies
     // from `third_party/float-out-boy/src/main.c:1876-1901`.
@@ -479,9 +452,11 @@ fn metadata_packet_response_sends_realtime_ids_directly() {
 #[test]
 fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state
-        .alert_tracker
-        .set_imu_timeout(true, TimestampTicks::from_ticks(75));
+    state.alert_tracker.record_alert(
+        crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID,
+        true,
+        TimestampTicks::from_ticks(75),
+    );
     let mut packet = Vec::new();
 
     assert!(state.handle_packet_with_telemetry(

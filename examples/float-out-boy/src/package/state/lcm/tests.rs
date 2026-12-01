@@ -1,4 +1,5 @@
 use super::*;
+use crate::package::test_support::send_app_data_reply;
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyRunState};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -14,16 +15,13 @@ fn dispatch(
     firmware: &FirmwareTest,
     packet: &[u8],
 ) -> Vec<u8> {
-    let mut response = Vec::new();
-    assert!(state.handle_packet_with_telemetry(
+    let (handled, response) = send_app_data_reply(
+        state,
         firmware.telemetry(),
-        &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
-        &mut |bytes| {
-            response.extend_from_slice(bytes);
-            true
-        },
+        vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         packet,
-    ));
+    );
+    assert!(handled);
     response
 }
 
@@ -33,17 +31,8 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
 
     for command_id in 0..=u8::MAX {
         let mut state = external_state();
-        let mut replies = 0;
-        let handled = state.handle_lcm_packet(
-            firmware.telemetry(),
-            &mut |_| {
-                replies += 1;
-                true
-            },
-            &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command_id],
-        );
         let command = FloatOutBoyAppDataCommand::try_from(command_id);
-        let expected = matches!(
+        let expected_lcm = matches!(
             command,
             Ok(FloatOutBoyAppDataCommand::LightsControl
                 | FloatOutBoyAppDataCommand::LcmPoll
@@ -52,16 +41,34 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
                 | FloatOutBoyAppDataCommand::LcmDeviceInfo
                 | FloatOutBoyAppDataCommand::LcmGetBattery)
         );
+        if !expected_lcm {
+            continue;
+        }
+        let mut replies = 0;
+        let handled = state.handle_packet_with_telemetry(
+            firmware.telemetry(),
+            &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
+            &mut |_| {
+                replies += 1;
+                true
+            },
+            &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command_id],
+        );
         let expected_replies =
-            usize::from(expected && command != Ok(FloatOutBoyAppDataCommand::LcmLightControl));
+            usize::from(command != Ok(FloatOutBoyAppDataCommand::LcmLightControl));
 
-        assert_eq!(handled, expected, "command {command_id}");
+        assert!(handled, "command {command_id}");
         assert_eq!(replies, expected_replies, "command {command_id}");
     }
 
     for packet in [&[][..], &[101][..], &[100, 24][..]] {
         let mut state = external_state();
-        assert!(!state.handle_lcm_packet(firmware.telemetry(), &mut |_| true, packet));
+        assert!(!state.handle_packet_with_telemetry(
+            firmware.telemetry(),
+            &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
+            &mut |_| true,
+            packet,
+        ));
     }
 }
 

@@ -81,20 +81,15 @@ pub(super) fn refresh(
     let previous_battery_current = payloads.battery_current().current();
     let next_battery_current = telemetry.battery_current().current();
     let previous_duty_cycle = payloads.duty_cycle().ratio().as_ratio();
-    let raw_duty_cycle = telemetry.duty_cycle().ratio().as_ratio().abs();
+    let motor_duty = telemetry.duty_cycle().magnitude();
     let smoothing = vescpkg_rs::ema_alpha(
         MOTOR_DATA_EMA_CUTOFF,
         state.frequency_trackers.main.filter_frequency(),
     );
-    state.motor_duty_raw = telemetry.duty_cycle().magnitude();
+    state.motor_duty_raw = motor_duty;
     state.motor_distance_meters = telemetry.signed_trip_distance().distance().as_meters();
     state.mosfet_temperature = telemetry.mosfet_temperature();
     state.motor_temperature = telemetry.motor_temperature();
-    state.motor_current_filter.configure(
-        current_filter_frequency(state.serialized_config.motor_current_filter_frequency()),
-        state.frequency_trackers.main.filter_frequency(),
-        CURRENT_FILTER_Q,
-    );
     let directional_current = telemetry.directional_motor_current();
     let filtered_current = DirectionalMotorCurrent::new(Current::from_amps(
         state
@@ -114,13 +109,10 @@ pub(super) fn refresh(
             MotorCurrent::new(telemetry.motor_current().current()),
             directional_current,
             filtered_current,
-            BatteryCurrent::new(
-                previous_battery_current
-                    + (next_battery_current - previous_battery_current) * smoothing,
-            ),
+            BatteryCurrent::new(previous_battery_current.lerp(next_battery_current, smoothing)),
         ))
         .with_duty_cycle(DutyCycle::new(SignedRatio::clamped(
-            previous_duty_cycle + smoothing * (raw_duty_cycle - previous_duty_cycle),
+            previous_duty_cycle + smoothing * (motor_duty.as_ratio() - previous_duty_cycle),
         )))
         // Upstream compact all-data reads optional `VESC_IF->foc_get_id` at
         // `third_party/float-out-boy/src/main.c:1364-1368` and writes 222 when the slot is absent.
@@ -131,6 +123,7 @@ pub(super) fn refresh(
         );
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn reconfigure_filters(state: &mut FloatOutBoyPackageState, frequency: SampleRate) {
     state.motor_current_filter.configure(
         current_filter_frequency(state.serialized_config.motor_current_filter_frequency()),

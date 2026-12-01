@@ -8,8 +8,9 @@ use super::{
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::config::FloatOutBoyConfigImage;
 use crate::package::test_support::{
-    FloatOutBoyConfigTestBytes, default_float_out_boy_config_bytes, editable_config_from_bytes,
-    editable_config_from_state, sample_all_data_payloads_with_ride_state,
+    FloatOutBoyConfigTestBytes, collect_beeper_ticks, default_float_out_boy_config_bytes,
+    editable_config_from_bytes, editable_config_from_state,
+    sample_all_data_payloads_with_ride_state,
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
@@ -63,7 +64,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     ));
 
     for config in [first, second] {
-        state.commit_custom_config(config, false, started);
+        state.commit_custom_config(&config, started);
         assert!(state.begin_active_config_persistence(started).is_none());
         state.alert_after_configure();
     }
@@ -231,7 +232,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
         AngleDegrees::from_degrees(7.0)
     ));
-    state.commit_custom_config(pending, false, started);
+    state.commit_custom_config(&pending, started);
     assert!(state.begin_active_config_persistence(started).is_none());
     state.all_data_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
@@ -294,7 +295,7 @@ fn restart_before_the_safe_flush_restores_the_previous_persisted_config() {
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
         AngleDegrees::from_degrees(7.0)
     ));
-    running.commit_custom_config(pending, false, started);
+    running.commit_custom_config(&pending, started);
     assert!(running.begin_active_config_persistence(started).is_none());
 
     let loaded = firmware.with_effects(super::load_persisted_config);
@@ -373,10 +374,10 @@ fn config_with_mahony_and_hardware_mode(
     config
 }
 
-fn drain_one_short_beep(state: &mut FloatOutBoyPackageState) -> Vec<(u32, FloatOutBoyBeeperLevel)> {
-    (1..=240)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect()
+fn drain_one_short_beep(
+    state: &mut FloatOutBoyPackageState,
+) -> Vec<(usize, FloatOutBoyBeeperLevel)> {
+    collect_beeper_ticks(state, 1..=240)
 }
 
 fn set_firmware_imu_settings(
@@ -503,9 +504,7 @@ fn main_thread_configure_alerts_the_persisted_disabled_state_like_refloat() {
     let mut restarted =
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
 
-    let changes: Vec<_> = (1..=560)
-        .filter_map(|tick| restarted.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut restarted, 1..=560);
     assert_eq!(changes.len(), 7);
     assert_eq!(changes.last(), Some(&(42, FloatOutBoyBeeperLevel::Low)),);
 }
@@ -533,9 +532,7 @@ fn main_thread_configure_leaves_normal_startup_beeper_free_for_ready_alert() {
 
     // Refloat 1.2.1 queues a configure beep in STARTUP, preventing the later
     // READY battery-status alert. Upstream fixed this in 37cf343.
-    let changes: Vec<_> = (1..=240)
-        .filter_map(|tick| restarted.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut restarted, 1..=240);
     assert!(changes.is_empty());
 }
 
@@ -1525,9 +1522,7 @@ fn config_write_acknowledgement_wins_over_the_following_configure_alert_like_ref
             state.all_data_payloads().ride_state().run_state(),
             expected_run_state,
         );
-        let changes: Vec<_> = (1..=560)
-            .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-            .collect();
+        let changes = collect_beeper_ticks(&mut state, 1..=560);
         assert_eq!(changes.len(), expected_changes);
         assert_eq!(changes.last(), Some(&expected_last));
     }
@@ -1563,9 +1558,7 @@ fn failed_config_write_still_applies_valid_custom_config_like_refloat() {
         state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Disabled,
     );
-    let changes: Vec<_> = (1..=560)
-        .filter_map(|tick| state.tick_beeper().map(|level| (tick, level)))
-        .collect();
+    let changes = collect_beeper_ticks(&mut state, 1..=560);
     assert_eq!(changes.len(), 7);
     assert_eq!(changes.last(), Some(&(42, FloatOutBoyBeeperLevel::Low)));
 }

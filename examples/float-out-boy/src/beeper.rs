@@ -1,8 +1,6 @@
 //! Float Out Boy external-beeper sequencing.
 
 pub(crate) use vescpkg_rs::DigitalOutputLevel as FloatOutBoyBeeperLevel;
-#[cfg(test)]
-use vescpkg_rs::SYSTEM_TICK_RATE_HZ;
 use vescpkg_rs::{TimestampTicks, VescSeconds, WrappingTimer};
 
 /// Source-defined alert sequences used by Float Out Boy's BMS paths.
@@ -106,9 +104,9 @@ impl FloatOutBoyBeeper {
 
     #[cfg(test)]
     pub(crate) fn tick(&mut self) -> Option<FloatOutBoyBeeperLevel> {
-        let loop_ticks = crate::protocol::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ / 100);
+        const LOOP_TICKS: u32 = 100;
         self.tick_at(TimestampTicks::from_ticks(
-            self.now.as_ticks().wrapping_add(loop_ticks),
+            self.now.as_ticks().wrapping_add(LOOP_TICKS),
         ))
     }
 }

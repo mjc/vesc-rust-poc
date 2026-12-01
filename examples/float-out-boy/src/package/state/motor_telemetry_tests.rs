@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::test_support::{
-    sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
+    run_stationary_imu_tick, sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads,
@@ -394,7 +394,6 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     );
     let telemetry = firmware.telemetry();
     let imu = firmware.imu();
-    let bindings = firmware.motor();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -436,7 +435,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    assert!(state.apply_requested_motor_current(bindings));
+    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
     let ride_state = state.all_data_payloads().ride_state();
     // Upstream detects traction loss from acceleration, ERPM, and duty at
@@ -449,4 +448,40 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     );
     assert_eq!(state.wheelslip_ticks.started(), expected_wheelslip_ticks);
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+}
+
+#[test]
+fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
+    let firmware = FirmwareTest::new()
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
+    let telemetry = firmware.telemetry();
+    let mut state_500hz = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state_500hz.reconfigure_active_config();
+    state_500hz.refresh_motor_runtime_state_elapsed(
+        telemetry,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
+
+    let mut state_250hz = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state_250hz.reconfigure_active_config();
+    state_250hz
+        .frequency_trackers
+        .main
+        .recalibrate(SampleRate::from_hertz(250.0), TimestampTicks::from_ticks(0));
+    state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(10_001));
+    state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(20_002));
+    state_250hz.refresh_motor_runtime_state_elapsed(telemetry, VescSeconds::from_seconds(0.004));
+
+    assert!(
+        state_250hz
+            .all_data_payloads()
+            .filtered_motor_current()
+            .current()
+            .as_amps()
+            < state_500hz
+                .all_data_payloads()
+                .filtered_motor_current()
+                .current()
+                .as_amps()
+    );
 }

@@ -1,6 +1,6 @@
 use super::super::test_support::{
-    FloatOutBoyConfigTestBytes, sample_all_data_payloads_with_ride_state,
-    tick_float_out_boy_state_and_handle_packet,
+    FloatOutBoyConfigTestBytes, FloatOutBoyFirmwareTestExt, output_alpha, run_stationary_imu_tick,
+    sample_all_data_payloads_with_ride_state, tick_float_out_boy_state_and_handle_packet,
 };
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
@@ -12,9 +12,26 @@ use crate::protocol::{
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
 
-fn output_alpha() -> f32 {
-    let omega = 2.0 * core::f32::consts::PI * 25.0 / 500.0;
-    omega - 0.5 * omega * omega
+#[test]
+fn float_out_boy_run_states_map_to_shared_motor_control_states() {
+    use vescpkg_rs::MotorControlRunState;
+
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Disabled),
+        MotorControlRunState::Disabled
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Startup),
+        MotorControlRunState::Idle
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Ready),
+        MotorControlRunState::Idle
+    );
+    assert_eq!(
+        MotorControlRunState::from(FloatOutBoyRunState::Running),
+        MotorControlRunState::Running
+    );
 }
 
 #[test]
@@ -43,13 +60,7 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
 
 #[test]
 fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
-    let firmware = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::ZERO),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let firmware = FirmwareTest::new().with_zero_motor();
     let imu = firmware.imu();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
@@ -109,13 +120,7 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
 
 #[test]
 fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
-    let firmware = FirmwareTest::new().with_runtime_motor(
-        ElectricalSpeed::new(Rpm::ZERO),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let firmware = FirmwareTest::new().with_zero_motor();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
@@ -128,13 +133,7 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
         TimestampTicks::from_ticks(0),
     ));
 
-    let firmware = firmware.with_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
-        VehicleSpeed::new(Speed::ZERO),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
-    );
+    let firmware = firmware.with_motor_erpm(1_000.0);
     state.refresh_motor_runtime_state(firmware.telemetry());
     assert!(state.apply_motor_control(
         firmware.motor(),
@@ -174,7 +173,6 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             AngleRadians::from_radians(0.0),
         );
         let imu = telemetry.imu();
-        let bindings = telemetry.motor();
         let payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -226,7 +224,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
-        assert!(state.apply_requested_motor_current(bindings));
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         // Upstream `motor_data_update` caches `l_current_max` and
         // `fabsf(l_current_min)` at `third_party/float-out-boy/src/motor_data.c:90-91`; RUNNING uses

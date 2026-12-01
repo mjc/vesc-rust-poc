@@ -190,9 +190,7 @@ impl AppDataHandler for ControlLoopAppData {
         else {
             return;
         };
-        if let Some(response) = bytes.get(..response_len) {
-            let _ = reply.write(response);
-        }
+        let _ = reply.write_prefix(&bytes, response_len);
     }
 }
 
