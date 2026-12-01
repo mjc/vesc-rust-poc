@@ -1,8 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-if command -v nix >/dev/null 2>&1 && [ -f flake.nix ]; then
-	exec nix develop -c make pre-commit
+repo_root=$(git rev-parse --show-toplevel)
+devshell="$HOME/cfg/nixos/devshells/devenv/refloat"
+
+if command -v devenv >/dev/null 2>&1 && [ -f "$devshell/devenv.nix" ]; then
+	cd "$devshell"
+	exec devenv shell -- sh -c 'cd "$1" && make pre-commit' sh "$repo_root"
 fi
 
 exec make pre-commit
