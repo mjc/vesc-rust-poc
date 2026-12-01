@@ -65,7 +65,7 @@ mod tuning;
 #[cfg(test)]
 mod tuning_tests;
 
-pub(in crate::package) use alerts::ALERTS_RESPONSE_CAPACITY;
+pub(in crate::package) use alerts::{ALERTS_RESPONSE_CAPACITY, encode_alerts_list};
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
@@ -78,6 +78,14 @@ use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 #[cfg(not(target_arch = "arm"))]
 use internal_leds::FloatOutBoyInternalLedRuntime;
+pub(in crate::package) use lcm::{
+    LcmPollTelemetrySnapshot, encode_lcm_battery_response, encode_lights_control_response,
+};
+pub(in crate::package) use packet_response::{
+    AllDataQueryPlan, RealtimeTelemetrySnapshot, RuntimeAllDataTelemetrySnapshot,
+    prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
+    reply_realtime_data, reply_realtime_data_ids, reply_realtime_selected,
+};
 #[cfg(not(target_arch = "arm"))]
 type InternalLedRuntime = FloatOutBoyInternalLedRuntime;
 #[cfg(target_arch = "arm")]
@@ -1002,13 +1010,9 @@ impl FloatOutBoyPackageState {
         restore_flywheel_config
     }
 
-    fn handle_remote_command(
-        &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
-        payload: &[u8],
-    ) -> bool {
+    pub(super) fn handle_remote_command(&mut self, now: TimestampTicks, payload: &[u8]) -> bool {
         self.remote_control.handle_command(
-            now(),
+            now,
             self.disengage_ticks.started(),
             self.serialized_config.remote().max_move_speed(),
             payload,
@@ -1063,7 +1067,7 @@ impl FloatOutBoyPackageState {
     }
 
     /// Handle one decoded app-data command after refreshing live telemetry fields.
-    #[cfg_attr(target_arch = "arm", inline(never))]
+    #[cfg(test)]
     pub fn handle_command_with_telemetry(
         &mut self,
         telemetry: &impl MotorTelemetry,
@@ -1072,24 +1076,26 @@ impl FloatOutBoyPackageState {
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
     ) -> bool {
-        #[cfg(test)]
         if let Some(handled) = self.handle_effectful_packet_for_test(now, command, payload) {
             return handled;
         }
-        #[cfg(test)]
         if self.handle_tuning_command(now, command, payload) {
             return true;
         }
         match command {
             FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => true,
             FloatOutBoyAppDataCommand::ChargingState => {
-                self.handle_charging_state_command(now, payload)
+                self.handle_charging_state_command(now(), payload)
             }
-            FloatOutBoyAppDataCommand::Remote => self.handle_remote_command(now, payload),
-            #[cfg(test)]
+            FloatOutBoyAppDataCommand::Remote => self.handle_remote_command(now(), payload),
             FloatOutBoyAppDataCommand::AlertsList => {
                 let mut scratch = [0_u8; ALERTS_RESPONSE_CAPACITY];
-                let len = self.encode_alerts_list(telemetry, payload, &mut scratch);
+                let len = alerts::encode_alerts_list(
+                    &self.alert_tracker,
+                    telemetry,
+                    payload,
+                    &mut scratch,
+                );
                 reply(scratch.get(..len).unwrap_or(&scratch))
             }
             FloatOutBoyAppDataCommand::AlertsControl => {
@@ -1323,15 +1329,15 @@ impl FloatOutBoyPackageState {
         );
     }
 
-    fn handle_charging_state_command(
+    pub(super) fn handle_charging_state_command(
         &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: TimestampTicks,
         payload: &[u8],
     ) -> bool {
         match charging::handle_command(self.all_data_payloads, payload) {
             Some(payloads) => {
                 self.all_data_payloads = payloads;
-                self.charging_ticks.restart(now());
+                self.charging_ticks.restart(now);
                 true
             }
             None => false,

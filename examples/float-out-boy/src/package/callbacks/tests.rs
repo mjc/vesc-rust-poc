@@ -10,7 +10,9 @@ use crate::protocol::{
 };
 use std::vec::Vec;
 use vescpkg_rs::AppDataPacket;
-use vescpkg_rs::test_support::{FirmwareTest, invoke_stateful_app_data_handler};
+use vescpkg_rs::test_support::{
+    FirmwareTest, invoke_stateful_app_data_handler, invoke_stateful_app_data_handler_with_reply,
+};
 use vescpkg_rs::{SignedRatio, TimestampTicks};
 
 fn handle_packet(
@@ -482,5 +484,260 @@ fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
             FloatOutBoyAppDataCommand::AlertsList.id(),
         ]),
         Some(1)
+    );
+}
+
+fn assert_query_callback_cases(
+    expected: &mut FloatOutBoyPackageState,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    cases: &[(&[u8], usize, bool)],
+) {
+    for &(packet, expected_phases, expects_reply) in cases {
+        let mut expected_sent = Vec::new();
+        assert!(handle_packet(
+            expected,
+            TimestampTicks::from_ticks(0),
+            &mut expected_sent,
+            telemetry,
+            AppDataPacket::from_bytes(packet),
+        ));
+        let mut reply_buf = [0_u8; 511];
+        let result = invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+            packet,
+            &mut reply_buf,
+        );
+        let expected_len = expects_reply.then(|| expected_sent[0].len());
+        assert_eq!(
+            result,
+            Some((expected_phases, expected_len)),
+            "packet={packet:?}"
+        );
+        if let Some(len) = expected_len {
+            assert_eq!(&reply_buf[..len], expected_sent[0].as_slice());
+        }
+    }
+}
+
+fn phased_query_test_firmware() -> FirmwareTest {
+    let firmware = FirmwareTest::new()
+        .with_input_voltage_and_temperatures(
+            vescpkg_rs::prelude::InputVoltage::new(vescpkg_rs::prelude::Voltage::from_volts(74.5)),
+            vescpkg_rs::prelude::MosfetTemperature::new(
+                vescpkg_rs::prelude::Temperature::from_degrees_celsius(43.2),
+            ),
+            vescpkg_rs::prelude::MotorTemperature::new(
+                vescpkg_rs::prelude::Temperature::from_degrees_celsius(54.1),
+            ),
+        )
+        .with_battery_level_remaining(vescpkg_rs::prelude::WattHoursRemaining::new(
+            vescpkg_rs::prelude::Energy::from_watt_hours(180.0),
+        ));
+    firmware.set_gnss_available(true);
+    firmware
+}
+
+#[test]
+fn query_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let firmware = phased_query_test_firmware();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut expected = state;
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    let mut selected_with_gnss = vec![
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::RealtimeDataSelected.id(),
+        0,
+    ];
+    selected_with_gnss.extend_from_slice(&0xffff_u32.to_be_bytes());
+    selected_with_gnss.extend_from_slice(&(1_u32 << 9).to_be_bytes());
+
+    let p = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    let m = FloatOutBoyAllDataMode::from_source_id;
+    let cases: [(&[u8], usize, bool); 11] = [
+        (&[p, FloatOutBoyAppDataCommand::PrintInfo.id()], 0, false),
+        (&[p, FloatOutBoyAppDataCommand::Experiment.id()], 0, false),
+        (
+            &[p, FloatOutBoyAppDataCommand::RealtimeDataIds.id()],
+            0,
+            true,
+        ),
+        (&[p, FloatOutBoyAppDataCommand::Info.id(), 1], 1, true),
+        (&[p, FloatOutBoyAppDataCommand::Info.id(), 2], 1, true),
+        (
+            &[p, FloatOutBoyAppDataCommand::GetRealtimeData.id()],
+            1,
+            true,
+        ),
+        (&[p, FloatOutBoyAppDataCommand::RealtimeData.id()], 1, true),
+        (selected_with_gnss.as_slice(), 1, true),
+        (
+            &[
+                p,
+                FloatOutBoyAppDataCommand::GetAllData.id(),
+                m(1).source_id(),
+            ],
+            1,
+            true,
+        ),
+        (
+            &[
+                p,
+                FloatOutBoyAppDataCommand::GetAllData.id(),
+                m(2).source_id(),
+            ],
+            1,
+            true,
+        ),
+        (
+            &[
+                p,
+                FloatOutBoyAppDataCommand::GetAllData.id(),
+                m(3).source_id(),
+            ],
+            1,
+            true,
+        ),
+    ];
+
+    assert_query_callback_cases(&mut expected, firmware.telemetry(), &cases);
+    drop(installed);
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let firmware = phased_query_test_firmware();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.set_lcm_hardware_mode_for_test(crate::leds::FloatOutBoyLedMode::External);
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::LcmLightControl.id(),
+            50,
+            25,
+            10,
+            0xaa,
+            0xbb,
+        ],
+    ));
+    let mut expected = state;
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    let p = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    let cases: [(&[u8], usize, bool); 5] = [
+        (&[p, FloatOutBoyAppDataCommand::LcmLightInfo.id()], 1, true),
+        (&[p, FloatOutBoyAppDataCommand::LcmDeviceInfo.id()], 1, true),
+        (&[p, FloatOutBoyAppDataCommand::LcmGetBattery.id()], 1, true),
+        (
+            &[
+                p,
+                FloatOutBoyAppDataCommand::LightsControl.id(),
+                0,
+                0,
+                0,
+                1,
+                0,
+            ],
+            1,
+            true,
+        ),
+        (
+            &[
+                p,
+                FloatOutBoyAppDataCommand::LcmPoll.id(),
+                b'b',
+                b'o',
+                b'a',
+                b'r',
+                b'd',
+                0,
+            ],
+            1,
+            true,
+        ),
+    ];
+
+    assert_query_callback_cases(&mut expected, firmware.telemetry(), &cases);
+    drop(installed);
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let firmware =
+        FirmwareTest::new().with_firmware_fault(vescpkg_rs::prelude::FirmwareFault::Active(
+            vescpkg_rs::prelude::FirmwareFaultId::AbsoluteOverCurrent,
+        ));
+    firmware.set_gnss_available(false);
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    let mut reply_buf = [0_u8; 511];
+    assert_eq!(
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+            &[
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::RealtimeDataSelected.id(),
+                0,
+                0,
+            ],
+            &mut reply_buf,
+        ),
+        Some((0, None))
+    );
+
+    let mut gnss_selected = vec![
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::RealtimeDataSelected.id(),
+        0,
+    ];
+    gnss_selected.extend_from_slice(&0_u32.to_be_bytes());
+    gnss_selected.extend_from_slice(&(1_u32 << 9).to_be_bytes());
+    assert_eq!(
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+            &gnss_selected,
+            &mut reply_buf,
+        ),
+        Some((0, None))
+    );
+
+    assert_eq!(
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+            &[
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::GetAllData.id(),
+            ],
+            &mut reply_buf,
+        ),
+        Some((0, None))
+    );
+
+    let expected_fault = crate::protocol::encode_float_out_boy_all_data_fault_response(
+        vescpkg_rs::prelude::FirmwareFaultId::AbsoluteOverCurrent.wire_code(),
+    );
+    let result = invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::GetAllData.id(),
+            FloatOutBoyAllDataMode::from_source_id(1).source_id(),
+        ],
+        &mut reply_buf,
+    );
+    assert_eq!(result, Some((0, Some(expected_fault.as_bytes().len()))));
+    assert_eq!(
+        &reply_buf[..expected_fault.as_bytes().len()],
+        expected_fault.as_bytes()
     );
 }

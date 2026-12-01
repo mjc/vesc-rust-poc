@@ -456,23 +456,10 @@ fn prepare_app_data_reply<'a, T: AppDataHandler>(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn invoke_stateful_app_data_handler<T: AppDataHandler>(packet: &[u8]) -> bool {
-    let source = crate::PackageStateAccess::runtime(
-        <T::State as crate::PackageRuntimeState>::runtime_store(),
-    );
-    let Some(mut context) = StatefulCallbackContext::begin(source) else {
-        return false;
-    };
-    let mut buffer = AppDataReplyBuffer::new();
-    let mut reply = AppDataReply::new(&mut buffer);
-    T::handle(&mut context, AppDataPacket::from_bytes(packet), &mut reply);
-    true
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn invoke_stateful_app_data_handler_with_phase_count<T: AppDataHandler>(
+pub(crate) fn invoke_stateful_app_data_handler_with_reply<T: AppDataHandler>(
     packet: &[u8],
-) -> Option<usize> {
+    reply_out: &mut [u8],
+) -> Option<(usize, Option<usize>)> {
     let source = crate::PackageStateAccess::runtime(
         <T::State as crate::PackageRuntimeState>::runtime_store(),
     );
@@ -480,7 +467,24 @@ pub(crate) fn invoke_stateful_app_data_handler_with_phase_count<T: AppDataHandle
     let mut buffer = AppDataReplyBuffer::new();
     let mut reply = AppDataReply::new(&mut buffer);
     T::handle(&mut context, AppDataPacket::from_bytes(packet), &mut reply);
-    Some(context.state_phase_count())
+    let reply_len = buffer.as_bytes().map(|bytes| {
+        let copied = bytes.len().min(reply_out.len());
+        reply_out[..copied].copy_from_slice(&bytes[..copied]);
+        bytes.len()
+    });
+    Some((context.state_phase_count(), reply_len))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn invoke_stateful_app_data_handler<T: AppDataHandler>(packet: &[u8]) -> bool {
+    invoke_stateful_app_data_handler_with_reply::<T>(packet, &mut []).is_some()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn invoke_stateful_app_data_handler_with_phase_count<T: AppDataHandler>(
+    packet: &[u8],
+) -> Option<usize> {
+    invoke_stateful_app_data_handler_with_reply::<T>(packet, &mut []).map(|(phases, _)| phases)
 }
 
 /// Firmware ABI trampoline for a state-backed app-data handler.
