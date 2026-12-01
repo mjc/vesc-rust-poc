@@ -76,10 +76,13 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: TimestampTicks) {
-        if self.internal_led_refresh_pending || self.internal_led_tick.is_some() {
-            if self.internal_led_tick.is_some()
-                && let Some(reference) = self.internal_led_confirmation_reference
-            {
+        if self.internal_led_refresh_pending {
+            self.internal_led_confirmation_pending
+                .get_or_insert(system_time_ticks);
+            return;
+        }
+        if self.internal_led_tick.is_some() {
+            if let Some(reference) = self.internal_led_confirmation_reference {
                 let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
                 if current_time - reference > 0.8 {
                     self.internal_led_confirmation_pending = Some(system_time_ticks);
@@ -131,8 +134,9 @@ impl FloatOutBoyPackageState {
             .as_ref()
             .is_some_and(|runtime| runtime_ref(runtime).driver.is_operational());
         self.internal_led_tick = Some(runtime_operational);
+        let confirmation = self.internal_led_confirmation_pending.take();
         self.internal_led_confirmation_reference = if let LedRefresh::Replace(_) = refresh {
-            Some(-1.0)
+            Some(confirmation.map_or(-1.0, |timestamp| timestamp.as_vesc_seconds().as_seconds()))
         } else {
             runtime
                 .as_ref()
@@ -141,7 +145,7 @@ impl FloatOutBoyPackageState {
         FloatOutBoyInternalLedTick {
             runtime,
             refresh,
-            confirmation: self.internal_led_confirmation_pending.take(),
+            confirmation,
             payloads: self.all_data_payloads,
             motor_saturation: self.current_saturations().0,
             battery_saturation: self.current_saturations().1,
@@ -159,6 +163,12 @@ impl FloatOutBoyPackageState {
             runtime.config = config;
         }
         self.internal_led_refresh_pending |= tick.retry_refresh;
+        if tick.retry_refresh
+            && let Some(confirmation) = tick.confirmation.take()
+        {
+            self.internal_led_confirmation_pending
+                .get_or_insert(confirmation);
+        }
         if !self.internal_led_refresh_pending
             && let Some(timestamp) = self.internal_led_confirmation_pending.take()
         {
@@ -250,12 +260,27 @@ impl FloatOutBoyInternalLedTick {
         current_time: f32,
         paint: impl FnOnce(&FloatOutBoyLedRenderer),
     ) {
+        self.run_with_teardown(
+            telemetry,
+            current_time,
+            |runtime| runtime.driver.destroy(hardware::teardown),
+            paint,
+        );
+    }
+
+    fn run_with_teardown(
+        &mut self,
+        telemetry: &impl MotorTelemetry,
+        current_time: f32,
+        teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
+        paint: impl FnOnce(&FloatOutBoyLedRenderer),
+    ) {
         let refresh = core::mem::replace(&mut self.refresh, LedRefresh::Unchanged);
         if let LedRefresh::Replace(configuration) = refresh {
             let teardown_succeeded = self
                 .runtime
                 .as_mut()
-                .is_none_or(|runtime| runtime.driver.destroy(hardware::teardown));
+                .is_none_or(|runtime| teardown(runtime_mut(runtime)));
             if teardown_succeeded {
                 self.runtime = None;
                 if let Some((hardware, config)) = configuration {
@@ -268,7 +293,9 @@ impl FloatOutBoyInternalLedTick {
 
         if let Some(runtime) = self.runtime.as_mut() {
             let runtime = runtime_mut(runtime);
-            if let Some(timestamp) = self.confirmation.take() {
+            if !self.retry_refresh
+                && let Some(timestamp) = self.confirmation.take()
+            {
                 runtime
                     .renderer
                     .start_confirmation(timestamp.as_vesc_seconds().as_seconds());

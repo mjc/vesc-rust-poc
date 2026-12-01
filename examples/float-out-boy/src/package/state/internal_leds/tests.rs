@@ -126,3 +126,85 @@ fn later_confirmation_during_detached_tick_replaces_an_expired_queued_request() 
 
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
 }
+
+#[test]
+fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    let mut serialized_config = FloatOutBoyConfigImage::defaults();
+    let mut serialized_bytes = *serialized_config.as_bytes();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_config.copy_from_bytes(&serialized_bytes);
+    state.replace_serialized_config_for_test(&serialized_config);
+    state.request_internal_led_refresh();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
+
+    let mut tick = state.prepare_internal_led_tick();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
+    tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
+    state.finish_internal_led_tick(tick);
+
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
+}
+
+#[test]
+fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    let mut serialized_config = FloatOutBoyConfigImage::defaults();
+    let mut serialized_bytes = *serialized_config.as_bytes();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_config.copy_from_bytes(&serialized_bytes);
+    state.replace_serialized_config_for_test(&serialized_config);
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
+
+    let tick = state.prepare_internal_led_tick();
+    state.request_internal_led_refresh();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+    state.finish_internal_led_tick(tick);
+
+    let mut tick = state.prepare_internal_led_tick();
+    tick.run_with_teardown(firmware.telemetry(), 0.3, |_| true, |_| {});
+    state.finish_internal_led_tick(tick);
+
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
+}
+
+#[test]
+fn failed_refresh_teardown_retains_confirmation_for_retry() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    state.request_internal_led_refresh();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+
+    let mut tick = state.prepare_internal_led_tick();
+    tick.run_with_teardown(firmware.telemetry(), 0.3, |_| false, |_| {});
+    state.finish_internal_led_tick(tick);
+
+    assert!(state.internal_led_refresh_pending);
+    assert_eq!(
+        state
+            .internal_led_confirmation_pending
+            .map(|timestamp| timestamp.as_vesc_seconds().as_seconds()),
+        Some(0.3)
+    );
+}

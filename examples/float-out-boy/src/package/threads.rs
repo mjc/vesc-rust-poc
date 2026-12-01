@@ -400,7 +400,6 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
             let odometer = telemetry.odometer();
             let clock = firmware.clock();
             let system_time_ticks = clock.now();
-            let current_time = clock.uptime().as_seconds();
             let current_imu_sample_rate = firmware.settings().imu_sample_rate().sample_rate();
             let changed_imu_sample_rate =
                 (current_imu_sample_rate != last_imu_sample_rate).then(|| {
@@ -413,6 +412,9 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
                 }
                 prepare_float_out_boy_aux_thread_tick(state, system_time_ticks)
             });
+            // Sample after releasing the state lock so any confirmation captured in
+            // the detached tick starts no later than the frame rendered below.
+            let current_time = clock.uptime().as_seconds();
             if let Some(tick) = led_tick.as_mut() {
                 tick.run(telemetry, current_time, |_| {});
             }
