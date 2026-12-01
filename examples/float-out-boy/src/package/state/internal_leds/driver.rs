@@ -16,22 +16,26 @@ enum FloatOutBoyLedStripRole {
 fn ordered_strips(
     hardware: FloatOutBoyHardwareLedsConfig,
 ) -> impl Iterator<Item = (FloatOutBoyLedStripRole, FloatOutBoyLedStripConfig)> {
+    const ORDERS: [crate::leds::FloatOutBoyLedStripOrder; 3] = [
+        crate::leds::FloatOutBoyLedStripOrder::First,
+        crate::leds::FloatOutBoyLedStripOrder::Second,
+        crate::leds::FloatOutBoyLedStripOrder::Third,
+    ];
     let strips = [
         (FloatOutBoyLedStripRole::Status, hardware.status),
         (FloatOutBoyLedStripRole::Front, hardware.front),
         (FloatOutBoyLedStripRole::Rear, hardware.rear),
     ];
-    [
-        crate::leds::FloatOutBoyLedStripOrder::First,
-        crate::leds::FloatOutBoyLedStripOrder::Second,
-        crate::leds::FloatOutBoyLedStripOrder::Third,
-    ]
-    .into_iter()
-    .filter_map(move |order| {
-        strips
-            .into_iter()
-            .find(|(_, strip)| strip.order == order && strip.count > 0)
-    })
+    let mut ordered = [None; 3];
+    for (slot, order) in ordered.iter_mut().zip(ORDERS) {
+        for &(role, strip) in &strips {
+            if strip.order == order && strip.count > 0 {
+                *slot = Some((role, strip));
+                break;
+            }
+        }
+    }
+    ordered.into_iter().flatten()
 }
 
 const MAX_STRIP_PIXELS: usize = 30;

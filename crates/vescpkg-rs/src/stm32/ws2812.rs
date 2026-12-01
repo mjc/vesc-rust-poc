@@ -227,83 +227,85 @@ struct PinHardware {
 
 #[cfg(any(test, target_arch = "arm"))]
 impl PinHardware {
-    const fn for_pin(pin: OutputPin) -> Self {
-        match pin {
-            OutputPin::B6 => Self {
-                gpio: 0x4002_0400,
-                gpio_pin: 6,
-                timer: 0x4000_0800,
-                timer_ccr: TIM_CCR1,
-                timer_ccmr: TIM_CCMR1,
-                timer_ccmr_shift: 0,
-                timer_ccer_shift: 0,
-                timer_dma_source: 0x0200,
-                rcc_apb1_peripheral: 0x0000_0004,
-                dma_stream: DMA1_BASE + 0x10,
-                dma_channel: 0x0400_0000,
-                dma_flag_shift: 0,
-            },
-            OutputPin::B7 => Self {
-                gpio: 0x4002_0400,
-                gpio_pin: 7,
-                timer: 0x4000_0800,
-                timer_ccr: TIM_CCR2,
-                timer_ccmr: TIM_CCMR1,
-                timer_ccmr_shift: 8,
-                timer_ccer_shift: 4,
-                timer_dma_source: 0x0400,
-                rcc_apb1_peripheral: 0x0000_0004,
-                dma_stream: DMA1_BASE + 0x58,
-                dma_channel: 0x0400_0000,
-                dma_flag_shift: 22,
-            },
-            OutputPin::C6 => Self {
-                gpio: 0x4002_0800,
-                gpio_pin: 6,
-                timer: 0x4000_0400,
-                timer_ccr: TIM_CCR1,
-                timer_ccmr: TIM_CCMR1,
-                timer_ccmr_shift: 0,
-                timer_ccer_shift: 0,
-                timer_dma_source: 0x0200,
-                rcc_apb1_peripheral: 0x0000_0002,
-                dma_stream: DMA1_BASE + 0x70,
-                dma_channel: 0x0a00_0000,
-                dma_flag_shift: 0,
-            },
-            OutputPin::C7 => Self {
-                gpio: 0x4002_0800,
-                gpio_pin: 7,
-                timer: 0x4000_0400,
-                timer_ccr: TIM_CCR2,
-                timer_ccmr: TIM_CCMR1,
-                timer_ccmr_shift: 8,
-                timer_ccer_shift: 4,
-                timer_dma_source: 0x0400,
-                rcc_apb1_peripheral: 0x0000_0002,
-                dma_stream: DMA1_BASE + 0x88,
-                dma_channel: 0x0a00_0000,
-                dma_flag_shift: 6,
-            },
-            OutputPin::C9 => Self {
-                gpio: 0x4002_0800,
-                gpio_pin: 9,
-                timer: 0x4000_0400,
-                timer_ccr: TIM_CCR4,
-                timer_ccmr: TIM_CCMR2,
-                timer_ccmr_shift: 8,
-                timer_ccer_shift: 12,
-                timer_dma_source: 0x1000,
-                rcc_apb1_peripheral: 0x0000_0002,
-                dma_stream: DMA1_BASE + 0x40,
-                dma_channel: 0x0a00_0000,
-                dma_flag_shift: 16,
-            },
-        }
+    const PIN_HARDWARE: [Self; 5] = [
+        Self {
+            gpio: 0x4002_0400,
+            gpio_pin: 6,
+            timer: 0x4000_0800,
+            timer_ccr: TIM_CCR1,
+            timer_ccmr: TIM_CCMR1,
+            timer_ccmr_shift: 0,
+            timer_ccer_shift: 0,
+            timer_dma_source: 0x0200,
+            rcc_apb1_peripheral: 0x0000_0004,
+            dma_stream: DMA1_BASE + 0x10,
+            dma_channel: 0x0400_0000,
+            dma_flag_shift: 0,
+        },
+        Self {
+            gpio: 0x4002_0400,
+            gpio_pin: 7,
+            timer: 0x4000_0800,
+            timer_ccr: TIM_CCR2,
+            timer_ccmr: TIM_CCMR1,
+            timer_ccmr_shift: 8,
+            timer_ccer_shift: 4,
+            timer_dma_source: 0x0400,
+            rcc_apb1_peripheral: 0x0000_0004,
+            dma_stream: DMA1_BASE + 0x58,
+            dma_channel: 0x0400_0000,
+            dma_flag_shift: 22,
+        },
+        Self {
+            gpio: 0x4002_0800,
+            gpio_pin: 6,
+            timer: 0x4000_0400,
+            timer_ccr: TIM_CCR1,
+            timer_ccmr: TIM_CCMR1,
+            timer_ccmr_shift: 0,
+            timer_ccer_shift: 0,
+            timer_dma_source: 0x0200,
+            rcc_apb1_peripheral: 0x0000_0002,
+            dma_stream: DMA1_BASE + 0x70,
+            dma_channel: 0x0a00_0000,
+            dma_flag_shift: 0,
+        },
+        Self {
+            gpio: 0x4002_0800,
+            gpio_pin: 7,
+            timer: 0x4000_0400,
+            timer_ccr: TIM_CCR2,
+            timer_ccmr: TIM_CCMR1,
+            timer_ccmr_shift: 8,
+            timer_ccer_shift: 4,
+            timer_dma_source: 0x0400,
+            rcc_apb1_peripheral: 0x0000_0002,
+            dma_stream: DMA1_BASE + 0x88,
+            dma_channel: 0x0a00_0000,
+            dma_flag_shift: 6,
+        },
+        Self {
+            gpio: 0x4002_0800,
+            gpio_pin: 9,
+            timer: 0x4000_0400,
+            timer_ccr: TIM_CCR4,
+            timer_ccmr: TIM_CCMR2,
+            timer_ccmr_shift: 8,
+            timer_ccer_shift: 12,
+            timer_dma_source: 0x1000,
+            rcc_apb1_peripheral: 0x0000_0002,
+            dma_stream: DMA1_BASE + 0x40,
+            dma_channel: 0x0a00_0000,
+            dma_flag_shift: 16,
+        },
+    ];
+
+    const fn for_pin(pin: OutputPin) -> &'static Self {
+        &Self::PIN_HARDWARE[pin as usize]
     }
 
     #[cfg(target_arch = "arm")]
-    const fn stream(self) -> super::Stm32F4CircularDmaPwm {
+    const fn stream(&self) -> super::Stm32F4CircularDmaPwm {
         super::Stm32F4CircularDmaPwm::new(super::Stm32F4CircularDmaPwmConfig {
             gpio: self.gpio,
             gpio_pin: self.gpio_pin,
@@ -329,6 +331,7 @@ impl PinHardware {
 /// DMA stream. `pulses` must remain allocated at the same address and must not
 /// be mutated until [`quiesce`] or a successful [`teardown`] stops DMA.
 #[cfg(target_arch = "arm")]
+#[cfg_attr(target_arch = "arm", inline(never))]
 #[must_use]
 pub unsafe fn setup(pin: OutputPin, drive: OutputDrive, pulses: &mut [u16]) -> bool {
     // SAFETY: the caller owns the source-mapped tuple and buffer for
@@ -351,6 +354,7 @@ pub unsafe fn setup(pin: OutputPin, drive: OutputDrive, pulses: &mut [u16]) -> b
 /// `pin`, and must keep its source buffer allocated even when this returns
 /// `false`.
 #[cfg(target_arch = "arm")]
+#[cfg_attr(target_arch = "arm", inline(never))]
 #[must_use]
 pub unsafe fn quiesce(pin: OutputPin) -> bool {
     // SAFETY: the caller retains exclusive ownership and the live source
@@ -366,6 +370,7 @@ pub unsafe fn quiesce(pin: OutputPin) -> bool {
 /// quiesced it, and must keep `pulses` live and immutable until the next
 /// successful [`quiesce`] or [`teardown`].
 #[cfg(target_arch = "arm")]
+#[cfg_attr(target_arch = "arm", inline(never))]
 #[must_use]
 pub unsafe fn restart(pin: OutputPin, pulses: &[u16]) -> bool {
     // SAFETY: the caller has quiesced this exclusively owned tuple and keeps

@@ -500,6 +500,21 @@ impl<const LEN: usize> CustomConfigEditor<'_, LEN> {
         field.write_field(self, value).is_some()
     }
 
+    /// Write an integer to a generated two-byte field without a float conversion.
+    pub fn set_raw_i16(&mut self, field: CustomConfigRawField<2>, value: i16) -> bool {
+        write_be_u16_slice(self.0, field.0.get(), value.cast_unsigned()).is_some()
+    }
+
+    /// Write an unsigned integer to a generated two-byte field.
+    pub fn set_raw_u16(&mut self, field: CustomConfigRawField<2>, value: u16) -> bool {
+        write_be_u16_slice(self.0, field.0.get(), value).is_some()
+    }
+
+    /// Write a byte to a generated one-byte field.
+    pub fn set_raw_u8(&mut self, field: CustomConfigRawField<1>, value: u8) -> bool {
+        self.set_byte_at(field.0.get(), value).is_some()
+    }
+
     /// Write one byte for crate-internal field descriptors.
     pub(crate) fn set_byte_at(&mut self, offset: usize, value: u8) -> Option<()> {
         let byte = self.0.get_mut(offset)?;
@@ -553,6 +568,10 @@ impl CustomConfigOffset {
         self.0
     }
 }
+
+/// Generated custom-config field offset paired with its wire width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomConfigRawField<const WIDTH: usize>(CustomConfigOffset);
 
 const fn generated_offset<const LEN: usize>(offset: usize, width: usize) -> CustomConfigOffset {
     if width <= LEN && offset <= LEN.saturating_sub(width) {
@@ -627,6 +646,14 @@ unsigned_u16_config_field!(
     |speed| finite_u16(speed.rpm().as_revolutions_per_minute())
 );
 
+impl CustomConfigElectricalSpeedField {
+    /// Return this generated field as a raw unsigned two-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<2> {
+        CustomConfigRawField(self.0)
+    }
+}
+
 unsigned_u16_config_field!(
     CustomConfigSampleRateField,
     "Generated custom-config sample-rate field descriptor.",
@@ -645,6 +672,12 @@ impl CustomConfigFlagField {
     #[must_use]
     pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
         Self(generated_offset::<LEN>(offset, 1))
+    }
+
+    /// Return this generated field as a raw one-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<1> {
+        CustomConfigRawField(self.0)
     }
 
     /// Read the field, returning `None` when its generated offset is invalid.
@@ -681,6 +714,12 @@ impl CustomConfigWireByteField {
         Self(generated_offset::<LEN>(offset, 1))
     }
 
+    /// Return this generated field as a raw one-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<1> {
+        CustomConfigRawField(self.0)
+    }
+
     /// Read the field without erasing its wire type.
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<WireByte> {
@@ -713,6 +752,12 @@ impl<T> CustomConfigEnumField<T> {
     #[must_use]
     pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
         Self(generated_offset::<LEN>(offset, 1), PhantomData)
+    }
+
+    /// Return this generated field as a raw one-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<1> {
+        CustomConfigRawField(self.0)
     }
 
     /// Decode the field into its Rust enum.
@@ -822,6 +867,12 @@ impl<T> CustomConfigScaledField<T> {
                 _value: PhantomData,
             }
         }
+    }
+
+    /// Return this generated field as a raw signed two-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<2> {
+        CustomConfigRawField(self.offset)
     }
 
     /// Decode the field directly into its semantic value.

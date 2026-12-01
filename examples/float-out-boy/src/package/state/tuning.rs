@@ -5,10 +5,136 @@ use crate::config::{
     FloatOutBoyMotorControlConfig as M, FloatOutBoyParkingBrakeMode, FloatOutBoyStartupConfig as S,
     reset_tune_defaults,
 };
+use vescpkg_rs::CustomConfigRawField;
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
-    MahonyPitchGain, MotorCurrent, PidScale, RateCurrentGain, Ratio, Rpm, TimestampTicks, WireByte,
+    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, ElectricalSpeed, MahonyPitchGain,
+    MotorCurrent, PidScale, RateCurrentGain, Ratio, Rpm, TimestampTicks, WireByte,
 };
+
+#[derive(Clone, Copy)]
+enum TuneFormula {
+    IntegralGain,
+    IntegralLimit,
+    BoosterCurrent,
+    AtrStrength,
+    AtrSpeedBoost,
+    TorqueTiltStrength,
+    TorqueFilterSpeedLimit,
+}
+
+#[derive(Clone, Copy)]
+struct TuneRule {
+    field: CustomConfigRawField<2>,
+    source: usize,
+    formula: TuneFormula,
+}
+
+const TUNE_RULES: [TuneRule; 10] = [
+    TuneRule {
+        field: B::KI_FIELD.raw_field(),
+        source: 0,
+        formula: TuneFormula::IntegralGain,
+    },
+    TuneRule {
+        field: B::KI_LIMIT_FIELD.raw_field(),
+        source: 1,
+        formula: TuneFormula::IntegralLimit,
+    },
+    TuneRule {
+        field: B::BOOSTER_CURRENT_FIELD.raw_field(),
+        source: 2,
+        formula: TuneFormula::BoosterCurrent,
+    },
+    TuneRule {
+        field: B::ATR_STRENGTH_UP_FIELD.raw_field(),
+        source: 3,
+        formula: TuneFormula::AtrStrength,
+    },
+    TuneRule {
+        field: B::ATR_STRENGTH_DOWN_FIELD.raw_field(),
+        source: 4,
+        formula: TuneFormula::AtrStrength,
+    },
+    TuneRule {
+        field: B::ATR_SPEED_BOOST_FIELD.raw_field(),
+        source: 5,
+        formula: TuneFormula::AtrSpeedBoost,
+    },
+    TuneRule {
+        field: B::TORQUE_TILT_STRENGTH_FIELD.raw_field(),
+        source: 6,
+        formula: TuneFormula::TorqueTiltStrength,
+    },
+    TuneRule {
+        field: B::TORQUE_TILT_REGEN_STRENGTH_FIELD.raw_field(),
+        source: 7,
+        formula: TuneFormula::TorqueTiltStrength,
+    },
+    TuneRule {
+        field: B::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
+        source: 8,
+        formula: TuneFormula::TorqueFilterSpeedLimit,
+    },
+    TuneRule {
+        field: B::BRAKE_BOOSTER_CURRENT_FIELD.raw_field(),
+        source: 9,
+        formula: TuneFormula::BoosterCurrent,
+    },
+];
+
+fn apply_tune_rules(
+    config: &mut FloatOutBoyConfigEditor<'_>,
+    rules: &[TuneRule],
+    values: &[u8; 10],
+    extended: bool,
+    speed_sign: u8,
+) -> bool {
+    let mut updated = true;
+    for rule in rules {
+        let n = i32::from(values.get(rule.source).copied().unwrap_or_default());
+        let raw = match rule.formula {
+            TuneFormula::IntegralGain => match n {
+                0 => Some(0),
+                1 => Some(500),
+                _ => n.checked_sub(1).and_then(|value| value.checked_mul(1_000)),
+            },
+            TuneFormula::IntegralLimit => {
+                if n == 0 {
+                    Some(0)
+                } else {
+                    n.checked_mul(10).and_then(|value| value.checked_add(190))
+                }
+            }
+            TuneFormula::BoosterCurrent => {
+                if n == 0 {
+                    Some(0)
+                } else {
+                    n.checked_mul(200).and_then(|value| value.checked_add(800))
+                }
+            }
+            TuneFormula::AtrStrength => {
+                if n == 0 {
+                    Some(0)
+                } else {
+                    n.checked_mul(100).and_then(|value| value.checked_add(500))
+                }
+            }
+            TuneFormula::AtrSpeedBoost => n.checked_mul(if speed_sign == 0 { 500 } else { -500 }),
+            TuneFormula::TorqueTiltStrength => n.checked_mul(30),
+            TuneFormula::TorqueFilterSpeedLimit => {
+                if extended {
+                    n.checked_mul(100).and_then(|value| value.checked_add(300))
+                } else {
+                    n.checked_mul(50)
+                }
+            }
+        };
+        updated &= raw
+            .and_then(|value| i16::try_from(value).ok())
+            .is_some_and(|raw| config.set_raw_i16(rule.field, raw));
+    }
+    updated
+}
 
 fn tune_angle_from(value: WireByte, base: AngleDegrees) -> AngleDegrees {
     base + AngleDegrees::from_degrees(f32::from(value.as_u8()))
@@ -23,6 +149,7 @@ fn tune_variable_tilt_maximum(value: u8) -> AngleDegrees {
     }
 }
 
+#[cfg(test)]
 fn tune_booster_current(value: WireByte) -> MotorCurrent {
     MotorCurrent::new(match value.as_u8() {
         0 => Current::ZERO,
@@ -30,35 +157,7 @@ fn tune_booster_current(value: WireByte) -> MotorCurrent {
     })
 }
 
-fn tune_integral_gain(value: WireByte) -> IntegralCurrentGain {
-    match value.as_u8() {
-        0 => IntegralCurrentGain::new(0.0),
-        1 => IntegralCurrentGain::new(0.005),
-        value => WireByte::new(value.saturating_sub(1)).scaled_ratio(
-            1.0,
-            100.0,
-            0.0,
-            IntegralCurrentGain::new,
-        ),
-    }
-}
-
-fn tune_integral_limit(value: WireByte) -> MotorCurrent {
-    if value.as_u8() == 0 {
-        MotorCurrent::new(Current::ZERO)
-    } else {
-        value.scaled(1.0, 19.0, motor_current)
-    }
-}
-
-fn tune_atr_strength(value: WireByte) -> PidScale {
-    if value.as_u8() == 0 {
-        PidScale::new(0.0)
-    } else {
-        value.divided(10.0, 0.5, PidScale::new)
-    }
-}
-
+#[cfg(test)]
 fn tune_torque_tilt_strength(value: WireByte) -> PidScale {
     value
         .divided(10.0, 0.0, PidScale::new)
@@ -123,26 +222,15 @@ fn edit_primary_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: 
     let (_, transition_boost) = WireByte::nibbles(*atr_boost);
     let (accel_ratio, decel_ratio) = WireByte::nibbles(*atr_ratios);
     let (brake_strength, brake_lingering) = WireByte::nibbles(*brake_tilt);
-    let speed_boost_numerator = match atr_speed_sign.as_u8() {
-        0 => 5.0,
-        _ => -5.0,
-    };
-
     let updated = write_fields!(config;
             B::KP_FIELD => pid_low.scaled(1.0, 15.0, AngleCurrentGain::new),
             B::KP2_FIELD => pid_high.divided(10.0, 0.0, RateCurrentGain::new),
-            B::KI_FIELD => tune_integral_gain(integral_low),
-            B::KI_LIMIT_FIELD => tune_integral_limit(integral_high),
             B::BOOSTER_ANGLE_FIELD => tune_angle_from(booster_low, AngleDegrees::from_degrees(5.0)),
             B::BOOSTER_RAMP_FIELD => tune_angle_from(booster_high, AngleDegrees::from_degrees(2.0)),
-            B::BOOSTER_CURRENT_FIELD => tune_booster_current(booster_current),
             B::TURN_TILT_STRENGTH_FIELD => turn_strength.scaled(1.0, 0.0, PidScale::new),
             B::TURN_TILT_ANGLE_LIMIT_FIELD => WireByte::new(turn.as_u8() & 0x03).scaled(1.0, 2.0, AngleDegrees::from_degrees),
             B::TURN_TILT_START_ERPM_FIELD => WireByte::new(turn.as_u8() >> 2).scaled(500.0, 1000.0, electrical_speed),
             H::MAHONY_KP_FIELD => mahony.divided(10.0, 1.5, MahonyPitchGain::new),
-            B::ATR_STRENGTH_UP_FIELD => tune_atr_strength(atr_up),
-            B::ATR_STRENGTH_DOWN_FIELD => tune_atr_strength(atr_down),
-            B::ATR_SPEED_BOOST_FIELD => atr_speed_amount.scaled_ratio(speed_boost_numerator, 100.0, 0.0, PidScale::new),
             B::ATR_ANGLE_LIMIT_FIELD => tune_angle_from(atr_angle, AngleDegrees::from_degrees(5.0)),
             B::ATR_TRANSITION_BOOST_FIELD => transition_boost.divided(5.0, 1.0, PidScale::new),
             B::ATR_AMPS_ACCEL_RATIO_FIELD => accel_ratio.scaled(1.0, 5.0, PidScale::new),
@@ -150,12 +238,28 @@ fn edit_primary_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: 
             B::BRAKE_TILT_STRENGTH_FIELD => brake_strength.scaled(1.0, 0.0, PidScale::new),
             B::BRAKE_TILT_LINGERING_FIELD => brake_lingering.scaled(1.0, 0.0, PidScale::new),
     );
+    let mut values = [0; 10];
+    values[..6].copy_from_slice(&[
+        integral_low.as_u8(),
+        integral_high.as_u8(),
+        booster_current.as_u8(),
+        atr_up.as_u8(),
+        atr_down.as_u8(),
+        atr_speed_amount.as_u8(),
+    ]);
+    let rules_updated = apply_tune_rules(
+        config,
+        &TUNE_RULES[..6],
+        &values,
+        payload.len() >= 19,
+        atr_speed_sign.as_u8(),
+    );
     let speeds_updated = atr_speeds.as_u8() == 0
         || write_fields!(config;
                 B::ATR_FILTER_ON_SPEED_LIMIT_FIELD => tune_angular_velocity(WireByte::new(atr_speeds.as_u8() & 0x03), 3.0),
                 B::ATR_FILTER_OFF_SPEED_LIMIT_FIELD => tune_angular_velocity(WireByte::new(atr_speeds.as_u8() >> 2), 2.0),
         );
-    updated && speeds_updated
+    updated && speeds_updated && rules_updated
 }
 
 fn edit_torque_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
@@ -166,21 +270,18 @@ fn edit_torque_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &
     let (torque_up, torque_down) = WireByte::nibbles(*torque);
     let (torque_angle, torque_current) = WireByte::nibbles(*torque_limits);
     let (torque_on, torque_off) = WireByte::nibbles(*torque_speeds);
-    let torque_on = if payload.len() >= 19 {
-        torque_on.scaled(1.0, 3.0, AngularVelocity::from_degrees_per_second)
-    } else {
-        torque_on.scaled(0.5, 0.0, AngularVelocity::from_degrees_per_second)
-    };
-    write_fields!(config;
+    let updated = write_fields!(config;
             B::ATR_THRESHOLD_UP_FIELD => threshold_up.scaled(0.5, 0.0, AngleDegrees::from_degrees),
             B::ATR_THRESHOLD_DOWN_FIELD => threshold_down.scaled(0.5, 0.0, AngleDegrees::from_degrees),
-            B::TORQUE_TILT_STRENGTH_FIELD => tune_torque_tilt_strength(torque_up),
-            B::TORQUE_TILT_REGEN_STRENGTH_FIELD => tune_torque_tilt_strength(torque_down),
             B::TORQUE_TILT_ANGLE_LIMIT_FIELD => torque_angle.scaled(0.5, 0.0, AngleDegrees::from_degrees),
             B::TORQUE_TILT_START_CURRENT_FIELD => torque_current.scaled(1.0, 15.0, motor_current),
-            B::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD => torque_on,
             B::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD => torque_off.scaled(1.0, 3.0, AngularVelocity::from_degrees_per_second),
-    )
+    );
+    let mut values = [0; 10];
+    values[6] = torque_up.as_u8();
+    values[7] = torque_down.as_u8();
+    values[8] = torque_on.as_u8();
+    updated && apply_tune_rules(config, &TUNE_RULES[6..], &values, payload.len() >= 19, 0)
 }
 
 fn edit_extended_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
@@ -392,14 +493,16 @@ fn edit_booster_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -
     let booster_current = WireByte::low_nibble(*booster_current);
     let (brake_angle, brake_ramp) = WireByte::nibbles(*brake_booster);
     let brake_current = WireByte::low_nibble(*brake_booster_current);
-    write_fields!(config;
+    let updated = write_fields!(config;
             B::BOOSTER_ANGLE_FIELD => tune_angle_from(booster_angle, AngleDegrees::from_degrees(5.0)),
             B::BOOSTER_RAMP_FIELD => tune_angle_from(booster_ramp, AngleDegrees::from_degrees(2.0)),
-            B::BOOSTER_CURRENT_FIELD => tune_booster_current(booster_current),
             B::BRAKE_BOOSTER_ANGLE_FIELD => tune_angle_from(brake_angle, AngleDegrees::from_degrees(5.0)),
             B::BRAKE_BOOSTER_RAMP_FIELD => tune_angle_from(brake_ramp, AngleDegrees::from_degrees(2.0)),
-            B::BRAKE_BOOSTER_CURRENT_FIELD => tune_booster_current(brake_current),
-    )
+    );
+    let mut values = [0; 10];
+    values[2] = booster_current.as_u8();
+    values[9] = brake_current.as_u8();
+    updated && apply_tune_rules(config, &[TUNE_RULES[2], TUNE_RULES[9]], &values, false, 0)
 }
 
 impl FloatOutBoyPackageState {
