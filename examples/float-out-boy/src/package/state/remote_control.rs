@@ -97,6 +97,12 @@ fn move_grace_elapsed(now: TimestampTicks, disengage_epoch: TimestampTicks) -> b
         && vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE)
 }
 
+fn remote_command_owns_input(now: TimestampTicks, command_epoch: TimestampTicks) -> bool {
+    let elapsed = now.wrapping_duration_since(command_epoch).as_ticks();
+    i32::from_ne_bytes(elapsed.to_ne_bytes()) < 0
+        || !vescpkg_rs::timer_older(now, command_epoch, REMOTE_INPUT_TIMEOUT)
+}
+
 impl RemoteControlState {
     #[cfg(test)]
     pub(super) fn set_input(&mut self, input: SignedRatio) {
@@ -146,7 +152,7 @@ impl RemoteControlState {
         } = sample;
         if self
             .command_epoch
-            .is_some_and(|epoch| !vescpkg_rs::timer_older(now, epoch, REMOTE_INPUT_TIMEOUT))
+            .is_some_and(|epoch| remote_command_owns_input(now, epoch))
         {
             return;
         }

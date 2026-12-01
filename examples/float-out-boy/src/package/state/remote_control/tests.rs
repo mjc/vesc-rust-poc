@@ -484,6 +484,30 @@ fn stale_physical_remote_clears_tilt_and_move_immediately() {
 }
 
 #[test]
+fn physical_refresh_keeps_remote_command_when_its_tick_is_stale() {
+    let mut remote_control = RemoteControlState::default();
+    let command_time = TimestampTicks::from_ticks(35_001);
+    assert!(remote_control.handle_command(
+        command_time,
+        TimestampTicks::from_ticks(0),
+        Speed::ZERO,
+        &[127],
+    ));
+
+    remote_control.refresh_physical_input(PhysicalRemoteInput {
+        raw: None,
+        now: TimestampTicks::from_ticks(35_000),
+        disengage_epoch: TimestampTicks::from_ticks(0),
+        deadband: Ratio::from_ratio_const(0.0),
+        inverted: false,
+        maximum_move_speed: Speed::ZERO,
+        move_grace: VescSeconds::from_seconds(2.0),
+    });
+
+    assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
+}
+
+#[test]
 fn ready_move_pi_uses_elapsed_time_and_clamps_to_ten_newton_metres() {
     let mut remote_control = RemoteControlState {
         move_target: Some(Speed::from_kilometers_per_hour(5.0)),
