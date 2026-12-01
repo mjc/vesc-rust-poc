@@ -1,7 +1,7 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, SampleRate,
-    SignedRatio, Speed, TimestampTicks, VescSeconds,
+    AngleDegrees, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed,
+    TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::{
     FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
@@ -78,30 +78,22 @@ impl ControllerInputSnapshot {
 
     pub(super) fn raw_at(self, elapsed_since_sample: VescSeconds) -> Option<SignedRatio> {
         let (raw, age) = self.raw.zip(self.age_at_sample)?;
-        let tick_rate = f32::from(u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX));
-        let age_ticks =
-            crate::protocol::saturating_trunc_f32_to_u32(age.as_seconds() * tick_rate + 0.5);
-        let timeout_ticks = crate::protocol::saturating_trunc_f32_to_u32(
-            REMOTE_INPUT_TIMEOUT.as_seconds() * tick_rate + 0.5,
-        );
         // `servodec_get_time_since_update()` reports whole milliseconds, so
         // the actual PPM age can approach one millisecond beyond its value.
-        let age_uncertainty_ticks = if self.source == ControllerInputSource::Ppm {
-            crate::protocol::saturating_trunc_f32_to_u32(
-                PPM_AGE_TRUNCATION.as_seconds() * tick_rate + 0.5,
-            )
+        let age_uncertainty = if self.source == ControllerInputSource::Ppm {
+            PPM_AGE_TRUNCATION.as_seconds()
         } else {
-            0
+            0.0
         };
-        let remaining_ticks = timeout_ticks
-            .saturating_sub(age_ticks)
-            .saturating_sub(age_uncertainty_ticks);
         // Firmware reports age as f32 seconds. Keep a small margin above the
-        // strict cutoff so representation error cannot preserve an input at
-        // exactly 0.5 s. This is 1/1000 of one 10 kHz system tick.
-        let remaining_ticks = f32::from(u16::try_from(remaining_ticks).unwrap_or(u16::MAX));
-        (elapsed_since_sample.as_seconds() + FRESHNESS_ROUNDING_MARGIN_SECONDS
-            < remaining_ticks / tick_rate)
+        // strict cutoff and compare directly in seconds. Rounding the age to
+        // system ticks can understate arbitrary sub-tick values by 50 us.
+        let latest_fresh_age = REMOTE_INPUT_TIMEOUT.as_seconds() - age_uncertainty;
+        (elapsed_since_sample.as_seconds() >= 0.0
+            && age.as_seconds()
+                + elapsed_since_sample.as_seconds()
+                + FRESHNESS_ROUNDING_MARGIN_SECONDS
+                < latest_fresh_age)
             .then_some(raw)
     }
 }

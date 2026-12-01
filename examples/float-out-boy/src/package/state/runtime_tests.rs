@@ -1070,6 +1070,38 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
 }
 
 #[test]
+fn controller_input_sub_tick_age_rounding_cannot_accept_an_expired_sample() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(1)
+        ));
+    });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.6));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
+
+    let sample = super::remote_control::ControllerInputSnapshot {
+        source: super::remote_control::ControllerInputSource::Remote,
+        raw: Some(SignedRatio::from_ratio_const(0.8)),
+        age_at_sample: Some(VescSeconds::from_seconds(0.49994)),
+        sampled_at: vescpkg_rs::TimerInstant::from_raw(0),
+    };
+    state.refresh_controller_input(
+        sample,
+        TimestampTicks::from_ticks(0),
+        VescSeconds::from_seconds(0.00008),
+    );
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
 fn controller_input_sample_anchors_before_reading_firmware_age() {
     let age = Cell::new(VescSeconds::from_seconds(0.1));
     let clock_reads = Cell::new(0);
