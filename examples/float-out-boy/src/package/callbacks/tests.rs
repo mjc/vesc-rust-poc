@@ -898,6 +898,21 @@ fn data_recorder_callback_suppresses_empty_and_unavailable_replies() {
             ),
             Some((1, None))
         );
+        if unavailable {
+            let unavailable_status = [
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+                1,
+                0,
+            ];
+            assert_eq!(
+                invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+                    &unavailable_status,
+                    &mut reply_buf,
+                ),
+                Some((1, None))
+            );
+        }
         drop(installed);
     }
 }
