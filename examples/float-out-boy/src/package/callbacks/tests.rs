@@ -470,21 +470,42 @@ fn tune_application_uses_one_state_phase() {
 
 #[test]
 fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
-    let _firmware = FirmwareTest::new();
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let firmware =
+        FirmwareTest::new().with_firmware_fault(vescpkg_rs::prelude::FirmwareFault::Active(
+            vescpkg_rs::prelude::FirmwareFaultId::OverTemperatureFet,
+        ));
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.refresh_runtime_state(
+        firmware.telemetry(),
+        firmware.imu(),
+        TimestampTicks::from_ticks(42),
+    );
+    let mut expected_state = state;
+    let mut expected_sent = Vec::new();
+    let request = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::AlertsList.id(),
+    ];
+    assert!(handle_packet(
+        &mut expected_state,
+        TimestampTicks::from_ticks(0),
+        &mut expected_sent,
+        firmware.telemetry(),
+        AppDataPacket::from_bytes(&request),
+    ));
+    let expected = &expected_sent[0];
+
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());
 
+    let mut reply_buf = [0_u8; 511];
     assert_eq!(
-        vescpkg_rs::test_support::invoke_stateful_app_data_handler_with_phase_count::<
-            FloatOutBoyAppData,
-        >(&[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::AlertsList.id(),
-        ]),
-        Some(1)
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(&request, &mut reply_buf),
+        Some((1, Some(expected.len())))
     );
+    assert_eq!(&reply_buf[..expected.len()], expected.as_slice());
 }
 
 fn assert_query_callback_cases(

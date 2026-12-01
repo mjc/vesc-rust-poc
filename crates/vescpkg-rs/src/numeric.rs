@@ -170,8 +170,11 @@ impl<const N: usize> MotorKinematics<N> {
     /// Configure speed smoothing and the active acceleration window.
     pub fn configure(&mut self, absolute_speed_smoothing: Ratio, window: usize) {
         self.absolute_speed_smoothing = absolute_speed_smoothing;
-        self.window = window.clamp(1, N);
-        self.reset_acceleration();
+        let window = window.clamp(1, N);
+        if self.window != window {
+            self.window = window;
+            self.reset_acceleration();
+        }
     }
 
     /// Record one electrical motor-speed sample using measured elapsed time.
@@ -627,6 +630,47 @@ mod tests {
             VescSeconds::from_seconds(1.0),
         );
         assert_eq!(tracker.average(), Rpm::from_revolutions_per_minute(5.0));
+    }
+
+    #[test]
+    fn motor_kinematics_configure_preserves_acceleration_when_window_is_unchanged() {
+        let mut tracker = MotorKinematics::<2>::default();
+        tracker.configure(Ratio::from_ratio_const(0.5), 2);
+        tracker.record(
+            Rpm::from_revolutions_per_minute(100.0),
+            VescSeconds::from_seconds(1.0),
+        );
+        let before = tracker.average();
+        assert_ne!(before, Rpm::ZERO);
+
+        tracker.configure(Ratio::from_ratio_const(0.25), 2);
+        assert_eq!(tracker.average(), before);
+    }
+
+    #[test]
+    #[cfg(feature = "math")]
+    fn biquad_low_pass_remains_finite_and_stable_at_and_above_nyquist() {
+        let mut at_nyquist = BiquadLowPass::default();
+        at_nyquist.configure(
+            Frequency::from_hertz(250.0),
+            SampleRate::from_hertz(500.0),
+            0.707,
+        );
+        let at_out = at_nyquist.process(-6.75);
+        assert!(at_out.is_finite());
+        assert!((at_out - -6.75).abs() < 0.001);
+
+        let mut above_nyquist = BiquadLowPass::default();
+        above_nyquist.configure(
+            Frequency::from_hertz(300.0),
+            SampleRate::from_hertz(500.0),
+            0.707,
+        );
+        for _ in 0..8 {
+            let out = above_nyquist.process(12.5);
+            assert!(out.is_finite());
+            assert!((out - 12.5).abs() < 0.001);
+        }
     }
 
     #[test]
