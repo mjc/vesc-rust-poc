@@ -18,7 +18,7 @@ use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
     AngleDegrees, AngleRadians, BatteryVoltage, Current, MosfetTemperature, MotorCurrent,
-    MotorTemperature, Ratio, Rpm, TimestampTicks,
+    MotorTemperature, Ratio, Rpm, TimestampTicks, VescSeconds,
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
@@ -373,6 +373,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         sample: remote_control::ControllerInputSnapshot,
         now: TimestampTicks,
+        elapsed_since_sample: VescSeconds,
     ) {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,
         // selects UART/PPM, rejects samples at 0.5 s, then applies physical
@@ -381,10 +382,10 @@ impl FloatOutBoyPackageState {
         // sample stale. Treat it as an unavailable physical input so the
         // previous source's input and move target are cleared. The remote
         // command priority check in `refresh_physical_input` still applies.
-        // Input age is also advanced to this commit timestamp so a sample
-        // cannot become stale while waiting to reacquire the state lock.
+        // Advance input age from its high-resolution timer anchor through
+        // this commit so lock wait time can expire the sample.
         let raw = if sample.source == self.controller_input_source() {
-            sample.raw_at(now)
+            sample.raw_at(elapsed_since_sample)
         } else {
             None
         };

@@ -5,11 +5,11 @@ use vescpkg_rs::prelude::{
 };
 use vescpkg_rs::{
     FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-    SmoothSetpointMultiplier,
+    SmoothSetpointMultiplier, TimerInstant,
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
-const CONTROLLER_INPUT_SNAPSHOT_ATTEMPTS: u8 = 2;
+const FRESHNESS_ROUNDING_MARGIN_SECONDS: f32 = 0.000_000_1;
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
@@ -26,14 +26,14 @@ pub(in crate::package) struct ControllerInputSnapshot {
     pub(super) source: ControllerInputSource,
     pub(super) raw: Option<SignedRatio>,
     pub(super) age_at_sample: Option<VescSeconds>,
-    pub(super) sampled_at: TimestampTicks,
+    pub(in crate::package) sampled_at: TimerInstant,
 }
 
 impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
-        sampled_at: impl FnMut() -> TimestampTicks,
+        sampled_at: impl FnMut() -> TimerInstant,
     ) -> Self {
         Self::sample_with(
             source,
@@ -55,19 +55,16 @@ impl ControllerInputSnapshot {
     pub(super) fn sample_with(
         source: ControllerInputSource,
         mut read_input: impl FnMut() -> Option<(SignedRatio, VescSeconds)>,
-        mut sampled_at: impl FnMut() -> TimestampTicks,
+        mut sampled_at: impl FnMut() -> TimerInstant,
     ) -> Self {
-        let (observed, sampled_at) = if source == ControllerInputSource::Disabled {
-            (None, sampled_at())
+        // Anchor before the firmware age read. At long uptimes the system
+        // timestamp may be derived from f32 seconds and stay unchanged over
+        // multiple 10 kHz ticks; the high-resolution timer tracks that delay.
+        let sampled_at = sampled_at();
+        let observed = if source == ControllerInputSource::Disabled {
+            None
         } else {
-            (0..CONTROLLER_INPUT_SNAPSHOT_ATTEMPTS)
-                .find_map(|_| {
-                    let before_read = sampled_at();
-                    let observed = read_input().filter(|(_, age)| *age < REMOTE_INPUT_TIMEOUT);
-                    let after_read = sampled_at();
-                    (before_read == after_read).then_some((observed, after_read))
-                })
-                .unwrap_or_else(|| (None, sampled_at()))
+            read_input().filter(|(_, age)| *age < REMOTE_INPUT_TIMEOUT)
         };
 
         Self {
@@ -78,7 +75,7 @@ impl ControllerInputSnapshot {
         }
     }
 
-    pub(super) fn raw_at(self, now: TimestampTicks) -> Option<SignedRatio> {
+    pub(super) fn raw_at(self, elapsed_since_sample: VescSeconds) -> Option<SignedRatio> {
         let (raw, age) = self.raw.zip(self.age_at_sample)?;
         let tick_rate = f32::from(u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX));
         let age_ticks =
@@ -86,9 +83,14 @@ impl ControllerInputSnapshot {
         let timeout_ticks = crate::protocol::saturating_trunc_f32_to_u32(
             REMOTE_INPUT_TIMEOUT.as_seconds() * tick_rate + 0.5,
         );
-        let total_age_ticks =
-            age_ticks.saturating_add(now.wrapping_duration_since(self.sampled_at).as_ticks());
-        (total_age_ticks < timeout_ticks).then_some(raw)
+        let remaining_ticks = timeout_ticks.saturating_sub(age_ticks);
+        // Firmware reports age as f32 seconds. Keep a small margin above the
+        // strict cutoff so representation error cannot preserve an input at
+        // exactly 0.5 s. This is 1/1000 of one 10 kHz system tick.
+        let remaining_ticks = f32::from(u16::try_from(remaining_ticks).unwrap_or(u16::MAX));
+        (elapsed_since_sample.as_seconds() + FRESHNESS_ROUNDING_MARGIN_SECONDS
+            < remaining_ticks / tick_rate)
+            .then_some(raw)
     }
 }
 

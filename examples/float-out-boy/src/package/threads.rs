@@ -263,11 +263,12 @@ fn prepare_main_thread_state_tick(
     state: &mut FloatOutBoyPackageState,
     inputs: &MainThreadStateTickInputs<'_, impl MotorTelemetry, impl Imu, impl MotorOutput>,
     now: impl FnOnce() -> TimestampTicks,
+    input_elapsed: impl FnOnce() -> VescSeconds,
 ) -> MainThreadTickOutcome {
     // Read time after reacquiring state so callbacks that committed during
     // the unlocked controller-input sample cannot appear to be in the future.
     let system_time_ticks = now();
-    state.refresh_controller_input(inputs.input, system_time_ticks);
+    state.refresh_controller_input(inputs.input, system_time_ticks, input_elapsed());
     let prepared = prepare_float_out_boy_main_thread_tick(
         state,
         inputs.telemetry,
@@ -380,7 +381,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                     let input = super::state::ControllerInputSnapshot::sample(
                         source,
                         firmware_inputs,
-                        || firmware.clock().now(),
+                        || firmware.clock().timer_now(),
                     );
                     let tick_or_pending = ctx.with_state_mut(|state| {
                         prepare_main_thread_state_tick(
@@ -394,6 +395,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                                 elapsed,
                             },
                             || firmware.clock().now(),
+                            || firmware.clock().timer_elapsed_since(input.sampled_at),
                         )
                     });
 

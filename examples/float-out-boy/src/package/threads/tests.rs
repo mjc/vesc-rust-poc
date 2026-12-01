@@ -38,7 +38,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
-        || firmware.clock().now(),
+        || firmware.clock().timer_now(),
     );
 
     let committed_at = TimestampTicks::from_ticks(1_001);
@@ -59,6 +59,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
+        || firmware.clock().timer_elapsed_since(input.sampled_at),
     );
 
     assert_eq!(

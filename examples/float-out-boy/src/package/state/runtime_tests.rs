@@ -808,9 +808,9 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || TimestampTicks::from_ticks(0),
+            || vescpkg_rs::TimerInstant::from_raw(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
 
         let actual = state.remote_control.input().as_ratio();
         assert!(
@@ -841,9 +841,9 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || TimestampTicks::from_ticks(0),
+            || vescpkg_rs::TimerInstant::from_raw(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
 
         assert!(state.remote_control.input().as_ratio().abs() < f32::EPSILON);
     }
@@ -867,9 +867,9 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || TimestampTicks::from_ticks(0),
+            || vescpkg_rs::TimerInstant::from_raw(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
 
         assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     }
@@ -895,7 +895,7 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
         source: super::remote_control::ControllerInputSource::Remote,
         raw: Some(SignedRatio::from_ratio_const(0.8)),
         age_at_sample: Some(VescSeconds::from_seconds(0.1)),
-        sampled_at: TimestampTicks::from_ticks(0),
+        sampled_at: vescpkg_rs::TimerInstant::from_raw(0),
     };
     assert!(state.remote_control.input().as_ratio() > 0.0);
     assert!(state.remote_control.move_target_for_test().is_some());
@@ -907,7 +907,7 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
         ));
     });
 
-    state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+    state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);
@@ -934,15 +934,61 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
         .remote_control
         .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
 
-    let sampled_at = TimestampTicks::from_ticks(u32::MAX - 10);
-    firmware.set_clock_ticks(sampled_at.as_ticks());
+    let sampled_at = u32::MAX - 100;
+    firmware.set_timer_ticks(sampled_at);
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || firmware.clock().now(),
+        || firmware.clock().timer_now(),
     );
-    firmware.set_clock_ticks(10);
-    state.refresh_controller_input(sample, firmware.clock().now());
+    firmware.set_timer_ticks(100);
+    state.refresh_controller_input(
+        sample,
+        firmware.clock().now(),
+        firmware.clock().timer_elapsed_since(sample.sampled_at),
+    );
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
+fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks() {
+    let firmware = FirmwareTest::new();
+    firmware.set_remote_input(
+        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
+        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+    );
+    firmware.set_clock_ticks(20_480_000);
+    firmware.set_timer_ticks(1_000);
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(1)
+        ));
+    });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.6));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
+
+    let sample = super::remote_control::ControllerInputSnapshot::sample(
+        state.controller_input_source(),
+        firmware.inputs(),
+        || firmware.clock().timer_now(),
+    );
+    let system_timestamp = firmware.clock().now();
+    firmware.set_timer_ticks(1_100);
+    assert_eq!(firmware.clock().now(), system_timestamp);
+
+    state.refresh_controller_input(
+        sample,
+        firmware.clock().now(),
+        firmware.clock().timer_elapsed_since(sample.sampled_at),
+    );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);
@@ -972,85 +1018,77 @@ fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || TimestampTicks::from_ticks(0),
+        || vescpkg_rs::TimerInstant::from_raw(0),
     );
-    state.refresh_controller_input(sample, TimestampTicks::from_ticks(2));
+    state.refresh_controller_input(
+        sample,
+        TimestampTicks::from_ticks(2),
+        VescSeconds::from_seconds(0.0002),
+    );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);
 }
 
 #[test]
-fn controller_input_sample_timestamp_is_captured_after_input_age_is_read() {
+fn controller_input_sample_anchors_before_reading_firmware_age() {
     let age = Cell::new(VescSeconds::from_seconds(0.1));
     let clock_reads = Cell::new(0);
 
     let sample = super::remote_control::ControllerInputSnapshot::sample_with(
         super::remote_control::ControllerInputSource::Remote,
-        || Some((SignedRatio::from_ratio_const(0.8), age.get())),
         || {
-            match clock_reads.replace(clock_reads.get() + 1) {
-                0 => age.set(VescSeconds::from_seconds(0.2)),
-                1 => age.set(VescSeconds::from_seconds(0.3)),
-                _ => {}
-            }
-            TimestampTicks::from_ticks(0)
+            assert_eq!(clock_reads.get(), 1);
+            Some((SignedRatio::from_ratio_const(0.8), age.get()))
+        },
+        || {
+            clock_reads.set(clock_reads.get() + 1);
+            age.set(VescSeconds::from_seconds(0.2));
+            vescpkg_rs::TimerInstant::from_raw(0)
         },
     );
 
     assert_eq!(sample.age_at_sample, Some(VescSeconds::from_seconds(0.2)));
+    assert_eq!(clock_reads.get(), 1);
 }
 
 #[test]
-fn controller_input_sample_retries_when_the_firmware_read_spans_ticks() {
+fn controller_input_sample_ages_from_before_the_firmware_read() {
     let age = Cell::new(VescSeconds::from_seconds(0.4999));
     let tick = Cell::new(0);
     let clock_reads = Cell::new(0);
 
     let sample = super::remote_control::ControllerInputSnapshot::sample_with(
         super::remote_control::ControllerInputSource::Remote,
-        || Some((SignedRatio::from_ratio_const(0.8), age.get())),
-        || match clock_reads.replace(clock_reads.get() + 1) {
-            0 => TimestampTicks::from_ticks(0),
-            1 => {
-                tick.set(2);
-                age.set(VescSeconds::from_seconds(0.5001));
-                TimestampTicks::from_ticks(2)
-            }
-            _ => TimestampTicks::from_ticks(tick.get()),
+        || {
+            clock_reads.set(clock_reads.get() + 1);
+            tick.set(100);
+            Some((SignedRatio::from_ratio_const(0.8), age.get()))
         },
+        || vescpkg_rs::TimerInstant::from_raw(0),
     );
 
-    assert_eq!(clock_reads.get(), 4);
-    assert_eq!(sample.sampled_at, TimestampTicks::from_ticks(2));
-    assert_eq!(sample.raw_at(TimestampTicks::from_ticks(2)), None);
+    assert_eq!(clock_reads.get(), 1);
+    assert_eq!(sample.sampled_at, vescpkg_rs::TimerInstant::from_raw(0));
+    assert_eq!(sample.raw_at(VescSeconds::from_seconds(0.0001)), None);
 }
 
 #[test]
-fn controller_input_sample_retries_a_read_delayed_before_the_firmware_age_lookup() {
+fn controller_input_sample_fails_closed_when_firmware_age_is_unavailable() {
     let clock_ticks = Cell::new(0);
     let clock_reads = Cell::new(0);
     let sample = super::remote_control::ControllerInputSnapshot::sample_with(
         super::remote_control::ControllerInputSource::Remote,
+        || None,
         || {
-            Some((
-                SignedRatio::from_ratio_const(0.8),
-                VescSeconds::from_seconds(0.498),
-            ))
-        },
-        || match clock_reads.replace(clock_reads.get() + 1) {
-            0 => {
-                let before_preemption = clock_ticks.get();
-                clock_ticks.set(30);
-                TimestampTicks::from_ticks(before_preemption)
-            }
-            _ => TimestampTicks::from_ticks(clock_ticks.get()),
+            clock_reads.set(clock_reads.get() + 1);
+            clock_ticks.set(30);
+            vescpkg_rs::TimerInstant::from_raw(clock_ticks.get())
         },
     );
 
-    assert_eq!(clock_reads.get(), 4);
-    assert_eq!(sample.sampled_at, TimestampTicks::from_ticks(30));
-    assert!(sample.raw_at(TimestampTicks::from_ticks(30)).is_some());
+    assert_eq!(clock_reads.get(), 1);
+    assert_eq!(sample.raw_at(VescSeconds::from_seconds(0.003)), None);
 }
 
 #[test]
