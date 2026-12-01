@@ -162,6 +162,8 @@ impl FloatOutBoyPackageState {
             motor_saturation: self.current_saturations().0,
             battery_saturation: self.current_saturations().1,
             retry_refresh: false,
+            #[cfg(test)]
+            drop_probe: None,
         }
     }
 
@@ -261,6 +263,8 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
     retry_refresh: bool,
+    #[cfg(test)]
+    drop_probe: Option<std::rc::Rc<core::cell::Cell<bool>>>,
 }
 
 impl FloatOutBoyInternalLedTick {
@@ -364,6 +368,15 @@ impl FloatOutBoyInternalLedTick {
             {
                 paint(&runtime.renderer);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for FloatOutBoyInternalLedTick {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.drop_probe {
+            dropped.set(true);
         }
     }
 }
