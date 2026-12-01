@@ -210,3 +210,51 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
         Some(1.11)
     );
 }
+
+#[test]
+fn detached_tick_tears_down_runtime_before_releasing_dma_owner() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    let mut tick = state.prepare_internal_led_tick();
+    let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
+    tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
+    let mut teardown_calls = 0;
+
+    let retained = tick.teardown_or_retain_dma_owner_with(|_| {
+        teardown_calls += 1;
+        true
+    });
+
+    assert!(!retained);
+    assert_eq!(teardown_calls, 1);
+    assert!(dropped.get());
+}
+
+#[test]
+fn detached_tick_retains_dma_owner_when_teardown_fails() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    let mut tick = state.prepare_internal_led_tick();
+    let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
+    tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
+    let mut teardown_calls = 0;
+
+    let retained = tick.teardown_or_retain_dma_owner_with(|_| {
+        teardown_calls += 1;
+        false
+    });
+
+    assert!(retained);
+    assert_eq!(teardown_calls, 1);
+    assert!(!dropped.get());
+}

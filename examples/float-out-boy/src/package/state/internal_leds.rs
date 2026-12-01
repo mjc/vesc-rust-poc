@@ -162,6 +162,8 @@ impl FloatOutBoyPackageState {
             motor_saturation: self.current_saturations().0,
             battery_saturation: self.current_saturations().1,
             retry_refresh: false,
+            #[cfg(test)]
+            drop_probe: None,
         }
     }
 
@@ -261,11 +263,35 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
     retry_refresh: bool,
+    #[cfg(test)]
+    drop_probe: Option<std::rc::Rc<core::cell::Cell<bool>>>,
 }
 
 impl FloatOutBoyInternalLedTick {
     pub(crate) fn retain_dma_owner(self) {
         let _retained = core::mem::ManuallyDrop::new(self);
+    }
+
+    pub(crate) fn teardown_or_retain_dma_owner(self) {
+        let _retained = self.teardown_or_retain_dma_owner_with(|runtime| {
+            runtime.driver.destroy(hardware::teardown)
+        });
+    }
+
+    fn teardown_or_retain_dma_owner_with(
+        mut self,
+        teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
+    ) -> bool {
+        let teardown_succeeded = self
+            .runtime
+            .as_mut()
+            .is_none_or(|runtime| teardown(runtime_mut(runtime)));
+        if teardown_succeeded {
+            false
+        } else {
+            self.retain_dma_owner();
+            true
+        }
     }
 
     /// Apply the detached LED lifecycle and frame after releasing shared state.
@@ -342,6 +368,15 @@ impl FloatOutBoyInternalLedTick {
             {
                 paint(&runtime.renderer);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for FloatOutBoyInternalLedTick {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.drop_probe {
+            dropped.set(true);
         }
     }
 }
