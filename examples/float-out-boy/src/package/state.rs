@@ -242,6 +242,7 @@ pub struct FloatOutBoyPackageState {
     internal_leds: Option<InternalLedRuntime>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
+    internal_led_confirmation_reference: Option<f32>,
     internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
     internal_led_tick: Option<bool>,
     #[cfg(test)]
@@ -312,6 +313,7 @@ impl FloatOutBoyPackageState {
                     internal_leds: Default::default(),
                     internal_led_refresh_pending: Default::default(),
                     internal_led_confirmation_pending: Default::default(),
+                    internal_led_confirmation_reference: Default::default(),
                     internal_led_config_pending: Default::default(),
                     internal_led_tick: Default::default(),
                     $($test_field: $test_init,)*

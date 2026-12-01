@@ -77,8 +77,18 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: TimestampTicks) {
         if self.internal_led_refresh_pending || self.internal_led_tick.is_some() {
-            self.internal_led_confirmation_pending
-                .get_or_insert(system_time_ticks);
+            if self.internal_led_tick.is_some()
+                && let Some(reference) = self.internal_led_confirmation_reference
+            {
+                let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
+                if current_time - reference > 0.8 {
+                    self.internal_led_confirmation_pending = Some(system_time_ticks);
+                    self.internal_led_confirmation_reference = Some(current_time);
+                }
+            } else {
+                self.internal_led_confirmation_pending
+                    .get_or_insert(system_time_ticks);
+            }
             return;
         }
         let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
@@ -121,9 +131,17 @@ impl FloatOutBoyPackageState {
             .as_ref()
             .is_some_and(|runtime| runtime_ref(runtime).driver.is_operational());
         self.internal_led_tick = Some(runtime_operational);
+        self.internal_led_confirmation_reference = if let LedRefresh::Replace(_) = refresh {
+            Some(-1.0)
+        } else {
+            runtime
+                .as_ref()
+                .map(|runtime| runtime_ref(runtime).renderer.confirmation_start())
+        };
         FloatOutBoyInternalLedTick {
             runtime,
             refresh,
+            confirmation: self.internal_led_confirmation_pending.take(),
             payloads: self.all_data_payloads,
             motor_saturation: self.current_saturations().0,
             battery_saturation: self.current_saturations().1,
@@ -134,6 +152,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn finish_internal_led_tick(&mut self, mut tick: FloatOutBoyInternalLedTick) {
         self.internal_leds = tick.runtime.take();
         self.internal_led_tick = None;
+        self.internal_led_confirmation_reference = None;
         if let Some(config) = self.internal_led_config_pending.take()
             && let Some(runtime) = self.internal_leds_mut()
         {
@@ -170,6 +189,7 @@ impl FloatOutBoyPackageState {
         if destroyed {
             self.internal_leds = None;
             self.internal_led_tick = None;
+            self.internal_led_confirmation_reference = None;
         }
         destroyed
     }
@@ -211,6 +231,7 @@ mod tests;
 pub(crate) struct FloatOutBoyInternalLedTick {
     runtime: Option<RuntimeAllocation>,
     refresh: LedRefresh,
+    confirmation: Option<TimestampTicks>,
     payloads: crate::protocol::FloatOutBoyAllDataPayloads,
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
@@ -247,6 +268,11 @@ impl FloatOutBoyInternalLedTick {
 
         if let Some(runtime) = self.runtime.as_mut() {
             let runtime = runtime_mut(runtime);
+            if let Some(timestamp) = self.confirmation.take() {
+                runtime
+                    .renderer
+                    .start_confirmation(timestamp.as_vesc_seconds().as_seconds());
+            }
             let payloads = self.payloads;
             let ride_state = payloads.ride_state();
             let frame = FloatOutBoyLedUpdate {

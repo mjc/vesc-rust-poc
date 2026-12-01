@@ -1,11 +1,15 @@
 use super::FloatOutBoyInternalLedTick;
 use crate::{
+    config::FloatOutBoyConfigImage,
     leds::{
         FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode, FloatOutBoyLedStripOrder,
         FloatOutBoyLedsConfig,
     },
-    package::{state::FloatOutBoyPackageState, test_support::strip_of},
-    protocol::FloatOutBoyAllDataPayloads,
+    package::{
+        state::FloatOutBoyPackageState,
+        test_support::{sample_all_data_payloads_with_ride_state, strip_of},
+    },
+    protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyMode, FloatOutBoyRunState},
 };
 use vescpkg_rs::TimestampTicks;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -42,4 +46,83 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
     assert!(state.internal_leds_operational());
     assert_eq!(state.internal_led_config_for_test(), Some(updated_config));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
+}
+
+#[test]
+fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    ));
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(
+        hardware,
+        FloatOutBoyLedsConfig {
+            on: true,
+            headlights: crate::leds::FloatOutBoyLedBarConfig {
+                primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+                ..Default::default()
+            },
+            taillights: crate::leds::FloatOutBoyLedBarConfig {
+                primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+                ..Default::default()
+            },
+            front: crate::leds::FloatOutBoyLedBarConfig {
+                primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+                ..Default::default()
+            },
+            rear: crate::leds::FloatOutBoyLedBarConfig {
+                primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+                ..Default::default()
+            },
+            status: crate::leds::FloatOutBoyStatusBarConfig {
+                brightness_headlights_off: vescpkg_rs::Ratio::FULL,
+                ..Default::default()
+            },
+            status_idle: crate::leds::FloatOutBoyLedBarConfig {
+                primary_color: crate::leds::FloatOutBoyLedColor::Blue,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut serialized_config = FloatOutBoyConfigImage::defaults();
+    let mut serialized_bytes = *serialized_config.as_bytes();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_config.copy_from_bytes(&serialized_bytes);
+    state.replace_serialized_config_for_test(&serialized_config);
+    state.request_internal_led_refresh();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+
+    let mut tick = state.prepare_internal_led_tick();
+    let mut painted_confirmation_start = None;
+    tick.run(firmware.telemetry(), 0.3, |renderer| {
+        painted_confirmation_start = Some(renderer.confirmation_start_for_test());
+    });
+
+    assert_eq!(painted_confirmation_start, Some(0.3));
+}
+
+#[test]
+fn later_confirmation_during_detached_tick_replaces_an_expired_queued_request() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
+
+    let tick = state.prepare_internal_led_tick();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
+    state.finish_internal_led_tick(tick);
+
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
 }
