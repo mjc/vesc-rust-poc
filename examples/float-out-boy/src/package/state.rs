@@ -76,8 +76,7 @@ pub(in crate::package) use config_storage::{
 use data_recorder::FloatOutBoyDataRecorder;
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
-#[cfg(not(target_arch = "arm"))]
-use internal_leds::FloatOutBoyInternalLedRuntime;
+pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;
 pub(in crate::package) use lcm::{
     LcmPollTelemetrySnapshot, encode_lcm_battery_response, encode_lights_control_response,
 };
@@ -86,9 +85,6 @@ pub(in crate::package) use packet_response::{
     prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
     reply_realtime_data, reply_realtime_data_ids, reply_realtime_selected,
 };
-#[cfg(not(target_arch = "arm"))]
-type InternalLedRuntime = FloatOutBoyInternalLedRuntime;
-#[cfg(target_arch = "arm")]
 type InternalLedRuntime = internal_leds::RuntimeAllocation;
 use konami::FloatOutBoyKonami;
 use lcm::LcmState;
@@ -246,6 +242,9 @@ pub struct FloatOutBoyPackageState {
     internal_leds: Option<InternalLedRuntime>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
+    internal_led_confirmation_reference: Option<f32>,
+    internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
+    internal_led_tick: Option<bool>,
     #[cfg(test)]
     firmware_version: Option<FirmwareVersion>,
 }
@@ -314,6 +313,9 @@ impl FloatOutBoyPackageState {
                     internal_leds: Default::default(),
                     internal_led_refresh_pending: Default::default(),
                     internal_led_confirmation_pending: Default::default(),
+                    internal_led_confirmation_reference: Default::default(),
+                    internal_led_config_pending: Default::default(),
+                    internal_led_tick: Default::default(),
                     $($test_field: $test_init,)*
                 })
             };

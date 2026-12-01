@@ -395,7 +395,6 @@ impl FloatOutBoyPackageState {
     ) {
         self.refresh_footpad_runtime_state(adc1, adc2);
         self.refresh_led_config_runtime_state();
-        self.apply_pending_internal_led_refresh();
     }
 
     pub(in crate::package) fn alert_after_configure(&mut self) {

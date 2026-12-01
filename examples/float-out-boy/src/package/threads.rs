@@ -189,18 +189,12 @@ pub(crate) fn run_float_out_boy_aux_thread_with(threads: &impl FirmwareThreads) 
 /// `third_party/float-out-boy/src/main.c:1131-1155`.
 pub(crate) fn prepare_float_out_boy_aux_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    odometer: OdometerMeters,
     system_time_ticks: TimestampTicks,
-    current_time: f32,
-    paint_leds: impl FnOnce(&crate::leds::FloatOutBoyLedRenderer),
-) -> bool {
+) -> super::state::FloatOutBoyInternalLedTick {
     let running = state.all_data_payloads().ride_state().run_state()
         == crate::protocol::FloatOutBoyRunState::Running;
     state.check_frequency_tracking(running, system_time_ticks);
-    state.apply_pending_internal_led_refresh();
-    state.render_internal_leds(telemetry, current_time, paint_leds);
-    state.aux_backup_due(odometer)
+    state.prepare_internal_led_tick()
 }
 
 /// Start Float Out Boy runtime threads from loader-owned package state.
@@ -406,31 +400,42 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
             let odometer = telemetry.odometer();
             let clock = firmware.clock();
             let system_time_ticks = clock.now();
-            let current_time = clock.uptime().as_seconds();
             let current_imu_sample_rate = firmware.settings().imu_sample_rate().sample_rate();
             let changed_imu_sample_rate =
                 (current_imu_sample_rate != last_imu_sample_rate).then(|| {
                     last_imu_sample_rate = current_imu_sample_rate;
                     current_imu_sample_rate
                 });
-            let (backup_due, mut refresh_motor_config) = ctx
-                .with_state_mut(|state| {
-                    if let Some(rate) = changed_imu_sample_rate {
-                        state.recalibrate_imu_frequency(rate, system_time_ticks);
-                    }
-                    let backup_due = prepare_float_out_boy_aux_thread_tick(
-                        state,
-                        telemetry,
-                        odometer,
-                        system_time_ticks,
-                        current_time,
-                        |_| {},
-                    );
-                    let refresh_motor_config =
-                        !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
-                    (backup_due, refresh_motor_config)
-                })
-                .unwrap_or((false, false));
+            let mut led_tick = ctx.with_state_mut(|state| {
+                if let Some(rate) = changed_imu_sample_rate {
+                    state.recalibrate_imu_frequency(rate, system_time_ticks);
+                }
+                prepare_float_out_boy_aux_thread_tick(state, system_time_ticks)
+            });
+            // Sample after releasing the state lock so any confirmation captured in
+            // the detached tick starts no later than the frame rendered below.
+            let current_time = clock.uptime().as_seconds();
+            if let Some(tick) = led_tick.as_mut() {
+                tick.run(telemetry, current_time, |_| {});
+            }
+            let finish = ctx.with_state_mut(|state| {
+                if let Some(tick) = led_tick.take() {
+                    state.finish_internal_led_tick(tick);
+                }
+                let backup_due = state.aux_backup_due(odometer);
+                let refresh_motor_config =
+                    !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
+                (backup_due, refresh_motor_config)
+            });
+            if finish.is_none()
+                && let Some(tick) = led_tick.take()
+            {
+                // The detached driver owns DMA storage. If its live state slot
+                // disappeared unexpectedly, leak it rather than free memory DMA
+                // may still read.
+                tick.retain_dma_owner();
+            }
+            let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
             if backup_due {
                 let stored = firmware.inputs().store_backup().is_ok();
                 refresh_motor_config = ctx

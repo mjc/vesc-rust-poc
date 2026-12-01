@@ -488,14 +488,10 @@ fn aux_tick_reports_backup_due_without_running_the_firmware_effect() {
         FloatOutBoyMode::Normal,
     ));
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
-    let backup_due = prepare_float_out_boy_aux_thread_tick(
-        &mut state,
-        firmware.telemetry(),
-        OdometerMeters::from_meters(1_201),
-        TimestampTicks::from_ticks(0),
-        0.0,
-        |_| {},
-    );
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    tick.run(firmware.telemetry(), 0.0, |_| {});
+    state.finish_internal_led_tick(tick);
+    let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
 
     assert!(backup_due);
 }
@@ -535,21 +531,17 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
     let mut paints = 0;
     let mut painted = [0; 4];
 
-    let backup_due = prepare_float_out_boy_aux_thread_tick(
-        &mut state,
-        firmware.telemetry(),
-        OdometerMeters::from_meters(0),
-        TimestampTicks::from_ticks(0),
-        1.0 / 30.0,
-        |renderer| {
-            paints += 1;
-            painted = renderer
-                .front
-                .physical_pixel(0)
-                .map(|pixel| pixel.channels)
-                .unwrap_or_default();
-        },
-    );
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    tick.run(firmware.telemetry(), 1.0 / 30.0, |renderer| {
+        paints += 1;
+        painted = renderer
+            .front
+            .physical_pixel(0)
+            .map(|pixel| pixel.channels)
+            .unwrap_or_default();
+    });
+    state.finish_internal_led_tick(tick);
+    let backup_due = state.aux_backup_due(OdometerMeters::from_meters(0));
 
     assert!(!backup_due);
     assert_eq!(paints, 1);
@@ -563,14 +555,10 @@ fn aux_tick_does_not_touch_backup_before_threshold() {
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     let mut stores = 0;
 
-    let backup_due = prepare_float_out_boy_aux_thread_tick(
-        &mut state,
-        firmware.telemetry(),
-        OdometerMeters::from_meters(1_200),
-        TimestampTicks::from_ticks(0),
-        0.0,
-        |_| {},
-    );
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    tick.run(firmware.telemetry(), 0.0, |_| {});
+    state.finish_internal_led_tick(tick);
+    let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_200));
     if backup_due {
         stores += 1;
     }
@@ -588,14 +576,10 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     ));
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
 
-    let backup_due = prepare_float_out_boy_aux_thread_tick(
-        &mut state,
-        firmware.telemetry(),
-        OdometerMeters::from_meters(1_201),
-        TimestampTicks::from_ticks(0),
-        0.0,
-        |_| {},
-    );
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    tick.run(firmware.telemetry(), 0.0, |_| {});
+    state.finish_internal_led_tick(tick);
+    let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
     state.record_aux_backup_result(OdometerMeters::from_meters(1_201), false);
 
     assert!(backup_due);
