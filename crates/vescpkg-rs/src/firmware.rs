@@ -1373,7 +1373,7 @@ mod tests {
     fn app_data_packet_accepts_empty_packet() {
         let packet = unsafe { app_data_packet(ptr::null_mut(), 0) }.expect("empty packet is valid");
 
-        assert!(packet.as_bytes().is_empty());
+        assert_eq!(packet.as_bytes(), []);
     }
 
     #[test]

@@ -443,9 +443,8 @@ impl<'info> PackageStart<'info> {
                 // initialization completes, and `T: Unpin` ends the temporary
                 // pin before the state is exposed through the runtime store.
                 let state = unsafe { pin_init::PinUninit::new(state) };
-                let ready = match state.init(init) {
-                    Ok(ready) => ready,
-                    Err(error) => match error.into_inner() {},
+                let Ok(ready) = state.init(init) else {
+                    unreachable!("infallible initializer failed")
                 };
                 let _ = core::pin::Pin::into_inner(ready.into_inner());
             },

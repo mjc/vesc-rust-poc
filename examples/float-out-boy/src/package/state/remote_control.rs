@@ -1,17 +1,102 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, MotorCurrent, SampleRate, SignedRatio, Speed, TimestampTicks,
-    VescSeconds,
+    AngleDegrees, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed,
+    TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::{
-    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+    FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    SmoothSetpointMultiplier, TimerInstant,
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
+const PPM_AGE_TRUNCATION: VescSeconds = VescSeconds::from_seconds(0.001);
+const FRESHNESS_ROUNDING_MARGIN_SECONDS: f32 = 0.000_000_1;
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum ControllerInputSource {
+    Disabled,
+    Remote,
+    Ppm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::package) struct ControllerInputSnapshot {
+    pub(super) source: ControllerInputSource,
+    pub(super) raw: Option<SignedRatio>,
+    pub(super) age_at_sample: Option<VescSeconds>,
+    pub(in crate::package) sampled_at: TimerInstant,
+}
+
+impl ControllerInputSnapshot {
+    pub(in crate::package) fn sample(
+        source: ControllerInputSource,
+        inputs: FirmwareInputs,
+        sampled_at: impl FnMut() -> TimerInstant,
+    ) -> Self {
+        Self::sample_with(
+            source,
+            || match source {
+                ControllerInputSource::Disabled => None,
+                ControllerInputSource::Remote => inputs
+                    .remote()
+                    .ok()
+                    .map(|remote| (remote.joystick_y().ratio(), remote.age().duration())),
+                ControllerInputSource::Ppm => inputs
+                    .ppm()
+                    .ok()
+                    .map(|ppm| (ppm.value().ratio(), ppm.age().duration())),
+            },
+            sampled_at,
+        )
+    }
+
+    pub(super) fn sample_with(
+        source: ControllerInputSource,
+        mut read_input: impl FnMut() -> Option<(SignedRatio, VescSeconds)>,
+        mut sampled_at: impl FnMut() -> TimerInstant,
+    ) -> Self {
+        // Anchor before the firmware age read. At long uptimes the system
+        // timestamp may be derived from f32 seconds and stay unchanged over
+        // multiple 10 kHz ticks; the high-resolution timer tracks that delay.
+        let sampled_at = sampled_at();
+        let observed = if source == ControllerInputSource::Disabled {
+            None
+        } else {
+            read_input().filter(|(_, age)| *age < REMOTE_INPUT_TIMEOUT)
+        };
+
+        Self {
+            source,
+            raw: observed.map(|(raw, _)| raw),
+            age_at_sample: observed.map(|(_, age)| age),
+            sampled_at,
+        }
+    }
+
+    pub(super) fn raw_at(self, elapsed_since_sample: VescSeconds) -> Option<SignedRatio> {
+        let (raw, age) = self.raw.zip(self.age_at_sample)?;
+        // `servodec_get_time_since_update()` reports whole milliseconds, so
+        // the actual PPM age can approach one millisecond beyond its value.
+        let age_uncertainty = if self.source == ControllerInputSource::Ppm {
+            PPM_AGE_TRUNCATION.as_seconds()
+        } else {
+            0.0
+        };
+        // Firmware reports age as f32 seconds. Keep a small margin above the
+        // strict cutoff and compare directly in seconds. Rounding the age to
+        // system ticks can understate arbitrary sub-tick values by 50 us.
+        let latest_fresh_age = REMOTE_INPUT_TIMEOUT.as_seconds() - age_uncertainty;
+        (elapsed_since_sample.as_seconds() >= 0.0
+            && age.as_seconds()
+                + elapsed_since_sample.as_seconds()
+                + FRESHNESS_ROUNDING_MARGIN_SECONDS
+                < latest_fresh_age)
+            .then_some(raw)
+    }
+}
 
 fn parse_remote_command(byte: u8) -> Option<SignedRatio> {
     let value = i8::from_ne_bytes([byte]);
@@ -64,6 +149,12 @@ fn move_grace_elapsed(now: TimestampTicks, disengage_epoch: TimestampTicks) -> b
         && vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE)
 }
 
+fn remote_command_owns_input(now: TimestampTicks, command_epoch: TimestampTicks) -> bool {
+    let elapsed = now.wrapping_duration_since(command_epoch).as_ticks();
+    i32::from_ne_bytes(elapsed.to_ne_bytes()) < 0
+        || !vescpkg_rs::timer_older(now, command_epoch, REMOTE_INPUT_TIMEOUT)
+}
+
 impl RemoteControlState {
     #[cfg(test)]
     pub(super) fn set_input(&mut self, input: SignedRatio) {
@@ -113,7 +204,7 @@ impl RemoteControlState {
         } = sample;
         if self
             .command_epoch
-            .is_some_and(|epoch| !vescpkg_rs::timer_older(now, epoch, REMOTE_INPUT_TIMEOUT))
+            .is_some_and(|epoch| remote_command_owns_input(now, epoch))
         {
             return;
         }
@@ -214,6 +305,11 @@ impl RemoteControlState {
     #[cfg(test)]
     pub(super) fn move_target_for_test(self) -> Option<Speed> {
         self.move_target
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_move_target_for_test(&mut self, target: Option<Speed>) {
+        self.move_target = target;
     }
 
     pub(super) fn request_ready_current(

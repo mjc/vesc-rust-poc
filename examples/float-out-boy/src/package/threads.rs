@@ -239,7 +239,55 @@ pub fn start_float_out_boy_runtime_threads(
 
 enum MainThreadTickOutcome {
     Finished(FloatOutBoyMainThreadTick),
-    Pending(FloatOutBoyMainThreadPrepare),
+    Pending {
+        system_time_ticks: TimestampTicks,
+        prepared: FloatOutBoyMainThreadPrepare,
+    },
+}
+
+struct MainThreadStateTickInputs<
+    'a,
+    T: MotorTelemetry + ?Sized,
+    I: Imu + ?Sized,
+    M: MotorOutput + ?Sized,
+> {
+    input: super::state::ControllerInputSnapshot,
+    telemetry: &'a T,
+    imu: &'a I,
+    motor: &'a M,
+    footpads: (AdcVoltage, AdcVoltage),
+    elapsed: VescSeconds,
+}
+
+fn prepare_main_thread_state_tick(
+    state: &mut FloatOutBoyPackageState,
+    inputs: &MainThreadStateTickInputs<'_, impl MotorTelemetry, impl Imu, impl MotorOutput>,
+    now: impl FnOnce() -> TimestampTicks,
+    input_elapsed: impl FnOnce() -> VescSeconds,
+) -> MainThreadTickOutcome {
+    // Read time after reacquiring state so callbacks that committed during
+    // the unlocked controller-input sample cannot appear to be in the future.
+    let system_time_ticks = now();
+    state.refresh_controller_input(inputs.input, system_time_ticks, input_elapsed());
+    let prepared = prepare_float_out_boy_main_thread_tick(
+        state,
+        inputs.telemetry,
+        inputs.imu,
+        inputs.motor,
+        inputs.footpads,
+        system_time_ticks,
+        inputs.elapsed,
+    );
+    if !prepared.restore_flywheel_config
+        && !state.deferred_config_persistence_ready(system_time_ticks)
+    {
+        MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(state, prepared))
+    } else {
+        MainThreadTickOutcome::Pending {
+            system_time_ticks,
+            prepared,
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -320,7 +368,6 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
             firmware.threads().sleep_for(next_sleep);
             let elapsed = firmware.clock().timer_elapsed_since(loop_timer);
             loop_timer = firmware.clock().timer_now();
-            let system_time_ticks = firmware.clock().now();
             // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
             // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
             // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
@@ -328,34 +375,42 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                 let firmware = ctx.firmware();
                 let (footpad_voltage1, footpad_voltage2) =
                     read_float_out_boy_footpads(firmware.gpio());
-                let tick_or_pending = ctx.with_state_mut(|state| {
-                    state.refresh_controller_input(firmware.inputs(), system_time_ticks);
-                    let prepared = prepare_float_out_boy_main_thread_tick(
-                        state,
-                        firmware.telemetry(),
-                        firmware.imu(),
-                        firmware.motor(),
-                        (footpad_voltage1, footpad_voltage2),
-                        system_time_ticks,
-                        elapsed,
+                let source = ctx.with_state_mut(|state| state.controller_input_source());
+                if let Some(source) = source {
+                    let firmware_inputs = firmware.inputs();
+                    let input = super::state::ControllerInputSnapshot::sample(
+                        source,
+                        firmware_inputs,
+                        || firmware.clock().timer_now(),
                     );
-                    if !prepared.restore_flywheel_config
-                        && !state.deferred_config_persistence_ready(system_time_ticks)
-                    {
-                        MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(
-                            state, prepared,
-                        ))
-                    } else {
-                        MainThreadTickOutcome::Pending(prepared)
-                    }
-                });
+                    let tick_or_pending = ctx.with_state_mut(|state| {
+                        prepare_main_thread_state_tick(
+                            state,
+                            &MainThreadStateTickInputs {
+                                input,
+                                telemetry: firmware.telemetry(),
+                                imu: firmware.imu(),
+                                motor: firmware.motor(),
+                                footpads: (footpad_voltage1, footpad_voltage2),
+                                elapsed,
+                            },
+                            || firmware.clock().now(),
+                            || firmware.clock().timer_elapsed_since(input.sampled_at),
+                        )
+                    });
 
-                match tick_or_pending {
-                    Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
-                    Some(MainThreadTickOutcome::Pending(prepared)) => {
-                        finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                    match tick_or_pending {
+                        Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
+                        Some(MainThreadTickOutcome::Pending {
+                            system_time_ticks,
+                            prepared,
+                        }) => {
+                            finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                        }
+                        None => None,
                     }
-                    None => None,
+                } else {
+                    None
                 }
             };
             if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
