@@ -2,11 +2,15 @@
 set -eu
 
 repo_root=$(git rev-parse --show-toplevel)
-devshell="$HOME/cfg/nixos/devshells/devenv/refloat"
 
-if command -v devenv >/dev/null 2>&1 && [ -f "$devshell/devenv.nix" ]; then
-	cd "$devshell"
-	exec devenv shell -- sh -c 'cd "$1" && make pre-commit' sh "$repo_root"
+if [ "${DEVENV_ROOT-}" = "$repo_root" ]; then
+	exec make pre-commit
 fi
 
-exec make pre-commit
+if command -v devenv >/dev/null 2>&1 && [ -f "$repo_root/devenv.nix" ]; then
+	cd "$repo_root"
+	exec devenv shell -- make pre-commit
+fi
+
+printf '%s\n' 'Run this hook inside the repository devenv (`devenv shell`).' >&2
+exit 1

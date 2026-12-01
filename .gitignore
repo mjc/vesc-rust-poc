@@ -1,4 +1,5 @@
 /target
+/.devenv
 *.vescpkg
 *.bin
 !fixtures/golden/**/*.bin

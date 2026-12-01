@@ -50,15 +50,12 @@ remains in examples instead of becoming an SDK contract.
 
 ## Reproduce the matrix
 
-The supported development environment is the out-of-tree `devenv` configuration
-at `$HOME/cfg/nixos/devshells/devenv/refloat`. Start the shell from that
-directory so devenv keeps its state with the configuration, then return to this
-checkout before running the commands:
+The supported development environment is defined in this repository. Start
+`devenv shell` from the repository root before running these commands:
 
 ```text
-cd "$HOME/cfg/nixos/devshells/devenv/refloat"
-devenv shell
 cd "$HOME/projects/vesc-rust-poc"
+devenv shell
 cargo check --workspace
 cargo test -p vescpkg-rs-sys --lib
 cargo check -p vescpkg-rs-sys --target thumbv7em-none-eabihf --no-default-features
