@@ -58,6 +58,12 @@ pub(super) struct RemoteControlState {
     move_idle_epoch: Option<TimestampTicks>,
 }
 
+fn move_grace_elapsed(now: TimestampTicks, disengage_epoch: TimestampTicks) -> bool {
+    let elapsed = now.wrapping_duration_since(disengage_epoch).as_ticks();
+    i32::from_ne_bytes(elapsed.to_ne_bytes()) >= 0
+        && vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE)
+}
+
 impl RemoteControlState {
     #[cfg(test)]
     pub(super) fn set_input(&mut self, input: SignedRatio) {
@@ -83,7 +89,7 @@ impl RemoteControlState {
         };
 
         self.input = input;
-        if vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE) {
+        if move_grace_elapsed(now, disengage_epoch) {
             let maximum = if maximum_move_speed > Speed::ZERO {
                 maximum_move_speed
             } else {

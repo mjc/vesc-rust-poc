@@ -528,3 +528,29 @@ fn inactive_move_resets_integral_and_requests_no_current() {
     );
     assert_eq!(remote_control.move_integral, vescpkg_rs::MotorTorque::ZERO);
 }
+
+#[test]
+fn remote_command_preceding_disengage_epoch_keeps_move_grace_across_rollover() {
+    for (now, disengage_epoch) in [(100, 105), (u32::MAX - 2, 5)] {
+        let mut remote_control = RemoteControlState::default();
+        assert!(remote_control.handle_command(
+            TimestampTicks::from_ticks(now),
+            TimestampTicks::from_ticks(disengage_epoch),
+            Speed::from_kilometers_per_hour(5.0),
+            &[127],
+        ));
+        assert_eq!(remote_control.move_target, None);
+    }
+
+    let mut post_rollover = RemoteControlState::default();
+    assert!(post_rollover.handle_command(
+        TimestampTicks::from_ticks(25_000),
+        TimestampTicks::from_ticks(u32::MAX - 2),
+        Speed::from_kilometers_per_hour(5.0),
+        &[127],
+    ));
+    assert_eq!(
+        post_rollover.move_target,
+        Some(Speed::from_kilometers_per_hour(5.0))
+    );
+}
