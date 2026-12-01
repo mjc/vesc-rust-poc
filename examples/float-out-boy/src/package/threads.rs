@@ -430,10 +430,11 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
             if finish.is_none()
                 && let Some(tick) = led_tick.take()
             {
-                // The detached driver owns DMA storage. If its live state slot
-                // disappeared unexpectedly, leak it rather than free memory DMA
-                // may still read.
-                tick.retain_dma_owner();
+                // Stop changes the runtime phase before joining this thread, so
+                // the completion lock can fail during a normal package shutdown.
+                // Tear down the detached DMA owner before dropping it, and leak
+                // only when hardware refuses teardown.
+                tick.teardown_or_retain_dma_owner();
             }
             let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
             if backup_due {

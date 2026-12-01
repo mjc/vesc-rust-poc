@@ -268,6 +268,28 @@ impl FloatOutBoyInternalLedTick {
         let _retained = core::mem::ManuallyDrop::new(self);
     }
 
+    pub(crate) fn teardown_or_retain_dma_owner(self) {
+        let _retained = self.teardown_or_retain_dma_owner_with(|runtime| {
+            runtime.driver.destroy(hardware::teardown)
+        });
+    }
+
+    fn teardown_or_retain_dma_owner_with(
+        mut self,
+        teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
+    ) -> bool {
+        let teardown_succeeded = self
+            .runtime
+            .as_mut()
+            .is_none_or(|runtime| teardown(runtime_mut(runtime)));
+        if teardown_succeeded {
+            false
+        } else {
+            self.retain_dma_owner();
+            true
+        }
+    }
+
     /// Apply the detached LED lifecycle and frame after releasing shared state.
     pub(crate) fn run(
         &mut self,
