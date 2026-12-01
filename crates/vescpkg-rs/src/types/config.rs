@@ -509,13 +509,32 @@ impl<const LEN: usize> CustomConfigEditor<'_, LEN> {
 
     /// Write one big-endian `u16`, returning `None` when the field is out of range.
     pub(crate) fn set_be_u16_at(&mut self, offset: usize, value: u16) -> Option<()> {
-        let bytes = offset
-            .checked_add(2)
-            .and_then(|end| self.0.get_mut(offset..end))
-            .and_then(|bytes| <&mut [u8; 2]>::try_from(bytes).ok())?;
-        *bytes = value.to_be_bytes();
-        Some(())
+        write_be_u16_slice(self.0, offset, value)
     }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn read_scaled_i16_slice(bytes: &[u8], offset: usize, scale: f32) -> Option<f32> {
+    let end = offset.checked_add(2)?;
+    let raw = <&[u8; 2]>::try_from(bytes.get(offset..end)?).ok()?;
+    Some(f32::from(i16::from_be_bytes(*raw)) / scale)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn write_be_u16_slice(bytes: &mut [u8], offset: usize, value: u16) -> Option<()> {
+    let end = offset.checked_add(2)?;
+    let destination = <&mut [u8; 2]>::try_from(bytes.get_mut(offset..end)?).ok()?;
+    *destination = value.to_be_bytes();
+    Some(())
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn write_scaled_i16_slice(bytes: &mut [u8], offset: usize, value: f32, scale: f32) -> Option<()> {
+    write_be_u16_slice(
+        bytes,
+        offset,
+        finite_rounded_i16(value * scale)?.cast_unsigned(),
+    )
 }
 
 /// Byte offset into generated custom-config bytes.
@@ -576,7 +595,7 @@ macro_rules! unsigned_u16_config_field {
                 editor: &mut CustomConfigEditor<'_, LEN>,
                 $val: $ty,
             ) -> Option<()> {
-                editor.set_be_u16_at(self.0.get(), $encode?)
+                write_be_u16_slice(editor.0, self.0.get(), $encode?)
             }
         }
     };
@@ -811,9 +830,8 @@ impl<T> CustomConfigScaledField<T> {
     where
         T: CustomConfigScaledValue,
     {
-        image
-            .be_u16_at(self.offset.get())
-            .and_then(|value| T::decode_scaled(f32::from(value.cast_signed()) / self.scale))
+        read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale)
+            .and_then(T::decode_scaled)
     }
 
     /// Encode a semantic value into its generated scaled field.
@@ -825,9 +843,11 @@ impl<T> CustomConfigScaledField<T> {
     where
         T: CustomConfigScaledValue,
     {
-        editor.set_be_u16_at(
+        write_scaled_i16_slice(
+            editor.0,
             self.offset.get(),
-            finite_rounded_i16(value.encode_scaled() * self.scale)?.cast_unsigned(),
+            value.encode_scaled(),
+            self.scale,
         )
     }
 }
@@ -933,9 +953,11 @@ macro_rules! generated_custom_config_field {
 #[macro_export]
 macro_rules! set_custom_config_fields {
     ($editor:ident; $($field:expr => $value:expr),+ $(,)?) => {
-        [$($editor.set($field, $value)),+]
-            .into_iter()
-            .all(core::convert::identity)
+        {
+            let mut updated = true;
+            $(updated &= $editor.set($field, $value);)+
+            updated
+        }
     };
 }
 
