@@ -1737,7 +1737,7 @@ fn storing_internal_led_config_while_both_footpads_are_pressed_still_sets_up() {
 
 #[test]
 fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_both_are_pressed() {
-    let _firmware = FirmwareTest::new();
+    let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
     bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
@@ -1756,6 +1756,13 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
         state.all_data_payloads().footpad().state(),
         crate::FloatOutBoyFootpadState::Both,
     );
+    assert!(state.internal_leds.is_none());
+    assert!(state.internal_led_refresh_pending);
+
+    let mut tick = state.prepare_internal_led_tick();
+    tick.run(firmware.telemetry(), 0.0, |_| {});
+    state.finish_internal_led_tick(tick);
+
     assert!(state.internal_leds.is_some());
     assert!(state.internal_leds_operational());
 }
