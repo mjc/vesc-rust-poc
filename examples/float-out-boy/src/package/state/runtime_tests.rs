@@ -803,7 +803,10 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
             ));
         });
 
-        state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
+        let source = state.controller_input_source();
+        let sample =
+            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         let actual = state.remote_control.input().as_ratio();
         assert!(
@@ -830,7 +833,10 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
             ));
         });
 
-        state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
+        let source = state.controller_input_source();
+        let sample =
+            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         assert!(state.remote_control.input().as_ratio().abs() < f32::EPSILON);
     }
@@ -850,10 +856,42 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
             ));
         });
 
-        state.refresh_controller_input(firmware.inputs(), TimestampTicks::from_ticks(0));
+        let source = state.controller_input_source();
+        let sample =
+            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     }
+}
+
+#[test]
+fn controller_input_discards_a_sample_when_its_configured_source_changes() {
+    let firmware = FirmwareTest::new();
+    firmware.set_remote_input(
+        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
+        RemoteAge::new(VescSeconds::ZERO),
+    );
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(1)
+        ));
+    });
+
+    let source = state.controller_input_source();
+    let sample = super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(2)
+        ));
+    });
+
+    state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
 }
 
 #[test]

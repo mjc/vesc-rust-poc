@@ -328,34 +328,41 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                 let firmware = ctx.firmware();
                 let (footpad_voltage1, footpad_voltage2) =
                     read_float_out_boy_footpads(firmware.gpio());
-                let tick_or_pending = ctx.with_state_mut(|state| {
-                    state.refresh_controller_input(firmware.inputs(), system_time_ticks);
-                    let prepared = prepare_float_out_boy_main_thread_tick(
-                        state,
-                        firmware.telemetry(),
-                        firmware.imu(),
-                        firmware.motor(),
-                        (footpad_voltage1, footpad_voltage2),
-                        system_time_ticks,
-                        elapsed,
-                    );
-                    if !prepared.restore_flywheel_config
-                        && !state.deferred_config_persistence_ready(system_time_ticks)
-                    {
-                        MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(
-                            state, prepared,
-                        ))
-                    } else {
-                        MainThreadTickOutcome::Pending(prepared)
-                    }
-                });
+                let source = ctx.with_state_mut(|state| state.controller_input_source());
+                if let Some(source) = source {
+                    let input =
+                        super::state::ControllerInputSnapshot::sample(source, firmware.inputs());
+                    let tick_or_pending = ctx.with_state_mut(|state| {
+                        state.refresh_controller_input(input, system_time_ticks);
+                        let prepared = prepare_float_out_boy_main_thread_tick(
+                            state,
+                            firmware.telemetry(),
+                            firmware.imu(),
+                            firmware.motor(),
+                            (footpad_voltage1, footpad_voltage2),
+                            system_time_ticks,
+                            elapsed,
+                        );
+                        if !prepared.restore_flywheel_config
+                            && !state.deferred_config_persistence_ready(system_time_ticks)
+                        {
+                            MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(
+                                state, prepared,
+                            ))
+                        } else {
+                            MainThreadTickOutcome::Pending(prepared)
+                        }
+                    });
 
-                match tick_or_pending {
-                    Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
-                    Some(MainThreadTickOutcome::Pending(prepared)) => {
-                        finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                    match tick_or_pending {
+                        Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
+                        Some(MainThreadTickOutcome::Pending(prepared)) => {
+                            finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                        }
+                        None => None,
                     }
-                    None => None,
+                } else {
+                    None
                 }
             };
             if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {

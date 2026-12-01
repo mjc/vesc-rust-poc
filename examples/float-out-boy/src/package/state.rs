@@ -91,6 +91,7 @@ use konami::FloatOutBoyKonami;
 use lcm::LcmState;
 use motor_kinematics::MotorKinematicsTracker;
 pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
+pub(in crate::package) use remote_control::ControllerInputSnapshot;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
@@ -366,29 +367,21 @@ impl FloatOutBoyPackageState {
         state
     }
 
-    pub(crate) fn refresh_controller_input(
+    pub(in crate::package) fn refresh_controller_input(
         &mut self,
-        input: vescpkg_rs::FirmwareInputs,
+        sample: remote_control::ControllerInputSnapshot,
         now: TimestampTicks,
     ) {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,
         // selects UART/PPM, rejects samples at 0.5 s, then applies physical
         // deadband, move-idle, and tilt-inversion behavior.
+        if sample.source != self.controller_input_source() {
+            return;
+        }
         let config = self.serialized_config;
-        let input = match config.input_tilt_remote_type() {
-            1 => input.remote().ok().and_then(|remote| {
-                (remote.age().duration() < vescpkg_rs::VescSeconds::from_seconds(0.5))
-                    .then(|| remote.joystick_y().ratio())
-            }),
-            2 => input.ppm().ok().and_then(|ppm| {
-                (ppm.age().duration() < vescpkg_rs::VescSeconds::from_seconds(0.5))
-                    .then(|| ppm.value().ratio())
-            }),
-            _ => None,
-        };
         self.remote_control
             .refresh_physical_input(remote_control::PhysicalRemoteInput {
-                raw: input,
+                raw: sample.raw,
                 now,
                 disengage_epoch: self.disengage_ticks.started(),
                 deadband: config.input_tilt_deadband(),
@@ -396,6 +389,16 @@ impl FloatOutBoyPackageState {
                 maximum_move_speed: config.remote().max_move_speed(),
                 move_grace: config.remote().grace_period(),
             });
+    }
+
+    pub(in crate::package) fn controller_input_source(
+        &self,
+    ) -> remote_control::ControllerInputSource {
+        match self.serialized_config.input_tilt_remote_type() {
+            1 => remote_control::ControllerInputSource::Remote,
+            2 => remote_control::ControllerInputSource::Ppm,
+            _ => remote_control::ControllerInputSource::Disabled,
+        }
     }
 
     /// Build startup state and apply the config persisted by firmware.

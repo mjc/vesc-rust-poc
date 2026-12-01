@@ -5,13 +5,46 @@ use vescpkg_rs::prelude::{
     VescSeconds,
 };
 use vescpkg_rs::{
-    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+    FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    SmoothSetpointMultiplier,
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum ControllerInputSource {
+    Disabled,
+    Remote,
+    Ppm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::package) struct ControllerInputSnapshot {
+    pub(super) source: ControllerInputSource,
+    pub(super) raw: Option<SignedRatio>,
+}
+
+impl ControllerInputSnapshot {
+    pub(in crate::package) fn sample(
+        source: ControllerInputSource,
+        inputs: FirmwareInputs,
+    ) -> Self {
+        let raw = match source {
+            ControllerInputSource::Disabled => None,
+            ControllerInputSource::Remote => inputs.remote().ok().and_then(|remote| {
+                (remote.age().duration() < REMOTE_INPUT_TIMEOUT)
+                    .then(|| remote.joystick_y().ratio())
+            }),
+            ControllerInputSource::Ppm => inputs.ppm().ok().and_then(|ppm| {
+                (ppm.age().duration() < REMOTE_INPUT_TIMEOUT).then(|| ppm.value().ratio())
+            }),
+        };
+        Self { source, raw }
+    }
+}
 
 fn parse_remote_command(byte: u8) -> Option<SignedRatio> {
     let value = i8::from_ne_bytes([byte]);
