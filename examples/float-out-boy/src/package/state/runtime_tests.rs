@@ -868,10 +868,6 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
 #[test]
 fn controller_input_discards_a_sample_when_its_configured_source_changes() {
     let firmware = FirmwareTest::new();
-    firmware.set_remote_input(
-        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::ZERO),
-    );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -879,9 +875,14 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
             vescpkg_rs::WireByte::new(1)
         ));
     });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.8));
 
     let source = state.controller_input_source();
     let sample = super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+    assert!(state.remote_control.input().as_ratio() > 0.0);
+
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
@@ -892,6 +893,7 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
     state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
 }
 
 #[test]

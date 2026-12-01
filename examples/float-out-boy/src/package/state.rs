@@ -375,13 +375,19 @@ impl FloatOutBoyPackageState {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,
         // selects UART/PPM, rejects samples at 0.5 s, then applies physical
         // deadband, move-idle, and tilt-inversion behavior.
-        if sample.source != self.controller_input_source() {
-            return;
-        }
+        // A config change between source selection and this commit makes the
+        // sample stale. Treat it as an unavailable physical input so the
+        // previous source's input and move target are cleared. The remote
+        // command priority check in `refresh_physical_input` still applies.
+        let raw = if sample.source == self.controller_input_source() {
+            sample.raw
+        } else {
+            None
+        };
         let config = self.serialized_config;
         self.remote_control
             .refresh_physical_input(remote_control::PhysicalRemoteInput {
-                raw: sample.raw,
+                raw,
                 now,
                 disengage_epoch: self.disengage_ticks.started(),
                 deadband: config.input_tilt_deadband(),
