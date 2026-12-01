@@ -39,6 +39,15 @@ pub fn invoke_stateful_app_data_handler_with_phase_count<T: crate::AppDataHandle
     crate::firmware::invoke_stateful_app_data_handler_with_phase_count::<T>(packet)
 }
 
+/// Invoke a stateful app-data handler, returning its state phase count and staged reply length.
+#[must_use]
+pub fn invoke_stateful_app_data_handler_with_reply<T: crate::AppDataHandler>(
+    packet: &[u8],
+    reply_out: &mut [u8],
+) -> Option<(usize, Option<usize>)> {
+    crate::firmware::invoke_stateful_app_data_handler_with_reply::<T>(packet, reply_out)
+}
+
 /// Invoke a stateful custom-config handler through its real phased callback context.
 #[must_use]
 pub fn invoke_stateful_custom_config_handler<T, const LEN: usize>(config: &[u8; LEN]) -> bool

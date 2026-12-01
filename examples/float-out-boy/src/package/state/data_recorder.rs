@@ -81,7 +81,7 @@ impl FloatOutBoyPackageState {
         self.data_recorder.trigger(engage);
     }
 
-    pub(super) fn handle_data_recorder_packet(
+    pub(in crate::package) fn handle_data_recorder_packet(
         &mut self,
         reply: &mut impl FnMut(&[u8]) -> bool,
         payload: &[u8],

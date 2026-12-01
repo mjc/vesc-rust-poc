@@ -2204,3 +2204,23 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
         payloads.setpoints()
     );
 }
+
+#[test]
+fn running_config_write_preserves_motor_kinematics_acceleration_history() {
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    state.motor_kinematics.0.record(
+        Rpm::from_revolutions_per_minute(1_500.0),
+        VescSeconds::from_seconds(0.002),
+    );
+    let before = state.motor_kinematics.0.average();
+    assert_ne!(before, Rpm::ZERO);
+
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyConfigImage::LEDS_ON_FIELD, false));
+    });
+
+    assert_eq!(state.motor_kinematics.0.average(), before);
+}

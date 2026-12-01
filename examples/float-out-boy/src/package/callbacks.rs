@@ -257,6 +257,248 @@ fn handle_effectful_float_out_boy_packet(
     }
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_realtime_ids_packet(reply: &mut vescpkg_rs::AppDataReply<'_>) -> bool {
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    super::state::reply_realtime_data_ids(&mut write_reply)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_info_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) -> bool {
+    let snapshot = context.with_state(|state| state.info_snapshot());
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    super::state::reply_info_snapshot(snapshot, payload, &mut write_reply)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_legacy_realtime_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+) -> bool {
+    let snapshot = context.with_state(|state| state.legacy_realtime_snapshot());
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    super::state::reply_legacy_realtime_data(snapshot, &mut write_reply)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_realtime_data_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let sampled = super::state::RealtimeTelemetrySnapshot::sample(telemetry);
+    let timestamp = now();
+    let snapshot = context.with_state(|state| state.realtime_data_snapshot());
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    super::state::reply_realtime_data(snapshot, sampled, timestamp, &mut write_reply)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_realtime_selected_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let Some(request) = crate::protocol::FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
+        return false;
+    };
+    let gnss = if request.selects_gnss() {
+        let Ok(snapshot) = vescpkg_rs::Gnss.snapshot() else {
+            return false;
+        };
+        Some(snapshot)
+    } else {
+        None
+    };
+    let sampled = super::state::RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
+    let timestamp = now();
+    let snapshot = context.with_state(|state| state.realtime_selected_snapshot());
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    super::state::reply_realtime_selected(
+        request,
+        snapshot,
+        sampled,
+        gnss,
+        timestamp,
+        &mut write_reply,
+    )
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_all_data_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) -> bool {
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    match super::state::prepare_all_data_query(telemetry, payload) {
+        super::state::AllDataQueryPlan::Invalid => false,
+        super::state::AllDataQueryPlan::Fault(fault) => write_reply(
+            crate::protocol::encode_float_out_boy_all_data_fault_response(fault).as_bytes(),
+        ),
+        super::state::AllDataQueryPlan::State(request, sampled) => {
+            let payloads = context.with_state(|state| state.all_data_payloads());
+            super::state::reply_all_data(request, payloads, sampled, &mut write_reply)
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_alerts_list_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) -> bool {
+    let history = context.with_state(|state| state.alert_tracker_snapshot());
+    reply
+        .write_with_scratch::<{ super::state::ALERTS_RESPONSE_CAPACITY }>(|scratch| {
+            Some(super::state::encode_alerts_list(
+                &history, telemetry, payload, scratch,
+            ))
+        })
+        .is_ok()
+}
+
+fn handle_phased_query_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    command: FloatOutBoyAppDataCommand,
+    payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> Option<bool> {
+    match command {
+        FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => Some(true),
+        FloatOutBoyAppDataCommand::RealtimeDataIds => {
+            Some(handle_phased_realtime_ids_packet(reply))
+        }
+        FloatOutBoyAppDataCommand::Info => Some(handle_phased_info_packet(context, reply, payload)),
+        FloatOutBoyAppDataCommand::GetRealtimeData => {
+            Some(handle_phased_legacy_realtime_packet(context, reply))
+        }
+        FloatOutBoyAppDataCommand::RealtimeData => Some(handle_phased_realtime_data_packet(
+            context, telemetry, reply, now,
+        )),
+        FloatOutBoyAppDataCommand::RealtimeDataSelected => Some(
+            handle_phased_realtime_selected_packet(context, telemetry, reply, payload, now),
+        ),
+        FloatOutBoyAppDataCommand::GetAllData => Some(handle_phased_all_data_packet(
+            context, telemetry, reply, payload,
+        )),
+        FloatOutBoyAppDataCommand::AlertsList => Some(handle_phased_alerts_list_packet(
+            context, telemetry, reply, payload,
+        )),
+        _ => None,
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_lcm_poll_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) -> bool {
+    let sampled = super::state::LcmPollTelemetrySnapshot::sample(telemetry);
+    let snapshot = context.with_state(|state| state.take_lcm_poll_snapshot(payload));
+    reply.write(snapshot.encode(sampled).as_bytes()).is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_lcm_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    command: FloatOutBoyAppDataCommand,
+    payload: &[u8],
+) -> Option<bool> {
+    match command {
+        FloatOutBoyAppDataCommand::LcmPoll => Some(handle_phased_lcm_poll_packet(
+            context, telemetry, reply, payload,
+        )),
+        FloatOutBoyAppDataCommand::LcmLightInfo => {
+            let snapshot = context.with_state(|state| state.lcm_light_info_snapshot());
+            Some(reply.write(snapshot.encode().as_bytes()).is_ok())
+        }
+        FloatOutBoyAppDataCommand::LcmLightControl => {
+            context.with_state(|state| state.apply_lcm_light_control(payload));
+            Some(true)
+        }
+        FloatOutBoyAppDataCommand::LcmDeviceInfo => {
+            let snapshot = context.with_state(|state| state.lcm_device_info_snapshot());
+            Some(reply.write(snapshot.encode().as_bytes()).is_ok())
+        }
+        FloatOutBoyAppDataCommand::LcmGetBattery => {
+            let battery_level = telemetry.battery_level().as_fraction();
+            let enabled = context.with_state(|state| state.lcm_enabled());
+            Some(
+                reply
+                    .write(
+                        super::state::encode_lcm_battery_response(enabled, battery_level)
+                            .as_bytes(),
+                    )
+                    .is_ok(),
+            )
+        }
+        FloatOutBoyAppDataCommand::LightsControl => {
+            let status = context.with_state(|state| state.apply_lights_control_command(payload));
+            Some(
+                reply
+                    .write(&super::state::encode_lights_control_response(
+                        status.enabled,
+                        status.headlights_enabled,
+                    ))
+                    .is_ok(),
+            )
+        }
+        _ => None,
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_data_recorder_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) {
+    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
+    let _ =
+        context.with_state(|state| state.handle_data_recorder_packet(&mut write_reply, payload));
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_state_command_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    command: FloatOutBoyAppDataCommand,
+    payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) {
+    match command {
+        FloatOutBoyAppDataCommand::ChargingState => {
+            let timestamp = now();
+            let _ =
+                context.with_state(|state| state.handle_charging_state_command(timestamp, payload));
+        }
+        FloatOutBoyAppDataCommand::Remote => {
+            let timestamp = now();
+            let _ = context.with_state(|state| state.handle_remote_command(timestamp, payload));
+        }
+        FloatOutBoyAppDataCommand::AlertsControl => {
+            context.with_state(|state| state.handle_alerts_control(payload));
+        }
+        _ => {}
+    }
+}
+
 impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
     type State = FloatOutBoyPackageState;
 
@@ -287,25 +529,23 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
         if handle_phased_tune_packet(context, reply, command, payload, &mut now).is_some() {
             return;
         }
-        if command == FloatOutBoyAppDataCommand::AlertsList {
-            let _ =
-                reply.write_with_scratch::<{ super::state::ALERTS_RESPONSE_CAPACITY }>(|scratch| {
-                    Some(context.with_state(|state| {
-                        state.encode_alerts_list(firmware.telemetry(), payload, scratch)
-                    }))
-                });
+        let telemetry = firmware.telemetry();
+        if handle_phased_query_packet(context, telemetry, reply, command, payload, &mut now)
+            .is_some()
+        {
             return;
         }
-        let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-        let _ = context.with_state(|state| {
-            state.handle_command_with_telemetry(
-                firmware.telemetry(),
-                &mut now,
-                &mut write_reply,
-                command,
-                payload,
-            )
-        });
+        if handle_phased_lcm_packet(context, telemetry, reply, command, payload).is_some() {
+            return;
+        }
+        match command {
+            FloatOutBoyAppDataCommand::DataRecordRequest => {
+                handle_phased_data_recorder_packet(context, reply, payload);
+            }
+            _ => {
+                handle_phased_state_command_packet(context, command, payload, &mut now);
+            }
+        }
     }
 }
 

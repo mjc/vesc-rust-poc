@@ -51,48 +51,54 @@ impl<'a> AlertsScratch<'a> {
 }
 
 impl FloatOutBoyPackageState {
-    pub(in crate::package) fn encode_alerts_list(
+    pub(in crate::package) const fn alert_tracker_snapshot(
         &self,
-        telemetry: &impl MotorTelemetry,
-        payload: &[u8],
-        buf: &mut [u8; ALERTS_RESPONSE_CAPACITY],
-    ) -> usize {
-        let since = match payload {
-            [a, b, c, d, ..] => TimestampTicks::from_ticks(u32::from_be_bytes([*a, *b, *c, *d])),
-            _ => TimestampTicks::from_ticks(0),
-        };
-        let mut response = AlertsScratch::new(buf);
-        response.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
-        response.push(FloatOutBoyAppDataCommand::AlertsList.id());
-        response.push_u32(self.alert_tracker.active_alert_mask());
-        response.push_u32(0);
-        let fault = self.alert_tracker.firmware_fault_code();
-        response.push(fault.wire_code());
-        push_fault_name(&mut response, telemetry, fault);
-        let count_index = response.len;
-        response.push(0);
-        let mut count = 0_u8;
-        self.alert_tracker.for_each_record_since(since, |record| {
-            if response.remaining() < 58 {
-                return false;
-            }
-            response.push_u32(record.timestamp.as_ticks());
-            response.push(record.id);
-            response.push(u8::from(record.active));
-            response.push(record.code.wire_code());
-            push_fault_name(&mut response, telemetry, record.code);
-            count = count.saturating_add(1);
-            true
-        });
-        response.set(count_index, count);
-        response.written_len()
+    ) -> vescpkg_rs::FirmwareFaultHistory<20> {
+        self.alert_tracker
     }
 
-    pub(super) fn handle_alerts_control(&mut self, payload: &[u8]) {
+    pub(in crate::package) fn handle_alerts_control(&mut self, payload: &[u8]) {
         if payload.first() == Some(&1) {
             self.alert_tracker.clear_fatal();
         }
     }
+}
+
+pub(in crate::package) fn encode_alerts_list<const N: usize>(
+    history: &vescpkg_rs::FirmwareFaultHistory<N>,
+    telemetry: &impl MotorTelemetry,
+    payload: &[u8],
+    buf: &mut [u8; ALERTS_RESPONSE_CAPACITY],
+) -> usize {
+    let since = match payload {
+        [a, b, c, d, ..] => TimestampTicks::from_ticks(u32::from_be_bytes([*a, *b, *c, *d])),
+        _ => TimestampTicks::from_ticks(0),
+    };
+    let mut response = AlertsScratch::new(buf);
+    response.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
+    response.push(FloatOutBoyAppDataCommand::AlertsList.id());
+    response.push_u32(history.active_alert_mask());
+    response.push_u32(0);
+    let fault = history.firmware_fault_code();
+    response.push(fault.wire_code());
+    push_fault_name(&mut response, telemetry, fault);
+    let count_index = response.len;
+    response.push(0);
+    let mut count = 0_u8;
+    history.for_each_record_since(since, |record| {
+        if response.remaining() < 58 {
+            return false;
+        }
+        response.push_u32(record.timestamp.as_ticks());
+        response.push(record.id);
+        response.push(u8::from(record.active));
+        response.push(record.code.wire_code());
+        push_fault_name(&mut response, telemetry, record.code);
+        count = count.saturating_add(1);
+        true
+    });
+    response.set(count_index, count);
+    response.written_len()
 }
 
 fn push_fault_name(

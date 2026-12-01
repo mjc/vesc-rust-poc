@@ -85,10 +85,10 @@ impl<const N: usize> FirmwareFaultHistory<N> {
 
     /// Update one named alert bit (2..=32; ID 1 is reserved for firmware faults) and retain chronological transitions.
     pub fn record_alert(&mut self, id: u8, active: bool, timestamp: TimestampTicks) {
-        if id <= FIRMWARE_FAULT_ALERT_ID {
+        let mask = alert_mask(id);
+        if id <= FIRMWARE_FAULT_ALERT_ID || mask == 0 {
             return;
         }
-        let mask = alert_mask(id);
         let was_active = self.active_alert_mask & mask != 0;
         if active && !was_active {
             self.active_alert_mask |= mask;
@@ -270,5 +270,26 @@ mod tests {
         assert_eq!((recorded[0].id, recorded[0].active), (1, true));
         assert_eq!((recorded[1].id, recorded[1].active), (2, true));
         assert_eq!((recorded[2].id, recorded[2].active), (2, false));
+    }
+
+    #[test]
+    fn record_alert_ignores_out_of_range_ids_without_evicting_history() {
+        let mut history = FirmwareFaultHistory::<2>::default();
+        history.update(
+            FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet),
+            TimestampTicks::from_ticks(1),
+            false,
+        );
+        history.record_alert(2, true, TimestampTicks::from_ticks(2));
+        let baseline_mask = history.active_alert_mask();
+        let baseline_records = records(&history);
+
+        for invalid_id in [0, 1, 33, u8::MAX] {
+            history.record_alert(invalid_id, true, TimestampTicks::from_ticks(10));
+            history.record_alert(invalid_id, false, TimestampTicks::from_ticks(11));
+        }
+
+        assert_eq!(history.active_alert_mask(), baseline_mask);
+        assert_eq!(records(&history), baseline_records);
     }
 }
