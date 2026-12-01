@@ -1268,6 +1268,7 @@ impl FloatOutBoyLedStripFrame {
     }
 
     /// Paint Refloat's disabled red pulse.
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub fn render_disabled(&mut self, brightness: Ratio, time: f32) {
         self.render_pulse_shape(
             FloatOutBoyLedPixel::rgb(0xff, 0, 0),

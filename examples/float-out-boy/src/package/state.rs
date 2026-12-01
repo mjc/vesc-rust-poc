@@ -98,8 +98,7 @@ use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
 use transition::{
-    FloatOutBoyStateTransitionInput, FloatOutBoyStopEvent, float_out_boy_first_stop_event,
-    float_out_boy_state_transition,
+    FloatOutBoyStateTransitionInput, FloatOutBoyStopEvent, float_out_boy_state_transition,
 };
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running

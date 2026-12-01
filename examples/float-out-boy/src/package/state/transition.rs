@@ -56,6 +56,7 @@ impl FloatOutBoyStopEvent {
 ///
 /// Source map: upstream returns immediately from `check_faults` after each
 /// `state_stop` at `third_party/float-out-boy/src/main.c:357-509`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn float_out_boy_first_stop_event(
     events: &[(FloatOutBoyStopEvent, bool)],

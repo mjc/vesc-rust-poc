@@ -55,14 +55,13 @@ pub fn encode_byte(pulses: &mut [u16], index: &mut usize, byte: u8) -> bool {
     let Some(output) = pulses.get_mut(*index..) else {
         return false;
     };
-    let mut written = 0_usize;
-    for (pulse, bit) in output.iter_mut().zip((0..8).rev()) {
-        *pulse = if byte & 1_u8.wrapping_shl(bit) == 0 {
+    let written = output.len().min(8);
+    for (offset, pulse) in output.iter_mut().take(8).enumerate() {
+        *pulse = if byte & (0x80 >> offset) == 0 {
             ZERO_PULSE
         } else {
             ONE_PULSE
         };
-        written = written.saturating_add(1);
     }
     *index = index.saturating_add(written);
     written == 8

@@ -13,7 +13,7 @@ use super::{
     FloatOutBoyPackageState, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
     FloatOutBoyStopEvent, FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm,
-    TimestampTicks, float_out_boy_first_stop_event, float_out_boy_state_transition,
+    TimestampTicks, float_out_boy_state_transition,
 };
 use crate::motor_torque::MotorTorque;
 use crate::protocol::saturating_trunc_f32_to_u8;
@@ -281,26 +281,33 @@ fn evaluate_faults(
         && state
             .fault_angle_roll_ticks
             .older_than(system_time_ticks, darkride::LOW_DELAY);
-    let stop_event = float_out_boy_first_stop_event(&[
-        (FloatOutBoyStopEvent::FlywheelFootpad, flywheel_footpad),
-        (
-            FloatOutBoyStopEvent::ReverseStopNoFootpads,
-            reverse_no_footpads,
-        ),
-        (FloatOutBoyStopEvent::ReverseStopTimer, reverse_timer),
-        (FloatOutBoyStopEvent::FullSwitch, full_fault),
-        (FloatOutBoyStopEvent::QuickStop, quickstop_fault),
-        (FloatOutBoyStopEvent::HalfSwitch, half_fault),
-        (FloatOutBoyStopEvent::DarkrideHighErpm, darkride_high_fault),
-        (FloatOutBoyStopEvent::DarkrideLowErpm, darkride_low_fault),
-        (
-            FloatOutBoyStopEvent::DarkrideCanEngage,
-            input.darkride_active && can_engage,
-        ),
-        (FloatOutBoyStopEvent::Roll, roll_fault),
-        (FloatOutBoyStopEvent::Pitch, pitch_fault),
-        (FloatOutBoyStopEvent::DarkrideRoll, darkride_roll),
-    ]);
+    let stop_event = if flywheel_footpad {
+        Some(FloatOutBoyStopEvent::FlywheelFootpad)
+    } else if reverse_no_footpads {
+        Some(FloatOutBoyStopEvent::ReverseStopNoFootpads)
+    } else if reverse_timer {
+        Some(FloatOutBoyStopEvent::ReverseStopTimer)
+    } else if full_fault {
+        Some(FloatOutBoyStopEvent::FullSwitch)
+    } else if quickstop_fault {
+        Some(FloatOutBoyStopEvent::QuickStop)
+    } else if half_fault {
+        Some(FloatOutBoyStopEvent::HalfSwitch)
+    } else if darkride_high_fault {
+        Some(FloatOutBoyStopEvent::DarkrideHighErpm)
+    } else if darkride_low_fault {
+        Some(FloatOutBoyStopEvent::DarkrideLowErpm)
+    } else if input.darkride_active && can_engage {
+        Some(FloatOutBoyStopEvent::DarkrideCanEngage)
+    } else if roll_fault {
+        Some(FloatOutBoyStopEvent::Roll)
+    } else if pitch_fault {
+        Some(FloatOutBoyStopEvent::Pitch)
+    } else if darkride_roll {
+        Some(FloatOutBoyStopEvent::DarkrideRoll)
+    } else {
+        None
+    };
 
     FaultEvaluation {
         stop_event,
