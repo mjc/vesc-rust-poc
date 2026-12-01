@@ -4,12 +4,13 @@ use crate::protocol::{
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
-use vescpkg_rs::{DataRecorder, DataRecorderProtocol, SampleRate, TimestampTicks};
+use vescpkg_rs::{DataRecorder, SampleRate, TimestampTicks};
 
 const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
 const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
 const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
-const DATA_RESPONSE_CAPACITY: usize = 511;
+pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
+pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
 const DEFAULT_SAMPLE_RATE_HZ: u16 = 620;
 const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
@@ -21,6 +22,68 @@ type DataRecorderStorage = Option<[u8; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]>;
 type DataRecorderStorage = Option<vescpkg_rs::FirmwareDataRecorderBuffer>;
 
 pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMPLE_SIZE>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum DataRecorderReplySnapshot {
+    None,
+    Status {
+        capability: u8,
+        flags: u8,
+        decimation: u8,
+        duration: u16,
+    },
+    Header {
+        count: u32,
+    },
+    Data {
+        offset: u32,
+        sample_len: usize,
+    },
+}
+
+impl DataRecorderReplySnapshot {
+    pub(in crate::package) fn write_to(
+        self,
+        response: &mut [u8; DATA_RESPONSE_CAPACITY],
+    ) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Status {
+                capability,
+                flags,
+                decimation,
+                duration,
+            } => {
+                let duration = duration.to_be_bytes();
+                let bytes = [
+                    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                    FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+                    capability,
+                    flags,
+                    decimation,
+                    duration[0],
+                    duration[1],
+                ];
+                response.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+                Some(bytes.len())
+            }
+            Self::Header { count } => {
+                response[..HEADER_RESPONSE_LEN].copy_from_slice(&DATA_RECORD_HEADER_BYTES);
+                response[1] = FloatOutBoyAppDataCommand::DataRecordHeader.id();
+                response[2..6].copy_from_slice(&count.to_be_bytes());
+                Some(HEADER_RESPONSE_LEN)
+            }
+            Self::Data { offset, sample_len } => {
+                response[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+                response[1] = FloatOutBoyAppDataCommand::DataRecordData.id();
+                response[2..6].copy_from_slice(&offset.to_be_bytes());
+                DATA_RESPONSE_HEADER_LEN
+                    .checked_add(sample_len)
+                    .filter(|length| *length <= response.len())
+            }
+        }
+    }
+}
 
 pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
     DataRecorder::new(
@@ -81,24 +144,87 @@ impl FloatOutBoyPackageState {
         self.data_recorder.trigger(engage);
     }
 
-    pub(in crate::package) fn handle_data_recorder_packet(
+    pub(in crate::package) fn prepare_data_recorder_reply(
         &mut self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
         payload: &[u8],
-    ) -> bool {
+        data_buffer: &mut [u8],
+    ) -> DataRecorderReplySnapshot {
         if !self.data_recorder.has_capability() {
-            return true;
+            return DataRecorderReplySnapshot::None;
         }
         #[cfg(test)]
         let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
         #[cfg(not(test))]
         let reported_capacity = None;
-        self.data_recorder.reply_to_request(
-            payload,
-            &DATA_RECORDER_PROTOCOL,
-            reported_capacity,
-            reply,
-        );
+        match self.data_recorder.handle_request(payload) {
+            vescpkg_rs::DataRecorderReply::None => DataRecorderReplySnapshot::None,
+            vescpkg_rs::DataRecorderReply::Status => {
+                let duration = reported_capacity.map_or_else(
+                    || {
+                        self.data_recorder
+                            .records()
+                            .recording_duration_centiseconds()
+                    },
+                    |capacity| {
+                        self.data_recorder
+                            .records()
+                            .recording_duration_centiseconds_at_capacity(capacity)
+                    },
+                );
+                DataRecorderReplySnapshot::Status {
+                    capability: u8::from(self.data_recorder.has_capability()),
+                    flags: self.data_recorder.flags().bits(),
+                    decimation: self.data_recorder.records().decimation(),
+                    duration,
+                }
+            }
+            vescpkg_rs::DataRecorderReply::Header => DataRecorderReplySnapshot::Header {
+                count: u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX),
+            },
+            vescpkg_rs::DataRecorderReply::Data(offset) => {
+                let mut sample_len = 0;
+                let mut index = usize::try_from(offset).unwrap_or(usize::MAX);
+                while data_buffer
+                    .len()
+                    .checked_sub(sample_len)
+                    .is_some_and(|remaining| remaining >= SAMPLE_SIZE)
+                {
+                    let Some(sample) = self.data_recorder.records().get(index) else {
+                        break;
+                    };
+                    let Some(end) = sample_len.checked_add(SAMPLE_SIZE) else {
+                        break;
+                    };
+                    let Some(target) = data_buffer.get_mut(sample_len..end) else {
+                        break;
+                    };
+                    target.copy_from_slice(&sample);
+                    sample_len = end;
+                    index = index.saturating_add(1);
+                }
+                if self.data_recorder.records().is_empty() {
+                    DataRecorderReplySnapshot::None
+                } else {
+                    DataRecorderReplySnapshot::Data { offset, sample_len }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::package) fn handle_data_recorder_packet(
+        &mut self,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        payload: &[u8],
+    ) -> bool {
+        let mut bytes = [0; DATA_RESPONSE_CAPACITY];
+        let data_buffer = bytes
+            .get_mut(DATA_RESPONSE_HEADER_LEN..)
+            .unwrap_or_default();
+        let snapshot = self.prepare_data_recorder_reply(payload, data_buffer);
+        if let Some(len) = snapshot.write_to(&mut bytes) {
+            let _ = reply(bytes.get(..len).unwrap_or_default());
+        }
         true
     }
 }
@@ -111,12 +237,3 @@ const fn build_data_record_header() -> [u8; HEADER_RESPONSE_LEN] {
 }
 
 const DATA_RECORD_HEADER_BYTES: [u8; HEADER_RESPONSE_LEN] = build_data_record_header();
-
-const DATA_RECORDER_PROTOCOL: DataRecorderProtocol<HEADER_RESPONSE_LEN, DATA_RESPONSE_CAPACITY> =
-    DataRecorderProtocol::new(
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
-        FloatOutBoyAppDataCommand::DataRecordHeader.id(),
-        FloatOutBoyAppDataCommand::DataRecordData.id(),
-        DATA_RECORD_HEADER_BYTES,
-    );

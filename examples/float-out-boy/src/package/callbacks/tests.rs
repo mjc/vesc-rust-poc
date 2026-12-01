@@ -762,3 +762,157 @@ fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
         expected_fault.as_bytes()
     );
 }
+
+#[test]
+fn data_recorder_status_reply_preserves_wire_bytes() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    let mut reply_buf = [0_u8; 511];
+    let request = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+        1,
+        1,
+        1,
+    ];
+    let result =
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(&request, &mut reply_buf);
+
+    assert_eq!(result, Some((1, Some(7))));
+    assert_eq!(&reply_buf[..7], &[101, 41, 1, 0b111, 1, 0, 3]);
+    drop(installed);
+}
+
+#[test]
+fn data_recorder_callback_preserves_header_and_paged_data() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut discard_reply = |_: &[u8]| true;
+    state.handle_data_recorder_packet(&mut discard_reply, &[1, 1, 1]);
+    for timestamp in 1..=24 {
+        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+    }
+    state.handle_data_recorder_packet(&mut discard_reply, &[1, 1, 0]);
+
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+    let mut reply_buf = [0_u8; 511];
+
+    let header = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+        2,
+        1,
+    ];
+    assert_eq!(
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(&header, &mut reply_buf,),
+        Some((1, Some(172)))
+    );
+    assert_eq!(&reply_buf[..6], &[101, 42, 0, 0, 0, 24]);
+
+    for (offset, expected_len, first_timestamp, last_timestamp) in
+        [(0_u32, 502_usize, 1_u32, 16_u32), (16, 254, 17, 24)]
+    {
+        let offset = offset.to_be_bytes();
+        let request = [
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+            2,
+            2,
+            offset[0],
+            offset[1],
+            offset[2],
+            offset[3],
+        ];
+        assert_eq!(
+            invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+                &request,
+                &mut reply_buf,
+            ),
+            Some((1, Some(expected_len)))
+        );
+        assert_eq!(
+            &reply_buf[..6],
+            &[101, 43, offset[0], offset[1], offset[2], offset[3]]
+        );
+        assert_eq!(&reply_buf[6..10], &first_timestamp.to_be_bytes());
+        let last_sample_timestamp = expected_len - 31;
+        assert_eq!(
+            &reply_buf[last_sample_timestamp..last_sample_timestamp + 4],
+            &last_timestamp.to_be_bytes()
+        );
+    }
+
+    let past_end = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+        2,
+        2,
+        0,
+        0,
+        0,
+        24,
+    ];
+    assert_eq!(
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+            &past_end,
+            &mut reply_buf,
+        ),
+        Some((1, Some(6)))
+    );
+    assert_eq!(&reply_buf[..6], &[101, 43, 0, 0, 0, 24]);
+    drop(installed);
+}
+
+#[test]
+fn data_recorder_callback_suppresses_empty_and_unavailable_replies() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let mut reply_buf = [0_u8; 511];
+    for unavailable in [false, true] {
+        let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+        if unavailable {
+            state.stop_data_recorder();
+        }
+        let installed =
+            super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+        assert!(installed.is_some());
+        let empty_data = [
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+            2,
+            2,
+            0,
+            0,
+            0,
+            0,
+        ];
+        assert_eq!(
+            invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+                &empty_data,
+                &mut reply_buf,
+            ),
+            Some((1, None))
+        );
+        if unavailable {
+            let unavailable_status = [
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+                1,
+                0,
+            ];
+            assert_eq!(
+                invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(
+                    &unavailable_status,
+                    &mut reply_buf,
+                ),
+                Some((1, None))
+            );
+        }
+        drop(installed);
+    }
+}
