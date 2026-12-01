@@ -381,8 +381,10 @@ impl FloatOutBoyPackageState {
         // sample stale. Treat it as an unavailable physical input so the
         // previous source's input and move target are cleared. The remote
         // command priority check in `refresh_physical_input` still applies.
+        // Input age is also advanced to this commit timestamp so a sample
+        // cannot become stale while waiting to reacquire the state lock.
         let raw = if sample.source == self.controller_input_source() {
-            sample.raw
+            sample.raw_at(now)
         } else {
             None
         };

@@ -804,8 +804,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         });
 
         let source = state.controller_input_source();
-        let sample =
-            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        let sample = super::remote_control::ControllerInputSnapshot::sample(
+            source,
+            firmware.inputs(),
+            TimestampTicks::from_ticks(0),
+        );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         let actual = state.remote_control.input().as_ratio();
@@ -834,8 +837,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         });
 
         let source = state.controller_input_source();
-        let sample =
-            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        let sample = super::remote_control::ControllerInputSnapshot::sample(
+            source,
+            firmware.inputs(),
+            TimestampTicks::from_ticks(0),
+        );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         assert!(state.remote_control.input().as_ratio().abs() < f32::EPSILON);
@@ -857,8 +863,11 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         });
 
         let source = state.controller_input_source();
-        let sample =
-            super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+        let sample = super::remote_control::ControllerInputSnapshot::sample(
+            source,
+            firmware.inputs(),
+            TimestampTicks::from_ticks(0),
+        );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
         assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -884,6 +893,8 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
     let sample = super::remote_control::ControllerInputSnapshot {
         source: super::remote_control::ControllerInputSource::Remote,
         raw: Some(SignedRatio::from_ratio_const(0.8)),
+        age_at_sample: Some(VescSeconds::from_seconds(0.1)),
+        sampled_at: TimestampTicks::from_ticks(0),
     };
     assert!(state.remote_control.input().as_ratio() > 0.0);
     assert!(state.remote_control.move_target_for_test().is_some());
@@ -896,6 +907,41 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
     });
 
     state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
+fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
+    let firmware = FirmwareTest::new();
+    firmware.set_remote_input(
+        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
+        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+    );
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(1)
+        ));
+    });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.6));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
+
+    let sampled_at = TimestampTicks::from_ticks(u32::MAX - 10);
+    firmware.set_clock_ticks(sampled_at.as_ticks());
+    let sample = super::remote_control::ControllerInputSnapshot::sample(
+        state.controller_input_source(),
+        firmware.inputs(),
+        firmware.clock().now(),
+    );
+    firmware.set_clock_ticks(10);
+    state.refresh_controller_input(sample, firmware.clock().now());
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);

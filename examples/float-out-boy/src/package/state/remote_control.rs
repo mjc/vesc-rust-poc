@@ -1,8 +1,7 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, MotorCurrent, SampleRate, SignedRatio, Speed, TimestampTicks,
-    VescSeconds,
+    AngleDegrees, AngularVelocity, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, SampleRate,
+    SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::{
     FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
@@ -25,24 +24,41 @@ pub(in crate::package) enum ControllerInputSource {
 pub(in crate::package) struct ControllerInputSnapshot {
     pub(super) source: ControllerInputSource,
     pub(super) raw: Option<SignedRatio>,
+    pub(super) age_at_sample: Option<VescSeconds>,
+    pub(super) sampled_at: TimestampTicks,
 }
 
 impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
+        sampled_at: TimestampTicks,
     ) -> Self {
-        let raw = match source {
+        let observed = match source {
             ControllerInputSource::Disabled => None,
             ControllerInputSource::Remote => inputs.remote().ok().and_then(|remote| {
-                (remote.age().duration() < REMOTE_INPUT_TIMEOUT)
-                    .then(|| remote.joystick_y().ratio())
+                let age = remote.age().duration();
+                (age < REMOTE_INPUT_TIMEOUT).then_some((remote.joystick_y().ratio(), age))
             }),
             ControllerInputSource::Ppm => inputs.ppm().ok().and_then(|ppm| {
-                (ppm.age().duration() < REMOTE_INPUT_TIMEOUT).then(|| ppm.value().ratio())
+                let age = ppm.age().duration();
+                (age < REMOTE_INPUT_TIMEOUT).then_some((ppm.value().ratio(), age))
             }),
         };
-        Self { source, raw }
+        Self {
+            source,
+            raw: observed.map(|(raw, _)| raw),
+            age_at_sample: observed.map(|(_, age)| age),
+            sampled_at,
+        }
+    }
+
+    pub(super) fn raw_at(self, now: TimestampTicks) -> Option<SignedRatio> {
+        let (raw, age) = self.raw.zip(self.age_at_sample)?;
+        let elapsed_ticks = now.wrapping_duration_since(self.sampled_at).as_ticks();
+        let tick_rate = f64::from(u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX));
+        let total_age_seconds = f64::from(age.as_seconds()) + f64::from(elapsed_ticks) / tick_rate;
+        (total_age_seconds < f64::from(REMOTE_INPUT_TIMEOUT.as_seconds())).then_some(raw)
     }
 }
 

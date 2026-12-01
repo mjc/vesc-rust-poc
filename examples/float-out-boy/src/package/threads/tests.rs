@@ -42,6 +42,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
             input: crate::package::state::ControllerInputSnapshot::sample(
                 crate::package::state::ControllerInputSource::Disabled,
                 firmware.inputs(),
+                firmware.clock().now(),
             ),
             telemetry: firmware.telemetry(),
             imu: firmware.imu(),

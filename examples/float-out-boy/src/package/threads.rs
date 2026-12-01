@@ -376,8 +376,13 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                     read_float_out_boy_footpads(firmware.gpio());
                 let source = ctx.with_state_mut(|state| state.controller_input_source());
                 if let Some(source) = source {
-                    let input =
-                        super::state::ControllerInputSnapshot::sample(source, firmware.inputs());
+                    let firmware_inputs = firmware.inputs();
+                    let sampled_at = firmware.clock().now();
+                    let input = super::state::ControllerInputSnapshot::sample(
+                        source,
+                        firmware_inputs,
+                        sampled_at,
+                    );
                     let tick_or_pending = ctx.with_state_mut(|state| {
                         prepare_main_thread_state_tick(
                             state,
