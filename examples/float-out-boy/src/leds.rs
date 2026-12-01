@@ -1692,6 +1692,54 @@ fn refloat_sattolo_shuffle(seed: u32, values: &mut [u8]) {
     }
 }
 
+fn pow_unit(base: f32, exponent: f32) -> f32 {
+    if base <= 0.0 || exponent <= 0.0 {
+        return 0.0;
+    }
+    if base >= 1.0 {
+        return 1.0;
+    }
+    let bits = base.to_bits();
+    let mut binary_exponent = i32::try_from((bits >> 23) & 0xff)
+        .unwrap_or_default()
+        .checked_sub(127)
+        .unwrap_or_default();
+    let mut normalized_bits = bits;
+    if binary_exponent == -127 {
+        normalized_bits = (base * 8_388_608.0).to_bits();
+        binary_exponent = -149;
+    }
+    let mut mantissa = f32::from_bits((normalized_bits & 0x007f_ffff) | 0x3f80_0000);
+    if mantissa > core::f32::consts::SQRT_2 {
+        mantissa *= 0.5;
+        binary_exponent = binary_exponent.checked_add(1).unwrap_or_default();
+    }
+    let y = (mantissa - 1.0) / (mantissa + 1.0);
+    let y2 = y * y;
+    let log2 = (2.885_39 * y) * (1.0 + y2 / 3.0 + y2 * y2 / 5.0 + y2 * y2 * y2 / 7.0)
+        + f32::from(i16::try_from(binary_exponent).unwrap_or_default());
+    let value = exponent * log2;
+    if value < -126.0 {
+        return 0.0;
+    }
+    let mut k = 0_i32;
+    let mut fraction = value;
+    while fraction < 0.0 {
+        fraction += 1.0;
+        k = k.checked_sub(1).unwrap_or_default();
+    }
+    let exp = ((((0.001_877_576_7 * fraction + 0.008_989_34) * fraction + 0.055_826_318)
+        * fraction
+        + 0.240_153_62)
+        * fraction
+        + 0.693_153_1)
+        * fraction
+        + 1.0;
+    exp * f32::from_bits(
+        u32::try_from(k.checked_add(127).unwrap_or_default()).unwrap_or_default() << 23,
+    )
+}
+
 fn refloat_cosine_progress(time: f32) -> f32 {
     let rounded = vescpkg_rs::round(time);
     let mut x = (time - rounded) * core::f32::consts::PI;
@@ -1712,9 +1760,9 @@ fn refloat_hue_to_pixel(hue: u8) -> FloatOutBoyLedPixel {
     let blue = vescpkg_rs::remainder(normalized + 1.5, 3.0);
     let tweak = |channel: f32, exponent: f32| {
         if channel < 1.0 {
-            1.0 - vescpkg_rs::pow(1.0 - channel, exponent)
+            1.0 - pow_unit(1.0 - channel, exponent)
         } else if channel < 2.0 {
-            1.0 + vescpkg_rs::pow(channel - 1.0, exponent)
+            1.0 + pow_unit(channel - 1.0, exponent)
         } else {
             0.0
         }

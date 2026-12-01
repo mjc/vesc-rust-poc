@@ -54,6 +54,36 @@ fn ride_only(ride: super::FloatOutBoyLedUpdate) -> super::FloatOutBoyLedUpdate {
 }
 
 #[test]
+fn hue_pixels_match_the_libm_power_reference_for_every_byte() {
+    for hue in 0_u8..=u8::MAX {
+        let normalized = f32::from(hue) / 255.0 * 3.0;
+        let red = vescpkg_rs::remainder(normalized + 0.5, 3.0);
+        let green = vescpkg_rs::remainder(normalized + 2.5, 3.0);
+        let blue = vescpkg_rs::remainder(normalized + 1.5, 3.0);
+        let tweak = |channel: f32, exponent: f32| {
+            if channel < 1.0 {
+                1.0 - vescpkg_rs::pow(1.0 - channel, exponent)
+            } else if channel < 2.0 {
+                1.0 + vescpkg_rs::pow(channel - 1.0, exponent)
+            } else {
+                0.0
+            }
+        };
+        let channel = |value| {
+            crate::protocol::saturating_trunc_f32_to_u8(
+                super::refloat_cosine_progress(value) * 255.0,
+            )
+        };
+        let expected = FloatOutBoyLedPixel::rgb(
+            channel(tweak(red, 3.2)),
+            channel(tweak(green, 2.4)),
+            channel(tweak(blue, 2.2)),
+        );
+        assert_eq!(super::refloat_hue_to_pixel(hue), expected, "hue={hue}");
+    }
+}
+
+#[test]
 fn named_led_colors_match_refloat_1_2_1_rgba_channels() {
     let cases = [
         (FloatOutBoyLedColor::Black, [0x00, 0x00, 0x00, 0x00]),

@@ -189,16 +189,18 @@ impl FloatOutBoyPackageState {
                     .checked_sub(sample_len)
                     .is_some_and(|remaining| remaining >= SAMPLE_SIZE)
                 {
-                    let Some(sample) = self.data_recorder.records().get(index) else {
-                        break;
-                    };
                     let Some(end) = sample_len.checked_add(SAMPLE_SIZE) else {
                         break;
                     };
                     let Some(target) = data_buffer.get_mut(sample_len..end) else {
                         break;
                     };
-                    target.copy_from_slice(&sample);
+                    let Ok(target) = <&mut [u8; SAMPLE_SIZE]>::try_from(target) else {
+                        break;
+                    };
+                    if !self.data_recorder.records().read_into(index, target) {
+                        break;
+                    }
                     sample_len = end;
                     index = index.saturating_add(1);
                 }

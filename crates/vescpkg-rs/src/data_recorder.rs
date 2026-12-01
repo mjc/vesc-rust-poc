@@ -204,11 +204,21 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
     /// Copy one oldest-first logical record from storage.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<[u8; RECORD_SIZE]> {
-        let capacity = self.capacity();
-        let slot = self.cursor.slot_at(index, capacity)?;
-        let offset = slot.checked_mul(RECORD_SIZE)?;
         let mut record = [0; RECORD_SIZE];
-        self.storage.read(offset, &mut record).then_some(record)
+        self.read_into(index, &mut record).then_some(record)
+    }
+
+    /// Copy one oldest-first logical record directly into caller-owned storage.
+    pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
+        let capacity = self.capacity();
+        let Some(offset) = self
+            .cursor
+            .slot_at(index, capacity)
+            .and_then(|slot| slot.checked_mul(RECORD_SIZE))
+        else {
+            return false;
+        };
+        self.storage.read(offset, dst)
     }
 }
 
@@ -339,6 +349,11 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     #[must_use]
     pub fn get(&self, index: usize) -> Option<[u8; RECORD_SIZE]> {
         self.records.get(index)
+    }
+
+    /// Copy one oldest-first logical record directly into caller-owned storage.
+    pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
+        self.records.read_into(index, dst)
     }
 }
 

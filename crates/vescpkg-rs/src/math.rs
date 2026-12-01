@@ -5,7 +5,20 @@
 /// Computes arcsine for a single-precision input.
 #[must_use]
 pub fn asin(x: f32) -> f32 {
-    libm::asinf(x)
+    let ax = x.abs();
+    if x.is_nan() || ax > 1.0 {
+        return f32::NAN;
+    }
+    let z = if ax <= 0.5 { ax * ax } else { 0.5 * (1.0 - ax) };
+    let p = ((((4.216_32e-2 * z + 2.418_131e-2) * z + 4.547_002_6e-2) * z + 7.495_300_3e-2) * z)
+        + 1.666_675_2e-1;
+    let y = if ax <= 0.5 {
+        ax + ax * z * p
+    } else {
+        let s = sqrt(z);
+        core::f32::consts::FRAC_PI_2 - 2.0 * (s + s * z * p)
+    };
+    y.copysign(x)
 }
 
 /// Computes the quadrant-preserving arctangent for single-precision inputs.
@@ -35,7 +48,43 @@ pub fn pow(base: f32, exponent: f32) -> f32 {
 /// Computes the IEEE remainder after division for single-precision inputs.
 #[must_use]
 pub fn remainder(x: f32, modulus: f32) -> f32 {
-    libm::fmodf(x, modulus)
+    let sx = x.to_bits() & 0x8000_0000;
+    let ax = x.to_bits() & 0x7fff_ffff;
+    let ay = modulus.to_bits() & 0x7fff_ffff;
+    if ay == 0 || ax >= 0x7f80_0000 || ay > 0x7f80_0000 {
+        return f32::NAN;
+    }
+    if ax <= ay {
+        if ax == ay {
+            return f32::from_bits(sx);
+        }
+        return x;
+    }
+    let (num, ex) = significand_exponent(ax);
+    let (div, ey) = significand_exponent(ay);
+    let rem = reduce_significand(num, ex - ey, div);
+    if rem == 0 {
+        return f32::from_bits(sx);
+    }
+    let shift = ey.min(23 - rem.ilog2());
+    let bits = (rem << shift) + ((ey - shift) << 23);
+    f32::from_bits(sx + bits)
+}
+
+fn significand_exponent(bits: u32) -> (u32, u32) {
+    let adjusted = bits.saturating_sub(0x0080_0000);
+    (bits - (adjusted & 0x7f80_0000), adjusted >> 23)
+}
+
+fn reduce_significand(mut value: u32, exponent: u32, divisor: u32) -> u32 {
+    if value >= divisor.saturating_mul(2) {
+        value = value.checked_rem(divisor).unwrap_or_default();
+    }
+    for _ in 0..exponent {
+        value = value.checked_sub(divisor).unwrap_or(value);
+        value <<= 1;
+    }
+    value.checked_sub(divisor).unwrap_or(value)
 }
 
 /// Rounds a single-precision input halfway away from zero.
@@ -59,6 +108,23 @@ pub fn tan(x: f32) -> f32 {
 /// Computes square root for a single-precision input.
 #[must_use]
 pub fn sqrt(x: f32) -> f32 {
+    #[cfg(all(target_arch = "arm", target_abi = "eabihf"))]
+    {
+        // SAFETY: `vsqrt.f32` reads and writes only the supplied scalar register.
+        let mut result = x.to_bits();
+        unsafe {
+            core::arch::asm!(
+                "vmov s0, {0}",
+                "vsqrt.f32 s0, s0",
+                "vmov {0}, s0",
+                inout(reg) result,
+                out("s0") _,
+                options(pure, nomem, nostack)
+            );
+        };
+        f32::from_bits(result)
+    }
+    #[cfg(not(all(target_arch = "arm", target_abi = "eabihf")))]
     libm::sqrtf(x)
 }
 
@@ -149,6 +215,57 @@ mod tests {
         assert!(asin(-1.0).is_sign_negative());
         approx_eq(asin(0.0), 0.0);
         assert!(asin(1.0).is_sign_positive());
+    }
+
+    #[test]
+    fn asinf_dense_sweep_stays_within_one_micro_radian() {
+        for index in 0..=20_000_u32 {
+            let value =
+                -1.0 + 2.0 * (f32::from(u16::try_from(index).unwrap_or_default()) / 20_000.0);
+            assert!((asin(value) - libm::asinf(value)).abs() < 1.0e-6);
+        }
+        assert!(asin(f32::NAN).is_nan());
+        assert!(asin(1.000_001).is_nan());
+        assert!(asin(-1.000_001).is_nan());
+    }
+
+    #[test]
+    fn fmodf_matches_libm_bit_for_bit_at_ieee_boundaries() {
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            7.0,
+            -7.0,
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            f32::from_bits(2),
+            f32::from_bits(0x007f_ffff),
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let moduli = [
+            0.0,
+            -0.0,
+            0.5,
+            -3.0,
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for value in values {
+            for modulus in moduli {
+                assert_eq!(
+                    remainder(value, modulus).to_bits(),
+                    libm::fmodf(value, modulus).to_bits(),
+                    "x={value:?}, y={modulus:?}"
+                );
+            }
+        }
     }
 
     #[test]
