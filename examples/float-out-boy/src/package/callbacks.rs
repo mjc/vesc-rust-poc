@@ -3,7 +3,7 @@
 //! C map: package init stores loader ARG/stop handlers and registers app-data
 //! callbacks at `third_party/float-out-boy/src/main.c:2419-2461`.
 
-use super::state::FloatOutBoyPackageState;
+use super::state::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN, FloatOutBoyPackageState};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 #[cfg(test)]
 use vescpkg_rs::MotorTelemetry;
@@ -470,8 +470,8 @@ fn handle_phased_data_recorder_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) {
-    let _ = reply.write_with_scratch::<511>(|response| {
-        let data = response.get_mut(6..)?;
+    let _ = reply.write_with_scratch::<DATA_RESPONSE_CAPACITY>(|response| {
+        let data = response.get_mut(DATA_RESPONSE_HEADER_LEN..)?;
         let snapshot = context.with_state(|state| state.prepare_data_recorder_reply(payload, data));
         snapshot.write_to(response)
     });

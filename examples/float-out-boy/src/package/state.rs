@@ -74,6 +74,7 @@ pub(in crate::package) use config_storage::{
     store_persisted_config,
 };
 use data_recorder::FloatOutBoyDataRecorder;
+pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;

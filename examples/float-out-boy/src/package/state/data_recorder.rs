@@ -9,8 +9,8 @@ use vescpkg_rs::{DataRecorder, SampleRate, TimestampTicks};
 const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
 const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
 const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
-const DATA_RESPONSE_CAPACITY: usize = 511;
-const DATA_RESPONSE_HEADER_LEN: usize = 6;
+pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
+pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
 const DEFAULT_SAMPLE_RATE_HZ: u16 = 620;
 const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
@@ -77,7 +77,9 @@ impl DataRecorderReplySnapshot {
                 response[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
                 response[1] = FloatOutBoyAppDataCommand::DataRecordData.id();
                 response[2..6].copy_from_slice(&offset.to_be_bytes());
-                DATA_RESPONSE_HEADER_LEN.checked_add(sample_len)
+                DATA_RESPONSE_HEADER_LEN
+                    .checked_add(sample_len)
+                    .filter(|length| *length <= response.len())
             }
         }
     }

@@ -468,3 +468,14 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
     assert_eq!(&second_page[0][6..10], &[0, 0, 0, 17]);
     assert_eq!(&second_page[0][223..227], &[0, 0, 0, 24]);
 }
+
+#[test]
+fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
+    let mut response = [0; 511];
+    let snapshot = super::data_recorder::DataRecorderReplySnapshot::Data {
+        offset: 0,
+        sample_len: 506,
+    };
+
+    assert_eq!(snapshot.write_to(&mut response), None);
+}
