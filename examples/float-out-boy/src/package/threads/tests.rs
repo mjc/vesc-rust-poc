@@ -2,8 +2,8 @@ use super::super::state::FloatOutBoyPackageState;
 use super::prepare_float_out_boy_aux_thread_tick;
 use crate::beeper::FloatOutBoyBeeperAlert;
 use crate::package::test_support::{
-    FloatOutBoyFirmwareTestExt, default_float_out_boy_config_bytes, run_stationary_imu_tick,
-    sample_all_data_payloads_with_ride_state, strip_of,
+    FloatOutBoyFirmwareTestExt, balance_filter_with_pitch, default_float_out_boy_config_bytes,
+    run_stationary_imu_tick, sample_all_data_payloads_with_ride_state, strip_of,
 };
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyBeepReason, FloatOutBoyFootpadState, FloatOutBoyMode,
@@ -21,6 +21,48 @@ fn float_out_boy_runtime_threads_reserve_their_measured_rust_working_areas() {
     // reconfiguration chain measures 1948 bytes.
     let working_area = super::FLOAT_OUT_BOY_WORKING_AREA;
     assert_eq!(working_area.usable_stack_bytes(), 2_656);
+}
+
+#[test]
+fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_sampling() {
+    let firmware = FirmwareTest::new();
+    firmware.set_imu_ready(true);
+    let committed_at = TimestampTicks::from_ticks(1_001);
+    firmware.set_clock_ticks(committed_at.as_ticks());
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.initialize_imu_timeout(committed_at);
+
+    super::prepare_main_thread_state_tick(
+        &mut state,
+        &super::MainThreadStateTickInputs {
+            input: crate::package::state::ControllerInputSnapshot::sample(
+                crate::package::state::ControllerInputSource::Disabled,
+                firmware.inputs(),
+            ),
+            telemetry: firmware.telemetry(),
+            imu: firmware.imu(),
+            motor: firmware.motor(),
+            footpads: (
+                AdcVoltage::new(Voltage::ZERO),
+                AdcVoltage::new(Voltage::ZERO),
+            ),
+            elapsed: VescSeconds::from_seconds(0.002),
+        },
+        || firmware.clock().now(),
+    );
+
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().stop_condition(),
+        FloatOutBoyStopCondition::None
+    );
 }
 
 #[test]

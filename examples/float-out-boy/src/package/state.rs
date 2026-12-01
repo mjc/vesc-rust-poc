@@ -92,6 +92,8 @@ use lcm::LcmState;
 use motor_kinematics::MotorKinematicsTracker;
 pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
 pub(in crate::package) use remote_control::ControllerInputSnapshot;
+#[cfg(test)]
+pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
