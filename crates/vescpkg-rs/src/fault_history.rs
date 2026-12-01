@@ -83,8 +83,11 @@ impl<const N: usize> FirmwareFaultHistory<N> {
         self.fatal = active || (persistent_fatal && self.fatal);
     }
 
-    /// Update one named alert bit (1..=32) and retain chronological transitions.
+    /// Update one named alert bit (2..=32; ID 1 is reserved for firmware faults) and retain chronological transitions.
     pub fn record_alert(&mut self, id: u8, active: bool, timestamp: TimestampTicks) {
+        if id <= FIRMWARE_FAULT_ALERT_ID {
+            return;
+        }
         let mask = alert_mask(id);
         let was_active = self.active_alert_mask & mask != 0;
         if active && !was_active {
@@ -244,6 +247,10 @@ mod tests {
     #[test]
     fn named_alerts_interleave_chronologically_and_update_mask() {
         let mut history = FirmwareFaultHistory::<4>::default();
+        history.record_alert(1, true, TimestampTicks::from_ticks(5));
+        assert_eq!(history.active_alert_mask(), 0);
+        assert!(!history.firmware_fault_active());
+
         history.update(
             FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet),
             TimestampTicks::from_ticks(10),

@@ -160,6 +160,8 @@ impl AppDataReply<'_> {
         else {
             return Err(AppDataReplyError::SliceOutOfBounds);
         };
+        // Invalidate any previously staged reply before letting the caller write into `scratch`.
+        self.buffer.len = None;
         let Some(len) = fill(scratch) else {
             return Ok(false);
         };
@@ -1803,6 +1805,25 @@ mod tests {
                 reply.write_with_scratch::<{ MAX_APP_DATA_PAYLOAD_LEN + 1 }>(|_| Some(1)),
                 Err(AppDataReplyError::SliceOutOfBounds)
             );
+            assert_eq!(
+                reply.write_with_scratch::<4>(|scratch| {
+                    scratch[..3].copy_from_slice(&[7, 8, 9]);
+                    Some(3)
+                }),
+                Ok(true)
+            );
+            assert_eq!(
+                reply.write_with_scratch::<4>(|scratch| {
+                    scratch[0] = 0;
+                    None
+                }),
+                Ok(false)
+            );
+        }
+        assert_eq!(buffer.as_bytes(), None);
+
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
             assert_eq!(
                 reply.write_with_scratch::<4>(|scratch| {
                     scratch[..3].copy_from_slice(&[7, 8, 9]);

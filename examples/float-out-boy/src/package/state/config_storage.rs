@@ -352,6 +352,7 @@ impl FloatOutBoyPackageState {
         self.apply_persisted_config(loaded);
         self.initialize_time_epochs(now);
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         super::config_runtime::refresh_led_effects(self);
         self.refresh_config_runtime_state();
     }
@@ -375,6 +376,7 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(in crate::package) fn configure_loaded_config_on_main_thread(&mut self) {
         self.refresh_balance_filter_config();
+        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
         super::config_runtime::refresh_led_effects(self);
         self.refresh_config_runtime_state();
         let migration =

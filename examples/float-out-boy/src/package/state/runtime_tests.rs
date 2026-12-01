@@ -2129,3 +2129,78 @@ fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
         state.all_data_payloads().balance_current()
     );
 }
+
+#[test]
+fn engage_reset_preserves_configured_ride_modifier_filters() {
+    let firmware = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+            TotalMotorCurrent::new(Current::from_amps(60.0)),
+            InputCurrent::new(Current::from_amps(10.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(60.0)));
+    firmware.set_imu_ready(true);
+    firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    let mut state = FloatOutBoyPackageState::new(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+        )
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(3.0),
+            FloatOutBoyFootpadState::Both,
+        )),
+    );
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
+            MotorCurrent::new(Current::from_amps(1.0))
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
+            PidScale::new(0.1)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(3.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0),
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(50.0),
+        ));
+    });
+
+    for tick in 0..20 {
+        state.refresh_main_loop_runtime_state(
+            firmware.telemetry(),
+            firmware.imu(),
+            firmware.motor(),
+            AdcVoltage::new(Voltage::from_volts(3.0)),
+            AdcVoltage::new(Voltage::from_volts(3.0)),
+            TimestampTicks::from_ticks(tick * 20),
+        );
+    }
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert!(
+        payloads.filtered_motor_current().current().as_amps() > 1.0,
+        "filtered current did not advance: {:?}",
+        payloads.filtered_motor_current()
+    );
+    assert!(
+        payloads.setpoints().torque_tilt().as_degrees() > 0.0,
+        "torque tilt stayed unconfigured after engage reset: {:?}",
+        payloads.setpoints()
+    );
+}

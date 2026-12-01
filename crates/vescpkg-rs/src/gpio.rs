@@ -422,12 +422,17 @@ fn claim(leases: &AtomicU32, pin: i32) -> Result<u32, GpioError> {
     else {
         return Err(GpioError::FirmwareRejected);
     };
-    leases
-        .try_update(Ordering::Acquire, Ordering::Relaxed, |used| {
-            (used & token == 0).then_some(used | token)
-        })
-        .map(|_| token)
-        .map_err(|_| GpioError::Busy)
+    let mut used = leases.load(Ordering::Acquire);
+    loop {
+        if used & token != 0 {
+            return Err(GpioError::Busy);
+        }
+        match leases.compare_exchange_weak(used, used | token, Ordering::Acquire, Ordering::Relaxed)
+        {
+            Ok(_) => return Ok(token),
+            Err(actual) => used = actual,
+        }
+    }
 }
 
 #[cfg(not(target_arch = "arm"))]

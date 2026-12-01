@@ -179,7 +179,9 @@ impl FloatOutBoyConfigImage {
         let balance = self.balance();
         let haptic = self.haptic();
         (0.05..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
-            && (0.0..1.0).contains(&self.input_tilt_deadband().as_ratio())
+            && Self::INPUT_TILT_DEADBAND_FIELD
+                .read(&self.0)
+                .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
             && self.input_tilt_remote_type() <= 2
             && u8::from(self.motor_control().parking_brake_mode()) <= 2
             && validate_led_config(self.as_bytes()).is_some()

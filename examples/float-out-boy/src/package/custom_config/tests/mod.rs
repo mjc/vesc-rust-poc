@@ -248,6 +248,9 @@ fn custom_config_set_callback_rejects_full_input_deadband() {
     let runtime_state = install_test_float_out_boy_runtime_state(&mut state);
     assert!(runtime_state.is_some());
     assert!(!runtime_set_config(&incoming));
+    let mut invalid_raw_deadband = default_float_out_boy_config_bytes();
+    invalid_raw_deadband[103..105].copy_from_slice(&0xffff_u16.to_be_bytes());
+    assert!(!runtime_set_config(&invalid_raw_deadband));
     drop(runtime_state);
     assert_eq!(
         *FloatOutBoyCustomConfig::current_config(&state).as_bytes(),

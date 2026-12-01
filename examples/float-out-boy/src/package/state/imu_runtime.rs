@@ -961,6 +961,10 @@ pub(super) fn refresh(
         state.traction_control = false;
         state.remote_control.reset_runtime_vars();
         state.ride_modifiers.reset();
+        state.ride_modifiers.configure_smooth_setpoints(
+            state.serialized_config.balance(),
+            state.frequency_trackers.main.filter_frequency(),
+        );
         let balance_pitch = AngleDegrees::from(phase.balance_pitch);
         state.runtime_board_setpoint = balance_pitch;
         payloads = payloads
