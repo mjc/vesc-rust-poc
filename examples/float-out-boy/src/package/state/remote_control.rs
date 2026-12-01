@@ -32,7 +32,7 @@ impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
-        sampled_at: TimestampTicks,
+        sampled_at: impl FnOnce() -> TimestampTicks,
     ) -> Self {
         let observed = match source {
             ControllerInputSource::Disabled => None,
@@ -49,16 +49,21 @@ impl ControllerInputSnapshot {
             source,
             raw: observed.map(|(raw, _)| raw),
             age_at_sample: observed.map(|(_, age)| age),
-            sampled_at,
+            sampled_at: sampled_at(),
         }
     }
 
     pub(super) fn raw_at(self, now: TimestampTicks) -> Option<SignedRatio> {
         let (raw, age) = self.raw.zip(self.age_at_sample)?;
-        let elapsed_ticks = now.wrapping_duration_since(self.sampled_at).as_ticks();
-        let tick_rate = f64::from(u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX));
-        let total_age_seconds = f64::from(age.as_seconds()) + f64::from(elapsed_ticks) / tick_rate;
-        (total_age_seconds < f64::from(REMOTE_INPUT_TIMEOUT.as_seconds())).then_some(raw)
+        let tick_rate = f32::from(u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX));
+        let age_ticks =
+            crate::protocol::saturating_trunc_f32_to_u32(age.as_seconds() * tick_rate + 0.5);
+        let timeout_ticks = crate::protocol::saturating_trunc_f32_to_u32(
+            REMOTE_INPUT_TIMEOUT.as_seconds() * tick_rate + 0.5,
+        );
+        let total_age_ticks =
+            age_ticks.saturating_add(now.wrapping_duration_since(self.sampled_at).as_ticks());
+        (total_age_ticks < timeout_ticks).then_some(raw)
     }
 }
 

@@ -807,7 +807,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            TimestampTicks::from_ticks(0),
+            || TimestampTicks::from_ticks(0),
         );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
@@ -840,7 +840,7 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            TimestampTicks::from_ticks(0),
+            || TimestampTicks::from_ticks(0),
         );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
@@ -866,7 +866,7 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            TimestampTicks::from_ticks(0),
+            || TimestampTicks::from_ticks(0),
         );
         state.refresh_controller_input(sample, TimestampTicks::from_ticks(0));
 
@@ -938,13 +938,66 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        firmware.clock().now(),
+        || firmware.clock().now(),
     );
     firmware.set_clock_ticks(10);
     state.refresh_controller_input(sample, firmware.clock().now());
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
+fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
+    let firmware = FirmwareTest::new();
+    firmware.set_remote_input(
+        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
+        RemoteAge::new(VescSeconds::from_seconds(0.4998)),
+    );
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::INPUT_TILT_REMOTE_TYPE_FIELD,
+            vescpkg_rs::WireByte::new(1)
+        ));
+    });
+    state
+        .remote_control
+        .set_input(SignedRatio::from_ratio_const(0.6));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
+
+    let sample = super::remote_control::ControllerInputSnapshot::sample(
+        state.controller_input_source(),
+        firmware.inputs(),
+        || TimestampTicks::from_ticks(0),
+    );
+    state.refresh_controller_input(sample, TimestampTicks::from_ticks(2));
+
+    assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
+    assert_eq!(state.remote_control.move_target_for_test(), None);
+}
+
+#[test]
+fn controller_input_sample_timestamp_is_captured_after_input_age_is_read() {
+    let firmware = FirmwareTest::new();
+    firmware.set_remote_input(
+        JoystickY::new(SignedRatio::from_ratio_const(0.8)),
+        RemoteAge::new(VescSeconds::from_seconds(0.498)),
+    );
+
+    let sample = super::remote_control::ControllerInputSnapshot::sample(
+        super::remote_control::ControllerInputSource::Remote,
+        firmware.inputs(),
+        || {
+            firmware.set_clock_ticks(30);
+            firmware.clock().now()
+        },
+    );
+
+    assert_eq!(sample.sampled_at, TimestampTicks::from_ticks(30));
+    assert!(sample.raw_at(firmware.clock().now()).is_some());
 }
 
 #[test]
