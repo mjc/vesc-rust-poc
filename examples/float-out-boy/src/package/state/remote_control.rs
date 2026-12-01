@@ -9,6 +9,7 @@ use vescpkg_rs::{
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
+const CONTROLLER_INPUT_SNAPSHOT_ATTEMPTS: u8 = 2;
 const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
 const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
@@ -32,24 +33,48 @@ impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
-        sampled_at: impl FnOnce() -> TimestampTicks,
+        sampled_at: impl FnMut() -> TimestampTicks,
     ) -> Self {
-        let observed = match source {
-            ControllerInputSource::Disabled => None,
-            ControllerInputSource::Remote => inputs.remote().ok().and_then(|remote| {
-                let age = remote.age().duration();
-                (age < REMOTE_INPUT_TIMEOUT).then_some((remote.joystick_y().ratio(), age))
-            }),
-            ControllerInputSource::Ppm => inputs.ppm().ok().and_then(|ppm| {
-                let age = ppm.age().duration();
-                (age < REMOTE_INPUT_TIMEOUT).then_some((ppm.value().ratio(), age))
-            }),
+        Self::sample_with(
+            source,
+            || match source {
+                ControllerInputSource::Disabled => None,
+                ControllerInputSource::Remote => inputs
+                    .remote()
+                    .ok()
+                    .map(|remote| (remote.joystick_y().ratio(), remote.age().duration())),
+                ControllerInputSource::Ppm => inputs
+                    .ppm()
+                    .ok()
+                    .map(|ppm| (ppm.value().ratio(), ppm.age().duration())),
+            },
+            sampled_at,
+        )
+    }
+
+    pub(super) fn sample_with(
+        source: ControllerInputSource,
+        mut read_input: impl FnMut() -> Option<(SignedRatio, VescSeconds)>,
+        mut sampled_at: impl FnMut() -> TimestampTicks,
+    ) -> Self {
+        let (observed, sampled_at) = if source == ControllerInputSource::Disabled {
+            (None, sampled_at())
+        } else {
+            (0..CONTROLLER_INPUT_SNAPSHOT_ATTEMPTS)
+                .find_map(|_| {
+                    let before_read = sampled_at();
+                    let observed = read_input().filter(|(_, age)| *age < REMOTE_INPUT_TIMEOUT);
+                    let after_read = sampled_at();
+                    (before_read == after_read).then_some((observed, after_read))
+                })
+                .unwrap_or_else(|| (None, sampled_at()))
         };
+
         Self {
             source,
             raw: observed.map(|(raw, _)| raw),
             age_at_sample: observed.map(|(_, age)| age),
-            sampled_at: sampled_at(),
+            sampled_at,
         }
     }
 

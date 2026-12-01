@@ -27,23 +27,28 @@ fn float_out_boy_runtime_threads_reserve_their_measured_rust_working_areas() {
 fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_sampling() {
     let firmware = FirmwareTest::new();
     firmware.set_imu_ready(true);
-    let committed_at = TimestampTicks::from_ticks(1_001);
-    firmware.set_clock_ticks(committed_at.as_ticks());
+    let sampled_at = TimestampTicks::from_ticks(1_000);
+    firmware.set_clock_ticks(sampled_at.as_ticks());
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.initialize_imu_timeout(sampled_at);
+    let input = crate::package::state::ControllerInputSnapshot::sample(
+        crate::package::state::ControllerInputSource::Disabled,
+        firmware.inputs(),
+        || firmware.clock().now(),
+    );
+
+    let committed_at = TimestampTicks::from_ticks(1_001);
+    firmware.set_clock_ticks(committed_at.as_ticks());
     state.initialize_imu_timeout(committed_at);
 
     super::prepare_main_thread_state_tick(
         &mut state,
         &super::MainThreadStateTickInputs {
-            input: crate::package::state::ControllerInputSnapshot::sample(
-                crate::package::state::ControllerInputSource::Disabled,
-                firmware.inputs(),
-                || firmware.clock().now(),
-            ),
+            input,
             telemetry: firmware.telemetry(),
             imu: firmware.imu(),
             motor: firmware.motor(),
