@@ -89,6 +89,9 @@ fn tick_count_as_seconds(ticks: u32, ticks_per_second: f32) -> f32 {
 /// Firmware allocation helpers backed by the VESC native package allocator.
 mod alloc;
 
+#[cfg(all(target_arch = "arm", not(test)))]
+mod mem;
+
 mod advanced_foc;
 #[cfg(feature = "math")]
 mod ahrs;
