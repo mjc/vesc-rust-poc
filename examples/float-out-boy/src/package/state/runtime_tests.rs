@@ -1126,22 +1126,22 @@ fn controller_input_sample_anchors_before_reading_firmware_age() {
 #[test]
 fn controller_input_sample_ages_from_before_the_firmware_read() {
     let age = Cell::new(VescSeconds::from_seconds(0.4999));
-    let tick = Cell::new(0);
-    let clock_reads = Cell::new(0);
+    let firmware = FirmwareTest::new();
 
     let sample = super::remote_control::ControllerInputSnapshot::sample_with(
         super::remote_control::ControllerInputSource::Remote,
         || {
-            clock_reads.set(clock_reads.get() + 1);
-            tick.set(100);
+            firmware.set_timer_ticks(100);
             Some((SignedRatio::from_ratio_const(0.8), age.get()))
         },
-        || vescpkg_rs::TimerInstant::from_raw(0),
+        || firmware.clock().timer_now(),
     );
 
-    assert_eq!(clock_reads.get(), 1);
     assert_eq!(sample.sampled_at, vescpkg_rs::TimerInstant::from_raw(0));
-    assert_eq!(sample.raw_at(VescSeconds::from_seconds(0.0001)), None);
+    assert_eq!(
+        sample.raw_at(firmware.clock().timer_elapsed_since(sample.sampled_at)),
+        None
+    );
 }
 
 #[test]
