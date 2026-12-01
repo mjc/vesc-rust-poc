@@ -56,6 +56,14 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn request_internal_led_refresh(&mut self) {
         self.internal_led_refresh_pending = true;
+        self.reset_internal_led_confirmation_reference_for_refresh();
+    }
+
+    fn reset_internal_led_confirmation_reference_for_refresh(&mut self) {
+        self.internal_led_confirmation_reference = Some(
+            self.internal_led_confirmation_pending
+                .map_or(-1.0, |timestamp| timestamp.as_vesc_seconds().as_seconds()),
+        );
     }
 
     #[cfg(test)]
@@ -77,8 +85,12 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: TimestampTicks) {
         if self.internal_led_refresh_pending {
-            self.internal_led_confirmation_pending
-                .get_or_insert(system_time_ticks);
+            let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
+            let reference = self.internal_led_confirmation_reference.unwrap_or(-1.0);
+            if current_time - reference > 0.8 {
+                self.internal_led_confirmation_pending = Some(system_time_ticks);
+                self.internal_led_confirmation_reference = Some(current_time);
+            }
             return;
         }
         if self.internal_led_tick.is_some() {
@@ -168,6 +180,9 @@ impl FloatOutBoyPackageState {
         {
             self.internal_led_confirmation_pending
                 .get_or_insert(confirmation);
+        }
+        if self.internal_led_refresh_pending {
+            self.reset_internal_led_confirmation_reference_for_refresh();
         }
         if !self.internal_led_refresh_pending
             && let Some(timestamp) = self.internal_led_confirmation_pending.take()

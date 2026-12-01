@@ -173,14 +173,15 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
 
     let tick = state.prepare_internal_led_tick();
     state.request_internal_led_refresh();
-    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
     state.finish_internal_led_tick(tick);
 
     let mut tick = state.prepare_internal_led_tick();
-    tick.run_with_teardown(firmware.telemetry(), 0.3, |_| true, |_| {});
+    tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
     state.finish_internal_led_tick(tick);
 
-    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
 }
 
 #[test]
@@ -201,10 +202,11 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_led_refresh_pending);
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(11_100));
     assert_eq!(
         state
             .internal_led_confirmation_pending
             .map(|timestamp| timestamp.as_vesc_seconds().as_seconds()),
-        Some(0.3)
+        Some(1.11)
     );
 }
