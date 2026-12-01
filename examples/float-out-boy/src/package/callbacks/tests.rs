@@ -762,3 +762,27 @@ fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
         expected_fault.as_bytes()
     );
 }
+
+#[test]
+fn data_recorder_status_reply_preserves_wire_bytes() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+
+    let mut reply_buf = [0_u8; 511];
+    let request = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+        1,
+        1,
+        1,
+    ];
+    let result =
+        invoke_stateful_app_data_handler_with_reply::<FloatOutBoyAppData>(&request, &mut reply_buf);
+
+    assert_eq!(result, Some((1, Some(7))));
+    assert_eq!(&reply_buf[..7], &[101, 41, 1, 0b111, 1, 0, 3]);
+    drop(installed);
+}

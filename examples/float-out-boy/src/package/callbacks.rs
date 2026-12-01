@@ -470,9 +470,11 @@ fn handle_phased_data_recorder_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) {
-    let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    let _ =
-        context.with_state(|state| state.handle_data_recorder_packet(&mut write_reply, payload));
+    let _ = reply.write_with_scratch::<511>(|response| {
+        let data = response.get_mut(6..)?;
+        let snapshot = context.with_state(|state| state.prepare_data_recorder_reply(payload, data));
+        snapshot.write_to(response)
+    });
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
