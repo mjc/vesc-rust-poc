@@ -249,6 +249,11 @@ impl RemoteControlState {
         self.move_target
     }
 
+    #[cfg(test)]
+    pub(super) fn set_move_target_for_test(&mut self, target: Option<Speed>) {
+        self.move_target = target;
+    }
+
     pub(super) fn request_ready_current(
         &mut self,
         vehicle_speed: Speed,

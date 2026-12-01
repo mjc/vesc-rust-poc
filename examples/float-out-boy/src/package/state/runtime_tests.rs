@@ -867,7 +867,6 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
 
 #[test]
 fn controller_input_discards_a_sample_when_its_configured_source_changes() {
-    let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -878,10 +877,16 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
     state
         .remote_control
         .set_input(SignedRatio::from_ratio_const(0.8));
+    state
+        .remote_control
+        .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
 
-    let source = state.controller_input_source();
-    let sample = super::remote_control::ControllerInputSnapshot::sample(source, firmware.inputs());
+    let sample = super::remote_control::ControllerInputSnapshot {
+        source: super::remote_control::ControllerInputSource::Remote,
+        raw: Some(SignedRatio::from_ratio_const(0.8)),
+    };
     assert!(state.remote_control.input().as_ratio() > 0.0);
+    assert!(state.remote_control.move_target_for_test().is_some());
 
     edit_config(&mut state, |config| {
         assert!(config.set(
