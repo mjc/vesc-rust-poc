@@ -982,8 +982,17 @@ impl<T> CustomConfigScaledField<T> {
     where
         T: CustomConfigScaledValue,
     {
-        read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale)
-            .and_then(T::decode_scaled)
+        let value = if let (Some(scale_idx), true) =
+            (pow10_scale_index(self.scale), self.offset.0 < 8_191)
+        {
+            if self.offset.get().checked_add(2)? > LEN {
+                return None;
+            }
+            image.read_scaled_be16_pow10((self.offset.0 << 3) | scale_idx)
+        } else {
+            read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale)?
+        };
+        T::decode_scaled(value)
     }
 
     #[doc(hidden)]
