@@ -67,21 +67,34 @@ fn motor_direction(erpm: Rpm, torque: MotorTorque) -> SmoothSetpointDirection {
     }
 }
 
+fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> AngleDegrees {
     let abs_erpm = erpm.abs().as_revolutions_per_minute();
-    let variable_rate =
-        config.tiltback_variable().value() / 1_000.0 * config.tiltback_variable_max().signum();
+    let variable_max = config.tiltback_variable_max();
+    let variable_rate = config.tiltback_variable().value() / 1_000.0 * variable_max.signum();
     let variable_max_erpm = if variable_rate == 0.0 {
         0.0
     } else {
-        (config.tiltback_variable_max().as_degrees() / variable_rate).abs()
+        (variable_max.as_degrees() / variable_rate).abs()
     };
-    let variable_erpm = (abs_erpm
-        - config
-            .tiltback_variable_erpm()
-            .rpm()
-            .as_revolutions_per_minute())
-    .clamp(0.0, variable_max_erpm);
+    let variable_erpm = clamp_f32(
+        abs_erpm
+            - config
+                .tiltback_variable_erpm()
+                .rpm()
+                .as_revolutions_per_minute(),
+        0.0,
+        variable_max_erpm,
+    );
     let mut target = variable_rate * variable_erpm * erpm.signum();
     if abs_erpm
         > config
@@ -132,6 +145,7 @@ fn atr_expected_acceleration(torque: MotorTorque, erpm: Rpm, configured_ratio: P
 fn turn_target(
     state: &TurnTiltState,
     config: crate::config::FloatOutBoyBalanceConfig<'_>,
+    strength: f32,
     erpm: Rpm,
 ) -> AngleDegrees {
     let abs_erpm = erpm.abs().as_revolutions_per_minute();
@@ -140,26 +154,21 @@ fn turn_target(
             .turn_tilt_start_erpm()
             .rpm()
             .as_revolutions_per_minute()
-        || config.turn_tilt_strength().value() == 0.0
         || state.yaw.aggregate().abs() < config.turn_tilt_start_angle()
         || state.yaw.rate().abs() < TURN_TILT_YAW_RATE_THRESHOLD
     {
         0.0
     } else {
-        let mut target = state.yaw.rate().abs().as_degrees_per_second() / LOOP_HERTZ_COMPAT
-            * config.turn_tilt_strength().value();
-        let boost = if abs_erpm
-            < config
-                .turn_tilt_erpm_boost_end()
-                .as_revolutions_per_minute()
-        {
-            1.0 + abs_erpm * f32::from(config.turn_tilt_erpm_boost())
-                / 100.0
-                / config
-                    .turn_tilt_erpm_boost_end()
-                    .as_revolutions_per_minute()
+        let mut target =
+            state.yaw.rate().abs().as_degrees_per_second() / LOOP_HERTZ_COMPAT * strength;
+        let boost_pct = f32::from(config.turn_tilt_erpm_boost()) / 100.0;
+        let boost_end = config
+            .turn_tilt_erpm_boost_end()
+            .as_revolutions_per_minute();
+        let boost = if abs_erpm < boost_end {
+            1.0 + abs_erpm * boost_pct / boost_end
         } else {
-            1.0 + f32::from(config.turn_tilt_erpm_boost()) / 100.0
+            1.0 + boost_pct
         };
         target *= boost;
         let damper = if abs_erpm < 2_000.0 { 0.5 } else { 1.0 };
@@ -167,10 +176,8 @@ fn turn_target(
             + damper * state.yaw.aggregate().abs().as_degrees()
                 / config.turn_tilt_yaw_aggregate().as_degrees())
         .min(2.0);
-        target.clamp(
-            -config.turn_tilt_angle_limit().as_degrees(),
-            config.turn_tilt_angle_limit().as_degrees(),
-        ) * erpm.signum()
+        let limit = config.turn_tilt_angle_limit().as_degrees().abs();
+        clamp_f32(target, -limit, limit) * erpm.signum()
     };
     AngleDegrees::from_degrees(target)
 }
@@ -262,6 +269,7 @@ impl RideModifierState {
         )
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn advance_elapsed(
         &mut self,
         config: &FloatOutBoyConfigImage,
@@ -417,10 +425,8 @@ impl RideModifierState {
         } else {
             target - target.signum() * threshold
         };
-        let target = AngleDegrees::from_degrees(target.clamp(
-            -config.atr_angle_limit().as_degrees(),
-            config.atr_angle_limit().as_degrees(),
-        ));
+        let limit = config.atr_angle_limit().as_degrees().abs();
+        let target = AngleDegrees::from_degrees(clamp_f32(target, -limit, limit));
         let transition_alpha = vescpkg_rs::ema_alpha(Frequency::from_hertz(6.0), update_rate);
         self.atr.transition_target = self.atr.transition_target.lerp(target, transition_alpha);
         self.atr.transition_boost = atr_transition_multiplier(
@@ -483,12 +489,13 @@ impl RideModifierState {
         motor: ModifierMotorState,
         elapsed: VescSeconds,
     ) {
-        if config.turn_tilt_strength().value() == 0.0 {
+        let strength = config.turn_tilt_strength().value();
+        if strength == 0.0 {
             return;
         }
         // C map: turn target gates, boosts, direction, and ramp mirror
         // `src/turn_tilt.c` at the pinned Refloat cutoff.
-        let target = turn_target(&self.turn, config, motor.erpm);
+        let target = turn_target(&self.turn, config, strength, motor.erpm);
         self.turn.angle.update(
             target,
             motor.direction,

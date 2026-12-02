@@ -255,7 +255,14 @@ impl WrappedAngleMotion {
             return;
         }
         let limit = rate_limit.abs().as_degrees_per_second();
-        let limited = (delta.as_degrees() / seconds).clamp(-limit, limit);
+        let raw_rate = delta.as_degrees() / seconds;
+        let limited = if raw_rate < -limit {
+            -limit
+        } else if raw_rate > limit {
+            limit
+        } else {
+            raw_rate
+        };
         self.rate = AngularVelocity::from_degrees_per_second(
             self.rate.as_degrees_per_second() * smoothing.complement().as_ratio()
                 + limited * smoothing.as_ratio(),

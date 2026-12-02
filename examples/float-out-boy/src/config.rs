@@ -439,6 +439,7 @@ impl<'a> FloatOutBoyConfigEditor<'a> {
         let _ = self.set(FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD, false);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_fault_angle(
         &mut self,
         field: CustomConfigWireByteField,

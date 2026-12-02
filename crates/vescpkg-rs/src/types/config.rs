@@ -555,17 +555,27 @@ fn write_scaled_i16_slice(bytes: &mut [u8], offset: usize, value: f32, scale: f3
 /// Byte offset into generated custom-config bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-struct CustomConfigOffset(usize);
+struct CustomConfigOffset(u16);
 
 impl CustomConfigOffset {
-    /// Create a generated config offset.
+    const INVALID: Self = Self(u16::MAX);
+
+    /// Create a generated config offset, saturating out-of-range offsets to the invalid sentinel.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the guard guarantees offset fits below u16::MAX"
+    )]
     const fn new(offset: usize) -> Self {
-        Self(offset)
+        if offset < u16::MAX as usize {
+            Self(offset as u16)
+        } else {
+            Self::INVALID
+        }
     }
 
     /// Explicitly extract the raw byte offset.
     const fn get(self) -> usize {
-        self.0
+        self.0 as usize
     }
 }
 
@@ -600,6 +610,12 @@ macro_rules! unsigned_u16_config_field {
             #[must_use]
             pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
                 Self(generated_offset::<LEN>(offset, 2))
+            }
+
+            /// Return this generated field as a raw unsigned two-byte destination.
+            #[must_use]
+            pub const fn raw_field(self) -> CustomConfigRawField<2> {
+                CustomConfigRawField(self.0)
             }
 
             /// Decode this field into its semantic unit value.
@@ -645,14 +661,6 @@ unsigned_u16_config_field!(
     )),
     |speed| finite_u16(speed.rpm().as_revolutions_per_minute())
 );
-
-impl CustomConfigElectricalSpeedField {
-    /// Return this generated field as a raw unsigned two-byte destination.
-    #[must_use]
-    pub const fn raw_field(self) -> CustomConfigRawField<2> {
-        CustomConfigRawField(self.0)
-    }
-}
 
 unsigned_u16_config_field!(
     CustomConfigSampleRateField,

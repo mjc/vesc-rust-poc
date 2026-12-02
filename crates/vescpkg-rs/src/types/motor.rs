@@ -98,11 +98,16 @@ impl MotorTorqueLimit {
     /// Clamp signed motor torque to this positive magnitude.
     #[must_use]
     pub fn clamp(self, torque: MotorTorque) -> MotorTorque {
-        MotorTorque::from_newton_meters(
-            torque
-                .as_newton_meters()
-                .clamp(-self.0.as_newton_meters(), self.0.as_newton_meters()),
-        )
+        let limit = self.0.as_newton_meters().abs();
+        let value = torque.as_newton_meters();
+        let clamped = if value < -limit {
+            -limit
+        } else if value > limit {
+            limit
+        } else {
+            value
+        };
+        MotorTorque::from_newton_meters(clamped)
     }
 }
 

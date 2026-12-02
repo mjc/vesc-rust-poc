@@ -205,7 +205,43 @@ unsafe fn load_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -> usize {
             vesc_if = in(reg) vesc_if,
             word = out(reg) word,
             offset = const OFFSET,
-            options(nostack, preserves_flags),
+            options(pure, readonly, nostack, preserves_flags),
+        );
+    }
+    word
+}
+
+#[cfg(all(target_arch = "arm", not(test)))]
+#[inline(never)]
+unsafe fn load_required_vesc_if_slot(slot_index: usize) -> usize {
+    let word: usize;
+    unsafe {
+        core::arch::asm!(
+            "ldr {word}, [{vesc_if}, {word}, lsl #2]",
+            "1:",
+            "cmp {word}, #0",
+            "beq 1b",
+            vesc_if = in(reg) VescIfAbi::BASE_ADDR.0,
+            word = inout(reg) slot_index => word,
+            options(readonly, nostack),
+        );
+    }
+    word
+}
+
+#[cfg(all(target_arch = "arm", not(test)))]
+#[inline(always)]
+unsafe fn load_required_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -> usize {
+    let word: usize;
+    unsafe {
+        core::arch::asm!(
+            "ldr {word}, [{word}, #{offset}]",
+            "1:",
+            "cmp {word}, #0",
+            "beq 1b",
+            word = inout(reg) vesc_if => word,
+            offset = const OFFSET,
+            options(readonly, nostack),
         );
     }
     word
@@ -217,6 +253,18 @@ macro_rules! vesc_slot_word_from {
         crate::raw::load_vesc_if_word_from::<{ core::mem::offset_of!(crate::raw::VescIf, $name) }>(
             $vesc_if as usize,
         )
+    };
+}
+
+#[cfg(all(target_arch = "arm", not(test)))]
+macro_rules! vesc_required_slot_word_from {
+    ($vesc_if:expr, sleep_us) => {
+        crate::raw::load_required_vesc_if_word_from::<
+            { core::mem::offset_of!(crate::raw::VescIf, sleep_us) },
+        >($vesc_if as usize)
+    };
+    ($vesc_if:expr, $name:ident) => {
+        crate::raw::load_required_vesc_if_slot(core::mem::offset_of!(crate::raw::VescIf, $name) / 4)
     };
 }
 
@@ -255,8 +303,7 @@ mod slots {
             pub(super) unsafe fn $name() -> $fn_ty {
                 #[cfg(all(target_arch = "arm", not(test)))]
                 unsafe {
-                    let address = vesc_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name);
-                    assert!(address != 0, "required VESC_IF slot is unavailable");
+                    let address = vesc_required_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name);
                     core::mem::transmute::<usize, $fn_ty>(address)
                 }
 

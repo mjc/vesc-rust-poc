@@ -183,23 +183,25 @@ fn balance_loop_unit_updates_pid_scales_by_erpm_direction_like_float_out_boy_pid
     let state = base_state();
     let elapsed = base_elapsed();
 
+    let alpha_1hz = crate::balance::ema_alpha(1.0, elapsed);
+
     let coasting = state.with_updated_pid_state(
-        config,
+        &config,
         electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
         state.pid.integral_torque,
-        elapsed,
+        alpha_1hz,
     );
     let forward = state.with_updated_pid_state(
-        config,
+        &config,
         electrical_speed(Rpm::from_revolutions_per_minute(1000.0)),
         state.pid.integral_torque,
-        elapsed,
+        alpha_1hz,
     );
     let reverse = state.with_updated_pid_state(
-        config,
+        &config,
         electrical_speed(Rpm::from_revolutions_per_minute(-1000.0)),
         state.pid.integral_torque,
-        elapsed,
+        alpha_1hz,
     );
 
     assert_scale(coasting.pid.kp_brake_scale, PidScale::new(1.0));
@@ -714,7 +716,7 @@ fn booster_profile_deadbands_ramps_and_saturates_like_float_out_boy_booster() {
     };
     let target = |angle| {
         Branch::Accel.target_torque(
-            config,
+            &config,
             electrical_speed(Rpm::ZERO),
             AngleDegrees::from_degrees(angle),
         )

@@ -87,9 +87,10 @@ impl LoopState {
     #[inline]
     pub(super) fn update_pid(
         self,
-        config: LoopConfig,
-        input: LoopInput,
+        config: &LoopConfig,
+        input: &LoopInput,
         elapsed: vescpkg_rs::prelude::VescSeconds,
+        alpha_1hz: f32,
     ) -> (Torques, Self) {
         // C map: `pid.c:37-73` computes currents from the old scales, then smooths
         // the direction-dependent scale targets for the next tick.
@@ -131,7 +132,7 @@ impl LoopState {
 
         (
             torques,
-            self.with_updated_pid_state(config, input.motor_erpm, integral, elapsed),
+            self.with_updated_pid_state(config, input.motor_erpm, integral, alpha_1hz),
         )
     }
 
@@ -139,12 +140,11 @@ impl LoopState {
     #[inline]
     pub(super) fn with_updated_pid_state(
         self,
-        config: LoopConfig,
+        config: &LoopConfig,
         motor_erpm: ElectricalSpeed,
         integral: MotorTorque,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        alpha: f32,
     ) -> Self {
-        let alpha = super::ema_alpha(1.0, elapsed);
         let unity = PidScale::new(1.0);
         let erpm = motor_erpm.rpm();
         let ((brake_angle_target, brake_rate_target), (accel_angle_target, accel_rate_target)) =

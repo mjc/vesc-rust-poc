@@ -759,10 +759,12 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     };
     configure_modifiers(&mut state, &config, VescSeconds::from_seconds(0.01));
 
+    let strength = balance.turn_tilt_strength().value();
     assert_eq!(
         turn_target(
             &state.turn,
             balance,
+            strength,
             Rpm::from_revolutions_per_minute(500.0),
         ),
         AngleDegrees::ZERO,
@@ -771,6 +773,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
         turn_target(
             &state.turn,
             balance,
+            strength,
             Rpm::from_revolutions_per_minute(3_000.0),
         ),
         AngleDegrees::from_degrees(3.0),
@@ -779,6 +782,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
         turn_target(
             &state.turn,
             balance,
+            strength,
             Rpm::from_revolutions_per_minute(-3_000.0),
         ),
         AngleDegrees::from_degrees(-3.0),
