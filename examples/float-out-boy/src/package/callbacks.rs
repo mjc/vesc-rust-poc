@@ -49,11 +49,9 @@ fn log_float_out_boy_command_header_error(
 ) {
     let mut log = vescpkg_rs::FirmwareLog::<64>::new();
     match error {
-        FloatOutBoyCommandHeaderError::Truncated(0) => {
-            log.write_bytes(b"Received command data too short: 0 bytes.");
-        }
-        FloatOutBoyCommandHeaderError::Truncated(_) => {
-            log.write_bytes(b"Received command data too short: 1 byte.");
+        FloatOutBoyCommandHeaderError::Truncated(len) => {
+            log.write_bytes(b"Received command data too short: ");
+            log.write_bytes(if len == 0 { b"0 bytes." } else { b"1 byte." });
         }
         FloatOutBoyCommandHeaderError::InvalidPackageId(package_id) => {
             log.write_bytes(b"Invalid Package ID: ");
@@ -128,21 +126,21 @@ fn handle_config_save_packet(
     true
 }
 
-fn restore_persisted_config_in_context<F>(
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-    commit: F,
-) where
-    F: FnOnce(
-        &mut FloatOutBoyPackageState,
-        &super::state::FloatOutBoyPersistedConfig,
-        vescpkg_rs::TimestampTicks,
-    ) -> bool,
-{
+    handtest_only: bool,
+) {
     let loaded = context.with_effects(super::state::load_persisted_config);
     let restored_at = now();
     let committed = context.with_state(|state| {
-        let committed = commit(state, &loaded, restored_at);
+        let committed = if handtest_only {
+            state.commit_handtest_restore(&loaded, restored_at)
+        } else {
+            state.begin_restore_persisted_config(&loaded, restored_at);
+            true
+        };
         state.finish_config_eeprom_read();
         committed
     });
@@ -157,10 +155,7 @@ fn handle_config_restore_packet(
     if !context.with_state(super::state::FloatOutBoyPackageState::begin_config_eeprom_read) {
         return true;
     }
-    restore_persisted_config_in_context(context, now, |state, loaded, restored_at| {
-        state.begin_restore_persisted_config(loaded, restored_at);
-        true
-    });
+    restore_persisted_config_in_context(context, now, false);
     true
 }
 
@@ -211,11 +206,7 @@ fn handle_handtest_packet(
         return false;
     };
     if restore {
-        restore_persisted_config_in_context(
-            context,
-            now,
-            super::state::FloatOutBoyPackageState::commit_handtest_restore,
-        );
+        restore_persisted_config_in_context(context, now, true);
     }
     true
 }
@@ -230,10 +221,7 @@ fn handle_flywheel_packet(
         return false;
     };
     if restore {
-        restore_persisted_config_in_context(context, now, |state, loaded, restored_at| {
-            state.begin_restore_persisted_config(loaded, restored_at);
-            true
-        });
+        restore_persisted_config_in_context(context, now, false);
     }
     true
 }

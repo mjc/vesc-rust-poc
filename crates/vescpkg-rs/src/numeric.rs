@@ -183,11 +183,15 @@ impl<const N: usize> MotorKinematics<N> {
         );
 
         let current = (motor_erpm - self.last_erpm) / elapsed.as_seconds();
-        let previous = core::mem::replace(&mut self.history[self.next], current);
+        let previous = self
+            .history
+            .get_mut(self.next)
+            .map_or(Rpm::ZERO, |slot| core::mem::replace(slot, current));
         let divisor = f32::from(u16::try_from(self.window).unwrap_or(u16::MAX));
         self.average = self.average + (current - previous) / divisor;
         self.last_erpm = motor_erpm;
-        self.next = (self.next + 1) % self.window;
+        let next = self.next.saturating_add(1);
+        self.next = if next < self.window { next } else { 0 };
     }
 
     /// Clear acceleration history while retaining speed smoothing state.

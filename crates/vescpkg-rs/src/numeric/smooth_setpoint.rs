@@ -74,6 +74,7 @@ impl SmoothSetpointMultiplier {
 struct FilterAlpha(f32);
 
 impl FilterAlpha {
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn from_time_constant(time_constant: VescSeconds, frequency: SampleRate) -> Self {
         let omega = (1.0 / (time_constant.as_seconds() * frequency.as_hertz())).min(0.5);
         Self(omega - 0.5 * omega * omega)
@@ -224,9 +225,10 @@ impl SmoothSetpoint {
             self.step = AngleDegrees::ZERO;
         }
 
-        self.filtered_target = self.filtered_target
-            + (target - self.filtered_target) * self.target_alpha.factor(multiplier);
-        let delta = (self.filtered_target - self.value) * self.target_alpha.factor(multiplier);
+        let target_factor = self.target_alpha.factor(multiplier);
+        self.filtered_target =
+            self.filtered_target + (target - self.filtered_target) * target_factor;
+        let delta = (self.filtered_target - self.value) * target_factor;
         if delta.abs() > self.step.abs() || !same_source_sign(delta, self.step) {
             let alpha = if same_source_sign(self.value, delta) {
                 self.on_speed_alpha
@@ -246,7 +248,7 @@ impl SmoothSetpoint {
     }
 
     fn speed_limit(
-        self,
+        &self,
         direction: SmoothSetpointDirection,
         target: AngleDegrees,
     ) -> AngularVelocity {

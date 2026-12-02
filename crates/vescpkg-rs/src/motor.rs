@@ -377,6 +377,20 @@ pub struct RealMotorTelemetryBindings;
 pub struct RealMotorControlBindings;
 
 #[cfg(not(test))]
+fn ascii_cstr_from_firmware<'a>(ptr: *const core::ffi::c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Firmware `mc_fault_to_string` returns a static NUL-terminated ASCII C string.
+    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+    if !bytes.is_ascii() {
+        return None;
+    }
+    // SAFETY: Every ASCII byte sequence is valid UTF-8.
+    Some(unsafe { core::str::from_utf8_unchecked(bytes) })
+}
+
+#[cfg(not(test))]
 impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     fn electrical_speed(&self) -> ElectricalSpeed {
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(unsafe {
@@ -650,19 +664,13 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     fn firmware_fault_description(&self) -> Option<&str> {
         let fault = unsafe { crate::ffi::mc_get_fault() };
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+        ascii_cstr_from_firmware(ptr)
     }
 
     fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
         let fault = vescpkg_rs_sys::FaultCode(i32::from(code.wire_code()));
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+        ascii_cstr_from_firmware(ptr)
     }
 
     fn input_voltage(&self) -> InputVoltage {

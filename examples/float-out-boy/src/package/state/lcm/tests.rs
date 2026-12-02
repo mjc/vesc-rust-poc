@@ -413,11 +413,12 @@ fn lcm_name_stops_at_nul_and_reserves_a_terminator_at_refloats_twenty_byte_limit
         [101, 27, b'A', 0]
     );
 
+    let max_len = u8::try_from(MAX_LCM_NAME_LENGTH).expect("max LCM name length fits in u8");
     let mut poll = vec![101, 24];
-    poll.extend(1_u8..=MAX_LCM_NAME_LENGTH as u8 + 1);
+    poll.extend(1_u8..=max_len + 1);
     dispatch(&mut state, &firmware, &poll);
     let mut expected = vec![101, 27];
-    expected.extend(1_u8..MAX_LCM_NAME_LENGTH as u8);
+    expected.extend(1_u8..max_len);
     expected.push(0);
     assert_eq!(dispatch(&mut state, &firmware, &[101, 27]), expected);
 }

@@ -345,6 +345,10 @@ impl<'a> LedConfigReader<'a> {
         T::try_from(self.byte()).ok()
     }
 
+    fn skip(&mut self, count: usize) {
+        self.offset = self.offset.saturating_add(count);
+    }
+
     fn be_u16(&mut self) -> u16 {
         u16::from_be_bytes([self.byte(), self.byte()])
     }
@@ -355,21 +359,14 @@ impl<'a> LedConfigReader<'a> {
 }
 
 fn validate_led_fields(mut cursor: LedConfigReader<'_>) -> Option<()> {
-    cursor.boolean();
-    cursor.boolean();
+    cursor.skip(2);
     cursor.enum_value::<FloatOutBoyLedTransition>()?;
     cursor.enum_value::<FloatOutBoyLedTransition>()?;
-    cursor.boolean();
-    cursor.boolean();
+    cursor.skip(2);
     for _ in 0..4 {
         decode_led_bar(&mut cursor)?;
     }
-    cursor.scaled_ratio(10_000.0);
-    cursor.scaled_ratio(10_000.0);
-    cursor.boolean();
-    cursor.scaled_ratio(10_000.0);
-    cursor.scaled_ratio(10_000.0);
-    cursor.be_u16();
+    cursor.skip(11);
     decode_led_bar(&mut cursor)?;
     cursor.enum_value::<FloatOutBoyLedMode>()?;
     cursor.enum_value::<FloatOutBoyLedPin>()?;

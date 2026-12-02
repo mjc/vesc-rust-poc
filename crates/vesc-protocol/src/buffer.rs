@@ -243,96 +243,78 @@ pub fn float16_auto_bits(value: f32) -> u16 {
     u16::try_from(encoded).unwrap_or(u16::MAX)
 }
 
-/// Convert a float using Rust's truncating, saturating unsigned semantics
-/// without linking the comparatively large Cortex-M float-cast runtime helper.
+/// Convert a float using Rust's truncating, saturating unsigned semantics.
 #[must_use]
+#[inline]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "f32 as u32 lowers to a single saturating hardware VCVT.U32.F32 on thumbv7em-eabihf"
+)]
 pub fn saturating_trunc_f32_to_u32(value: f32) -> u32 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    if value >= 4_294_967_296.0 {
-        return u32::MAX;
-    }
-
-    let bits = value.to_bits();
-    let [exponent_bits, ..] = ((bits >> 23) & 0xff).to_le_bytes();
-    let exponent = i32::from(exponent_bits).saturating_sub(127);
-    if exponent < 0 {
-        return 0;
-    }
-
-    let significand = (bits & 0x007f_ffff) | 0x0080_0000;
-    let shift = exponent.abs_diff(23);
-    if exponent >= 23 {
-        significand << shift
-    } else {
-        significand >> shift
-    }
+    value as u32
 }
 
-/// Convert a float to a saturating, truncating byte without a runtime helper.
+/// Convert a float to a saturating, truncating byte.
 #[must_use]
+#[cfg_attr(target_arch = "arm", inline(never))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "f32 as u32 + min(255) lowers to VCVT.U32.F32 + USAT on thumbv7em-eabihf"
+)]
 pub fn saturating_trunc_f32_to_u8(value: f32) -> u8 {
-    let value = saturating_trunc_f32_to_u32(value);
-    if value > u32::from(u8::MAX) {
-        return u8::MAX;
-    }
-    let [value, ..] = value.to_le_bytes();
-    value
+    (value as u32).min(u32::from(u8::MAX)) as u8
 }
 
-/// Convert a float to a saturating, truncating signed 16-bit integer without a
-/// runtime helper.
+/// Convert a float to a saturating, truncating signed 16-bit integer.
 #[must_use]
+#[cfg_attr(target_arch = "arm", inline(never))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "f32 as i32 + clamp lowers to VCVT.S32.F32 + SSAT on thumbv7em-eabihf"
+)]
 pub fn saturating_trunc_f32_to_i16(value: f32) -> i16 {
-    if value.is_nan() {
-        return 0;
-    }
-    if value >= 32_768.0 {
-        return i16::MAX;
-    }
-    if value <= -32_768.0 {
-        return i16::MIN;
-    }
-
-    let magnitude = saturating_trunc_f32_to_u32(value.abs());
-    let [low, high, ..] = magnitude.to_le_bytes();
-    let magnitude = i16::from_le_bytes([low, high]);
-    if value.is_sign_negative() {
-        magnitude.saturating_neg()
+    let clamped = value as i32;
+    if clamped > i32::from(i16::MAX) {
+        i16::MAX
+    } else if clamped < i32::from(i16::MIN) {
+        i16::MIN
     } else {
-        magnitude
+        clamped as i16
     }
 }
 
 /// Convert a float to a saturating, nearest-integer signed 16-bit integer
-/// (ties away from zero) without a runtime helper.
+/// (ties away from zero).
 #[must_use]
+#[cfg_attr(target_arch = "arm", inline(never))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "f32 as i32 lowers to hardware VCVT.S32.F32 on thumbv7em-eabihf"
+)]
 pub fn saturating_round_f32_to_i16(value: f32) -> i16 {
-    if value.is_nan() {
-        return 0;
-    }
     if value >= 32_767.5 {
         return i16::MAX;
     }
     if value <= -32_767.5 {
         return i16::MIN;
     }
-
-    let abs = value.abs();
-    let truncated = saturating_trunc_f32_to_u32(abs);
-    let truncated_u16 = u16::try_from(truncated).unwrap_or(u16::MAX);
-    let rounded = if abs - f32::from(truncated_u16) >= 0.5 {
-        truncated_u16.saturating_add(1)
+    let truncated = value as i32;
+    let frac = value - (truncated as f32);
+    let rounded = if frac >= 0.5 {
+        truncated.saturating_add(1)
+    } else if frac <= -0.5 {
+        truncated.saturating_sub(1)
     } else {
-        truncated_u16
+        truncated
     };
-    let signed = i16::try_from(rounded).unwrap_or(i16::MAX);
-    if value.is_sign_negative() {
-        signed.saturating_neg()
-    } else {
-        signed
-    }
+    rounded as i16
 }
 
 /// Keep the low 32 bits of a wrapping integer conversion.

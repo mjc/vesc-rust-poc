@@ -254,6 +254,7 @@ impl FloatOutBoyPackageState {
         self.firmware_imu_migration = migration;
     }
 
+    #[cfg(test)]
     pub(super) fn replace_active_config(&mut self, config: &FloatOutBoyConfigImage) {
         self.serialized_config = *config;
         self.reconfigure_active_config();

@@ -296,6 +296,44 @@ impl FloatOutBoyAllDataPayloads {
         self.charging_voltage = charging_voltage;
     }
 
+    /// Update the motor battery voltage in place.
+    pub fn set_motor_battery_voltage(&mut self, motor_battery_voltage: BatteryVoltage) {
+        self.motor_battery_voltage = motor_battery_voltage;
+    }
+
+    /// Update the motor temperatures in place.
+    pub fn set_temperatures(&mut self, temperatures: FloatOutBoyRealtimeMotorTemperatures) {
+        self.temperatures = temperatures;
+    }
+
+    /// Update the mode-2 slower telemetry fields in place.
+    pub fn set_mode2_telemetry(
+        &mut self,
+        distance_abs: TripDistance,
+        temperatures: FloatOutBoyRealtimeMotorTemperatures,
+    ) {
+        self.distance_abs = distance_abs;
+        self.temperatures = temperatures;
+    }
+
+    /// Update the mode-3 ride totals in place.
+    pub fn set_mode3_telemetry(
+        &mut self,
+        odometer: OdometerMeters,
+        discharged_charge: AmpHoursDischarged,
+        charged_charge: AmpHoursCharged,
+        discharged_energy: WattHoursDischarged,
+        charged_energy: WattHoursCharged,
+        battery_level: BatteryLevel,
+    ) {
+        self.odometer = odometer;
+        self.discharged_charge = discharged_charge;
+        self.charged_charge = charged_charge;
+        self.discharged_energy = discharged_energy;
+        self.charged_energy = charged_energy;
+        self.battery_level = battery_level;
+    }
+
     /// Encode the source-compatible response for a parsed all-data request.
     ///
     /// The byte order and mode gates mirror `cmd_send_all_data` in upstream

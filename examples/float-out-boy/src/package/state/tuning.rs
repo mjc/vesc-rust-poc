@@ -47,28 +47,52 @@ enum Extract {
 }
 
 impl Extract {
-    fn read(self, byte: u8) -> i32 {
+    fn read(self, byte: u8) -> i16 {
         match self {
-            Self::LowNibble => i32::from(byte & 0x0f),
-            Self::HighNibble => i32::from(byte >> 4),
-            Self::Byte => i32::from(byte),
-            Self::Low2Bits => i32::from(byte & 0x03),
-            Self::AtrFilterOnBits => i32::from((byte >> 4) & 0x03),
-            Self::TurnStartErpmBits => i32::from((byte & 0x0f) >> 2),
-            Self::High6Bits => i32::from(byte >> 2),
-            Self::AtrFilterOffBits => i32::from(byte >> 6),
-            Self::TiltConstSub100 => i32::from(byte).saturating_sub(100),
+            Self::LowNibble => i16::from(byte & 0x0f),
+            Self::HighNibble => i16::from(byte >> 4),
+            Self::Byte => i16::from(byte),
+            Self::Low2Bits => i16::from(byte & 0x03),
+            Self::AtrFilterOnBits => i16::from((byte >> 4) & 0x03),
+            Self::TurnStartErpmBits => i16::from((byte & 0x0f) >> 2),
+            Self::High6Bits => i16::from(byte >> 2),
+            Self::AtrFilterOffBits => i16::from(byte >> 6),
+            Self::TiltConstSub100 => i16::from(byte).saturating_sub(100),
         }
     }
 }
+
+const ZERO_PASSTHROUGH_FLAG: u8 = 0x80;
 
 #[derive(Clone, Copy)]
 struct LinearRule {
     field: CustomConfigRawField<2>,
     payload_idx: u8,
     extract: Extract,
-    mul: i16,
-    add: i16,
+    mul_tens: u8,
+    add_tens: u8,
+}
+
+impl LinearRule {
+    const fn new(
+        field: CustomConfigRawField<2>,
+        payload_idx: u8,
+        extract: Extract,
+        mul: u16,
+        add: u16,
+    ) -> Self {
+        assert!(mul.is_multiple_of(10) && mul / 10 <= 255);
+        assert!(add.is_multiple_of(10) && add / 10 <= 255);
+        let [mul_tens, ..] = (mul / 10).to_le_bytes();
+        let [add_tens, ..] = (add / 10).to_le_bytes();
+        Self {
+            field,
+            payload_idx,
+            extract,
+            mul_tens,
+            add_tens,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,283 +102,234 @@ struct FlagRule {
     mask: u8,
 }
 
-fn raw_i16(value: i32, mul: i16, add: i16) -> Option<i16> {
-    value
-        .checked_mul(i32::from(mul))
-        .and_then(|scaled| scaled.checked_add(i32::from(add)))
-        .and_then(|raw| i16::try_from(raw).ok())
-}
-
 fn set_linear_i16(
     config: &mut FloatOutBoyConfigEditor<'_>,
     field: CustomConfigRawField<2>,
-    value: i32,
+    value: i16,
     mul: i16,
     add: i16,
-) -> bool {
-    raw_i16(value, mul, add).is_some_and(|raw| config.set_raw_i16(field, raw))
+) {
+    let _ = config.set_raw_i16(field, value.saturating_mul(mul).saturating_add(add));
 }
 
-const PRIMARY_LINEAR_RULES: [LinearRule; 14] = [
-    LinearRule {
-        field: B::KP_FIELD.raw_field(),
-        payload_idx: 0,
-        extract: Extract::LowNibble,
-        mul: 10,
-        add: 150,
-    },
-    LinearRule {
-        field: B::KP2_FIELD.raw_field(),
-        payload_idx: 0,
-        extract: Extract::HighNibble,
-        mul: 10,
-        add: 0,
-    },
-    LinearRule {
-        field: B::BOOSTER_ANGLE_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::BOOSTER_RAMP_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 200,
-    },
-    LinearRule {
-        field: B::TURN_TILT_STRENGTH_FIELD.raw_field(),
-        payload_idx: 3,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 0,
-    },
-    LinearRule {
-        field: B::TURN_TILT_ANGLE_LIMIT_FIELD.raw_field(),
-        payload_idx: 4,
-        extract: Extract::Low2Bits,
-        mul: 100,
-        add: 200,
-    },
-    LinearRule {
-        field: H::MAHONY_KP_FIELD.raw_field(),
-        payload_idx: 4,
-        extract: Extract::HighNibble,
-        mul: 1_000,
-        add: 15_000,
-    },
-    LinearRule {
-        field: B::ATR_ANGLE_LIMIT_FIELD.raw_field(),
-        payload_idx: 7,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::ATR_TRANSITION_BOOST_FIELD.raw_field(),
-        payload_idx: 8,
-        extract: Extract::HighNibble,
-        mul: 200,
-        add: 1_000,
-    },
-    LinearRule {
-        field: B::ATR_AMPS_ACCEL_RATIO_FIELD.raw_field(),
-        payload_idx: 9,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::ATR_AMPS_DECEL_RATIO_FIELD.raw_field(),
-        payload_idx: 9,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::BRAKE_TILT_STRENGTH_FIELD.raw_field(),
-        payload_idx: 10,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 0,
-    },
-    LinearRule {
-        field: B::BRAKE_TILT_LINGERING_FIELD.raw_field(),
-        payload_idx: 10,
-        extract: Extract::HighNibble,
-        mul: 1_000,
-        add: 0,
-    },
-    LinearRule {
-        field: B::TURN_TILT_START_ERPM_FIELD.raw_field(),
-        payload_idx: 4,
-        extract: Extract::TurnStartErpmBits,
-        mul: 500,
-        add: 1_000,
-    },
-];
-
-const PRIMARY_ZERO_LINEAR_RULES: [LinearRule; 4] = [
-    LinearRule {
-        field: B::KI_LIMIT_FIELD.raw_field(),
-        payload_idx: 1,
-        extract: Extract::HighNibble,
-        mul: 10,
-        add: 190,
-    },
-    LinearRule {
-        field: B::BOOSTER_CURRENT_FIELD.raw_field(),
-        payload_idx: 3,
-        extract: Extract::LowNibble,
-        mul: 200,
-        add: 800,
-    },
-    LinearRule {
-        field: B::ATR_STRENGTH_UP_FIELD.raw_field(),
-        payload_idx: 5,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::ATR_STRENGTH_DOWN_FIELD.raw_field(),
-        payload_idx: 5,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 500,
-    },
+const PRIMARY_LINEAR_RULES: [LinearRule; 17] = [
+    LinearRule::new(B::KP_FIELD.raw_field(), 0, Extract::LowNibble, 10, 150),
+    LinearRule::new(B::KP2_FIELD.raw_field(), 0, Extract::HighNibble, 10, 0),
+    LinearRule::new(
+        B::BOOSTER_ANGLE_FIELD.raw_field(),
+        2,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::BOOSTER_RAMP_FIELD.raw_field(),
+        2,
+        Extract::HighNibble,
+        100,
+        200,
+    ),
+    LinearRule::new(
+        B::TURN_TILT_STRENGTH_FIELD.raw_field(),
+        3,
+        Extract::HighNibble,
+        100,
+        0,
+    ),
+    LinearRule::new(
+        B::TURN_TILT_ANGLE_LIMIT_FIELD.raw_field(),
+        4,
+        Extract::Low2Bits,
+        100,
+        200,
+    ),
+    LinearRule::new(
+        B::ATR_ANGLE_LIMIT_FIELD.raw_field(),
+        7,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::ATR_TRANSITION_BOOST_FIELD.raw_field(),
+        8,
+        Extract::HighNibble,
+        200,
+        1_000,
+    ),
+    LinearRule::new(
+        B::ATR_AMPS_ACCEL_RATIO_FIELD.raw_field(),
+        9,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::ATR_AMPS_DECEL_RATIO_FIELD.raw_field(),
+        9,
+        Extract::HighNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::BRAKE_TILT_STRENGTH_FIELD.raw_field(),
+        10,
+        Extract::LowNibble,
+        100,
+        0,
+    ),
+    LinearRule::new(
+        B::BRAKE_TILT_LINGERING_FIELD.raw_field(),
+        10,
+        Extract::HighNibble,
+        1_000,
+        0,
+    ),
+    LinearRule::new(
+        B::TURN_TILT_START_ERPM_FIELD.raw_field(),
+        4,
+        Extract::TurnStartErpmBits,
+        500,
+        1_000,
+    ),
+    LinearRule::new(
+        B::KI_LIMIT_FIELD.raw_field(),
+        1 | ZERO_PASSTHROUGH_FLAG,
+        Extract::HighNibble,
+        10,
+        190,
+    ),
+    LinearRule::new(
+        B::BOOSTER_CURRENT_FIELD.raw_field(),
+        3 | ZERO_PASSTHROUGH_FLAG,
+        Extract::LowNibble,
+        200,
+        800,
+    ),
+    LinearRule::new(
+        B::ATR_STRENGTH_UP_FIELD.raw_field(),
+        5 | ZERO_PASSTHROUGH_FLAG,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::ATR_STRENGTH_DOWN_FIELD.raw_field(),
+        5 | ZERO_PASSTHROUGH_FLAG,
+        Extract::HighNibble,
+        100,
+        500,
+    ),
 ];
 
 const ATR_SPEED_LIMIT_RULES: [LinearRule; 2] = [
-    LinearRule {
-        field: B::ATR_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
-        payload_idx: 7,
-        extract: Extract::AtrFilterOnBits,
-        mul: 100,
-        add: 300,
-    },
-    LinearRule {
-        field: B::ATR_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
-        payload_idx: 7,
-        extract: Extract::AtrFilterOffBits,
-        mul: 100,
-        add: 200,
-    },
+    LinearRule::new(
+        B::ATR_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
+        7,
+        Extract::AtrFilterOnBits,
+        100,
+        300,
+    ),
+    LinearRule::new(
+        B::ATR_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
+        7,
+        Extract::AtrFilterOffBits,
+        100,
+        200,
+    ),
 ];
 
 const TORQUE_LINEAR_RULES: [LinearRule; 7] = [
-    LinearRule {
-        field: B::ATR_THRESHOLD_UP_FIELD.raw_field(),
-        payload_idx: 12,
-        extract: Extract::LowNibble,
-        mul: 50,
-        add: 0,
-    },
-    LinearRule {
-        field: B::ATR_THRESHOLD_DOWN_FIELD.raw_field(),
-        payload_idx: 12,
-        extract: Extract::HighNibble,
-        mul: 50,
-        add: 0,
-    },
-    LinearRule {
-        field: B::TORQUE_TILT_ANGLE_LIMIT_FIELD.raw_field(),
-        payload_idx: 14,
-        extract: Extract::LowNibble,
-        mul: 50,
-        add: 0,
-    },
-    LinearRule {
-        field: B::TORQUE_TILT_START_CURRENT_FIELD.raw_field(),
-        payload_idx: 14,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 1_500,
-    },
-    LinearRule {
-        field: B::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
-        payload_idx: 15,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 300,
-    },
-    LinearRule {
-        field: B::TORQUE_TILT_STRENGTH_FIELD.raw_field(),
-        payload_idx: 13,
-        extract: Extract::LowNibble,
-        mul: 30,
-        add: 0,
-    },
-    LinearRule {
-        field: B::TORQUE_TILT_REGEN_STRENGTH_FIELD.raw_field(),
-        payload_idx: 13,
-        extract: Extract::HighNibble,
-        mul: 30,
-        add: 0,
-    },
+    LinearRule::new(
+        B::ATR_THRESHOLD_UP_FIELD.raw_field(),
+        12,
+        Extract::LowNibble,
+        50,
+        0,
+    ),
+    LinearRule::new(
+        B::ATR_THRESHOLD_DOWN_FIELD.raw_field(),
+        12,
+        Extract::HighNibble,
+        50,
+        0,
+    ),
+    LinearRule::new(
+        B::TORQUE_TILT_ANGLE_LIMIT_FIELD.raw_field(),
+        14,
+        Extract::LowNibble,
+        50,
+        0,
+    ),
+    LinearRule::new(
+        B::TORQUE_TILT_START_CURRENT_FIELD.raw_field(),
+        14,
+        Extract::HighNibble,
+        100,
+        1_500,
+    ),
+    LinearRule::new(
+        B::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
+        15,
+        Extract::HighNibble,
+        100,
+        300,
+    ),
+    LinearRule::new(
+        B::TORQUE_TILT_STRENGTH_FIELD.raw_field(),
+        13,
+        Extract::LowNibble,
+        30,
+        0,
+    ),
+    LinearRule::new(
+        B::TORQUE_TILT_REGEN_STRENGTH_FIELD.raw_field(),
+        13,
+        Extract::HighNibble,
+        30,
+        0,
+    ),
 ];
-
-const TORQUE_ON_SPEED_OLD_RULE: LinearRule = LinearRule {
-    field: B::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
-    payload_idx: 15,
-    extract: Extract::LowNibble,
-    mul: 50,
-    add: 0,
-};
-
-const TORQUE_ON_SPEED_NEW_RULE: LinearRule = LinearRule {
-    mul: 100,
-    add: 300,
-    ..TORQUE_ON_SPEED_OLD_RULE
-};
 
 const BRAKE_LINEAR_RULES: [LinearRule; 2] = [
-    LinearRule {
-        field: B::KP_BRAKE_FIELD.raw_field(),
-        payload_idx: 16,
-        extract: Extract::LowNibble,
-        mul: 10,
-        add: 10,
-    },
-    LinearRule {
-        field: B::KP2_BRAKE_FIELD.raw_field(),
-        payload_idx: 16,
-        extract: Extract::HighNibble,
-        mul: 10,
-        add: 0,
-    },
+    LinearRule::new(
+        B::KP_BRAKE_FIELD.raw_field(),
+        16,
+        Extract::LowNibble,
+        10,
+        10,
+    ),
+    LinearRule::new(
+        B::KP2_BRAKE_FIELD.raw_field(),
+        16,
+        Extract::HighNibble,
+        10,
+        0,
+    ),
 ];
 
-const TILT_FLAG_RULES: [FlagRule; 1] = [FlagRule {
-    field: C::DUTY_BEEP_ENABLED_FIELD.raw_field(),
-    payload_idx: 0,
-    mask: 0x01,
-}];
-
 const TILT_LINEAR_RULES: [LinearRule; 3] = [
-    LinearRule {
-        field: C::DUTY_PUSHBACK_THRESHOLD_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::Byte,
-        mul: 10,
-        add: 0,
-    },
-    LinearRule {
-        field: C::DUTY_PUSHBACK_ANGLE_FIELD.raw_field(),
-        payload_idx: 3,
-        extract: Extract::Byte,
-        mul: 10,
-        add: 0,
-    },
-    LinearRule {
-        field: C::DUTY_PUSHBACK_SPEED_FIELD.raw_field(),
-        payload_idx: 4,
-        extract: Extract::Byte,
-        mul: 10,
-        add: 0,
-    },
+    LinearRule::new(
+        C::DUTY_PUSHBACK_THRESHOLD_FIELD.raw_field(),
+        2,
+        Extract::Byte,
+        10,
+        0,
+    ),
+    LinearRule::new(
+        C::DUTY_PUSHBACK_ANGLE_FIELD.raw_field(),
+        3,
+        Extract::Byte,
+        10,
+        0,
+    ),
+    LinearRule::new(
+        C::DUTY_PUSHBACK_SPEED_FIELD.raw_field(),
+        4,
+        Extract::Byte,
+        10,
+        0,
+    ),
 ];
 
 const OTHER_FLAG_RULES: [FlagRule; 7] = [
@@ -396,65 +371,53 @@ const OTHER_FLAG_RULES: [FlagRule; 7] = [
 ];
 
 const OTHER_LINEAR_RULES: [LinearRule; 4] = [
-    LinearRule {
-        field: S::SPEED_FIELD.raw_field(),
-        payload_idx: 1,
-        extract: Extract::Byte,
-        mul: 100,
-        add: 0,
-    },
-    LinearRule {
-        field: S::PITCH_TOLERANCE_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::Byte,
-        mul: 10,
-        add: 0,
-    },
-    LinearRule {
-        field: S::ROLL_TOLERANCE_FIELD.raw_field(),
-        payload_idx: 3,
-        extract: Extract::Byte,
-        mul: 100,
-        add: 0,
-    },
-    LinearRule {
-        field: M::BRAKE_CURRENT_FIELD.raw_field(),
-        payload_idx: 4,
-        extract: Extract::Byte,
-        mul: 50,
-        add: 0,
-    },
+    LinearRule::new(S::SPEED_FIELD.raw_field(), 1, Extract::Byte, 100, 0),
+    LinearRule::new(
+        S::PITCH_TOLERANCE_FIELD.raw_field(),
+        2,
+        Extract::Byte,
+        10,
+        0,
+    ),
+    LinearRule::new(
+        S::ROLL_TOLERANCE_FIELD.raw_field(),
+        3,
+        Extract::Byte,
+        100,
+        0,
+    ),
+    LinearRule::new(M::BRAKE_CURRENT_FIELD.raw_field(), 4, Extract::Byte, 50, 0),
 ];
 
 const OTHER_TILTBACK_RULES: [LinearRule; 4] = [
-    LinearRule {
-        field: C::TILTBACK_CONSTANT_ANGLE_FIELD.raw_field(),
-        payload_idx: 6,
-        extract: Extract::TiltConstSub100,
-        mul: 500,
-        add: 0,
-    },
-    LinearRule {
-        field: C::TILTBACK_CONSTANT_ERPM_FIELD.raw_field(),
-        payload_idx: 8,
-        extract: Extract::Byte,
-        mul: 100,
-        add: 0,
-    },
-    LinearRule {
-        field: C::TILTBACK_VARIABLE_RATE_FIELD.raw_field(),
-        payload_idx: 9,
-        extract: Extract::Byte,
-        mul: 10,
-        add: 0,
-    },
-    LinearRule {
-        field: C::TILTBACK_VARIABLE_ERPM_FIELD.raw_field(),
-        payload_idx: 11,
-        extract: Extract::Byte,
-        mul: 100,
-        add: 0,
-    },
+    LinearRule::new(
+        C::TILTBACK_CONSTANT_ANGLE_FIELD.raw_field(),
+        6,
+        Extract::TiltConstSub100,
+        500,
+        0,
+    ),
+    LinearRule::new(
+        C::TILTBACK_CONSTANT_ERPM_FIELD.raw_field(),
+        8,
+        Extract::Byte,
+        100,
+        0,
+    ),
+    LinearRule::new(
+        C::TILTBACK_VARIABLE_RATE_FIELD.raw_field(),
+        9,
+        Extract::Byte,
+        10,
+        0,
+    ),
+    LinearRule::new(
+        C::TILTBACK_VARIABLE_ERPM_FIELD.raw_field(),
+        11,
+        Extract::Byte,
+        100,
+        0,
+    ),
 ];
 
 const OTHER_OPTIONAL_FLAG_RULES: [FlagRule; 2] = [
@@ -470,52 +433,49 @@ const OTHER_OPTIONAL_FLAG_RULES: [FlagRule; 2] = [
     },
 ];
 
-const BOOSTER_LINEAR_RULES: [LinearRule; 4] = [
-    LinearRule {
-        field: B::BOOSTER_ANGLE_FIELD.raw_field(),
-        payload_idx: 0,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::BOOSTER_RAMP_FIELD.raw_field(),
-        payload_idx: 0,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 200,
-    },
-    LinearRule {
-        field: B::BRAKE_BOOSTER_ANGLE_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::LowNibble,
-        mul: 100,
-        add: 500,
-    },
-    LinearRule {
-        field: B::BRAKE_BOOSTER_RAMP_FIELD.raw_field(),
-        payload_idx: 2,
-        extract: Extract::HighNibble,
-        mul: 100,
-        add: 200,
-    },
-];
-
-const BOOSTER_ZERO_LINEAR_RULES: [LinearRule; 2] = [
-    LinearRule {
-        field: B::BOOSTER_CURRENT_FIELD.raw_field(),
-        payload_idx: 1,
-        extract: Extract::LowNibble,
-        mul: 200,
-        add: 800,
-    },
-    LinearRule {
-        field: B::BRAKE_BOOSTER_CURRENT_FIELD.raw_field(),
-        payload_idx: 3,
-        extract: Extract::LowNibble,
-        mul: 200,
-        add: 800,
-    },
+const BOOSTER_LINEAR_RULES: [LinearRule; 6] = [
+    LinearRule::new(
+        B::BOOSTER_ANGLE_FIELD.raw_field(),
+        0,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::BOOSTER_RAMP_FIELD.raw_field(),
+        0,
+        Extract::HighNibble,
+        100,
+        200,
+    ),
+    LinearRule::new(
+        B::BRAKE_BOOSTER_ANGLE_FIELD.raw_field(),
+        2,
+        Extract::LowNibble,
+        100,
+        500,
+    ),
+    LinearRule::new(
+        B::BRAKE_BOOSTER_RAMP_FIELD.raw_field(),
+        2,
+        Extract::HighNibble,
+        100,
+        200,
+    ),
+    LinearRule::new(
+        B::BOOSTER_CURRENT_FIELD.raw_field(),
+        1 | ZERO_PASSTHROUGH_FLAG,
+        Extract::LowNibble,
+        200,
+        800,
+    ),
+    LinearRule::new(
+        B::BRAKE_BOOSTER_CURRENT_FIELD.raw_field(),
+        3 | ZERO_PASSTHROUGH_FLAG,
+        Extract::LowNibble,
+        200,
+        800,
+    ),
 ];
 
 const SMOOTHING_FIELDS: [CustomConfigRawField<2>; 7] = [
@@ -528,55 +488,35 @@ const SMOOTHING_FIELDS: [CustomConfigRawField<2>; 7] = [
     B::TURN_TILT_FILTER_TIME_CONSTANT_FIELD.raw_field(),
 ];
 
-fn apply_linear_rules_inner(
-    config: &mut FloatOutBoyConfigEditor<'_>,
-    payload: &[u8],
-    rules: &[LinearRule],
-    zero_passthrough: bool,
-) -> bool {
-    let mut updated = true;
-    for rule in rules {
-        if let Some(byte) = payload.get(usize::from(rule.payload_idx)) {
-            let value = rule.extract.read(*byte);
-            let raw = if zero_passthrough && value == 0 {
-                Some(0)
-            } else {
-                raw_i16(value, rule.mul, rule.add)
-            };
-            updated &= raw.is_some_and(|raw| config.set_raw_i16(rule.field, raw));
-        }
-    }
-    updated
-}
-
 fn apply_linear_rules(
     config: &mut FloatOutBoyConfigEditor<'_>,
     payload: &[u8],
     rules: &[LinearRule],
-) -> bool {
-    apply_linear_rules_inner(config, payload, rules, false)
-}
-
-fn apply_zero_linear_rules(
-    config: &mut FloatOutBoyConfigEditor<'_>,
-    payload: &[u8],
-    rules: &[LinearRule],
-) -> bool {
-    apply_linear_rules_inner(config, payload, rules, true)
-}
-
-fn apply_flag_rules(
-    config: &mut FloatOutBoyConfigEditor<'_>,
-    payload: &[u8],
-    rules: &[FlagRule],
-) -> bool {
-    let mut updated = true;
+) {
     for rule in rules {
-        if let Some(byte) = payload.get(usize::from(rule.payload_idx)) {
-            updated &= config.set_raw_u8(rule.field, u8::from(byte & rule.mask != 0));
+        let zero_passthrough = rule.payload_idx & ZERO_PASSTHROUGH_FLAG != 0;
+        let idx = usize::from(rule.payload_idx & !ZERO_PASSTHROUGH_FLAG);
+        if let Some(byte) = payload.get(idx) {
+            let value = rule.extract.read(*byte);
+            let raw = if zero_passthrough && value == 0 {
+                0
+            } else {
+                value
+                    .saturating_mul(i16::from(rule.mul_tens))
+                    .saturating_add(i16::from(rule.add_tens))
+                    .saturating_mul(10)
+            };
+            let _ = config.set_raw_i16(rule.field, raw);
         }
     }
-    updated
+}
+
+fn apply_flag_rules(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8], rules: &[FlagRule]) {
+    for rule in rules {
+        if let Some(byte) = payload.get(usize::from(rule.payload_idx)) {
+            let _ = config.set_raw_u8(rule.field, u8::from(byte & rule.mask != 0));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,25 +532,33 @@ pub(in crate::package) enum PreparedTuneCommit {
     clippy::verbose_bit_mask,
     reason = "Keep the protocol's low-nibble sign test explicit."
 )]
-fn edit_primary_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
+fn edit_primary_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) {
     if payload.len() < 12 {
-        return true;
+        return;
     }
-    let mut updated = apply_linear_rules(config, payload, &PRIMARY_LINEAR_RULES);
-    updated &= apply_zero_linear_rules(config, payload, &PRIMARY_ZERO_LINEAR_RULES);
+    apply_linear_rules(config, payload, &PRIMARY_LINEAR_RULES);
+    if let Some(byte) = payload.get(4) {
+        set_linear_i16(
+            config,
+            H::MAHONY_KP_FIELD.raw_field(),
+            i16::from(*byte >> 4),
+            1_000,
+            15_000,
+        );
+    }
     if let Some(integral) = payload.get(1) {
-        let n = i32::from(integral & 0x0f);
+        let n = i16::from(integral & 0x0f);
         let raw = match n {
-            0 => Some(0),
-            1 => Some(500),
-            _ => raw_i16(n.saturating_sub(1), 1_000, 0),
+            0 => 0,
+            1 => 500,
+            _ => n.saturating_sub(1).saturating_mul(1_000),
         };
-        updated &= raw.is_some_and(|raw| config.set_raw_i16(B::KI_FIELD.raw_field(), raw));
+        let _ = config.set_raw_i16(B::KI_FIELD.raw_field(), raw);
     }
     if let Some(speed) = payload.get(6) {
-        let amount = i32::from(speed >> 4);
+        let amount = i16::from(speed >> 4);
         let multiplier = if speed & 0x0f == 0 { 500 } else { -500 };
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             B::ATR_SPEED_BOOST_FIELD.raw_field(),
             amount,
@@ -618,51 +566,52 @@ fn edit_primary_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: 
             0,
         );
     }
-    let Some(speed_byte) = payload.get(7) else {
-        return updated;
-    };
-    if speed_byte >> 4 == 0 {
-        return updated;
+    if let Some(speed_byte) = payload.get(7)
+        && speed_byte >> 4 != 0
+    {
+        apply_linear_rules(config, payload, &ATR_SPEED_LIMIT_RULES);
     }
-    let speeds_updated = apply_linear_rules(config, payload, &ATR_SPEED_LIMIT_RULES);
-    updated && speeds_updated
 }
 
-fn edit_torque_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
-    let Some([_, _, _, _]) = payload.get(12..16) else {
-        return true;
+fn edit_torque_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) {
+    let Some([_, _, _, on_off]) = payload.get(12..16) else {
+        return;
     };
-    let updated = apply_linear_rules(config, payload, &TORQUE_LINEAR_RULES);
-    let on_speed_rule = if payload.len() >= 19 {
-        TORQUE_ON_SPEED_NEW_RULE
+    apply_linear_rules(config, payload, &TORQUE_LINEAR_RULES);
+    let (mul, add) = if payload.len() >= 19 {
+        (100, 300)
     } else {
-        TORQUE_ON_SPEED_OLD_RULE
+        (50, 0)
     };
-    let on_speed_updated = apply_linear_rules(config, payload, &[on_speed_rule]);
-    updated && on_speed_updated
+    set_linear_i16(
+        config,
+        B::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
+        i16::from(on_off & 0x0f),
+        mul,
+        add,
+    );
 }
 
-fn edit_extended_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
+fn edit_extended_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) {
     let Some([orientation, atr_speeds]) = payload.get(17..19) else {
-        return true;
+        return;
     };
-    let mut updated = true;
     let roll_gain = orientation & 0x0f;
     if roll_gain > 0 {
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             H::MAHONY_KP_ROLL_FIELD.raw_field(),
-            i32::from(roll_gain),
+            i16::from(roll_gain),
             1_000,
             10_000,
         );
     }
     let turn_start_angle = orientation >> 4;
     if turn_start_angle > 0 {
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             B::TURN_TILT_START_ANGLE_FIELD.raw_field(),
-            i32::from(turn_start_angle),
+            i16::from(turn_start_angle),
             100,
             0,
         );
@@ -670,60 +619,60 @@ fn edit_extended_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload:
     let atr_on = atr_speeds & 0x0f;
     let atr_off = atr_speeds >> 4;
     if atr_on > 0 && atr_off > 0 {
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             B::ATR_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
-            i32::from(atr_on),
+            i16::from(atr_on),
             200,
             0,
         );
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             B::ATR_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
-            i32::from(atr_off),
+            i16::from(atr_off),
             200,
             0,
         );
     }
     if let Some(smoothing) = payload.get(19..26) {
         for (raw, field) in smoothing.iter().zip(SMOOTHING_FIELDS) {
-            updated &= set_linear_i16(config, field, i32::from((*raw).max(1)), 10, 0);
+            set_linear_i16(config, field, i16::from((*raw).max(1)), 10, 0);
         }
     }
-    updated
 }
 
-fn edit_brake_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
-    let Some(_) = payload.get(16) else {
-        return true;
-    };
-    apply_linear_rules(config, payload, &BRAKE_LINEAR_RULES)
+fn edit_brake_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) {
+    if payload.get(16).is_some() {
+        apply_linear_rules(config, payload, &BRAKE_LINEAR_RULES);
+    }
 }
 
 fn edit_tilt_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
-    let [_, return_speed, _, _, _, optional @ ..] = payload else {
+    let [flags, return_speed, _, _, _, optional @ ..] = payload else {
         return false;
     };
 
-    let flags_updated = apply_flag_rules(config, payload, &TILT_FLAG_RULES);
-    let values_updated = apply_linear_rules(config, payload, &TILT_LINEAR_RULES);
-    let mut updated = flags_updated && values_updated;
+    let _ = config.set_raw_u8(
+        C::DUTY_BEEP_ENABLED_FIELD.raw_field(),
+        u8::from(flags & 0x01 != 0),
+    );
+    apply_linear_rules(config, payload, &TILT_LINEAR_RULES);
     if *return_speed != 0 {
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             C::TILTBACK_RETURN_SPEED_FIELD.raw_field(),
-            i32::from(*return_speed),
+            i16::from(*return_speed),
             10,
             0,
         );
     }
     if let Some(speed_pushback) = optional.first() {
-        updated &= config.set_raw_u8(
+        let _ = config.set_raw_u8(
             C::SPEED_PUSHBACK_THRESHOLD_FIELD.raw_field(),
             *speed_pushback,
         );
     }
-    updated
+    true
 }
 
 fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
@@ -733,7 +682,7 @@ fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> 
         _,
         _,
         _,
-        _,
+        click_current,
         tilt_constant,
         nose_speed,
         _,
@@ -746,22 +695,19 @@ fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> 
         return false;
     };
 
-    let flags_updated = apply_flag_rules(config, payload, &OTHER_FLAG_RULES);
-    let linear_updated = apply_linear_rules(config, payload, &OTHER_LINEAR_RULES);
-    let mut updated = flags_updated && linear_updated;
-    if let Some(value) = payload.get(5) {
-        updated &= config.set_raw_u8(S::CLICK_CURRENT_FIELD.raw_field(), *value);
-    }
+    apply_flag_rules(config, payload, &OTHER_FLAG_RULES);
+    apply_linear_rules(config, payload, &OTHER_LINEAR_RULES);
+    let _ = config.set_raw_u8(S::CLICK_CURRENT_FIELD.raw_field(), *click_current);
 
-    if updated && (80..=120).contains(tilt_constant) {
-        updated = apply_linear_rules(config, payload, &OTHER_TILTBACK_RULES);
+    if (80..=120).contains(tilt_constant) {
+        apply_linear_rules(config, payload, &OTHER_TILTBACK_RULES);
         let maximum = (*variable_max).min(200);
         let (max_value, max_mul) = if maximum > 100 {
-            (i32::from(maximum.saturating_sub(100)), -10)
+            (i16::from(maximum.saturating_sub(100)), -10)
         } else {
-            (i32::from(maximum), 10)
+            (i16::from(maximum), 10)
         };
-        updated &= set_linear_i16(
+        set_linear_i16(
             config,
             C::TILTBACK_VARIABLE_MAX_FIELD.raw_field(),
             max_value,
@@ -769,22 +715,22 @@ fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> 
             0,
         );
         if *nose_speed != 0 {
-            updated &= set_linear_i16(
+            set_linear_i16(
                 config,
                 C::NOSE_ANGLING_SPEED_FIELD.raw_field(),
-                i32::from(*nose_speed),
+                i16::from(*nose_speed),
                 10,
                 0,
             );
         }
     }
 
-    if updated && let [input, _input_speed, ..] = optional_input {
+    if let [input, _input_speed, ..] = optional_input {
         let remote_type = *input & 0x03;
         if remote_type <= 2 {
-            updated = config.set_raw_u8(C::INPUT_TILT_REMOTE_TYPE_FIELD.raw_field(), remote_type);
+            let _ = config.set_raw_u8(C::INPUT_TILT_REMOTE_TYPE_FIELD.raw_field(), remote_type);
             if remote_type != 0 {
-                updated &= set_linear_i16(
+                set_linear_i16(
                     config,
                     C::INPUT_TILT_ANGLE_LIMIT_FIELD.raw_field(),
                     Extract::High6Bits.read(*input),
@@ -795,12 +741,10 @@ fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> 
         }
     }
     if let Some(flags) = optional_input.get(2).copied() {
-        let flags_updated = apply_flag_rules(config, &[flags], &OTHER_OPTIONAL_FLAG_RULES);
-        let parking_updated =
-            config.set_raw_u8(M::PARKING_BRAKE_MODE_FIELD.raw_field(), (flags >> 2) & 0x03);
-        updated = updated && flags_updated && parking_updated;
+        apply_flag_rules(config, &[flags], &OTHER_OPTIONAL_FLAG_RULES);
+        let _ = config.set_raw_u8(M::PARKING_BRAKE_MODE_FIELD.raw_field(), (flags >> 2) & 0x03);
     }
-    updated
+    true
 }
 
 fn edit_booster_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
@@ -810,9 +754,8 @@ fn edit_booster_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -
 
     // C map: `cmd_booster` splits four bytes into low/high nibbles at
     // `third_party/float-out-boy/src/main.c:1448-1481`; current values use their low nibble.
-    let updated = apply_linear_rules(config, payload, &BOOSTER_LINEAR_RULES);
-    let current_updated = apply_zero_linear_rules(config, payload, &BOOSTER_ZERO_LINEAR_RULES);
-    updated && current_updated
+    apply_linear_rules(config, payload, &BOOSTER_LINEAR_RULES);
+    true
 }
 
 impl FloatOutBoyPackageState {
@@ -829,11 +772,11 @@ impl FloatOutBoyPackageState {
         let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
         match command {
             FloatOutBoyAppDataCommand::RuntimeTune => {
-                (edit_primary_runtime_tune(&mut editor, payload)
-                    && edit_torque_runtime_tune(&mut editor, payload)
-                    && edit_brake_runtime_tune(&mut editor, payload)
-                    && edit_extended_runtime_tune(&mut editor, payload))
-                .then_some(PreparedTuneCommit::Runtime {
+                edit_primary_runtime_tune(&mut editor, payload);
+                edit_torque_runtime_tune(&mut editor, payload);
+                edit_brake_runtime_tune(&mut editor, payload);
+                edit_extended_runtime_tune(&mut editor, payload);
+                Some(PreparedTuneCommit::Runtime {
                     brake_tune: payload.get(16).is_some(),
                 })
             }

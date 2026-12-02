@@ -22,14 +22,12 @@ const HANDTEST_RAW_OVERRIDES: [(CustomConfigRawField<2>, i16); 14] = [
 ];
 
 impl FloatOutBoyConfigEditor<'_> {
-    pub(crate) fn apply_handtest_safety_overrides(&mut self) -> bool {
+    pub(crate) fn apply_handtest_safety_overrides(&mut self) {
         // C map: HANDTEST temporarily clears these tune fields at
         // `third_party/float-out-boy/src/main.c:1431-1444`; the serialized offsets
         // follow `third_party/float-out-boy/src/conf/settings.xml:3943-3981`.
-        let mut updated = true;
         for (field, raw) in HANDTEST_RAW_OVERRIDES {
-            updated &= self.set_raw_i16(field, raw);
+            let _ = self.set_raw_i16(field, raw);
         }
-        updated
     }
 }

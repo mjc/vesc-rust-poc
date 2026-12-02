@@ -40,39 +40,44 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     // `third_party/float-out-boy/src/imu.c:35-41`.
     packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
     packet.push(FloatOutBoyAppDataCommand::GetRealtimeData.id());
-    packet.push_float32_auto(payloads.balance_current().current().as_amps());
-    packet.push_float32_auto(float_out_boy_degrees(payloads.balance_pitch()));
-    packet.push_float32_auto(float_out_boy_degrees(payloads.roll()));
+    for value in [
+        payloads.balance_current().current().as_amps(),
+        float_out_boy_degrees(payloads.balance_pitch()),
+        float_out_boy_degrees(payloads.roll()),
+    ] {
+        packet.push_float32_auto(value);
+    }
 
     push_compat_state_and_switch_bytes(&mut packet, payloads);
-    packet.push_float32_auto(footpad.left_voltage().as_volts());
-    packet.push_float32_auto(footpad.right_voltage().as_volts());
-
-    [
-        setpoints.board(),
-        setpoints.atr(),
-        setpoints.brake_tilt(),
-        setpoints.torque_tilt(),
-        setpoints.turn_tilt(),
-        setpoints.remote(),
-    ]
-    .into_iter()
-    .map(vescpkg_rs::prelude::AngleDegrees::as_degrees)
-    .for_each(|value| packet.push_float32_auto(value));
-
-    packet.push_float32_auto(float_out_boy_degrees(payloads.pitch()));
-    // Upstream reads `d->motor.filt_current`, `d->atr.accel_diff`, and
-    // `d->motor.dir_current` at `third_party/float-out-boy/src/main.c:1298-1306`.
-    packet.push_float32_auto(payloads.filtered_motor_current().current().as_amps());
-    packet.push_float32_auto(atr_accel_diff);
-    if matches!(ride_state.charging(), FloatOutBoyChargingState::Charging) {
-        packet.push_float32_auto(payloads.charging_current().current().as_amps());
-        packet.push_float32_auto(payloads.charging_voltage().voltage().as_volts());
+    let (slot1, slot2) = if matches!(ride_state.charging(), FloatOutBoyChargingState::Charging) {
+        (
+            payloads.charging_current().current().as_amps(),
+            payloads.charging_voltage().voltage().as_volts(),
+        )
     } else {
-        packet.push_float32_auto(payloads.booster_torque().as_newton_meters());
-        packet.push_float32_auto(payloads.directional_motor_current().current().as_amps());
+        (
+            payloads.booster_torque().as_newton_meters(),
+            payloads.directional_motor_current().current().as_amps(),
+        )
+    };
+    for value in [
+        footpad.left_voltage().as_volts(),
+        footpad.right_voltage().as_volts(),
+        setpoints.board().as_degrees(),
+        setpoints.atr().as_degrees(),
+        setpoints.brake_tilt().as_degrees(),
+        setpoints.torque_tilt().as_degrees(),
+        setpoints.turn_tilt().as_degrees(),
+        setpoints.remote().as_degrees(),
+        float_out_boy_degrees(payloads.pitch()),
+        payloads.filtered_motor_current().current().as_amps(),
+        atr_accel_diff,
+        slot1,
+        slot2,
+        remote_input.as_ratio(),
+    ] {
+        packet.push_float32_auto(value);
     }
-    packet.push_float32_auto(remote_input.as_ratio());
 
     packet.into_bytes()
 }

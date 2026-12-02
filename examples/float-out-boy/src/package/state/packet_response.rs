@@ -139,24 +139,23 @@ impl RuntimeAllDataTelemetrySnapshot {
     }
 
     fn apply_in_place(self, payloads: &mut FloatOutBoyAllDataPayloads) {
-        *payloads = payloads.with_motor_battery_voltage(self.motor_battery_voltage);
+        payloads.set_motor_battery_voltage(self.motor_battery_voltage);
         if let Some(mode2) = self.mode2 {
             // C map: mode >= 2 samples slower telemetry fields at
             // `third_party/float-out-boy/src/main.c:1373-1379`.
-            *payloads = payloads
-                .with_distance_abs(mode2.distance_abs)
-                .with_temperatures(mode2.temperatures);
+            payloads.set_mode2_telemetry(mode2.distance_abs, mode2.temperatures);
         }
         if let Some(mode3) = self.mode3 {
             // C map: mode >= 3 appends ride totals at
             // `third_party/float-out-boy/src/main.c:1381-1389`.
-            *payloads = payloads
-                .with_odometer(mode3.odometer)
-                .with_discharged_charge(mode3.discharged_charge)
-                .with_charged_charge(mode3.charged_charge)
-                .with_discharged_energy(mode3.discharged_energy)
-                .with_charged_energy(mode3.charged_energy)
-                .with_battery_level(mode3.battery_level);
+            payloads.set_mode3_telemetry(
+                mode3.odometer,
+                mode3.discharged_charge,
+                mode3.charged_charge,
+                mode3.discharged_energy,
+                mode3.charged_energy,
+                mode3.battery_level,
+            );
         }
     }
 }
@@ -235,21 +234,25 @@ pub(in crate::package) fn reply_legacy_realtime_data(
 }
 
 pub(in crate::package) fn reply_realtime_data(
-    snapshot: RealtimeDataSnapshot,
+    mut snapshot: RealtimeDataSnapshot,
     telemetry: RealtimeTelemetrySnapshot,
     timestamp: TimestampTicks,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
-    let payloads = snapshot
+    snapshot
         .all_data_payloads
-        .with_motor_battery_voltage(telemetry.motor_battery_voltage)
-        .with_temperatures(telemetry.temperatures);
+        .set_motor_battery_voltage(telemetry.motor_battery_voltage);
+    snapshot
+        .all_data_payloads
+        .set_temperatures(telemetry.temperatures);
     // Float Out Boy's main loop updates `d->time.now` before app-data reads it
     // in `cmd_realtime_data` at `third_party/float-out-boy/src/main.c:1931`.
-    let header = snapshot.header.into_header(&payloads, timestamp);
+    let header = snapshot
+        .header
+        .into_header(&snapshot.all_data_payloads, timestamp);
     reply(
         encode_float_out_boy_realtime_data_response_with_runtime(
-            &payloads,
+            &snapshot.all_data_payloads,
             header,
             snapshot.tail,
             snapshot.live_values,

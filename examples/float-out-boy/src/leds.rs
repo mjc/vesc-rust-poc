@@ -942,7 +942,7 @@ impl FloatOutBoyLedRenderer {
         self.rear.render_bar(rear_bar, fade, animation_time);
 
         let seed = crate::protocol::saturating_trunc_f32_to_u32(self.animation_start);
-        self.compose_transitions(config, input, previous, current_time, seed, fade);
+        self.compose_transitions(config, input, &previous, current_time, seed, fade);
         let blend = self.status_on_front_blend;
         if config.lifted.status_on_front && !blend.is_zero() {
             status_layers.brightness = self.front_brightness;
@@ -959,29 +959,28 @@ impl FloatOutBoyLedRenderer {
         &mut self,
         config: &FloatOutBoyLedsConfig,
         input: &FloatOutBoyLedUpdate,
-        previous: FloatOutBoyLedDynamics,
+        previous: &FloatOutBoyLedDynamics,
         current_time: f32,
         seed: u32,
         fade: Ratio,
     ) {
-        let current = self.dynamics;
-        let headlights_transitioning = current.headlights_state.is_transitioning();
+        let headlights_state = self.dynamics.headlights_state;
+        let headlights_split = self.dynamics.headlights_split;
+        let direction_forward = self.dynamics.direction_forward;
+        let direction_split = self.dynamics.direction_split;
+        let headlights_transitioning = headlights_state.is_transitioning();
         if headlights_transitioning || previous.headlights_state.is_transitioning() {
             let targets = if headlights_transitioning {
                 let should_be_on = input.run_state == crate::FloatOutBoyRunState::Running
                     && input.mode != crate::FloatOutBoyMode::Flywheel
                     && config.headlights_on;
-                select_front_rear_bars(*config, should_be_on, previous.direction_forward)
+                select_front_rear_bars_ref(config, should_be_on, previous.direction_forward)
             } else {
-                select_front_rear_bars(
-                    *config,
-                    current.headlights_state.is_on(),
-                    current.direction_forward,
-                )
+                select_front_rear_bars_ref(config, headlights_state.is_on(), direction_forward)
             };
             self.render_pair_transition(
                 config.headlights_transition,
-                current.headlights_split,
+                headlights_split,
                 seed,
                 fade,
                 targets,
@@ -991,18 +990,18 @@ impl FloatOutBoyLedRenderer {
                 self.animation_start = current_time;
             }
         }
-        if current.headlights_state.is_on()
+        if headlights_state.is_on()
             && !headlights_transitioning
-            && current.direction_split.to_bits() != previous.direction_split.to_bits()
+            && direction_split.to_bits() != previous.direction_split.to_bits()
         {
-            let targets = select_front_rear_bars(*config, true, !previous.direction_forward);
+            let targets = select_front_rear_bars_ref(config, true, !previous.direction_forward);
             let progress = if previous.direction_forward {
-                -current.direction_split
+                -direction_split
             } else {
-                current.direction_split
+                direction_split
             };
             self.render_pair_transition(config.direction_transition, progress, seed, fade, targets);
-            if current.direction_forward != previous.direction_forward {
+            if direction_forward != previous.direction_forward {
                 (self.front_bar, self.rear_bar) = targets;
                 self.animation_start = current_time;
             }
@@ -1686,6 +1685,14 @@ pub const fn select_front_rear_bars(
     headlights_on: bool,
     direction_forward: bool,
 ) -> (FloatOutBoyLedBarConfig, FloatOutBoyLedBarConfig) {
+    select_front_rear_bars_ref(&config, headlights_on, direction_forward)
+}
+
+const fn select_front_rear_bars_ref(
+    config: &FloatOutBoyLedsConfig,
+    headlights_on: bool,
+    direction_forward: bool,
+) -> (FloatOutBoyLedBarConfig, FloatOutBoyLedBarConfig) {
     match (headlights_on, direction_forward) {
         (false, _) => (config.front, config.rear),
         (true, true) => (config.headlights, config.taillights),
@@ -1706,7 +1713,14 @@ fn refloat_sattolo_shuffle(seed: u32, values: &mut [u8]) {
                 .unwrap_or_default(),
         )
         .unwrap_or_default();
-        values.swap(index, target);
+        if let (Some(&a), Some(&b)) = (values.get(index), values.get(target)) {
+            if let Some(slot) = values.get_mut(index) {
+                *slot = b;
+            }
+            if let Some(slot) = values.get_mut(target) {
+                *slot = a;
+            }
+        }
     }
 }
 
@@ -1776,25 +1790,23 @@ fn refloat_cosine_progress(time: f32) -> f32 {
 
 fn refloat_hue_to_pixel(hue: u8) -> FloatOutBoyLedPixel {
     let normalized = f32::from(hue) / 255.0 * 3.0;
-    let red = vescpkg_rs::remainder(normalized + 0.5, 3.0);
-    let green = vescpkg_rs::remainder(normalized + 2.5, 3.0);
-    let blue = vescpkg_rs::remainder(normalized + 1.5, 3.0);
-    let tweak = |channel: f32, exponent: f32| {
-        if channel < 1.0 {
+    let mut channels = [0_u8; 4];
+    for (out, (offset, exponent)) in channels
+        .iter_mut()
+        .zip([(0.5, 3.2), (2.5, 2.4), (1.5, 2.2)])
+    {
+        let channel = vescpkg_rs::remainder(normalized + offset, 3.0);
+        let tweaked = if channel < 1.0 {
             1.0 - pow_unit(1.0 - channel, exponent)
         } else if channel < 2.0 {
             1.0 + pow_unit(channel - 1.0, exponent)
         } else {
             0.0
-        }
-    };
-    let channel =
-        |value| crate::protocol::saturating_trunc_f32_to_u8(refloat_cosine_progress(value) * 255.0);
-    FloatOutBoyLedPixel::rgb(
-        channel(tweak(red, 3.2)),
-        channel(tweak(green, 2.4)),
-        channel(tweak(blue, 2.2)),
-    )
+        };
+        *out =
+            crate::protocol::saturating_trunc_f32_to_u8(refloat_cosine_progress(tweaked) * 255.0);
+    }
+    FloatOutBoyLedPixel { channels }
 }
 
 #[cfg(test)]

@@ -52,7 +52,7 @@ impl FloatOutBoyFlywheelConfig {
 }
 
 impl FloatOutBoyConfigEditor<'_> {
-    pub(crate) fn apply_flywheel_overrides(&mut self, config: FloatOutBoyFlywheelConfig) -> bool {
+    pub(crate) fn apply_flywheel_overrides(&mut self, config: FloatOutBoyFlywheelConfig) {
         let duty_speed_raw = i16::from(config.duty_speed_half_deg_s).saturating_mul(50);
         let raw_i16_writes = [
             (S::PITCH_TOLERANCE_FIELD.raw_field(), 20),
@@ -81,13 +81,12 @@ impl FloatOutBoyConfigEditor<'_> {
             (F::DARKRIDE_FIELD.raw_field(), 0),
             (F::REVERSESTOP_FIELD.raw_field(), 0),
         ];
-        let mut updated = self.apply_handtest_safety_overrides();
+        self.apply_handtest_safety_overrides();
         for (field, raw) in raw_i16_writes {
-            updated &= self.set_raw_i16(field, raw);
+            let _ = self.set_raw_i16(field, raw);
         }
         for (field, raw) in raw_u8_writes {
-            updated &= self.set_raw_u8(field, raw);
+            let _ = self.set_raw_u8(field, raw);
         }
-        updated
     }
 }

@@ -1349,7 +1349,7 @@ fn parking_brake_mode_field_decodes_known_and_rejects_unknown_values() {
 #[test]
 fn handtest_safety_overrides_encode_named_semantic_values() {
     let mut config = FloatOutBoyConfigImage::defaults();
-    assert!(config.editor().apply_handtest_safety_overrides());
+    config.editor().apply_handtest_safety_overrides();
 
     let balance = config.balance();
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.0);

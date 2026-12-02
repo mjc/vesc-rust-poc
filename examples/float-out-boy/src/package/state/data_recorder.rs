@@ -69,7 +69,6 @@ impl DataRecorderReplySnapshot {
             }
             Self::Header { count } => {
                 response[..HEADER_RESPONSE_LEN].copy_from_slice(&DATA_RECORD_HEADER_BYTES);
-                response[1] = FloatOutBoyAppDataCommand::DataRecordHeader.id();
                 response[2..6].copy_from_slice(&count.to_be_bytes());
                 Some(HEADER_RESPONSE_LEN)
             }
@@ -124,18 +123,25 @@ impl FloatOutBoyPackageState {
             | u8::from(ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected) << 1
             | u8::from(ride_state.run_state() == FloatOutBoyRunState::Running);
         let live_values = self.realtime_live_values();
-        let values = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.map(|item| {
-            vescpkg_rs::protocol_buffer::float16_auto_bits(realtime_value(
+        let ts = timestamp.as_ticks().to_be_bytes();
+        let mut sample = [0_u8; SAMPLE_SIZE];
+        sample[0] = ts[0];
+        sample[1] = ts[1];
+        sample[2] = ts[2];
+        sample[3] = ts[3];
+        sample[4] = flags;
+        for (target, item) in sample[5..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS)
+        {
+            *target = vescpkg_rs::protocol_buffer::float16_auto_bits(realtime_value(
                 &self.all_data_payloads,
                 item,
                 live_values,
             ))
-        });
-        let mut sample = [0; SAMPLE_SIZE];
-        sample[..4].copy_from_slice(&timestamp.as_ticks().to_be_bytes());
-        sample[4] = flags;
-        for (target, value) in sample[5..].chunks_exact_mut(2).zip(values) {
-            target.copy_from_slice(&value.to_be_bytes());
+            .to_be_bytes();
         }
         let _ = self.data_recorder.sample(sample);
     }
@@ -182,26 +188,13 @@ impl FloatOutBoyPackageState {
                 count: u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX),
             },
             vescpkg_rs::DataRecorderReply::Data(offset) => {
-                let mut sample_len = 0;
+                let mut sample_len = 0_usize;
                 let mut index = usize::try_from(offset).unwrap_or(usize::MAX);
-                while data_buffer
-                    .len()
-                    .checked_sub(sample_len)
-                    .is_some_and(|remaining| remaining >= SAMPLE_SIZE)
-                {
-                    let Some(end) = sample_len.checked_add(SAMPLE_SIZE) else {
-                        break;
-                    };
-                    let Some(target) = data_buffer.get_mut(sample_len..end) else {
-                        break;
-                    };
-                    let Ok(target) = <&mut [u8; SAMPLE_SIZE]>::try_from(target) else {
-                        break;
-                    };
+                for target in data_buffer.as_chunks_mut::<SAMPLE_SIZE>().0 {
                     if !self.data_recorder.records().read_into(index, target) {
                         break;
                     }
-                    sample_len = end;
+                    sample_len = sample_len.saturating_add(SAMPLE_SIZE);
                     index = index.saturating_add(1);
                 }
                 if self.data_recorder.records().is_empty() {
@@ -234,6 +227,7 @@ impl FloatOutBoyPackageState {
 const fn build_data_record_header() -> [u8; HEADER_RESPONSE_LEN] {
     let mut bytes = [0; HEADER_RESPONSE_LEN];
     bytes[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    bytes[1] = FloatOutBoyAppDataCommand::DataRecordHeader.id();
     let (bytes, _) = write_counted_item_ids(bytes, 6, &FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
     bytes
 }

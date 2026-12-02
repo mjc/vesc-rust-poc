@@ -463,6 +463,30 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         Some(u16::from_be_bytes(*bytes))
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(crate) fn read_scaled_be16_pow10(&self, packed: u16) -> f32 {
+        const POW10: [f32; 7] = [1.0, 10.0, 100.0, 1_000.0, 10_000.0, 1.0, 1_000.0];
+        let offset = usize::from(packed >> 3);
+        let code = usize::from(packed & 7);
+        let Some(end) = offset.checked_add(2) else {
+            return 0.0;
+        };
+        let Some(raw) = self
+            .0
+            .get(offset..end)
+            .and_then(|s| <&[u8; 2]>::try_from(s).ok())
+        else {
+            return 0.0;
+        };
+        let scalar = if code >= 5 {
+            f32::from(u16::from_be_bytes(*raw))
+        } else {
+            f32::from(i16::from_be_bytes(*raw))
+        };
+        let scale = POW10.get(code).copied().unwrap_or(1.0);
+        scalar / scale
+    }
+
     /// Edit this config image in place.
     pub fn editor(&mut self) -> CustomConfigEditor<'_, LEN> {
         CustomConfigEditor(&mut self.0)
@@ -596,7 +620,7 @@ const fn generated_offset<const LEN: usize>(offset: usize, width: usize) -> Cust
 /// Generated custom-config millisecond-duration field descriptor.
 ///
 macro_rules! unsigned_u16_config_field {
-    ($name:ident, $doc:literal, $ty:ty, |$raw:ident| $decode:expr, |$val:ident| $encode:expr) => {
+    ($name:ident, $doc:literal, $ty:ty, $scale_code:expr, |$raw:ident| $decode:expr, |$scalar:ident| $decode_f32:expr, |$val:ident| $encode:expr) => {
         #[doc = $doc]
         ///
         /// C map: Float Out Boy decodes generated unsigned 16-bit values in big-endian
@@ -624,6 +648,22 @@ macro_rules! unsigned_u16_config_field {
                 image.be_u16_at(self.0.get()).map(|$raw| $decode)
             }
 
+            #[doc(hidden)]
+            #[must_use]
+            #[allow(
+                clippy::inline_always,
+                reason = "constant-fold field descriptor dispatch so calls lower directly to read_scaled_be16_pow10"
+            )]
+            #[inline(always)]
+            pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> $ty {
+                let $scalar = if self.0.0 < 8_191 {
+                    image.read_scaled_be16_pow10((self.0.0 << 3) | $scale_code)
+                } else {
+                    0.0
+                };
+                $decode_f32
+            }
+
             /// Encode a semantic value into this generated unsigned 16-bit field.
             pub fn write<const LEN: usize>(
                 self,
@@ -640,7 +680,9 @@ unsigned_u16_config_field!(
     CustomConfigDurationField,
     "Generated custom-config duration field descriptor.",
     crate::VescSeconds,
+    6,
     |value| crate::VescSeconds::from_seconds(f32::from(value) / 1000.0),
+    |seconds| crate::VescSeconds::from_seconds(seconds),
     |duration| finite_rounded_u16(duration.as_seconds() * 1000.0)
 );
 
@@ -648,7 +690,9 @@ unsigned_u16_config_field!(
     CustomConfigVoltageField,
     "Generated custom-config voltage field descriptor.",
     crate::units::Voltage,
+    6,
     |value| crate::units::Voltage::from_volts(f32::from(value) / 1000.0),
+    |volts| crate::units::Voltage::from_volts(volts),
     |voltage| finite_rounded_u16(voltage.as_volts() * 1000.0)
 );
 
@@ -656,9 +700,11 @@ unsigned_u16_config_field!(
     CustomConfigElectricalSpeedField,
     "Generated custom-config electrical-speed field descriptor.",
     super::motion::ElectricalSpeed,
+    5,
     |value| super::motion::ElectricalSpeed::new(crate::units::Rpm::from_revolutions_per_minute(
         f32::from(value)
     )),
+    |rpm| super::motion::ElectricalSpeed::new(crate::units::Rpm::from_revolutions_per_minute(rpm)),
     |speed| finite_u16(speed.rpm().as_revolutions_per_minute())
 );
 
@@ -666,7 +712,9 @@ unsigned_u16_config_field!(
     CustomConfigSampleRateField,
     "Generated custom-config sample-rate field descriptor.",
     crate::SampleRate,
+    5,
     |value| crate::SampleRate::from_hertz(f32::from(value)),
+    |hz| crate::SampleRate::from_hertz(hz),
     |sample_rate| finite_u16(sample_rate.as_hertz())
 );
 
@@ -692,6 +740,13 @@ impl CustomConfigFlagField {
     #[must_use]
     pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<bool> {
         self.read_bytes(&image.0)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> bool {
+        self.read_bytes(&image.0).unwrap_or(false)
     }
 
     /// Read the field directly from raw serialized bytes.
@@ -734,6 +789,13 @@ impl CustomConfigWireByteField {
         self.read_bytes(&image.0)
     }
 
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> WireByte {
+        self.read_bytes(&image.0).unwrap_or_default()
+    }
+
     /// Read the field directly from raw serialized bytes.
     #[must_use]
     pub fn read_bytes(self, bytes: &[u8]) -> Option<WireByte> {
@@ -774,6 +836,16 @@ impl<T> CustomConfigEnumField<T> {
         T: From<u8>,
     {
         image.0.get(self.0.get()).copied().map(T::from)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> T
+    where
+        T: From<u8> + Default,
+    {
+        self.read(image).unwrap_or_default()
     }
 
     /// Encode the Rust enum into its generated one-byte field.
@@ -819,8 +891,29 @@ pub trait CustomConfigScaledValue: private::Sealed + Sized {
     /// Decode a scaled wire value into this semantic type, rejecting invalid values.
     fn decode_scaled(value: f32) -> Option<Self>;
 
+    /// Decode a scaled wire value into this semantic type, falling back to its default.
+    #[doc(hidden)]
+    #[must_use]
+    fn decode_scaled_or_default(value: f32) -> Self
+    where
+        Self: Default,
+    {
+        Self::decode_scaled(value).unwrap_or_default()
+    }
+
     /// Return the unscaled scalar before multiplying by the field scale factor.
     fn encode_scaled(self) -> f32;
+}
+
+const fn pow10_scale_index(scale: f32) -> Option<u16> {
+    match scale.to_bits() {
+        x if x == 1.0_f32.to_bits() => Some(0),
+        x if x == 10.0_f32.to_bits() => Some(1),
+        x if x == 100.0_f32.to_bits() => Some(2),
+        x if x == 1_000.0_f32.to_bits() => Some(3),
+        x if x == 10_000.0_f32.to_bits() => Some(4),
+        _ => None,
+    }
 }
 
 /// Generated scaled signed 16-bit custom-config field descriptor.
@@ -891,6 +984,27 @@ impl<T> CustomConfigScaledField<T> {
     {
         read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale)
             .and_then(T::decode_scaled)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "constant-fold field descriptor dispatch so calls lower directly to read_scaled_i16_pow10"
+    )]
+    #[inline(always)]
+    pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> T
+    where
+        T: CustomConfigScaledValue + Default,
+    {
+        let value = if let (Some(scale_idx), true) =
+            (pow10_scale_index(self.scale), self.offset.0 < 8_191)
+        {
+            image.read_scaled_be16_pow10((self.offset.0 << 3) | scale_idx)
+        } else {
+            read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale).unwrap_or(0.0)
+        };
+        T::decode_scaled_or_default(value)
     }
 
     /// Encode a semantic value into its generated scaled field.
@@ -1059,7 +1173,7 @@ macro_rules! generated_custom_config_view {
 
                 $(#[$field_attribute])*
                 $visibility fn $getter(self) -> $value_type {
-                    let value = Self::$field.read(self.0).unwrap_or_default();
+                    let value = Self::$field.__read_or_default(self.0);
                     $(let value = ($map)(value);)?
                     value
                 }
@@ -1091,7 +1205,7 @@ macro_rules! generated_custom_config_image_fields {
 
             $(#[$field_attribute])*
             $visibility fn $getter(&self) -> $value_type {
-                let value = Self::$field.read(self).unwrap_or_default();
+                let value = Self::$field.__read_or_default(self);
                 $(let value = ($map)(value);)?
                 value
             }
@@ -1113,6 +1227,27 @@ macro_rules! impl_scaled_config_value {
             }
         }
     )*};
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn decode_ratio_or_zero(value: f32) -> crate::Ratio {
+    crate::Ratio::from_ratio(value).unwrap_or(crate::Ratio::ZERO)
+}
+
+impl private::Sealed for crate::Ratio {}
+
+impl CustomConfigScaledValue for crate::Ratio {
+    fn decode_scaled(value: f32) -> Option<Self> {
+        Self::from_ratio(value).ok()
+    }
+
+    fn decode_scaled_or_default(value: f32) -> Self {
+        decode_ratio_or_zero(value)
+    }
+
+    fn encode_scaled(self) -> f32 {
+        self.as_ratio()
+    }
 }
 
 impl_scaled_config_value! {
@@ -1140,7 +1275,6 @@ impl_scaled_config_value! {
         Self::as_amps_per_degree_per_tick
     );
     crate::PidScale => (|value| Some(Self::new(value)), Self::value);
-    crate::Ratio => (|value| Self::from_ratio(value).ok(), Self::as_ratio);
 }
 
 impl<const LEN: usize, T: CustomConfigScaledValue> CustomConfigWritableField<LEN>

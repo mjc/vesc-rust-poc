@@ -19,6 +19,7 @@ pub type FloatOutBoyRealtimeSelectedResponse =
 const MASK1_EXTRA_FLAGS: u32 = 1 << 0;
 const MASK1_STATE_FLAGS: u32 = 1 << 1;
 const MASK1_BATTERY_SOC: u32 = 1 << 14;
+const MASK1_CONTROL_FREQUENCY: u32 = 1 << 30;
 const MASK2_ODOMETER: u32 = 1 << 0;
 const MASK2_GNSS_LAT: u32 = 1 << 9;
 const MASK2_GNSS_LON: u32 = 1 << 10;
@@ -26,6 +27,40 @@ const MASK2_GNSS_LAST_UPDATE: u32 = 1 << 14;
 
 const fn has_bit(mask: u32, bit: u32) -> bool {
     mask & bit != 0
+}
+
+fn append_masked_items(
+    packet: &mut FloatOutBoyRealtimeSelectedResponse,
+    mask: u32,
+    start_shift: u32,
+    items: &[FloatOutBoyRealtimeDataItem],
+    precision: FloatOutBoyRealtimePrecision,
+    payloads: &FloatOutBoyAllDataPayloads,
+    live: FloatOutBoyRealtimeLiveValues,
+) {
+    let mut bit = 1_u32.wrapping_shl(start_shift);
+    for &item in items {
+        if has_bit(mask, bit) {
+            precision.push(packet, realtime_value(payloads, item, live));
+        }
+        bit = bit.wrapping_shl(1);
+    }
+}
+
+fn append_masked_values(
+    packet: &mut FloatOutBoyRealtimeSelectedResponse,
+    mask: u32,
+    start_shift: u32,
+    values: &[f32],
+    precision: FloatOutBoyRealtimePrecision,
+) {
+    let mut bit = 1_u32.wrapping_shl(start_shift);
+    for &value in values {
+        if has_bit(mask, bit) {
+            precision.push(packet, value);
+        }
+        bit = bit.wrapping_shl(1);
+    }
 }
 
 /// Encode one cutoff command 33 response.
@@ -76,24 +111,45 @@ fn append_mask1(
     if has_bit(mask, MASK1_STATE_FLAGS) {
         packet.push_u32(header.state_flags_compat());
     }
-    for (_, item) in (6..14)
-        .map(|shift| 1_u32.wrapping_shl(shift))
-        .zip(FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[3..11].iter().copied())
-        .filter(|(bit, _)| has_bit(mask, *bit))
-    {
-        precision.push(packet, realtime_value(payloads, item, live));
-    }
+    append_masked_items(
+        packet,
+        mask,
+        6,
+        &FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[3..11],
+        precision,
+        payloads,
+        live,
+    );
     if has_bit(mask, MASK1_BATTERY_SOC) {
         precision.push(packet, payloads.battery_level().as_fraction());
     }
-    let after_soc = FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[11..]
-        .iter()
-        .chain(FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS[..7].iter())
-        .copied()
-        .chain([FloatOutBoyRealtimeDataItem::ControlFrequency]);
-    let bits = (15..31).map(|shift| 1_u32.wrapping_shl(shift));
-    for (_, item) in bits.zip(after_soc).filter(|(bit, _)| has_bit(mask, *bit)) {
-        precision.push(packet, realtime_value(payloads, item, live));
+    append_masked_items(
+        packet,
+        mask,
+        15,
+        &FLOAT_OUT_BOY_REALTIME_DATA_ITEMS[11..],
+        precision,
+        payloads,
+        live,
+    );
+    append_masked_items(
+        packet,
+        mask,
+        23,
+        &FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS[..7],
+        precision,
+        payloads,
+        live,
+    );
+    if has_bit(mask, MASK1_CONTROL_FREQUENCY) {
+        precision.push(
+            packet,
+            realtime_value(
+                payloads,
+                FloatOutBoyRealtimeDataItem::ControlFrequency,
+                live,
+            ),
+        );
     }
 }
 
@@ -109,9 +165,11 @@ fn append_mask2(
             payloads.odometer().as_meters(),
         ));
     }
-    let bits = (1..9).map(|shift| 1_u32.wrapping_shl(shift));
-    for (_, value) in bits
-        .zip([
+    append_masked_values(
+        packet,
+        mask,
+        1,
+        &[
             payloads.distance_abs().distance().as_meters(),
             payloads.charging_voltage().voltage().as_volts(),
             payloads.charging_current().current().as_amps(),
@@ -122,11 +180,9 @@ fn append_mask2(
             payloads
                 .foc_id_current()
                 .map_or(0.0, |current| current.current().as_amps()),
-        ])
-        .filter(|(bit, _)| has_bit(mask, *bit))
-    {
-        precision.push(packet, value);
-    }
+        ],
+        precision,
+    );
     let Some(gnss) = gnss else { return };
     if has_bit(mask, MASK2_GNSS_LAT) {
         packet.extend(&gnss.latitude().latitude().as_degrees().to_be_bytes());
@@ -134,17 +190,17 @@ fn append_mask2(
     if has_bit(mask, MASK2_GNSS_LON) {
         packet.extend(&gnss.longitude().longitude().as_degrees().to_be_bytes());
     }
-    let bits = (11..14).map(|shift| 1_u32.wrapping_shl(shift));
-    for (_, value) in bits
-        .zip([
+    append_masked_values(
+        packet,
+        mask,
+        11,
+        &[
             gnss.altitude().altitude().as_meters(),
             gnss.speed().speed().as_kilometers_per_hour(),
             gnss.hdop().as_unitless(),
-        ])
-        .filter(|(bit, _)| has_bit(mask, *bit))
-    {
-        precision.push(packet, value);
-    }
+        ],
+        precision,
+    );
     if has_bit(mask, MASK2_GNSS_LAST_UPDATE) {
         packet.push_u32(gnss.last_update().as_ticks());
     }
