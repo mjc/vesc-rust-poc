@@ -311,23 +311,62 @@ fn descriptor_property<'a>(
     kind: &str,
     property: &str,
 ) -> io::Result<Option<&'a str>> {
-    let mut values = descriptor
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(declaration, _)| {
-            declaration
-                .split_whitespace()
-                .eq(["property", kind, property])
-        })
-        .map(|(_, value)| value.trim());
-    let value = values.next();
-    if values.next().is_some() {
+    let mut lines = descriptor.lines();
+    let property_value = |line: &'a str| {
+        let (declaration, value) = line.split_once(':')?;
+        declaration
+            .split_whitespace()
+            .eq(["property", kind, property])
+            .then_some(value.trim())
+    };
+    let Some(value) = lines.find_map(property_value) else {
+        return Ok(None);
+    };
+    let following_code = next_descriptor_code(lines.clone());
+    if lines.find_map(property_value).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("pkgdesc.qml declares {property} more than once"),
         ));
     }
-    Ok(value)
+    let following_word = following_code
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .next()
+        .unwrap_or_default();
+    if following_code.starts_with([
+        '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', '!', '?', '.', '(', '[', ',', '`',
+    ]) || ["in", "instanceof"].contains(&following_word)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("pkgdesc.qml requires a literal for {property}, found a multiline expression"),
+        ));
+    }
+    Ok(Some(value))
+}
+
+fn next_descriptor_code(lines: std::str::Lines<'_>) -> &str {
+    let mut in_block_comment = false;
+    for line in lines {
+        let mut code = line.trim_start();
+        loop {
+            if in_block_comment {
+                let Some((_, rest)) = code.split_once("*/") else {
+                    break;
+                };
+                code = rest.trim_start();
+                in_block_comment = false;
+            } else if let Some(rest) = code.strip_prefix("/*") {
+                code = rest;
+                in_block_comment = true;
+            } else if code.is_empty() || code.starts_with("//") {
+                break;
+            } else {
+                return code;
+            }
+        }
+    }
+    ""
 }
 
 fn strip_literal_suffix(value: &str) -> &str {
@@ -756,6 +795,52 @@ mod tests {
         assert!(strings(r#""a" + "b""#).is_err());
         assert!(strings(r#""a"b""#).is_err());
         assert!(bools("false || true").is_err());
+    }
+
+    #[test]
+    fn descriptor_string_property_rejects_multiline_concatenation() {
+        let descriptor = "property string pkgOutput: \"first.vescpkg\"\n    + \".suffix\"";
+        let error = super::descriptor_string_property(descriptor, "pkgOutput")
+            .expect_err("reject multiline concatenation");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn descriptor_bool_property_rejects_multiline_expression() {
+        let descriptor = "property bool pkgQmlIsFullscreen: false\n    || true";
+        let error = super::descriptor_bool_property(descriptor, "pkgQmlIsFullscreen")
+            .expect_err("reject multiline boolean expression");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn descriptor_property_checks_for_continuations_after_comments() {
+        let descriptor = "property bool pkgQmlIsFullscreen: false // explanation\n\n\
+                          // still a comment\n/* ignored\n   */ ? true : false";
+        let error = super::descriptor_bool_property(descriptor, "pkgQmlIsFullscreen")
+            .expect_err("reject ternary expression after comments");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn descriptor_property_accepts_qml_siblings_after_comments() {
+        for sibling in [
+            "property string pkgName: \"Name\"",
+            "Item {",
+            "id: descriptor",
+            "}",
+            "Component.onCompleted: setup()",
+            "",
+        ] {
+            let descriptor = format!(
+                "property string pkgOutput: \"first.vescpkg\"\n\n\
+                 // + is part of this comment\n/* another\n   comment */\n{sibling}"
+            );
+            assert_eq!(
+                super::descriptor_string_property(&descriptor, "pkgOutput").unwrap(),
+                "first.vescpkg"
+            );
+        }
     }
 
     #[test]
