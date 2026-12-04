@@ -40,6 +40,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | Command | Classification | What it does |
 | --- | --- | --- |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
+| `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
@@ -72,6 +73,27 @@ The build consumes Cargo metadata and compiler-artifact JSON, links a single
 binary or static-library payload, rejects unsupported absolute data
 relocations, flattens the ARM ELF, stages the complete `package/` asset tree,
 and validates the assembled archive. It writes only Cargo target output.
+
+To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:
+
+```console
+cargo run -p cargo-vescpkg -- package-pack pkgdesc.qml
+```
+
+Declare `pkgName` and, unless you pass `--output <path>` (`-o`), `pkgOutput`.
+The optional `pkgDescriptionMd`, `pkgLisp`, and `pkgQml` properties default to
+empty strings. The archive needs a Lisp or QML payload. `pkgQmlIsFullscreen`
+defaults to `false`.
+
+Put each property on its own line. Use double-quoted strings without escape
+sequences and the literals `true` or `false` for booleans. A trailing semicolon
+and a `//` line comment are allowed.
+
+Descriptor asset and output paths are relative to the directory containing
+`pkgdesc.qml`. Lisp imports are searched first beside the Lisp source and then
+beside `pkgdesc.qml`. These paths must resolve within the package directory.
+An explicit output path can point elsewhere. Either form of output must be
+separate from the descriptor and every asset used to build the archive.
 
 ## Read-only device queries
 
