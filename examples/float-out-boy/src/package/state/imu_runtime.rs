@@ -14,9 +14,7 @@ use super::{
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{
-    AngleDegrees, BatteryCellCount, Resistance, Temperature, VescSeconds, Voltage,
-};
+use vescpkg_rs::prelude::{AngleDegrees, BatteryCellCount, Temperature, VescSeconds, Voltage};
 
 fn pack_voltage_threshold(
     configured: Voltage,
@@ -713,6 +711,12 @@ impl ProtectiveDecision {
     }
 }
 
+fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current) -> bool {
+    // Preserve upstream C operation order (`(v_diff * 20.0f / current) > 1.0f`)
+    // rather than multiplying current by inexact `0.05_f32` ohms.
+    voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
+}
+
 fn select_voltage_or_temp_decision(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
@@ -790,7 +794,7 @@ fn select_voltage_or_temp_decision(
             .abs();
         let tiltback = voltage_delta > Voltage::from_volts(2.0)
             || motor_current < Current::from_amps(5.0)
-            || voltage_delta > motor_current * Resistance::from_ohms(0.05)
+            || exceeds_low_voltage_sag_ratio(voltage_delta, motor_current)
             || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
         return Some(ProtectiveDecision::fixed_pushback(
             FloatOutBoySetpointAdjustment::PushbackLowVoltage,
@@ -1138,4 +1142,23 @@ pub(super) fn refresh(
         beep_reason,
     );
     phase.ready_flywheel_stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exceeds_low_voltage_sag_ratio;
+    use vescpkg_rs::prelude::{Current, Voltage};
+
+    #[test]
+    fn low_voltage_sag_ratio_preserves_f32_division_rounding_at_threshold() {
+        let current = Current::from_amps(37.705_772);
+        assert!(!exceeds_low_voltage_sag_ratio(
+            Voltage::from_volts(1.885_288_7),
+            current
+        ));
+        assert!(exceeds_low_voltage_sag_ratio(
+            Voltage::from_volts(1.885_289),
+            current
+        ));
+    }
 }

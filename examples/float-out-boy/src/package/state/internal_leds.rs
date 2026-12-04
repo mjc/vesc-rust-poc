@@ -77,6 +77,17 @@ pub(super) struct FloatOutBoyInternalLedRuntime {
     confirmation_cooldown: ConfirmationCooldown,
 }
 
+impl FloatOutBoyInternalLedRuntime {
+    fn start_confirmation(&mut self, timestamp: TimestampTicks) {
+        if self.confirmation_cooldown.can_trigger(timestamp) {
+            self.confirmation_cooldown =
+                ConfirmationCooldown::Active(WrappingTimer::started_at(timestamp));
+            self.renderer
+                .force_confirmation(timestamp.as_vesc_seconds().as_seconds());
+        }
+    }
+}
+
 impl FloatOutBoyPackageState {
     fn internal_leds_ref(&self) -> Option<&FloatOutBoyInternalLedRuntime> {
         self.internal_leds.as_deref()
@@ -147,13 +158,8 @@ impl FloatOutBoyPackageState {
             }
             return;
         }
-        let current_time = system_time_ticks.as_vesc_seconds().as_seconds();
         if let Some(runtime) = self.internal_leds_mut() {
-            runtime.renderer.start_confirmation(current_time);
-            if runtime.confirmation_cooldown.can_trigger(system_time_ticks) {
-                runtime.confirmation_cooldown =
-                    ConfirmationCooldown::Active(WrappingTimer::started_at(system_time_ticks));
-            }
+            runtime.start_confirmation(system_time_ticks);
         }
     }
 
@@ -383,13 +389,7 @@ impl FloatOutBoyInternalLedTick {
             if !self.retry_refresh
                 && let Some(timestamp) = self.confirmation.take()
             {
-                runtime
-                    .renderer
-                    .start_confirmation(timestamp.as_vesc_seconds().as_seconds());
-                if runtime.confirmation_cooldown.can_trigger(timestamp) {
-                    runtime.confirmation_cooldown =
-                        ConfirmationCooldown::Active(WrappingTimer::started_at(timestamp));
-                }
+                runtime.start_confirmation(timestamp);
             }
             let ride_state = self.ride_state;
             let frame = FloatOutBoyLedUpdate {

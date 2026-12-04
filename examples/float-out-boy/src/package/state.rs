@@ -79,19 +79,18 @@ pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;
+use konami::FloatOutBoyKonami;
+use lcm::LcmState;
 pub(in crate::package) use lcm::{
     LcmPollTelemetrySnapshot, encode_lcm_battery_response, encode_lights_control_response,
 };
+use motor_kinematics::MotorKinematicsTracker;
+pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
 pub(in crate::package) use packet_response::{
     AllDataQueryPlan, RealtimeTelemetrySnapshot, RuntimeAllDataTelemetrySnapshot,
     prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
     reply_realtime_data, reply_realtime_data_ids, reply_realtime_selected,
 };
-type InternalLedConfirmationCooldown = internal_leds::ConfirmationCooldown;
-use konami::FloatOutBoyKonami;
-use lcm::LcmState;
-use motor_kinematics::MotorKinematicsTracker;
-pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
 pub(in crate::package) use remote_control::ControllerInputSnapshot;
 #[cfg(test)]
 pub(in crate::package) use remote_control::ControllerInputSource;
@@ -299,7 +298,7 @@ pub struct FloatOutBoyPackageState {
     internal_leds: Option<internal_leds::RuntimeAllocation>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
-    internal_led_confirmation_cooldown: Option<InternalLedConfirmationCooldown>,
+    internal_led_confirmation_cooldown: Option<internal_leds::ConfirmationCooldown>,
     internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
     internal_led_tick: Option<bool>,
     diagnostics: TestDiagnostics,

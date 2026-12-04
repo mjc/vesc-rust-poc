@@ -1024,6 +1024,10 @@ impl FloatOutBoyLedRenderer {
         }
     }
 
+    pub(crate) fn force_confirmation(&mut self, current_time: f32) {
+        self.confirmation_start = current_time;
+    }
+
     #[cfg(test)]
     pub(crate) fn confirmation_start_for_test(&self) -> f32 {
         self.confirmation_start

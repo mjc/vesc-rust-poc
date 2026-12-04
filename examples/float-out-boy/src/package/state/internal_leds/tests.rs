@@ -258,3 +258,54 @@ fn detached_tick_retains_dma_owner_when_teardown_fails() {
     assert_eq!(teardown_calls, 1);
     assert!(!dropped.get());
 }
+
+#[test]
+fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_rollover() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+
+    // Exact 0.8 s boundary (8_000 ticks) stays blocked; 8_001 ticks triggers.
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(4_000));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(12_000));
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.4));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(12_001));
+    assert_eq!(
+        state.internal_led_confirmation_start_for_test(),
+        Some(1.200_1)
+    );
+
+    // High uptime where f32 subtraction rounds <= 0.8 s still triggers via unified gate.
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_000_000));
+    let expected_high_uptime = TimestampTicks::from_ticks(100_008_001)
+        .as_vesc_seconds()
+        .as_seconds();
+    let tick = state.prepare_internal_led_tick();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_008_001));
+    state.finish_internal_led_tick(tick);
+    assert_eq!(
+        state.internal_led_confirmation_start_for_test(),
+        Some(expected_high_uptime)
+    );
+
+    // Rollover across u32::MAX honors the 8_000-tick cooldown cleanly.
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_020_000));
+    let pre_wrap = TimestampTicks::from_ticks(u32::MAX - 2_000);
+    state.start_internal_led_confirmation(pre_wrap);
+    let mut tick = state.prepare_internal_led_tick();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(5_999));
+    assert!(state.internal_led_confirmation_pending.is_none());
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(6_000));
+    assert_eq!(
+        state.internal_led_confirmation_pending,
+        Some(TimestampTicks::from_ticks(6_000))
+    );
+    tick.run(firmware.telemetry(), 0.6, |_| {});
+    state.finish_internal_led_tick(tick);
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
+}
