@@ -151,7 +151,7 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     edit_config(&mut state, |config| {
         assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
     });
-    state.upside_down_flags.enabled = true;
+    state.darkride.enable_for_test();
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,

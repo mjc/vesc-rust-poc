@@ -17,24 +17,6 @@ pub(super) const REMOTE_SETPOINT_FAULT_ANGLE: AngleDegrees = AngleDegrees::from_
 // C map: moving switch-fault suppression roll limit at `third_party/float-out-boy/src/main.c:393-397`.
 pub(super) const MOVING_FAULT_ROLL: AngleDegrees = AngleDegrees::from_degrees(40.0);
 
-pub(super) mod darkride {
-    use super::{AngleDegrees, Rpm, VescSeconds};
-
-    // C map: darkride high-ERPM and roll faults at
-    // `third_party/float-out-boy/src/main.c:361-390,484-489`.
-    pub(in crate::package::state) const TIMED_HIGH_ERPM: Rpm =
-        Rpm::from_revolutions_per_minute(1000.0);
-    pub(in crate::package::state) const TIMED_HIGH_DELAY: VescSeconds =
-        VescSeconds::from_seconds(0.1);
-    pub(in crate::package::state) const HIGH_ERPM: Rpm = Rpm::from_revolutions_per_minute(2000.0);
-    pub(in crate::package::state) const LOW_ERPM: Rpm = Rpm::from_revolutions_per_minute(300.0);
-    pub(in crate::package::state) const LOW_DELAY: VescSeconds = VescSeconds::from_seconds(0.5);
-    pub(in crate::package::state) const ROLL_LOWER: AngleDegrees =
-        AngleDegrees::from_degrees(100.0);
-    pub(in crate::package::state) const ROLL_UPPER: AngleDegrees =
-        AngleDegrees::from_degrees(135.0);
-}
-
 pub(super) mod push_start {
     use super::{AngleDegrees, Rpm};
 

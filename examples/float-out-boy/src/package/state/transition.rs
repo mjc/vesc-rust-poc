@@ -10,62 +10,6 @@ use crate::protocol::{
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 
-/// Ordered stop event selected from the upstream fault checks.
-///
-/// Source map: each event mirrors a `state_stop` branch in
-/// `third_party/float-out-boy/src/main.c:357-509`; the resulting state write happens
-/// in `third_party/float-out-boy/src/state.c:29-33`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FloatOutBoyStopEvent {
-    FlywheelFootpad,
-    ReverseStopNoFootpads,
-    ReverseStopTimer,
-    FullSwitch,
-    QuickStop,
-    HalfSwitch,
-    DarkrideHighErpm,
-    DarkrideLowErpm,
-    DarkrideCanEngage,
-    Roll,
-    Pitch,
-    DarkrideRoll,
-}
-
-impl FloatOutBoyStopEvent {
-    #[inline]
-    #[must_use]
-    pub(crate) const fn stop_condition(self) -> FloatOutBoyStopCondition {
-        // C map: `state_stop` chooses the stored stop condition from the
-        // active fault branch at `third_party/float-out-boy/src/state.c:29-33`.
-        match self {
-            Self::FlywheelFootpad | Self::HalfSwitch | Self::DarkrideCanEngage => {
-                FloatOutBoyStopCondition::SwitchHalf
-            }
-            Self::ReverseStopNoFootpads | Self::FullSwitch => FloatOutBoyStopCondition::SwitchFull,
-            Self::ReverseStopTimer | Self::DarkrideHighErpm | Self::DarkrideLowErpm => {
-                FloatOutBoyStopCondition::ReverseStop
-            }
-            Self::QuickStop => FloatOutBoyStopCondition::QuickStop,
-            Self::Roll | Self::DarkrideRoll => FloatOutBoyStopCondition::Roll,
-            Self::Pitch => FloatOutBoyStopCondition::Pitch,
-        }
-    }
-}
-
-/// Pick the first active stop event in the call-site order.
-///
-/// Source map: upstream returns immediately from `check_faults` after each
-/// `state_stop` at `third_party/float-out-boy/src/main.c:357-509`.
-#[cfg(test)]
-#[inline]
-pub(crate) fn float_out_boy_first_stop_event(
-    events: &[(FloatOutBoyStopEvent, bool)],
-) -> Option<FloatOutBoyStopEvent> {
-    events
-        .iter()
-        .find_map(|(event, active)| active.then_some(*event))
-}
-
 /// Inputs needed to mirror Float Out Boy's state-transition writes.
 ///
 /// Source map: upstream combines `check_faults`, READY engage, flywheel abort,
@@ -78,7 +22,7 @@ pub(crate) struct FloatOutBoyStateTransitionInput {
     pub(crate) ready_flywheel_stop: bool,
     pub(crate) state_engage: bool,
     pub(crate) traction_loss_detected: bool,
-    pub(crate) stop_event: Option<FloatOutBoyStopEvent>,
+    pub(crate) stop_condition: Option<FloatOutBoyStopCondition>,
 }
 
 /// Output state plus the timer-routing decisions owned by the caller.
@@ -121,10 +65,10 @@ pub(crate) fn float_out_boy_state_transition(
         .with_wheelslip(rolling_wheelslip);
     // C map: stop checks win over READY engagement at
     // `third_party/float-out-boy/src/main.c:357-509,957-1067`.
-    let (state_stopped, state_engaged) = if let Some(event) = input.stop_event {
+    let (state_stopped, state_engaged) = if let Some(condition) = input.stop_condition {
         ride_state = ride_state
             .with_run_state(FloatOutBoyRunState::Ready)
-            .with_stop_condition(event.stop_condition())
+            .with_stop_condition(condition)
             .with_wheelslip(FloatOutBoyWheelSlipState::None);
         (true, false)
     } else if input.state_engage {
