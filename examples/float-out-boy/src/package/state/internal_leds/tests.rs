@@ -280,6 +280,13 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
         Some(1.200_1)
     );
 
+    // Stale timestamps behind the active epoch are rejected without rewinding confirmation start.
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(11_999));
+    assert_eq!(
+        state.internal_led_confirmation_start_for_test(),
+        Some(1.200_1)
+    );
+
     // High uptime where f32 subtraction rounds <= 0.8 s still triggers via unified gate.
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_000_000));
     let expected_high_uptime = TimestampTicks::from_ticks(100_008_001)
@@ -293,8 +300,8 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
         Some(expected_high_uptime)
     );
 
-    // Rollover across u32::MAX honors the 8_000-tick cooldown cleanly.
-    state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_020_000));
+    // Rollover across u32::MAX honors the 8_000-tick cooldown cleanly and rejects pre-wrap stale ticks.
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(2_150_000_000));
     let pre_wrap = TimestampTicks::from_ticks(u32::MAX - 2_000);
     state.start_internal_led_confirmation(pre_wrap);
     let mut tick = state.prepare_internal_led_tick();
@@ -307,5 +314,7 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
     );
     tick.run(firmware.telemetry(), 0.6, |_| {});
     state.finish_internal_led_tick(tick);
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(u32::MAX - 10));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
 }

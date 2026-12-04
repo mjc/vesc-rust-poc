@@ -21,6 +21,8 @@ use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::VescSeconds;
 
 const CONFIRMATION_COOLDOWN: VescSeconds = VescSeconds::from_seconds(0.8);
+// Half the wrapping u32 tick span so out-of-order timestamps cannot masquerade as elapsed time.
+const MAX_FORWARD_CONFIRMATION_TICKS: u32 = 0x7FFF_FFFF;
 
 #[cfg(not(target_arch = "arm"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +65,10 @@ impl ConfirmationCooldown {
     fn can_trigger(self, now: TimestampTicks) -> bool {
         match self {
             Self::Ready => true,
-            Self::Active(timer) => timer.older_than(now, CONFIRMATION_COOLDOWN),
+            Self::Active(timer) => {
+                timer.older_than(now, CONFIRMATION_COOLDOWN)
+                    && timer.elapsed(now).as_ticks() <= MAX_FORWARD_CONFIRMATION_TICKS
+            }
         }
     }
 }
