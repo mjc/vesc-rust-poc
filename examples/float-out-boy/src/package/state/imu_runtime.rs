@@ -161,7 +161,8 @@ fn evaluate_upright_faults(
     let flywheel = input.ride_state.mode() == FloatOutBoyMode::Flywheel;
     let half_erpm = faults.adc_half_erpm().rpm();
 
-    if !footpad.is_pressed() && !flywheel {
+    let switch_open = !footpad.is_pressed() && !flywheel;
+    if switch_open {
         let switch_faults_disabled = faults.moving_faults_disabled()
             && input.motor_erpm > half_erpm * 2.0
             && input.roll_abs < MOVING_FAULT_ROLL;
@@ -178,16 +179,6 @@ fn evaluate_upright_faults(
                 FloatOutBoyStopCondition::SwitchFull,
             ));
         }
-        if faults.quickstop_enabled()
-            && input.motor_erpm.abs() < quick_stop::STOPPED_ERPM
-            && input.pitch_abs > quick_stop::PITCH
-            && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
-            && (input.pitch >= AngleRadians::ZERO) == (input.motor_erpm >= Rpm::ZERO)
-        {
-            return Some(RunningFaultOutcome::Stop(
-                FloatOutBoyStopCondition::QuickStop,
-            ));
-        }
     } else {
         state.fault_switch_ticks.restart(system_time_ticks);
     }
@@ -198,6 +189,18 @@ fn evaluate_upright_faults(
             .check_fault(footpad.is_pressed(), system_time_ticks)
     {
         return Some(RunningFaultOutcome::Stop(stop_condition));
+    }
+
+    if switch_open
+        && faults.quickstop_enabled()
+        && input.motor_erpm.abs() < quick_stop::STOPPED_ERPM
+        && input.pitch_abs > quick_stop::PITCH
+        && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
+        && (input.pitch >= AngleRadians::ZERO) == (input.motor_erpm >= Rpm::ZERO)
+    {
+        return Some(RunningFaultOutcome::Stop(
+            FloatOutBoyStopCondition::QuickStop,
+        ));
     }
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
@@ -211,6 +214,12 @@ fn evaluate_upright_faults(
         }
     } else {
         state.fault_switch_half_ticks.restart(system_time_ticks);
+    }
+
+    // Check flywheel footpad abort ahead of roll faults so releasing the pad
+    // after a simultaneous roll expiry still restores normal mode on READY.
+    if flywheel && footpad.is_pressed() {
+        return Some(RunningFaultOutcome::FlywheelFootpad);
     }
 
     if input.roll_abs > faults.roll_angle() {
@@ -228,10 +237,6 @@ fn evaluate_upright_faults(
     // places this band check inside the `else` branch above.
     if DarkRide::upright_roll_fault(faults.darkride_enabled(), input.roll_abs) {
         return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
-    }
-
-    if flywheel && footpad.is_pressed() {
-        return Some(RunningFaultOutcome::FlywheelFootpad);
     }
 
     None
@@ -480,6 +485,8 @@ fn evaluate_transition_phase(
         state.engage_ticks.restart(system_time_ticks);
         state.fault_switch_ticks.restart(system_time_ticks);
         state.fault_switch_half_ticks.restart(system_time_ticks);
+        state.fault_angle_roll_ticks.restart(system_time_ticks);
+        state.fault_angle_pitch_ticks.restart(system_time_ticks);
         state.trigger_data_recorder(true);
     }
     if run_state == FloatOutBoyRunState::Running && !transition.state_stopped {
