@@ -5,7 +5,9 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-use crate::package_format::{VescPackageInput, build_vesc_package};
+use crate::package_format::{
+    VescPackageInput, build_vesc_package, descriptor_bool_property, descriptor_string_property,
+};
 
 const DEFAULT_LOADER: &str = concat!(
     "(import \"src/package_lib.bin\" 'package-lib)\n",
@@ -182,7 +184,8 @@ fn validate_descriptor_artifacts(
         ("pkgQml", qml_path),
         ("pkgOutput", output_name.as_str()),
     ] {
-        let actual = descriptor_string_property(descriptor, property)?;
+        let actual = descriptor_string_property(descriptor, property)
+            .map_err(|error| BuildError(error.to_string()))?;
         if actual != expected {
             return Err(BuildError(format!(
                 "{property} must be `{expected}` for the staged artifact, found `{actual}`"
@@ -203,68 +206,15 @@ fn validate_descriptor_artifacts(
     Ok(())
 }
 
-fn descriptor_string_property<'a>(
-    descriptor: &'a str,
-    property: &str,
-) -> Result<&'a str, BuildError> {
-    let values = descriptor
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(declaration, _)| {
-            declaration
-                .split_whitespace()
-                .eq(["property", "string", property])
-        })
-        .map(|(_, value)| value.trim().trim_end_matches(';').trim())
-        .map(|value| {
-            value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .ok_or_else(|| {
-                    BuildError(format!(
-                        "{property} must be declared as a string literal, found `{value}`"
-                    ))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match values.as_slice() {
-        [value] => Ok(value),
-        [] => Err(BuildError(format!(
-            "pkgdesc.qml must declare property string {property}"
-        ))),
-        _ => Err(BuildError(format!(
-            "pkgdesc.qml declares {property} more than once"
-        ))),
-    }
-}
-
 fn validate_descriptor_fullscreen(descriptor: &str, expected: bool) -> Result<(), BuildError> {
-    let declared = descriptor
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(declaration, _)| {
-            declaration
-                .split_whitespace()
-                .eq(["property", "bool", "pkgQmlIsFullscreen"])
-        })
-        .map(|(_, value)| value.split_whitespace().next().unwrap_or_default())
-        .map(|value| match value {
-            "true" => Ok(true),
-            "false" => Ok(false),
-            _ => Err(BuildError(format!(
-                "pkgQmlIsFullscreen must be the literal `true` or `false`, found `{value}`"
-            ))),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match declared.as_slice() {
-        [] => Ok(()),
-        [actual] if *actual == expected => Ok(()),
-        [actual] => Err(BuildError(format!(
+    match descriptor_bool_property(descriptor, "pkgQmlIsFullscreen")
+        .map_err(|error| BuildError(error.to_string()))?
+    {
+        None => Ok(()),
+        Some(actual) if actual == expected => Ok(()),
+        Some(actual) => Err(BuildError(format!(
             "pkgdesc.qml declares pkgQmlIsFullscreen={actual}, but Cargo metadata declares qml-fullscreen={expected}"
         ))),
-        _ => Err(BuildError(
-            "pkgdesc.qml declares pkgQmlIsFullscreen more than once".to_owned(),
-        )),
     }
 }
 

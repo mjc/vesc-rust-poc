@@ -32,6 +32,19 @@ pub struct VescPackageInput<'a> {
     pub qml_is_fullscreen: bool,
 }
 
+/// Summary of packing a `.vescpkg` archive from a `pkgdesc.qml` descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedDescriptorReport {
+    /// Display name read from `pkgName`.
+    pub package_name: String,
+    /// Output `.vescpkg` archive path written to disk.
+    pub output_path: PathBuf,
+    /// Uncompressed packed `lispData` length in bytes.
+    pub lisp_data_len: usize,
+    /// Final compressed `.vescpkg` byte length.
+    pub package_bytes_len: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PackageField<'a> {
     Text { key: &'static str, value: &'a str },
@@ -44,7 +57,167 @@ enum PackageField<'a> {
 /// The VESC wire `description` field is rendered HTML derived from
 /// `description_md`; the original markdown is also emitted as `description_md`.
 pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
-    let lisp_data = pack_lisp_imports(input.lisp_source, input.lisp_editor_path)?;
+    let lisp_data = pack_lisp_imports(input.lisp_source, |path| {
+        join_relative(input.lisp_editor_path, path, "Lisp import")
+    })?;
+    encode_package(input, &lisp_data)
+}
+
+/// Packs and validates a `.vescpkg` archive described by an external `pkgdesc.qml`.
+pub fn pack_vesc_package_from_descriptor(
+    descriptor_path: &Path,
+    output_override: Option<&Path>,
+) -> io::Result<PackedDescriptorReport> {
+    let descriptor = descriptor_path.canonicalize()?;
+    let pkg_desc_qml = fs::read_to_string(&descriptor)?;
+    let pkg_root = parent_directory(descriptor_path).canonicalize()?;
+
+    let name = descriptor_string_property(&pkg_desc_qml, "pkgName")?;
+    if name.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pkgName in pkgdesc.qml must not be empty",
+        ));
+    }
+    let qml_is_fullscreen =
+        descriptor_bool_property(&pkg_desc_qml, "pkgQmlIsFullscreen")?.unwrap_or(false);
+    let output_path = match output_override {
+        Some(path) => path.to_path_buf(),
+        None => join_relative(
+            parent_directory(descriptor_path),
+            descriptor_string_property(&pkg_desc_qml, "pkgOutput")?,
+            "pkgOutput",
+        )?,
+    };
+    let destination = resolve_output_path(&std::path::absolute(&output_path)?)?;
+    if output_override.is_none() {
+        check_package_root(&pkg_root, &destination, "pkgOutput")?;
+    }
+
+    let mut consumed = vec![descriptor];
+    let mut read_asset = |property| {
+        let value = optional_string_property(&pkg_desc_qml, property)?.unwrap_or_default();
+        if value.is_empty() {
+            return Ok::<_, io::Error>((String::new(), pkg_root.clone()));
+        }
+        let path = join_relative(&pkg_root, value, property)?;
+        let resolved = path
+            .canonicalize()
+            .map_err(|error| path_error(property, &path, &error))?;
+        check_package_root(&pkg_root, &resolved, property)?;
+        let contents = fs::read_to_string(&resolved)
+            .map_err(|error| path_error(property, &resolved, &error))?;
+        consumed.push(resolved);
+        Ok((contents, parent_directory(&path).to_path_buf()))
+    };
+
+    let (description_md, _) = read_asset("pkgDescriptionMd")?;
+    let (lisp_source, lisp_dir) = read_asset("pkgLisp")?;
+    let (qml_file, _) = read_asset("pkgQml")?;
+    let input = VescPackageInput {
+        name,
+        description_md: &description_md,
+        lisp_source: &lisp_source,
+        lisp_editor_path: &lisp_dir,
+        qml_file: &qml_file,
+        pkg_desc_qml: &pkg_desc_qml,
+        qml_is_fullscreen,
+    };
+    let bytes = build_vesc_package_with_import_roots(&input, &pkg_root, &mut consumed)?;
+    let decoded = crate::package::Package::from_bytes(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+
+    write_package(&destination, &consumed, &bytes)?;
+
+    Ok(PackedDescriptorReport {
+        package_name: decoded.name,
+        output_path,
+        lisp_data_len: decoded.lisp_data.len(),
+        package_bytes_len: bytes.len(),
+    })
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn resolve_output_path(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(resolved) => Ok(resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A dangling symlink is an existing entry and cannot serve as a missing component.
+            match fs::symlink_metadata(path) {
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(path_error("package output", path, &error)),
+            }
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(path_error("package output", path, &error));
+            };
+            Ok(resolve_output_path(parent)?.join(name))
+        }
+        Err(error) => Err(path_error("package output", path, &error)),
+    }
+}
+
+fn write_package(destination: &Path, consumed: &[PathBuf], bytes: &[u8]) -> io::Result<()> {
+    let existing = match fs::metadata(destination) {
+        Ok(metadata) if metadata.is_file() => Some(same_file::Handle::from_path(destination)?),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Package output must be a file, found `{}`",
+                    destination.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(path_error("package output", destination, &error)),
+    };
+    for source in consumed {
+        if destination == source
+            || match &existing {
+                Some(handle) => *handle == same_file::Handle::from_path(source)?,
+                None => false,
+            }
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Package output would overwrite input `{}`",
+                    source.display()
+                ),
+            ));
+        }
+    }
+    let parent = parent_directory(destination);
+    fs::create_dir_all(parent)?;
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    output.write_all(bytes)?;
+    output.persist(destination).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn build_vesc_package_with_import_roots(
+    input: &VescPackageInput<'_>,
+    pkg_root: &Path,
+    consumed: &mut Vec<PathBuf>,
+) -> io::Result<Vec<u8>> {
+    let lisp_data = if input.lisp_source.is_empty() {
+        Vec::new()
+    } else {
+        pack_lisp_imports(input.lisp_source, |path| {
+            let resolved = resolve_package_import(input.lisp_editor_path, pkg_root, path)?;
+            consumed.push(resolved.clone());
+            Ok(resolved)
+        })?
+    };
+    encode_package(input, &lisp_data)
+}
+
+fn encode_package(input: &VescPackageInput<'_>, lisp_data: &[u8]) -> io::Result<Vec<u8>> {
     validate_vesc_lisp_data_len(lisp_data.len())?;
 
     let description_html = markdown_description_html(input.description_md);
@@ -63,7 +236,7 @@ pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
         },
         PackageField::Bytes {
             key: "lispData",
-            value: &lisp_data,
+            value: lisp_data,
         },
         PackageField::Text {
             key: "qmlFile",
@@ -78,6 +251,91 @@ pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
             value: input.qml_is_fullscreen,
         },
     ])
+}
+
+pub(crate) fn descriptor_string_property<'a>(
+    descriptor: &'a str,
+    property: &str,
+) -> io::Result<&'a str> {
+    optional_string_property(descriptor, property)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("pkgdesc.qml must declare property string {property}"),
+        )
+    })
+}
+
+fn optional_string_property<'a>(
+    descriptor: &'a str,
+    property: &str,
+) -> io::Result<Option<&'a str>> {
+    descriptor_property(descriptor, "string", property)?
+        .map(|value| {
+            value
+                .strip_prefix('"')
+                .and_then(|body| body.split_once('"'))
+                .filter(|(literal, tail)| {
+                    !literal.contains('\\') && strip_literal_suffix(tail).is_empty()
+                })
+                .map(|(literal, _)| literal)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "{property} must be a double-quoted string literal, found `{value}`"
+                        ),
+                    )
+                })
+        })
+        .transpose()
+}
+
+pub(crate) fn descriptor_bool_property(
+    descriptor: &str,
+    property: &str,
+) -> io::Result<Option<bool>> {
+    descriptor_property(descriptor, "bool", property)?
+        .map(|value| match strip_literal_suffix(value) {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{property} must be the literal `true` or `false`, found `{value}`"),
+            )),
+        })
+        .transpose()
+}
+
+fn descriptor_property<'a>(
+    descriptor: &'a str,
+    kind: &str,
+    property: &str,
+) -> io::Result<Option<&'a str>> {
+    let mut values = descriptor
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(declaration, _)| {
+            declaration
+                .split_whitespace()
+                .eq(["property", kind, property])
+        })
+        .map(|(_, value)| value.trim());
+    let value = values.next();
+    if values.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("pkgdesc.qml declares {property} more than once"),
+        ));
+    }
+    Ok(value)
+}
+
+fn strip_literal_suffix(value: &str) -> &str {
+    let code = value
+        .split_once("//")
+        .map_or(value, |(code, _)| code)
+        .trim();
+    code.strip_suffix(';').unwrap_or(code).trim_end()
 }
 
 fn validate_vesc_lisp_data_len(len: usize) -> io::Result<()> {
@@ -171,14 +429,21 @@ struct LispImportPayload {
     data: Vec<u8>,
 }
 
-fn pack_lisp_imports(code_str: &str, editor_path: &Path) -> io::Result<Vec<u8>> {
+fn pack_lisp_imports(
+    code_str: &str,
+    mut resolve_import: impl FnMut(&str) -> io::Result<PathBuf>,
+) -> io::Result<Vec<u8>> {
     let imports = code_str
         .lines()
-        .map(|line| read_lisp_import(line, editor_path))
-        .collect::<io::Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        .filter_map(parse_import_line)
+        .map(|(path, tag)| {
+            let path = resolve_import(&path)?;
+            let mut data =
+                fs::read(&path).map_err(|error| path_error("Lisp import", &path, &error))?;
+            data.push(0);
+            Ok(LispImportPayload { tag, data })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     let count = i16::try_from(imports.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many Lisp imports"))?;
     let table_size = imports
@@ -235,15 +500,24 @@ fn append_null_terminated_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn read_lisp_import(line: &str, editor_path: &Path) -> io::Result<Option<LispImportPayload>> {
-    parse_import_line(line)
-        .map(|(path, tag)| {
-            fs::read(resolve_staged_import_path(editor_path, &path)?).map(|mut data| {
-                data.push(0);
-                LispImportPayload { tag, data }
-            })
-        })
-        .transpose()
+fn resolve_package_import(lisp_dir: &Path, pkg_root: &Path, path: &str) -> io::Result<PathBuf> {
+    let local = join_relative(lisp_dir, path, "Lisp import")?;
+    let resolved = match local.canonicalize() {
+        Ok(resolved) => {
+            check_package_root(pkg_root, &resolved, "Lisp import")?;
+            if resolved.is_file() {
+                return Ok(resolved);
+            }
+            pkg_root.join(path).canonicalize()
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound && lisp_dir != pkg_root => {
+            pkg_root.join(path).canonicalize()
+        }
+        Err(error) => Err(error),
+    }
+    .map_err(|error| path_error("Lisp import", Path::new(path), &error))?;
+    check_package_root(pkg_root, &resolved, "Lisp import")?;
+    Ok(resolved)
 }
 
 fn align_lisp_payload_offset(offset: usize) -> io::Result<usize> {
@@ -276,20 +550,40 @@ fn markdown_description_html(markdown: &str) -> String {
     rendered
 }
 
-fn resolve_staged_import_path(staging_dir: &Path, import_path: &str) -> io::Result<PathBuf> {
-    let path = Path::new(import_path);
+fn join_relative(root: &Path, value: &str, label: &str) -> io::Result<PathBuf> {
+    let path = Path::new(value);
     if path.as_os_str().is_empty()
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir | Component::Prefix(_)))
+        || path.components().any(|component| match component {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => true,
+            Component::CurDir | Component::Normal(_) => false,
+        })
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Lisp import must be relative to the staging directory: {import_path}"),
+            format!("{label} requires a relative path within the package root, found `{value}`"),
         ));
     }
-    Ok(staging_dir.join(path))
+    Ok(root.join(path))
+}
+
+fn check_package_root(root: &Path, path: &Path, label: &str) -> io::Result<()> {
+    if !path.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{label} resolves outside the package root to `{}`",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn path_error(label: &str, path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("{label} `{}`: {error}", path.display()),
+    )
 }
 
 fn parse_import_line(line: &str) -> Option<(String, String)> {
@@ -321,9 +615,14 @@ fn parse_import_line(line: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use crate::package::Package;
+
     use super::{
         VESC_LISP_DATA_LIMIT, VESC_STM32_LISP_FLASH_BYTES, VESC_TOOL_LISP_UPLOAD_HEADROOM_BYTES,
-        VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES, parse_import_line, validate_vesc_lisp_data_len,
+        VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES, pack_vesc_package_from_descriptor, parse_import_line,
+        validate_vesc_lisp_data_len,
     };
 
     #[test]
@@ -347,5 +646,199 @@ mod tests {
                 + VESC_TOOL_LISP_UPLOAD_HEADROOM_BYTES,
             VESC_STM32_LISP_FLASH_BYTES
         );
+    }
+
+    #[test]
+    fn packs_external_descriptor_resolving_imports_from_lisp_and_descriptor_dirs() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("lisp")).expect("create lisp dir");
+        fs::create_dir_all(root.join("src")).expect("create src dir");
+
+        fs::write(root.join("README-gen.md"), "# Example\n\nBody.\n").expect("write md");
+        fs::write(root.join("ui.qml"), "import QtQuick 2.15\nItem {}\n").expect("write qml");
+        fs::write(root.join("src/package_lib.bin"), [0x7f, b'E', b'L', b'F']).expect("write bin");
+        fs::write(
+            root.join("lisp/bms.lisp"),
+            "(defun bms-loop () (sleep 1))\n",
+        )
+        .expect("write bms lisp");
+        fs::write(root.join("bms.lisp"), "wrong payload").expect("write fallback");
+        fs::write(
+            root.join("lisp/package.lisp"),
+            "(import \"src/package_lib.bin\" 'package-lib)\n(import \"bms.lisp\" 'bms)\n",
+        )
+        .expect("write root lisp");
+        fs::write(
+            root.join("pkgdesc.qml"),
+            "import QtQuick 2.15\n\nItem {\n    property string pkgName: \"Refloat\"\n    property string pkgDescriptionMd: \"README-gen.md\"\n    property string pkgLisp: \"lisp/package.lisp\"\n    property string pkgQml: \"ui.qml\"\n    property bool pkgQmlIsFullscreen: false\n    property string pkgOutput: \"out/refloat.vescpkg\"\n}\n",
+        )
+        .expect("write pkgdesc");
+
+        let report = pack_vesc_package_from_descriptor(&root.join("pkgdesc.qml"), None)
+            .expect("pack descriptor");
+        assert_eq!(report.package_name, "Refloat");
+        assert_eq!(report.output_path, root.join("out/refloat.vescpkg"));
+        assert!(report.output_path.is_file());
+
+        let bytes = fs::read(&report.output_path).expect("read packed archive");
+        let decoded = Package::from_bytes(&bytes).expect("decode packed archive");
+        assert_eq!(decoded.name, "Refloat");
+        assert_eq!(decoded.description_md, "# Example\n\nBody.\n");
+        assert_eq!(decoded.lisp_data.len(), report.lisp_data_len);
+        assert!(decoded.qml_app_ui.is_some());
+        assert!(
+            decoded
+                .lisp_data
+                .ends_with(b"(defun bms-loop () (sleep 1))\n\0")
+        );
+    }
+
+    fn qml_fixture(properties: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let temp = tempfile::tempdir().expect("create package root");
+        let descriptor = temp.path().join("pkgdesc.qml");
+        fs::write(temp.path().join("ui.qml"), "Item {}").expect("write QML");
+        fs::write(
+            &descriptor,
+            format!("Item {{\nproperty string pkgName: \"Example\"\n{properties}\n}}"),
+        )
+        .expect("write descriptor");
+        (temp, descriptor)
+    }
+
+    #[test]
+    fn output_override_accepts_missing_or_declared_output() {
+        for declared in ["", "property string pkgOutput: \"ignored.vescpkg\""] {
+            let (root, descriptor) =
+                qml_fixture(&format!("property string pkgQml: \"ui.qml\"\n{declared}"));
+            let outside = tempfile::tempdir().expect("create output directory");
+            let output = outside.path().join("chosen.vescpkg");
+            let report = pack_vesc_package_from_descriptor(&descriptor, Some(&output))
+                .expect("pack with explicit output");
+            assert_eq!(report.output_path, output);
+            assert!(output.is_file());
+            assert!(!root.path().join("ignored.vescpkg").exists());
+        }
+    }
+
+    #[test]
+    fn empty_lisp_is_omitted_and_an_empty_package_is_rejected() {
+        let (_root, descriptor) = qml_fixture(
+            "property string pkgLisp: \"\"\nproperty string pkgQml: \"ui.qml\"\nproperty string pkgOutput: \"out.vescpkg\"",
+        );
+        let report = pack_vesc_package_from_descriptor(&descriptor, None).expect("pack QML");
+        assert_eq!(report.lisp_data_len, 0);
+
+        for qml in ["", "property string pkgQml: \"\""] {
+            let (root, descriptor) = qml_fixture(&format!("property string pkgLisp: \"\"\n{qml}"));
+            let output = root.path().join("empty.vescpkg");
+            let error = pack_vesc_package_from_descriptor(&descriptor, Some(&output))
+                .expect_err("reject package with no Lisp or QML");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(!output.exists());
+        }
+    }
+
+    #[test]
+    fn descriptor_properties_accept_literal_comments_and_reject_expressions() {
+        let strings = |value| {
+            let descriptor = format!("property string pkgName: {value}");
+            super::descriptor_string_property(&descriptor, "pkgName").map(str::to_owned)
+        };
+        let bools = |value| {
+            super::descriptor_bool_property(
+                &format!("property bool pkgQmlIsFullscreen: {value}"),
+                "pkgQmlIsFullscreen",
+            )
+        };
+        assert_eq!(strings(r#""a//b;" ; // text"#).unwrap(), "a//b;");
+        assert_eq!(bools("false; // text").unwrap(), Some(false));
+        assert!(strings(r#""a" + "b""#).is_err());
+        assert!(strings(r#""a"b""#).is_err());
+        assert!(bools("false || true").is_err());
+    }
+
+    #[test]
+    fn rejects_output_that_aliases_a_consumed_file() {
+        let (root, descriptor) = qml_fixture(
+            "property string pkgQml: \"ui.qml\"\nproperty string pkgOutput: \"pkgdesc.qml\"",
+        );
+        let source = fs::read(&descriptor).unwrap();
+        fs::hard_link(root.path().join("ui.qml"), root.path().join("alias")).unwrap();
+        for output in [
+            None,
+            Some(root.path().join("./ui.qml")),
+            Some(root.path().join("alias")),
+        ] {
+            let error = pack_vesc_package_from_descriptor(&descriptor, output.as_deref())
+                .expect_err("reject self-overwrite");
+            assert!(error.to_string().contains("overwrite"));
+        }
+        assert_eq!(fs::read(&descriptor).unwrap(), source);
+        assert_eq!(
+            fs::read_to_string(root.path().join("ui.qml")).unwrap(),
+            "Item {}"
+        );
+    }
+
+    #[test]
+    fn rejects_output_that_aliases_a_lisp_import() {
+        let (root, descriptor) = qml_fixture("property string pkgLisp: \"main.lisp\"");
+        let payload = root.path().join("payload");
+        fs::write(&payload, b"import data").unwrap();
+        fs::write(root.path().join("main.lisp"), "(import \"payload\" 'asset)").unwrap();
+
+        let error = pack_vesc_package_from_descriptor(&descriptor, Some(&payload))
+            .expect_err("reject import overwrite");
+        assert!(error.to_string().contains("overwrite"));
+        assert_eq!(fs::read(payload).unwrap(), b"import data");
+
+        let report = pack_vesc_package_from_descriptor(
+            &descriptor,
+            Some(&root.path().join("lisp-only.vescpkg")),
+        )
+        .expect("pack Lisp with omitted pkgQml");
+        assert!(report.lisp_data_len > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_that_escape_the_package_root() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().expect("create external directory");
+        fs::write(outside.path().join("ui.qml"), "Item {}").expect("write external QML");
+        for properties in [
+            "property string pkgQml: \"link/ui.qml\"\nproperty string pkgOutput: \"out.vescpkg\"",
+            "property string pkgQml: \"ui.qml\"\nproperty string pkgOutput: \"link/new/out.vescpkg\"",
+            "property string pkgLisp: \"main.lisp\"\nproperty string pkgOutput: \"out.vescpkg\"",
+        ] {
+            let (root, descriptor) = qml_fixture(properties);
+            symlink(outside.path(), root.path().join("link")).expect("create escaping symlink");
+            fs::write(
+                root.path().join("main.lisp"),
+                "(import \"link/ui.qml\" 'payload)",
+            )
+            .expect("write import");
+            let error = pack_vesc_package_from_descriptor(&descriptor, None)
+                .expect_err("reject escaping symlink");
+            assert!(error.to_string().contains("package root"));
+        }
+        assert!(!outside.path().join("new").exists());
+    }
+
+    #[test]
+    fn rejects_parent_traversal_in_descriptor_paths() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let root = temp.path();
+        fs::write(
+            root.join("pkgdesc.qml"),
+            "Item {\n    property string pkgName: \"Bad\"\n    property string pkgDescriptionMd: \"../secret.md\"\n    property string pkgLisp: \"\"\n    property string pkgQml: \"\"\n    property string pkgOutput: \"bad.vescpkg\"\n}\n",
+        )
+        .expect("write bad pkgdesc");
+
+        let error = pack_vesc_package_from_descriptor(&root.join("pkgdesc.qml"), None)
+            .expect_err("reject traversal");
+        assert!(error.to_string().contains("relative"));
     }
 }

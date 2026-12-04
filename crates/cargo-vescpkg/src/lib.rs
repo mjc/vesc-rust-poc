@@ -27,6 +27,8 @@ struct Cli {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
     Build(BuildArgs),
+    #[command(name = "package-pack")]
+    PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
     #[command(name = "loopback")]
     Probe(DeviceArgs),
@@ -104,6 +106,13 @@ impl DeviceArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct PackagePackArgs {
+    descriptor_path: PathBuf,
+    #[arg(short = 'o', long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackageInstallArgs {
     package_path: PathBuf,
     #[command(flatten)]
@@ -134,6 +143,7 @@ where
 {
     match parse_args(args) {
         Ok(Command::Build(args)) => run_build(args),
+        Ok(Command::PackagePack(command)) => run_package_pack(&command),
         Ok(Command::AudioBeep(command)) => run_audio_beep(command),
         Ok(Command::Probe(command)) => run_probe(command),
         Ok(Command::CustomAppData(command)) => run_custom_app_data(command),
@@ -484,6 +494,28 @@ fn loopback_target(
     }
 }
 
+fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
+    match package_format::pack_vesc_package_from_descriptor(
+        &command.descriptor_path,
+        command.output.as_deref(),
+    ) {
+        Ok(report) => {
+            println!(
+                "Packed {} -> {} (lisp_data={} bytes, archive={} bytes)",
+                report.package_name,
+                report.output_path.display(),
+                report.lisp_data_len,
+                report.package_bytes_len,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("package pack failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_package_install(command: PackageInstallArgs) -> ExitCode {
     let target = command.device.into_target();
     match package_install::install_over_ble(command.package_path, target) {
@@ -542,7 +574,7 @@ pub mod vesc_uart;
 mod tests {
     use super::{
         BuildArgs, Command, DeployArgs, DeviceArgs, PackageEraseArgs, PackageInstallArgs,
-        parse_args,
+        PackagePackArgs, parse_args,
     };
     use std::path::PathBuf;
 
@@ -551,6 +583,7 @@ mod tests {
         let reference = include_str!("../../../docs/cargo-vescpkg-command.md");
         for command in [
             "build",
+            "package-pack",
             "audio-beep",
             "loopback",
             "custom-app-data",
@@ -831,6 +864,22 @@ mod tests {
 
     #[test]
     fn parse_args_maps_probe_and_package_commands() {
+        for flag in ["-o", "--output"] {
+            assert_eq!(
+                parse_args([
+                    "cargo-vescpkg",
+                    "package-pack",
+                    "pkgdesc.qml",
+                    flag,
+                    "out/refloat.vescpkg",
+                ])
+                .expect("package pack"),
+                Command::PackagePack(PackagePackArgs {
+                    descriptor_path: "pkgdesc.qml".into(),
+                    output: Some("out/refloat.vescpkg".into()),
+                })
+            );
+        }
         assert_eq!(
             parse_args([
                 "cargo-vescpkg",
