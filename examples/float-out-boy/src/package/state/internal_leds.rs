@@ -223,12 +223,13 @@ impl FloatOutBoyPackageState {
             .as_deref()
             .is_some_and(|runtime| runtime.driver.is_operational());
         self.internal_led_tick = Some(runtime_operational);
-        let confirmation = self.internal_led_confirmation_pending.take();
+        let mut confirmation = self.internal_led_confirmation_pending.take();
         self.internal_led_confirmation_cooldown = if let LedRefresh::Replace(_) = refresh {
-            Some(ConfirmationCooldown::from_pending(
-                confirmation,
-                system_time_ticks,
-            ))
+            let cooldown = ConfirmationCooldown::from_pending(confirmation, system_time_ticks);
+            if cooldown == ConfirmationCooldown::Ready {
+                confirmation = None;
+            }
+            Some(cooldown)
         } else {
             runtime
                 .as_deref()

@@ -350,6 +350,11 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
     let mut expired_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(11_001));
     expired_retry.run_with_teardown(firmware.telemetry(), 1.100_1, |_| false, |_| {});
     state.finish_internal_led_tick(expired_retry);
+    assert!(state.internal_led_confirmation_pending.is_none());
+
+    let mut late_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(2_160_002_800));
+    late_retry.run_with_teardown(firmware.telemetry(), 216_000.28, |_| false, |_| {});
+    state.finish_internal_led_tick(late_retry);
 
     let sixty_hours = TimestampTicks::from_ticks(2_160_003_000);
     state.start_internal_led_confirmation(sixty_hours);
