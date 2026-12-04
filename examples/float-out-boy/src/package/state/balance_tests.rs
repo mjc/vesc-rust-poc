@@ -661,7 +661,7 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
     let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
     let telemetry = FirmwareTest::new().with_zero_motor();
     telemetry.set_imu_ready(true);
-    let mut state = darkride_balance_fixture(6.0, 1.0, 0.5, (15.0, 8.0), 5.0);
+    let mut state = darkride_balance_fixture(6.0, 4.0, 0.5, (15.0, 8.0), 5.0);
 
     let gyro_pitch = AngularVelocity::from_degrees_per_second(8.0);
     let gyro_yaw = AngularVelocity::from_degrees_per_second(10.0);
@@ -723,13 +723,19 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
         );
 
         let balance_pitch_deg = state.all_data_payloads().balance_pitch().as_degrees();
-        let projected_rate = crate::balance::pitch_rate(roll, gyro_pitch, gyro_yaw);
+        let (sin_roll, cos_roll) = roll.as_radians().sin_cos();
+        let projected_rate_dps = gyro_pitch.as_degrees_per_second() * (cos_roll * cos_roll)
+            + gyro_yaw.as_degrees_per_second() * (sin_roll * cos_roll);
         let oriented_rate = if darkride.is_active() {
-            -projected_rate.as_degrees_per_second()
+            -projected_rate_dps
         } else {
-            projected_rate.as_degrees_per_second()
+            projected_rate_dps
         };
-        let unclamped = (6.0 - balance_pitch_deg) * 1.0 - oriented_rate * 0.5;
+        let unclamped = (6.0 - balance_pitch_deg) * 4.0 - oriented_rate * 0.5;
+        assert!(
+            unclamped.abs() > expected_limit,
+            "tick={tick} unclamped={unclamped}"
+        );
         let clamped = unclamped.clamp(-expected_limit, expected_limit);
         let motor_target = if darkride.is_active() {
             -clamped

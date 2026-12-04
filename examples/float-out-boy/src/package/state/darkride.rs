@@ -75,7 +75,7 @@ impl DarkRide {
     }
 
     /// Return whether READY may engage while inverted, honoring IMU settling,
-    /// the 1 s post-disengage roll grace, and the upside-down roll window.
+    /// the 1 s post-disengage grace rules, and the upside-down roll window after 1 s.
     #[expect(
         clippy::too_many_arguments,
         reason = "ready engagement gate takes independent runtime thresholds"
@@ -105,10 +105,11 @@ impl DarkRide {
             | FloatOutBoyStopCondition::SwitchFull
             | FloatOutBoyStopCondition::QuickStop => false,
         };
-        let within_grace =
-            !disengage_ticks.older_than_secs(now, READY_ROLL_GRACE_SECONDS) && !grace_blocked;
-        let upside_down = (roll_abs - UPSIDE_DOWN_ROLL).abs() < roll_tolerance;
-        within_grace || upside_down
+        if disengage_ticks.older_than_secs(now, READY_ROLL_GRACE_SECONDS) {
+            (roll_abs - UPSIDE_DOWN_ROLL).abs() < roll_tolerance
+        } else {
+            !grace_blocked
+        }
     }
 
     /// Evaluate active-darkride runaway ERPM and footpad-engagement faults,
@@ -208,11 +209,91 @@ mod tests {
     }
 
     #[test]
-    fn darkride_active_fault_thresholds_match_refloat_limits() {
-        assert_eq!(HIGH_ERPM, Rpm::from_revolutions_per_minute(2_000.0));
-        assert_eq!(TIMED_HIGH_ERPM, Rpm::from_revolutions_per_minute(1_000.0));
-        assert_eq!(LOW_ERPM, Rpm::from_revolutions_per_minute(300.0));
-        assert_eq!(UPRIGHT_ROLL_LOWER, AngleDegrees::from_degrees(100.0));
-        assert_eq!(UPRIGHT_ROLL_UPPER, AngleDegrees::from_degrees(135.0));
+    fn evaluate_active_fault_enforces_erpm_boundaries() {
+        let timer = |ticks: u32| WrappingTimer::started_at(TimestampTicks::from_ticks(ticks));
+        let eval = |darkride: DarkRide,
+                    rpm: f32,
+                    ticks: u32,
+                    switch_ticks: &mut WrappingTimer,
+                    roll_ticks: &mut WrappingTimer| {
+            darkride.evaluate_active_fault(
+                Rpm::from_revolutions_per_minute(rpm),
+                FloatOutBoyWheelSlipState::None,
+                false,
+                TimestampTicks::from_ticks(ticks),
+                switch_ticks,
+                roll_ticks,
+            )
+        };
+
+        let mut switch_ticks = timer(0);
+        let mut roll_ticks = timer(0);
+        let darkride = DarkRide::default();
+        assert_eq!(
+            eval(darkride, 300.0, 5_001, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(roll_ticks, timer(5_001));
+        assert_eq!(
+            eval(darkride, 300.1, 10_001, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(
+            eval(darkride, 300.1, 10_002, &mut switch_ticks, &mut roll_ticks),
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        );
+
+        let mut switch_ticks = timer(0);
+        let mut roll_ticks = timer(0);
+        assert_eq!(
+            eval(darkride, 1_000.1, 1_000, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(
+            eval(darkride, 1_000.1, 1_001, &mut switch_ticks, &mut roll_ticks),
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        );
+
+        let mut switch_ticks = timer(0);
+        assert_eq!(
+            eval(darkride, 2_000.0, 0, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(
+            eval(darkride, 2_000.1, 0, &mut switch_ticks, &mut roll_ticks),
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        );
+    }
+
+    #[test]
+    fn evaluate_active_fault_enforces_wheelslip_grace_boundary() {
+        let timer = |ticks: u32| WrappingTimer::started_at(TimestampTicks::from_ticks(ticks));
+        let mut graced = DarkRide::default();
+        graced.start_fault_timer_for_test(TimestampTicks::from_ticks(0));
+        let mut switch_ticks = timer(9_700);
+        let mut roll_ticks = timer(0);
+
+        assert_eq!(
+            graced.evaluate_active_fault(
+                Rpm::from_revolutions_per_minute(1_000.1),
+                FloatOutBoyWheelSlipState::Detected,
+                false,
+                TimestampTicks::from_ticks(10_000),
+                &mut switch_ticks,
+                &mut roll_ticks,
+            ),
+            None
+        );
+        assert_eq!(
+            graced.evaluate_active_fault(
+                Rpm::from_revolutions_per_minute(1_000.1),
+                FloatOutBoyWheelSlipState::Detected,
+                false,
+                TimestampTicks::from_ticks(10_001),
+                &mut switch_ticks,
+                &mut roll_ticks,
+            ),
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        );
     }
 }

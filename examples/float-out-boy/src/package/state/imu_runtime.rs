@@ -100,20 +100,29 @@ struct FaultInputs {
     roll_abs: AngleDegrees,
     remote_setpoint_abs: AngleDegrees,
     motor_erpm: Rpm,
-    darkride_active: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct RunningFaultOutcome {
-    stop_condition: Option<FloatOutBoyStopCondition>,
-    flywheel_footpad_pressed: bool,
+enum RunningFaultOutcome {
+    #[default]
+    None,
+    Stop(FloatOutBoyStopCondition),
+    FlywheelFootpad,
 }
 
 impl RunningFaultOutcome {
-    const fn stop(condition: FloatOutBoyStopCondition) -> Self {
-        Self {
-            stop_condition: Some(condition),
-            flywheel_footpad_pressed: false,
+    const fn stop_condition(self) -> Option<FloatOutBoyStopCondition> {
+        match self {
+            Self::None => None,
+            Self::Stop(condition) => Some(condition),
+            Self::FlywheelFootpad => Some(FloatOutBoyStopCondition::SwitchHalf),
+        }
+    }
+
+    const fn flywheel_footpad_pressed(self) -> bool {
+        match self {
+            Self::FlywheelFootpad => true,
+            Self::None | Self::Stop(_) => false,
         }
     }
 }
@@ -166,7 +175,7 @@ fn evaluate_upright_faults(
                         .fault_switch_ticks
                         .older_than(system_time_ticks, faults.switch_half_delay())))
         {
-            return Some(RunningFaultOutcome::stop(
+            return Some(RunningFaultOutcome::Stop(
                 FloatOutBoyStopCondition::SwitchFull,
             ));
         }
@@ -176,7 +185,7 @@ fn evaluate_upright_faults(
             && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
             && (input.pitch >= AngleRadians::ZERO) == (input.motor_erpm >= Rpm::ZERO)
         {
-            return Some(RunningFaultOutcome::stop(
+            return Some(RunningFaultOutcome::Stop(
                 FloatOutBoyStopCondition::QuickStop,
             ));
         }
@@ -189,7 +198,7 @@ fn evaluate_upright_faults(
             .reverse_stop
             .check_fault(footpad.is_pressed(), system_time_ticks)
     {
-        return Some(RunningFaultOutcome::stop(stop_condition));
+        return Some(RunningFaultOutcome::Stop(stop_condition));
     }
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
@@ -197,7 +206,7 @@ fn evaluate_upright_faults(
             .fault_switch_half_ticks
             .older_than(system_time_ticks, faults.switch_half_delay())
         {
-            return Some(RunningFaultOutcome::stop(
+            return Some(RunningFaultOutcome::Stop(
                 FloatOutBoyStopCondition::SwitchHalf,
             ));
         }
@@ -210,20 +219,20 @@ fn evaluate_upright_faults(
             .fault_angle_roll_ticks
             .older_than(system_time_ticks, faults.roll_delay())
         {
-            return Some(RunningFaultOutcome::stop(FloatOutBoyStopCondition::Roll));
+            return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
         }
     } else {
         state.fault_angle_roll_ticks.restart(system_time_ticks);
     }
+    // Preserve Float Out Boy's immediate 100..135 deg upright roll stop even when
+    // `roll_angle` is configured below 100 deg; C Refloat (`src/main.c:434-443`)
+    // places this band check inside the `else` branch above.
     if DarkRide::upright_roll_fault(faults.darkride_enabled(), input.roll_abs) {
-        return Some(RunningFaultOutcome::stop(FloatOutBoyStopCondition::Roll));
+        return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
     }
 
     if flywheel && footpad.is_pressed() {
-        return Some(RunningFaultOutcome {
-            stop_condition: Some(FloatOutBoyStopCondition::SwitchHalf),
-            flywheel_footpad_pressed: true,
-        });
+        return Some(RunningFaultOutcome::FlywheelFootpad);
     }
 
     None
@@ -236,7 +245,10 @@ fn evaluate_running_faults(
     input: &FaultInputs,
     can_engage: bool,
 ) -> RunningFaultOutcome {
-    if input.darkride_active {
+    if input.ride_state.darkride().is_active() {
+        // Restart the upright half-switch timer while darkride is active so
+        // returning upright does not trip a stale immediate half-switch stop
+        // (C Refloat `src/main.c:331-362` leaves `fault_switch_half_timer` untouched).
         state.fault_switch_half_ticks.restart(system_time_ticks);
         if let Some(stop_condition) = state.darkride.evaluate_active_fault(
             input.motor_erpm,
@@ -246,7 +258,7 @@ fn evaluate_running_faults(
             &mut state.fault_switch_ticks,
             &mut state.fault_angle_roll_ticks,
         ) {
-            return RunningFaultOutcome::stop(stop_condition);
+            return RunningFaultOutcome::Stop(stop_condition);
         }
     } else if let Some(outcome) =
         evaluate_upright_faults(state, system_time_ticks, input, can_engage)
@@ -262,13 +274,13 @@ fn evaluate_running_faults(
             .fault_angle_pitch_ticks
             .older_than(system_time_ticks, faults.pitch_delay())
         {
-            return RunningFaultOutcome::stop(FloatOutBoyStopCondition::Pitch);
+            return RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Pitch);
         }
     } else {
         state.fault_angle_pitch_ticks.restart(system_time_ticks);
     }
 
-    RunningFaultOutcome::default()
+    RunningFaultOutcome::None
 }
 
 const DIRTY_LANDING_PITCH_MARGIN_DEGREES: u8 = 10;
@@ -399,11 +411,10 @@ fn evaluate_transition_phase(
             roll_abs,
             remote_setpoint_abs: state.all_data_payloads.setpoints().remote().abs(),
             motor_erpm,
-            darkride_active,
         };
         evaluate_running_faults(state, system_time_ticks, &fault_inputs, can_engage)
     } else {
-        RunningFaultOutcome::default()
+        RunningFaultOutcome::None
     };
     let faults = state.serialized_config.faults();
     let startup = state.serialized_config.startup();
@@ -446,7 +457,7 @@ fn evaluate_transition_phase(
         && !ReverseStop::blocks_push_start(faults.reversestop_enabled(), motor_erpm);
     let state_engage = (ready_engage || ready_darkride || ready_push_start)
         && !state.config_persistence_blocks_engagement();
-    let stop_condition = fault_outcome.stop_condition;
+    let stop_condition = fault_outcome.stop_condition();
     let motor_acceleration = state.motor_kinematics.0.average();
     let transition = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
         previous: ride_state,
@@ -464,7 +475,7 @@ fn evaluate_transition_phase(
         }
         state
             .flywheel
-            .latch_abort(fault_outcome.flywheel_footpad_pressed);
+            .latch_abort(fault_outcome.flywheel_footpad_pressed());
     } else if transition.state_engaged {
         state.play_motor_click();
         state.engage_ticks.restart(system_time_ticks);

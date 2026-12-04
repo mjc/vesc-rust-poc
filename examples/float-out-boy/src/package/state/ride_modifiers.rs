@@ -316,7 +316,7 @@ impl RideModifierState {
     }
 
     /// Package the active modifier offsets into the board setpoint and telemetry channels.
-    pub(super) fn applied_setpoints(
+    fn applied_setpoints(
         &self,
         base_setpoint: AngleDegrees,
         remote_setpoint: AngleDegrees,

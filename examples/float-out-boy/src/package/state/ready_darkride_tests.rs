@@ -90,6 +90,57 @@ fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_
 }
 
 #[test]
+fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(180.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let payloads = ready_darkride_payloads();
+    let payloads = payloads.with_ride_state(
+        payloads
+            .ride_state()
+            .with_stop_condition(FloatOutBoyStopCondition::ReverseStop),
+    );
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+
+    let mut within_grace = FloatOutBoyPackageState::new(payloads);
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut within_grace,
+        TimestampTicks::from_ticks(5_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let within_ride_state = within_grace.all_data_payloads().ride_state();
+    assert_eq!(within_ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        within_ride_state.stop_condition(),
+        FloatOutBoyStopCondition::ReverseStop
+    );
+
+    let mut after_grace = FloatOutBoyPackageState::new(payloads);
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut after_grace,
+        TimestampTicks::from_ticks(10_001),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let after_ride_state = after_grace.all_data_payloads().ride_state();
+    assert_eq!(after_ride_state.run_state(), FloatOutBoyRunState::Running);
+    assert_eq!(
+        after_ride_state.stop_condition(),
+        FloatOutBoyStopCondition::None
+    );
+}
+
+#[test]
 fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
