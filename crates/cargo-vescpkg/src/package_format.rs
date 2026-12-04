@@ -311,7 +311,10 @@ fn descriptor_property<'a>(
     kind: &str,
     property: &str,
 ) -> io::Result<Option<&'a str>> {
-    let mut lines = descriptor.lines();
+    let mut in_block_comment = false;
+    let mut lines = descriptor
+        .lines()
+        .filter_map(move |line| descriptor_line_code(line, &mut in_block_comment));
     let property_value = |line: &'a str| {
         let (declaration, value) = line.split_once(':')?;
         declaration
@@ -322,8 +325,8 @@ fn descriptor_property<'a>(
     let Some(value) = lines.find_map(property_value) else {
         return Ok(None);
     };
-    let following_code = next_descriptor_code(lines.clone());
-    if lines.find_map(property_value).is_some() {
+    let following_code = lines.next().unwrap_or_default();
+    if property_value(following_code).is_some() || lines.find_map(property_value).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("pkgdesc.qml declares {property} more than once"),
@@ -345,36 +348,48 @@ fn descriptor_property<'a>(
     Ok(Some(value))
 }
 
-fn next_descriptor_code(lines: std::str::Lines<'_>) -> &str {
-    let mut in_block_comment = false;
-    for line in lines {
-        let mut code = line.trim_start();
-        loop {
-            if in_block_comment {
-                let Some((_, rest)) = code.split_once("*/") else {
-                    break;
-                };
-                code = rest.trim_start();
-                in_block_comment = false;
-            } else if let Some(rest) = code.strip_prefix("/*") {
-                code = rest;
-                in_block_comment = true;
-            } else if code.is_empty() || code.starts_with("//") {
-                break;
-            } else {
-                return code;
+fn descriptor_line_code<'a>(line: &'a str, in_block_comment: &mut bool) -> Option<&'a str> {
+    let mut chars = line.char_indices().peekable();
+    let mut quote = None;
+    let mut first = None;
+    let mut end = 0;
+    while let Some((offset, ch)) = chars.next() {
+        let next = chars.peek().map(|&(_, ch)| ch);
+        if *in_block_comment {
+            if ch == '*' && next == Some('/') {
+                chars.next();
+                *in_block_comment = false;
             }
+            continue;
+        }
+
+        if let Some(delimiter) = quote {
+            end = offset + ch.len_utf8();
+            if ch == '\\' {
+                if let Some((offset, escaped)) = chars.next() {
+                    end = offset + escaped.len_utf8();
+                }
+            } else if ch == delimiter {
+                quote = None;
+            }
+        } else if ch == '/' && next == Some('/') {
+            break;
+        } else if ch == '/' && next == Some('*') {
+            chars.next();
+            *in_block_comment = true;
+        } else if !ch.is_whitespace() {
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            }
+            first.get_or_insert(offset);
+            end = offset + ch.len_utf8();
         }
     }
-    ""
+    first.map(|start| &line[start..end])
 }
 
 fn strip_literal_suffix(value: &str) -> &str {
-    let code = value
-        .split_once("//")
-        .map_or(value, |(code, _)| code)
-        .trim();
-    code.strip_suffix(';').unwrap_or(code).trim_end()
+    value.strip_suffix(';').unwrap_or(value).trim_end()
 }
 
 fn validate_vesc_lisp_data_len(len: usize) -> io::Result<()> {
@@ -795,6 +810,45 @@ mod tests {
         assert!(strings(r#""a" + "b""#).is_err());
         assert!(strings(r#""a"b""#).is_err());
         assert!(bools("false || true").is_err());
+    }
+
+    #[test]
+    fn descriptor_properties_ignore_block_comments() {
+        let declaration = r#"property string pkgName: "New""#;
+        for comment in [
+            r#"/* property string pkgName: "Old" */"#,
+            "/*\nproperty string pkgName: \"Old\"\n*/",
+            "Item { /*\nproperty string pkgName: \"Old\"\n*/ }",
+        ] {
+            for descriptor in [
+                format!("{comment}\n{declaration}"),
+                format!("{declaration}\n{comment}"),
+            ] {
+                assert_eq!(
+                    super::descriptor_string_property(&descriptor, "pkgName").unwrap(),
+                    "New"
+                );
+            }
+            let error = super::descriptor_string_property(comment, "pkgName")
+                .expect_err("require an uncommented pkgName");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(
+                error.to_string(),
+                "pkgdesc.qml must declare property string pkgName"
+            );
+        }
+    }
+
+    #[test]
+    fn descriptor_block_comment_markers_in_strings_are_literal() {
+        let descriptor = r#"
+property string other: "/*"
+property string pkgName: "/* New */"
+"#;
+        assert_eq!(
+            super::descriptor_string_property(descriptor, "pkgName").unwrap(),
+            "/* New */"
+        );
     }
 
     #[test]
