@@ -168,11 +168,13 @@ fn evaluate_upright_faults(
             && input.roll_abs < MOVING_FAULT_ROLL;
         if !switch_faults_disabled
             && (state
-                .fault_switch_ticks
+                .faults
+                .switch
                 .older_than(system_time_ticks, faults.switch_full_delay())
                 || (input.motor_erpm.abs() < half_erpm * 6.0
                     && state
-                        .fault_switch_ticks
+                        .faults
+                        .switch
                         .older_than(system_time_ticks, faults.switch_half_delay())))
         {
             return Some(RunningFaultOutcome::Stop(
@@ -180,7 +182,7 @@ fn evaluate_upright_faults(
             ));
         }
     } else {
-        state.fault_switch_ticks.restart(system_time_ticks);
+        state.faults.switch.restart(system_time_ticks);
     }
 
     if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
@@ -205,7 +207,8 @@ fn evaluate_upright_faults(
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
         if state
-            .fault_switch_half_ticks
+            .faults
+            .switch_half
             .older_than(system_time_ticks, faults.switch_half_delay())
         {
             return Some(RunningFaultOutcome::Stop(
@@ -213,7 +216,7 @@ fn evaluate_upright_faults(
             ));
         }
     } else {
-        state.fault_switch_half_ticks.restart(system_time_ticks);
+        state.faults.switch_half.restart(system_time_ticks);
     }
 
     // Check flywheel footpad abort ahead of roll faults so releasing the pad
@@ -224,13 +227,14 @@ fn evaluate_upright_faults(
 
     if input.roll_abs > faults.roll_angle() {
         if state
-            .fault_angle_roll_ticks
+            .faults
+            .angle_roll
             .older_than(system_time_ticks, faults.roll_delay())
         {
             return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
         }
     } else {
-        state.fault_angle_roll_ticks.restart(system_time_ticks);
+        state.faults.angle_roll.restart(system_time_ticks);
     }
     // Preserve Float Out Boy's immediate 100..135 deg upright roll stop even when
     // `roll_angle` is configured below 100 deg; C Refloat (`src/main.c:434-443`)
@@ -253,14 +257,14 @@ fn evaluate_running_faults(
         // Restart the upright half-switch timer while darkride is active so
         // returning upright does not trip a stale immediate half-switch stop
         // (C Refloat `src/main.c:331-362` leaves `fault_switch_half_timer` untouched).
-        state.fault_switch_half_ticks.restart(system_time_ticks);
+        state.faults.switch_half.restart(system_time_ticks);
         if let Some(stop_condition) = state.darkride.evaluate_active_fault(
             input.motor_erpm,
             input.ride_state.wheelslip(),
             can_engage,
             system_time_ticks,
-            &mut state.fault_switch_ticks,
-            &mut state.fault_angle_roll_ticks,
+            &mut state.faults.switch,
+            &mut state.faults.angle_roll,
         ) {
             return RunningFaultOutcome::Stop(stop_condition);
         }
@@ -275,13 +279,14 @@ fn evaluate_running_faults(
         && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
     {
         if state
-            .fault_angle_pitch_ticks
+            .faults
+            .angle_pitch
             .older_than(system_time_ticks, faults.pitch_delay())
         {
             return RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Pitch);
         }
     } else {
-        state.fault_angle_pitch_ticks.restart(system_time_ticks);
+        state.faults.angle_pitch.restart(system_time_ticks);
     }
 
     RunningFaultOutcome::None
@@ -422,11 +427,10 @@ fn evaluate_transition_phase(
     };
     let faults = state.serialized_config.faults();
     let startup = state.serialized_config.startup();
-    let dirty_landing_margin = ride_state.stop_condition() == FloatOutBoyStopCondition::SwitchFull
-        && startup.dirty_landings_enabled()
-        && !state
-            .fault_angle_pitch_ticks
-            .older_than_secs(system_time_ticks, 1);
+    let dirty_landing_margin = startup.dirty_landings_enabled()
+        && state
+            .faults
+            .dirty_landing_window_open(system_time_ticks, ride_state.stop_condition());
     let pitch_tolerance = startup.pitch_tolerance()
         + AngleDegrees::from_degrees(f32::from(
             u8::from(dirty_landing_margin).saturating_mul(DIRTY_LANDING_PITCH_MARGIN_DEGREES),
@@ -471,23 +475,14 @@ fn evaluate_transition_phase(
         stop_condition,
     });
     if transition.state_stopped {
-        state.play_motor_click();
-        state.disengage_ticks.restart(system_time_ticks);
-        state.trigger_data_recorder(false);
-        if stop_condition == Some(FloatOutBoyStopCondition::SwitchFull) && !darkride_active {
-            state.fault_angle_pitch_ticks.restart(system_time_ticks);
-        }
-        state
-            .flywheel
-            .latch_abort(fault_outcome.flywheel_footpad_pressed());
+        state.record_fault_stop(
+            system_time_ticks,
+            stop_condition,
+            darkride_active,
+            fault_outcome.flywheel_footpad_pressed(),
+        );
     } else if transition.state_engaged {
-        state.play_motor_click();
-        state.engage_ticks.restart(system_time_ticks);
-        state.fault_switch_ticks.restart(system_time_ticks);
-        state.fault_switch_half_ticks.restart(system_time_ticks);
-        state.fault_angle_roll_ticks.restart(system_time_ticks);
-        state.fault_angle_pitch_ticks.restart(system_time_ticks);
-        state.trigger_data_recorder(true);
+        state.record_engage(system_time_ticks);
     }
     if run_state == FloatOutBoyRunState::Running && !transition.state_stopped {
         state

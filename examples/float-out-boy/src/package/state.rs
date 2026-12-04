@@ -133,6 +133,47 @@ impl Default for KonamiRuntime {
     }
 }
 
+/// Delay timers gating RUNNING stop conditions and post-stop dirty landings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FaultTimers {
+    pub(super) switch: WrappingTimer,
+    pub(super) switch_half: WrappingTimer,
+    pub(super) angle_pitch: WrappingTimer,
+    pub(super) angle_roll: WrappingTimer,
+}
+
+impl FaultTimers {
+    /// Restart all fault delay timers together when engaging RUNNING.
+    pub(super) fn reset_on_engage(&mut self, now: TimestampTicks) {
+        self.switch.restart(now);
+        self.switch_half.restart(now);
+        self.angle_pitch.restart(now);
+        self.angle_roll.restart(now);
+    }
+
+    /// Refresh the dirty-landing pitch window when stopping upright on full switch.
+    pub(super) fn record_stop(
+        &mut self,
+        now: TimestampTicks,
+        stop_condition: Option<FloatOutBoyStopCondition>,
+        darkride_active: bool,
+    ) {
+        if stop_condition == Some(FloatOutBoyStopCondition::SwitchFull) && !darkride_active {
+            self.angle_pitch.restart(now);
+        }
+    }
+
+    /// Return whether an upright full-switch stop is still within the 1 s dirty-landing window.
+    pub(super) fn dirty_landing_window_open(
+        self,
+        now: TimestampTicks,
+        stop_condition: FloatOutBoyStopCondition,
+    ) -> bool {
+        stop_condition == FloatOutBoyStopCondition::SwitchFull
+            && !self.angle_pitch.older_than_secs(now, 1)
+    }
+}
+
 const IMU_TIMEOUT: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.1);
 const IMU_RECOVERY_GRACE: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.2);
 
@@ -220,10 +261,7 @@ pub struct FloatOutBoyPackageState {
     pub(in crate::package) idle_ticks: WrappingTimer,
     nag_ticks: WrappingTimer,
     idle_voltage: BatteryVoltage,
-    fault_switch_ticks: WrappingTimer,
-    fault_switch_half_ticks: WrappingTimer,
-    fault_angle_pitch_ticks: WrappingTimer,
-    fault_angle_roll_ticks: WrappingTimer,
+    faults: FaultTimers,
     high_voltage_ticks: WrappingTimer,
     wheelslip_ticks: WrappingTimer,
     darkride: DarkRide,
@@ -292,10 +330,7 @@ impl FloatOutBoyPackageState {
                     idle_ticks: Default::default(),
                     nag_ticks: Default::default(),
                     idle_voltage: Default::default(),
-                    fault_switch_ticks: Default::default(),
-                    fault_switch_half_ticks: Default::default(),
-                    fault_angle_pitch_ticks: Default::default(),
-                    fault_angle_roll_ticks: Default::default(),
+                    faults: Default::default(),
                     high_voltage_ticks: Default::default(),
                     wheelslip_ticks: Default::default(),
                     darkride: Default::default(),
@@ -833,6 +868,28 @@ impl FloatOutBoyPackageState {
         self.disengage_ticks.expire_whole_seconds(now, 60);
         self.idle_ticks.restart(now);
         self.bms.initialize_start_epoch(now);
+    }
+
+    pub(super) fn record_engage(&mut self, now: TimestampTicks) {
+        self.play_motor_click();
+        self.engage_ticks.restart(now);
+        self.faults.reset_on_engage(now);
+        self.trigger_data_recorder(true);
+    }
+
+    pub(super) fn record_fault_stop(
+        &mut self,
+        now: TimestampTicks,
+        stop_condition: Option<FloatOutBoyStopCondition>,
+        darkride_active: bool,
+        flywheel_footpad_pressed: bool,
+    ) {
+        self.play_motor_click();
+        self.disengage_ticks.restart(now);
+        self.trigger_data_recorder(false);
+        self.faults
+            .record_stop(now, stop_condition, darkride_active);
+        self.flywheel.latch_abort(flywheel_footpad_pressed);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1389,3 +1446,43 @@ mod motor_control_tests;
 mod ready_darkride_tests;
 #[cfg(test)]
 mod ready_tests;
+
+#[cfg(test)]
+mod fault_timer_tests {
+    use super::*;
+
+    #[test]
+    fn fault_timers_reset_all_on_engage_and_gate_dirty_landing_window() {
+        let mut timers = FaultTimers::default();
+        let engage_at = TimestampTicks::from_ticks(20_000);
+        timers.reset_on_engage(engage_at);
+        assert_eq!(timers.switch.started(), engage_at);
+        assert_eq!(timers.switch_half.started(), engage_at);
+        assert_eq!(timers.angle_pitch.started(), engage_at);
+        assert_eq!(timers.angle_roll.started(), engage_at);
+
+        let darkride_stop = TimestampTicks::from_ticks(30_000);
+        timers.record_stop(
+            darkride_stop,
+            Some(FloatOutBoyStopCondition::SwitchFull),
+            true,
+        );
+        assert_eq!(timers.angle_pitch.started(), engage_at);
+
+        let upright_stop = TimestampTicks::from_ticks(40_000);
+        timers.record_stop(
+            upright_stop,
+            Some(FloatOutBoyStopCondition::SwitchFull),
+            false,
+        );
+        assert_eq!(timers.angle_pitch.started(), upright_stop);
+        assert!(timers.dirty_landing_window_open(
+            TimestampTicks::from_ticks(50_000),
+            FloatOutBoyStopCondition::SwitchFull,
+        ));
+        assert!(!timers.dirty_landing_window_open(
+            TimestampTicks::from_ticks(50_001),
+            FloatOutBoyStopCondition::SwitchFull,
+        ));
+    }
+}
