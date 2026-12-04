@@ -7,10 +7,10 @@ use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyChargingState,
-    FloatOutBoyDarkRideState, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
-    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeAtrAccelerationDiff,
+    FloatOutBoyRealtimeAtrSpeedBoost, FloatOutBoyRealtimeControlLatency,
+    FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
@@ -30,6 +30,7 @@ mod bms_runtime;
 mod charging;
 mod config_runtime;
 mod config_storage;
+mod darkride;
 mod data_recorder;
 #[cfg(test)]
 mod data_recorder_tests;
@@ -72,6 +73,7 @@ pub(in crate::package) use config_storage::{
     FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
     store_persisted_config,
 };
+use darkride::DarkRide;
 use data_recorder::FloatOutBoyDataRecorder;
 pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
 use flywheel::FloatOutBoyFlywheelRuntime;
@@ -96,9 +98,7 @@ pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
-use transition::{
-    FloatOutBoyStateTransitionInput, FloatOutBoyStopEvent, float_out_boy_state_transition,
-};
+use transition::{FloatOutBoyStateTransitionInput, float_out_boy_state_transition};
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
@@ -114,12 +114,6 @@ struct BeeperRuntimeFlags {
 struct LedRuntimeOverrides {
     enabled: Option<bool>,
     headlights_enabled: Option<bool>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct UpsideDownRuntimeFlags {
-    enabled: bool,
-    started: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,8 +226,7 @@ pub struct FloatOutBoyPackageState {
     fault_angle_roll_ticks: WrappingTimer,
     high_voltage_ticks: WrappingTimer,
     wheelslip_ticks: WrappingTimer,
-    upside_down_fault_ticks: WrappingTimer,
-    upside_down_flags: UpsideDownRuntimeFlags,
+    darkride: DarkRide,
     motor_duty_raw: Ratio,
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
@@ -305,8 +298,7 @@ impl FloatOutBoyPackageState {
                     fault_angle_roll_ticks: Default::default(),
                     high_voltage_ticks: Default::default(),
                     wheelslip_ticks: Default::default(),
-                    upside_down_fault_ticks: Default::default(),
-                    upside_down_flags: Default::default(),
+                    darkride: Default::default(),
                     motor_duty_raw: Default::default(),
                     mosfet_temperature: Default::default(),
                     motor_temperature: Default::default(),
@@ -640,6 +632,8 @@ impl FloatOutBoyPackageState {
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             let angular_rate = sample.angular_rate();
             let setpoints = self.all_data_payloads.setpoints();
+            let darkride = ride_state.darkride();
+            let elapsed = sample.period().duration();
             let output = self.balance_loop.advance_balance_loop_elapsed(
                 self.runtime_balance_loop_config(),
                 LoopInput {
@@ -647,21 +641,28 @@ impl FloatOutBoyPackageState {
                     brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
-                    roll: imu.roll(),
-                    gyro_pitch: angular_rate.pitch(),
-                    gyro_yaw: angular_rate.yaw(),
+                    pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
+                        imu.roll(),
+                        angular_rate.pitch(),
+                        angular_rate.yaw(),
+                    )),
                     motor_erpm: self.all_data_payloads.electrical_speed(),
                     motor_current: self.all_data_payloads.motor_current(),
                     motor_current_limits: self.motor_config.motor_current_limits,
                     mode: ride_state.mode(),
-                    darkride: ride_state.darkride(),
-                    traction_control: self.traction_control,
                     motor_torque_constant: self.motor_torque_constant(),
                 },
-                sample.period().duration(),
+                elapsed,
             );
             self.balance_loop = output.state;
-            self.request_motor_current(output.requested_current);
+            let requested_current = if self.traction_control {
+                self.balance_loop.balance_current = MotorCurrent::ZERO;
+                MotorCurrent::ZERO
+            } else {
+                self.balance_loop
+                    .smooth_current(darkride.apply_sign(output.target_current), elapsed)
+            };
+            self.request_motor_current(requested_current);
         }
 
         self.all_data_payloads.update_imu_fields(

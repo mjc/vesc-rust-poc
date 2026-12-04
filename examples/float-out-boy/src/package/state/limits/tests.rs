@@ -15,13 +15,6 @@ fn float_out_boy_limits_keep_source_backed_typed_values() {
     assert_eq!(MOVING_FAULT_ROLL, AngleDegrees::from_degrees(40.0));
 
     assert_eq!(
-        darkride::HIGH_ERPM,
-        Rpm::from_revolutions_per_minute(2000.0)
-    );
-    assert_eq!(darkride::ROLL_LOWER, AngleDegrees::from_degrees(100.0));
-    assert_eq!(darkride::ROLL_UPPER, AngleDegrees::from_degrees(135.0));
-
-    assert_eq!(
         push_start::ERPM_MIN,
         Rpm::from_revolutions_per_minute(1000.0)
     );

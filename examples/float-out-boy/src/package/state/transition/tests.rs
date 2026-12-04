@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{FloatOutBoyChargingState, FloatOutBoyDarkRideState};
+use crate::protocol::FloatOutBoyChargingState;
 
 fn running_normal() -> FloatOutBoyRideState {
     FloatOutBoyRideState::new(
@@ -16,37 +16,8 @@ fn transition_input(previous: FloatOutBoyRideState) -> FloatOutBoyStateTransitio
         run_state: previous.run_state(),
         ready_flywheel_stop: false,
         state_engage: false,
-        traction_loss_detected: false,
-        stop_event: None,
+        stop_condition: None,
     }
-}
-
-#[test]
-fn state_transition_selects_first_stop_event_like_float_out_boy_check_faults() {
-    let event = float_out_boy_first_stop_event(&[
-        (FloatOutBoyStopEvent::QuickStop, false),
-        (FloatOutBoyStopEvent::HalfSwitch, true),
-        (FloatOutBoyStopEvent::Pitch, true),
-    ]);
-
-    // Upstream returns immediately after the first active `state_stop` in
-    // `third_party/float-out-boy/src/main.c:357-509`.
-    assert_eq!(event, Some(FloatOutBoyStopEvent::HalfSwitch));
-}
-
-#[test]
-fn darkride_erpm_stop_events_map_to_float_out_boy_reverse_stop() {
-    // Float Out Boy darkride high-ERPM and low-ERPM branches both call
-    // `state_stop(..., STOP_REVERSE_STOP)` at
-    // `third_party/float-out-boy/src/main.c:360-379`.
-    assert_eq!(
-        FloatOutBoyStopEvent::DarkrideHighErpm.stop_condition(),
-        FloatOutBoyStopCondition::ReverseStop
-    );
-    assert_eq!(
-        FloatOutBoyStopEvent::DarkrideLowErpm.stop_condition(),
-        FloatOutBoyStopCondition::ReverseStop
-    );
 }
 
 #[test]
@@ -54,7 +25,7 @@ fn state_transition_stop_wins_over_engage_like_float_out_boy_state_stop() {
     let previous = running_normal().with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
         state_engage: true,
-        stop_event: Some(FloatOutBoyStopEvent::QuickStop),
+        stop_condition: Some(FloatOutBoyStopCondition::QuickStop),
         ..transition_input(previous)
     });
 
@@ -127,34 +98,7 @@ fn state_transition_ready_flywheel_stop_returns_to_normal_like_float_out_boy_rea
 }
 
 #[test]
-fn state_transition_marks_wheelslip_without_stopping_like_float_out_boy_traction_flag() {
-    let previous = running_normal()
-        .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty)
-        .with_darkride(FloatOutBoyDarkRideState::Active);
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        traction_loss_detected: true,
-        ..transition_input(previous)
-    });
-
-    // Upstream detects traction loss in `third_party/float-out-boy/src/main.c:551-562`;
-    // freewheel happens later in `third_party/float-out-boy/src/main.c:949-954`.
-    assert_eq!(
-        output.ride_state.wheelslip(),
-        FloatOutBoyWheelSlipState::Detected
-    );
-    assert_eq!(
-        output.ride_state.darkride(),
-        FloatOutBoyDarkRideState::Active
-    );
-    assert_eq!(
-        output.ride_state.setpoint_adjustment(),
-        FloatOutBoySetpointAdjustment::None,
-    );
-    assert!(!output.state_stopped);
-}
-
-#[test]
-fn state_transition_preserves_pushback_without_traction_loss() {
+fn state_transition_preserves_pushback_without_stop_or_engage() {
     let previous =
         running_normal().with_setpoint_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty);
 
@@ -171,73 +115,23 @@ fn state_transition_preserves_pushback_without_traction_loss() {
 }
 
 #[test]
-fn state_transition_stops_on_full_switch_like_float_out_boy_fault_check() {
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        stop_event: Some(FloatOutBoyStopEvent::FullSwitch),
-        ..transition_input(running_normal())
-    });
+fn state_transition_records_requested_stop_conditions_as_ready() {
+    for condition in [
+        FloatOutBoyStopCondition::SwitchFull,
+        FloatOutBoyStopCondition::SwitchHalf,
+        FloatOutBoyStopCondition::QuickStop,
+        FloatOutBoyStopCondition::Pitch,
+        FloatOutBoyStopCondition::Roll,
+        FloatOutBoyStopCondition::ReverseStop,
+    ] {
+        let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
+            stop_condition: Some(condition),
+            ..transition_input(running_normal())
+        });
 
-    // Upstream `check_faults(d)` stops a fully open switch after the delay at
-    // `third_party/float-out-boy/src/main.c:397-404`.
-    assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        output.ride_state.stop_condition(),
-        FloatOutBoyStopCondition::SwitchFull
-    );
-}
-
-#[test]
-fn state_transition_stops_on_half_switch_like_float_out_boy_fault_check() {
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        stop_event: Some(FloatOutBoyStopEvent::HalfSwitch),
-        ..transition_input(running_normal())
-    });
-
-    // Upstream `check_faults(d)` stops a partially open switch after the delay at
-    // `third_party/float-out-boy/src/main.c:459-467`.
-    assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        output.ride_state.stop_condition(),
-        FloatOutBoyStopCondition::SwitchHalf
-    );
-}
-
-#[test]
-fn state_transition_stops_on_quickstop_like_float_out_boy_fault_check() {
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        stop_event: Some(FloatOutBoyStopEvent::QuickStop),
-        ..transition_input(running_normal())
-    });
-
-    // Upstream `check_faults(d)` quick-stops the runaway case at
-    // `third_party/float-out-boy/src/main.c:419-423`.
-    assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        output.ride_state.stop_condition(),
-        FloatOutBoyStopCondition::QuickStop
-    );
-}
-
-#[test]
-fn state_transition_stops_on_pitch_like_float_out_boy_fault_check() {
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        stop_event: Some(FloatOutBoyStopEvent::Pitch),
-        ..transition_input(
-            FloatOutBoyRideState::new(
-                FloatOutBoyRunState::Running,
-                FloatOutBoyMode::Normal,
-                FloatOutBoySetpointAdjustment::ReverseStop,
-                FloatOutBoyStopCondition::None,
-            )
-            .with_darkride(FloatOutBoyDarkRideState::Active),
-        )
-    });
-
-    // Upstream reverse-stop pitch faults stop at
-    // `third_party/float-out-boy/src/main.c:423-426` and `440-443`.
-    assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        output.ride_state.stop_condition(),
-        FloatOutBoyStopCondition::Pitch
-    );
+        assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
+        assert_eq!(output.ride_state.stop_condition(), condition);
+        assert!(output.state_stopped);
+        assert!(!output.state_engaged);
+    }
 }

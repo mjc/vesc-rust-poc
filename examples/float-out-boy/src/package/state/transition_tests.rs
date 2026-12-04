@@ -229,10 +229,9 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
-    state.upside_down_flags.started = true;
     state
-        .upside_down_fault_ticks
-        .restart(TimestampTicks::from_ticks(0));
+        .darkride
+        .start_fault_timer_for_test(TimestampTicks::from_ticks(0));
     state
         .fault_switch_ticks
         .restart(TimestampTicks::from_ticks(10_000));
@@ -265,10 +264,9 @@ fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
-    state.upside_down_flags.started = true;
     state
-        .upside_down_fault_ticks
-        .restart(TimestampTicks::from_ticks(0));
+        .darkride
+        .start_fault_timer_for_test(TimestampTicks::from_ticks(0));
     state
         .fault_switch_ticks
         .restart(TimestampTicks::from_ticks(10_000));
@@ -860,6 +858,8 @@ fn engage_refreshes_switch_fault_timers() {
     );
     assert_eq!(state.fault_switch_ticks.started(), tick);
     assert_eq!(state.fault_switch_half_ticks.started(), tick);
+    assert_eq!(state.fault_angle_roll_ticks.started(), tick);
+    assert_eq!(state.fault_angle_pitch_ticks.started(), tick);
 }
 
 #[test]
@@ -1018,5 +1018,583 @@ fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         crate::protocol::FloatOutBoyBeepReason::FirmwareFault
+    );
+}
+
+#[test]
+fn darkride_active_does_not_trigger_upright_quickstop_like_refloat() {
+    let telemetry = FirmwareTest::new().with_motor_erpm(50.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::from_degrees(20.0),
+        AngleRadians::ZERO,
+    );
+    let mut state =
+        FloatOutBoyPackageState::new(darkride_no_footpads_payloads(FloatOutBoyMode::Normal));
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::QUICKSTOP_FIELD, true));
+    });
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(1),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &[
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    ));
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
+    assert_eq!(ride_state.stop_condition(), FloatOutBoyStopCondition::None);
+}
+
+#[test]
+fn darkride_active_does_not_trigger_upright_reversestop_no_footpads_like_refloat() {
+    let telemetry = FirmwareTest::new().with_motor_erpm(0.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let payloads = darkride_no_footpads_payloads(FloatOutBoyMode::Normal);
+    let ride_state = payloads
+        .ride_state()
+        .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop);
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
+    });
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(1),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &[
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    ));
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
+    assert_eq!(ride_state.stop_condition(), FloatOutBoyStopCondition::None);
+}
+
+#[test]
+fn reverse_stop_no_footpads_refreshes_dirty_landing_window_and_ready_ticks_do_not_extend_it() {
+    let stop_ticks = TimestampTicks::from_ticks(100_000);
+    let telemetry = FirmwareTest::new().with_motor_erpm(-300.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::ZERO,
+    );
+    let payloads = upright_no_footpads_payloads();
+    let ride_state = payloads
+        .ride_state()
+        .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop);
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(4.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+            true
+        ));
+    });
+    // Pitch fault is pending (started 100 ms before stop, below pitch delay), while
+    // switch timers were refreshed so ReverseStopNoFootpads owns the SwitchFull stop.
+    state
+        .fault_switch_ticks
+        .restart(TimestampTicks::from_ticks(99_900));
+    state
+        .fault_angle_pitch_ticks
+        .restart(TimestampTicks::from_ticks(99_000));
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        stop_ticks,
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &[
+            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().stop_condition(),
+        FloatOutBoyStopCondition::SwitchFull
+    );
+
+    // An intermediate Ready tick with no footpads must not extend the 1 s dirty-landing window.
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    let mut expiring_state = state;
+    assert_eq!(
+        tick_ready_engagement(&mut state, &telemetry, TimestampTicks::from_ticks(105_000),),
+        FloatOutBoyRunState::Ready
+    );
+    prepare_ready_engagement(&mut state, AngleRadians::from_degrees(8.0));
+    assert_eq!(
+        tick_ready_engagement(&mut state, &telemetry, TimestampTicks::from_ticks(109_500),),
+        FloatOutBoyRunState::Running
+    );
+
+    // After the intermediate Ready tick at 105_000, the window still expires at 110_001.
+    assert_eq!(
+        tick_ready_engagement(
+            &mut expiring_state,
+            &telemetry,
+            TimestampTicks::from_ticks(105_000),
+        ),
+        FloatOutBoyRunState::Ready
+    );
+    prepare_ready_engagement(&mut expiring_state, AngleRadians::from_degrees(8.0));
+    assert_eq!(
+        tick_ready_engagement(
+            &mut expiring_state,
+            &telemetry,
+            TimestampTicks::from_ticks(110_001),
+        ),
+        FloatOutBoyRunState::Ready
+    );
+}
+
+#[test]
+fn darkride_low_erpm_timer_survives_brief_high_erpm_excursion_like_refloat() {
+    let telemetry = FirmwareTest::new().with_motor_erpm(0.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let mut state =
+        FloatOutBoyPackageState::new(darkride_no_footpads_payloads(FloatOutBoyMode::Normal));
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+    });
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(0),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let telemetry = telemetry.with_motor_erpm(500.0);
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(4_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+
+    // Brief excursion above 1000 ERPM (< 100 ms) must not reset the 300..1000 ERPM timer.
+    let telemetry = telemetry.with_motor_erpm(1_200.0);
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(4_500),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+
+    let telemetry = telemetry.with_motor_erpm(500.0);
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(5_001),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        ride_state.stop_condition(),
+        FloatOutBoyStopCondition::ReverseStop
+    );
+}
+
+#[test]
+fn production_upright_fault_collisions_preserve_refloat_priority() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+
+    // Half-switch takes priority over simultaneous expired pitch fault.
+    let telemetry = FirmwareTest::new().with_motor_erpm(0.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::ZERO,
+    );
+    let half_footpad = FloatOutBoyFootpadSample::new(
+        Voltage::from_volts(3.0),
+        Voltage::ZERO,
+        FloatOutBoyFootpadState::Left,
+    );
+    let mut half_vs_pitch = FloatOutBoyPackageState::new(
+        running_payloads(FloatOutBoyMode::Normal).with_footpad(half_footpad),
+    );
+    edit_config(&mut half_vs_pitch, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::DUAL_SWITCH_FIELD,
+            false
+        ));
+    });
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut half_vs_pitch,
+        TimestampTicks::from_ticks(10_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        half_vs_pitch
+            .all_data_payloads()
+            .ride_state()
+            .stop_condition(),
+        FloatOutBoyStopCondition::SwitchHalf
+    );
+    drop(telemetry);
+
+    // QuickStop takes priority over simultaneous expired pitch fault when switch timer is fresh.
+    let telemetry = FirmwareTest::new().with_motor_erpm(50.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::ZERO,
+    );
+    let mut quickstop_vs_pitch = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
+    edit_config(&mut quickstop_vs_pitch, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::QUICKSTOP_FIELD, true));
+    });
+    quickstop_vs_pitch
+        .fault_switch_ticks
+        .restart(TimestampTicks::from_ticks(10_000));
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut quickstop_vs_pitch,
+        TimestampTicks::from_ticks(10_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        quickstop_vs_pitch
+            .all_data_payloads()
+            .ride_state()
+            .stop_condition(),
+        FloatOutBoyStopCondition::QuickStop
+    );
+}
+
+#[test]
+fn production_darkride_fault_collisions_preserve_refloat_priority() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+
+    let telemetry = FirmwareTest::new().with_motor_erpm(2_100.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::ZERO,
+    );
+    let mut erpm_vs_engage =
+        FloatOutBoyPackageState::new(darkride_payloads(FloatOutBoyMode::Normal));
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut erpm_vs_engage,
+        TimestampTicks::from_ticks(10_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        erpm_vs_engage
+            .all_data_payloads()
+            .ride_state()
+            .stop_condition(),
+        FloatOutBoyStopCondition::ReverseStop
+    );
+    drop(telemetry);
+
+    let telemetry = FirmwareTest::new().with_motor_erpm(0.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::from_degrees(70.0),
+        AngleRadians::ZERO,
+    );
+    let mut engage_vs_pitch =
+        FloatOutBoyPackageState::new(darkride_payloads(FloatOutBoyMode::Normal));
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut engage_vs_pitch,
+        TimestampTicks::from_ticks(10_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        engage_vs_pitch
+            .all_data_payloads()
+            .ride_state()
+            .stop_condition(),
+        FloatOutBoyStopCondition::SwitchHalf
+    );
+}
+
+#[test]
+fn flip_upright_to_darkride_preserves_shared_switch_timer_continuity() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+    let telemetry = FirmwareTest::new().with_motor_erpm(1_200.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    let mut flip_state = FloatOutBoyPackageState::new(upright_no_footpads_payloads());
+    edit_config(&mut flip_state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+    });
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut flip_state,
+        TimestampTicks::from_ticks(0),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        flip_state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+
+    // At 120 ms (below upright switch delay, above darkride 100 ms high-ERPM delay), flip > 150 deg.
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(160.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut flip_state,
+        TimestampTicks::from_ticks(1_200),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let ride_state = flip_state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.darkride(), FloatOutBoyDarkRideState::Active);
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        ride_state.stop_condition(),
+        FloatOutBoyStopCondition::ReverseStop
+    );
+}
+
+#[test]
+fn upright_reversestop_footpad_release_beats_quickstop() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+    let telemetry = FirmwareTest::new().with_motor_erpm(-175.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::ZERO,
+        AngleRadians::from_degrees(-15.0),
+        AngleRadians::ZERO,
+    );
+    let payloads = upright_no_footpads_payloads();
+    let payloads = payloads.with_ride_state(
+        payloads
+            .ride_state()
+            .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop),
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::QUICKSTOP_FIELD, true));
+    });
+    state
+        .fault_switch_ticks
+        .restart(TimestampTicks::from_ticks(10_000));
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(10_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        ride_state.stop_condition(),
+        FloatOutBoyStopCondition::SwitchFull
+    );
+}
+
+#[test]
+fn flywheel_footpad_press_latches_abort_even_when_roll_fault_expires() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+    let telemetry = FirmwareTest::new();
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(80.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Flywheel,
+    ));
+
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(5_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    let stopped = state.all_data_payloads().ride_state();
+    assert_eq!(stopped.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        stopped.stop_condition(),
+        FloatOutBoyStopCondition::SwitchHalf
+    );
+
+    // Releasing the footpad on the next READY tick still restores Normal mode.
+    state.all_data_payloads =
+        state
+            .all_data_payloads()
+            .with_footpad(FloatOutBoyFootpadSample::new(
+                Voltage::ZERO,
+                Voltage::ZERO,
+                FloatOutBoyFootpadState::None,
+            ));
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(5_010),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().mode(),
+        FloatOutBoyMode::Normal
+    );
+}
+
+#[test]
+fn engage_restarts_angle_fault_timers_for_first_running_ticks() {
+    let packet = [
+        crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+    ];
+    let telemetry = FirmwareTest::new().with_motor_erpm(0.0);
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(180.0),
+        AngleRadians::from_degrees(65.0),
+        AngleRadians::ZERO,
+    );
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    );
+    let mut state = FloatOutBoyPackageState::new(
+        payloads.with_ride_state(
+            payloads
+                .ride_state()
+                .with_darkride(FloatOutBoyDarkRideState::Active),
+        ),
+    );
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+            AngleDegrees::from_degrees(70.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::PITCH_FIELD,
+            WireByte::new(60)
+        ));
+    });
+
+    // Waited 0.6 s in READY (stale angle timers from tick 0); engage resets them.
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(6_000),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+
+    // First RUNNING tick at 500 ERPM and 65 deg pitch must not immediately stop.
+    drop(telemetry);
+    let running_telemetry = FirmwareTest::new().with_motor_erpm(500.0);
+    running_telemetry.set_imu_ready(true);
+    running_telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(180.0),
+        AngleRadians::from_degrees(65.0),
+        AngleRadians::ZERO,
+    );
+    state.all_data_payloads =
+        state
+            .all_data_payloads()
+            .with_footpad(FloatOutBoyFootpadSample::new(
+                Voltage::ZERO,
+                Voltage::ZERO,
+                FloatOutBoyFootpadState::None,
+            ));
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(6_050),
+        running_telemetry.telemetry(),
+        running_telemetry.imu(),
+        &packet,
+    ));
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
     );
 }

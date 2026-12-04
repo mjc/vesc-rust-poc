@@ -1,5 +1,5 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
-use vescpkg_rs::prelude::VescSeconds;
+use vescpkg_rs::prelude::{MotorCurrent, VescSeconds};
 
 impl LoopState {
     #[inline]
@@ -22,25 +22,36 @@ impl LoopState {
             elapsed,
         );
 
-        let balance_current = super::current::RequestedCurrent(
+        // C map: `third_party/float-out-boy/src/main.c:941-942` clamps the requested
+        // balance current to the selected magnitude while preserving sign and NaN.
+        let target_current = input.current_limit().clamp(
             input.motor_torque_constant.motor_current_from_torque(
                 pid_torques.angle_proportional.plus(pid_torques.integral),
             ) + pitch_based.current,
-        )
-        .clamped_to(input.current_limit())
-        .adjusted_for_darkride(input.darkride)
-        .filtered_from(state.balance_current, input.traction_control, elapsed);
+        );
         let state = LoopState {
-            balance_current,
             booster_torque,
             softstart_pid_limit: pitch_based.softstart_pid_limit,
             ..state
         };
 
         LoopOutput {
-            requested_current: state.balance_current,
             state,
+            target_current,
         }
+    }
+
+    /// Filter a motor-coordinate target current into `balance_current` with a 25 Hz EMA.
+    #[inline]
+    pub(crate) fn smooth_current(
+        &mut self,
+        target: MotorCurrent,
+        elapsed: VescSeconds,
+    ) -> MotorCurrent {
+        self.balance_current = self
+            .balance_current
+            .lerp(target, super::ema_alpha(25.0, elapsed));
+        self.balance_current
     }
 }
 

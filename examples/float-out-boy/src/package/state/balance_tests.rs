@@ -6,10 +6,10 @@ use super::super::test_support::{
 use super::FloatOutBoyPackageState;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::protocol::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyFootpadSample,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeMotorCurrents,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyWheelSlipState,
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyDarkRideState,
+    FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRealtimeMotorCurrents, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
@@ -529,4 +529,222 @@ fn app_data_input_tilt_changes_final_motor_current_with_source_cadence() {
         "actual={} expected={expected_current}",
         telemetry.commanded_current().current().as_amps(),
     );
+}
+
+fn imu_sample_with_rates(
+    gyro_pitch: AngularVelocity,
+    gyro_yaw: AngularVelocity,
+    elapsed: VescSeconds,
+) -> ImuReadSample {
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::ZERO),
+            ImuAccelerationY::new(AccelerationG::ZERO),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(gyro_pitch),
+            ImuAngularRateYaw::new(gyro_yaw),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
+        ),
+        ImuSamplePeriod::new(elapsed),
+    )
+}
+
+fn darkride_balance_fixture(
+    setpoint_degrees: f32,
+    kp: f32,
+    kp2: f32,
+    limits: (f32, f32),
+    seeded_balance_amps: f32,
+) -> FloatOutBoyPackageState {
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    );
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        AngleDegrees::from_degrees(setpoint_degrees),
+        AngleDegrees::ZERO,
+        AngleDegrees::ZERO,
+        AngleDegrees::ZERO,
+        AngleDegrees::ZERO,
+        AngleDegrees::ZERO,
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads.with_setpoints(setpoints));
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            AngleCurrentGain::new(kp)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            RateCurrentGain::new(kp2)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            IntegralCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
+    });
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.motor_config.motor_current_limits = vescpkg_rs::DirectionalCurrentLimits::new(
+        MotorCurrentLimit::new(Current::from_amps(limits.0)),
+        MotorCurrentLimit::new(Current::from_amps(limits.1)),
+    );
+    state.balance_loop.balance_current = MotorCurrent::new(Current::from_amps(seeded_balance_amps));
+    state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(100.0));
+    state
+}
+
+#[test]
+fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
+    let elapsed = VescSeconds::from_seconds(0.01);
+    let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
+    let sample = imu_sample_with_rates(AngularVelocity::ZERO, AngularVelocity::ZERO, elapsed);
+    let make_state = |traction_control| {
+        let mut state = darkride_balance_fixture(10.0, 1.0, 0.0, (100.0, 100.0), 10.0);
+        let ride_state = state
+            .all_data_payloads()
+            .ride_state()
+            .with_darkride(FloatOutBoyDarkRideState::Active);
+        state.all_data_payloads = state.all_data_payloads().with_ride_state(ride_state);
+        state.traction_control = traction_control;
+        state
+    };
+
+    let telemetry = FirmwareTest::new().with_zero_motor();
+    telemetry.set_imu_ready(true);
+    let mut darkride_state = make_state(false);
+    darkride_state.handle_imu_control_sample(
+        sample,
+        telemetry.imu(),
+        telemetry.motor(),
+        TimestampTicks::from_ticks(1),
+    );
+    let expected_darkride = 10.0 - 20.0 * alpha_25hz;
+    assert!(
+        (telemetry.commanded_current().current().as_amps() - expected_darkride).abs() < 0.000_1
+    );
+    assert_eq!(
+        telemetry.commanded_current(),
+        darkride_state.all_data_payloads().balance_current()
+    );
+    drop(telemetry);
+
+    let traction_telemetry = FirmwareTest::new().with_zero_motor();
+    traction_telemetry.set_imu_ready(true);
+    let mut traction_state = make_state(true);
+    traction_state.handle_imu_control_sample(
+        sample,
+        traction_telemetry.imu(),
+        traction_telemetry.motor(),
+        TimestampTicks::from_ticks(1),
+    );
+    assert_eq!(traction_telemetry.commanded_current(), MotorCurrent::ZERO);
+    assert_eq!(
+        traction_state.all_data_payloads().balance_current(),
+        MotorCurrent::ZERO
+    );
+}
+
+#[test]
+fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_mix_and_ema() {
+    use FloatOutBoyDarkRideState::{Active, Upright};
+
+    let elapsed = VescSeconds::from_seconds(0.01);
+    let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
+    let telemetry = FirmwareTest::new().with_zero_motor();
+    telemetry.set_imu_ready(true);
+    let mut state = darkride_balance_fixture(6.0, 4.0, 0.5, (15.0, 8.0), 5.0);
+
+    let gyro_pitch = AngularVelocity::from_degrees_per_second(8.0);
+    let gyro_yaw = AngularVelocity::from_degrees_per_second(10.0);
+    let sample = imu_sample_with_rates(gyro_pitch, gyro_yaw, elapsed);
+
+    let mut expected_ema = 5.0_f32;
+    let steps = [
+        (Upright, 30.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
+        (Active, 150.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
+        (Active, 150.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
+        (Upright, 30.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
+        (Upright, 30.0_f32, 1.0_f32, -2.0_f32, 8.0_f32, false),
+        (Active, 150.0_f32, 1.0_f32, 2.0_f32, 15.0_f32, false),
+    ];
+
+    for (tick, (darkride, roll_deg, setpoint_deg, measured_amps, expected_limit, expect_clamped)) in
+        steps.into_iter().enumerate()
+    {
+        let roll = AngleRadians::from_degrees(roll_deg);
+        telemetry.set_imu_attitude(roll, AngleRadians::ZERO, AngleRadians::ZERO);
+        state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+        state.all_data_payloads = state
+            .all_data_payloads()
+            .with_ride_state(
+                state
+                    .all_data_payloads()
+                    .ride_state()
+                    .with_darkride(darkride),
+            )
+            .with_setpoints(FloatOutBoyRealtimeRuntimeSetpoints::new(
+                AngleDegrees::from_degrees(setpoint_deg),
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+            ))
+            .with_currents(FloatOutBoyRealtimeMotorCurrents::new(
+                MotorCurrent::new(Current::from_amps(measured_amps)),
+                DirectionalMotorCurrent::new(Current::from_amps(measured_amps)),
+                DirectionalMotorCurrent::new(Current::from_amps(measured_amps)),
+                BatteryCurrent::new(Current::ZERO),
+            ));
+
+        state.handle_imu_control_sample(
+            sample,
+            telemetry.imu(),
+            telemetry.motor(),
+            TimestampTicks::from_ticks(u32::try_from(tick + 1).expect("small tick")),
+        );
+
+        let balance_pitch_deg = state.all_data_payloads().balance_pitch().as_degrees();
+        let (sin_roll, cos_roll) = roll.as_radians().sin_cos();
+        let projected_rate_dps = gyro_pitch.as_degrees_per_second() * (cos_roll * cos_roll)
+            + gyro_yaw.as_degrees_per_second() * (sin_roll * cos_roll);
+        let oriented_rate = if darkride.is_active() {
+            -projected_rate_dps
+        } else {
+            projected_rate_dps
+        };
+        let unclamped = (setpoint_deg - balance_pitch_deg) * 4.0 - oriented_rate * 0.5;
+        assert_eq!(
+            unclamped.abs() > expected_limit,
+            expect_clamped,
+            "tick={tick} unclamped={unclamped} limit={expected_limit}"
+        );
+        let clamped = unclamped.clamp(-expected_limit, expected_limit);
+        let motor_target = if darkride.is_active() {
+            -clamped
+        } else {
+            clamped
+        };
+        expected_ema += (motor_target - expected_ema) * alpha_25hz;
+
+        let commanded = telemetry.commanded_current();
+        let published = state.all_data_payloads().balance_current();
+        assert_eq!(commanded, published, "tick={tick}");
+        assert!(
+            (commanded.current().as_amps() - expected_ema).abs() < 0.000_5,
+            "tick={tick} actual={} expected={expected_ema}",
+            commanded.current().as_amps(),
+        );
+    }
 }

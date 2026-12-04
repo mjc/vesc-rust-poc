@@ -1,9 +1,6 @@
-use crate::{
-    leds::FloatOutBoyHardwareLedsConfig,
-    leds::{
-        FloatOutBoyLedPin, FloatOutBoyLedRenderer, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
-    },
-    protocol::FloatOutBoyDarkRideState,
+use crate::leds::{
+    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedPin, FloatOutBoyLedRenderer,
+    FloatOutBoyLedTravelDirection, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
 };
 use vescpkg_rs::{MotorTelemetry, TimestampTicks};
 
@@ -352,7 +349,11 @@ impl FloatOutBoyInternalLedTick {
             let frame = FloatOutBoyLedUpdate {
                 run_state: ride_state.run_state(),
                 mode: ride_state.mode(),
-                darkride: ride_state.darkride() == FloatOutBoyDarkRideState::Active,
+                travel_direction: if ride_state.darkride().is_active() {
+                    FloatOutBoyLedTravelDirection::Reversed
+                } else {
+                    FloatOutBoyLedTravelDirection::Normal
+                },
                 footpad: self.footpad,
                 pitch_degrees: crate::protocol::degrees(self.pitch),
                 distance: telemetry.signed_trip_distance().distance().as_meters(),

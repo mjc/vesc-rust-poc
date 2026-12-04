@@ -10,7 +10,6 @@ fn input() -> RideModifierInput {
         filtered_torque: MotorTorque::ZERO,
         motor_current: MotorCurrent::new(Current::ZERO),
         acceleration: Rpm::ZERO,
-        darkride: false,
         wheelslip: FloatOutBoyWheelSlipState::None,
     }
 }
@@ -287,7 +286,7 @@ fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
         .brake
         .set_value_for_test(AngleDegrees::from_degrees(5.0));
 
-    let before = state.runtime_setpoints(input());
+    let before = state.applied_setpoints(AngleDegrees::ZERO, AngleDegrees::ZERO);
     let after = state.advance_elapsed(
         &config,
         RideModifierInput {
@@ -304,11 +303,17 @@ fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
 }
 
 #[test]
-fn darkride_keeps_remote_tilt_but_suppresses_ride_modifiers_like_float_out_boy() {
+fn frozen_setpoints_preserves_channels_without_applying_modifiers_and_resumes_cleanly() {
+    let config = FloatOutBoyConfigImage::defaults();
     let mut state = RideModifierState {
         nose: AngleDegrees::from_degrees(1.0),
         ..RideModifierState::default()
     };
+    configure_modifiers(
+        &mut state,
+        &config,
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+    );
     state
         .turn
         .angle
@@ -316,31 +321,47 @@ fn darkride_keeps_remote_tilt_but_suppresses_ride_modifiers_like_float_out_boy()
     state
         .torque
         .set_value_for_test(AngleDegrees::from_degrees(3.0));
+    state
+        .atr
+        .angle
+        .set_value_for_test(AngleDegrees::from_degrees(1.5));
+    state
+        .brake
+        .set_value_for_test(AngleDegrees::from_degrees(0.5));
     let retained = state;
-    let config = FloatOutBoyConfigImage::defaults();
-    let setpoints = state.advance(
+
+    let frozen = state.frozen_setpoints(
+        AngleDegrees::from_degrees(4.0),
+        AngleDegrees::from_degrees(-1.0),
+    );
+    assert_eq!(state, retained);
+    assert_eq!(frozen.board(), AngleDegrees::from_degrees(3.0));
+    assert_eq!(frozen.remote(), AngleDegrees::from_degrees(-1.0));
+    assert_eq!(frozen.atr(), AngleDegrees::from_degrees(1.5));
+    assert_eq!(frozen.brake_tilt(), AngleDegrees::from_degrees(0.5));
+    assert_eq!(frozen.torque_tilt(), AngleDegrees::from_degrees(3.0));
+    assert_eq!(frozen.turn_tilt(), AngleDegrees::from_degrees(2.0));
+
+    let resumed = state.applied_setpoints(
+        AngleDegrees::from_degrees(4.0),
+        AngleDegrees::from_degrees(-1.0),
+    );
+    assert_eq!(resumed.board(), AngleDegrees::from_degrees(9.0));
+
+    let wound_down = state.advance(
         &config,
         RideModifierInput {
             base_setpoint: AngleDegrees::from_degrees(4.0),
             remote_setpoint: AngleDegrees::from_degrees(-1.0),
-            darkride: true,
+            wheelslip: FloatOutBoyWheelSlipState::Detected,
             ..input()
         },
     );
-
-    assert_eq!(state, retained);
-    assert_eq!(setpoints.board(), AngleDegrees::from_degrees(3.0));
-    assert_eq!(setpoints.remote(), AngleDegrees::from_degrees(-1.0));
-    assert_eq!(
-        state
-            .runtime_setpoints(RideModifierInput {
-                base_setpoint: AngleDegrees::from_degrees(4.0),
-                remote_setpoint: AngleDegrees::from_degrees(-1.0),
-                ..input()
-            })
-            .board(),
-        AngleDegrees::from_degrees(9.0),
-    );
+    assert!(wound_down.turn_tilt() < frozen.turn_tilt());
+    assert!(wound_down.torque_tilt() < frozen.torque_tilt());
+    assert!(wound_down.atr() < frozen.atr());
+    assert!(wound_down.brake_tilt() < frozen.brake_tilt());
+    assert!(wound_down.board() < resumed.board());
 }
 
 #[test]
