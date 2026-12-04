@@ -289,11 +289,11 @@ fn decode_led_config(
         headlights: decode_led_bar(&mut cursor)?,
         taillights: decode_led_bar(&mut cursor)?,
         status: FloatOutBoyStatusBarConfig {
-            brightness_headlights_off: cursor.scaled_ratio(10_000.0),
-            brightness_headlights_on: cursor.scaled_ratio(10_000.0),
+            brightness_headlights_off: cursor.scaled_ratio()?,
+            brightness_headlights_on: cursor.scaled_ratio()?,
             show_sensors_while_running: cursor.boolean(),
-            duty_threshold: cursor.scaled_ratio(10_000.0),
-            red_bar_percentage: cursor.scaled_ratio(10_000.0),
+            duty_threshold: cursor.scaled_ratio()?,
+            red_bar_percentage: cursor.scaled_ratio()?,
             idle_timeout: cursor.be_u16(),
         },
         status_idle: decode_led_bar(&mut cursor)?,
@@ -328,6 +328,7 @@ impl<'a> LedConfigReader<'a> {
         Self { bytes, offset: 0 }
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn byte(&mut self) -> u8 {
         let value = self.bytes.get(self.offset).copied().unwrap_or_default();
         self.offset = self.offset.saturating_add(1);
@@ -353,20 +354,26 @@ impl<'a> LedConfigReader<'a> {
         u16::from_be_bytes([self.byte(), self.byte()])
     }
 
-    fn scaled_ratio(&mut self, scale: f32) -> Ratio {
-        Ratio::from_ratio_const(f32::from(self.be_u16()) / scale)
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn scaled_ratio(&mut self) -> Option<Ratio> {
+        Ratio::from_ratio(f32::from(self.be_u16()) / 10_000.0).ok()
     }
 }
 
 fn validate_led_fields(mut cursor: LedConfigReader<'_>) -> Option<()> {
     cursor.skip(2);
-    cursor.enum_value::<FloatOutBoyLedTransition>()?;
-    cursor.enum_value::<FloatOutBoyLedTransition>()?;
+    for _ in 0..2 {
+        cursor.enum_value::<FloatOutBoyLedTransition>()?;
+    }
     cursor.skip(2);
     for _ in 0..4 {
         decode_led_bar(&mut cursor)?;
     }
-    cursor.skip(11);
+    for trailing_skip in [1, 2] {
+        cursor.scaled_ratio()?;
+        cursor.scaled_ratio()?;
+        cursor.skip(trailing_skip);
+    }
     decode_led_bar(&mut cursor)?;
     cursor.enum_value::<FloatOutBoyLedMode>()?;
     cursor.enum_value::<FloatOutBoyLedPin>()?;
@@ -380,7 +387,7 @@ fn validate_led_fields(mut cursor: LedConfigReader<'_>) -> Option<()> {
 fn decode_led_bar(cursor: &mut LedConfigReader<'_>) -> Option<FloatOutBoyLedBarConfig> {
     let animation_mode = cursor.enum_value()?;
     Some(FloatOutBoyLedBarConfig {
-        brightness: cursor.scaled_ratio(10_000.0),
+        brightness: cursor.scaled_ratio()?,
         primary_color: cursor.enum_value()?,
         secondary_color: cursor.enum_value()?,
         animation_mode,

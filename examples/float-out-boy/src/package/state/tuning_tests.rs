@@ -6,7 +6,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent,
+    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent, Ratio,
     TimestampTicks,
 };
 use vescpkg_rs::test_support::FirmwareTest;
@@ -997,4 +997,45 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     ));
     assert_eq!(&state.serialized_config.as_bytes()[79..84], original_input);
     assert_eq!(state.tick_beeper(), None);
+}
+
+#[test]
+fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut now = || TimestampTicks::from_ticks(0);
+    let mut reply = |_bytes: &[u8]| true;
+
+    for duty in [101_u8, 120, u8::MAX] {
+        assert!(state.handle_packet_with_telemetry(
+            firmware.telemetry(),
+            &mut now,
+            &mut reply,
+            &[
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::TuneTilt.id(),
+                1,
+                15,
+                duty,
+                25,
+                30,
+            ],
+        ));
+        assert_eq!(
+            state.serialized_config.duty_pushback_threshold(),
+            Ratio::from_ratio_const(1.0),
+            "duty byte {duty} should clamp to 1.0"
+        );
+    }
+
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut now,
+        &mut reply,
+        TILT_TUNE_PACKET,
+    ));
+    assert_eq!(
+        state.serialized_config.duty_pushback_threshold(),
+        Ratio::from_ratio_const(0.85)
+    );
 }
