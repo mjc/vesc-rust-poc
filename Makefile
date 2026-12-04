@@ -16,7 +16,7 @@ ifdef DEVICE_ADDRESS
 DEVICE_FLAGS += --address $(DEVICE_ADDRESS)
 endif
 
-.PHONY: check check-full pre-commit fmt clippy clippy-pedantic vescpkg-rs-sys-target-check thumb-dispatch-smoke safe-example-check arm-clippy arm-noalloc-check arm-math-check arm-alloc-check arm-alloc-math-check arm-gates test release-eeprom-test math-test alloc-math-test doc-test doc-all fob-production-loc package package-only package-examples deploy clean status
+.PHONY: check check-full pre-commit fmt clippy clippy-pedantic vescpkg-rs-sys-target-check thumb-dispatch-smoke fob-elf-audit safe-example-check arm-clippy arm-noalloc-check arm-math-check arm-alloc-check arm-alloc-math-check arm-gates test release-eeprom-test math-test alloc-math-test doc-test doc-all fob-production-loc package package-only package-examples deploy clean status
 
 # --- verification -----------------------------------------------------------
 #
@@ -76,10 +76,13 @@ arm-alloc-check:
 arm-alloc-math-check:
 	$(CARGO) check -p vescpkg-rs --target $(ARM_TARGET) --no-default-features --features 'alloc math'
 
-arm-gates: vescpkg-rs-sys-target-check thumb-dispatch-smoke arm-noalloc-check arm-clippy arm-math-check arm-alloc-check arm-alloc-math-check package-examples
+arm-gates: vescpkg-rs-sys-target-check thumb-dispatch-smoke arm-noalloc-check arm-clippy arm-math-check arm-alloc-check arm-alloc-math-check package-examples fob-elf-audit
 
 thumb-dispatch-smoke:
 	./tools/thumb-dispatch-smoke.sh
+
+fob-elf-audit:
+	./tools/fob-elf-audit.sh
 
 safe-example-check:
 	./tools/safe-example-check.sh
@@ -107,7 +110,7 @@ fob-production-loc:
 
 # --- packaging & device -----------------------------------------------------
 
-package: check package-only
+package: check package-only fob-elf-audit
 
 package-only:
 	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
