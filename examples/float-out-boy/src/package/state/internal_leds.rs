@@ -71,6 +71,12 @@ impl ConfirmationCooldown {
             }
         }
     }
+
+    fn expire(&mut self, now: TimestampTicks) {
+        if self.can_trigger(now) {
+            *self = Self::Ready;
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -191,7 +197,16 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(crate) fn prepare_internal_led_tick(&mut self) -> FloatOutBoyInternalLedTick {
+    pub(crate) fn prepare_internal_led_tick(
+        &mut self,
+        system_time_ticks: TimestampTicks,
+    ) -> FloatOutBoyInternalLedTick {
+        if let Some(cooldown) = &mut self.internal_led_confirmation_cooldown {
+            cooldown.expire(system_time_ticks);
+        }
+        if let Some(runtime) = self.internal_leds_mut() {
+            runtime.confirmation_cooldown.expire(system_time_ticks);
+        }
         let refresh = if core::mem::take(&mut self.internal_led_refresh_pending) {
             LedRefresh::Replace(self.effective_led_config())
         } else {

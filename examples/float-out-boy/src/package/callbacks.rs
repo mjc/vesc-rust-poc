@@ -470,13 +470,10 @@ fn handle_phased_state_command_packet(
 ) {
     match command {
         FloatOutBoyAppDataCommand::ChargingState => {
-            let timestamp = now();
-            let _ =
-                context.with_state(|state| state.handle_charging_state_command(timestamp, payload));
+            let _ = context.with_state(|state| state.handle_charging_state_command(now(), payload));
         }
         FloatOutBoyAppDataCommand::Remote => {
-            let timestamp = now();
-            let _ = context.with_state(|state| state.handle_remote_command(timestamp, payload));
+            let _ = context.with_state(|state| state.handle_remote_command(now(), payload));
         }
         FloatOutBoyAppDataCommand::AlertsControl => {
             context.with_state(|state| state.handle_alerts_control(payload));

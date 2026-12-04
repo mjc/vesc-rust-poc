@@ -34,7 +34,8 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
     state.configure_internal_leds(hardware, config);
     assert!(state.internal_leds_operational());
 
-    let mut tick: FloatOutBoyInternalLedTick = state.prepare_internal_led_tick();
+    let mut tick: FloatOutBoyInternalLedTick =
+        state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     assert!(state.internal_leds.is_none());
     assert!(state.internal_leds_operational());
     state.update_internal_led_config(updated_config);
@@ -99,7 +100,7 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     let mut painted_confirmation_start = None;
     tick.run(firmware.telemetry(), 0.3, |renderer| {
         painted_confirmation_start = Some(renderer.confirmation_start_for_test());
@@ -119,7 +120,7 @@ fn later_confirmation_during_detached_tick_replaces_an_expired_queued_request() 
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
 
-    let tick = state.prepare_internal_led_tick();
+    let tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(1_500));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
     state.finish_internal_led_tick(tick);
@@ -145,7 +146,7 @@ fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
 
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(1_500));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
     tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
@@ -171,13 +172,13 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
     state.replace_serialized_config_for_test(&serialized_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
 
-    let tick = state.prepare_internal_led_tick();
+    let tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(1_500));
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
     state.finish_internal_led_tick(tick);
 
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(9_600));
     tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
     state.finish_internal_led_tick(tick);
 
@@ -197,7 +198,7 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     tick.run_with_teardown(firmware.telemetry(), 0.3, |_| false, |_| {});
     state.finish_internal_led_tick(tick);
 
@@ -220,7 +221,7 @@ fn detached_tick_tears_down_runtime_before_releasing_dma_owner() {
         ..Default::default()
     };
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
     let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
     tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
     let mut teardown_calls = 0;
@@ -244,7 +245,7 @@ fn detached_tick_retains_dma_owner_when_teardown_fails() {
         ..Default::default()
     };
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
     let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
     tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
     let mut teardown_calls = 0;
@@ -292,7 +293,7 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
     let expected_high_uptime = TimestampTicks::from_ticks(100_008_001)
         .as_vesc_seconds()
         .as_seconds();
-    let tick = state.prepare_internal_led_tick();
+    let tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(100_000_000));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(100_008_001));
     state.finish_internal_led_tick(tick);
     assert_eq!(
@@ -304,7 +305,7 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(2_150_000_000));
     let pre_wrap = TimestampTicks::from_ticks(u32::MAX - 2_000);
     state.start_internal_led_confirmation(pre_wrap);
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(pre_wrap);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(5_999));
     assert!(state.internal_led_confirmation_pending.is_none());
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(6_000));
@@ -317,4 +318,14 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(u32::MAX - 10));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
+
+    // Periodic ticks expire the active cooldown so a 60 h gap without confirmations still triggers.
+    let expire_tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(14_001));
+    state.finish_internal_led_tick(expire_tick);
+    let sixty_hours = TimestampTicks::from_ticks(2_160_006_000);
+    state.start_internal_led_confirmation(sixty_hours);
+    assert_eq!(
+        state.internal_led_confirmation_start_for_test(),
+        Some(sixty_hours.as_vesc_seconds().as_seconds())
+    );
 }
