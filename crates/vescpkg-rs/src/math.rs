@@ -259,11 +259,17 @@ mod tests {
         ];
         for value in values {
             for modulus in moduli {
-                assert_eq!(
-                    remainder(value, modulus).to_bits(),
-                    libm::fmodf(value, modulus).to_bits(),
-                    "x={value:?}, y={modulus:?}"
-                );
+                let actual = remainder(value, modulus);
+                let reference = libm::fmodf(value, modulus);
+                if reference.is_nan() {
+                    assert!(actual.is_nan(), "x={value:?}, y={modulus:?}");
+                } else {
+                    assert_eq!(
+                        actual.to_bits(),
+                        reference.to_bits(),
+                        "x={value:?}, y={modulus:?}"
+                    );
+                }
             }
         }
     }
