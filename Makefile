@@ -81,7 +81,7 @@ arm-gates: vescpkg-rs-sys-target-check thumb-dispatch-smoke arm-noalloc-check ar
 thumb-dispatch-smoke:
 	./tools/thumb-dispatch-smoke.sh
 
-fob-elf-audit:
+fob-elf-audit: package-only
 	./tools/fob-elf-audit.sh
 
 safe-example-check:
@@ -116,11 +116,10 @@ package-only:
 	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
 
 # Build the representative package set used by the package proof.
-package-examples:
+package-examples: package-only
 	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-loopback
 	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-alloc-smoke
 	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-control-loop-smoke
-	$(CARGO) run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
 
 deploy:
 	$(CARGO) run -p cargo-vescpkg -- deploy -p vesc-example-loopback $(DEVICE_FLAGS)
