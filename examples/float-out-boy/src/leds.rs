@@ -1024,10 +1024,6 @@ impl FloatOutBoyLedRenderer {
         }
     }
 
-    pub(crate) const fn confirmation_start(&self) -> f32 {
-        self.confirmation_start
-    }
-
     #[cfg(test)]
     pub(crate) fn confirmation_start_for_test(&self) -> f32 {
         self.confirmation_start

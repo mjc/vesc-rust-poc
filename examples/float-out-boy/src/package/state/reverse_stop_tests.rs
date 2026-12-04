@@ -1,14 +1,14 @@
 use super::reverse_stop::ReverseStop;
-use vescpkg_rs::prelude::{AngleDegrees, Rpm, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Distance, Rpm, TimestampTicks, VescSeconds};
 
 #[test]
 fn reverse_distance_enters_and_returns_through_smooth_progress() {
     let mut reverse = ReverseStop::new();
     let elapsed = VescSeconds::from_seconds(1.0 / 832.0);
-    reverse.reset(1.0);
+    reverse.reset(Distance::from_meters(1.0));
 
     reverse.update(
-        0.97,
+        Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-500.0),
         AngleDegrees::ZERO,
         TimestampTicks::from_ticks(1),
@@ -22,7 +22,7 @@ fn reverse_distance_enters_and_returns_through_smooth_progress() {
     for step in 1..=25 {
         distance -= 0.01;
         reverse.update(
-            distance,
+            Distance::from_meters(distance),
             Rpm::from_revolutions_per_minute(-500.0),
             reverse.setpoint(),
             TimestampTicks::from_ticks(step),
@@ -37,7 +37,7 @@ fn reverse_distance_enters_and_returns_through_smooth_progress() {
 fn disabled_reverse_stop_tracks_distance_without_activating() {
     let mut reverse = ReverseStop::new();
     reverse.update(
-        -1.0,
+        Distance::from_meters(-1.0),
         Rpm::from_revolutions_per_minute(-1_000.0),
         AngleDegrees::ZERO,
         TimestampTicks::from_ticks(0),
@@ -52,10 +52,10 @@ fn disabled_reverse_stop_tracks_distance_without_activating() {
 fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
     let mut reverse = ReverseStop::new();
     let elapsed = VescSeconds::from_seconds(1.0 / 832.0);
-    reverse.reset(1.0);
+    reverse.reset(Distance::from_meters(1.0));
 
     reverse.update(
-        0.97,
+        Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-149.0),
         AngleDegrees::ZERO,
         TimestampTicks::from_ticks(1),
@@ -65,7 +65,7 @@ fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
     assert!(!reverse.active());
 
     reverse.update(
-        0.94,
+        Distance::from_meters(0.94),
         Rpm::from_revolutions_per_minute(-151.0),
         AngleDegrees::ZERO,
         TimestampTicks::from_ticks(2),
@@ -76,7 +76,7 @@ fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
 
     for step in 3..=3000 {
         reverse.update(
-            0.76,
+            Distance::from_meters(0.76),
             Rpm::from_revolutions_per_minute(-151.0),
             reverse.setpoint(),
             TimestampTicks::from_ticks(step),
@@ -107,11 +107,11 @@ fn reverse_stop_blocks_only_backward_push_start_when_enabled() {
 fn reverse_stop_should_enter_and_check_fault_cover_active_and_footpad_states() {
     let mut reverse = ReverseStop::new();
     let elapsed = VescSeconds::from_seconds(1.0 / 832.0);
-    reverse.reset(1.0);
+    reverse.reset(Distance::from_meters(1.0));
     assert!(!reverse.should_enter(true));
 
     reverse.update(
-        0.97,
+        Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-500.0),
         AngleDegrees::ZERO,
         TimestampTicks::from_ticks(1),
@@ -131,7 +131,7 @@ fn reverse_stop_should_enter_and_check_fault_cover_active_and_footpad_states() {
 
     for step in 2..=3000 {
         reverse.update(
-            0.79,
+            Distance::from_meters(0.79),
             Rpm::from_revolutions_per_minute(-500.0),
             reverse.setpoint(),
             TimestampTicks::from_ticks(step),

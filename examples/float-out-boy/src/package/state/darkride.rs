@@ -92,7 +92,7 @@ impl DarkRide {
     ) -> bool {
         if !ride_state.darkride().is_active()
             || !imu_settled
-            || balance_pitch_abs >= pitch_tolerance
+            || balance_pitch_abs.partial_cmp(&pitch_tolerance) != Some(core::cmp::Ordering::Less)
         {
             return false;
         }

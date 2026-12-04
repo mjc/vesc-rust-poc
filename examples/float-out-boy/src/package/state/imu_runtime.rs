@@ -14,7 +14,9 @@ use super::{
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{AngleDegrees, BatteryCellCount, Temperature, VescSeconds, Voltage};
+use vescpkg_rs::prelude::{
+    AngleDegrees, BatteryCellCount, Resistance, Temperature, VescSeconds, Voltage,
+};
 
 fn pack_voltage_threshold(
     configured: Voltage,
@@ -516,7 +518,7 @@ fn evaluate_transition_phase(
         && ride_state.setpoint_adjustment() != FloatOutBoySetpointAdjustment::Centering
     {
         state.reverse_stop.update(
-            state.motor_distance_meters,
+            state.motor_distance,
             inputs.motor_erpm,
             state.runtime_board_setpoint,
             system_time_ticks,
@@ -788,7 +790,7 @@ fn select_voltage_or_temp_decision(
             .abs();
         let tiltback = voltage_delta > Voltage::from_volts(2.0)
             || motor_current < Current::from_amps(5.0)
-            || voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
+            || voltage_delta > motor_current * Resistance::from_ohms(0.05)
             || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
         return Some(ProtectiveDecision::fixed_pushback(
             FloatOutBoySetpointAdjustment::PushbackLowVoltage,
@@ -1081,7 +1083,7 @@ pub(super) fn refresh(
         // the board setpoint from the current balance pitch.
         state.balance_loop.reset_pid();
         state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::ZERO);
-        state.reverse_stop.reset(state.motor_distance_meters);
+        state.reverse_stop.reset(state.motor_distance);
         state.motor_kinematics.0.reset_acceleration();
         state.motor_current_filter.reset();
         state.traction_control = false;

@@ -219,3 +219,30 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
     assert_eq!(ride_state.darkride(), FloatOutBoyDarkRideState::Upright);
 }
+
+#[test]
+fn ready_darkride_engagement_rejects_nan_balance_pitch() {
+    let payloads = ready_darkride_payloads();
+    let disengage_ticks = vescpkg_rs::WrappingTimer::started_at(TimestampTicks::from_ticks(0));
+    let now = TimestampTicks::from_ticks(1_000);
+    assert!(!super::darkride::DarkRide::can_engage_ready(
+        payloads.ride_state(),
+        true,
+        AngleDegrees::from_degrees(f32::NAN),
+        AngleDegrees::from_degrees(5.0),
+        AngleDegrees::from_degrees(180.0),
+        AngleDegrees::from_degrees(15.0),
+        disengage_ticks,
+        now,
+    ));
+    assert!(super::darkride::DarkRide::can_engage_ready(
+        payloads.ride_state(),
+        true,
+        AngleDegrees::ZERO,
+        AngleDegrees::from_degrees(5.0),
+        AngleDegrees::from_degrees(180.0),
+        AngleDegrees::from_degrees(15.0),
+        disengage_ticks,
+        now,
+    ));
+}
