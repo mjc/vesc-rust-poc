@@ -24,6 +24,14 @@ pub(crate) struct FloatOutBoyStateTransitionInput {
     pub(crate) stop_condition: Option<FloatOutBoyStopCondition>,
 }
 
+/// Lifecycle transition performed by [`float_out_boy_state_transition`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloatOutBoyStateTransitionEffect {
+    Unchanged,
+    Stopped,
+    Engaged,
+}
+
 /// Output state plus the timer-routing decisions owned by the caller.
 ///
 /// Source map: `state_stop` refreshes disengage timing through `float_out_boy_thd`
@@ -32,8 +40,7 @@ pub(crate) struct FloatOutBoyStateTransitionInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyStateTransitionOutput {
     pub(crate) ride_state: FloatOutBoyRideState,
-    pub(crate) state_stopped: bool,
-    pub(crate) state_engaged: bool,
+    pub(crate) effect: FloatOutBoyStateTransitionEffect,
 }
 
 /// Apply Float Out Boy's run-state writes after fault and engage decisions.
@@ -56,27 +63,23 @@ pub(crate) fn float_out_boy_state_transition(
     let mut ride_state = previous.with_run_state(input.run_state).with_mode(mode);
     // C map: stop checks win over READY engagement at
     // `third_party/float-out-boy/src/main.c:357-509,957-1067`.
-    let (state_stopped, state_engaged) = if let Some(condition) = input.stop_condition {
+    let effect = if let Some(condition) = input.stop_condition {
         ride_state = ride_state
             .with_run_state(FloatOutBoyRunState::Ready)
             .with_stop_condition(condition)
             .with_wheelslip(FloatOutBoyWheelSlipState::None);
-        (true, false)
+        FloatOutBoyStateTransitionEffect::Stopped
     } else if input.state_engage {
         ride_state = ride_state
             .with_run_state(FloatOutBoyRunState::Running)
             .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::Centering)
             .with_stop_condition(FloatOutBoyStopCondition::None);
-        (false, true)
+        FloatOutBoyStateTransitionEffect::Engaged
     } else {
-        (false, false)
+        FloatOutBoyStateTransitionEffect::Unchanged
     };
 
-    FloatOutBoyStateTransitionOutput {
-        ride_state,
-        state_stopped,
-        state_engaged,
-    }
+    FloatOutBoyStateTransitionOutput { ride_state, effect }
 }
 
 #[cfg(test)]

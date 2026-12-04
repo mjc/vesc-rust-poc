@@ -113,14 +113,12 @@ fn handle_config_save_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let requested_at = now();
-    let config = context.with_state(|state| state.begin_active_config_persistence(requested_at));
+    let config = context.with_state(|state| state.begin_active_config_persistence(now()));
     if let Some(config) = config {
         let stored =
             context.with_effects(|effects| super::state::store_persisted_config(effects, &config));
-        let finished_at = now();
         context.with_state(|state| {
-            state.finish_config_persistence(&config, stored, finished_at);
+            state.finish_config_persistence(&config, stored, now());
         });
     }
     true
@@ -133,8 +131,8 @@ fn restore_persisted_config_in_context(
     handtest_only: bool,
 ) {
     let loaded = context.with_effects(super::state::load_persisted_config);
-    let restored_at = now();
     let committed = context.with_state(|state| {
+        let restored_at = now();
         let committed = if handtest_only {
             state.commit_handtest_restore(&loaded, restored_at)
         } else {
@@ -172,9 +170,8 @@ fn handle_lock_packet(
         context.with_state(|state| !state.is_running() && state.begin_config_eeprom_read());
     if can_read {
         let mut loaded = context.with_effects(super::state::load_persisted_config);
-        let restored_at = now();
         let applied = context.with_state(|state| {
-            let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, restored_at);
+            let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, now());
             state.finish_config_eeprom_read();
             applied
         });
@@ -182,12 +179,11 @@ fn handle_lock_packet(
             let stored = context.with_effects(|effects| {
                 super::state::store_persisted_config(effects, loaded.value())
             });
-            let written_at = stored.then(now);
             let migration =
                 context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
             context.with_state(|state| {
-                if let Some(written_at) = written_at {
-                    state.acknowledge_command_config_write(written_at);
+                if stored {
+                    state.acknowledge_command_config_write(now());
                 }
                 state.finish_configure_active(migration);
             });
@@ -474,13 +470,10 @@ fn handle_phased_state_command_packet(
 ) {
     match command {
         FloatOutBoyAppDataCommand::ChargingState => {
-            let timestamp = now();
-            let _ =
-                context.with_state(|state| state.handle_charging_state_command(timestamp, payload));
+            let _ = context.with_state(|state| state.handle_charging_state_command(now(), payload));
         }
         FloatOutBoyAppDataCommand::Remote => {
-            let timestamp = now();
-            let _ = context.with_state(|state| state.handle_remote_command(timestamp, payload));
+            let _ = context.with_state(|state| state.handle_remote_command(now(), payload));
         }
         FloatOutBoyAppDataCommand::AlertsControl => {
             context.with_state(|state| state.handle_alerts_control(payload));

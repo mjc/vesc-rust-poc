@@ -1759,7 +1759,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     assert!(state.internal_leds.is_none());
     assert!(state.internal_led_refresh_pending);
 
-    let mut tick = state.prepare_internal_led_tick();
+    let mut tick = state.prepare_internal_led_tick(vescpkg_rs::TimestampTicks::from_ticks(0));
     tick.run(firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
 

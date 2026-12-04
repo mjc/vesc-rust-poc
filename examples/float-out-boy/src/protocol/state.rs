@@ -90,27 +90,31 @@ impl FloatOutBoySetpointAdjustment {
     /// Return whether any pushback condition owns the setpoint.
     #[must_use]
     pub const fn is_pushback(self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::PushbackSpeed
-                | Self::PushbackDuty
-                | Self::PushbackError
-                | Self::PushbackHighVoltage
-                | Self::PushbackLowVoltage
-                | Self::PushbackTemperature
-        )
+            | Self::PushbackDuty
+            | Self::PushbackError
+            | Self::PushbackHighVoltage
+            | Self::PushbackLowVoltage
+            | Self::PushbackTemperature => true,
+            Self::None | Self::Centering | Self::ReverseStop => false,
+        }
     }
 
     /// Return whether the compatibility float state reports tiltback.
     #[must_use]
     pub const fn is_float_state_tiltback(self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::PushbackError
-                | Self::PushbackHighVoltage
-                | Self::PushbackLowVoltage
-                | Self::PushbackTemperature
-        )
+            | Self::PushbackHighVoltage
+            | Self::PushbackLowVoltage
+            | Self::PushbackTemperature => true,
+            Self::None
+            | Self::Centering
+            | Self::ReverseStop
+            | Self::PushbackSpeed
+            | Self::PushbackDuty => false,
+        }
     }
 }
 

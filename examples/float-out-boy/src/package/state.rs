@@ -16,7 +16,7 @@ use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngleRadians, BatteryVoltage, Current, MosfetTemperature, MotorCurrent,
+    AngleDegrees, AngleRadians, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent,
     MotorTemperature, Ratio, Rpm, TimestampTicks, VescSeconds,
 };
 #[cfg(test)]
@@ -79,26 +79,28 @@ pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE
 use flywheel::FloatOutBoyFlywheelRuntime;
 use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
 pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;
+use konami::FloatOutBoyKonami;
+use lcm::LcmState;
 pub(in crate::package) use lcm::{
     LcmPollTelemetrySnapshot, encode_lcm_battery_response, encode_lights_control_response,
 };
+use motor_kinematics::MotorKinematicsTracker;
+pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
 pub(in crate::package) use packet_response::{
     AllDataQueryPlan, RealtimeTelemetrySnapshot, RuntimeAllDataTelemetrySnapshot,
     prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
     reply_realtime_data, reply_realtime_data_ids, reply_realtime_selected,
 };
-type InternalLedRuntime = internal_leds::RuntimeAllocation;
-use konami::FloatOutBoyKonami;
-use lcm::LcmState;
-use motor_kinematics::MotorKinematicsTracker;
-pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
 pub(in crate::package) use remote_control::ControllerInputSnapshot;
 #[cfg(test)]
 pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
-use transition::{FloatOutBoyStateTransitionInput, float_out_boy_state_transition};
+use transition::{
+    FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput,
+    float_out_boy_state_transition,
+};
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
@@ -130,6 +132,47 @@ impl Default for KonamiRuntime {
             headlights_on: FloatOutBoyKonami::headlights_on(),
             headlights_off: FloatOutBoyKonami::headlights_off(),
         }
+    }
+}
+
+/// Delay timers gating RUNNING stop conditions and post-stop dirty landings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FaultTimers {
+    pub(super) switch: WrappingTimer,
+    pub(super) switch_half: WrappingTimer,
+    pub(super) angle_pitch: WrappingTimer,
+    pub(super) angle_roll: WrappingTimer,
+}
+
+impl FaultTimers {
+    /// Restart all fault delay timers together when engaging RUNNING.
+    pub(super) fn reset_on_engage(&mut self, now: TimestampTicks) {
+        self.switch.restart(now);
+        self.switch_half.restart(now);
+        self.angle_pitch.restart(now);
+        self.angle_roll.restart(now);
+    }
+
+    /// Refresh the dirty-landing pitch window when stopping upright on full switch.
+    pub(super) fn record_stop(
+        &mut self,
+        now: TimestampTicks,
+        stop_condition: Option<FloatOutBoyStopCondition>,
+        darkride_active: bool,
+    ) {
+        if stop_condition == Some(FloatOutBoyStopCondition::SwitchFull) && !darkride_active {
+            self.angle_pitch.restart(now);
+        }
+    }
+
+    /// Return whether an upright full-switch stop is still within the 1 s dirty-landing window.
+    pub(super) fn dirty_landing_window_open(
+        self,
+        now: TimestampTicks,
+        stop_condition: FloatOutBoyStopCondition,
+    ) -> bool {
+        stop_condition == FloatOutBoyStopCondition::SwitchFull
+            && !self.angle_pitch.older_than_secs(now, 1)
     }
 }
 
@@ -173,6 +216,33 @@ impl ImuTimeoutTracker {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct TestDiagnostics {
+    config_load_outcome: FloatOutBoyConfigLoadOutcome,
+    firmware_imu_migration: FirmwareImuMigration,
+    aux_backup_failures: u32,
+    firmware_version: Option<FirmwareVersion>,
+}
+
+#[cfg(test)]
+impl TestDiagnostics {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[cfg(not(test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TestDiagnostics;
+
+#[cfg(not(test))]
+impl TestDiagnostics {
+    const fn new() -> Self {
+        Self
+    }
+}
+
 /// Float Out Boy package state.
 #[pin_init::pin_init]
 #[derive(Debug)]
@@ -180,13 +250,9 @@ impl ImuTimeoutTracker {
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
-    #[cfg(test)]
-    config_load_outcome: FloatOutBoyConfigLoadOutcome,
     deferred_config_persistence: DeferredConfigPersistence,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
-    #[cfg(test)]
-    firmware_imu_migration: FirmwareImuMigration,
     data_recorder: FloatOutBoyDataRecorder,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
     lcm: LcmState,
@@ -206,7 +272,7 @@ pub struct FloatOutBoyPackageState {
     balance_loop: LoopState,
     frequency_trackers: frequency_tracker::FrequencyTrackers,
     reverse_stop: ReverseStop,
-    motor_distance_meters: f32,
+    motor_distance: Distance,
     #[pin]
     motor_kinematics: MotorKinematicsTracker,
     motor_current_filter: vescpkg_rs::BiquadLowPass,
@@ -220,10 +286,7 @@ pub struct FloatOutBoyPackageState {
     pub(in crate::package) idle_ticks: WrappingTimer,
     nag_ticks: WrappingTimer,
     idle_voltage: BatteryVoltage,
-    fault_switch_ticks: WrappingTimer,
-    fault_switch_half_ticks: WrappingTimer,
-    fault_angle_pitch_ticks: WrappingTimer,
-    fault_angle_roll_ticks: WrappingTimer,
+    faults: FaultTimers,
     high_voltage_ticks: WrappingTimer,
     wheelslip_ticks: WrappingTimer,
     darkride: DarkRide,
@@ -231,17 +294,14 @@ pub struct FloatOutBoyPackageState {
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_odometer: OdometerMeters,
-    #[cfg(test)]
-    aux_backup_failures: u32,
     aux_motor_config_refresh_ticks: WrappingTimer,
-    internal_leds: Option<InternalLedRuntime>,
+    internal_leds: Option<internal_leds::RuntimeAllocation>,
     internal_led_refresh_pending: bool,
     internal_led_confirmation_pending: Option<TimestampTicks>,
-    internal_led_confirmation_reference: Option<f32>,
+    internal_led_confirmation_cooldown: Option<internal_leds::ConfirmationCooldown>,
     internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
     internal_led_tick: Option<bool>,
-    #[cfg(test)]
-    firmware_version: Option<FirmwareVersion>,
+    diagnostics: TestDiagnostics,
 }
 
 impl FloatOutBoyPackageState {
@@ -251,82 +311,62 @@ impl FloatOutBoyPackageState {
         *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
     }
     pub(crate) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
-        macro_rules! init_state {
-            ($($test_field:ident : $test_init:expr,)*) => {
-                pin_init::init_pin!(FloatOutBoyPackageState {
-                    all_data_payloads: Default::default(),
-                    serialized_config: Default::default(),
-                    deferred_config_persistence: Default::default(),
-                    config_eeprom_read_state: Default::default(),
-                    startup_configured: Default::default(),
-                    data_recorder: data_recorder::default_data_recorder(),
-                    alert_tracker: Default::default(),
-                    lcm: Default::default(),
-                    led_runtime_overrides: Default::default(),
-                    konami: Default::default(),
-                    haptic_feedback: Default::default(),
-                    beeper: Default::default(),
-                    beeper_flags: Default::default(),
-                    bms: Default::default(),
-                    flywheel: Default::default(),
-                    traction_control: Default::default(),
-                    motor_control: Default::default(),
-                    balance_filter: Default::default(),
-                    balance_filter_accel_smoothing:
-                        frequency_tracker::default_balance_filter_accel_smoothing(),
-                    imu_timeout: Default::default(),
-                    latency_tracker: Default::default(),
-                    balance_loop: Default::default(),
-                    frequency_trackers: Default::default(),
-                    reverse_stop: Default::default(),
-                    motor_distance_meters: Default::default(),
-                    motor_kinematics: MotorKinematicsTracker::default_in_place(),
-                    motor_current_filter: Default::default(),
-                    motor_config: Default::default(),
-                    remote_control: Default::default(),
-                    runtime_board_setpoint: Default::default(),
-                    ride_modifiers: Default::default(),
-                    charging_ticks: Default::default(),
-                    engage_ticks: Default::default(),
-                    disengage_ticks: Default::default(),
-                    idle_ticks: Default::default(),
-                    nag_ticks: Default::default(),
-                    idle_voltage: Default::default(),
-                    fault_switch_ticks: Default::default(),
-                    fault_switch_half_ticks: Default::default(),
-                    fault_angle_pitch_ticks: Default::default(),
-                    fault_angle_roll_ticks: Default::default(),
-                    high_voltage_ticks: Default::default(),
-                    wheelslip_ticks: Default::default(),
-                    darkride: Default::default(),
-                    motor_duty_raw: Default::default(),
-                    mosfet_temperature: Default::default(),
-                    motor_temperature: Default::default(),
-                    aux_odometer: Default::default(),
-                    aux_motor_config_refresh_ticks: Default::default(),
-                    internal_leds: Default::default(),
-                    internal_led_refresh_pending: Default::default(),
-                    internal_led_confirmation_pending: Default::default(),
-                    internal_led_confirmation_reference: Default::default(),
-                    internal_led_config_pending: Default::default(),
-                    internal_led_tick: Default::default(),
-                    $($test_field: $test_init,)*
-                })
-            };
-        }
-        #[cfg(test)]
-        {
-            init_state!(
-                config_load_outcome: FloatOutBoyConfigLoadOutcome::default(),
-                firmware_imu_migration: FirmwareImuMigration::default(),
-                aux_backup_failures: 0,
-                firmware_version: Option::default(),
-            )
-        }
-        #[cfg(not(test))]
-        {
-            init_state!()
-        }
+        pin_init::init_pin!(FloatOutBoyPackageState {
+            all_data_payloads: FloatOutBoyAllDataPayloads::default(),
+            serialized_config: FloatOutBoyConfigImage::default(),
+            deferred_config_persistence: DeferredConfigPersistence::default(),
+            config_eeprom_read_state: ConfigEepromReadState::default(),
+            startup_configured: false,
+            data_recorder: data_recorder::default_data_recorder(),
+            alert_tracker: vescpkg_rs::FirmwareFaultHistory::default(),
+            lcm: LcmState::default(),
+            led_runtime_overrides: LedRuntimeOverrides::default(),
+            konami: KonamiRuntime::default(),
+            haptic_feedback: HapticFeedbackState::default(),
+            beeper: FloatOutBoyBeeper::default(),
+            beeper_flags: BeeperRuntimeFlags::default(),
+            bms: bms_runtime::BmsRuntimeState::default(),
+            flywheel: FloatOutBoyFlywheelRuntime::default(),
+            traction_control: false,
+            motor_control: vescpkg_rs::MotorControl::default(),
+            balance_filter: BalanceFilter::default(),
+            balance_filter_accel_smoothing:
+                frequency_tracker::default_balance_filter_accel_smoothing(),
+            imu_timeout: ImuTimeoutTracker::default(),
+            latency_tracker: frequency_tracker::LatencyTracker::default(),
+            balance_loop: LoopState::default(),
+            frequency_trackers: frequency_tracker::FrequencyTrackers::default(),
+            reverse_stop: ReverseStop::default(),
+            motor_distance: Distance::default(),
+            motor_kinematics: MotorKinematicsTracker::default_in_place(),
+            motor_current_filter: vescpkg_rs::BiquadLowPass::default(),
+            motor_config: MotorConfigSnapshot::default(),
+            remote_control: RemoteControlState::default(),
+            runtime_board_setpoint: AngleDegrees::default(),
+            ride_modifiers: RideModifierState::default(),
+            charging_ticks: WrappingTimer::default(),
+            engage_ticks: WrappingTimer::default(),
+            disengage_ticks: WrappingTimer::default(),
+            idle_ticks: WrappingTimer::default(),
+            nag_ticks: WrappingTimer::default(),
+            idle_voltage: BatteryVoltage::default(),
+            faults: FaultTimers::default(),
+            high_voltage_ticks: WrappingTimer::default(),
+            wheelslip_ticks: WrappingTimer::default(),
+            darkride: DarkRide::default(),
+            motor_duty_raw: Ratio::default(),
+            mosfet_temperature: MosfetTemperature::default(),
+            motor_temperature: MotorTemperature::default(),
+            aux_odometer: OdometerMeters::default(),
+            aux_motor_config_refresh_ticks: WrappingTimer::default(),
+            internal_leds: Option::default(),
+            internal_led_refresh_pending: false,
+            internal_led_confirmation_pending: Option::default(),
+            internal_led_confirmation_cooldown: Option::default(),
+            internal_led_config_pending: Option::default(),
+            internal_led_tick: Option::default(),
+            diagnostics: TestDiagnostics::new(),
+        })
     }
 
     fn motor_torque_constant(&self) -> MotorTorqueConstant {
@@ -435,7 +475,8 @@ impl FloatOutBoyPackageState {
         } else {
             #[cfg(test)]
             {
-                self.aux_backup_failures = self.aux_backup_failures.saturating_add(1);
+                self.diagnostics.aux_backup_failures =
+                    self.diagnostics.aux_backup_failures.saturating_add(1);
             }
         }
     }
@@ -456,12 +497,12 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(crate) const fn aux_backup_failures(&self) -> u32 {
-        self.aux_backup_failures
+        self.diagnostics.aux_backup_failures
     }
 
     #[cfg(test)]
     pub(crate) fn record_firmware_version(&mut self, version: FirmwareVersion) {
-        self.firmware_version = Some(version);
+        self.diagnostics.firmware_version = Some(version);
     }
 
     pub(crate) fn record_bms_sample(&mut self, sample: BmsSample) {
@@ -530,7 +571,7 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(crate) const fn recorded_firmware_version(&self) -> Option<FirmwareVersion> {
-        self.firmware_version
+        self.diagnostics.firmware_version
     }
 
     /// Return the current all-data payload snapshot.
@@ -833,6 +874,28 @@ impl FloatOutBoyPackageState {
         self.disengage_ticks.expire_whole_seconds(now, 60);
         self.idle_ticks.restart(now);
         self.bms.initialize_start_epoch(now);
+    }
+
+    pub(super) fn record_engage(&mut self, now: TimestampTicks) {
+        self.play_motor_click();
+        self.engage_ticks.restart(now);
+        self.faults.reset_on_engage(now);
+        self.trigger_data_recorder(true);
+    }
+
+    pub(super) fn record_fault_stop(
+        &mut self,
+        now: TimestampTicks,
+        stop_condition: Option<FloatOutBoyStopCondition>,
+        darkride_active: bool,
+        flywheel_footpad_pressed: bool,
+    ) {
+        self.play_motor_click();
+        self.disengage_ticks.restart(now);
+        self.trigger_data_recorder(false);
+        self.faults
+            .record_stop(now, stop_condition, darkride_active);
+        self.flywheel.latch_abort(flywheel_footpad_pressed);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1389,3 +1452,43 @@ mod motor_control_tests;
 mod ready_darkride_tests;
 #[cfg(test)]
 mod ready_tests;
+
+#[cfg(test)]
+mod fault_timer_tests {
+    use super::*;
+
+    #[test]
+    fn fault_timers_reset_all_on_engage_and_gate_dirty_landing_window() {
+        let mut timers = FaultTimers::default();
+        let engage_at = TimestampTicks::from_ticks(20_000);
+        timers.reset_on_engage(engage_at);
+        assert_eq!(timers.switch.started(), engage_at);
+        assert_eq!(timers.switch_half.started(), engage_at);
+        assert_eq!(timers.angle_pitch.started(), engage_at);
+        assert_eq!(timers.angle_roll.started(), engage_at);
+
+        let darkride_stop = TimestampTicks::from_ticks(30_000);
+        timers.record_stop(
+            darkride_stop,
+            Some(FloatOutBoyStopCondition::SwitchFull),
+            true,
+        );
+        assert_eq!(timers.angle_pitch.started(), engage_at);
+
+        let upright_stop = TimestampTicks::from_ticks(40_000);
+        timers.record_stop(
+            upright_stop,
+            Some(FloatOutBoyStopCondition::SwitchFull),
+            false,
+        );
+        assert_eq!(timers.angle_pitch.started(), upright_stop);
+        assert!(timers.dirty_landing_window_open(
+            TimestampTicks::from_ticks(50_000),
+            FloatOutBoyStopCondition::SwitchFull,
+        ));
+        assert!(!timers.dirty_landing_window_open(
+            TimestampTicks::from_ticks(50_001),
+            FloatOutBoyStopCondition::SwitchFull,
+        ));
+    }
+}

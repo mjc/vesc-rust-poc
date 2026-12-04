@@ -1,6 +1,6 @@
 use crate::protocol::FloatOutBoyStopCondition;
 use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{AngleDegrees, Frequency, Rpm, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Distance, Frequency, Rpm, TimestampTicks, VescSeconds};
 
 const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
 const TARGET_STOP_ANGLE_DEGREES: f32 = 13.0;
@@ -33,10 +33,10 @@ impl ReverseStop {
         }
     }
 
-    pub(super) fn reset(&mut self, distance_meters: f32) {
+    pub(super) fn reset(&mut self, distance: Distance) {
         self.start_setpoint = AngleDegrees::ZERO;
         self.target_setpoint = AngleDegrees::ZERO;
-        self.start_distance_meters = distance_meters;
+        self.start_distance_meters = distance.as_meters();
         self.target_distance_meters = 0.0;
         self.current_distance_meters = 0.0;
         self.progress = 1.0;
@@ -44,13 +44,14 @@ impl ReverseStop {
 
     pub(super) fn update(
         &mut self,
-        distance_meters: f32,
+        distance: Distance,
         erpm: Rpm,
         setpoint: AngleDegrees,
         now: TimestampTicks,
         enabled: bool,
         elapsed: VescSeconds,
     ) {
+        let distance_meters = distance.as_meters();
         if (!enabled || erpm.as_revolutions_per_minute() > ENTRY_ERPM) && self.progress >= 1.0 {
             self.start_distance_meters = distance_meters;
             return;

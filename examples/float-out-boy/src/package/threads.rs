@@ -194,7 +194,7 @@ pub(crate) fn prepare_float_out_boy_aux_thread_tick(
     let running = state.all_data_payloads().ride_state().run_state()
         == crate::protocol::FloatOutBoyRunState::Running;
     state.check_frequency_tracking(running, system_time_ticks);
-    state.prepare_internal_led_tick()
+    state.prepare_internal_led_tick(system_time_ticks)
 }
 
 /// Start Float Out Boy runtime threads from loader-owned package state.

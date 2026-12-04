@@ -1,8 +1,3 @@
-#![expect(
-    clippy::struct_excessive_bools,
-    reason = "independent runtime facts are flatter than private one-use wrapper structs"
-)]
-
 use super::BatteryVoltage;
 use super::darkride::DarkRide;
 use super::limits::{
@@ -12,9 +7,9 @@ use super::reverse_stop::ReverseStop;
 use super::{
     AngleRadians, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState,
     FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
-    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm, TimestampTicks,
-    float_out_boy_state_transition,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionEffect,
+    FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState, Imu,
+    MotorCurrent, RideModifierInput, Rpm, TimestampTicks, float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
@@ -77,8 +72,7 @@ struct TransitionPhase {
     beep_reason: FloatOutBoyBeepReason,
     beeper_alert: Option<FloatOutBoyBeeperAlert>,
     startup_became_ready: bool,
-    state_engage: bool,
-    state_stop_fault: bool,
+    transition_effect: FloatOutBoyStateTransitionEffect,
     ready_flywheel_stop: bool,
     balance_pitch: AngleRadians,
     imu_pitch: AngleRadians,
@@ -168,11 +162,13 @@ fn evaluate_upright_faults(
             && input.roll_abs < MOVING_FAULT_ROLL;
         if !switch_faults_disabled
             && (state
-                .fault_switch_ticks
+                .faults
+                .switch
                 .older_than(system_time_ticks, faults.switch_full_delay())
                 || (input.motor_erpm.abs() < half_erpm * 6.0
                     && state
-                        .fault_switch_ticks
+                        .faults
+                        .switch
                         .older_than(system_time_ticks, faults.switch_half_delay())))
         {
             return Some(RunningFaultOutcome::Stop(
@@ -180,7 +176,7 @@ fn evaluate_upright_faults(
             ));
         }
     } else {
-        state.fault_switch_ticks.restart(system_time_ticks);
+        state.faults.switch.restart(system_time_ticks);
     }
 
     if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
@@ -205,7 +201,8 @@ fn evaluate_upright_faults(
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
         if state
-            .fault_switch_half_ticks
+            .faults
+            .switch_half
             .older_than(system_time_ticks, faults.switch_half_delay())
         {
             return Some(RunningFaultOutcome::Stop(
@@ -213,7 +210,7 @@ fn evaluate_upright_faults(
             ));
         }
     } else {
-        state.fault_switch_half_ticks.restart(system_time_ticks);
+        state.faults.switch_half.restart(system_time_ticks);
     }
 
     // Check flywheel footpad abort ahead of roll faults so releasing the pad
@@ -224,13 +221,14 @@ fn evaluate_upright_faults(
 
     if input.roll_abs > faults.roll_angle() {
         if state
-            .fault_angle_roll_ticks
+            .faults
+            .angle_roll
             .older_than(system_time_ticks, faults.roll_delay())
         {
             return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
         }
     } else {
-        state.fault_angle_roll_ticks.restart(system_time_ticks);
+        state.faults.angle_roll.restart(system_time_ticks);
     }
     // Preserve Float Out Boy's immediate 100..135 deg upright roll stop even when
     // `roll_angle` is configured below 100 deg; C Refloat (`src/main.c:434-443`)
@@ -253,14 +251,14 @@ fn evaluate_running_faults(
         // Restart the upright half-switch timer while darkride is active so
         // returning upright does not trip a stale immediate half-switch stop
         // (C Refloat `src/main.c:331-362` leaves `fault_switch_half_timer` untouched).
-        state.fault_switch_half_ticks.restart(system_time_ticks);
+        state.faults.switch_half.restart(system_time_ticks);
         if let Some(stop_condition) = state.darkride.evaluate_active_fault(
             input.motor_erpm,
             input.ride_state.wheelslip(),
             can_engage,
             system_time_ticks,
-            &mut state.fault_switch_ticks,
-            &mut state.fault_angle_roll_ticks,
+            &mut state.faults.switch,
+            &mut state.faults.angle_roll,
         ) {
             return RunningFaultOutcome::Stop(stop_condition);
         }
@@ -275,13 +273,14 @@ fn evaluate_running_faults(
         && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
     {
         if state
-            .fault_angle_pitch_ticks
+            .faults
+            .angle_pitch
             .older_than(system_time_ticks, faults.pitch_delay())
         {
             return RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Pitch);
         }
     } else {
-        state.fault_angle_pitch_ticks.restart(system_time_ticks);
+        state.faults.angle_pitch.restart(system_time_ticks);
     }
 
     RunningFaultOutcome::None
@@ -289,20 +288,140 @@ fn evaluate_running_faults(
 
 const DIRTY_LANDING_PITCH_MARGIN_DEGREES: u8 = 10;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one transition pass avoids one-use handoffs"
-)]
-fn evaluate_transition_phase(
+fn startup_ready_beep(
+    state: &FloatOutBoyPackageState,
+) -> (Option<FloatOutBoyBeepReason>, FloatOutBoyBeeperAlert) {
+    let warning_threshold = pack_voltage_threshold(
+        state.serialized_config.low_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    ) + Voltage::from_volts(5.0);
+    let battery_voltage = state.all_data_payloads.motor_battery_voltage().voltage();
+    let reason = (battery_voltage < warning_threshold).then_some(FloatOutBoyBeepReason::LowBattery);
+    let alert =
+        FloatOutBoyBeeperAlert::Long(startup_ready_beep_count(warning_threshold, battery_voltage));
+    (reason, alert)
+}
+
+struct ReadyEngagementInputs {
+    ride_state: FloatOutBoyRideState,
+    ready_flywheel_stop: bool,
+    can_engage: bool,
+    balance_pitch: AngleRadians,
+    roll_abs: AngleDegrees,
+    motor_erpm: Rpm,
+}
+
+fn evaluate_ready_engagement(
+    state: &FloatOutBoyPackageState,
+    run_state: FloatOutBoyRunState,
+    input: &ReadyEngagementInputs,
+    system_time_ticks: TimestampTicks,
+) -> bool {
+    if run_state != FloatOutBoyRunState::Ready || state.config_persistence_blocks_engagement() {
+        return false;
+    }
+    let faults = state.serialized_config.faults();
+    let startup = state.serialized_config.startup();
+    let dirty_landing_margin = startup.dirty_landings_enabled()
+        && state
+            .faults
+            .dirty_landing_window_open(system_time_ticks, input.ride_state.stop_condition());
+    let pitch_tolerance = startup.pitch_tolerance()
+        + AngleDegrees::from_degrees(f32::from(
+            u8::from(dirty_landing_margin).saturating_mul(DIRTY_LANDING_PITCH_MARGIN_DEGREES),
+        ));
+    let roll_tolerance = startup.roll_tolerance();
+    let balance_pitch_abs = AngleDegrees::from(input.balance_pitch).abs();
+
+    let ready_engage = !input.ready_flywheel_stop
+        && input.can_engage
+        && balance_pitch_abs < pitch_tolerance
+        && input.roll_abs < roll_tolerance;
+    let ready_darkride = DarkRide::can_engage_ready(
+        input.ride_state,
+        state.imu_timeout.data_settled(system_time_ticks),
+        balance_pitch_abs,
+        pitch_tolerance,
+        input.roll_abs,
+        roll_tolerance,
+        state.disengage_ticks,
+        system_time_ticks,
+    );
+    let ready_push_start = startup.pushstart_enabled()
+        && input.motor_erpm.abs() > push_start::ERPM_MIN
+        && input.can_engage
+        && balance_pitch_abs < push_start::ANGLE
+        && input.roll_abs < push_start::ANGLE
+        && !ReverseStop::blocks_push_start(faults.reversestop_enabled(), input.motor_erpm);
+    ready_engage || ready_darkride || ready_push_start
+}
+
+fn read_phase_attitude(
+    state: &FloatOutBoyPackageState,
+    mode: FloatOutBoyMode,
+    imu: &impl Imu,
+) -> (AngleRadians, AngleRadians) {
+    if mode == FloatOutBoyMode::Flywheel {
+        let (pitch, roll) = state.flywheel_attitude(
+            mode,
+            AngleDegrees::from(imu.pitch()),
+            AngleDegrees::from(imu.roll()),
+        );
+        (AngleRadians::from(pitch), AngleRadians::from(roll))
+    } else {
+        (imu.pitch(), imu.roll())
+    }
+}
+
+fn update_footpad_beeper(
+    state: &mut FloatOutBoyPackageState,
+    run_state: FloatOutBoyRunState,
+    mode: FloatOutBoyMode,
+    footpad_pressed: bool,
+    motor_erpm: Rpm,
+) -> Option<FloatOutBoyBeepReason> {
+    let warning_erpm = if state.serialized_config.foot_beep_enabled() {
+        Rpm::from_revolutions_per_minute(2_000.0)
+    } else {
+        Rpm::from_revolutions_per_minute(100_000.0)
+    };
+    if run_state == FloatOutBoyRunState::Running
+        && mode != FloatOutBoyMode::Flywheel
+        && !footpad_pressed
+        && motor_erpm.abs() > warning_erpm
+    {
+        state.force_beeper_on();
+        Some(FloatOutBoyBeepReason::Sensors)
+    } else {
+        state.release_beeper();
+        None
+    }
+}
+
+struct PhaseInputs {
+    ride_state: FloatOutBoyRideState,
+    run_state: FloatOutBoyRunState,
+    startup_became_ready: bool,
+    beep_reason: FloatOutBoyBeepReason,
+    beeper_alert: Option<FloatOutBoyBeeperAlert>,
+    imu_pitch: AngleRadians,
+    imu_roll: AngleRadians,
+    pitch_abs: AngleDegrees,
+    roll_abs: AngleDegrees,
+    motor_erpm: Rpm,
+    footpad_pressed: bool,
+}
+
+fn prepare_phase_inputs(
     state: &mut FloatOutBoyPackageState,
     imu: &impl Imu,
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
-) -> TransitionPhase {
+) -> PhaseInputs {
     let mut ride_state = state.all_data_payloads.ride_state();
     let startup_became_ready =
         ride_state.run_state() == FloatOutBoyRunState::Startup && imu.is_ready();
-    let mut run_state = if startup_became_ready {
+    let run_state = if startup_became_ready {
         FloatOutBoyRunState::Ready
     } else {
         ride_state.run_state()
@@ -316,33 +435,13 @@ fn evaluate_transition_phase(
     let mut beep_reason = state.all_data_payloads.beep_reason();
     let mut beeper_alert = None;
     if startup_became_ready {
-        let warning_threshold = pack_voltage_threshold(
-            state.serialized_config.low_voltage_threshold(),
-            state.motor_config.battery_cell_count,
-        ) + Voltage::from_volts(5.0);
-        let battery_voltage = state.all_data_payloads.motor_battery_voltage().voltage();
-        if battery_voltage < warning_threshold {
-            beep_reason = FloatOutBoyBeepReason::LowBattery;
-        }
-        beeper_alert = Some(FloatOutBoyBeeperAlert::Long(startup_ready_beep_count(
-            warning_threshold,
-            battery_voltage,
-        )));
+        let (startup_reason, startup_alert) = startup_ready_beep(state);
+        beep_reason = startup_reason.unwrap_or(beep_reason);
+        beeper_alert = Some(startup_alert);
     }
 
-    let (imu_pitch, imu_roll) = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-        let (pitch, roll) = state.flywheel_attitude(
-            ride_state.mode(),
-            AngleDegrees::from(imu.pitch()),
-            AngleDegrees::from(imu.roll()),
-        );
-        (AngleRadians::from(pitch), AngleRadians::from(roll))
-    } else {
-        (imu.pitch(), imu.roll())
-    };
-    let pitch = imu_pitch;
-    let pitch_degrees = AngleDegrees::from(pitch);
-    let pitch_abs = pitch_degrees.abs();
+    let (imu_pitch, imu_roll) = read_phase_attitude(state, ride_state.mode(), imu);
+    let pitch_abs = AngleDegrees::from(imu_pitch).abs();
     let roll_abs = AngleDegrees::from(imu_roll).abs();
     state.ride_modifiers.aggregate_yaw(
         AngleDegrees::from(imu.yaw()),
@@ -361,33 +460,52 @@ fn evaluate_transition_phase(
     beeper_alert = darkride_alert.or(beeper_alert);
 
     let motor_erpm = state.all_data_payloads.electrical_speed().rpm();
-    let switch_warning_erpm = if state.serialized_config.foot_beep_enabled() {
-        Rpm::from_revolutions_per_minute(2_000.0)
-    } else {
-        Rpm::from_revolutions_per_minute(100_000.0)
-    };
     let footpad_pressed = state.all_data_payloads.footpad().state().is_pressed();
-    let footpad_warning = run_state == FloatOutBoyRunState::Running
-        && ride_state.mode() != FloatOutBoyMode::Flywheel
-        && !footpad_pressed
-        && motor_erpm.abs() > switch_warning_erpm;
-    if footpad_warning {
-        state.force_beeper_on();
-        beep_reason = FloatOutBoyBeepReason::Sensors;
-    } else {
-        state.release_beeper();
+    if let Some(reason) = update_footpad_beeper(
+        state,
+        run_state,
+        ride_state.mode(),
+        footpad_pressed,
+        motor_erpm,
+    ) {
+        beep_reason = reason;
     }
+
+    PhaseInputs {
+        ride_state,
+        run_state,
+        startup_became_ready,
+        beep_reason,
+        beeper_alert,
+        imu_pitch,
+        imu_roll,
+        pitch_abs,
+        roll_abs,
+        motor_erpm,
+        footpad_pressed,
+    }
+}
+
+fn evaluate_transition_phase(
+    state: &mut FloatOutBoyPackageState,
+    imu: &impl Imu,
+    system_time_ticks: TimestampTicks,
+    elapsed: VescSeconds,
+) -> TransitionPhase {
+    let inputs = prepare_phase_inputs(state, imu, system_time_ticks, elapsed);
+    let ride_state = inputs.ride_state;
+    let mut run_state = inputs.run_state;
 
     // Float Out Boy normally uses its balance filter, while FLYWHEEL uses raw
     // pitch (`src/imu.c:35-41,56-58`).
     let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-        pitch
+        inputs.imu_pitch
     } else {
         state.balance_filter.pitch()
     };
     let ready_flywheel_stop = run_state == FloatOutBoyRunState::Ready
         && ride_state.mode() == FloatOutBoyMode::Flywheel
-        && state.flywheel.should_stop(footpad_pressed);
+        && state.flywheel.should_stop(inputs.footpad_pressed);
     if ready_flywheel_stop {
         state.prepare_flywheel_restore();
         run_state = state.all_data_payloads.ride_state().run_state();
@@ -398,8 +516,8 @@ fn evaluate_transition_phase(
         && ride_state.setpoint_adjustment() != FloatOutBoySetpointAdjustment::Centering
     {
         state.reverse_stop.update(
-            state.motor_distance_meters,
-            motor_erpm,
+            state.motor_distance,
+            inputs.motor_erpm,
             state.runtime_board_setpoint,
             system_time_ticks,
             state.serialized_config.faults().reversestop_enabled(),
@@ -410,57 +528,30 @@ fn evaluate_transition_phase(
     let fault_outcome = if run_state == FloatOutBoyRunState::Running {
         let fault_inputs = FaultInputs {
             ride_state,
-            pitch,
-            pitch_abs,
-            roll_abs,
+            pitch: inputs.imu_pitch,
+            pitch_abs: inputs.pitch_abs,
+            roll_abs: inputs.roll_abs,
             remote_setpoint_abs: state.all_data_payloads.setpoints().remote().abs(),
-            motor_erpm,
+            motor_erpm: inputs.motor_erpm,
         };
         evaluate_running_faults(state, system_time_ticks, &fault_inputs, can_engage)
     } else {
         RunningFaultOutcome::None
     };
-    let faults = state.serialized_config.faults();
-    let startup = state.serialized_config.startup();
-    let dirty_landing_margin = ride_state.stop_condition() == FloatOutBoyStopCondition::SwitchFull
-        && startup.dirty_landings_enabled()
-        && !state
-            .fault_angle_pitch_ticks
-            .older_than_secs(system_time_ticks, 1);
-    let pitch_tolerance = startup.pitch_tolerance()
-        + AngleDegrees::from_degrees(f32::from(
-            u8::from(dirty_landing_margin).saturating_mul(DIRTY_LANDING_PITCH_MARGIN_DEGREES),
-        ));
-    let roll_tolerance = startup.roll_tolerance();
-    let balance_pitch_abs = AngleDegrees::from(balance_pitch).abs();
-    let ready_engage = !startup_became_ready
-        && run_state == FloatOutBoyRunState::Ready
-        && !ready_flywheel_stop
-        && can_engage
-        && balance_pitch_abs < pitch_tolerance
-        && roll_abs < roll_tolerance;
-    let ready_darkride = !startup_became_ready
-        && run_state == FloatOutBoyRunState::Ready
-        && DarkRide::can_engage_ready(
-            ride_state,
-            state.imu_timeout.data_settled(system_time_ticks),
-            balance_pitch_abs,
-            pitch_tolerance,
-            roll_abs,
-            roll_tolerance,
-            state.disengage_ticks,
+    let state_engage = !inputs.startup_became_ready
+        && evaluate_ready_engagement(
+            state,
+            run_state,
+            &ReadyEngagementInputs {
+                ride_state,
+                ready_flywheel_stop,
+                can_engage,
+                balance_pitch,
+                roll_abs: inputs.roll_abs,
+                motor_erpm: inputs.motor_erpm,
+            },
             system_time_ticks,
         );
-    let ready_push_start = !startup_became_ready
-        && run_state == FloatOutBoyRunState::Ready
-        && startup.pushstart_enabled()
-        && motor_erpm.abs() > push_start::ERPM_MIN
-        && can_engage
-        && balance_pitch_abs < push_start::ANGLE
-        && roll_abs < push_start::ANGLE
-        && !ReverseStop::blocks_push_start(faults.reversestop_enabled(), motor_erpm);
-    let state_engage = (ready_engage || ready_darkride || ready_push_start)
-        && !state.config_persistence_blocks_engagement();
     let stop_condition = fault_outcome.stop_condition();
     let motor_acceleration = state.motor_kinematics.0.average();
     let transition = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
@@ -470,26 +561,19 @@ fn evaluate_transition_phase(
         state_engage,
         stop_condition,
     });
-    if transition.state_stopped {
-        state.play_motor_click();
-        state.disengage_ticks.restart(system_time_ticks);
-        state.trigger_data_recorder(false);
-        if stop_condition == Some(FloatOutBoyStopCondition::SwitchFull) && !darkride_active {
-            state.fault_angle_pitch_ticks.restart(system_time_ticks);
-        }
-        state
-            .flywheel
-            .latch_abort(fault_outcome.flywheel_footpad_pressed());
-    } else if transition.state_engaged {
-        state.play_motor_click();
-        state.engage_ticks.restart(system_time_ticks);
-        state.fault_switch_ticks.restart(system_time_ticks);
-        state.fault_switch_half_ticks.restart(system_time_ticks);
-        state.fault_angle_roll_ticks.restart(system_time_ticks);
-        state.fault_angle_pitch_ticks.restart(system_time_ticks);
-        state.trigger_data_recorder(true);
+    match transition.effect {
+        FloatOutBoyStateTransitionEffect::Stopped => state.record_fault_stop(
+            system_time_ticks,
+            stop_condition,
+            darkride_active,
+            fault_outcome.flywheel_footpad_pressed(),
+        ),
+        FloatOutBoyStateTransitionEffect::Engaged => state.record_engage(system_time_ticks),
+        FloatOutBoyStateTransitionEffect::Unchanged => {}
     }
-    if run_state == FloatOutBoyRunState::Running && !transition.state_stopped {
+    if run_state == FloatOutBoyRunState::Running
+        && transition.effect != FloatOutBoyStateTransitionEffect::Stopped
+    {
         state
             .darkride
             .note_running_tick(ride_state.darkride(), system_time_ticks);
@@ -498,16 +582,15 @@ fn evaluate_transition_phase(
     TransitionPhase {
         ride_state: transition.ride_state,
         run_state,
-        beep_reason,
-        beeper_alert,
-        startup_became_ready,
-        state_engage,
-        state_stop_fault: transition.state_stopped,
+        beep_reason: inputs.beep_reason,
+        beeper_alert: inputs.beeper_alert,
+        startup_became_ready: inputs.startup_became_ready,
+        transition_effect: transition.effect,
         ready_flywheel_stop,
         balance_pitch,
-        imu_pitch,
-        imu_roll,
-        motor_erpm,
+        imu_pitch: inputs.imu_pitch,
+        imu_roll: inputs.imu_roll,
+        motor_erpm: inputs.motor_erpm,
         motor_acceleration,
     }
 }
@@ -587,10 +670,206 @@ fn directional_angle(angle: AngleDegrees, motor_erpm: Rpm) -> AngleDegrees {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one dispatcher preserves source priority"
-)]
+enum ProtectiveTarget {
+    Hold,
+    Zero,
+    Fixed(AngleDegrees),
+    SlewToward {
+        target: AngleDegrees,
+        step: AngleDegrees,
+    },
+}
+
+struct ProtectiveDecision {
+    adjustment: Option<FloatOutBoySetpointAdjustment>,
+    target: ProtectiveTarget,
+    beep_reason: Option<FloatOutBoyBeepReason>,
+    beeper_alert: Option<FloatOutBoyBeeperAlert>,
+}
+
+impl ProtectiveDecision {
+    fn fixed_pushback(
+        adjustment: FloatOutBoySetpointAdjustment,
+        angle: Option<AngleDegrees>,
+        inactive_target: ProtectiveTarget,
+        motor_erpm: Rpm,
+        beep_reason: FloatOutBoyBeepReason,
+        beeper_alert: FloatOutBoyBeeperAlert,
+    ) -> Self {
+        Self {
+            adjustment: Some(match angle {
+                Some(_) => adjustment,
+                None => FloatOutBoySetpointAdjustment::None,
+            }),
+            target: match angle {
+                Some(degrees) => ProtectiveTarget::Fixed(directional_angle(degrees, motor_erpm)),
+                None => inactive_target,
+            },
+            beep_reason: Some(beep_reason),
+            beeper_alert: Some(beeper_alert),
+        }
+    }
+}
+
+fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current) -> bool {
+    // Preserve upstream C operation order (`(v_diff * 20.0f / current) > 1.0f`)
+    // rather than multiplying current by inexact `0.05_f32` ohms.
+    voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
+}
+
+fn select_voltage_or_temp_decision(
+    state: &FloatOutBoyPackageState,
+    phase: &TransitionPhase,
+    signals: &ProtectionSignals,
+    system_time_ticks: TimestampTicks,
+    duty: f32,
+) -> Option<ProtectiveDecision> {
+    if duty > 0.05
+        && (signals.battery_voltage > signals.high_voltage_threshold
+            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
+    {
+        let beep_reason = if signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE) {
+            FloatOutBoyBeepReason::CellHighVoltage
+        } else {
+            FloatOutBoyBeepReason::HighVoltage
+        };
+        let tiltback = state
+            .high_voltage_ticks
+            .older_than(system_time_ticks, VescSeconds::from_seconds(0.5))
+            || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
+            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
+        return Some(ProtectiveDecision::fixed_pushback(
+            FloatOutBoySetpointAdjustment::PushbackHighVoltage,
+            tiltback.then(|| state.serialized_config.high_voltage_pushback_angle()),
+            ProtectiveTarget::Hold,
+            phase.motor_erpm,
+            beep_reason,
+            FloatOutBoyBeeperAlert::Short(3),
+        ));
+    }
+    if signals.has_bms_fault(BmsFaults::CONNECTION) {
+        return Some(ProtectiveDecision::fixed_pushback(
+            FloatOutBoySetpointAdjustment::PushbackError,
+            Some(state.serialized_config.high_voltage_pushback_angle()),
+            ProtectiveTarget::Hold,
+            phase.motor_erpm,
+            FloatOutBoyBeepReason::BmsConnection,
+            FloatOutBoyBeeperAlert::Long(3),
+        ));
+    }
+    if let Some((reason, tiltback)) = signals.motor_temperature_warning {
+        return Some(ProtectiveDecision::fixed_pushback(
+            FloatOutBoySetpointAdjustment::PushbackTemperature,
+            tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
+            ProtectiveTarget::Hold,
+            phase.motor_erpm,
+            reason,
+            FloatOutBoyBeeperAlert::Long(3),
+        ));
+    }
+    if let Some(reason) = signals.bms_temperature_reason {
+        return Some(ProtectiveDecision::fixed_pushback(
+            FloatOutBoySetpointAdjustment::PushbackTemperature,
+            Some(state.serialized_config.low_voltage_pushback_angle()),
+            ProtectiveTarget::Hold,
+            phase.motor_erpm,
+            reason,
+            FloatOutBoyBeeperAlert::Long(3),
+        ));
+    }
+    if duty > 0.05
+        && (signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE)
+            || signals.battery_voltage < signals.low_voltage_threshold)
+    {
+        let beep_reason = if signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE) {
+            FloatOutBoyBeepReason::CellLowVoltage
+        } else {
+            FloatOutBoyBeepReason::LowVoltage
+        };
+        let voltage_delta = signals.low_voltage_threshold - signals.battery_voltage;
+        let motor_current = state
+            .all_data_payloads
+            .directional_motor_current()
+            .current()
+            .abs();
+        let tiltback = voltage_delta > Voltage::from_volts(2.0)
+            || motor_current < Current::from_amps(5.0)
+            || exceeds_low_voltage_sag_ratio(voltage_delta, motor_current)
+            || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
+        return Some(ProtectiveDecision::fixed_pushback(
+            FloatOutBoySetpointAdjustment::PushbackLowVoltage,
+            tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
+            ProtectiveTarget::Zero,
+            phase.motor_erpm,
+            beep_reason,
+            FloatOutBoyBeeperAlert::Short(3),
+        ));
+    }
+    None
+}
+
+fn select_protective_setpoint(
+    state: &FloatOutBoyPackageState,
+    phase: &TransitionPhase,
+    signals: &ProtectionSignals,
+    system_time_ticks: TimestampTicks,
+    board_setpoint: AngleDegrees,
+    elapsed: VescSeconds,
+) -> ProtectiveDecision {
+    let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
+    if duty > state.runtime_duty_pushback_threshold().as_ratio() {
+        return ProtectiveDecision {
+            adjustment: (phase.ride_state.mode() != FloatOutBoyMode::Flywheel)
+                .then_some(FloatOutBoySetpointAdjustment::PushbackDuty),
+            target: ProtectiveTarget::SlewToward {
+                target: directional_angle(state.runtime_duty_pushback_angle(), phase.motor_erpm),
+                step: state.runtime_duty_pushback_step_elapsed(elapsed),
+            },
+            beep_reason: None,
+            beeper_alert: None,
+        };
+    }
+    if let Some(decision) =
+        select_voltage_or_temp_decision(state, phase, signals, system_time_ticks, duty)
+    {
+        return decision;
+    }
+    let speed = state.all_data_payloads.vehicle_speed().speed();
+    let threshold = state.serialized_config.speed_pushback_threshold();
+    if threshold.is_positive() && speed.abs() > threshold {
+        return ProtectiveDecision {
+            adjustment: Some(FloatOutBoySetpointAdjustment::PushbackSpeed),
+            target: ProtectiveTarget::SlewToward {
+                target: if speed.is_positive() {
+                    state.runtime_duty_pushback_angle()
+                } else {
+                    -state.runtime_duty_pushback_angle()
+                },
+                step: state.runtime_duty_pushback_step_elapsed(elapsed),
+            },
+            beep_reason: Some(FloatOutBoyBeepReason::Speed),
+            beeper_alert: None,
+        };
+    }
+    ProtectiveDecision {
+        adjustment: phase
+            .ride_state
+            .setpoint_adjustment()
+            .is_pushback()
+            .then_some(FloatOutBoySetpointAdjustment::None),
+        target: if board_setpoint.is_zero() {
+            ProtectiveTarget::Hold
+        } else {
+            ProtectiveTarget::SlewToward {
+                target: AngleDegrees::ZERO,
+                step: state.runtime_tiltback_return_step_elapsed(elapsed),
+            }
+        },
+        beep_reason: None,
+        beeper_alert: None,
+    }
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn apply_protective_setpoint(
     state: &FloatOutBoyPackageState,
@@ -600,150 +879,108 @@ fn apply_protective_setpoint(
     board_setpoint: &mut AngleDegrees,
     elapsed: VescSeconds,
 ) {
-    let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
-    if duty > state.runtime_duty_pushback_threshold().as_ratio() {
-        if phase.ride_state.mode() != FloatOutBoyMode::Flywheel {
-            phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty);
-        }
-        *board_setpoint = vescpkg_rs::slew_toward(
-            *board_setpoint,
-            directional_angle(state.runtime_duty_pushback_angle(), phase.motor_erpm),
-            state.runtime_duty_pushback_step_elapsed(elapsed),
-        );
-        return;
+    let decision = select_protective_setpoint(
+        state,
+        phase,
+        signals,
+        system_time_ticks,
+        *board_setpoint,
+        elapsed,
+    );
+    if let Some(adjustment) = decision.adjustment {
+        phase.set_adjustment(adjustment);
     }
-    if duty > 0.05
-        && (signals.battery_voltage > signals.high_voltage_threshold
-            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
-    {
-        phase.beep_reason = if signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE) {
-            FloatOutBoyBeepReason::CellHighVoltage
-        } else {
-            FloatOutBoyBeepReason::HighVoltage
-        };
-        phase.beeper_alert = Some(FloatOutBoyBeeperAlert::Short(3));
-        let tiltback = state
-            .high_voltage_ticks
-            .older_than(system_time_ticks, VescSeconds::from_seconds(0.5))
-            || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
-            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
-        phase.set_adjustment(if tiltback {
-            FloatOutBoySetpointAdjustment::PushbackHighVoltage
-        } else {
-            FloatOutBoySetpointAdjustment::None
-        });
-        if tiltback {
-            *board_setpoint = directional_angle(
-                state.serialized_config.high_voltage_pushback_angle(),
-                phase.motor_erpm,
-            );
-        }
-        return;
-    }
-    if signals.has_bms_fault(BmsFaults::CONNECTION) {
-        phase.beep_reason = FloatOutBoyBeepReason::BmsConnection;
-        phase.beeper_alert = Some(FloatOutBoyBeeperAlert::Long(3));
-        phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackError);
-        *board_setpoint = directional_angle(
-            state.serialized_config.high_voltage_pushback_angle(),
-            phase.motor_erpm,
-        );
-        return;
-    }
-    if let Some((reason, tiltback)) = signals.motor_temperature_warning {
+    if let Some(reason) = decision.beep_reason {
         phase.beep_reason = reason;
-        phase.beeper_alert = Some(FloatOutBoyBeeperAlert::Long(3));
-        phase.set_adjustment(if tiltback {
-            FloatOutBoySetpointAdjustment::PushbackTemperature
-        } else {
-            FloatOutBoySetpointAdjustment::None
-        });
-        if tiltback {
-            *board_setpoint = directional_angle(
-                state.serialized_config.low_voltage_pushback_angle(),
-                phase.motor_erpm,
-            );
+    }
+    if let Some(alert) = decision.beeper_alert {
+        phase.beeper_alert = Some(alert);
+    }
+    match decision.target {
+        ProtectiveTarget::Hold => {}
+        ProtectiveTarget::Zero => *board_setpoint = AngleDegrees::ZERO,
+        ProtectiveTarget::Fixed(angle) => *board_setpoint = angle,
+        ProtectiveTarget::SlewToward { target, step } => {
+            *board_setpoint = vescpkg_rs::slew_toward(*board_setpoint, target, step);
         }
+    }
+}
+
+fn update_duty_warning(state: &mut FloatOutBoyPackageState, phase: &mut TransitionPhase) {
+    if phase.ride_state.mode() == FloatOutBoyMode::Flywheel {
         return;
     }
-    if let Some(reason) = signals.bms_temperature_reason {
-        phase.beep_reason = reason;
-        phase.beeper_alert = Some(FloatOutBoyBeeperAlert::Long(3));
-        phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackTemperature);
-        *board_setpoint = directional_angle(
-            state.serialized_config.low_voltage_pushback_angle(),
-            phase.motor_erpm,
-        );
-        return;
+    let warning = phase.ride_state.setpoint_adjustment()
+        == FloatOutBoySetpointAdjustment::PushbackDuty
+        && (state.serialized_config.duty_beep_enabled()
+            || state.serialized_config.duty_pushback_angle().is_zero());
+    if warning {
+        state.force_beeper_on();
+        state.beeper_flags.duty_warning_active = true;
+        phase.beep_reason = FloatOutBoyBeepReason::Duty;
+    } else if state.beeper_flags.duty_warning_active {
+        state.release_beeper();
     }
-    if duty > 0.05
-        && (signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE)
-            || signals.battery_voltage < signals.low_voltage_threshold)
+}
+
+fn advance_traction_or_protective(
+    state: &mut FloatOutBoyPackageState,
+    phase: &mut TransitionPhase,
+    signals: &ProtectionSignals,
+    board_setpoint: &mut AngleDegrees,
+    above_duty_limit: bool,
+    (system_time_ticks, elapsed): (TimestampTicks, VescSeconds),
+) {
+    let darkride = phase.ride_state.darkride();
+    if !darkride.is_active()
+        && state
+            .reverse_stop
+            .should_enter(state.serialized_config.faults().reversestop_enabled())
     {
-        phase.beep_reason = if signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE) {
-            FloatOutBoyBeepReason::CellLowVoltage
-        } else {
-            FloatOutBoyBeepReason::LowVoltage
-        };
-        phase.beeper_alert = Some(FloatOutBoyBeeperAlert::Short(3));
-        let voltage_delta = signals.low_voltage_threshold - signals.battery_voltage;
-        let motor_current = state
-            .all_data_payloads
-            .directional_motor_current()
-            .current()
-            .abs();
-        let tiltback = voltage_delta > Voltage::from_volts(2.0)
-            || motor_current < Current::from_amps(5.0)
-            || voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
-            || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
-        phase.set_adjustment(if tiltback {
-            FloatOutBoySetpointAdjustment::PushbackLowVoltage
-        } else {
-            FloatOutBoySetpointAdjustment::None
-        });
-        *board_setpoint = if tiltback {
-            directional_angle(
-                state.serialized_config.low_voltage_pushback_angle(),
-                phase.motor_erpm,
-            )
-        } else {
-            AngleDegrees::ZERO
-        };
-        return;
-    }
-    let speed = state.all_data_payloads.vehicle_speed().speed();
-    let threshold = state.serialized_config.speed_pushback_threshold();
-    if threshold.is_positive() && speed.abs() > threshold {
-        phase.beep_reason = FloatOutBoyBeepReason::Speed;
-        phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackSpeed);
-        let target = if speed.is_positive() {
-            state.runtime_duty_pushback_angle()
-        } else {
-            -state.runtime_duty_pushback_angle()
-        };
-        *board_setpoint = vescpkg_rs::slew_toward(
-            *board_setpoint,
-            target,
-            state.runtime_duty_pushback_step_elapsed(elapsed),
-        );
-        return;
-    }
-    if phase.ride_state.setpoint_adjustment().is_pushback() {
-        phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
-    }
-    if !board_setpoint.is_zero() {
-        *board_setpoint = vescpkg_rs::slew_toward(
-            *board_setpoint,
-            AngleDegrees::ZERO,
-            state.runtime_tiltback_return_step_elapsed(elapsed),
+        *board_setpoint = state.reverse_stop.setpoint();
+        phase.set_adjustment(FloatOutBoySetpointAdjustment::ReverseStop);
+    } else if phase.ride_state.mode() != FloatOutBoyMode::Flywheel
+        && phase.motor_acceleration.abs() > traction_loss::ACCELERATION_DETECT
+        && phase.motor_acceleration.is_negative() == phase.motor_erpm.is_negative()
+        && state.all_data_payloads.duty_cycle().ratio() > traction_loss::DUTY
+        && phase.motor_erpm.abs() > traction_loss::ERPM
+    {
+        phase.ride_state = phase
+            .ride_state
+            .with_wheelslip(FloatOutBoyWheelSlipState::Detected)
+            .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::None);
+        state.wheelslip_ticks.restart(system_time_ticks);
+        if darkride.is_active() {
+            state.traction_control = true;
+        }
+    } else if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected {
+        if phase.motor_acceleration.abs() < traction_loss::ACCELERATION_CLEAR {
+            state.traction_control = false;
+        }
+        if above_duty_limit {
+            state.wheelslip_ticks.restart(system_time_ticks);
+        } else if state
+            .wheelslip_ticks
+            .older_than(system_time_ticks, traction_loss::CLEAR_DELAY)
+            && state.motor_duty_raw < traction_loss::RAW_DUTY_CLEAR
+        {
+            state.traction_control = false;
+            phase.ride_state = phase
+                .ride_state
+                .with_wheelslip(FloatOutBoyWheelSlipState::None);
+        }
+    } else {
+        apply_protective_setpoint(
+            state,
+            phase,
+            signals,
+            system_time_ticks,
+            board_setpoint,
+            elapsed,
         );
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one control pass avoids one-use handoffs"
-)]
 fn advance_running_control(
     state: &mut FloatOutBoyPackageState,
     system_time_ticks: TimestampTicks,
@@ -786,53 +1023,14 @@ fn advance_running_control(
         | FloatOutBoySetpointAdjustment::PushbackHighVoltage
         | FloatOutBoySetpointAdjustment::PushbackLowVoltage
         | FloatOutBoySetpointAdjustment::PushbackTemperature => {
-            if !darkride.is_active()
-                && state
-                    .reverse_stop
-                    .should_enter(state.serialized_config.faults().reversestop_enabled())
-            {
-                board_setpoint = state.reverse_stop.setpoint();
-                phase.set_adjustment(FloatOutBoySetpointAdjustment::ReverseStop);
-            } else if phase.ride_state.mode() != FloatOutBoyMode::Flywheel
-                && phase.motor_acceleration.abs() > traction_loss::ACCELERATION_DETECT
-                && phase.motor_acceleration.is_negative() == phase.motor_erpm.is_negative()
-                && state.all_data_payloads.duty_cycle().ratio() > traction_loss::DUTY
-                && phase.motor_erpm.abs() > traction_loss::ERPM
-            {
-                phase.ride_state = phase
-                    .ride_state
-                    .with_wheelslip(FloatOutBoyWheelSlipState::Detected)
-                    .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::None);
-                state.wheelslip_ticks.restart(system_time_ticks);
-                if darkride.is_active() {
-                    state.traction_control = true;
-                }
-            } else if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected {
-                if phase.motor_acceleration.abs() < traction_loss::ACCELERATION_CLEAR {
-                    state.traction_control = false;
-                }
-                if above_duty_limit {
-                    state.wheelslip_ticks.restart(system_time_ticks);
-                } else if state
-                    .wheelslip_ticks
-                    .older_than(system_time_ticks, traction_loss::CLEAR_DELAY)
-                    && state.motor_duty_raw < traction_loss::RAW_DUTY_CLEAR
-                {
-                    state.traction_control = false;
-                    phase.ride_state = phase
-                        .ride_state
-                        .with_wheelslip(FloatOutBoyWheelSlipState::None);
-                }
-            } else {
-                apply_protective_setpoint(
-                    state,
-                    phase,
-                    &signals,
-                    system_time_ticks,
-                    &mut board_setpoint,
-                    elapsed,
-                );
-            }
+            advance_traction_or_protective(
+                state,
+                phase,
+                &signals,
+                &mut board_setpoint,
+                above_duty_limit,
+                (system_time_ticks, elapsed),
+            );
         }
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
@@ -866,19 +1064,7 @@ fn advance_running_control(
         )
     };
     state.all_data_payloads.set_setpoints(setpoints);
-    if phase.ride_state.mode() != FloatOutBoyMode::Flywheel {
-        let warning = phase.ride_state.setpoint_adjustment()
-            == FloatOutBoySetpointAdjustment::PushbackDuty
-            && (state.serialized_config.duty_beep_enabled()
-                || state.serialized_config.duty_pushback_angle().is_zero());
-        if warning {
-            state.force_beeper_on();
-            state.beeper_flags.duty_warning_active = true;
-            phase.beep_reason = FloatOutBoyBeepReason::Duty;
-        } else if state.beeper_flags.duty_warning_active {
-            state.release_beeper();
-        }
-    }
+    update_duty_warning(state, phase);
 }
 
 /// Float Out Boy runtime refresh of IMU-derived state and control-loop faults.
@@ -894,13 +1080,14 @@ pub(super) fn refresh(
     elapsed: VescSeconds,
 ) -> bool {
     let mut phase = evaluate_transition_phase(state, imu, system_time_ticks, elapsed);
-    let reset_runtime = phase.startup_became_ready || phase.state_engage;
+    let reset_runtime = phase.startup_became_ready
+        || phase.transition_effect == FloatOutBoyStateTransitionEffect::Engaged;
     if reset_runtime {
         // Upstream `reset_runtime_vars` clears control-loop history and seeds only
         // the board setpoint from the current balance pitch.
         state.balance_loop.reset_pid();
         state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::ZERO);
-        state.reverse_stop.reset(state.motor_distance_meters);
+        state.reverse_stop.reset(state.motor_distance);
         state.motor_kinematics.0.reset_acceleration();
         state.motor_current_filter.reset();
         state.traction_control = false;
@@ -916,12 +1103,11 @@ pub(super) fn refresh(
     }
 
     if phase.run_state == FloatOutBoyRunState::Running
-        && !phase.state_engage
-        && !phase.state_stop_fault
+        && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
     {
         advance_running_control(state, system_time_ticks, &mut phase, elapsed);
     } else if phase.run_state == FloatOutBoyRunState::Ready
-        && !phase.state_stop_fault
+        && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
         && let Some(current) = state.remote_control.request_ready_current(
             state.all_data_payloads.vehicle_speed().speed(),
             elapsed,
@@ -956,4 +1142,23 @@ pub(super) fn refresh(
         beep_reason,
     );
     phase.ready_flywheel_stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exceeds_low_voltage_sag_ratio;
+    use vescpkg_rs::prelude::{Current, Voltage};
+
+    #[test]
+    fn low_voltage_sag_ratio_preserves_f32_division_rounding_at_threshold() {
+        let current = Current::from_amps(37.705_772);
+        assert!(!exceeds_low_voltage_sag_ratio(
+            Voltage::from_volts(1.885_288_7),
+            current
+        ));
+        assert!(exceeds_low_voltage_sag_ratio(
+            Voltage::from_volts(1.885_289),
+            current
+        ));
+    }
 }

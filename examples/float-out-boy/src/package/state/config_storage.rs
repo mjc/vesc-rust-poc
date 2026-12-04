@@ -251,7 +251,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         migration: FirmwareImuMigration,
     ) {
-        self.firmware_imu_migration = migration;
+        self.diagnostics.firmware_imu_migration = migration;
     }
 
     #[cfg(test)]
@@ -276,7 +276,7 @@ impl FloatOutBoyPackageState {
         self.serialized_config = config;
         #[cfg(test)]
         {
-            self.config_load_outcome = loaded.outcome();
+            self.diagnostics.config_load_outcome = loaded.outcome();
         }
         self.deferred_config_persistence.supersede(config);
     }
@@ -474,11 +474,11 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) const fn firmware_imu_migration_for_test(&self) -> FirmwareImuMigration {
-        self.firmware_imu_migration
+        self.diagnostics.firmware_imu_migration
     }
 
     #[cfg(test)]
     pub(super) const fn config_load_outcome_for_test(&self) -> FloatOutBoyConfigLoadOutcome {
-        self.config_load_outcome
+        self.diagnostics.config_load_outcome
     }
 }
