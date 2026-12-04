@@ -50,13 +50,15 @@ remains in examples instead of becoming an SDK contract.
 
 ## Reproduce the matrix
 
-From the repository root:
+The supported development environment is defined in this repository. Start
+`devenv shell` from the repository root before running these commands:
 
 ```text
-nix develop --command cargo check --workspace
-nix develop --command cargo test -p vescpkg-rs-sys --lib
-nix develop --command cargo check -p vescpkg-rs-sys --target thumbv7em-none-eabihf --no-default-features
-nix develop --command cargo nextest run -p vescpkg-rs --features "test-support math"
+devenv shell
+cargo check --workspace
+cargo test -p vescpkg-rs-sys --lib
+cargo check -p vescpkg-rs-sys --target thumbv7em-none-eabihf --no-default-features
+cargo nextest run -p vescpkg-rs --features "test-support math"
 ```
 
 The broader package and artifact gates are exposed by `make check-full` and

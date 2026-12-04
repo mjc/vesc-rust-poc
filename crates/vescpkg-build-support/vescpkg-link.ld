@@ -48,7 +48,7 @@ SECTIONS
         . = ALIGN(4);
     } > MEM
 
-    .text : ALIGN(16) SUBALIGN(16)
+    .text : ALIGN(16)
     {
         *(.text)
         *(.text*)

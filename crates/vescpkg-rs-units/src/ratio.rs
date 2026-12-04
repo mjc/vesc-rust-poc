@@ -40,13 +40,17 @@ impl Ratio {
     /// Linearly interpolate toward another ratio and clamp the result.
     #[must_use]
     pub fn lerp(self, target: Self, progress: f32) -> Self {
-        Self::clamped(self.0 + (target.0 - self.0) * progress)
+        Self::clamped_runtime(self.0 + (target.0 - self.0) * progress)
     }
 
     /// Move toward `target` by at most the bounded ratio `step`.
     #[must_use]
     pub fn slew_toward(self, target: impl Into<Self>, step: Self) -> Self {
-        let target = target.into();
+        self.slew_toward_inner(target.into(), step)
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn slew_toward_inner(self, target: Self, step: Self) -> Self {
         let difference = (target.0 - self.0).abs();
         if difference < step.0 {
             target
@@ -55,6 +59,11 @@ impl Ratio {
         } else {
             Self(self.0 - step.0)
         }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn clamped_runtime(value: f32) -> Self {
+        Self::clamped(value)
     }
 
     /// Return whether this ratio is zero.

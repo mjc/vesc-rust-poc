@@ -273,27 +273,28 @@ vescpkg_rs::generated_custom_config_view! {
 fn decode_led_config(
     bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> Option<(FloatOutBoyHardwareLedsConfig, FloatOutBoyLedsConfig)> {
-    let mut cursor = CustomConfigCursor::new(bytes, 180);
+    let bytes = <&[u8; 67]>::try_from(bytes.get(180..247)?).ok()?;
+    let mut cursor = LedConfigReader::new(bytes);
     let leds = FloatOutBoyLedsConfig {
-        on: cursor.boolean()?,
-        headlights_on: cursor.boolean()?,
+        on: cursor.boolean(),
+        headlights_on: cursor.boolean(),
         headlights_transition: cursor.enum_value()?,
         direction_transition: cursor.enum_value()?,
         lifted: crate::leds::FloatOutBoyLiftedLedsConfig {
-            lights_off: cursor.boolean()?,
-            status_on_front: cursor.boolean()?,
+            lights_off: cursor.boolean(),
+            status_on_front: cursor.boolean(),
         },
         front: decode_led_bar(&mut cursor)?,
         rear: decode_led_bar(&mut cursor)?,
         headlights: decode_led_bar(&mut cursor)?,
         taillights: decode_led_bar(&mut cursor)?,
         status: FloatOutBoyStatusBarConfig {
-            brightness_headlights_off: cursor.scaled_ratio(10_000.0)?,
-            brightness_headlights_on: cursor.scaled_ratio(10_000.0)?,
-            show_sensors_while_running: cursor.boolean()?,
-            duty_threshold: cursor.scaled_ratio(10_000.0)?,
-            red_bar_percentage: cursor.scaled_ratio(10_000.0)?,
-            idle_timeout: cursor.be_u16()?,
+            brightness_headlights_off: cursor.scaled_ratio()?,
+            brightness_headlights_on: cursor.scaled_ratio()?,
+            show_sensors_while_running: cursor.boolean(),
+            duty_threshold: cursor.scaled_ratio()?,
+            red_bar_percentage: cursor.scaled_ratio()?,
+            idle_timeout: cursor.be_u16(),
         },
         status_idle: decode_led_bar(&mut cursor)?,
     };
@@ -306,29 +307,73 @@ fn decode_led_config(
         rear: decode_led_strip(&mut cursor)?,
     };
 
-    (cursor.offset() == 247).then_some((hardware, leds))
+    Some((hardware, leds))
 }
 
 // Validate LED fields with the same cursor traversal as `decode_led_config`,
 // discarding the small per-bar/per-strip results so decoded LED structs stay off
 // the 1536-byte ARM app-data callback stack budget.
 fn validate_led_config(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Option<()> {
-    let mut cursor = CustomConfigCursor::new(bytes, 180);
-    cursor.boolean()?;
-    cursor.boolean()?;
-    cursor.enum_value::<FloatOutBoyLedTransition>()?;
-    cursor.enum_value::<FloatOutBoyLedTransition>()?;
-    cursor.boolean()?;
-    cursor.boolean()?;
+    let bytes = <&[u8; 67]>::try_from(bytes.get(180..247)?).ok()?;
+    validate_led_fields(LedConfigReader::new(bytes))
+}
+
+struct LedConfigReader<'a> {
+    bytes: &'a [u8; 67],
+    offset: usize,
+}
+
+impl<'a> LedConfigReader<'a> {
+    const fn new(bytes: &'a [u8; 67]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn byte(&mut self) -> u8 {
+        let value = self.bytes.get(self.offset).copied().unwrap_or_default();
+        self.offset = self.offset.saturating_add(1);
+        value
+    }
+
+    fn boolean(&mut self) -> bool {
+        self.byte() != 0
+    }
+
+    fn enum_value<T>(&mut self) -> Option<T>
+    where
+        T: TryFrom<u8>,
+    {
+        T::try_from(self.byte()).ok()
+    }
+
+    fn skip(&mut self, count: usize) {
+        self.offset = self.offset.saturating_add(count);
+    }
+
+    fn be_u16(&mut self) -> u16 {
+        u16::from_be_bytes([self.byte(), self.byte()])
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn scaled_ratio(&mut self) -> Option<Ratio> {
+        Ratio::from_ratio(f32::from(self.be_u16()) / 10_000.0).ok()
+    }
+}
+
+fn validate_led_fields(mut cursor: LedConfigReader<'_>) -> Option<()> {
+    cursor.skip(2);
+    for _ in 0..2 {
+        cursor.enum_value::<FloatOutBoyLedTransition>()?;
+    }
+    cursor.skip(2);
     for _ in 0..4 {
         decode_led_bar(&mut cursor)?;
     }
-    cursor.scaled_ratio(10_000.0)?;
-    cursor.scaled_ratio(10_000.0)?;
-    cursor.boolean()?;
-    cursor.scaled_ratio(10_000.0)?;
-    cursor.scaled_ratio(10_000.0)?;
-    cursor.be_u16()?;
+    for trailing_skip in [1, 2] {
+        cursor.scaled_ratio()?;
+        cursor.scaled_ratio()?;
+        cursor.skip(trailing_skip);
+    }
     decode_led_bar(&mut cursor)?;
     cursor.enum_value::<FloatOutBoyLedMode>()?;
     cursor.enum_value::<FloatOutBoyLedPin>()?;
@@ -336,26 +381,26 @@ fn validate_led_config(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Option<()> {
     for _ in 0..3 {
         decode_led_strip(&mut cursor)?;
     }
-    (cursor.offset() == 247).then_some(())
+    Some(())
 }
 
-fn decode_led_bar(cursor: &mut CustomConfigCursor<'_>) -> Option<FloatOutBoyLedBarConfig> {
+fn decode_led_bar(cursor: &mut LedConfigReader<'_>) -> Option<FloatOutBoyLedBarConfig> {
     let animation_mode = cursor.enum_value()?;
     Some(FloatOutBoyLedBarConfig {
-        brightness: cursor.scaled_ratio(10_000.0)?,
+        brightness: cursor.scaled_ratio()?,
         primary_color: cursor.enum_value()?,
         secondary_color: cursor.enum_value()?,
         animation_mode,
-        animation_speed: f32::from(cursor.be_u16()?) / 1_000.0,
+        animation_speed: f32::from(cursor.be_u16()) / 1_000.0,
     })
 }
 
-fn decode_led_strip(cursor: &mut CustomConfigCursor<'_>) -> Option<FloatOutBoyLedStripConfig> {
+fn decode_led_strip(cursor: &mut LedConfigReader<'_>) -> Option<FloatOutBoyLedStripConfig> {
     Some(FloatOutBoyLedStripConfig {
         order: cursor.enum_value()?,
-        count: cursor.byte()?,
+        count: cursor.byte(),
         color_order: cursor.enum_value()?,
-        reverse: cursor.boolean()?,
+        reverse: cursor.boolean(),
     })
 }
 
@@ -398,6 +443,7 @@ impl<'a> FloatOutBoyConfigEditor<'a> {
         let _ = self.set(FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD, false);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_fault_angle(
         &mut self,
         field: CustomConfigWireByteField,

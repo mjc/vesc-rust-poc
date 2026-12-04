@@ -444,7 +444,52 @@ struct FirmwareRuntimeBorrow<'a>(&'a FirmwareRuntime);
 #[cfg(any(test, target_arch = "arm"))]
 impl Drop for FirmwareRuntimeBorrow<'_> {
     fn drop(&mut self) {
+        #[cfg(target_arch = "arm")]
+        release_firmware_runtime_borrow(self.0);
+        #[cfg(not(target_arch = "arm"))]
         self.0.state_lock.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+fn release_firmware_runtime_borrow(runtime: &FirmwareRuntime) {
+    runtime.state_lock.store(false, Ordering::Release);
+}
+
+#[cfg(target_arch = "arm")]
+struct FirmwareStateLockGuard(&'static FirmwareRuntime);
+
+#[cfg(target_arch = "arm")]
+impl Drop for FirmwareStateLockGuard {
+    fn drop(&mut self) {
+        release_firmware_state_lock(self.0);
+    }
+}
+
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+fn release_firmware_state_lock(runtime: &'static FirmwareRuntime) {
+    runtime.state_lock.store(false, Ordering::Release);
+    runtime.active.fetch_sub(1, Ordering::AcqRel);
+}
+
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+fn acquire_firmware_state_lock(
+    runtime: &'static FirmwareRuntime,
+) -> Option<FirmwareStateLockGuard> {
+    if !enter_firmware(runtime) {
+        return None;
+    }
+    let borrow = borrow_firmware_runtime(runtime);
+    if matches!(runtime.phase.load(Ordering::Acquire), INSTALLING | RUNNING) {
+        core::mem::forget(borrow);
+        Some(FirmwareStateLockGuard(runtime))
+    } else {
+        drop(borrow);
+        runtime.active.fetch_sub(1, Ordering::AcqRel);
+        None
     }
 }
 
@@ -1189,9 +1234,8 @@ impl<T: Send + 'static> PackageStateStore<T> {
         f: impl for<'state> FnOnce(&'state T) -> R,
     ) -> Option<R> {
         let (state, runtime) = Self::running_firmware(expected)?;
-        let _entry = Self::enter(runtime)?;
-        let _borrow = Self::borrow_exclusive(runtime);
-        matches!(runtime.phase.load(Ordering::Acquire), INSTALLING | RUNNING).then(|| {
+        let _lock = acquire_firmware_state_lock(runtime)?;
+        Some({
             // SAFETY: the entry and exclusive borrow keep the validated state live.
             f(unsafe { state.as_ref() })
         })
@@ -1217,9 +1261,8 @@ impl<T: Send + 'static> PackageStateStore<T> {
         f: impl for<'state> FnOnce(&'state mut T) -> R,
     ) -> Option<R> {
         let (mut state, runtime) = Self::running_firmware(expected)?;
-        let _entry = Self::enter(runtime)?;
-        let _borrow = Self::borrow_exclusive(runtime);
-        matches!(runtime.phase.load(Ordering::Acquire), INSTALLING | RUNNING).then(|| {
+        let _lock = acquire_firmware_state_lock(runtime)?;
+        Some({
             // SAFETY: the entry and exclusive borrow keep the validated state
             // live and prevent any competing mutable access.
             f(unsafe { state.as_mut() })

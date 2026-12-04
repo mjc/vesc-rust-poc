@@ -53,7 +53,7 @@ pub use config::{
     BatteryCellCount, BatteryCellCountError, BatteryChemistry, CanApplicationMode, CanBaudRate,
     CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigImage, CustomConfigResetField, CustomConfigSampleRateField,
+    CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
     CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
     CustomConfigWireByteField, CustomConfigWritableField, FocMotorFluxLinkage, FocMotorInductance,
     FocMotorResistance, GearRatio, GearRatioError, ImuAhrsMode, MotorPoleCount,

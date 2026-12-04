@@ -154,13 +154,17 @@ impl FloatOutBoyPackageState {
                 .as_ref()
                 .map(|runtime| runtime_ref(runtime).renderer.confirmation_start())
         };
+        let (motor_saturation, battery_saturation) = self.current_saturations();
         FloatOutBoyInternalLedTick {
             runtime,
             refresh,
             confirmation,
-            payloads: self.all_data_payloads,
-            motor_saturation: self.current_saturations().0,
-            battery_saturation: self.current_saturations().1,
+            ride_state: self.all_data_payloads.ride_state(),
+            footpad: self.all_data_payloads.footpad().state(),
+            pitch: self.all_data_payloads.pitch(),
+            duty_cycle: self.all_data_payloads.duty_cycle().ratio().as_ratio(),
+            motor_saturation,
+            battery_saturation,
             retry_refresh: false,
             #[cfg(test)]
             drop_probe: None,
@@ -259,7 +263,10 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     runtime: Option<RuntimeAllocation>,
     refresh: LedRefresh,
     confirmation: Option<TimestampTicks>,
-    payloads: crate::protocol::FloatOutBoyAllDataPayloads,
+    ride_state: crate::protocol::FloatOutBoyRideState,
+    footpad: crate::protocol::FloatOutBoyFootpadState,
+    pitch: vescpkg_rs::prelude::AngleRadians,
+    duty_cycle: f32,
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
     retry_refresh: bool,
@@ -341,17 +348,16 @@ impl FloatOutBoyInternalLedTick {
                     .renderer
                     .start_confirmation(timestamp.as_vesc_seconds().as_seconds());
             }
-            let payloads = self.payloads;
-            let ride_state = payloads.ride_state();
+            let ride_state = self.ride_state;
             let frame = FloatOutBoyLedUpdate {
                 run_state: ride_state.run_state(),
                 mode: ride_state.mode(),
                 darkride: ride_state.darkride() == FloatOutBoyDarkRideState::Active,
-                footpad: payloads.footpad().state(),
-                pitch_degrees: crate::protocol::degrees(payloads.pitch()),
+                footpad: self.footpad,
+                pitch_degrees: crate::protocol::degrees(self.pitch),
                 distance: telemetry.signed_trip_distance().distance().as_meters(),
                 battery_level: telemetry.battery_level().as_fraction(),
-                duty_cycle: payloads.duty_cycle().ratio().as_ratio(),
+                duty_cycle: self.duty_cycle,
                 motor_current_saturation: self.motor_saturation.as_ratio(),
                 battery_current_saturation: self.battery_saturation.as_ratio(),
                 moving: telemetry
@@ -361,7 +367,9 @@ impl FloatOutBoyInternalLedTick {
                     .abs()
                     > 100.0,
             };
-            if runtime.renderer.update(runtime.config, frame, current_time)
+            if runtime
+                .renderer
+                .update_ref(&runtime.config, &frame, current_time)
                 && runtime
                     .driver
                     .paint(&runtime.renderer, hardware::quiesce, hardware::restart)
@@ -381,6 +389,7 @@ impl Drop for FloatOutBoyInternalLedTick {
     }
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn configure_runtime(
     hardware: FloatOutBoyHardwareLedsConfig,
     config: FloatOutBoyLedsConfig,

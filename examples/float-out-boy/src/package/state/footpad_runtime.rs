@@ -25,7 +25,7 @@ pub(super) fn refresh(state: &mut FloatOutBoyPackageState, adc1: AdcVoltage, adc
         ),
     );
 
-    state.all_data_payloads = state.all_data_payloads.with_footpad(sample);
+    state.all_data_payloads.set_footpad(sample);
 }
 
 #[inline]

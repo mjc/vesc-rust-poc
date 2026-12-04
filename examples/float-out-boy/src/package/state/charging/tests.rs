@@ -10,15 +10,14 @@ use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
 
 fn handle_packet(
-    payloads: FloatOutBoyAllDataPayloads,
+    mut payloads: FloatOutBoyAllDataPayloads,
     bytes: &[u8],
 ) -> Option<FloatOutBoyAllDataPayloads> {
     let (command, payload) = vescpkg_rs::protocol_app_data::parse_app_data_command::<
         FloatOutBoyAppDataCommand,
     >(bytes, FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID)?;
-    (command == FloatOutBoyAppDataCommand::ChargingState)
-        .then(|| handle_command(payloads, payload))
-        .flatten()
+    (command == FloatOutBoyAppDataCommand::ChargingState && handle_command(&mut payloads, payload))
+        .then_some(payloads)
 }
 
 #[test]

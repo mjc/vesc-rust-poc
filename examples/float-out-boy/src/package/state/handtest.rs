@@ -50,7 +50,7 @@ impl FloatOutBoyPackageState {
         // HANDTEST changes only `state.mode` in C at `third_party/float-out-boy/src/main.c:1430`;
         // preserve the rest of the packed Rust ride state while swapping mode.
         let ride_state = self.all_data_payloads.ride_state().with_mode(mode);
-        self.all_data_payloads = self.all_data_payloads.with_ride_state(ride_state);
+        self.all_data_payloads.set_ride_state(ride_state);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -58,10 +58,9 @@ impl FloatOutBoyPackageState {
         // C map: enabling HANDTEST applies temporary safety overrides at
         // `third_party/float-out-boy/src/main.c:1431-1446` and restores from EEPROM on off at
         // `third_party/float-out-boy/src/main.c:1447-1449`.
-        let mut config = self.serialized_config;
-        if config.editor().apply_handtest_safety_overrides() {
-            self.serialized_config = config;
-        }
+        self.serialized_config
+            .editor()
+            .apply_handtest_safety_overrides();
     }
 
     pub(in crate::package) fn commit_handtest_restore(

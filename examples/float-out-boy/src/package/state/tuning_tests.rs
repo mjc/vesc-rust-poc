@@ -6,7 +6,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent,
+    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent, Ratio,
     TimestampTicks,
 };
 use vescpkg_rs::test_support::FirmwareTest;
@@ -735,6 +735,151 @@ fn tune_other_decodes_cutoff_negative_variable_tilt_boundaries() {
 }
 
 #[test]
+fn integer_ki_and_torque_rules_preserve_edge_values_in_semantic_reads() {
+    let firmware = FirmwareTest::new();
+
+    for (encoded, expected) in [(0, 0.0), (1, 0.005), (2, 0.01)] {
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        let mut packet = vec![
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::RuntimeTune.id(),
+        ];
+        let mut payload = [0; 16];
+        payload[1] = encoded;
+        packet.extend_from_slice(&payload);
+        apply_tune_packet(&mut state, &firmware, &packet);
+        assert_f32_eq!(
+            state
+                .serialized_config
+                .balance()
+                .ki()
+                .as_amps_per_degree_per_tick(),
+            expected
+        );
+    }
+
+    for encoded in 0..=15 {
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        let mut payload = [0; 16];
+        payload[13] = encoded;
+        let mut packet = vec![
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::RuntimeTune.id(),
+        ];
+        packet.extend_from_slice(&payload);
+        apply_tune_packet(&mut state, &firmware, &packet);
+        assert_f32_eq!(
+            state
+                .serialized_config
+                .balance()
+                .torque_tilt_strength()
+                .value(),
+            f32::from(encoded) * 0.03
+        );
+    }
+}
+
+#[test]
+fn integer_tilt_constant_rules_preserve_guard_edges() {
+    let firmware = FirmwareTest::new();
+    let mut below = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let baseline = below.serialized_config.tiltback_constant();
+    apply_tune_packet(&mut below, &firmware, &other_tune_packet(79, 100));
+    assert_eq!(below.serialized_config.tiltback_constant(), baseline);
+
+    for (encoded, expected) in [(80, -10.0), (100, 0.0), (120, 10.0)] {
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        let mut packet = other_tune_packet(encoded, 0);
+        apply_tune_packet(&mut state, &firmware, &packet);
+        assert_f32_eq!(
+            state.serialized_config.tiltback_constant().as_degrees(),
+            expected
+        );
+
+        packet[8] = 121;
+        let mut guarded = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        let baseline = guarded.serialized_config.tiltback_constant();
+        apply_tune_packet(&mut guarded, &firmware, &packet);
+        assert_eq!(guarded.serialized_config.tiltback_constant(), baseline);
+    }
+}
+
+#[test]
+fn tilt_tune_zero_return_speed_preserves_existing_value() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let expected = AngularVelocity::from_degrees_per_second(9.0);
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::TILTBACK_RETURN_SPEED_FIELD,
+        expected
+    ));
+
+    apply_tune_packet(
+        &mut state,
+        &firmware,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::TuneTilt.id(),
+            0,
+            0,
+            85,
+            25,
+            30,
+        ],
+    );
+
+    assert_eq!(state.serialized_config.tiltback_return_speed(), expected);
+}
+
+#[test]
+fn integer_variable_max_rules_preserve_edge_values() {
+    let firmware = FirmwareTest::new();
+    for (encoded, expected) in [
+        (0, 0.0),
+        (100, 10.0),
+        (101, -0.1),
+        (200, -10.0),
+        (u8::MAX, -10.0),
+    ] {
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        let packet = other_tune_packet(100, encoded);
+        apply_tune_packet(&mut state, &firmware, &packet);
+        assert_f32_eq!(
+            state.serialized_config.tiltback_variable_max().as_degrees(),
+            expected
+        );
+    }
+}
+
+fn other_tune_packet(tilt_constant: u8, variable_max: u8) -> [u8; 14] {
+    [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::TuneOther.id(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        tilt_constant,
+        0,
+        0,
+        0,
+        variable_max,
+        0,
+    ]
+}
+
+fn apply_tune_packet(state: &mut FloatOutBoyPackageState, firmware: &FirmwareTest, packet: &[u8]) {
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        packet,
+    ));
+}
+
+#[test]
 fn tune_other_applies_cutoff_secondary_flags() {
     let firmware = FirmwareTest::new();
 
@@ -852,4 +997,45 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     ));
     assert_eq!(&state.serialized_config.as_bytes()[79..84], original_input);
     assert_eq!(state.tick_beeper(), None);
+}
+
+#[test]
+fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut now = || TimestampTicks::from_ticks(0);
+    let mut reply = |_bytes: &[u8]| true;
+
+    for duty in [101_u8, 120, u8::MAX] {
+        assert!(state.handle_packet_with_telemetry(
+            firmware.telemetry(),
+            &mut now,
+            &mut reply,
+            &[
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::TuneTilt.id(),
+                1,
+                15,
+                duty,
+                25,
+                30,
+            ],
+        ));
+        assert_eq!(
+            state.serialized_config.duty_pushback_threshold(),
+            Ratio::from_ratio_const(1.0),
+            "duty byte {duty} should clamp to 1.0"
+        );
+    }
+
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut now,
+        &mut reply,
+        TILT_TUNE_PACKET,
+    ));
+    assert_eq!(
+        state.serialized_config.duty_pushback_threshold(),
+        Ratio::from_ratio_const(0.85)
+    );
 }

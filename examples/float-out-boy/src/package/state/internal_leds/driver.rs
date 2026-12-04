@@ -13,25 +13,27 @@ enum FloatOutBoyLedStripRole {
     Rear,
 }
 
-fn ordered_strips(
+fn for_each_ordered_strip(
     hardware: FloatOutBoyHardwareLedsConfig,
-) -> impl Iterator<Item = (FloatOutBoyLedStripRole, FloatOutBoyLedStripConfig)> {
-    let strips = [
-        (FloatOutBoyLedStripRole::Status, hardware.status),
-        (FloatOutBoyLedStripRole::Front, hardware.front),
-        (FloatOutBoyLedStripRole::Rear, hardware.rear),
-    ];
-    [
-        crate::leds::FloatOutBoyLedStripOrder::First,
-        crate::leds::FloatOutBoyLedStripOrder::Second,
-        crate::leds::FloatOutBoyLedStripOrder::Third,
-    ]
-    .into_iter()
-    .filter_map(move |order| {
-        strips
-            .into_iter()
-            .find(|(_, strip)| strip.order == order && strip.count > 0)
-    })
+    mut visit: impl FnMut(FloatOutBoyLedStripRole, FloatOutBoyLedStripConfig) -> bool,
+) -> bool {
+    use crate::leds::FloatOutBoyLedStripOrder::{First, Second, Third};
+
+    for order in [First, Second, Third] {
+        for (role, strip) in [
+            (FloatOutBoyLedStripRole::Status, hardware.status),
+            (FloatOutBoyLedStripRole::Front, hardware.front),
+            (FloatOutBoyLedStripRole::Rear, hardware.rear),
+        ] {
+            if strip.order == order && strip.count > 0 {
+                if !visit(role, strip) {
+                    return false;
+                }
+                break;
+            }
+        }
+    }
+    true
 }
 
 const MAX_STRIP_PIXELS: usize = 30;
@@ -94,15 +96,25 @@ impl FloatOutBoyInternalLedDriver {
         if !self.hardware.mode.uses_internal_leds() {
             return None;
         }
-        let bits = ordered_strips(self.hardware).try_fold(0_usize, |bits, (_, strip)| {
-            (usize::from(strip.count) <= MAX_STRIP_PIXELS)
-                .then_some(strip)
-                .and_then(|strip| {
-                    bits.checked_add(
-                        usize::from(strip.count).checked_mul(bits_per_pixel(strip.color_order))?,
-                    )
-                })
-        })?;
+        let mut bits = 0_usize;
+        let valid = for_each_ordered_strip(self.hardware, |_, strip| {
+            if usize::from(strip.count) > MAX_STRIP_PIXELS {
+                return false;
+            }
+            let Some(strip_bits) =
+                usize::from(strip.count).checked_mul(bits_per_pixel(strip.color_order))
+            else {
+                return false;
+            };
+            let Some(total_bits) = bits.checked_add(strip_bits) else {
+                return false;
+            };
+            bits = total_bits;
+            true
+        });
+        if !valid {
+            return None;
+        }
         (bits > 0).then(|| bits.saturating_add(1))
     }
 
@@ -118,7 +130,7 @@ fn encode(
     pulses: &mut [u16],
 ) -> bool {
     let mut pulse_index = 0;
-    for (role, strip) in ordered_strips(hardware) {
+    for_each_ordered_strip(hardware, |role, strip| {
         let frame = frame_for(renderer, role);
         for pixel_index in 0..usize::from(strip.count) {
             let Some(pixel) = frame.physical_pixel(pixel_index) else {
@@ -131,8 +143,8 @@ fn encode(
                 }
             }
         }
-    }
-    pulse_index == pulses.len()
+        true
+    }) && pulse_index == pulses.len()
 }
 
 fn frame_for(

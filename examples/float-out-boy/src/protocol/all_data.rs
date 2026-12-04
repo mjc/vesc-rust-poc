@@ -222,6 +222,118 @@ impl FloatOutBoyAllDataPayloads {
         self.booster_torque = booster_torque;
     }
 
+    /// Update the ride state in place.
+    pub fn set_ride_state(&mut self, ride_state: FloatOutBoyRideState) {
+        self.ride_state = ride_state;
+    }
+
+    /// Update the beep reason in place.
+    pub fn set_beep_reason(&mut self, beep_reason: FloatOutBoyBeepReason) {
+        self.beep_reason = beep_reason;
+    }
+
+    /// Update the footpad sample in place.
+    pub fn set_footpad(&mut self, footpad: FloatOutBoyFootpadSample) {
+        self.footpad = footpad;
+    }
+
+    /// Update the runtime setpoints in place.
+    pub fn set_setpoints(&mut self, setpoints: FloatOutBoyRealtimeRuntimeSetpoints) {
+        self.setpoints = setpoints;
+    }
+
+    /// Reset runtime control outputs in place when transitioning into READY or RUNNING.
+    pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::AngleDegrees) {
+        self.balance_current = MotorCurrent::default();
+        self.setpoints = FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint);
+        self.booster_torque = MotorTorque::default();
+        self.duty_cycle = DutyCycle::new(vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.0));
+    }
+
+    /// Update the motor telemetry fields in place without copying the full snapshot.
+    pub fn update_motor_fields(
+        &mut self,
+        motor_battery_voltage: BatteryVoltage,
+        electrical_speed: ElectricalSpeed,
+        vehicle_speed: VehicleSpeed,
+        currents: FloatOutBoyRealtimeMotorCurrents,
+        duty_cycle: DutyCycle,
+        foc_id_current: Option<MotorCurrent>,
+    ) {
+        self.motor_battery_voltage = motor_battery_voltage;
+        self.electrical_speed = electrical_speed;
+        self.vehicle_speed = vehicle_speed;
+        self.currents = currents;
+        self.duty_cycle = duty_cycle;
+        self.foc_id_current = foc_id_current;
+    }
+
+    /// Update the IMU runtime fields in place without copying the full snapshot.
+    pub fn update_imu_runtime_fields(
+        &mut self,
+        balance_pitch: AngleRadians,
+        roll: AngleRadians,
+        pitch: AngleRadians,
+        ride_state: FloatOutBoyRideState,
+        beep_reason: FloatOutBoyBeepReason,
+    ) {
+        self.balance_pitch = balance_pitch;
+        self.roll = roll;
+        self.pitch = pitch;
+        self.ride_state = ride_state;
+        self.beep_reason = beep_reason;
+    }
+
+    /// Update the charging state and measurements in place without copying the full snapshot.
+    pub fn update_charging_fields(
+        &mut self,
+        ride_state: FloatOutBoyRideState,
+        charging_current: BatteryCurrent,
+        charging_voltage: BatteryVoltage,
+    ) {
+        self.ride_state = ride_state;
+        self.charging_current = charging_current;
+        self.charging_voltage = charging_voltage;
+    }
+
+    /// Update the motor battery voltage in place.
+    pub fn set_motor_battery_voltage(&mut self, motor_battery_voltage: BatteryVoltage) {
+        self.motor_battery_voltage = motor_battery_voltage;
+    }
+
+    /// Update the motor temperatures in place.
+    pub fn set_temperatures(&mut self, temperatures: FloatOutBoyRealtimeMotorTemperatures) {
+        self.temperatures = temperatures;
+    }
+
+    /// Update the mode-2 slower telemetry fields in place.
+    pub fn set_mode2_telemetry(
+        &mut self,
+        distance_abs: TripDistance,
+        temperatures: FloatOutBoyRealtimeMotorTemperatures,
+    ) {
+        self.distance_abs = distance_abs;
+        self.temperatures = temperatures;
+    }
+
+    /// Update the mode-3 ride totals in place.
+    pub fn set_mode3_telemetry(
+        &mut self,
+        odometer: OdometerMeters,
+        discharged_charge: AmpHoursDischarged,
+        charged_charge: AmpHoursCharged,
+        discharged_energy: WattHoursDischarged,
+        charged_energy: WattHoursCharged,
+        battery_level: BatteryLevel,
+    ) {
+        self.odometer = odometer;
+        self.discharged_charge = discharged_charge;
+        self.charged_charge = charged_charge;
+        self.discharged_energy = discharged_energy;
+        self.charged_energy = charged_energy;
+        self.battery_level = battery_level;
+    }
+
     /// Encode the source-compatible response for a parsed all-data request.
     ///
     /// The byte order and mode gates mirror `cmd_send_all_data` in upstream

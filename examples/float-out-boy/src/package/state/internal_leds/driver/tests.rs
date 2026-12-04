@@ -13,7 +13,7 @@ use crate::{
 use vescpkg_rs::Ratio;
 use vescpkg_rs::stm32::ws2812::{ONE_PULSE, RESET_PULSE, ZERO_PULSE};
 
-use super::{FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, ordered_strips};
+use super::{FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, for_each_ordered_strip};
 
 fn solid_bar(color: FloatOutBoyLedColor) -> FloatOutBoyLedBarConfig {
     FloatOutBoyLedBarConfig {
@@ -91,9 +91,11 @@ fn ordered_strips_matches_refloat_priority_for_every_order_assignment() {
                 })
                 .map(|(role, _, count)| (role, count))
                 .collect();
-                let actual: std::vec::Vec<_> = ordered_strips(hardware)
-                    .map(|(role, strip)| (role, strip.count))
-                    .collect();
+                let mut actual = std::vec::Vec::new();
+                assert!(for_each_ordered_strip(hardware, |role, strip| {
+                    actual.push((role, strip.count));
+                    true
+                }));
 
                 assert_eq!(actual, expected);
             }
@@ -120,7 +122,14 @@ fn ordered_strips_ignores_disabled_counts_and_duplicate_orders() {
     };
 
     assert_eq!(
-        ordered_strips(hardware).collect::<std::vec::Vec<_>>(),
+        {
+            let mut ordered = std::vec::Vec::new();
+            assert!(for_each_ordered_strip(hardware, |role, strip| {
+                ordered.push((role, strip));
+                true
+            }));
+            ordered
+        },
         [(FloatOutBoyLedStripRole::Status, first)]
     );
 }

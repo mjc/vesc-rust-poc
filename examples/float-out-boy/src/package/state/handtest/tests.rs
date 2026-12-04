@@ -66,11 +66,9 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
         FloatOutBoyMode::HandTest
     );
     let mut expected_handtest_config = editable_config_from_bytes(&original_config);
-    assert!(
-        expected_handtest_config
-            .editor()
-            .apply_handtest_safety_overrides()
-    );
+    expected_handtest_config
+        .editor()
+        .apply_handtest_safety_overrides();
     assert_eq!(
         state.serialized_config(),
         expected_handtest_config.as_bytes()

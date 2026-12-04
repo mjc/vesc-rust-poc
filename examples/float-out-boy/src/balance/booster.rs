@@ -23,7 +23,7 @@ impl Branch {
     #[inline]
     pub(super) fn target_torque(
         self,
-        config: LoopConfig,
+        config: &LoopConfig,
         motor_erpm: ElectricalSpeed,
         proportional: AngleDegrees,
     ) -> MotorTorque {
@@ -66,16 +66,16 @@ impl Branch {
 impl LoopInput {
     #[inline]
     pub(super) fn filtered_booster_torque(
-        self,
-        config: LoopConfig,
+        &self,
+        config: &LoopConfig,
         previous: MotorTorque,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        alpha_1hz: f32,
     ) -> MotorTorque {
         let branch = Branch::from_motor_current(self.motor_current);
         // C map: `main.c:921-922` subtracts brake tilt and raw pitch.
         let proportional = self.setpoint - self.brake_tilt_setpoint - self.raw_pitch;
         // C map: Refloat configures booster current as a 1 Hz EMA.
         let target = branch.target_torque(config, self.motor_erpm, proportional);
-        previous.lerp(target, super::ema_alpha(1.0, elapsed))
+        previous.lerp(target, alpha_1hz)
     }
 }

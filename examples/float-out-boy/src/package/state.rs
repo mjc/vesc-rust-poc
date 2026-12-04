@@ -9,9 +9,8 @@ use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyChargingState,
     FloatOutBoyDarkRideState, FloatOutBoyFootpadState, FloatOutBoyMode,
     FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
-    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues,
-    FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
@@ -98,8 +97,7 @@ use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
 use transition::{
-    FloatOutBoyStateTransitionInput, FloatOutBoyStopEvent, float_out_boy_first_stop_event,
-    float_out_boy_state_transition,
+    FloatOutBoyStateTransitionInput, FloatOutBoyStopEvent, float_out_boy_state_transition,
 };
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running
@@ -389,7 +387,7 @@ impl FloatOutBoyPackageState {
         } else {
             None
         };
-        let config = self.serialized_config;
+        let config = &self.serialized_config;
         self.remote_control
             .refresh_physical_input(remote_control::PhysicalRemoteInput {
                 raw,
@@ -768,7 +766,7 @@ impl FloatOutBoyPackageState {
         if timed_out {
             let ride_state = self.all_data_payloads.ride_state();
             if ride_state.run_state() == FloatOutBoyRunState::Running {
-                self.all_data_payloads = self.all_data_payloads.with_ride_state(
+                self.all_data_payloads.set_ride_state(
                     ride_state
                         .with_run_state(FloatOutBoyRunState::Ready)
                         .with_stop_condition(FloatOutBoyStopCondition::ImuTimeout)
@@ -783,7 +781,7 @@ impl FloatOutBoyPackageState {
         self.alert_tracker
             .record_alert(alerts::IMU_TIMEOUT_ALERT_ID, timed_out, now);
         let beep_reason = self.resolve_alert_beep_reason(self.all_data_payloads.beep_reason());
-        self.all_data_payloads = self.all_data_payloads.with_beep_reason(beep_reason);
+        self.all_data_payloads.set_beep_reason(beep_reason);
     }
 
     pub(crate) fn initialize_balance_filter(&mut self, orientation: vescpkg_rs::ImuOrientation) {
@@ -988,11 +986,10 @@ impl FloatOutBoyPackageState {
         current_pitch: AngleRadians,
         system_time_ticks: TimestampTicks,
     ) -> bool {
-        let payloads = self.all_data_payloads;
-        let ride_state = payloads.ride_state();
+        let ride_state = self.all_data_payloads.ride_state();
         // C refreshes `d->imu.pitch` before entering the READY Konami branch at
         // `third_party/float-out-boy/src/main.c:775,947-953`.
-        let footpad = payloads.footpad().state();
+        let footpad = self.all_data_payloads.footpad().state();
 
         let restore_flywheel_config = if ride_state.run_state() == FloatOutBoyRunState::Ready
             && ride_state.mode() != FloatOutBoyMode::Flywheel
@@ -1037,8 +1034,8 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn current_saturations(&self) -> (Ratio, Ratio) {
-        let payloads = self.all_data_payloads;
-        let motor_config = self.motor_config;
+        let payloads = &self.all_data_payloads;
+        let motor_config = &self.motor_config;
         let filtered_current = payloads.filtered_motor_current().current();
         let motor_limit = motor_config
             .motor_current_limits
@@ -1056,24 +1053,26 @@ impl FloatOutBoyPackageState {
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn refresh_haptic_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
-        let config = self.serialized_config;
-        let payloads = self.all_data_payloads;
+        let config = &self.serialized_config;
+        let payloads = &self.all_data_payloads;
         let ride_state = payloads.ride_state();
         let (motor_saturation, battery_saturation) = self.current_saturations();
         let duty_solid_threshold = Ratio::clamped(
             self.runtime_duty_pushback_threshold().as_ratio()
                 + config.haptic().duty_solid_offset().as_ratio(),
         );
+        let duty_cycle = payloads.duty_cycle().magnitude();
+        let speed = payloads.vehicle_speed().speed();
         update_haptic_feedback(
             &mut self.haptic_feedback,
-            config.haptic(),
+            self.serialized_config.haptic(),
             HapticFeedbackInput {
                 run_state: ride_state.run_state(),
                 mode: ride_state.mode(),
                 setpoint_adjustment: ride_state.setpoint_adjustment(),
-                duty_cycle: payloads.duty_cycle().magnitude(),
+                duty_cycle,
                 duty_solid_threshold,
-                speed: payloads.vehicle_speed().speed(),
+                speed,
                 current_saturation: motor_saturation.max(battery_saturation),
                 fatal_error: self.alert_tracker.fatal_error(),
             },
@@ -1339,8 +1338,8 @@ impl FloatOutBoyPackageState {
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn refresh_charging_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
-        self.all_data_payloads = charging::timeout(
-            self.all_data_payloads,
+        charging::timeout(
+            &mut self.all_data_payloads,
             system_time_ticks,
             self.charging_ticks,
         );
@@ -1351,13 +1350,11 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
         payload: &[u8],
     ) -> bool {
-        match charging::handle_command(self.all_data_payloads, payload) {
-            Some(payloads) => {
-                self.all_data_payloads = payloads;
-                self.charging_ticks.restart(now);
-                true
-            }
-            None => false,
+        if charging::handle_command(&mut self.all_data_payloads, payload) {
+            self.charging_ticks.restart(now);
+            true
+        } else {
+            false
         }
     }
 }

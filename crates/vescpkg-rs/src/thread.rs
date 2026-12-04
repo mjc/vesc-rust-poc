@@ -1075,28 +1075,29 @@ impl<B: ThreadBindings> ThreadApi<B> {
     /// Float Out Boy's main runtime thread sleeps with `VESC_IF->sleep_us` at
     /// `src/main.c:1080`.
     pub fn sleep_for(&self, duration: Duration) {
-        self.sleep_for_micros_u128(duration_micros(duration));
+        let mut secs = duration.as_secs();
+        let mut rem_micros = duration.subsec_nanos().div_ceil(1_000);
+        while secs != 0 || rem_micros != 0 {
+            if rem_micros < VESC_MAX_SAFE_SLEEP_MICROS && secs != 0 {
+                secs -= 1;
+                rem_micros += 1_000_000;
+            }
+            let chunk = rem_micros.min(VESC_MAX_SAFE_SLEEP_MICROS);
+            self.bindings.sleep_us(chunk);
+            rem_micros -= chunk;
+        }
     }
 
     /// Sleep the current package thread for a checked number of microseconds.
     ///
     /// VESC's native sleep slot accepts a 32-bit count. Long waits are split
     /// into safe chunks so package code cannot silently truncate a duration.
-    pub fn sleep_for_micros(&self, micros: u64) {
-        self.sleep_for_micros_u128(u128::from(micros));
-    }
-
-    fn sleep_for_micros_u128(&self, mut micros: u128) {
+    pub fn sleep_for_micros(&self, mut micros: u64) {
+        let max = u64::from(VESC_MAX_SAFE_SLEEP_MICROS);
         while micros != 0 {
-            // `Duration` counts nanoseconds with `u128`, while the C firmware
-            // accepts only a `uint32_t` microsecond chunk, and its ChibiOS
-            // conversion has a still-smaller safe limit. Clamp to that limit
-            // before the checked Rust conversion; the fallback is defensive
-            // and cannot crash even if those limits change independently.
-            let chunk = u32::try_from(micros.min(u128::from(VESC_MAX_SAFE_SLEEP_MICROS)))
-                .unwrap_or(VESC_MAX_SAFE_SLEEP_MICROS);
+            let chunk = u32::try_from(micros.min(max)).unwrap_or(VESC_MAX_SAFE_SLEEP_MICROS);
             self.bindings.sleep_us(chunk);
-            micros = micros.saturating_sub(u128::from(chunk));
+            micros = micros.saturating_sub(u64::from(chunk));
         }
     }
 
@@ -1144,7 +1145,7 @@ pub mod test_support {
         /// Terminated thread handles by call order.
         pub(crate) terminated_threads: Cell<[usize; 3]>,
         /// Sleep durations by call order.
-        pub(crate) sleep_micros: Cell<[u32; 2]>,
+        pub(crate) sleep_micros: Cell<[u32; 8]>,
         /// Thread priorities by call order.
         pub(crate) priorities: Cell<[i8; 2]>,
         spawn_results: Cell<[usize; 3]>,
@@ -1178,7 +1179,7 @@ pub mod test_support {
                 spawn_args: Cell::new([0, 0, 0]),
                 spawn_entries: Cell::new([0, 0, 0]),
                 terminated_threads: Cell::new([0, 0, 0]),
-                sleep_micros: Cell::new([0, 0]),
+                sleep_micros: Cell::new([0; 8]),
                 priorities: Cell::new([0, 0]),
                 spawn_results: Cell::new(spawn_results),
                 should_terminate_result: Cell::new(false),
@@ -1247,7 +1248,7 @@ pub mod test_support {
         fn sleep_us(&self, micros: u32) {
             let call = self.sleep_calls.get();
             self.sleep_calls.set(call + 1);
-            let index = call.min(1);
+            let index = call.min(7);
             let mut sleeps = self.sleep_micros.get();
             sleeps[index] = micros;
             self.sleep_micros.set(sleeps);
@@ -1263,10 +1264,6 @@ pub mod test_support {
             self.priority_result.get()
         }
     }
-}
-
-fn duration_micros(duration: Duration) -> u128 {
-    duration.as_nanos().div_ceil(1_000)
 }
 
 #[cfg(test)]
@@ -1314,24 +1311,47 @@ mod tests {
 
         let sub_microsecond = FakeThreadBindings::new();
         ThreadApi::new(&sub_microsecond).sleep_for(Duration::from_nanos(1));
-        assert_eq!(sub_microsecond.sleep_micros.get(), [1, 0]);
+        assert_eq!(sub_microsecond.sleep_micros.get()[..2], [1, 0]);
 
         let overflow = FakeThreadBindings::new();
         ThreadApi::new(&overflow).sleep_for(Duration::from_micros(
             u64::from(VESC_MAX_SAFE_SLEEP_MICROS) + 1,
         ));
-        assert_eq!(overflow.sleep_micros.get(), [VESC_MAX_SAFE_SLEEP_MICROS, 1]);
+        assert_eq!(
+            overflow.sleep_micros.get()[..2],
+            [VESC_MAX_SAFE_SLEEP_MICROS, 1]
+        );
 
         let direct = FakeThreadBindings::new();
         ThreadApi::new(&direct).sleep_for_micros(u64::from(VESC_MAX_SAFE_SLEEP_MICROS) + 1);
-        assert_eq!(direct.sleep_micros.get(), [VESC_MAX_SAFE_SLEEP_MICROS, 1]);
-    }
+        assert_eq!(
+            direct.sleep_micros.get()[..2],
+            [VESC_MAX_SAFE_SLEEP_MICROS, 1]
+        );
 
-    #[test]
-    fn duration_to_sleep_micros_does_not_narrow_before_chunking() {
-        let micros = super::duration_micros(Duration::MAX);
+        let one_second = FakeThreadBindings::new();
+        ThreadApi::new(&one_second).sleep_for(Duration::from_secs(1));
+        assert_eq!(
+            one_second.sleep_micros.get()[..3],
+            [
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                141_208
+            ]
+        );
 
-        assert!(micros > u128::from(u64::MAX));
+        let two_and_a_half = FakeThreadBindings::new();
+        ThreadApi::new(&two_and_a_half).sleep_for(Duration::new(2, 500));
+        assert_eq!(
+            two_and_a_half.sleep_micros.get()[..5],
+            [
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                VESC_MAX_SAFE_SLEEP_MICROS,
+                282_417
+            ]
+        );
     }
 
     #[test]
@@ -1417,7 +1437,7 @@ mod tests {
         assert_eq!(RETURNED_STATEFUL_RUNS.load(Ordering::SeqCst), 1);
         assert_eq!(bindings.should_terminate_calls.get(), 3);
         assert_eq!(bindings.sleep_calls.get(), 2);
-        assert_eq!(bindings.sleep_micros.get(), [1_000, 1_000]);
+        assert_eq!(bindings.sleep_micros.get()[..2], [1_000, 1_000]);
     }
 
     #[test]
@@ -1434,7 +1454,7 @@ mod tests {
         assert_eq!(RETURNED_STATELESS_RUNS.load(Ordering::SeqCst), 1);
         assert_eq!(bindings.should_terminate_calls.get(), 3);
         assert_eq!(bindings.sleep_calls.get(), 2);
-        assert_eq!(bindings.sleep_micros.get(), [1_000, 1_000]);
+        assert_eq!(bindings.sleep_micros.get()[..2], [1_000, 1_000]);
     }
 
     #[test]

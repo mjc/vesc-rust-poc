@@ -49,6 +49,44 @@ vescpkg_rs::firmware_section_static!(
 /// Fixed-capacity FOB package-info response.
 pub type FloatOutBoyInfoResponse = FloatOutBoyPacket<FLOAT_OUT_BOY_INFO_RESPONSE_V2_LEN>;
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "const builder populates fixed offsets within the 55-byte info v2 prefix"
+)]
+const fn build_info_v2_prefix() -> [u8; 55] {
+    let mut out = [0_u8; 55];
+    out[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+    out[1] = FloatOutBoyAppDataCommand::Info.id();
+    out[2] = 2;
+    let mut i = 0;
+    while i < FLOAT_OUT_BOY_PACKAGE_NAME.len() && i < 20 {
+        out[4 + i] = FLOAT_OUT_BOY_PACKAGE_NAME[i];
+        i += 1;
+    }
+    out[24] = FLOAT_OUT_BOY_MAJOR_VERSION;
+    out[25] = FLOAT_OUT_BOY_MINOR_VERSION;
+    out[26] = FLOAT_OUT_BOY_PATCH_VERSION;
+    let mut j = 0;
+    while j < FLOAT_OUT_BOY_VERSION_SUFFIX.len() && j < 20 {
+        out[27 + j] = FLOAT_OUT_BOY_VERSION_SUFFIX[j];
+        j += 1;
+    }
+    let git_hash = FLOAT_OUT_BOY_GIT_HASH.to_be_bytes();
+    out[47] = git_hash[0];
+    out[48] = git_hash[1];
+    out[49] = git_hash[2];
+    out[50] = git_hash[3];
+    let tick_rate = FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ.to_be_bytes();
+    out[51] = tick_rate[0];
+    out[52] = tick_rate[1];
+    out[53] = tick_rate[2];
+    out[54] = tick_rate[3];
+    out
+}
+
+const INFO_V2_PREFIX: [u8; 55] = build_info_v2_prefix();
+
 /// Encode FOB's legacy or version-2 package-info response.
 #[must_use]
 pub fn encode_float_out_boy_info_response(
@@ -59,17 +97,19 @@ pub fn encode_float_out_boy_info_response(
 ) -> FloatOutBoyInfoResponse {
     let version = request_payload.first().copied().unwrap_or(1);
     let mut packet = FloatOutBoyPacket::new();
-    packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
-    packet.push(FloatOutBoyAppDataCommand::Info.id());
     if version == 1 {
-        packet.push(FLOAT_OUT_BOY_MAJOR_VERSION * 10 + FLOAT_OUT_BOY_MINOR_VERSION);
-        packet.push(FLOAT_OUT_BOY_BUILD_NUMBER);
         let legacy_led_type = if hardware_led_mode & 0x2 == 0 {
             hardware_led_mode
         } else {
             3
         };
-        packet.push(legacy_led_type);
+        packet.extend(&[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Info.id(),
+            FLOAT_OUT_BOY_MAJOR_VERSION * 10 + FLOAT_OUT_BOY_MINOR_VERSION,
+            FLOAT_OUT_BOY_BUILD_NUMBER,
+            legacy_led_type,
+        ]);
         return packet;
     }
 
@@ -79,15 +119,8 @@ pub fn encode_float_out_boy_info_response(
         [2, flags, ..] => *flags,
         _ => 0,
     };
-    packet.push(2);
-    packet.push(flags);
-    packet.extend_fixed::<20>(FLOAT_OUT_BOY_PACKAGE_NAME);
-    packet.push(FLOAT_OUT_BOY_MAJOR_VERSION);
-    packet.push(FLOAT_OUT_BOY_MINOR_VERSION);
-    packet.push(FLOAT_OUT_BOY_PATCH_VERSION);
-    packet.extend_fixed::<20>(FLOAT_OUT_BOY_VERSION_SUFFIX);
-    packet.extend(&FLOAT_OUT_BOY_GIT_HASH.to_be_bytes());
-    packet.extend(&FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ.to_be_bytes());
+    packet.extend(&INFO_V2_PREFIX);
+    let _ = packet.set(3, flags);
     // Upstream derives capabilities from data-recorder and LED config at
     // `third_party/float-out-boy/src/main.c:2121-2132`. Bit 0 is the LED
     // surface and bit 1 is the external LCM surface.

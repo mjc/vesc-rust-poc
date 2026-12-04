@@ -1,9 +1,7 @@
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyRunState};
 use super::{FloatOutBoyMode, FloatOutBoyPackageState, LoopConfig};
 use crate::config::FloatOutBoyFlywheelConfig;
-use vescpkg_rs::WireByte;
-use vescpkg_rs::prelude::{AngleCurrentGain, RateCurrentGain};
-use vescpkg_rs::prelude::{AngleDegrees, AngularVelocity, Ratio, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Ratio, VescSeconds};
 
 const FLYWHEEL_COMMAND_ARMED: u8 = 0x80;
 const FLYWHEEL_COMMAND_MASK: u8 = 0x7f;
@@ -100,40 +98,19 @@ impl FloatOutBoyFlywheelRequest {
             return Some(Self::Stop);
         }
 
-        let duty_speed = optional
+        let duty_speed_half_deg_s = optional
             .first()
             .copied()
             .filter(|speed| (2..100).contains(speed))
-            .map_or_else(
-                || AngularVelocity::from_degrees_per_second(5.0),
-                |speed| {
-                    WireByte::new(speed).scaled(0.5, 0.0, AngularVelocity::from_degrees_per_second)
-                },
-            );
+            .unwrap_or(10);
         Some(Self::Start(FloatOutBoyFlywheelStart {
             recalibrate: command == FLYWHEEL_RECALIBRATE,
             config: FloatOutBoyFlywheelConfig {
-                kp: WireByte::new(*kp).scaled_or(
-                    AngleCurrentGain::new(8.0),
-                    0.1,
-                    AngleCurrentGain::new,
-                ),
-                kp2: WireByte::new(*kp2).scaled_or(
-                    RateCurrentGain::new(0.3),
-                    0.01,
-                    RateCurrentGain::new,
-                ),
-                duty_angle: WireByte::new(*duty_angle).scaled_or(
-                    AngleDegrees::from_degrees(2.0),
-                    0.1,
-                    AngleDegrees::from_degrees,
-                ),
-                duty_threshold: WireByte::new(*duty_threshold).scaled_or(
-                    Ratio::from_ratio_const(0.1),
-                    0.01,
-                    Ratio::from_ratio_const,
-                ),
-                duty_speed,
+                kp_raw: *kp,
+                kp2_raw: *kp2,
+                duty_angle_raw: *duty_angle,
+                duty_threshold_raw: *duty_threshold,
+                duty_speed_half_deg_s,
                 relaxed_roll: command & FLYWHEEL_RELAX_ROLL != 0,
             },
         }))
@@ -201,16 +178,10 @@ impl FloatOutBoyPackageState {
         if let Some(restore) = self.accept_flywheel_calibration(start.recalibrate) {
             return restore;
         }
-        let mut config = self.serialized_config;
-        let updated = config.editor().apply_flywheel_overrides(start.config);
-        if !updated {
-            // A failed write means the in-memory configuration layout is not the
-            // layout this package was built for. Reload the saved configuration
-            // instead of running with a mixture of old and partially written values.
-            self.prepare_flywheel_restore();
-            return true;
-        }
-        self.replace_active_config(&config);
+        self.serialized_config
+            .editor()
+            .apply_flywheel_overrides(start.config);
+        self.reconfigure_active_config();
         self.flywheel.config = Some(start.config);
         self.flywheel.abort = false;
         false
@@ -226,14 +197,14 @@ impl FloatOutBoyPackageState {
     pub(super) fn runtime_duty_pushback_threshold(&self) -> Ratio {
         self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_threshold(),
-            |config| config.duty_threshold,
+            FloatOutBoyFlywheelConfig::duty_threshold,
         )
     }
 
     pub(super) fn runtime_duty_pushback_angle(&self) -> AngleDegrees {
         self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_angle(),
-            |config| config.duty_angle,
+            FloatOutBoyFlywheelConfig::duty_angle,
         )
     }
 
@@ -245,7 +216,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> AngleDegrees {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_speed(),
-            |config| config.duty_speed,
+            FloatOutBoyFlywheelConfig::duty_speed,
         );
         vescpkg_rs::angle_step(speed, elapsed)
     }
@@ -261,7 +232,7 @@ impl FloatOutBoyPackageState {
     ) -> AngleDegrees {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.tiltback_return_speed(),
-            |config| config.duty_speed,
+            FloatOutBoyFlywheelConfig::duty_speed,
         );
         vescpkg_rs::angle_step(speed, elapsed)
     }
@@ -269,8 +240,8 @@ impl FloatOutBoyPackageState {
     pub(super) fn runtime_balance_loop_config(&self) -> LoopConfig {
         let mut config = self.serialized_config.balance_loop_config();
         if let Some(flywheel) = self.flywheel.config {
-            config.kp = flywheel.kp;
-            config.kp2 = flywheel.kp2;
+            config.kp = flywheel.kp();
+            config.kp2 = flywheel.kp2();
         }
         config
     }

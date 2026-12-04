@@ -368,13 +368,33 @@ pub trait MotorControlBindings {
 }
 
 #[cfg(not(test))]
-#[cfg(not(test))]
 /// Motor telemetry binding implementation that forwards to the live firmware ABI.
 pub struct RealMotorTelemetryBindings;
 
 #[cfg(not(test))]
 /// Motor-control binding implementation that forwards to the live firmware ABI.
 pub struct RealMotorControlBindings;
+
+/// Borrow a static NUL-terminated firmware C string when its bytes are valid ASCII.
+///
+/// # Safety
+///
+/// When `ptr` is non-null, it must point to a valid, NUL-terminated C string
+/// backed by immutable memory that remains valid for the `'static` lifetime.
+#[cfg(not(test))]
+unsafe fn ascii_cstr_from_firmware(ptr: *const core::ffi::c_char) -> Option<&'static str> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees non-null `ptr` points to a valid NUL-terminated
+    // `'static` C string.
+    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+    if !bytes.is_ascii() {
+        return None;
+    }
+    // SAFETY: Every ASCII byte sequence is valid UTF-8.
+    Some(unsafe { core::str::from_utf8_unchecked(bytes) })
+}
 
 #[cfg(not(test))]
 impl MotorTelemetryBindings for RealMotorTelemetryBindings {
@@ -650,19 +670,17 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     fn firmware_fault_description(&self) -> Option<&str> {
         let fault = unsafe { crate::ffi::mc_get_fault() };
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+        // SAFETY: Firmware `mc_fault_to_string` returns null or a static
+        // NUL-terminated C string literal from firmware flash.
+        unsafe { ascii_cstr_from_firmware(ptr) }
     }
 
     fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
         let fault = vescpkg_rs_sys::FaultCode(i32::from(code.wire_code()));
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+        // SAFETY: Firmware `mc_fault_to_string` returns null or a static
+        // NUL-terminated C string literal from firmware flash.
+        unsafe { ascii_cstr_from_firmware(ptr) }
     }
 
     fn input_voltage(&self) -> InputVoltage {

@@ -9,8 +9,10 @@ impl LoopState {
         input: LoopInput,
         elapsed: VescSeconds,
     ) -> LoopOutput {
-        let (pid_torques, state) = self.update_pid(config, input, elapsed);
-        let booster_torque = input.filtered_booster_torque(config, state.booster_torque, elapsed);
+        let alpha_1hz = super::ema_alpha(1.0, elapsed);
+        let (pid_torques, state) = self.update_pid(&config, &input, elapsed, alpha_1hz);
+        let booster_torque =
+            input.filtered_booster_torque(&config, state.booster_torque, alpha_1hz);
         let pitch_based = super::current::PitchBasedCurrent::from_rate_and_booster(
             pid_torques.rate_damping,
             booster_torque,

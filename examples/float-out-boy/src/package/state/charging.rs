@@ -17,10 +17,7 @@ fn decode_charging_current(hi: u8, lo: u8) -> BatteryCurrent {
     ))
 }
 
-pub(super) fn handle_command(
-    payloads: FloatOutBoyAllDataPayloads,
-    payload: &[u8],
-) -> Option<FloatOutBoyAllDataPayloads> {
+pub(super) fn handle_command(payloads: &mut FloatOutBoyAllDataPayloads, payload: &[u8]) -> bool {
     // Float Out Boy v1.2.1 routes COMMAND_CHARGING_STATE at `third_party/float-out-boy/src/main.c:2267-2269`;
     // the command ID is defined in `third_party/float-out-boy/src/charging.h:25`.
     let [
@@ -33,7 +30,7 @@ pub(super) fn handle_command(
         ..,
     ] = payload
     else {
-        return None;
+        return false;
     };
 
     // C map: `charging_state_request` expects magic 151 plus signed float16
@@ -57,27 +54,23 @@ pub(super) fn handle_command(
         0 => FloatOutBoyChargingState::NotCharging,
         _ => FloatOutBoyChargingState::Charging,
     });
-    Some(
-        payloads
-            .with_ride_state(ride_state)
-            .with_charging_current(current)
-            .with_charging_voltage(voltage),
-    )
+    payloads.update_charging_fields(ride_state, current, voltage);
+    true
 }
 
 pub(super) fn timeout(
-    payloads: FloatOutBoyAllDataPayloads,
+    payloads: &mut FloatOutBoyAllDataPayloads,
     now: TimestampTicks,
     last_update: WrappingTimer,
-) -> FloatOutBoyAllDataPayloads {
+) {
     let ride_state = payloads.ride_state();
     if !matches!(ride_state.charging(), FloatOutBoyChargingState::Charging)
         || !last_update.older_than_secs(now, 5)
     {
-        return payloads;
+        return;
     }
 
-    payloads.with_ride_state(ride_state.with_charging(FloatOutBoyChargingState::NotCharging))
+    payloads.set_ride_state(ride_state.with_charging(FloatOutBoyChargingState::NotCharging));
 }
 
 #[cfg(test)]

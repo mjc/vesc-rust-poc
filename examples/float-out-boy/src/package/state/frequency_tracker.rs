@@ -78,9 +78,12 @@ impl LatencyTracker {
             return;
         }
         let delta = now.wrapping_sub(self.last_stamp);
-        let high = f32::from(u16::try_from(delta >> 16).unwrap_or(0));
-        let low = f32::from(u16::try_from(delta & 0xffff).unwrap_or(0));
-        let interval = (high * 65_536.0 + low) / TIMER_HZ;
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            reason = "hardware vcvt.f32.u32 matches C float delta conversion"
+        )]
+        let interval = (delta as f32) / TIMER_HZ;
         self.last_stamp = now;
 
         self.latency += interval - dt.as_seconds();

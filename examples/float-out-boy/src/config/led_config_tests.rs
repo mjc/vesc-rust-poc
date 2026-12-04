@@ -93,6 +93,25 @@ fn serialized_image_rejects_out_of_range_refloat_led_enums() {
 }
 
 #[test]
+fn serialized_image_rejects_out_of_range_led_ratios() {
+    for offset in [187, 194, 201, 208, 214, 216, 219, 221, 226] {
+        let mut max_valid = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+        max_valid[offset..offset + 2].copy_from_slice(&10_000_u16.to_be_bytes());
+        assert!(
+            FloatOutBoyConfigImage::from_serialized(&max_valid).is_some(),
+            "offset {offset} should accept 10_000 (1.0)"
+        );
+
+        let mut out_of_range = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+        out_of_range[offset..offset + 2].copy_from_slice(&10_001_u16.to_be_bytes());
+        assert!(
+            FloatOutBoyConfigImage::from_serialized(&out_of_range).is_none(),
+            "offset {offset} should reject 10_001 (> 1.0)"
+        );
+    }
+}
+
+#[test]
 fn led_validation_acceptance_matches_typed_decode_for_every_single_byte_mutation() {
     for offset in 180..247 {
         for value in u8::MIN..=u8::MAX {
