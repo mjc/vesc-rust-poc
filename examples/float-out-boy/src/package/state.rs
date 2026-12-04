@@ -98,7 +98,10 @@ pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
-use transition::{FloatOutBoyStateTransitionInput, float_out_boy_state_transition};
+use transition::{
+    FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput,
+    float_out_boy_state_transition,
+};
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.

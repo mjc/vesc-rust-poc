@@ -45,8 +45,7 @@ fn state_transition_stop_wins_over_engage_like_float_out_boy_state_stop() {
         output.ride_state.wheelslip(),
         FloatOutBoyWheelSlipState::None
     );
-    assert!(output.state_stopped);
-    assert!(!output.state_engaged);
+    assert_eq!(output.effect, FloatOutBoyStateTransitionEffect::Stopped);
 }
 
 #[test]
@@ -74,8 +73,7 @@ fn state_transition_engage_sets_running_centering_and_clears_stop_like_float_out
         output.ride_state.stop_condition(),
         FloatOutBoyStopCondition::None
     );
-    assert!(!output.state_stopped);
-    assert!(output.state_engaged);
+    assert_eq!(output.effect, FloatOutBoyStateTransitionEffect::Engaged);
 }
 
 #[test]
@@ -112,6 +110,7 @@ fn state_transition_preserves_pushback_without_stop_or_engage() {
         output.ride_state.wheelslip(),
         FloatOutBoyWheelSlipState::None
     );
+    assert_eq!(output.effect, FloatOutBoyStateTransitionEffect::Unchanged);
 }
 
 #[test]
@@ -131,7 +130,6 @@ fn state_transition_records_requested_stop_conditions_as_ready() {
 
         assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
         assert_eq!(output.ride_state.stop_condition(), condition);
-        assert!(output.state_stopped);
-        assert!(!output.state_engaged);
+        assert_eq!(output.effect, FloatOutBoyStateTransitionEffect::Stopped);
     }
 }
