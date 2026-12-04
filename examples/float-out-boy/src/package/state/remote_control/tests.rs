@@ -46,7 +46,6 @@ fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
         AngleDegrees::from_degrees(10.0),
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
-        false,
     );
 
     assert!((setpoint.as_degrees() - 0.000_178_73).abs() < 0.000_000_1);
@@ -64,13 +63,11 @@ fn input_tilt_uses_serialized_filter_time_constant() {
         AngleDegrees::from_degrees(10.0),
         VescSeconds::from_seconds(0.1),
         SampleRate::from_hertz(500.0),
-        false,
     );
     let slower_setpoint = slower.update_input_tilt(
         AngleDegrees::from_degrees(10.0),
         VescSeconds::from_seconds(0.4),
         SampleRate::from_hertz(500.0),
-        false,
     );
 
     assert!(faster_setpoint > slower_setpoint);
@@ -84,22 +81,12 @@ fn input_tilt_reversal_eventually_crosses_zero() {
     let angle_limit = AngleDegrees::from_degrees(10.0);
     let sample_rate = SampleRate::from_hertz(500.0);
     for _ in 0..100 {
-        remote_control.update_input_tilt(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            sample_rate,
-            false,
-        );
+        remote_control.update_input_tilt(angle_limit, VescSeconds::from_seconds(0.2), sample_rate);
     }
     let rising = remote_control.tilt_setpoint.value();
     remote_control.set_input(SignedRatio::from_ratio_const(-1.0));
     for _ in 0..500 {
-        remote_control.update_input_tilt(
-            angle_limit,
-            VescSeconds::from_seconds(0.2),
-            sample_rate,
-            false,
-        );
+        remote_control.update_input_tilt(angle_limit, VescSeconds::from_seconds(0.2), sample_rate);
     }
     let reversed = remote_control.tilt_setpoint.value();
 
@@ -125,10 +112,10 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
     );
 
     for _ in 0..50 {
-        nominal.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.002), false);
+        nominal.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.002));
     }
     for _ in 0..25 {
-        delayed.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.004), false);
+        delayed.update_input_tilt_elapsed(angle_limit, VescSeconds::from_seconds(0.004));
     }
 
     let difference = (delayed.tilt_setpoint.value() - nominal.tilt_setpoint.value()).abs();
@@ -141,30 +128,56 @@ fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() 
 }
 
 #[test]
-fn darkride_mirrors_the_remote_tilt_setpoint() {
-    let mut upright = RemoteControlState::default();
-    let mut darkride = RemoteControlState::default();
+fn negative_angle_limit_mirrors_the_remote_tilt_setpoint() {
+    let mut positive = RemoteControlState::default();
+    let mut negative = RemoteControlState::default();
     let input = SignedRatio::from_ratio_const(0.5);
-    upright.set_input(input);
-    darkride.set_input(input);
+    positive.set_input(input);
+    negative.set_input(input);
     let elapsed = VescSeconds::from_seconds(0.002);
-    upright.configure_input_tilt(
+    positive.configure_input_tilt(
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
     );
-    darkride.configure_input_tilt(
+    negative.configure_input_tilt(
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
     );
     for _ in 0..100 {
-        upright.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, false);
-        darkride.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed, true);
+        positive.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed);
+        negative.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
     }
 
     assert_eq!(
-        darkride.tilt_setpoint.value(),
-        -upright.tilt_setpoint.value()
+        negative.tilt_setpoint.value(),
+        -positive.tilt_setpoint.value()
     );
+}
+
+#[test]
+fn flipping_signed_angle_limit_reverses_a_seeded_smoother() {
+    let mut remote_control = RemoteControlState::default();
+    remote_control.set_input(SignedRatio::from_ratio_const(0.8));
+    let elapsed = VescSeconds::from_seconds(0.002);
+    remote_control.configure_input_tilt(
+        VescSeconds::from_seconds(0.2),
+        SampleRate::from_hertz(500.0),
+    );
+
+    for _ in 0..200 {
+        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed);
+    }
+    let seeded = remote_control.tilt_setpoint.value();
+    assert!(seeded > AngleDegrees::from_degrees(1.0));
+
+    let after_flip =
+        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
+    assert!(after_flip > AngleDegrees::ZERO);
+
+    for _ in 0..500 {
+        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
+    }
+    assert!(remote_control.tilt_setpoint.value().is_negative());
 }
 
 #[test]
@@ -175,7 +188,6 @@ fn runtime_reset_clears_remote_tilt_motion() {
         AngleDegrees::from_degrees(10.0),
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
-        false,
     );
 
     remote_control.reset_runtime_vars();

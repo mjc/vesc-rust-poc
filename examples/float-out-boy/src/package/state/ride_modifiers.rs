@@ -200,7 +200,6 @@ pub(super) struct RideModifierInput {
     pub(super) filtered_torque: MotorTorque,
     pub(super) motor_current: MotorCurrent,
     pub(super) acceleration: Rpm,
-    pub(super) darkride: bool,
     pub(super) wheelslip: FloatOutBoyWheelSlipState,
 }
 
@@ -277,7 +276,7 @@ impl RideModifierState {
         elapsed: VescSeconds,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         self.advance_modifiers(config, input, elapsed);
-        self.runtime_setpoints(input)
+        self.applied_setpoints(input.base_setpoint, input.remote_setpoint)
     }
 
     fn advance_modifiers(
@@ -286,9 +285,6 @@ impl RideModifierState {
         input: RideModifierInput,
         elapsed: VescSeconds,
     ) {
-        if input.darkride {
-            return;
-        }
         let Some(frequency) = elapsed.as_sample_rate() else {
             if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
                 self.wind_down_for_wheelslip();
@@ -319,22 +315,40 @@ impl RideModifierState {
         self.brake.wind_down();
     }
 
-    fn runtime_setpoints(&self, input: RideModifierInput) -> FloatOutBoyRealtimeRuntimeSetpoints {
+    /// Package the active modifier offsets into the board setpoint and telemetry channels.
+    pub(super) fn applied_setpoints(
+        &self,
+        base_setpoint: AngleDegrees,
+        remote_setpoint: AngleDegrees,
+    ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         let ab = self.atr.angle.value() + self.brake.value();
         let combined_torque = combine_torque_offsets(ab, self.torque.value());
-        let modifier = if input.darkride {
-            AngleDegrees::ZERO
-        } else {
-            self.nose + self.turn.angle.value() + combined_torque
-        };
-        let board = input.base_setpoint + input.remote_setpoint + modifier;
+        let modifier = self.nose + self.turn.angle.value() + combined_torque;
+        self.package_setpoints(base_setpoint + remote_setpoint + modifier, remote_setpoint)
+    }
+
+    /// Package frozen telemetry channels (including `brake_tilt`) without adding
+    /// modifier offsets to `board_setpoint`.
+    pub(super) fn frozen_setpoints(
+        &self,
+        base_setpoint: AngleDegrees,
+        remote_setpoint: AngleDegrees,
+    ) -> FloatOutBoyRealtimeRuntimeSetpoints {
+        self.package_setpoints(base_setpoint + remote_setpoint, remote_setpoint)
+    }
+
+    fn package_setpoints(
+        &self,
+        board: AngleDegrees,
+        remote_setpoint: AngleDegrees,
+    ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         FloatOutBoyRealtimeRuntimeSetpoints::new(
             board,
             self.atr.angle.value(),
             self.brake.value(),
             self.torque.value(),
             self.turn.angle.value(),
-            input.remote_setpoint,
+            remote_setpoint,
         )
     }
 

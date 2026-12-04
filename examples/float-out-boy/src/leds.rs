@@ -422,6 +422,16 @@ impl FloatOutBoyHeadlightsState {
     }
 }
 
+/// Sign convention for mapping motor distance changes onto front/rear LED direction.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FloatOutBoyLedTravelDirection {
+    /// Positive motor distance advances LED direction forward.
+    #[default]
+    Normal,
+    /// Positive motor distance advances LED direction backward.
+    Reversed,
+}
+
 /// Inputs copied into one pure 30 Hz LED state update.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatOutBoyLedUpdate {
@@ -429,8 +439,8 @@ pub struct FloatOutBoyLedUpdate {
     pub run_state: crate::FloatOutBoyRunState,
     /// Current package operating mode.
     pub mode: crate::FloatOutBoyMode,
-    /// Whether darkride is active.
-    pub darkride: bool,
+    /// Sign convention for motor distance changes.
+    pub travel_direction: FloatOutBoyLedTravelDirection,
     /// Current decoded footpad state.
     pub footpad: crate::FloatOutBoyFootpadState,
     /// Current board pitch in degrees.
@@ -455,7 +465,7 @@ impl Default for FloatOutBoyLedUpdate {
         Self {
             run_state: crate::FloatOutBoyRunState::Disabled,
             mode: crate::FloatOutBoyMode::Normal,
-            darkride: false,
+            travel_direction: FloatOutBoyLedTravelDirection::Normal,
             footpad: crate::FloatOutBoyFootpadState::None,
             pitch_degrees: 0.0,
             distance: 0.0,
@@ -523,7 +533,7 @@ impl FloatOutBoyLedDynamics {
         let FloatOutBoyLedUpdate {
             run_state,
             mode,
-            darkride,
+            travel_direction,
             footpad,
             pitch_degrees,
             distance,
@@ -607,10 +617,9 @@ impl FloatOutBoyLedDynamics {
             && !was_headlights_transitioning
             && !self.headlights_state.is_transitioning()
         {
-            let distance_change = if darkride {
-                self.split_distance - distance
-            } else {
-                distance - self.split_distance
+            let distance_change = match travel_direction {
+                FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
+                FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
             };
             self.direction_split = (self.direction_split + distance_change * 2.0).clamp(-1.0, 1.0);
             self.split_distance = distance;

@@ -1694,6 +1694,102 @@ fn upright_wheelslip_after_darkride_keeps_freewheeling_like_refloat_main() {
 }
 
 #[test]
+fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
+    let (_, telemetry, mut state) = running_speed_or_sag_fixture(
+        InputVoltage::new(Voltage::from_volts(72.0)),
+        DirectionalMotorCurrent::new(Current::from_amps(30.0)),
+        VehicleSpeed::new(Speed::ZERO),
+    );
+    let telemetry = telemetry
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(200.0)),
+            VehicleSpeed::new(Speed::ZERO),
+            TotalMotorCurrent::new(Current::from_amps(30.0)),
+            InputCurrent::new(Current::ZERO),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.20)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)));
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
+            PidScale::new(0.5)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(5.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(100.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD,
+            AngularVelocity::from_degrees_per_second(50.0)
+        ));
+    });
+    state.reconfigure_main_loop_filters(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE);
+
+    // Build non-zero torque tilt while upright so the modifier state is seeded.
+    for tick in 1..=20 {
+        tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(tick));
+    }
+    let seeded_torque = state.all_data_payloads().setpoints().torque_tilt();
+    assert!(seeded_torque.as_degrees() > 0.0);
+
+    // Activate darkride together with wheelslip: modifiers must freeze (no wind-down)
+    // and contribute zero to `board_setpoint`, while preserving frozen telemetry channels.
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(160.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let darkride_wheelslip = state
+        .all_data_payloads()
+        .ride_state()
+        .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
+    state.all_data_payloads = state
+        .all_data_payloads()
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::ZERO,
+            Voltage::ZERO,
+            FloatOutBoyFootpadState::None,
+        ))
+        .with_ride_state(darkride_wheelslip);
+    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(21));
+    let during_darkride = state.all_data_payloads().setpoints();
+    assert_eq!(
+        state.all_data_payloads().ride_state().darkride(),
+        crate::protocol::FloatOutBoyDarkRideState::Active
+    );
+    assert_eq!(during_darkride.torque_tilt(), seeded_torque);
+    assert_eq!(during_darkride.board(), AngleDegrees::ZERO);
+
+    // Return upright with wheelslip still active: modifiers resume and wind down from frozen state.
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    state.all_data_payloads =
+        state
+            .all_data_payloads()
+            .with_footpad(FloatOutBoyFootpadSample::new(
+                Voltage::from_volts(3.0),
+                Voltage::from_volts(3.0),
+                FloatOutBoyFootpadState::Both,
+            ));
+    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(22));
+    let resumed = state.all_data_payloads().setpoints();
+    assert_eq!(
+        state.all_data_payloads().ride_state().darkride(),
+        crate::protocol::FloatOutBoyDarkRideState::Upright
+    );
+    assert!(resumed.torque_tilt() < seeded_torque);
+    assert!(resumed.board().is_positive());
+}
+
+#[test]
 fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_out_boy() {
     let (_, telemetry, mut state) = running_protective_pushback_fixture(
         SignedRatio::from_ratio_const(0.91),

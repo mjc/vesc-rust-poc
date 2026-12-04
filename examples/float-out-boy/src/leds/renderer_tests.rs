@@ -1217,7 +1217,7 @@ fn headlight_transition_uses_elapsed_time_like_refloat() {
     let running = super::FloatOutBoyLedUpdate {
         run_state: crate::FloatOutBoyRunState::Running,
         mode: crate::FloatOutBoyMode::Normal,
-        darkride: false,
+        travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
         footpad: crate::FloatOutBoyFootpadState::None,
         pitch_degrees: 0.0,
         distance: 0.0,
@@ -1244,7 +1244,7 @@ fn fully_faded_leds_freeze_hidden_transitions_like_refloat() {
     let running = super::FloatOutBoyLedUpdate {
         run_state: crate::FloatOutBoyRunState::Running,
         mode: crate::FloatOutBoyMode::Normal,
-        darkride: false,
+        travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
         footpad: crate::FloatOutBoyFootpadState::None,
         pitch_degrees: 0.0,
         distance: 0.0,
@@ -1285,7 +1285,7 @@ fn disabled_front_stays_dark_while_lifted_like_refloat() {
         ride_only(super::FloatOutBoyLedUpdate {
             run_state,
             mode: crate::FloatOutBoyMode::Normal,
-            darkride: false,
+            travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
             footpad: crate::FloatOutBoyFootpadState::None,
             pitch_degrees: 61.0,
             distance: 0.0,
@@ -1332,7 +1332,7 @@ fn first_ready_resets_animation_and_idle_epochs_like_refloat() {
         ride_only(super::FloatOutBoyLedUpdate {
             run_state,
             mode: crate::FloatOutBoyMode::Normal,
-            darkride: false,
+            travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
             footpad: crate::FloatOutBoyFootpadState::None,
             pitch_degrees: 0.0,
             distance: 0.0,
@@ -1366,14 +1366,14 @@ fn first_ready_resets_animation_and_idle_epochs_like_refloat() {
 fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
     let mut current_time = 0.0_f32;
     macro_rules! update {
-        ($state:expr, $config:expr, $run:expr, $mode:expr, $darkride:expr, $footpad:expr, $pitch:expr, $distance:expr $(,)?) => {{
+        ($state:expr, $config:expr, $run:expr, $mode:expr, $travel:expr, $footpad:expr, $pitch:expr, $distance:expr $(,)?) => {{
             current_time += 1.0 / 30.0;
             $state.update(
                 $config,
                 super::FloatOutBoyLedUpdate {
                     run_state: $run,
                     mode: $mode,
-                    darkride: $darkride,
+                    travel_direction: $travel,
                     footpad: $footpad,
                     pitch_degrees: $pitch,
                     distance: $distance,
@@ -1405,12 +1405,15 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
     };
     let mut dynamics = super::FloatOutBoyLedDynamics::new(0.0);
 
+    let normal = super::FloatOutBoyLedTravelDirection::Normal;
+    let reversed = super::FloatOutBoyLedTravelDirection::Reversed;
+
     update!(
         dynamics,
         config,
         crate::FloatOutBoyRunState::Startup,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::Left,
         70.0,
         0.0,
@@ -1423,7 +1426,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Ready,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::Left,
         61.0,
         0.0,
@@ -1437,7 +1440,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Ready,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::None,
         50.0,
         0.0,
@@ -1448,7 +1451,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Ready,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::None,
         49.0,
         0.0,
@@ -1460,7 +1463,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Running,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::Both,
         -1.0,
         0.0,
@@ -1474,7 +1477,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Running,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::None,
         -1.0,
         0.0,
@@ -1485,7 +1488,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Ready,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::None,
         -1.0,
         0.0,
@@ -1497,7 +1500,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Running,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::None,
         -1.0,
         0.0,
@@ -1508,7 +1511,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
             config,
             crate::FloatOutBoyRunState::Running,
             crate::FloatOutBoyMode::Normal,
-            false,
+            normal,
             crate::FloatOutBoyFootpadState::None,
             -1.0,
             0.0,
@@ -1521,7 +1524,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         config,
         crate::FloatOutBoyRunState::Running,
         crate::FloatOutBoyMode::Normal,
-        true,
+        reversed,
         crate::FloatOutBoyFootpadState::None,
         -1.0,
         1.0,
@@ -1545,7 +1548,7 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         showing_config,
         crate::FloatOutBoyRunState::Running,
         crate::FloatOutBoyMode::Normal,
-        false,
+        normal,
         crate::FloatOutBoyFootpadState::Both,
         0.0,
         0.0,
@@ -1554,4 +1557,76 @@ fn led_dynamics_match_refloat_rate_hysteresis_and_mode_gates() {
         showing_dynamics.sensor_fades(),
         (Ratio::from_ratio_const(0.0), Ratio::from_ratio_const(0.0))
     );
+}
+
+#[test]
+fn ready_to_running_headlights_off_uses_accumulated_travel_and_reversed_polarity_on_flip() {
+    let mut config = white_led_config(0);
+    config.headlights_on = false;
+
+    let frame =
+        |run_state, travel_direction, pitch_degrees, distance| super::FloatOutBoyLedUpdate {
+            run_state,
+            mode: crate::FloatOutBoyMode::Normal,
+            travel_direction,
+            footpad: crate::FloatOutBoyFootpadState::None,
+            pitch_degrees,
+            distance,
+            battery_level: 0.0,
+            duty_cycle: 0.0,
+            motor_current_saturation: 0.0,
+            battery_current_saturation: 0.0,
+            moving: true,
+        };
+
+    // Distance accumulated while Ready stays relative to `split_distance` once Running starts
+    // with headlights off (no headlight transition resets `split_distance`).
+    let mut upright = super::FloatOutBoyLedDynamics::new(0.0);
+    upright.update(
+        config,
+        frame(
+            crate::FloatOutBoyRunState::Ready,
+            super::FloatOutBoyLedTravelDirection::Normal,
+            -1.0,
+            0.75,
+        ),
+        1.0,
+    );
+    upright.update(
+        config,
+        frame(
+            crate::FloatOutBoyRunState::Running,
+            super::FloatOutBoyLedTravelDirection::Normal,
+            -1.0,
+            0.75,
+        ),
+        2.0,
+    );
+    // Initial pitch < 0 seeds direction_split = -1.0; +0.75 m delta adds +1.5 -> +0.5.
+    assert_f32_eq!(upright.direction().0, 0.5);
+
+    // Flipping polarity while deferred in Ready negates the accumulated distance on entry.
+    let mut flipped = super::FloatOutBoyLedDynamics::new(0.0);
+    flipped.update(
+        config,
+        frame(
+            crate::FloatOutBoyRunState::Ready,
+            super::FloatOutBoyLedTravelDirection::Normal,
+            1.0,
+            0.75,
+        ),
+        1.0,
+    );
+    flipped.update(
+        config,
+        frame(
+            crate::FloatOutBoyRunState::Running,
+            super::FloatOutBoyLedTravelDirection::Reversed,
+            1.0,
+            0.75,
+        ),
+        2.0,
+    );
+    // Initial pitch > 0 seeds direction_split = +1.0; reversed +0.75 m subtracts 1.5 -> -0.5.
+    assert_f32_eq!(flipped.direction().0, -0.5);
 }
