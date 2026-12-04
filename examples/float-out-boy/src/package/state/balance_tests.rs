@@ -657,6 +657,8 @@ fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
 
 #[test]
 fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_mix_and_ema() {
+    use FloatOutBoyDarkRideState::{Active, Upright};
+
     let elapsed = VescSeconds::from_seconds(0.01);
     let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
     let telemetry = FirmwareTest::new().with_zero_motor();
@@ -669,33 +671,16 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
 
     let mut expected_ema = 5.0_f32;
     let steps = [
-        (
-            FloatOutBoyDarkRideState::Upright,
-            30.0_f32,
-            2.0_f32,
-            15.0_f32,
-        ),
-        (
-            FloatOutBoyDarkRideState::Active,
-            150.0_f32,
-            -2.0_f32,
-            8.0_f32,
-        ),
-        (
-            FloatOutBoyDarkRideState::Active,
-            150.0_f32,
-            2.0_f32,
-            15.0_f32,
-        ),
-        (
-            FloatOutBoyDarkRideState::Upright,
-            30.0_f32,
-            -2.0_f32,
-            8.0_f32,
-        ),
+        (Upright, 30.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
+        (Active, 150.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
+        (Active, 150.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
+        (Upright, 30.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
+        (Upright, 30.0_f32, 1.0_f32, -2.0_f32, 8.0_f32, false),
+        (Active, 150.0_f32, 1.0_f32, 2.0_f32, 15.0_f32, false),
     ];
 
-    for (tick, (darkride, roll_deg, measured_amps, expected_limit)) in steps.into_iter().enumerate()
+    for (tick, (darkride, roll_deg, setpoint_deg, measured_amps, expected_limit, expect_clamped)) in
+        steps.into_iter().enumerate()
     {
         let roll = AngleRadians::from_degrees(roll_deg);
         telemetry.set_imu_attitude(roll, AngleRadians::ZERO, AngleRadians::ZERO);
@@ -708,6 +693,14 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
                     .ride_state()
                     .with_darkride(darkride),
             )
+            .with_setpoints(FloatOutBoyRealtimeRuntimeSetpoints::new(
+                AngleDegrees::from_degrees(setpoint_deg),
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+                AngleDegrees::ZERO,
+            ))
             .with_currents(FloatOutBoyRealtimeMotorCurrents::new(
                 MotorCurrent::new(Current::from_amps(measured_amps)),
                 DirectionalMotorCurrent::new(Current::from_amps(measured_amps)),
@@ -731,10 +724,11 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
         } else {
             projected_rate_dps
         };
-        let unclamped = (6.0 - balance_pitch_deg) * 4.0 - oriented_rate * 0.5;
-        assert!(
+        let unclamped = (setpoint_deg - balance_pitch_deg) * 4.0 - oriented_rate * 0.5;
+        assert_eq!(
             unclamped.abs() > expected_limit,
-            "tick={tick} unclamped={unclamped}"
+            expect_clamped,
+            "tick={tick} unclamped={unclamped} limit={expected_limit}"
         );
         let clamped = unclamped.clamp(-expected_limit, expected_limit);
         let motor_target = if darkride.is_active() {

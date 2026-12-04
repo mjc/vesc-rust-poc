@@ -246,6 +246,14 @@ mod tests {
         let mut switch_ticks = timer(0);
         let mut roll_ticks = timer(0);
         assert_eq!(
+            eval(darkride, 1_000.0, 1_001, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(switch_ticks, timer(1_001));
+
+        let mut switch_ticks = timer(0);
+        let mut roll_ticks = timer(0);
+        assert_eq!(
             eval(darkride, 1_000.1, 1_000, &mut switch_ticks, &mut roll_ticks),
             None
         );
@@ -266,33 +274,44 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_active_fault_enforces_wheelslip_grace_boundary() {
+    fn evaluate_active_fault_enforces_wheelslip_grace_and_delay_boundaries() {
         let timer = |ticks: u32| WrappingTimer::started_at(TimestampTicks::from_ticks(ticks));
-        let mut graced = DarkRide::default();
-        graced.start_fault_timer_for_test(TimestampTicks::from_ticks(0));
-        let mut switch_ticks = timer(9_700);
-        let mut roll_ticks = timer(0);
-
-        assert_eq!(
-            graced.evaluate_active_fault(
+        let eval = |darkride: &DarkRide,
+                    ticks: u32,
+                    switch_ticks: &mut WrappingTimer,
+                    roll_ticks: &mut WrappingTimer| {
+            darkride.evaluate_active_fault(
                 Rpm::from_revolutions_per_minute(1_000.1),
                 FloatOutBoyWheelSlipState::Detected,
                 false,
-                TimestampTicks::from_ticks(10_000),
-                &mut switch_ticks,
-                &mut roll_ticks,
-            ),
+                TimestampTicks::from_ticks(ticks),
+                switch_ticks,
+                roll_ticks,
+            )
+        };
+        let mut graced = DarkRide::default();
+        graced.start_fault_timer_for_test(TimestampTicks::from_ticks(0));
+        let mut roll_ticks = timer(0);
+
+        // Isolate WHEELSLIP_GRACE (1.0 s): switch_ticks already past WHEELSLIP_DELAY (300 ticks).
+        let mut switch_ticks = timer(9_699);
+        assert_eq!(
+            eval(&graced, 10_000, &mut switch_ticks, &mut roll_ticks),
             None
         );
         assert_eq!(
-            graced.evaluate_active_fault(
-                Rpm::from_revolutions_per_minute(1_000.1),
-                FloatOutBoyWheelSlipState::Detected,
-                false,
-                TimestampTicks::from_ticks(10_001),
-                &mut switch_ticks,
-                &mut roll_ticks,
-            ),
+            eval(&graced, 10_001, &mut switch_ticks, &mut roll_ticks),
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        );
+
+        // Isolate WHEELSLIP_DELAY (0.03 s): fault_ticks already past 1.0 s grace.
+        let mut switch_ticks = timer(10_700);
+        assert_eq!(
+            eval(&graced, 11_000, &mut switch_ticks, &mut roll_ticks),
+            None
+        );
+        assert_eq!(
+            eval(&graced, 11_001, &mut switch_ticks, &mut roll_ticks),
             Some(FloatOutBoyStopCondition::ReverseStop)
         );
     }

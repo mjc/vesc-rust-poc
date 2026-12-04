@@ -102,9 +102,8 @@ struct FaultInputs {
     motor_erpm: Rpm,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunningFaultOutcome {
-    #[default]
     None,
     Stop(FloatOutBoyStopCondition),
     FlywheelFootpad,
