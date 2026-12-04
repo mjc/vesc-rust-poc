@@ -54,7 +54,6 @@ The supported development environment is defined in this repository. Start
 `devenv shell` from the repository root before running these commands:
 
 ```text
-cd "$HOME/projects/vesc-rust-poc"
 devenv shell
 cargo check --workspace
 cargo test -p vescpkg-rs-sys --lib

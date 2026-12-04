@@ -257,13 +257,13 @@ macro_rules! vesc_slot_word_from {
 }
 
 #[cfg(all(target_arch = "arm", not(test)))]
-macro_rules! vesc_required_slot_word_from {
-    ($vesc_if:expr, sleep_us) => {
+macro_rules! vesc_required_slot_word {
+    (sleep_us) => {
         crate::raw::load_required_vesc_if_word_from::<
             { core::mem::offset_of!(crate::raw::VescIf, sleep_us) },
-        >($vesc_if as usize)
+        >(crate::raw::VescIfAbi::BASE_ADDR.0)
     };
-    ($vesc_if:expr, $name:ident) => {
+    ($name:ident) => {
         crate::raw::load_required_vesc_if_slot(core::mem::offset_of!(crate::raw::VescIf, $name) / 4)
     };
 }
@@ -303,7 +303,7 @@ mod slots {
             pub(super) unsafe fn $name() -> $fn_ty {
                 #[cfg(all(target_arch = "arm", not(test)))]
                 unsafe {
-                    let address = vesc_required_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name);
+                    let address = vesc_required_slot_word!($name);
                     core::mem::transmute::<usize, $fn_ty>(address)
                 }
 

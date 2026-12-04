@@ -526,41 +526,43 @@ impl<const LEN: usize> CustomConfigEditor<'_, LEN> {
 
     /// Write an integer to a generated two-byte field without a float conversion.
     pub fn set_raw_i16(&mut self, field: CustomConfigRawField<2>, value: i16) -> bool {
-        write_be_u16_slice(self.0, field.0.get(), value.cast_unsigned()).is_some()
+        write_be_u16_slice(self.0, field.0, value.cast_unsigned()).is_some()
     }
 
     /// Write an unsigned integer to a generated two-byte field.
     pub fn set_raw_u16(&mut self, field: CustomConfigRawField<2>, value: u16) -> bool {
-        write_be_u16_slice(self.0, field.0.get(), value).is_some()
+        write_be_u16_slice(self.0, field.0, value).is_some()
     }
 
     /// Write a byte to a generated one-byte field.
     pub fn set_raw_u8(&mut self, field: CustomConfigRawField<1>, value: u8) -> bool {
-        self.set_byte_at(field.0.get(), value).is_some()
+        self.set_byte_at(field.0, value).is_some()
     }
 
     /// Write one byte for crate-internal field descriptors.
-    pub(crate) fn set_byte_at(&mut self, offset: usize, value: u8) -> Option<()> {
-        let byte = self.0.get_mut(offset)?;
+    pub(crate) fn set_byte_at(&mut self, offset: CustomConfigOffset, value: u8) -> Option<()> {
+        let byte = self.0.get_mut(offset.get()?)?;
         *byte = value;
         Some(())
     }
 
     /// Write one big-endian `u16`, returning `None` when the field is out of range.
-    pub(crate) fn set_be_u16_at(&mut self, offset: usize, value: u16) -> Option<()> {
+    pub(crate) fn set_be_u16_at(&mut self, offset: CustomConfigOffset, value: u16) -> Option<()> {
         write_be_u16_slice(self.0, offset, value)
     }
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn read_scaled_i16_slice(bytes: &[u8], offset: usize, scale: f32) -> Option<f32> {
+fn read_scaled_i16_slice(bytes: &[u8], offset: CustomConfigOffset, scale: f32) -> Option<f32> {
+    let offset = offset.get()?;
     let end = offset.checked_add(2)?;
     let raw = <&[u8; 2]>::try_from(bytes.get(offset..end)?).ok()?;
     Some(f32::from(i16::from_be_bytes(*raw)) / scale)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn write_be_u16_slice(bytes: &mut [u8], offset: usize, value: u16) -> Option<()> {
+fn write_be_u16_slice(bytes: &mut [u8], offset: CustomConfigOffset, value: u16) -> Option<()> {
+    let offset = offset.get()?;
     let end = offset.checked_add(2)?;
     let destination = <&mut [u8; 2]>::try_from(bytes.get_mut(offset..end)?).ok()?;
     *destination = value.to_be_bytes();
@@ -568,7 +570,12 @@ fn write_be_u16_slice(bytes: &mut [u8], offset: usize, value: u16) -> Option<()>
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn write_scaled_i16_slice(bytes: &mut [u8], offset: usize, value: f32, scale: f32) -> Option<()> {
+fn write_scaled_i16_slice(
+    bytes: &mut [u8],
+    offset: CustomConfigOffset,
+    value: f32,
+    scale: f32,
+) -> Option<()> {
     write_be_u16_slice(
         bytes,
         offset,
@@ -579,7 +586,7 @@ fn write_scaled_i16_slice(bytes: &mut [u8], offset: usize, value: f32, scale: f3
 /// Byte offset into generated custom-config bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-struct CustomConfigOffset(u16);
+pub(crate) struct CustomConfigOffset(u16);
 
 impl CustomConfigOffset {
     const INVALID: Self = Self(u16::MAX);
@@ -597,9 +604,13 @@ impl CustomConfigOffset {
         }
     }
 
-    /// Explicitly extract the raw byte offset.
-    const fn get(self) -> usize {
-        self.0 as usize
+    /// Extract the byte offset, returning `None` for the invalid sentinel.
+    const fn get(self) -> Option<usize> {
+        if self.0 == Self::INVALID.0 {
+            None
+        } else {
+            Some(self.0 as usize)
+        }
     }
 }
 
@@ -613,7 +624,7 @@ const fn generated_offset<const LEN: usize>(offset: usize, width: usize) -> Cust
     } else {
         // An impossible offset must remain impossible: reads and writes return
         // `None` instead of silently targeting a different configuration byte.
-        CustomConfigOffset::new(usize::MAX)
+        CustomConfigOffset::INVALID
     }
 }
 
@@ -645,7 +656,7 @@ macro_rules! unsigned_u16_config_field {
             /// Decode this field into its semantic unit value.
             #[must_use]
             pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<$ty> {
-                image.be_u16_at(self.0.get()).map(|$raw| $decode)
+                image.be_u16_at(self.0.get()?).map(|$raw| $decode)
             }
 
             #[doc(hidden)]
@@ -656,12 +667,12 @@ macro_rules! unsigned_u16_config_field {
             )]
             #[inline(always)]
             pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> $ty {
-                let $scalar = if self.0.0 < 8_191 {
-                    image.read_scaled_be16_pow10((self.0.0 << 3) | $scale_code)
+                if self.0.0 < 8_191 {
+                    let $scalar = image.read_scaled_be16_pow10((self.0.0 << 3) | $scale_code);
+                    $decode_f32
                 } else {
-                    0.0
-                };
-                $decode_f32
+                    self.read(image).unwrap_or_default()
+                }
             }
 
             /// Encode a semantic value into this generated unsigned 16-bit field.
@@ -670,7 +681,7 @@ macro_rules! unsigned_u16_config_field {
                 editor: &mut CustomConfigEditor<'_, LEN>,
                 $val: $ty,
             ) -> Option<()> {
-                write_be_u16_slice(editor.0, self.0.get(), $encode?)
+                write_be_u16_slice(editor.0, self.0, $encode?)
             }
         }
     };
@@ -752,7 +763,7 @@ impl CustomConfigFlagField {
     /// Read the field directly from raw serialized bytes.
     #[must_use]
     pub fn read_bytes(self, bytes: &[u8]) -> Option<bool> {
-        bytes.get(self.0.get()).map(|value| *value != 0)
+        bytes.get(self.0.get()?).map(|value| *value != 0)
     }
 
     /// Write the field, returning `None` when its generated offset is invalid.
@@ -761,7 +772,7 @@ impl CustomConfigFlagField {
         editor: &mut CustomConfigEditor<'_, LEN>,
         value: bool,
     ) -> Option<()> {
-        editor.set_byte_at(self.0.get(), u8::from(value))
+        editor.set_byte_at(self.0, u8::from(value))
     }
 }
 
@@ -799,7 +810,7 @@ impl CustomConfigWireByteField {
     /// Read the field directly from raw serialized bytes.
     #[must_use]
     pub fn read_bytes(self, bytes: &[u8]) -> Option<WireByte> {
-        bytes.get(self.0.get()).copied().map(WireByte::new)
+        bytes.get(self.0.get()?).copied().map(WireByte::new)
     }
 
     /// Write the field without exposing primitive conversion to package code.
@@ -808,7 +819,7 @@ impl CustomConfigWireByteField {
         editor: &mut CustomConfigEditor<'_, LEN>,
         value: WireByte,
     ) -> Option<()> {
-        editor.set_byte_at(self.0.get(), value.0)
+        editor.set_byte_at(self.0, value.0)
     }
 }
 
@@ -835,7 +846,7 @@ impl<T> CustomConfigEnumField<T> {
     where
         T: From<u8>,
     {
-        image.0.get(self.0.get()).copied().map(T::from)
+        image.0.get(self.0.get()?).copied().map(T::from)
     }
 
     #[doc(hidden)]
@@ -857,7 +868,7 @@ impl<T> CustomConfigEnumField<T> {
     where
         T: Into<u8>,
     {
-        editor.set_byte_at(self.0.get(), value.into())
+        editor.set_byte_at(self.0, value.into())
     }
 }
 
@@ -875,7 +886,7 @@ impl CustomConfigResetField {
 
     /// Reset the generated field without exposing its storage representation.
     pub fn clear<const LEN: usize>(self, editor: &mut CustomConfigEditor<'_, LEN>) -> Option<()> {
-        editor.set_be_u16_at(self.0.get(), 0)
+        editor.set_be_u16_at(self.0, 0)
     }
 }
 
@@ -963,7 +974,7 @@ impl<T> CustomConfigScaledField<T> {
             }
         } else {
             Self {
-                offset: CustomConfigOffset::new(usize::MAX),
+                offset: CustomConfigOffset::INVALID,
                 scale: 1.0,
                 _value: PhantomData,
             }
@@ -985,12 +996,12 @@ impl<T> CustomConfigScaledField<T> {
         let value = if let (Some(scale_idx), true) =
             (pow10_scale_index(self.scale), self.offset.0 < 8_191)
         {
-            if self.offset.get().checked_add(2)? > LEN {
+            if self.offset.get()?.checked_add(2)? > LEN {
                 return None;
             }
             image.read_scaled_be16_pow10((self.offset.0 << 3) | scale_idx)
         } else {
-            read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale)?
+            read_scaled_i16_slice(image.as_bytes(), self.offset, self.scale)?
         };
         T::decode_scaled(value)
     }
@@ -1011,7 +1022,7 @@ impl<T> CustomConfigScaledField<T> {
         {
             image.read_scaled_be16_pow10((self.offset.0 << 3) | scale_idx)
         } else {
-            read_scaled_i16_slice(image.as_bytes(), self.offset.get(), self.scale).unwrap_or(0.0)
+            read_scaled_i16_slice(image.as_bytes(), self.offset, self.scale).unwrap_or(0.0)
         };
         T::decode_scaled_or_default(value)
     }
@@ -1025,12 +1036,7 @@ impl<T> CustomConfigScaledField<T> {
     where
         T: CustomConfigScaledValue,
     {
-        write_scaled_i16_slice(
-            editor.0,
-            self.offset.get(),
-            value.encode_scaled(),
-            self.scale,
-        )
+        write_scaled_i16_slice(editor.0, self.offset, value.encode_scaled(), self.scale)
     }
 }
 
@@ -1952,5 +1958,180 @@ mod tests {
         assert!(super::GearRatio::try_new(f32::INFINITY).is_err());
         assert!(super::GearRatio::try_new(f32::NEG_INFINITY).is_err());
         assert!(super::GearRatio::try_new(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn large_offsets_fall_back_from_packed_pow10_reader() {
+        let mut bytes = [0_u8; 8_194];
+        bytes[8_191..8_193].copy_from_slice(&1_250_u16.to_be_bytes());
+        let image = CustomConfigImage::new(bytes);
+
+        let duration_8191 = crate::generated_custom_config_field!(
+            CustomConfigDurationField,
+            len: 8_194,
+            offset: 8_191
+        );
+        let voltage_8191 = crate::generated_custom_config_field!(
+            CustomConfigVoltageField,
+            len: 8_194,
+            offset: 8_191
+        );
+        let erpm_8191 = crate::generated_custom_config_field!(
+            CustomConfigElectricalSpeedField,
+            len: 8_194,
+            offset: 8_191
+        );
+        let rate_8191 = crate::generated_custom_config_field!(
+            CustomConfigSampleRateField,
+            len: 8_194,
+            offset: 8_191
+        );
+        let scaled_8191 = crate::generated_custom_config_field!(
+            CustomConfigScaledField<crate::AngleDegrees>,
+            len: 8_194,
+            offset: 8_191,
+            scale: 100.0
+        );
+
+        assert_eq!(
+            duration_8191.__read_or_default(&image),
+            crate::VescSeconds::from_seconds(1.25)
+        );
+        assert_eq!(
+            voltage_8191.__read_or_default(&image),
+            crate::units::Voltage::from_volts(1.25)
+        );
+        assert_eq!(
+            erpm_8191.__read_or_default(&image),
+            crate::ElectricalSpeed::new(crate::units::Rpm::from_revolutions_per_minute(1_250.0))
+        );
+        assert_eq!(
+            rate_8191.__read_or_default(&image),
+            crate::SampleRate::from_hertz(1_250.0)
+        );
+        assert_eq!(
+            scaled_8191.__read_or_default(&image),
+            crate::AngleDegrees::from_degrees(12.5)
+        );
+
+        let mut bytes_8192 = [0_u8; 8_194];
+        bytes_8192[8_192..8_194].copy_from_slice(&2_500_u16.to_be_bytes());
+        let image_8192 = CustomConfigImage::new(bytes_8192);
+        let duration_8192 = crate::generated_custom_config_field!(
+            CustomConfigDurationField,
+            len: 8_194,
+            offset: 8_192
+        );
+        let scaled_8192 = crate::generated_custom_config_field!(
+            CustomConfigScaledField<crate::AngleDegrees>,
+            len: 8_194,
+            offset: 8_192,
+            scale: 100.0
+        );
+        assert_eq!(
+            duration_8192.__read_or_default(&image_8192),
+            crate::VescSeconds::from_seconds(2.5)
+        );
+        assert_eq!(
+            scaled_8192.__read_or_default(&image_8192),
+            crate::AngleDegrees::from_degrees(25.0)
+        );
+
+        let out_of_bounds = crate::generated_custom_config_field!(
+            CustomConfigDurationField,
+            len: 8_194,
+            offset: 8_193
+        );
+        assert_eq!(out_of_bounds.read(&image_8192), None);
+        assert_eq!(
+            out_of_bounds.__read_or_default(&image_8192),
+            crate::VescSeconds::default()
+        );
+        let small_image = CustomConfigImage::new([0xff_u8; 4]);
+        assert_eq!(duration_8192.read(&small_image), None);
+        assert_eq!(
+            duration_8192.__read_or_default(&small_image),
+            crate::VescSeconds::default()
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "host test exercises u16::MAX sentinel on a 65538-byte config image"
+    )]
+    fn invalid_offset_sentinel_stays_inert_on_large_images() {
+        let mut image = CustomConfigImage::new([0xff_u8; 65_538]);
+        let sentinel_flag = crate::generated_custom_config_field!(
+            CustomConfigFlagField,
+            len: 4,
+            offset: 4
+        );
+        let high_flag = crate::generated_custom_config_field!(
+            CustomConfigFlagField,
+            len: 65_538,
+            offset: 65_535
+        );
+        let high_byte = crate::generated_custom_config_field!(
+            CustomConfigWireByteField,
+            len: 65_538,
+            offset: 65_535
+        );
+        let high_enum = crate::generated_custom_config_field!(
+            CustomConfigEnumField<u8>,
+            len: 65_538,
+            offset: 65_535
+        );
+        let high_reset = crate::generated_custom_config_field!(
+            CustomConfigResetField,
+            len: 65_538,
+            offset: 65_535
+        );
+        let high_duration = crate::generated_custom_config_field!(
+            CustomConfigDurationField,
+            len: 65_538,
+            offset: 65_535
+        );
+        let high_scaled = crate::generated_custom_config_field!(
+            CustomConfigScaledField<crate::AngleDegrees>,
+            len: 65_538,
+            offset: 65_535,
+            scale: 100.0
+        );
+
+        assert_eq!(sentinel_flag.read(&image), None);
+        assert!(!sentinel_flag.__read_or_default(&image));
+        assert_eq!(high_flag.read(&image), None);
+        assert_eq!(high_byte.read(&image), None);
+        assert_eq!(high_enum.read(&image), None);
+        assert_eq!(high_duration.read(&image), None);
+        assert_eq!(
+            high_duration.__read_or_default(&image),
+            crate::VescSeconds::default()
+        );
+        assert_eq!(high_scaled.read(&image), None);
+        assert_eq!(
+            high_scaled.__read_or_default(&image),
+            crate::AngleDegrees::default()
+        );
+
+        let mut editor = image.editor();
+        assert_eq!(sentinel_flag.write(&mut editor, false), None);
+        assert_eq!(high_flag.write(&mut editor, false), None);
+        assert_eq!(high_byte.write(&mut editor, WireByte::new(0)), None);
+        assert_eq!(high_enum.write(&mut editor, 0), None);
+        assert_eq!(high_reset.clear(&mut editor), None);
+        assert_eq!(
+            high_duration.write(&mut editor, crate::VescSeconds::from_seconds(1.0)),
+            None
+        );
+        assert_eq!(
+            high_scaled.write(&mut editor, crate::AngleDegrees::from_degrees(1.0)),
+            None
+        );
+        assert!(!editor.set_raw_u8(high_byte.raw_field(), 0));
+        assert!(!editor.set_raw_u16(high_duration.raw_field(), 0));
+        assert!(!editor.set_raw_i16(high_scaled.raw_field(), 0));
+        assert_eq!(&image.as_bytes()[65_535..], &[0xff, 0xff, 0xff]);
     }
 }
