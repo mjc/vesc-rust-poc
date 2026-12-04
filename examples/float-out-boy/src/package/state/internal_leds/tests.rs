@@ -329,3 +329,29 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
         Some(sixty_hours.as_vesc_seconds().as_seconds())
     );
 }
+
+#[test]
+fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    state.request_internal_led_refresh();
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+
+    let mut initial_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
+    initial_retry.run_with_teardown(firmware.telemetry(), 0.3, |_| false, |_| {});
+    state.finish_internal_led_tick(initial_retry);
+
+    let mut expired_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(11_001));
+    expired_retry.run_with_teardown(firmware.telemetry(), 1.100_1, |_| false, |_| {});
+    state.finish_internal_led_tick(expired_retry);
+
+    let sixty_hours = TimestampTicks::from_ticks(2_160_003_000);
+    state.start_internal_led_confirmation(sixty_hours);
+    assert_eq!(state.internal_led_confirmation_pending, Some(sixty_hours));
+}

@@ -62,6 +62,15 @@ pub(super) enum ConfirmationCooldown {
 }
 
 impl ConfirmationCooldown {
+    fn from_pending(pending: Option<TimestampTicks>, now: TimestampTicks) -> Self {
+        let mut cooldown = match pending {
+            None => Self::Ready,
+            Some(timestamp) => Self::Active(WrappingTimer::started_at(timestamp)),
+        };
+        cooldown.expire(now);
+        cooldown
+    }
+
     fn can_trigger(self, now: TimestampTicks) -> bool {
         match self {
             Self::Ready => true,
@@ -201,9 +210,6 @@ impl FloatOutBoyPackageState {
         &mut self,
         system_time_ticks: TimestampTicks,
     ) -> FloatOutBoyInternalLedTick {
-        if let Some(cooldown) = &mut self.internal_led_confirmation_cooldown {
-            cooldown.expire(system_time_ticks);
-        }
         if let Some(runtime) = self.internal_leds_mut() {
             runtime.confirmation_cooldown.expire(system_time_ticks);
         }
@@ -219,11 +225,10 @@ impl FloatOutBoyPackageState {
         self.internal_led_tick = Some(runtime_operational);
         let confirmation = self.internal_led_confirmation_pending.take();
         self.internal_led_confirmation_cooldown = if let LedRefresh::Replace(_) = refresh {
-            Some(
-                confirmation.map_or(ConfirmationCooldown::Ready, |timestamp| {
-                    ConfirmationCooldown::Active(WrappingTimer::started_at(timestamp))
-                }),
-            )
+            Some(ConfirmationCooldown::from_pending(
+                confirmation,
+                system_time_ticks,
+            ))
         } else {
             runtime
                 .as_deref()
@@ -234,6 +239,7 @@ impl FloatOutBoyPackageState {
             runtime,
             refresh,
             confirmation,
+            prepared_at: system_time_ticks,
             ride_state: self.all_data_payloads.ride_state(),
             footpad: self.all_data_payloads.footpad().state(),
             pitch: self.all_data_payloads.pitch(),
@@ -247,6 +253,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn finish_internal_led_tick(&mut self, mut tick: FloatOutBoyInternalLedTick) {
+        let prepared_at = tick.prepared_at;
         self.internal_leds = tick.runtime.take();
         self.internal_led_tick = None;
         self.internal_led_confirmation_cooldown = None;
@@ -263,7 +270,10 @@ impl FloatOutBoyPackageState {
                 .get_or_insert(confirmation);
         }
         if self.internal_led_refresh_pending {
-            self.reset_internal_led_confirmation_cooldown_for_refresh();
+            self.internal_led_confirmation_cooldown = Some(ConfirmationCooldown::from_pending(
+                self.internal_led_confirmation_pending,
+                prepared_at,
+            ));
         }
         if !self.internal_led_refresh_pending
             && let Some(timestamp) = self.internal_led_confirmation_pending.take()
@@ -335,6 +345,7 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     runtime: Option<RuntimeAllocation>,
     refresh: LedRefresh,
     confirmation: Option<TimestampTicks>,
+    prepared_at: TimestampTicks,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
     pitch: vescpkg_rs::prelude::AngleRadians,
