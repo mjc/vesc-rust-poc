@@ -640,6 +640,8 @@ impl FloatOutBoyPackageState {
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             let angular_rate = sample.angular_rate();
             let setpoints = self.all_data_payloads.setpoints();
+            let darkride = ride_state.darkride();
+            let elapsed = sample.period().duration();
             let output = self.balance_loop.advance_balance_loop_elapsed(
                 self.runtime_balance_loop_config(),
                 LoopInput {
@@ -647,21 +649,28 @@ impl FloatOutBoyPackageState {
                     brake_tilt_setpoint: setpoints.brake_tilt(),
                     balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
-                    roll: imu.roll(),
-                    gyro_pitch: angular_rate.pitch(),
-                    gyro_yaw: angular_rate.yaw(),
+                    pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
+                        imu.roll(),
+                        angular_rate.pitch(),
+                        angular_rate.yaw(),
+                    )),
                     motor_erpm: self.all_data_payloads.electrical_speed(),
                     motor_current: self.all_data_payloads.motor_current(),
                     motor_current_limits: self.motor_config.motor_current_limits,
                     mode: ride_state.mode(),
-                    darkride: ride_state.darkride(),
-                    traction_control: self.traction_control,
                     motor_torque_constant: self.motor_torque_constant(),
                 },
-                sample.period().duration(),
+                elapsed,
             );
             self.balance_loop = output.state;
-            self.request_motor_current(output.requested_current);
+            let requested_current = if self.traction_control {
+                self.balance_loop.balance_current = MotorCurrent::ZERO;
+                MotorCurrent::ZERO
+            } else {
+                self.balance_loop
+                    .smooth_current(darkride.apply_sign(output.target_current), elapsed)
+            };
+            self.request_motor_current(requested_current);
         }
 
         self.all_data_payloads.update_imu_fields(

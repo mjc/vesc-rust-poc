@@ -150,6 +150,54 @@ pub enum FloatOutBoyDarkRideState {
     Active,
 }
 
+/// Float-backed domain quantity whose sign can be flipped without integer overflow.
+pub(crate) trait DarkRideSigned: Copy {
+    fn negate(self) -> Self;
+}
+
+impl DarkRideSigned for vescpkg_rs::prelude::AngleDegrees {
+    #[inline]
+    fn negate(self) -> Self {
+        -self
+    }
+}
+
+impl DarkRideSigned for vescpkg_rs::prelude::AngularVelocity {
+    #[inline]
+    fn negate(self) -> Self {
+        -self
+    }
+}
+
+impl DarkRideSigned for vescpkg_rs::prelude::MotorCurrent {
+    #[inline]
+    fn negate(self) -> Self {
+        -self
+    }
+}
+
+impl FloatOutBoyDarkRideState {
+    /// Return whether darkride/upside-down mode is active.
+    #[inline]
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        match self {
+            Self::Upright => false,
+            Self::Active => true,
+        }
+    }
+
+    /// Negate `value` when darkride is active, leaving upright values unchanged.
+    #[inline]
+    #[must_use]
+    pub(crate) fn apply_sign<T: DarkRideSigned>(self, value: T) -> T {
+        match self {
+            Self::Upright => value,
+            Self::Active => value.negate(),
+        }
+    }
+}
+
 // C map: IDs mirror `third_party/float-out-boy/src/main.c:61-80`.
 vesc_protocol::wire_enum! {
     /// Float Out Boy beeper reason.

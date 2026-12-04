@@ -1,6 +1,6 @@
 use super::loop_io::LoopInput;
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::prelude::{Current, MotorCurrent, MotorCurrentLimit, VescSeconds};
 
 // C map: upstream chooses these scalar current limits and ramp values inside
@@ -57,46 +57,6 @@ fn valid_elapsed_seconds(elapsed: VescSeconds) -> f32 {
         seconds
     } else {
         0.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(transparent)]
-pub(super) struct RequestedCurrent(pub(super) MotorCurrent);
-
-impl RequestedCurrent {
-    #[inline]
-    pub(super) fn clamped_to(self, limit: MotorCurrentLimit) -> Self {
-        // C map: `third_party/float-out-boy/src/main.c:941-942` clamps the requested
-        // balance current to the selected magnitude while preserving sign.
-        Self(limit.clamp(self.0))
-    }
-
-    #[inline]
-    pub(super) fn adjusted_for_darkride(self, darkride: FloatOutBoyDarkRideState) -> Self {
-        // C map: `third_party/float-out-boy/src/main.c:944-946` flips the completed
-        // RUNNING current request after limit selection and before smoothing.
-        Self(match darkride {
-            FloatOutBoyDarkRideState::Active => -self.0,
-            FloatOutBoyDarkRideState::Upright => self.0,
-        })
-    }
-
-    #[inline]
-    pub(super) fn filtered_from(
-        self,
-        previous: MotorCurrent,
-        traction_control: bool,
-        elapsed: VescSeconds,
-    ) -> MotorCurrent {
-        if traction_control {
-            // C map: traction-control filter zeroes the request in
-            // `third_party/float-out-boy/src/main.c:949-954`.
-            MotorCurrent::ZERO
-        } else {
-            // C map: Refloat filters RUNNING output current with a 25 Hz EMA.
-            previous.lerp(self.0, super::ema_alpha(25.0, elapsed))
-        }
     }
 }
 

@@ -1,13 +1,13 @@
 use super::super::{
     booster::Branch,
-    loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState, PidState},
+    loop_io::{LoopConfig, LoopInput, LoopState, PidState},
     pid::pitch_rate,
 };
 use crate::motor_torque::{
     MotorTorque, MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT,
     motor_torque_constant_from_firmware_config,
 };
-use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::prelude::{
     AngleCurrentGain, AngleDegrees, AngleRadians, AngularVelocity, Current, ElectricalSpeed,
     IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
@@ -59,9 +59,7 @@ fn base_input() -> LoopInput {
         brake_tilt_setpoint: AngleDegrees::from_degrees(0.0),
         balance_pitch: AngleDegrees::from_degrees(0.0),
         raw_pitch: AngleDegrees::from_degrees(0.0),
-        roll: AngleRadians::from_radians(0.0),
-        gyro_pitch: AngularVelocity::from_degrees_per_second(0.0),
-        gyro_yaw: AngularVelocity::from_degrees_per_second(0.0),
+        pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
         motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
         motor_current: motor_current(Current::from_amps(1.0)),
         motor_current_limits: motor_current_limits(
@@ -69,8 +67,6 @@ fn base_input() -> LoopInput {
             Current::from_amps(100.0),
         ),
         mode: FloatOutBoyMode::Normal,
-        darkride: FloatOutBoyDarkRideState::Upright,
-        traction_control: false,
         motor_torque_constant: REFLOAT_COMPAT_TORQUE_CONSTANT,
     }
 }
@@ -108,8 +104,20 @@ fn assert_scale(actual: PidScale, expected: PidScale) {
     assert!((actual.value() - expected.value()).abs() < 0.0001);
 }
 
-fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> LoopOutput {
-    state.advance_balance_loop_elapsed(config, input, base_elapsed())
+struct SmoothedLoopOutput {
+    state: LoopState,
+    requested_current: MotorCurrent,
+}
+
+fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> SmoothedLoopOutput {
+    let mut output = state.advance_balance_loop_elapsed(config, input, base_elapsed());
+    let requested_current = output
+        .state
+        .smooth_current(output.target_current, base_elapsed());
+    SmoothedLoopOutput {
+        state: output.state,
+        requested_current,
+    }
 }
 
 fn base_elapsed() -> VescSeconds {
@@ -355,27 +363,33 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         LoopInput {
             setpoint: AngleDegrees::from_degrees(4.25),
             balance_pitch: AngleDegrees::from_degrees(1.5),
-            roll: AngleRadians::from_radians(0.3),
-            gyro_pitch: AngularVelocity::from_degrees_per_second(12.5),
-            gyro_yaw: AngularVelocity::from_degrees_per_second(-4.0),
+            pitch_rate: pitch_rate(
+                AngleRadians::from_radians(0.3),
+                AngularVelocity::from_degrees_per_second(12.5),
+                AngularVelocity::from_degrees_per_second(-4.0),
+            ),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_200.0)),
             ..base_input()
         },
         LoopInput {
             setpoint: AngleDegrees::from_degrees(-2.0),
             balance_pitch: AngleDegrees::from_degrees(0.75),
-            roll: AngleRadians::from_radians(-0.4),
-            gyro_pitch: AngularVelocity::from_degrees_per_second(-6.0),
-            gyro_yaw: AngularVelocity::from_degrees_per_second(8.0),
+            pitch_rate: pitch_rate(
+                AngleRadians::from_radians(-0.4),
+                AngularVelocity::from_degrees_per_second(-6.0),
+                AngularVelocity::from_degrees_per_second(8.0),
+            ),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(-1_500.0)),
             ..base_input()
         },
         LoopInput {
             setpoint: AngleDegrees::from_degrees(1.0),
             balance_pitch: AngleDegrees::from_degrees(-0.25),
-            roll: AngleRadians::from_radians(0.7),
-            gyro_pitch: AngularVelocity::from_degrees_per_second(3.0),
-            gyro_yaw: AngularVelocity::from_degrees_per_second(9.0),
+            pitch_rate: pitch_rate(
+                AngleRadians::from_radians(0.7),
+                AngularVelocity::from_degrees_per_second(3.0),
+                AngularVelocity::from_degrees_per_second(9.0),
+            ),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(250.0)),
             ..base_input()
         },
@@ -559,7 +573,7 @@ fn balance_loop_unit_positive_pitch_rate_commands_negative_damping_current() {
             ..base_config()
         },
         LoopInput {
-            gyro_pitch: AngularVelocity::from_degrees_per_second(10.0),
+            pitch_rate: AngularVelocity::from_degrees_per_second(10.0),
             ..base_input()
         },
         base_state(),
@@ -582,7 +596,7 @@ fn balance_loop_unit_negative_pitch_rate_commands_positive_damping_current() {
             ..base_config()
         },
         LoopInput {
-            gyro_pitch: AngularVelocity::from_degrees_per_second(-10.0),
+            pitch_rate: AngularVelocity::from_degrees_per_second(-10.0),
             ..base_input()
         },
         base_state(),
@@ -781,62 +795,68 @@ fn balance_loop_preserves_multisample_booster_trajectory() {
 }
 
 #[test]
-fn balance_loop_unit_pitch_rate_mixes_axes_and_darkride_like_float_out_boy_imu() {
-    let upright = pitch_rate(
+fn balance_loop_unit_pitch_rate_projects_pitch_and_yaw_through_roll() {
+    let flat = pitch_rate(
         AngleRadians::from_radians(0.0),
         AngularVelocity::from_degrees_per_second(12.0),
         AngularVelocity::from_degrees_per_second(100.0),
-        FloatOutBoyDarkRideState::Upright,
     );
-    let darkride = pitch_rate(
-        AngleRadians::from_radians(0.0),
+    let banked = pitch_rate(
+        AngleRadians::from_degrees(30.0),
         AngularVelocity::from_degrees_per_second(12.0),
-        AngularVelocity::from_degrees_per_second(100.0),
-        FloatOutBoyDarkRideState::Active,
+        AngularVelocity::from_degrees_per_second(20.0),
     );
+    let sin30 = 30.0_f32.to_radians().sin();
+    let cos30 = 30.0_f32.to_radians().cos();
 
-    // Upstream mixes roll, gyro Y, and gyro Z at
-    // `third_party/float-out-boy/src/imu.c:46-51`, then flips darkride at
-    // `third_party/float-out-boy/src/imu.c:52-53`.
-    assert_f32_eq!(upright.as_degrees_per_second(), 12.0);
-    assert_f32_eq!(darkride.as_degrees_per_second(), -12.0);
+    // Upstream mixes roll, gyro Y, and gyro Z at `third_party/float-out-boy/src/imu.c:46-51`.
+    assert_f32_eq!(flat.as_degrees_per_second(), 12.0);
+    assert!(
+        (banked.as_degrees_per_second() - (12.0 * cos30 * cos30 + 20.0 * sin30 * cos30)).abs()
+            < 1e-4
+    );
 }
 
 #[test]
-fn balance_loop_unit_darkride_and_traction_control_match_float_out_boy_main_loop() {
-    let config = LoopConfig {
-        kp: AngleCurrentGain::new(1.0),
-        ..base_config()
-    };
-    let base_input = LoopInput {
-        setpoint: AngleDegrees::from_degrees(10.0),
-        darkride: FloatOutBoyDarkRideState::Active,
-        ..base_input()
-    };
-    let state = LoopState {
+fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
+    let seeded_state = LoopState {
         balance_current: motor_current(Current::from_amps(10.0)),
         ..base_state()
     };
-
-    let darkride_output = advance_loop(config, base_input, state);
-    let traction_output = advance_loop(
-        config,
-        LoopInput {
-            traction_control: true,
-            ..base_input
+    let clamped = seeded_state.advance_balance_loop_elapsed(
+        LoopConfig {
+            kp: AngleCurrentGain::new(10.0),
+            ..base_config()
         },
-        state,
+        LoopInput {
+            setpoint: AngleDegrees::from_degrees(5.0),
+            motor_current_limits: motor_current_limits(
+                Current::from_amps(12.0),
+                Current::from_amps(4.0),
+            ),
+            ..base_input()
+        },
+        base_elapsed(),
+    );
+    assert_current(
+        clamped.target_current,
+        motor_current(Current::from_amps(12.0)),
+    );
+    assert_current(
+        clamped.state.balance_current,
+        motor_current(Current::from_amps(10.0)),
     );
 
-    // Upstream RUNNING flips darkride current at
-    // `third_party/float-out-boy/src/main.c:944-946`; traction control freewheels
-    // at `third_party/float-out-boy/src/main.c:949-954`.
-    assert_current(
-        darkride_output.state.balance_current,
-        motor_current(Current::from_amps(10.0 - 20.0 * alpha(25.0))),
+    let nan_output = seeded_state.advance_balance_loop_elapsed(
+        LoopConfig {
+            kp: AngleCurrentGain::new(1.0),
+            ..base_config()
+        },
+        LoopInput {
+            setpoint: AngleDegrees::from_degrees(f32::NAN),
+            ..base_input()
+        },
+        base_elapsed(),
     );
-    assert_current(
-        traction_output.state.balance_current,
-        motor_current(Current::from_amps(0.0)),
-    );
+    assert!(nan_output.target_current.current().as_amps().is_nan());
 }

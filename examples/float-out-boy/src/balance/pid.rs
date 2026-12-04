@@ -1,6 +1,5 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
-use crate::protocol::FloatOutBoyDarkRideState;
 use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{AngleRadians, AngularVelocity, ElectricalSpeed, PidScale};
 
@@ -45,22 +44,16 @@ fn bounded_sin_cos(angle: f32) -> (f32, f32) {
     (sin_mag.copysign(half_angle), cos_sign * cos_mag)
 }
 
-/// Compute Float Out Boy pitch rate after roll/yaw mixing and darkride sign handling.
+/// Project pitch and yaw gyro rates onto the board pitch axis using roll.
 #[inline]
-pub(super) fn pitch_rate(
+pub(crate) fn pitch_rate(
     roll: AngleRadians,
     gyro_pitch: AngularVelocity,
     gyro_yaw: AngularVelocity,
-    darkride: FloatOutBoyDarkRideState,
 ) -> AngularVelocity {
-    // C map: `imu_update` projects yaw through roll at `imu.c:46-51`, then
-    // flips pitch rate for darkride at `imu.c:52-54`.
+    // C map: `imu_update` projects yaw through roll at `imu.c:46-51`.
     let (sin, cos) = bounded_sin_cos(roll.as_radians());
-    let rate = gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos);
-    match darkride {
-        FloatOutBoyDarkRideState::Active => -rate,
-        FloatOutBoyDarkRideState::Upright => rate,
-    }
+    gyro_pitch * (cos * cos) + gyro_yaw * (sin * cos)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,13 +66,6 @@ pub(super) struct Torques {
 #[inline]
 const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> PidScale {
     if positive { accel } else { brake }
-}
-
-impl LoopInput {
-    #[inline]
-    pub(super) fn pitch_rate(&self) -> AngularVelocity {
-        pitch_rate(self.roll, self.gyro_pitch, self.gyro_yaw, self.darkride)
-    }
 }
 
 impl LoopState {
@@ -104,7 +90,7 @@ impl LoopState {
             .torque_from_motor_current(error * config.kp.scaled_by(angle_scale));
 
         let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(input.pitch_rate() * -config.kp2);
+            .torque_from_motor_current(input.pitch_rate * -config.kp2);
         let rate_scale = selected_scale(
             rate_damping.is_positive(),
             self.pid.kp2_accel_scale,
