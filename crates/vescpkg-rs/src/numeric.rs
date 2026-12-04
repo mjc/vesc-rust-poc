@@ -48,10 +48,10 @@ pub struct BiquadLowPass {
 #[cfg(feature = "math")]
 #[inline]
 fn biquad_tangent(radians: f32) -> f32 {
-    let x = f64::from(radians).min(core::f64::consts::FRAC_PI_2 - 1e-6);
-    let invert = x > core::f64::consts::FRAC_PI_4;
+    let x = radians.min(core::f32::consts::FRAC_PI_2 - 1e-5);
+    let invert = x > core::f32::consts::FRAC_PI_4;
     let u = if invert {
-        core::f64::consts::FRAC_PI_2 - x
+        core::f32::consts::FRAC_PI_2 - x
     } else {
         x
     };
@@ -59,11 +59,7 @@ fn biquad_tangent(radians: f32) -> f32 {
     let numerator = u * (135_135.0 - u2 * (17_325.0 - u2 * (378.0 - u2)));
     let denominator = 135_135.0 - u2 * (62_370.0 - u2 * (3_150.0 - 28.0 * u2));
     let tangent = numerator / denominator;
-    let value = if invert { 1.0 / tangent } else { tangent };
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        value as f32
-    }
+    if invert { 1.0 / tangent } else { tangent }
 }
 
 #[cfg(feature = "math")]

@@ -199,6 +199,7 @@ pub enum DeferredPersistence<T> {
 
 impl<T> DeferredPersistence<T> {
     /// Request persistence, beginning now when allowed and otherwise retaining the latest value.
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub fn request(&mut self, value: T, can_begin: bool) -> Option<T> {
         if let Self::Writing(pending) = self {
             *pending = Some(value);

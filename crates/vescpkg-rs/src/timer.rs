@@ -44,8 +44,15 @@ impl FixedRateLoopTiming {
     }
 }
 
+const TICKS_PER_SECOND: u32 = 10_000;
+const NANOS_PER_TICK: u32 = 1_000_000_000 / TICKS_PER_SECOND;
+const _: () = assert!(SYSTEM_TICK_RATE_HZ == 10_000);
+
 fn ticks_to_duration(ticks: u32) -> Duration {
-    Duration::from_micros(u64::from(ticks).saturating_mul(1_000_000) / SYSTEM_TICK_RATE_HZ)
+    Duration::new(
+        u64::from(ticks / TICKS_PER_SECOND),
+        (ticks % TICKS_PER_SECOND) * NANOS_PER_TICK,
+    )
 }
 
 /// A restartable timer backed by the wrapping VESC system clock.
@@ -140,6 +147,20 @@ mod tests {
             timing.sleep_after_work(VescSeconds::from_seconds(0.000_31)),
             Duration::from_micros(900),
         );
+    }
+
+    #[test]
+    fn tick_conversion_handles_boundaries_without_wide_division() {
+        use super::ticks_to_duration;
+        for (ticks, expected) in [
+            (0, Duration::ZERO),
+            (1, Duration::from_micros(100)),
+            (9_999, Duration::from_micros(999_900)),
+            (10_000, Duration::from_secs(1)),
+            (u32::MAX, Duration::new(429_496, 729_500_000)),
+        ] {
+            assert_eq!(ticks_to_duration(ticks), expected);
+        }
     }
 
     #[test]

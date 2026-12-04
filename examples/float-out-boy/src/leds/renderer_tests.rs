@@ -1,4 +1,4 @@
-use super::{FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPixel};
+use super::{FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPixel, pow_unit};
 use vescpkg_rs::prelude::Ratio;
 
 fn bar_solid(color: FloatOutBoyLedColor) -> super::FloatOutBoyLedBarConfig {
@@ -51,6 +51,51 @@ fn ride_only(ride: super::FloatOutBoyLedUpdate) -> super::FloatOutBoyLedUpdate {
         moving: true,
         ..ride
     }
+}
+
+#[test]
+fn hue_pixels_match_the_libm_power_reference_for_every_byte() {
+    for hue in 0_u8..=u8::MAX {
+        let normalized = f32::from(hue) / 255.0 * 3.0;
+        let red = vescpkg_rs::remainder(normalized + 0.5, 3.0);
+        let green = vescpkg_rs::remainder(normalized + 2.5, 3.0);
+        let blue = vescpkg_rs::remainder(normalized + 1.5, 3.0);
+        let tweak = |channel: f32, exponent: f32| {
+            if channel < 1.0 {
+                1.0 - vescpkg_rs::pow(1.0 - channel, exponent)
+            } else if channel < 2.0 {
+                1.0 + vescpkg_rs::pow(channel - 1.0, exponent)
+            } else {
+                0.0
+            }
+        };
+        let channel = |value| {
+            crate::protocol::saturating_trunc_f32_to_u8(
+                super::refloat_cosine_progress(value) * 255.0,
+            )
+        };
+        let expected = FloatOutBoyLedPixel::rgb(
+            channel(tweak(red, 3.2)),
+            channel(tweak(green, 2.4)),
+            channel(tweak(blue, 2.2)),
+        );
+        assert_eq!(super::refloat_hue_to_pixel(hue), expected, "hue={hue}");
+    }
+}
+
+#[test]
+fn pow_unit_preserves_subnormal_base_exponents() {
+    for base in [f32::from_bits(0x0040_0000), f32::from_bits(1)] {
+        let actual = pow_unit(base, 0.5);
+        let expected = vescpkg_rs::pow(base, 0.5);
+        assert!(actual > 0.0);
+        assert!(
+            (actual / expected - 1.0).abs() < 0.001,
+            "base={base:?} actual={actual:?} expected={expected:?}"
+        );
+    }
+
+    assert_eq!(pow_unit(f32::from_bits(1), 2.2).to_bits(), 0);
 }
 
 #[test]
