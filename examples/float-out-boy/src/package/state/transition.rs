@@ -12,8 +12,8 @@ use crate::protocol::{
 
 /// Inputs needed to mirror Float Out Boy's state-transition writes.
 ///
-/// Source map: upstream combines `check_faults`, READY engage, flywheel abort,
-/// and traction state in `third_party/float-out-boy/src/main.c:357-509` and
+/// Source map: upstream combines `check_faults`, READY engage, and flywheel abort
+/// in `third_party/float-out-boy/src/main.c:357-509` and
 /// `third_party/float-out-boy/src/main.c:957-1067`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyStateTransitionInput {
@@ -21,7 +21,6 @@ pub(crate) struct FloatOutBoyStateTransitionInput {
     pub(crate) run_state: FloatOutBoyRunState,
     pub(crate) ready_flywheel_stop: bool,
     pub(crate) state_engage: bool,
-    pub(crate) traction_loss_detected: bool,
     pub(crate) stop_condition: Option<FloatOutBoyStopCondition>,
 }
 
@@ -49,20 +48,12 @@ pub(crate) fn float_out_boy_state_transition(
     input: FloatOutBoyStateTransitionInput,
 ) -> FloatOutBoyStateTransitionOutput {
     let previous = input.previous;
-    let rolling_wheelslip = if input.traction_loss_detected {
-        FloatOutBoyWheelSlipState::Detected
-    } else {
-        previous.wheelslip()
-    };
     let mode = if input.ready_flywheel_stop {
         FloatOutBoyMode::Normal
     } else {
         previous.mode()
     };
-    let mut ride_state = previous
-        .with_run_state(input.run_state)
-        .with_mode(mode)
-        .with_wheelslip(rolling_wheelslip);
+    let mut ride_state = previous.with_run_state(input.run_state).with_mode(mode);
     // C map: stop checks win over READY engagement at
     // `third_party/float-out-boy/src/main.c:357-509,957-1067`.
     let (state_stopped, state_engaged) = if let Some(condition) = input.stop_condition {
@@ -78,9 +69,6 @@ pub(crate) fn float_out_boy_state_transition(
             .with_stop_condition(FloatOutBoyStopCondition::None);
         (false, true)
     } else {
-        if input.traction_loss_detected {
-            ride_state = ride_state.with_setpoint_adjustment(FloatOutBoySetpointAdjustment::None);
-        }
         (false, false)
     };
 

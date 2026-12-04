@@ -16,7 +16,6 @@ fn transition_input(previous: FloatOutBoyRideState) -> FloatOutBoyStateTransitio
         run_state: previous.run_state(),
         ready_flywheel_stop: false,
         state_engage: false,
-        traction_loss_detected: false,
         stop_condition: None,
     }
 }
@@ -99,29 +98,7 @@ fn state_transition_ready_flywheel_stop_returns_to_normal_like_float_out_boy_rea
 }
 
 #[test]
-fn state_transition_marks_wheelslip_without_stopping_like_float_out_boy_traction_flag() {
-    let previous =
-        running_normal().with_setpoint_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty);
-    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        traction_loss_detected: true,
-        ..transition_input(previous)
-    });
-
-    // Upstream detects traction loss in `third_party/float-out-boy/src/main.c:551-562`;
-    // freewheel happens later in `third_party/float-out-boy/src/main.c:949-954`.
-    assert_eq!(
-        output.ride_state.wheelslip(),
-        FloatOutBoyWheelSlipState::Detected
-    );
-    assert_eq!(
-        output.ride_state.setpoint_adjustment(),
-        FloatOutBoySetpointAdjustment::None,
-    );
-    assert!(!output.state_stopped);
-}
-
-#[test]
-fn state_transition_preserves_pushback_without_traction_loss() {
+fn state_transition_preserves_pushback_without_stop_or_engage() {
     let previous =
         running_normal().with_setpoint_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty);
 

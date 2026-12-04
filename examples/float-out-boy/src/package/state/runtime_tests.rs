@@ -1934,6 +1934,145 @@ fn running_reversestop_exit_with_active_wheelslip_skips_protective_setpoint() {
 }
 
 #[test]
+fn running_centering_exit_with_clear_wheelslip_skips_same_tick_pushback_like_refloat() {
+    let (now, telemetry, mut state) = running_protective_pushback_fixture(
+        SignedRatio::from_ratio_const(0.81),
+        Rpm::from_revolutions_per_minute(1_000.0),
+        FloatOutBoySetpointAdjustment::Centering,
+        InputVoltage::new(Voltage::from_volts(72.0)),
+    );
+    state.runtime_board_setpoint = AngleDegrees::ZERO;
+
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+    assert_eq!(
+        payloads.ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::None
+    );
+    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
+}
+
+#[test]
+fn running_reversestop_exit_with_clear_wheelslip_skips_same_tick_pushback_like_refloat() {
+    let (now, telemetry, mut state) = running_protective_pushback_fixture(
+        SignedRatio::from_ratio_const(0.81),
+        Rpm::from_revolutions_per_minute(-1_000.0),
+        FloatOutBoySetpointAdjustment::ReverseStop,
+        InputVoltage::new(Voltage::from_volts(72.0)),
+    );
+
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+    assert_eq!(
+        payloads.ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::None
+    );
+    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
+}
+
+#[test]
+fn reverse_stop_tracks_distance_across_active_darkride_and_enters_on_upright_return() {
+    let telemetry = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-500.0)),
+            VehicleSpeed::new(Speed::ZERO),
+            TotalMotorCurrent::new(Current::ZERO),
+            InputCurrent::new(Current::ZERO),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.10)),
+        )
+        .with_signed_trip_distance(SignedTripDistance::new(Distance::from_meters(-0.03)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)));
+    telemetry.set_imu_ready(true);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    )
+    .with_footpad(FloatOutBoyFootpadSample::new(
+        Voltage::ZERO,
+        Voltage::ZERO,
+        FloatOutBoyFootpadState::None,
+    ));
+    let ride_state = payloads
+        .ride_state()
+        .with_darkride(crate::protocol::FloatOutBoyDarkRideState::Active);
+    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
+    edit_config(&mut state, |config| {
+        assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
+        assert!(config.set(
+            crate::config::FloatOutBoyFaultConfig::REVERSESTOP_FIELD,
+            true
+        ));
+    });
+
+    // While darkride is active, reverse_stop.update tracks reverse travel without entering.
+    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(1));
+    assert!(state.reverse_stop.active());
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+
+    // Returning upright immediately enters ReverseStop using the distance tracked during darkride.
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    state.all_data_payloads =
+        state
+            .all_data_payloads()
+            .with_footpad(FloatOutBoyFootpadSample::new(
+                Voltage::from_volts(3.0),
+                Voltage::from_volts(3.0),
+                FloatOutBoyFootpadState::Both,
+            ));
+    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2));
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::ReverseStop
+    );
+}
+
+#[test]
+fn running_traction_loss_clears_pushback_and_enables_wheelslip() {
+    let (now, telemetry, mut state) = running_protective_pushback_fixture(
+        SignedRatio::from_ratio_const(0.50),
+        Rpm::from_revolutions_per_minute(3_000.0),
+        FloatOutBoySetpointAdjustment::PushbackDuty,
+        InputVoltage::new(Voltage::from_volts(72.0)),
+    );
+    state.motor_kinematics.0.reset_acceleration();
+    // Single step from 0 to 3000 ERPM at 500 Hz yields > 10_000 ERPM/s average acceleration.
+    for _ in 0..40 {
+        state.motor_kinematics.0.record(
+            Rpm::from_revolutions_per_minute(0.0),
+            VescSeconds::from_seconds(0.002),
+        );
+    }
+
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.wheelslip(), FloatOutBoyWheelSlipState::Detected);
+    assert_eq!(
+        ride_state.setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+    assert!(!state.traction_control);
+}
+
+#[test]
 fn running_duty_pushback_uses_negative_target_for_reverse_erpm_like_float_out_boy() {
     let (app_data, telemetry, mut state) = running_protective_pushback_fixture(
         SignedRatio::from_ratio_const(0.81),

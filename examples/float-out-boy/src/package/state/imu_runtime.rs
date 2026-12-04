@@ -8,6 +8,7 @@ use super::darkride::DarkRide;
 use super::limits::{
     MOVING_FAULT_ROLL, REMOTE_SETPOINT_FAULT_ANGLE, push_start, quick_stop, traction_loss,
 };
+use super::reverse_stop::ReverseStop;
 use super::{
     AngleRadians, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState,
     FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState,
@@ -83,9 +84,6 @@ struct TransitionPhase {
     imu_pitch: AngleRadians,
     imu_roll: AngleRadians,
     motor_erpm: Rpm,
-    reverse_stop_entry_pending: bool,
-    traction_loss_detected: bool,
-    darkride_active: bool,
     motor_acceleration: Rpm,
 }
 
@@ -186,17 +184,12 @@ fn evaluate_upright_faults(
         state.fault_switch_ticks.restart(system_time_ticks);
     }
 
-    if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop {
-        if !footpad.is_pressed() {
-            return Some(RunningFaultOutcome::stop(
-                FloatOutBoyStopCondition::SwitchFull,
-            ));
-        }
-        if state.reverse_stop.should_stop(system_time_ticks) {
-            return Some(RunningFaultOutcome::stop(
-                FloatOutBoyStopCondition::ReverseStop,
-            ));
-        }
+    if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
+        && let Some(stop_condition) = state
+            .reverse_stop
+            .check_fault(footpad.is_pressed(), system_time_ticks)
+    {
+        return Some(RunningFaultOutcome::stop(stop_condition));
     }
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
@@ -450,35 +443,16 @@ fn evaluate_transition_phase(
         && can_engage
         && balance_pitch_abs < push_start::ANGLE
         && roll_abs < push_start::ANGLE
-        && !(faults.reversestop_enabled() && motor_erpm.is_negative());
+        && !ReverseStop::blocks_push_start(faults.reversestop_enabled(), motor_erpm);
     let state_engage = (ready_engage || ready_darkride || ready_push_start)
         && !state.config_persistence_blocks_engagement();
     let stop_condition = fault_outcome.stop_condition;
-    let reverse_stop_entry_pending = !ride_state
-        .setpoint_adjustment()
-        .is_centering_or_reverse_stop()
-        && faults.reversestop_enabled()
-        && state.reverse_stop.active()
-        && !darkride_active;
     let motor_acceleration = state.motor_kinematics.0.average();
-    let traction_loss_detected = stop_condition.is_none()
-        && !state_engage
-        && !ride_state
-            .setpoint_adjustment()
-            .is_centering_or_reverse_stop()
-        && !reverse_stop_entry_pending
-        && run_state == FloatOutBoyRunState::Running
-        && ride_state.mode() != FloatOutBoyMode::Flywheel
-        && motor_acceleration.abs() > traction_loss::ACCELERATION_DETECT
-        && motor_acceleration.is_negative() == motor_erpm.is_negative()
-        && state.all_data_payloads.duty_cycle().ratio() > traction_loss::DUTY
-        && motor_erpm.abs() > traction_loss::ERPM;
     let transition = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
         previous: ride_state,
         run_state,
         ready_flywheel_stop,
         state_engage,
-        traction_loss_detected,
         stop_condition,
     });
     if transition.state_stopped {
@@ -517,9 +491,6 @@ fn evaluate_transition_phase(
         imu_pitch,
         imu_roll,
         motor_erpm,
-        reverse_stop_entry_pending,
-        traction_loss_detected,
-        darkride_active,
         motor_acceleration,
     }
 }
@@ -770,84 +741,87 @@ fn advance_running_control(
     }
     let above_duty_limit = state.all_data_payloads.duty_cycle().magnitude()
         > state.motor_config.duty_max_with_margin.ratio();
+    let darkride = phase.ride_state.darkride();
     let mut board_setpoint = state.runtime_board_setpoint;
-    if phase.reverse_stop_entry_pending {
-        phase.set_adjustment(FloatOutBoySetpointAdjustment::ReverseStop);
-    }
-
-    let wheelslip_branch = if phase.traction_loss_detected {
-        state.wheelslip_ticks.restart(system_time_ticks);
-        if phase.darkride_active {
-            state.traction_control = true;
+    match phase.ride_state.setpoint_adjustment() {
+        FloatOutBoySetpointAdjustment::Centering => {
+            if board_setpoint.is_zero() {
+                phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
+            } else {
+                let step = vescpkg_rs::angle_step(
+                    state.serialized_config.startup().startup_speed(),
+                    elapsed,
+                );
+                board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
+            }
         }
-        true
-    } else if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
-        && !phase
-            .ride_state
-            .setpoint_adjustment()
-            .is_centering_or_reverse_stop()
-    {
-        if phase.motor_acceleration.abs() < traction_loss::ACCELERATION_CLEAR {
-            state.traction_control = false;
+        FloatOutBoySetpointAdjustment::ReverseStop => {
+            if state.reverse_stop.active() {
+                board_setpoint = state.reverse_stop.setpoint();
+            } else {
+                phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
+            }
         }
-        if above_duty_limit {
-            state.wheelslip_ticks.restart(system_time_ticks);
-        } else if state
-            .wheelslip_ticks
-            .older_than(system_time_ticks, traction_loss::CLEAR_DELAY)
-            && state.motor_duty_raw < traction_loss::RAW_DUTY_CLEAR
-        {
-            state.traction_control = false;
-            phase.ride_state = phase
-                .ride_state
-                .with_wheelslip(FloatOutBoyWheelSlipState::None);
+        FloatOutBoySetpointAdjustment::None
+        | FloatOutBoySetpointAdjustment::PushbackSpeed
+        | FloatOutBoySetpointAdjustment::PushbackDuty
+        | FloatOutBoySetpointAdjustment::PushbackError
+        | FloatOutBoySetpointAdjustment::PushbackHighVoltage
+        | FloatOutBoySetpointAdjustment::PushbackLowVoltage
+        | FloatOutBoySetpointAdjustment::PushbackTemperature => {
+            if !darkride.is_active()
+                && state
+                    .reverse_stop
+                    .should_enter(state.serialized_config.faults().reversestop_enabled())
+            {
+                board_setpoint = state.reverse_stop.setpoint();
+                phase.set_adjustment(FloatOutBoySetpointAdjustment::ReverseStop);
+            } else if phase.ride_state.mode() != FloatOutBoyMode::Flywheel
+                && phase.motor_acceleration.abs() > traction_loss::ACCELERATION_DETECT
+                && phase.motor_acceleration.is_negative() == phase.motor_erpm.is_negative()
+                && state.all_data_payloads.duty_cycle().ratio() > traction_loss::DUTY
+                && phase.motor_erpm.abs() > traction_loss::ERPM
+            {
+                phase.ride_state = phase
+                    .ride_state
+                    .with_wheelslip(FloatOutBoyWheelSlipState::Detected)
+                    .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::None);
+                state.wheelslip_ticks.restart(system_time_ticks);
+                if darkride.is_active() {
+                    state.traction_control = true;
+                }
+            } else if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected {
+                if phase.motor_acceleration.abs() < traction_loss::ACCELERATION_CLEAR {
+                    state.traction_control = false;
+                }
+                if above_duty_limit {
+                    state.wheelslip_ticks.restart(system_time_ticks);
+                } else if state
+                    .wheelslip_ticks
+                    .older_than(system_time_ticks, traction_loss::CLEAR_DELAY)
+                    && state.motor_duty_raw < traction_loss::RAW_DUTY_CLEAR
+                {
+                    state.traction_control = false;
+                    phase.ride_state = phase
+                        .ride_state
+                        .with_wheelslip(FloatOutBoyWheelSlipState::None);
+                }
+            } else {
+                apply_protective_setpoint(
+                    state,
+                    phase,
+                    &signals,
+                    system_time_ticks,
+                    &mut board_setpoint,
+                    elapsed,
+                );
+            }
         }
-        true
-    } else {
-        false
-    };
-
-    if matches!(
-        phase.ride_state.setpoint_adjustment(),
-        FloatOutBoySetpointAdjustment::Centering
-    ) {
-        if board_setpoint.is_zero() {
-            phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
-        } else {
-            let step =
-                vescpkg_rs::angle_step(state.serialized_config.startup().startup_speed(), elapsed);
-            board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
-        }
-    }
-
-    if phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop {
-        if state.reverse_stop.active() {
-            board_setpoint = state.reverse_stop.setpoint();
-        } else {
-            phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
-        }
-    }
-    if !phase
-        .ride_state
-        .setpoint_adjustment()
-        .is_centering_or_reverse_stop()
-        && phase.ride_state.wheelslip() != FloatOutBoyWheelSlipState::Detected
-        && !wheelslip_branch
-    {
-        apply_protective_setpoint(
-            state,
-            phase,
-            &signals,
-            system_time_ticks,
-            &mut board_setpoint,
-            elapsed,
-        );
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
         board_setpoint = AngleDegrees::ZERO;
     }
     state.runtime_board_setpoint = board_setpoint;
-    let darkride = phase.ride_state.darkride();
     let remote_setpoint = state.remote_control.update_input_tilt_elapsed(
         darkride.apply_sign(state.serialized_config.input_tilt_angle_limit()),
         elapsed,
@@ -876,11 +850,10 @@ fn advance_running_control(
     };
     state.all_data_payloads.set_setpoints(setpoints);
     if phase.ride_state.mode() != FloatOutBoyMode::Flywheel {
-        let warning = matches!(
-            phase.ride_state.setpoint_adjustment(),
-            FloatOutBoySetpointAdjustment::PushbackDuty
-        ) && (state.serialized_config.duty_beep_enabled()
-            || state.serialized_config.duty_pushback_angle().is_zero());
+        let warning = phase.ride_state.setpoint_adjustment()
+            == FloatOutBoySetpointAdjustment::PushbackDuty
+            && (state.serialized_config.duty_beep_enabled()
+                || state.serialized_config.duty_pushback_angle().is_zero());
         if warning {
             state.force_beeper_on();
             state.beeper_flags.duty_warning_active = true;

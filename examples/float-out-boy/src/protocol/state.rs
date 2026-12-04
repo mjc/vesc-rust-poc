@@ -87,12 +87,6 @@ vesc_protocol::wire_enum! {
 }
 
 impl FloatOutBoySetpointAdjustment {
-    /// Return whether centering or reverse-stop control owns the setpoint.
-    #[must_use]
-    pub const fn is_centering_or_reverse_stop(self) -> bool {
-        matches!(self, Self::Centering | Self::ReverseStop)
-    }
-
     /// Return whether any pushback condition owns the setpoint.
     #[must_use]
     pub const fn is_pushback(self) -> bool {

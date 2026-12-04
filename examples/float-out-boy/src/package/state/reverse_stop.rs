@@ -1,3 +1,4 @@
+use crate::protocol::FloatOutBoyStopCondition;
 use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::{AngleDegrees, Frequency, Rpm, TimestampTicks, VescSeconds};
 
@@ -114,11 +115,33 @@ impl ReverseStop {
             .lerp(self.target_setpoint, self.progress.clamp(0.0, 1.0))
     }
 
+    pub(super) fn blocks_push_start(enabled: bool, motor_erpm: Rpm) -> bool {
+        enabled && motor_erpm.is_negative()
+    }
+
     pub(super) fn active(self) -> bool {
         self.target_setpoint.is_positive() || self.progress < 1.0
     }
 
-    pub(super) fn should_stop(self, now: TimestampTicks) -> bool {
+    pub(super) fn should_enter(self, enabled: bool) -> bool {
+        enabled && self.active()
+    }
+
+    pub(super) fn check_fault(
+        self,
+        footpad_pressed: bool,
+        now: TimestampTicks,
+    ) -> Option<FloatOutBoyStopCondition> {
+        if !footpad_pressed {
+            Some(FloatOutBoyStopCondition::SwitchFull)
+        } else if self.should_stop(now) {
+            Some(FloatOutBoyStopCondition::ReverseStop)
+        } else {
+            None
+        }
+    }
+
+    fn should_stop(self, now: TimestampTicks) -> bool {
         let threshold = VescSeconds::from_seconds(3.0 - 2.0 * self.progress);
         self.timer.older_than(now, threshold)
             || self.target_setpoint.is_positive() && self.progress >= 1.0
