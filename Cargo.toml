@@ -6,6 +6,7 @@ members = [
     "crates/vescpkg-rs",
     "crates/vesc-protocol",
     "crates/cargo-vescpkg",
+    "crates/xtask",
     "examples/loopback",
     "examples/alloc-smoke",
     "examples/control-loop-smoke",

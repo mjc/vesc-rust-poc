@@ -155,7 +155,7 @@
             ];
           } ''
             ${checkEnv}
-            make check
+            cargo xtask check
             touch $out
           '';
 
@@ -184,7 +184,7 @@
             ];
           } ''
             ${checkEnv}
-            make check-full
+            cargo xtask check-full
             touch $out
           '';
         });

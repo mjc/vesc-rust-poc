@@ -44,5 +44,5 @@ cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 Run the full workspace checks (including symbol audit against this artifact):
 
 ```bash
-make check
+cargo xtask check
 ```

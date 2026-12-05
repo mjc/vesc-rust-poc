@@ -14,9 +14,6 @@ const DEFAULT_LOADER: &str = concat!(
     "(print \"vesc-rust-load-v7\")\n",
     "(print (load-native-lib package-lib))\n",
 );
-// PIC may store function offsets in `.got`. SDK callback macros emit symbol-table-only aliases
-// for package-local addresses they normalize against the loaded image before use.
-const IMAGE_OFFSET_MARKER_PREFIX: &str = "__vescpkg_image_offset_";
 // VESC release_6_06 commit 94b305ec declares the Lisp evaluator with
 // THD_WORKING_AREA(eval_thread_wa, 2048) in lispBM/lispif.c. ChibiOS adds
 // its thread metadata, port contexts, and interrupt reserve to that requested
@@ -51,7 +48,7 @@ pub(crate) struct BuildOptions {
 }
 
 #[derive(Debug)]
-pub(crate) struct BuildError(String);
+pub(crate) struct BuildError(pub(crate) String);
 
 impl std::fmt::Display for BuildError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -76,6 +73,7 @@ struct PackageMetadata {
     display_name: String,
     payload_kind: PayloadKind,
     qml_fullscreen: bool,
+    audit_builtins: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +101,13 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
     let artifacts = cargo_build(root, options, &package)?;
-    validate_flat_image_relocations(&artifacts.elf)?;
+    crate::elf_audit::audit_elf_path(
+        &artifacts.elf,
+        crate::elf_audit::AuditOptions {
+            audit_builtins: package.audit_builtins,
+            strict_writable_and_got: package.audit_builtins,
+        },
+    )?;
     validate_native_stack(&artifacts.elf)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
@@ -403,7 +407,49 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
         qml_fullscreen: package["metadata"]["vescpkg"]["qml-fullscreen"]
             .as_bool()
             .unwrap_or(false),
+        audit_builtins: package["metadata"]["vescpkg"]["audit-builtins"]
+            .as_bool()
+            .unwrap_or(false),
     })
+}
+
+pub(crate) fn audit_built_package_elf(
+    root: &Path,
+    package_name: &str,
+    target: &str,
+    profile: &str,
+    audit_builtins: Option<bool>,
+) -> Result<PathBuf, BuildError> {
+    validate_target(target)?;
+    let options = BuildOptions {
+        package: package_name.to_owned(),
+        manifest_path: None,
+        target: target.to_owned(),
+        profile: profile.to_owned(),
+        features: None,
+    };
+    let metadata = cargo_metadata(root, &options)?;
+    let package = select_package(&metadata, package_name)?;
+    let target_dir = metadata_target_dir(&metadata)?;
+    let profile_dir = match profile {
+        "dev" | "test" => "debug",
+        "bench" => "release",
+        other => other,
+    };
+    let elf_name = match package.payload_kind {
+        PayloadKind::Binary => package.target_name,
+        PayloadKind::Staticlib => format!("lib{}.elf", package.target_name.replace('-', "_")),
+    };
+    let elf_path = target_dir.join(target).join(profile_dir).join(elf_name);
+    let check_builtins = audit_builtins.unwrap_or(package.audit_builtins);
+    crate::elf_audit::audit_elf_path(
+        &elf_path,
+        crate::elf_audit::AuditOptions {
+            audit_builtins: check_builtins,
+            strict_writable_and_got: package.audit_builtins,
+        },
+    )?;
+    Ok(elf_path)
 }
 
 fn metadata_target_dir(metadata: &Value) -> Result<PathBuf, BuildError> {
@@ -543,25 +589,6 @@ fn write_flattened_elf(elf: &Path, output: &Path) -> Result<(), BuildError> {
             elf.display()
         ))
     })
-}
-
-fn validate_flat_image_relocations(elf: &Path) -> Result<(), BuildError> {
-    let output = Command::new("arm-none-eabi-readelf")
-        .args(["--relocs", "--sections", "--symbols", "--wide"])
-        .arg(elf)
-        .output()?;
-    if !output.status.success() {
-        return Err(BuildError(format!(
-            "arm-none-eabi-readelf failed for {} with {}",
-            elf.display(),
-            output.status
-        )));
-    }
-    let report = String::from_utf8_lossy(&output.stdout);
-    validate_loader_entrypoint_layout(&report)?;
-    let allow_got = validate_image_offset_relocations(&report)?;
-    validate_writable_section_report(&report, allow_got)?;
-    validate_relocation_report(&report)
 }
 
 fn validate_native_stack(elf: &Path) -> Result<(), BuildError> {
@@ -806,181 +833,6 @@ fn validate_imu_callback_stack_report(report: &str) -> Result<(), BuildError> {
     Ok(())
 }
 
-fn validate_loader_entrypoint_layout(report: &str) -> Result<(), BuildError> {
-    let symbol_address = |name| {
-        report.lines().find_map(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            (fields.get(7) == Some(&name) && fields.get(6) != Some(&"UND"))
-                .then(|| usize::from_str_radix(fields.get(1)?, 16).ok())
-                .flatten()
-        })
-    };
-    let prog_ptr = symbol_address("prog_ptr");
-    let init = symbol_address("init");
-    if prog_ptr == Some(0) && init.is_some_and(|address| address & !1 == 4) {
-        return Ok(());
-    }
-    Err(BuildError(format!(
-        "invalid VESC loader entrypoint layout: expected `prog_ptr` at 0x0 and `init` at 0x4, found {prog_ptr:?} and {init:?}"
-    )))
-}
-
-fn validate_image_offset_relocations(report: &str) -> Result<bool, BuildError> {
-    let image_offset_symbols = image_offset_symbols(report);
-    let mut relocation_section = "";
-    let mut allow_got = false;
-    for line in report.lines() {
-        if let Some(section) = line
-            .strip_prefix("Relocation section '")
-            .and_then(|line| line.split_once('\'').map(|(section, _)| section))
-        {
-            relocation_section = section;
-            continue;
-        }
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        if let Some(relocation) = fields
-            .iter()
-            .copied()
-            .find(|field| field.starts_with("R_ARM_") && field.contains("GOT"))
-        {
-            let symbol = fields.last().copied().unwrap_or_default();
-            if relocation != "R_ARM_GOT_PREL" {
-                return Err(BuildError(format!(
-                    "unsupported GOT relocation `{relocation}` in `{relocation_section}`; VESC flat images only support marked image offsets"
-                )));
-            }
-            if !image_offset_symbols.contains(&symbol) {
-                return Err(BuildError(format!(
-                    "unmarked image-offset symbol `{symbol}` in `{relocation_section}`; SDK-resolved callbacks must emit a `{IMAGE_OFFSET_MARKER_PREFIX}{symbol}` alias"
-                )));
-            }
-            allow_got = true;
-        }
-    }
-    Ok(allow_got)
-}
-
-fn validate_relocation_report(report: &str) -> Result<(), BuildError> {
-    const NON_LOADABLE_PREFIXES: [&str; 3] =
-        [".rel.debug", ".rel.comment", ".rel.vescpkg.image_offsets"];
-    const ABSOLUTE_RELOCATIONS: [&str; 4] = [
-        "R_ARM_ABS32",
-        "R_ARM_TARGET1",
-        "R_ARM_MOVW_ABS_NC",
-        "R_ARM_MOVT_ABS",
-    ];
-
-    let mut relocation_section = "";
-    for line in report.lines() {
-        if let Some(section) = line
-            .strip_prefix("Relocation section '")
-            .and_then(|line| line.split_once('\'').map(|(section, _)| section))
-        {
-            relocation_section = section;
-            continue;
-        }
-        let relocation = line
-            .split_whitespace()
-            .find(|field| ABSOLUTE_RELOCATIONS.contains(field));
-        let non_loadable = NON_LOADABLE_PREFIXES
-            .iter()
-            .any(|prefix| relocation_section.starts_with(prefix));
-        if let Some(relocation) = relocation
-            && !non_loadable
-        {
-            return Err(BuildError(format!(
-                "unsupported absolute relocation `{relocation}` in `{relocation_section}`; VESC flat images cannot contain pointer-bearing loadable statics"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn section_header(line: &str) -> Option<(&str, &str, &str, &str)> {
-    let fields = line.split_whitespace().collect::<Vec<_>>();
-    let name_index = fields.iter().position(|field| field.starts_with('.'))?;
-    let index = fields
-        .get(name_index.checked_sub(1)?)?
-        .trim_matches(['[', ']']);
-    index.parse::<usize>().ok()?;
-    Some((
-        index,
-        fields[name_index],
-        fields.get(name_index + 4)?,
-        fields.get(name_index + 6)?,
-    ))
-}
-
-fn image_offset_symbols(report: &str) -> Vec<&str> {
-    let mut relocation_section = "";
-    let mut marker_reloc_symbols = Vec::new();
-    for line in report.lines() {
-        if let Some(section) = line
-            .strip_prefix("Relocation section '")
-            .and_then(|line| line.split_once('\'').map(|(section, _)| section))
-        {
-            relocation_section = section;
-            continue;
-        }
-        if relocation_section == ".rel.vescpkg.image_offsets" {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            if matches!(fields.get(2).copied(), Some("R_ARM_ABS32"))
-                && let Some(symbol) = fields.get(4).copied()
-            {
-                marker_reloc_symbols.push(symbol);
-            }
-        }
-    }
-
-    let symbols = report
-        .lines()
-        .filter_map(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            Some((
-                fields.get(1).copied()?,
-                fields.get(3).copied()?,
-                fields.get(6).copied()?,
-                fields.get(7).copied()?,
-            ))
-        })
-        .collect::<Vec<_>>();
-
-    symbols
-        .iter()
-        .filter_map(|(value, kind, section, name)| {
-            (*kind == "FUNC"
-                && (marker_reloc_symbols.contains(name)
-                    || symbols
-                        .iter()
-                        .any(|(marker_value, _, marker_section, marker)| {
-                            *marker_value == *value
-                                && *marker_section == *section
-                                && marker
-                                    .strip_prefix(IMAGE_OFFSET_MARKER_PREFIX)
-                                    .is_some_and(|marked| marked == *name)
-                        })))
-            .then_some(*name)
-        })
-        .collect()
-}
-
-fn validate_writable_section_report(report: &str, allow_got: bool) -> Result<(), BuildError> {
-    for line in report.lines() {
-        let Some((_, section, size, flags)) = section_header(line) else {
-            continue;
-        };
-        let size = usize::from_str_radix(size, 16)
-            .map_err(|_| BuildError(format!("could not read `{section}` section size")))?;
-        let writable = flags.contains('W') && flags.contains('A');
-        if size != 0 && writable && !(section == ".got" && allow_got) {
-            return Err(BuildError(format!(
-                "unsupported writable section `{section}` ({size} bytes); VESC flat images execute in place"
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn package_slug(name: &str) -> String {
     name.chars()
         .map(|character| {
@@ -1001,9 +853,7 @@ mod tests {
         build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
         package_slug, select_package, stage_generated_assets,
         validate_app_data_callback_stack_report, validate_descriptor_fullscreen,
-        validate_image_offset_relocations, validate_imu_callback_stack_report,
-        validate_loader_entrypoint_layout, validate_loader_init_stack_report,
-        validate_relocation_report, validate_target, validate_writable_section_report,
+        validate_imu_callback_stack_report, validate_loader_init_stack_report, validate_target,
     };
     use crate::package::Package;
     use crate::package_wire::parse_vescpkg;
@@ -1508,6 +1358,7 @@ mod tests {
             display_name: "Fullscreen fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: true,
+            audit_builtins: false,
         };
 
         let bytes = build_package_bytes(&package, "Fullscreen-fixture-0.1.0", temp.path())
@@ -1555,6 +1406,7 @@ mod tests {
             display_name: "Float Out Boy".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
 
         let bytes = build_package_bytes(&package, "Float-Out-Boy-0.1.0", temp.path())
@@ -1605,6 +1457,7 @@ mod tests {
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
 
         let error = build_package_bytes(&package, "Fixture-0.1.0", temp.path())
@@ -1615,34 +1468,6 @@ mod tests {
                 .to_string()
                 .contains("pkgDescriptionMd names absent staged file `README.md`")
         );
-    }
-
-    #[test]
-    fn rejects_absolute_relocations_in_loadable_static_data() {
-        let report = "\
-Relocation section '.rel.rodata' at offset 0x100 contains 1 entry:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000000  00000102 R_ARM_ABS32            00000004   STATIC_NAME\n";
-
-        let error = validate_relocation_report(report).expect_err("pointer-bearing static");
-
-        assert!(error.to_string().contains("R_ARM_ABS32"));
-        assert!(
-            error
-                .to_string()
-                .contains("pointer-bearing loadable statics")
-        );
-    }
-
-    #[test]
-    fn accepts_the_vesc_loader_entrypoint_layout() {
-        let report = "\
-Symbol table '.symtab' contains 2 entries:\n\
-   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
-     1: 00000000     4 OBJECT  GLOBAL DEFAULT    1 prog_ptr\n\
-     2: 00000005    12 FUNC    GLOBAL DEFAULT    2 init\n";
-
-        assert!(validate_loader_entrypoint_layout(report).is_ok());
     }
 
     #[test]
@@ -1775,126 +1600,6 @@ Symbol table '.symtab' contains 2 entries:\n\
     }
 
     #[test]
-    fn rejects_a_helper_before_the_vesc_loader_entrypoint() {
-        let report = "\
-Symbol table '.symtab' contains 2 entries:\n\
-   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
-     1: 00000000     4 OBJECT  GLOBAL DEFAULT    1 prog_ptr\n\
-     2: 0000000f    12 FUNC    GLOBAL DEFAULT    2 init\n";
-
-        let error = validate_loader_entrypoint_layout(report).expect_err("misplaced init");
-        assert!(error.to_string().contains("`init` at 0x4"));
-    }
-
-    #[test]
-    fn rejects_absolute_relocations_in_code() {
-        let report = "\
-Relocation section '.rel.text' at offset 0x100 contains 1 entry:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000070  00000e02 R_ARM_ABS32            00000191   stop_package\n";
-
-        assert!(validate_relocation_report(report).is_err());
-    }
-
-    #[test]
-    fn ignores_debug_relocations_omitted_from_the_flat_binary() {
-        let report = "\
-Relocation section '.rel.debug_frame' at offset 0x100 contains 1 entry:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000014  00000902 R_ARM_ABS32            00000000   .debug_frame\n";
-
-        assert!(validate_relocation_report(report).is_ok());
-    }
-
-    #[test]
-    fn rejects_newlib_state_even_when_c_float_math_was_requested() {
-        let report = "\
-Relocation section '.rel.data' at offset 0x100 contains 2 entries:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000010  00013502 R_ARM_ABS32            00000018   _impure_data\n\
-0000001c  00012602 R_ARM_ABS32            00000218   __sf\n";
-
-        assert!(validate_relocation_report(report).is_err());
-    }
-
-    #[test]
-    fn rejects_nonempty_writable_sections() {
-        let report = "\
-  [ 2] .data             PROGBITS        00000010 001010 00000c 00  WA  0   0  4\n\
-  [ 3] .bss              NOBITS          0000001c 00101c 000001 00  WA  0   0  1\n";
-
-        let error = validate_writable_section_report(report, false).expect_err("writable section");
-
-        assert!(error.to_string().contains(".data"));
-    }
-
-    #[test]
-    fn rejects_nonempty_custom_writable_sections() {
-        let report = "\
-  [ 2] .package_state    PROGBITS        00000010 001010 00000c 00  WA  0   0  4\n";
-
-        let error = validate_writable_section_report(report, false).expect_err("writable section");
-
-        assert!(error.to_string().contains(".package_state"));
-    }
-
-    #[test]
-    fn rejects_image_offsets_without_symbol_alias_markers() {
-        let report = "\
-Section Headers:\n\
-  [ 2] .text             PROGBITS 00000010 001010 000004 00  AX  0   0  4\n\
-Relocation section '.rel.text' at offset 0x100 contains 1 entry:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000000  00000160 R_ARM_GOT_PREL         00000010   callback\n\
-Symbol table '.symtab' contains 2 entries:\n\
-   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
-     1: 00000010     4 FUNC    GLOBAL DEFAULT    2 callback\n";
-
-        let error = validate_image_offset_relocations(report).expect_err("invalid marker");
-
-        assert!(error.to_string().contains("unmarked image-offset symbol"));
-    }
-
-    #[test]
-    fn accepts_symbol_alias_image_offset_markers() {
-        let report = "\
-Section Headers:\n\
-  [ 2] .text             PROGBITS 00000010 001010 000004 00  AX  0   0  4\n\
-Relocation section '.rel.text' at offset 0x100 contains 1 entry:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000000  00000160 R_ARM_GOT_PREL         00000010   callback\n\
-Symbol table '.symtab' contains 3 entries:\n\
-   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
-     1: 00000010     4 FUNC    GLOBAL DEFAULT    2 callback\n\
-     2: 00000010     0 NOTYPE  GLOBAL DEFAULT    2 __vescpkg_image_offset_callback\n";
-
-        assert!(validate_image_offset_relocations(report).expect("marked offset"));
-    }
-
-    #[test]
-    fn accepts_vescpkg_image_offsets_section_markers_and_skips_relocations() {
-        let report = "\
-Section Headers:\n\
-  [ 2] .text             PROGBITS 00000010 001010 000008 00  AX  0   0  4\n\
-  [ 5] .vescpkg.image_offsets PROGBITS 00000000 001020 000008 00      0   0  1\n\
-Relocation section '.rel.text' at offset 0x100 contains 2 entries:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000000  00000160 R_ARM_GOT_PREL         00000010   _ZN4pkg1aE\n\
-00000004  00000260 R_ARM_GOT_PREL         00000014   _ZN4pkg1bE\n\
-Relocation section '.rel.vescpkg.image_offsets' at offset 0x120 contains 2 entries:\n\
- Offset     Info    Type                Sym. Value  Symbol's Name\n\
-00000000  00000102 R_ARM_ABS32            00000010   _ZN4pkg1aE\n\
-00000004  00000202 R_ARM_ABS32            00000014   _ZN4pkg1bE\n\
-Symbol table '.symtab' contains 3 entries:\n\
-   Num:    Value  Size Type    Bind   Vis      Ndx Name\n\
-     1: 00000010     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1aE\n\
-     2: 00000014     4 FUNC    LOCAL  DEFAULT    2 _ZN4pkg1bE\n";
-
-        assert!(validate_image_offset_relocations(report).expect("section markers"));
-        validate_relocation_report(report).expect("non-loadable marker section allowed");
-    }
-
-    #[test]
     fn staticlib_build_uses_cargo_rustc_without_overriding_configured_flags() {
         let package = PackageMetadata {
             id: "fixture".to_owned(),
@@ -1904,6 +1609,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Staticlib,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let options = BuildOptions {
             package: "fixture".to_owned(),
@@ -1944,6 +1650,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let options = BuildOptions {
             package: "fixture".to_owned(),
@@ -2000,6 +1707,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Minimal package".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let artifact = json!({
             "reason": "compiler-artifact",
@@ -2040,6 +1748,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Static package".to_owned(),
             payload_kind: PayloadKind::Staticlib,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let artifact = json!({
             "reason": "compiler-artifact",

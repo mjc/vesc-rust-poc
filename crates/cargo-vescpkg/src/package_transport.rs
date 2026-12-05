@@ -156,6 +156,7 @@ impl FirmwareSetupValues {
 impl FirmwareImuSettings {
     /// Construct live firmware IMU AHRS settings.
     #[must_use]
+    #[allow(clippy::similar_names)]
     pub const fn new(mahony_kp: f32, mahony_ki: f32, acceleration_confidence_decay: f32) -> Self {
         Self {
             acceleration_confidence_decay,
@@ -1169,6 +1170,7 @@ fn malformed_reply(reason: &str) -> PackageInstallError {
     PackageInstallError::Device(reason.to_owned())
 }
 
+#[allow(clippy::similar_names)]
 fn parse_firmware_imu_settings(
     response: &[u8],
     offset: usize,

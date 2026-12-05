@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 mod build;
+mod elf_audit;
 mod package;
 mod package_format;
 mod package_wire;
@@ -27,6 +28,8 @@ struct Cli {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
     Build(BuildArgs),
+    #[command(name = "elf-audit")]
+    ElfAudit(ElfAuditArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
@@ -106,6 +109,20 @@ impl DeviceArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct ElfAuditArgs {
+    #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
+    package: String,
+    #[arg(long)]
+    elf: Option<PathBuf>,
+    #[arg(long, default_value = "thumbv7em-none-eabihf")]
+    target: String,
+    #[arg(long, default_value = "release")]
+    profile: String,
+    #[arg(long)]
+    no_builtins: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackagePackArgs {
     descriptor_path: PathBuf,
     #[arg(short = 'o', long)]
@@ -143,6 +160,7 @@ where
 {
     match parse_args(args) {
         Ok(Command::Build(args)) => run_build(args),
+        Ok(Command::ElfAudit(args)) => run_elf_audit(&args),
         Ok(Command::PackagePack(command)) => run_package_pack(&command),
         Ok(Command::AudioBeep(command)) => run_audio_beep(command),
         Ok(Command::Probe(command)) => run_probe(command),
@@ -469,6 +487,40 @@ fn run_build(args: BuildArgs) -> ExitCode {
     }
 }
 
+fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
+    let result = if let Some(path) = &args.elf {
+        elf_audit::audit_elf_path(
+            path,
+            elf_audit::AuditOptions {
+                audit_builtins: !args.no_builtins,
+                strict_writable_and_got: true,
+            },
+        )
+        .map(|()| path.clone())
+    } else {
+        match std::env::current_dir() {
+            Ok(root) => build::audit_built_package_elf(
+                &root,
+                &args.package,
+                &args.target,
+                &args.profile,
+                args.no_builtins.then_some(false),
+            ),
+            Err(error) => Err(build::BuildError::from(error)),
+        }
+    };
+    match result {
+        Ok(path) => {
+            println!("elf-audit: ok ({})", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("elf-audit failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn build_package(args: BuildArgs) -> Result<PathBuf, String> {
     let root = std::env::current_dir()
         .map_err(|error| format!("failed to resolve current directory: {error}"))?;
@@ -583,6 +635,7 @@ mod tests {
         let reference = include_str!("../../../docs/cargo-vescpkg-command.md");
         for command in [
             "build",
+            "elf-audit",
             "package-pack",
             "audio-beep",
             "loopback",
@@ -638,6 +691,25 @@ mod tests {
         .expect("parse Cargo subcommand invocation");
 
         assert!(matches!(command, Command::Build(_)));
+    }
+
+    #[test]
+    fn parse_args_supports_elf_audit_options() {
+        let command = parse_args([
+            "cargo-vescpkg",
+            "elf-audit",
+            "-p",
+            "vesc-example-float-out-boy",
+            "--no-builtins",
+        ])
+        .expect("parse elf-audit command");
+
+        let Command::ElfAudit(args) = command else {
+            panic!("expected elf-audit command");
+        };
+        assert_eq!(args.package, "vesc-example-float-out-boy");
+        assert!(args.no_builtins);
+        assert!(args.elf.is_none());
     }
 
     #[test]

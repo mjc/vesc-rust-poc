@@ -14,8 +14,8 @@ principles rather than duplicating that changing inventory.
 
 ## Validation
 
-- `make check`
-- `make check-full` — strict host checks, target checks, package
+- `cargo xtask check`
+- `cargo xtask check-full` — strict host checks, target checks, package
   ELF build, and `.vescpkg` emission
 
 ## Deferred
@@ -63,7 +63,7 @@ update recovery remain package-owned policy.
 
 ## Next Migration Ladder
 
-1. Keep artifact, size, symbol, and ABI guards green under `make package`.
+1. Keep artifact, size, symbol, and ABI guards green under `cargo xtask package`.
 2. Hardware-validate install and `loopback` after each native boundary change.
 3. Grow `vescpkg-rs` only where tests prove the ABI boundary is stable.
 4. Keep `cargo vescpkg build` driven by Cargo metadata and compiler artifacts.

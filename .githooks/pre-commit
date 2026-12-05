@@ -4,7 +4,7 @@ set -eu
 repo_root=$(git rev-parse --show-toplevel)
 
 if [ "${DEVENV_ROOT-}" = "$repo_root" ]; then
-	exec make pre-commit
+	exec cargo xtask pre-commit
 fi
 
 if command -v devenv >/dev/null 2>&1 && [ -f "$repo_root/devenv.nix" ]; then
