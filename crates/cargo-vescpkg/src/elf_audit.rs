@@ -1,6 +1,6 @@
 //! Pure-Rust ELF32 ARM section, relocation, and native builtin symbol auditor.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -47,12 +47,20 @@ const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
 
 const R_ARM_ABS32: u8 = 2;
+const R_ARM_ABS16: u8 = 5;
+const R_ARM_ABS12: u8 = 6;
+const R_ARM_THM_ABS5: u8 = 7;
+const R_ARM_ABS8: u8 = 8;
+const R_ARM_RELATIVE: u8 = 23;
 const R_ARM_GOTOFF32: u8 = 24;
 const R_ARM_GOTPC: u8 = 25;
 const R_ARM_GOT_BREL: u8 = 26;
 const R_ARM_TARGET1: u8 = 38;
 const R_ARM_MOVW_ABS_NC: u8 = 43;
 const R_ARM_MOVT_ABS: u8 = 44;
+const R_ARM_THM_MOVW_ABS_NC: u8 = 47;
+const R_ARM_THM_MOVT_ABS: u8 = 48;
+const R_ARM_ABS32_NOI: u8 = 55;
 const R_ARM_GOT_ABS: u8 = 95;
 const R_ARM_GOT_PREL: u8 = 96;
 const R_ARM_GOT_BREL12: u8 = 97;
@@ -61,11 +69,13 @@ const R_ARM_GOTOFF12: u8 = 98;
 const IMAGE_OFFSET_SECTION: &str = ".vescpkg.image_offsets";
 const IMAGE_OFFSET_MARKER_PREFIX: &str = "__vescpkg_image_offset_";
 const MAX_DEMANGLE_DEPTH: usize = 64;
+const MAX_DEMANGLE_STEPS: usize = 4096;
 
 struct ElfSection<'a> {
     name: &'a str,
     sh_type: u32,
     sh_flags: u32,
+    sh_addr: u32,
     sh_size: u32,
     sh_link: u32,
     sh_info: u32,
@@ -77,6 +87,7 @@ struct RawSectionHeader {
     name: u32,
     kind: u32,
     flags: u32,
+    addr: u32,
     offset: u32,
     size: u32,
     link: u32,
@@ -93,51 +104,29 @@ struct ElfSymbol<'a> {
 
 #[derive(Clone, Copy)]
 struct ParsedReloc {
-    r_sym: usize,
-    r_type: u8,
+    offset: u32,
+    sym: usize,
+    reloc_type: u8,
 }
 
-/// Audit the standalone ARM ELF file at `path` (sections, relocations, `.got`, and optional builtins).
+/// Audit the ARM ELF flat-image file at `path` (loader layout, sections, relocations, `.got`, and optional builtins).
 pub(crate) fn audit_elf_path(path: &Path, audit_builtins: bool) -> Result<(), BuildError> {
-    audit_flat_image_elf_path(path, audit_builtins, false)
-}
-
-/// Audit an ARM ELF flat-image candidate at `path`, optionally enforcing loader entrypoints (`prog_ptr`/`init`).
-pub(crate) fn audit_flat_image_elf_path(
-    path: &Path,
-    audit_builtins: bool,
-    require_loader_entrypoints: bool,
-) -> Result<(), BuildError> {
     let bytes = fs::read(path)
         .map_err(|error| BuildError(format!("failed to read ELF `{}`: {error}", path.display())))?;
-    audit_flat_image_elf_bytes(&bytes, audit_builtins, require_loader_entrypoints).map_err(
-        |reason| {
-            BuildError(format!(
-                "ELF audit failed for `{}`: {reason}",
-                path.display()
-            ))
-        },
-    )
+    audit_elf_bytes(&bytes, audit_builtins).map_err(|reason| {
+        BuildError(format!(
+            "ELF audit failed for `{}`: {reason}",
+            path.display()
+        ))
+    })
 }
 
-/// Audit raw ARM ELF32 image bytes in memory for section/relocation/builtin compliance.
-#[cfg(test)]
+/// Audit raw ARM ELF32 flat-image bytes in memory.
 pub(crate) fn audit_elf_bytes(bytes: &[u8], audit_builtins: bool) -> Result<(), String> {
-    audit_flat_image_elf_bytes(bytes, audit_builtins, false)
-}
-
-/// Audit raw ARM ELF32 image bytes with configurable loader-entrypoint requirement.
-pub(crate) fn audit_flat_image_elf_bytes(
-    bytes: &[u8],
-    audit_builtins: bool,
-    require_loader_entrypoints: bool,
-) -> Result<(), String> {
     let sections = parse_elf32(bytes)?;
     let allow_got = validate_relocations_and_got(&sections, audit_builtins)?;
     validate_sections(&sections, allow_got)?;
-    if require_loader_entrypoints {
-        validate_loader_entrypoints(&sections)?;
-    }
+    validate_loader_entrypoints(&sections)?;
     if audit_builtins {
         validate_builtin_symbols(&sections)?;
     }
@@ -256,6 +245,7 @@ fn parse_raw_section_headers(
             name: read_u32_le(bytes, base)?,
             kind: read_u32_le(bytes, base + 4)?,
             flags: read_u32_le(bytes, base + 8)?,
+            addr: read_u32_le(bytes, base + 12)?,
             offset: read_u32_le(bytes, base + 16)?,
             size: read_u32_le(bytes, base + 20)?,
             link: read_u32_le(bytes, base + 24)?,
@@ -328,6 +318,7 @@ fn parse_elf32(bytes: &[u8]) -> Result<Vec<ElfSection<'_>>, String> {
             name,
             sh_type: header.kind,
             sh_flags: header.flags,
+            sh_addr: header.addr,
             sh_size: header.size,
             sh_link: header.link,
             sh_info: header.info,
@@ -407,16 +398,27 @@ fn parse_reloc_section(section: &ElfSection<'_>) -> Result<Vec<ParsedReloc>, Str
     }
     let mut entries = Vec::with_capacity(section.data.len() / expected_entsize);
     for entry in section.data.chunks_exact(expected_entsize) {
+        let offset = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let r_info = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
         entries.push(ParsedReloc {
-            r_sym: (r_info >> 8) as usize,
-            r_type: (r_info & 0xff) as u8,
+            offset,
+            sym: (r_info >> 8) as usize,
+            reloc_type: (r_info & 0xff) as u8,
         });
     }
     Ok(entries)
 }
 
 fn validate_loader_entrypoints(sections: &[ElfSection<'_>]) -> Result<(), String> {
+    let prog_ptr_sec = sections
+        .iter()
+        .position(|section| section.name == ".program_ptr")
+        .ok_or_else(|| "missing `.program_ptr` section".to_owned())?;
+    let init_fun_sec = sections
+        .iter()
+        .position(|section| section.name == ".init_fun")
+        .ok_or_else(|| "missing `.init_fun` section".to_owned())?;
+
     let mut prog_ptr = None;
     let mut init = None;
     for section in sections {
@@ -428,8 +430,24 @@ fn validate_loader_entrypoints(sections: &[ElfSection<'_>]) -> Result<(), String
                 continue;
             }
             match symbol.name {
-                "prog_ptr" => prog_ptr = Some(symbol.st_value),
-                "init" => init = Some(symbol.st_value),
+                "prog_ptr" => {
+                    if usize::from(symbol.st_shndx) != prog_ptr_sec {
+                        return Err(format!(
+                            "`prog_ptr` must be defined in `.program_ptr` (section {prog_ptr_sec}), found section {:#x}",
+                            symbol.st_shndx
+                        ));
+                    }
+                    prog_ptr = Some(symbol.st_value);
+                }
+                "init" => {
+                    if usize::from(symbol.st_shndx) != init_fun_sec || symbol.sym_type != STT_FUNC {
+                        return Err(format!(
+                            "`init` must be an STT_FUNC defined in `.init_fun` (section {init_fun_sec}), found section {:#x}, type={}",
+                            symbol.st_shndx, symbol.sym_type
+                        ));
+                    }
+                    init = Some(symbol.st_value);
+                }
                 _ => {}
             }
         }
@@ -445,7 +463,18 @@ fn validate_loader_entrypoints(sections: &[ElfSection<'_>]) -> Result<(), String
 fn is_absolute_relocation(r_type: u8) -> bool {
     matches!(
         r_type,
-        R_ARM_ABS32 | R_ARM_TARGET1 | R_ARM_MOVW_ABS_NC | R_ARM_MOVT_ABS
+        R_ARM_ABS32
+            | R_ARM_ABS16
+            | R_ARM_ABS12
+            | R_ARM_THM_ABS5
+            | R_ARM_ABS8
+            | R_ARM_RELATIVE
+            | R_ARM_TARGET1
+            | R_ARM_MOVW_ABS_NC
+            | R_ARM_MOVT_ABS
+            | R_ARM_THM_MOVW_ABS_NC
+            | R_ARM_THM_MOVT_ABS
+            | R_ARM_ABS32_NOI
     )
 }
 
@@ -468,7 +497,7 @@ fn reloc_target_and_symtab<'a, 'b>(
     sections: &'a [ElfSection<'a>],
     symtab_cache: &'b SymtabCache<'a>,
     section: &ElfSection<'_>,
-) -> Result<(&'a ElfSection<'a>, &'b [ElfSymbol<'a>]), String> {
+) -> Result<(&'a ElfSection<'a>, usize, &'b [ElfSymbol<'a>]), String> {
     let target_index = usize::try_from(section.sh_info)
         .map_err(|_| format!("relocation sh_info overflow in `{}`", section.name))?;
     let target = sections.get(target_index).ok_or_else(|| {
@@ -488,18 +517,27 @@ fn reloc_target_and_symtab<'a, 'b>(
                 section.name
             )
         })?;
-    Ok((target, symbols))
+    Ok((target, symtab_index, symbols))
+}
+
+fn is_defined_exec_func(sections: &[ElfSection<'_>], sym: &ElfSymbol<'_>) -> bool {
+    sym.st_shndx != SHN_UNDEF
+        && sym.st_shndx < SHN_LORESERVE
+        && sym.sym_type == STT_FUNC
+        && sections.get(usize::from(sym.st_shndx)).is_some_and(|sec| {
+            (sec.sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_EXECINSTR)
+        })
 }
 
 fn collect_symtabs_and_marked_symbols<'a>(
     sections: &'a [ElfSection<'a>],
-) -> Result<(SymtabCache<'a>, HashSet<&'a str>), String> {
-    // Collect marked image-offset callback symbols per symtab index:
-    // 1. Symbols referenced by `R_ARM_ABS32` relocations targeting `.vescpkg.image_offsets`
-    // 2. `STT_FUNC` symbols sharing `(st_value, st_shndx)` with `__vescpkg_image_offset_<name>`
+) -> Result<(SymtabCache<'a>, HashSet<(usize, usize)>), String> {
+    // Collect marked image-offset callback symbols keyed by `(symtab_section_index, symbol_index)`:
+    // 1. Defined executable functions referenced by `R_ARM_ABS32` targeting `.vescpkg.image_offsets`
+    // 2. Defined executable functions sharing `(st_value, st_shndx)` with `__vescpkg_image_offset_<name>`
     let mut symtab_cache: SymtabCache<'a> = Vec::with_capacity(sections.len());
-    let mut marked_names: HashSet<&'a str> = HashSet::new();
-    for section in sections {
+    let mut marked_symbols: HashSet<(usize, usize)> = HashSet::new();
+    for (symtab_index, section) in sections.iter().enumerate() {
         if section.sh_type == SHT_SYMTAB {
             let entries = symtab_entries(sections, section)?;
             let mut markers: Vec<(u32, u16, &str)> = Vec::new();
@@ -510,14 +548,13 @@ fn collect_symtabs_and_marked_symbols<'a>(
                     markers.push((entry.st_value, entry.st_shndx, marked));
                 }
             }
-            for entry in &entries {
-                if entry.st_shndx != SHN_UNDEF
-                    && entry.sym_type == STT_FUNC
+            for (sym_idx, entry) in entries.iter().enumerate() {
+                if is_defined_exec_func(sections, entry)
                     && markers.iter().any(|&(val, shndx, marked)| {
                         val == entry.st_value && shndx == entry.st_shndx && marked == entry.name
                     })
                 {
-                    marked_names.insert(entry.name);
+                    marked_symbols.insert((symtab_index, sym_idx));
                 }
             }
             symtab_cache.push(Some(entries));
@@ -530,72 +567,107 @@ fn collect_symtabs_and_marked_symbols<'a>(
         if !matches!(section.sh_type, SHT_REL | SHT_RELA) {
             continue;
         }
-        let (target, symbols) = reloc_target_and_symtab(sections, &symtab_cache, section)?;
+        let (target, symtab_index, symbols) =
+            reloc_target_and_symtab(sections, &symtab_cache, section)?;
         if target.name != IMAGE_OFFSET_SECTION {
             continue;
         }
         for reloc in parse_reloc_section(section)? {
-            if reloc.r_type == R_ARM_ABS32 {
-                let sym = symbols.get(reloc.r_sym).ok_or_else(|| {
+            if reloc.reloc_type == R_ARM_ABS32 {
+                let sym = symbols.get(reloc.sym).ok_or_else(|| {
                     format!(
                         "relocation in `{}` references out-of-range symbol {}",
-                        section.name, reloc.r_sym
+                        section.name, reloc.sym
                     )
                 })?;
-                if !sym.name.is_empty() {
-                    marked_names.insert(sym.name);
+                if !sym.name.is_empty() && is_defined_exec_func(sections, sym) {
+                    marked_symbols.insert((symtab_index, reloc.sym));
                 }
             }
         }
     }
 
-    Ok((symtab_cache, marked_names))
+    Ok((symtab_cache, marked_symbols))
 }
 
-fn collect_validated_got_targets<'a>(
-    sections: &'a [ElfSection<'a>],
-    symtab_cache: &SymtabCache<'a>,
-    marked_names: &HashSet<&str>,
-) -> Result<HashSet<(u32, &'a str)>, String> {
-    let mut validated_got_targets: HashSet<(u32, &'a str)> = HashSet::new();
+fn validate_reloc_offset(
+    reloc_section: &str,
+    target: &ElfSection<'_>,
+    r_offset: u32,
+) -> Result<(), String> {
+    let rel_offset = r_offset.checked_sub(target.sh_addr).ok_or_else(|| {
+        format!(
+            "relocation offset {r_offset:#x} in `{reloc_section}` precedes target `{}` address {:#x}",
+            target.name, target.sh_addr
+        )
+    })?;
+    let rel_offset =
+        usize::try_from(rel_offset).map_err(|_| "relocation offset overflow".to_owned())?;
+    let end = rel_offset
+        .checked_add(4)
+        .ok_or_else(|| "relocation span overflow".to_owned())?;
+    if end > target.data.len() {
+        return Err(format!(
+            "relocation offset {r_offset:#x} in `{reloc_section}` exceeds `{}` bounds ({} bytes)",
+            target.name,
+            target.data.len()
+        ));
+    }
+    Ok(())
+}
+
+fn collect_validated_got_targets(
+    sections: &[ElfSection<'_>],
+    symtab_cache: &SymtabCache<'_>,
+    marked_symbols: &HashSet<(usize, usize)>,
+) -> Result<HashMap<(usize, usize), u32>, String> {
+    let mut validated_got_targets: HashMap<(usize, usize), u32> = HashMap::new();
 
     for section in sections {
         if !matches!(section.sh_type, SHT_REL | SHT_RELA) {
             continue;
         }
-        let (target, symbols) = reloc_target_and_symtab(sections, symtab_cache, section)?;
-        let is_alloc_target = (target.sh_flags & SHF_ALLOC) != 0;
-        if !is_alloc_target || target.name == IMAGE_OFFSET_SECTION {
+        let (target, symtab_index, symbols) =
+            reloc_target_and_symtab(sections, symtab_cache, section)?;
+        if (target.sh_flags & SHF_ALLOC) == 0 {
             continue;
         }
 
         for reloc in parse_reloc_section(section)? {
-            let sym = symbols.get(reloc.r_sym).ok_or_else(|| {
+            let sym = symbols.get(reloc.sym).ok_or_else(|| {
                 format!(
                     "relocation in `{}` references out-of-range symbol {}",
-                    section.name, reloc.r_sym
+                    section.name, reloc.sym
                 )
             })?;
-            if is_absolute_relocation(reloc.r_type) {
+            if is_absolute_relocation(reloc.reloc_type) {
                 return Err(format!(
                     "unsupported absolute relocation type {} in `{}` (targeting `{}`); VESC flat images cannot contain pointer-bearing loadable statics",
-                    reloc.r_type, section.name, target.name
+                    reloc.reloc_type, section.name, target.name
                 ));
             }
-            if is_got_relocation(reloc.r_type) {
-                if reloc.r_type != R_ARM_GOT_PREL {
+            if is_got_relocation(reloc.reloc_type) {
+                if section.sh_type != SHT_REL {
                     return Err(format!(
-                        "unsupported GOT relocation type {} in `{}`; VESC flat images only support marked image offsets",
-                        reloc.r_type, section.name
+                        "unsupported SHT_RELA GOT relocation in `{}`",
+                        section.name
                     ));
                 }
-                if sym.st_shndx == SHN_UNDEF || !marked_names.contains(sym.name) {
+                if reloc.reloc_type != R_ARM_GOT_PREL {
+                    return Err(format!(
+                        "unsupported GOT relocation type {} in `{}`; VESC flat images only support marked image offsets",
+                        reloc.reloc_type, section.name
+                    ));
+                }
+                validate_reloc_offset(section.name, target, reloc.offset)?;
+                if sym.st_shndx == SHN_UNDEF || !marked_symbols.contains(&(symtab_index, reloc.sym))
+                {
                     return Err(format!(
                         "unmarked image-offset symbol `{}` in `{}`; SDK-resolved callbacks must emit a `{IMAGE_OFFSET_MARKER_PREFIX}{}` alias",
                         sym.name, section.name, sym.name
                     ));
                 }
-                validated_got_targets.insert((sym.st_value, sym.name));
+                validated_got_targets.insert((symtab_index, reloc.sym), sym.st_value);
             }
         }
     }
@@ -605,7 +677,7 @@ fn collect_validated_got_targets<'a>(
 
 fn validate_got_section(
     sections: &[ElfSection<'_>],
-    validated_got_targets: &HashSet<(u32, &str)>,
+    validated_got_targets: &HashMap<(usize, usize), u32>,
     strict_no_writable: bool,
 ) -> Result<bool, String> {
     let nonempty_got_sections: Vec<&ElfSection<'_>> = sections
@@ -642,8 +714,14 @@ fn validate_got_section(
             "non-empty `.got` without any validated marked `R_ARM_GOT_PREL` relocations".to_owned(),
         );
     }
-    if !got.sh_size.is_multiple_of(4) || !got.data.len().is_multiple_of(4) {
-        return Err(format!("unaligned `.got` section size {}", got.sh_size));
+    if !got.sh_addr.is_multiple_of(4)
+        || !got.sh_size.is_multiple_of(4)
+        || !got.data.len().is_multiple_of(4)
+    {
+        return Err(format!(
+            "unaligned `.got` address/size (addr={:#x}, size={})",
+            got.sh_addr, got.sh_size
+        ));
     }
     // GNU ARM ld appends a 3-word (12-byte) zeroed `_GLOBAL_OFFSET_TABLE_` header
     // alongside the 4-byte slot for each unique GOT target.
@@ -659,24 +737,25 @@ fn validate_got_section(
             validated_got_targets.len()
         ));
     }
-    let allowed_values: HashSet<u32> = validated_got_targets
-        .iter()
-        .map(|&(st_value, _)| st_value)
-        .collect();
+    let expected_values: HashSet<u32> = validated_got_targets.values().copied().collect();
+    let mut seen_values: HashSet<u32> = HashSet::new();
     let mut nonzero_words = 0usize;
     for chunk in got.data.chunks_exact(4) {
         let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if word == 0 {
             continue;
         }
-        if !allowed_values.contains(&word) {
+        if !expected_values.contains(&word) {
             return Err(format!("`.got` contains unvalidated entry {word:#010x}"));
         }
+        seen_values.insert(word);
         nonzero_words += 1;
     }
-    if nonzero_words == 0 || nonzero_words > validated_got_targets.len() {
+    if seen_values.len() != expected_values.len() || nonzero_words > validated_got_targets.len() {
         return Err(format!(
-            "`.got` has {nonzero_words} non-zero entries for {} validated target(s)",
+            "`.got` entries ({} unique, {} non-zero) do not match {} validated target(s)",
+            seen_values.len(),
+            nonzero_words,
             validated_got_targets.len()
         ));
     }
@@ -688,35 +767,97 @@ fn validate_relocations_and_got(
     sections: &[ElfSection<'_>],
     strict_no_writable: bool,
 ) -> Result<bool, String> {
-    let (symtab_cache, marked_names) = collect_symtabs_and_marked_symbols(sections)?;
+    let (symtab_cache, marked_symbols) = collect_symtabs_and_marked_symbols(sections)?;
     let validated_got_targets =
-        collect_validated_got_targets(sections, &symtab_cache, &marked_names)?;
+        collect_validated_got_targets(sections, &symtab_cache, &marked_symbols)?;
     validate_got_section(sections, &validated_got_targets, strict_no_writable)
 }
 
+#[derive(Default)]
+struct RequiredSectionTracker {
+    seen_program_ptr: usize,
+    seen_init_fun: usize,
+    seen_text: usize,
+    init_fun_end: u32,
+    text_addr: Option<u32>,
+}
+
+fn validate_required_section(
+    section: &ElfSection<'_>,
+    tracker: &mut RequiredSectionTracker,
+    problems: &mut Vec<String>,
+) {
+    let is_alloc = (section.sh_flags & SHF_ALLOC) != 0;
+    let is_write = (section.sh_flags & SHF_WRITE) != 0;
+    let is_exec = (section.sh_flags & SHF_EXECINSTR) != 0;
+
+    match section.name {
+        ".program_ptr" => {
+            tracker.seen_program_ptr += 1;
+            if section.sh_type != SHT_PROGBITS
+                || is_write
+                || !is_alloc
+                || section.sh_addr != 0
+                || section.sh_size < 4
+            {
+                problems.push(format!(
+                    "required section `.program_ptr` has invalid attributes (addr={:#x}, type={}, flags={:#x}, size={})",
+                    section.sh_addr, section.sh_type, section.sh_flags, section.sh_size
+                ));
+            }
+        }
+        ".init_fun" => {
+            tracker.seen_init_fun += 1;
+            tracker.init_fun_end = section.sh_addr.saturating_add(section.sh_size);
+            if section.sh_type != SHT_PROGBITS
+                || is_write
+                || !is_alloc
+                || !is_exec
+                || section.sh_addr != 4
+                || section.sh_size == 0
+            {
+                problems.push(format!(
+                    "required section `.init_fun` has invalid attributes (addr={:#x}, type={}, flags={:#x}, size={})",
+                    section.sh_addr, section.sh_type, section.sh_flags, section.sh_size
+                ));
+            }
+        }
+        ".text" => {
+            tracker.seen_text += 1;
+            tracker.text_addr = Some(section.sh_addr);
+            if section.sh_type != SHT_PROGBITS
+                || is_write
+                || !is_alloc
+                || !is_exec
+                || section.sh_size == 0
+            {
+                problems.push(format!(
+                    "required section `.text` has invalid attributes (addr={:#x}, type={}, flags={:#x}, size={})",
+                    section.sh_addr, section.sh_type, section.sh_flags, section.sh_size
+                ));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn validate_sections(sections: &[ElfSection<'_>], allow_got: bool) -> Result<(), String> {
-    let mut seen_program_ptr = 0usize;
-    let mut seen_init_fun = 0usize;
-    let mut seen_text = 0usize;
+    let mut tracker = RequiredSectionTracker {
+        init_fun_end: 4,
+        ..RequiredSectionTracker::default()
+    };
     let mut problems = Vec::new();
 
     for section in sections {
         let is_alloc = (section.sh_flags & SHF_ALLOC) != 0;
         let is_write = (section.sh_flags & SHF_WRITE) != 0;
-        if matches!(section.name, ".program_ptr" | ".init_fun" | ".text") {
-            match section.name {
-                ".program_ptr" => seen_program_ptr += 1,
-                ".init_fun" => seen_init_fun += 1,
-                ".text" => seen_text += 1,
-                _ => {}
-            }
-            if section.sh_type != SHT_PROGBITS || is_write || !is_alloc || section.sh_size == 0 {
-                problems.push(format!(
-                    "required section `{}` has invalid attributes (type={}, flags={:#x}, size={})",
-                    section.name, section.sh_type, section.sh_flags, section.sh_size
-                ));
-            }
+        if section.name == IMAGE_OFFSET_SECTION && is_alloc {
+            problems.push(format!(
+                "`{IMAGE_OFFSET_SECTION}` section must be non-allocated (found flags={:#x})",
+                section.sh_flags
+            ));
         }
+        validate_required_section(section, &mut tracker, &mut problems);
         if is_write && section.sh_size > 0 && !(allow_got && section.name == ".got") {
             problems.push(format!(
                 "writable section `{}` has non-zero size {}",
@@ -733,19 +874,31 @@ fn validate_sections(sections: &[ElfSection<'_>], allow_got: bool) -> Result<(),
         }
     }
 
-    if seen_program_ptr != 1 {
+    if let Some(addr) = tracker.text_addr
+        && addr < tracker.init_fun_end
+    {
         problems.push(format!(
-            "expected exactly 1 `.program_ptr` section, found {seen_program_ptr}"
+            "`.text` address {addr:#x} overlaps `.init_fun` end {:#x}",
+            tracker.init_fun_end
         ));
     }
-    if seen_init_fun != 1 {
+
+    if tracker.seen_program_ptr != 1 {
         problems.push(format!(
-            "expected exactly 1 `.init_fun` section, found {seen_init_fun}"
+            "expected exactly 1 `.program_ptr` section, found {}",
+            tracker.seen_program_ptr
         ));
     }
-    if seen_text != 1 {
+    if tracker.seen_init_fun != 1 {
         problems.push(format!(
-            "expected exactly 1 `.text` section, found {seen_text}"
+            "expected exactly 1 `.init_fun` section, found {}",
+            tracker.seen_init_fun
+        ));
+    }
+    if tracker.seen_text != 1 {
+        problems.push(format!(
+            "expected exactly 1 `.text` section, found {}",
+            tracker.seen_text
         ));
     }
 
@@ -819,16 +972,50 @@ fn validate_builtin_symbols(sections: &[ElfSection<'_>]) -> Result<(), String> {
     }
 }
 
-fn strip_llvm_suffix(symbol: &str) -> &str {
-    if let Some((stem, suffix)) = symbol.rsplit_once(".llvm.")
-        && !suffix.is_empty()
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+fn strip_compiler_suffixes(mut symbol: &str) -> &str {
+    loop {
+        if let Some((stem, suffix)) = symbol.rsplit_once(".llvm.")
+            && !stem.is_empty()
+            && !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            symbol = stem;
+            continue;
+        }
+        if let Some(stem) = strip_tagged_clone_suffix(symbol) {
+            symbol = stem;
+            continue;
+        }
+        return symbol;
+    }
+}
+
+fn strip_tagged_clone_suffix(symbol: &str) -> Option<&str> {
+    if let Some(stem) = symbol
+        .strip_suffix(".cold")
+        .or_else(|| symbol.strip_suffix(".localalias"))
+        && !stem.is_empty()
+        && stem.strip_suffix(".L").is_none()
     {
-        stem
+        return Some(stem);
+    }
+    let (before_digits, digits) = symbol.rsplit_once('.')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (stem, tag) = before_digits.rsplit_once('.')?;
+    if !stem.is_empty()
+        && stem.strip_suffix(".L").is_none()
+        && matches!(
+            tag,
+            "part" | "isra" | "constprop" | "lto_priv" | "cold" | "localalias"
+        )
+    {
+        Some(stem)
     } else {
-        symbol
+        None
     }
 }
 
@@ -845,7 +1032,7 @@ fn is_allowed_panic_fmt(symbol: &str, demangled: Option<&str>) -> bool {
 
 /// Demangle Rust v0 (`_R...`) and legacy (`_ZN...E`) symbols into Rust path strings.
 pub(crate) fn demangle_rust_symbol(symbol: &str) -> Option<String> {
-    let symbol = strip_llvm_suffix(symbol);
+    let symbol = strip_compiler_suffixes(symbol);
     if symbol.starts_with("_ZN") {
         return demangle_legacy(symbol);
     }
@@ -948,8 +1135,17 @@ fn demangle_v0(symbol: &str) -> Option<String> {
     while pos < tail.len() && tail[pos].is_ascii_digit() {
         pos += 1;
     }
-    let (path, _end) = parse_v0_path(tail, pos, 0)?;
-    Some(path)
+    let mut steps = 0usize;
+    let (path, mut end) = parse_v0_path(tail, pos, 0, &mut steps)?;
+    if end < tail.len() && !matches!(tail[end], b'.' | b'$') {
+        let (_, after_crate) = parse_v0_path(tail, end, 0, &mut steps)?;
+        end = after_crate;
+    }
+    if end == tail.len() || matches!(tail.get(end), Some(b'.' | b'$')) {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 fn parse_v0_base62(tail: &[u8], mut pos: usize) -> Option<(usize, usize)> {
@@ -1018,17 +1214,28 @@ fn parse_v0_ident(tail: &[u8], pos: usize) -> Option<(&str, usize)> {
     parse_v0_undisambiguated_ident(tail, pos)
 }
 
-fn parse_v0_path(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
-    if depth >= MAX_DEMANGLE_DEPTH {
+fn tick_demangle_step(depth: usize, steps: &mut usize) -> Option<()> {
+    if depth >= MAX_DEMANGLE_DEPTH || *steps >= MAX_DEMANGLE_STEPS {
         return None;
     }
+    *steps += 1;
+    Some(())
+}
+
+fn parse_v0_path(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     match *tail.get(pos)? {
         b'B' => {
             let (target, next) = parse_v0_base62(tail, pos + 1)?;
             if target >= pos {
                 return None;
             }
-            let (resolved, _) = parse_v0_path(tail, target, depth + 1)?;
+            let (resolved, _) = parse_v0_path(tail, target, depth + 1, steps)?;
             Some((resolved, next))
         }
         b'C' => {
@@ -1037,20 +1244,20 @@ fn parse_v0_path(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
         }
         b'M' => {
             let impl_pos = skip_v0_disambiguator(tail, pos + 1)?;
-            let (_impl_path, type_pos) = parse_v0_path(tail, impl_pos, depth + 1)?;
-            let (ty, next) = parse_v0_type(tail, type_pos, depth + 1)?;
+            let (_impl_path, type_pos) = parse_v0_path(tail, impl_pos, depth + 1, steps)?;
+            let (ty, next) = parse_v0_type(tail, type_pos, depth + 1, steps)?;
             Some((format!("<{ty}>"), next))
         }
         b'X' => {
             let impl_pos = skip_v0_disambiguator(tail, pos + 1)?;
-            let (_impl_path, type_pos) = parse_v0_path(tail, impl_pos, depth + 1)?;
-            let (ty, trait_pos) = parse_v0_type(tail, type_pos, depth + 1)?;
-            let (trait_path, next) = parse_v0_path(tail, trait_pos, depth + 1)?;
+            let (_impl_path, type_pos) = parse_v0_path(tail, impl_pos, depth + 1, steps)?;
+            let (ty, trait_pos) = parse_v0_type(tail, type_pos, depth + 1, steps)?;
+            let (trait_path, next) = parse_v0_path(tail, trait_pos, depth + 1, steps)?;
             Some((format!("<{ty} as {trait_path}>"), next))
         }
         b'Y' => {
-            let (ty, trait_pos) = parse_v0_type(tail, pos + 1, depth + 1)?;
-            let (trait_path, next) = parse_v0_path(tail, trait_pos, depth + 1)?;
+            let (ty, trait_pos) = parse_v0_type(tail, pos + 1, depth + 1, steps)?;
+            let (trait_path, next) = parse_v0_path(tail, trait_pos, depth + 1, steps)?;
             Some((format!("<{ty} as {trait_path}>"), next))
         }
         b'N' => {
@@ -1058,7 +1265,7 @@ fn parse_v0_path(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
             if !ns.is_ascii_alphabetic() {
                 return None;
             }
-            let (parent, ident_pos) = parse_v0_path(tail, pos + 2, depth + 1)?;
+            let (parent, ident_pos) = parse_v0_path(tail, pos + 2, depth + 1, steps)?;
             let (ident, next) = parse_v0_ident(tail, ident_pos)?;
             let out = match ns {
                 b'C' => format!("{parent}::{{closure}}"),
@@ -1072,10 +1279,10 @@ fn parse_v0_path(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
             Some((out, next))
         }
         b'I' => {
-            let (base, mut cursor) = parse_v0_path(tail, pos + 1, depth + 1)?;
+            let (base, mut cursor) = parse_v0_path(tail, pos + 1, depth + 1, steps)?;
             let mut args = Vec::new();
             while tail.get(cursor) != Some(&b'E') {
-                let (arg, next) = parse_v0_generic_arg(tail, cursor, depth + 1)?;
+                let (arg, next) = parse_v0_generic_arg(tail, cursor, depth + 1, steps)?;
                 args.push(arg);
                 cursor = next;
             }
@@ -1090,36 +1297,42 @@ fn parse_v0_path(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
     }
 }
 
-fn parse_v0_generic_arg(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
-    if depth >= MAX_DEMANGLE_DEPTH {
-        return None;
-    }
+fn parse_v0_generic_arg(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     match *tail.get(pos)? {
         b'L' => {
             let (_, next) = parse_v0_base62(tail, pos + 1)?;
             Some(("'_".to_owned(), next))
         }
-        b'K' => parse_v0_const(tail, pos + 1, depth + 1),
-        _ => parse_v0_type(tail, pos, depth + 1),
+        b'K' => parse_v0_const(tail, pos + 1, depth + 1, steps),
+        _ => parse_v0_type(tail, pos, depth + 1, steps),
     }
 }
 
-fn parse_v0_const(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
-    if depth >= MAX_DEMANGLE_DEPTH {
-        return None;
-    }
+fn parse_v0_const(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     match *tail.get(pos)? {
         b'B' => {
             let (target, next) = parse_v0_base62(tail, pos + 1)?;
             if target >= pos {
                 return None;
             }
-            let (resolved, _) = parse_v0_const(tail, target, depth + 1)?;
+            let (resolved, _) = parse_v0_const(tail, target, depth + 1, steps)?;
             Some((resolved, next))
         }
         b'p' => Some(("_".to_owned(), pos + 1)),
         _ => {
-            let (_ty, mut cursor) = parse_v0_type(tail, pos, depth + 1)?;
+            let (_ty, mut cursor) = parse_v0_type(tail, pos, depth + 1, steps)?;
             if tail.get(cursor) == Some(&b'n') {
                 cursor += 1;
             }
@@ -1167,7 +1380,13 @@ fn parse_v0_basic_type(tag: u8) -> Option<&'static str> {
     }
 }
 
-fn parse_v0_fn_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
+fn parse_v0_fn_type(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     let mut cursor = pos + 1;
     if tail.get(cursor) == Some(&b'G') {
         let (_, next) = parse_v0_base62(tail, cursor + 1)?;
@@ -1187,15 +1406,21 @@ fn parse_v0_fn_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, us
     }
     let mut params = Vec::new();
     while tail.get(cursor) != Some(&b'E') {
-        let (param, next) = parse_v0_type(tail, cursor, depth + 1)?;
+        let (param, next) = parse_v0_type(tail, cursor, depth + 1, steps)?;
         params.push(param);
         cursor = next;
     }
-    let (ret, next) = parse_v0_type(tail, cursor + 1, depth + 1)?;
+    let (ret, next) = parse_v0_type(tail, cursor + 1, depth + 1, steps)?;
     Some((format!("fn({}) -> {ret}", params.join(", ")), next))
 }
 
-fn parse_v0_dyn_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
+fn parse_v0_dyn_type(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     let mut cursor = pos + 1;
     if tail.get(cursor) == Some(&b'G') {
         let (_, next) = parse_v0_base62(tail, cursor + 1)?;
@@ -1203,10 +1428,10 @@ fn parse_v0_dyn_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, u
     }
     let mut traits = Vec::new();
     while tail.get(cursor) != Some(&b'E') {
-        let (trait_path, mut next) = parse_v0_path(tail, cursor, depth + 1)?;
+        let (trait_path, mut next) = parse_v0_path(tail, cursor, depth + 1, steps)?;
         while tail.get(next) == Some(&b'p') {
             let (_, ty_pos) = parse_v0_undisambiguated_ident(tail, next + 1)?;
-            let (_, after_ty) = parse_v0_type(tail, ty_pos, depth + 1)?;
+            let (_, after_ty) = parse_v0_type(tail, ty_pos, depth + 1, steps)?;
             next = after_ty;
         }
         traits.push(trait_path);
@@ -1220,10 +1445,13 @@ fn parse_v0_dyn_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, u
     Some((format!("dyn {}", traits.join(" + ")), next))
 }
 
-fn parse_v0_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize)> {
-    if depth >= MAX_DEMANGLE_DEPTH {
-        return None;
-    }
+fn parse_v0_type(
+    tail: &[u8],
+    pos: usize,
+    depth: usize,
+    steps: &mut usize,
+) -> Option<(String, usize)> {
+    tick_demangle_step(depth, steps)?;
     let tag = *tail.get(pos)?;
     if let Some(basic) = parse_v0_basic_type(tag) {
         return Some((basic.to_owned(), pos + 1));
@@ -1235,23 +1463,23 @@ fn parse_v0_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
             if target >= pos {
                 return None;
             }
-            let (resolved, _) = parse_v0_type(tail, target, depth + 1)?;
+            let (resolved, _) = parse_v0_type(tail, target, depth + 1, steps)?;
             Some((resolved, next))
         }
         b'A' => {
-            let (elem, const_pos) = parse_v0_type(tail, pos + 1, depth + 1)?;
-            let (len, next) = parse_v0_const(tail, const_pos, depth + 1)?;
+            let (elem, const_pos) = parse_v0_type(tail, pos + 1, depth + 1, steps)?;
+            let (len, next) = parse_v0_const(tail, const_pos, depth + 1, steps)?;
             Some((format!("[{elem}; {len}]"), next))
         }
         b'S' => {
-            let (elem, next) = parse_v0_type(tail, pos + 1, depth + 1)?;
+            let (elem, next) = parse_v0_type(tail, pos + 1, depth + 1, steps)?;
             Some((format!("[{elem}]"), next))
         }
         b'T' => {
             let mut cursor = pos + 1;
             let mut elems = Vec::new();
             while tail.get(cursor) != Some(&b'E') {
-                let (elem, next) = parse_v0_type(tail, cursor, depth + 1)?;
+                let (elem, next) = parse_v0_type(tail, cursor, depth + 1, steps)?;
                 elems.push(elem);
                 cursor = next;
             }
@@ -1263,18 +1491,18 @@ fn parse_v0_type(tail: &[u8], pos: usize, depth: usize) -> Option<(String, usize
                 let (_, after_lt) = parse_v0_base62(tail, cursor + 1)?;
                 cursor = after_lt;
             }
-            let (inner, next) = parse_v0_type(tail, cursor, depth + 1)?;
+            let (inner, next) = parse_v0_type(tail, cursor, depth + 1, steps)?;
             let prefix = if tag == b'Q' { "&mut " } else { "&" };
             Some((format!("{prefix}{inner}"), next))
         }
         b'P' | b'O' => {
-            let (inner, next) = parse_v0_type(tail, pos + 1, depth + 1)?;
+            let (inner, next) = parse_v0_type(tail, pos + 1, depth + 1, steps)?;
             let prefix = if tag == b'O' { "*mut " } else { "*const " };
             Some((format!("{prefix}{inner}"), next))
         }
-        b'F' => parse_v0_fn_type(tail, pos, depth),
-        b'D' => parse_v0_dyn_type(tail, pos, depth),
-        _ => parse_v0_path(tail, pos, depth + 1),
+        b'F' => parse_v0_fn_type(tail, pos, depth, steps),
+        b'D' => parse_v0_dyn_type(tail, pos, depth, steps),
+        _ => parse_v0_path(tail, pos, depth + 1, steps),
     }
 }
 
@@ -1303,7 +1531,7 @@ fn parse_prefixed_ident(bytes: &[u8], pos: usize, skip_underscore: bool) -> Opti
 }
 
 fn is_forbidden_symbol(symbol: &str) -> bool {
-    let raw = strip_llvm_suffix(symbol);
+    let raw = strip_compiler_suffixes(symbol);
     let demangled = demangle_rust_symbol(raw);
 
     if is_allowed_panic_fmt(raw, demangled.as_deref()) {
@@ -1332,7 +1560,7 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
     }
 
     // Defense-in-depth for unrecognized or partial Rust manglings: scan leaf `<len>[_]<ident>`
-    // segments against C/leaf symbols if full demangling did not succeed.
+    // segments against C/leaf symbols and path hints if full demangling did not succeed.
     if demangled.is_none() && (raw.starts_with("_R") || raw.starts_with("_ZN")) {
         let mut pos = 0;
         let bytes = raw.as_bytes();
@@ -1344,7 +1572,10 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$')
             {
                 let decoded = unescape_legacy_dollars(ident);
-                if decoded.contains("{vtable") || is_forbidden_leaf(&decoded) {
+                if decoded.contains("{vtable")
+                    || decoded.contains("panicking")
+                    || is_forbidden_leaf(&decoded)
+                {
                     return true;
                 }
                 pos = next;
@@ -1370,27 +1601,26 @@ fn is_forbidden_demangled(demangled: &str) -> bool {
         return true;
     }
 
-    if let Some((_, tail)) = demangled.split_once("libm::math::")
-        && let Some(leaf) = tail.rsplit("::").next()
-    {
-        let leaf = leaf.split('<').next().unwrap_or(leaf);
-        if matches!(
-            leaf,
-            "sqrt"
-                | "sqrtf"
-                | "pow"
-                | "powf"
-                | "fmod"
-                | "fmodf"
-                | "sinf"
-                | "cosf"
-                | "tanf"
-                | "k_sinf"
-                | "k_cosf"
-                | "k_tanf"
-                | "RSQRT_TAB"
-        ) || leaf.starts_with("rem_pio2")
-        {
+    if let Some((_, tail)) = demangled.split_once("libm::math::") {
+        let head = tail.split('<').next().unwrap_or(tail);
+        if head.split("::").any(|segment| {
+            matches!(
+                segment,
+                "sqrt"
+                    | "sqrtf"
+                    | "pow"
+                    | "powf"
+                    | "fmod"
+                    | "fmodf"
+                    | "sinf"
+                    | "cosf"
+                    | "tanf"
+                    | "k_sinf"
+                    | "k_cosf"
+                    | "k_tanf"
+                    | "RSQRT_TAB"
+            ) || segment.starts_with("rem_pio2")
+        }) {
             return true;
         }
     }
@@ -1493,10 +1723,12 @@ fn is_forbidden_leaf(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::{
         IMAGE_OFFSET_MARKER_PREFIX, IMAGE_OFFSET_SECTION, R_ARM_ABS32, R_ARM_GOT_PREL,
-        R_ARM_GOTOFF32, audit_elf_bytes, audit_flat_image_elf_bytes, demangle_rust_symbol,
-        is_forbidden_symbol,
+        R_ARM_GOTOFF32, R_ARM_THM_MOVT_ABS, R_ARM_THM_MOVW_ABS_NC, audit_elf_bytes,
+        demangle_rust_symbol, is_forbidden_symbol,
     };
 
     #[derive(Clone, Copy)]
@@ -1504,6 +1736,7 @@ mod tests {
         name: &'a str,
         sh_type: u32,
         sh_flags: u32,
+        sh_addr: u32,
         sh_info: u32,
         sh_entsize: u32,
         link_symtab: bool,
@@ -1512,10 +1745,15 @@ mod tests {
 
     impl<'a> TestSection<'a> {
         const fn progbits(name: &'a str, sh_flags: u32, data: &'a [u8]) -> Self {
+            Self::alloc(name, sh_flags, 0, data)
+        }
+
+        const fn alloc(name: &'a str, sh_flags: u32, sh_addr: u32, data: &'a [u8]) -> Self {
             Self {
                 name,
                 sh_type: 1,
                 sh_flags,
+                sh_addr,
                 sh_info: 0,
                 sh_entsize: 0,
                 link_symtab: false,
@@ -1572,6 +1810,7 @@ mod tests {
             symtab_name,
             2,
             0,
+            0,
             sym_off,
             sym_size,
             symtab_idx + 1,
@@ -1582,7 +1821,17 @@ mod tests {
         let str_off = u32::try_from(image.len()).expect("strtab offset");
         image.extend_from_slice(&strtab);
         let str_size = u32::try_from(strtab.len()).expect("strtab size");
-        shdrs.push(encode_shdr(strtab_name, 3, 0, str_off, str_size, 0, 0, 0));
+        shdrs.push(encode_shdr(
+            strtab_name,
+            3,
+            0,
+            0,
+            str_off,
+            str_size,
+            0,
+            0,
+            0,
+        ));
     }
 
     fn build_arm_elf(
@@ -1640,6 +1889,7 @@ mod tests {
                 sh_names[index],
                 section.sh_type,
                 section.sh_flags,
+                section.sh_addr,
                 u32::try_from(offset).expect("offset"),
                 size,
                 sh_link,
@@ -1661,6 +1911,7 @@ mod tests {
         shdrs.push(encode_shdr(
             shstrtab_name,
             3,
+            0,
             0,
             shstr_off,
             u32::try_from(shstrtab.len()).expect("shstr len"),
@@ -1698,6 +1949,7 @@ mod tests {
         name: u32,
         sh_type: u32,
         sh_flags: u32,
+        sh_addr: u32,
         sh_offset: u32,
         sh_size: u32,
         sh_link: u32,
@@ -1708,6 +1960,7 @@ mod tests {
         buf[0..4].copy_from_slice(&name.to_le_bytes());
         buf[4..8].copy_from_slice(&sh_type.to_le_bytes());
         buf[8..12].copy_from_slice(&sh_flags.to_le_bytes());
+        buf[12..16].copy_from_slice(&sh_addr.to_le_bytes());
         buf[16..20].copy_from_slice(&sh_offset.to_le_bytes());
         buf[20..24].copy_from_slice(&sh_size.to_le_bytes());
         buf[24..28].copy_from_slice(&sh_link.to_le_bytes());
@@ -1718,9 +1971,9 @@ mod tests {
 
     fn valid_sections() -> [TestSection<'static>; 3] {
         [
-            TestSection::progbits(".program_ptr", 0x2, &[1, 2, 3, 4]),
-            TestSection::progbits(".init_fun", 0x6, &[5, 6, 7, 8]),
-            TestSection::progbits(".text", 0x6, &[9, 10, 11, 12]),
+            TestSection::alloc(".program_ptr", 0x2, 0x0, &[1, 2, 3, 4]),
+            TestSection::alloc(".init_fun", 0x6, 0x4, &[5, 6, 7, 8]),
+            TestSection::alloc(".text", 0x6, 0x8, &[9, 10, 11, 12]),
         ]
     }
 
@@ -1771,8 +2024,16 @@ mod tests {
             40,
             &valid_sections(),
             &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
                 ("_RNvNtCs2Y5aVkZPKTG_4core9panicking9panic_fmt", 8, 3, 2),
                 ("_RNvNtC4core9panicking9panic_fmt", 12, 3, 2),
+                (
+                    "_RNvNtC4core9panicking9panic_fmtCsbQ0wusAtIYn_26vesc_example_float_out_boy",
+                    14,
+                    3,
+                    2,
+                ),
                 (
                     "_RNvNtCs2Y5aVkZPKTG_4core9panicking9panic_fmt.llvm.123456",
                     16,
@@ -1799,7 +2060,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_loader_entrypoints_and_relocation_rules() {
+    fn validates_loader_entrypoints_sections_and_relocation_rules() {
         let mut ok_sections = valid_sections().to_vec();
         let debug_rel = encode_rel(&[(0, 1, R_ARM_ABS32)]);
         ok_sections.push(TestSection::progbits(".debug_frame", 0x0, &[0; 4]));
@@ -1807,6 +2068,7 @@ mod tests {
             name: ".rel.debug_frame",
             sh_type: 9,
             sh_flags: 0,
+            sh_addr: 0,
             sh_info: 4,
             sh_entsize: 8,
             link_symtab: true,
@@ -1818,7 +2080,7 @@ mod tests {
             &ok_sections,
             &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
-        audit_flat_image_elf_bytes(&valid, true, true).expect("valid loader + debug reloc");
+        audit_elf_bytes(&valid, true).expect("valid loader + debug reloc");
 
         // `init` at 0x8 instead of 0x4 fails entrypoint check.
         let bad_init = build_arm_elf(
@@ -1827,16 +2089,63 @@ mod tests {
             &valid_sections(),
             &[("prog_ptr", 0, 1, 1), ("init", 9, 2, 2)],
         );
-        assert!(audit_flat_image_elf_bytes(&bad_init, true, true).is_err());
+        assert!(audit_elf_bytes(&bad_init, true).is_err());
 
-        // Absolute relocation targeting `.rodata` (SHF_ALLOC) fails even with a non-standard reloc section name.
+        // `prog_ptr` placed in `SHN_ABS` (0xfff1) instead of `.program_ptr` must fail.
+        let abs_loader = build_arm_elf(
+            2,
+            40,
+            &valid_sections(),
+            &[("prog_ptr", 0, 0xfff1, 1), ("init", 5, 2, 2)],
+        );
+        assert!(audit_elf_bytes(&abs_loader, false).is_err());
+
+        // `.program_ptr` at non-zero `sh_addr` or `.init_fun` at wrong `sh_addr` must fail.
+        let bad_addr = build_arm_elf(
+            2,
+            40,
+            &[
+                TestSection::alloc(".program_ptr", 0x2, 0x10, &[1, 2, 3, 4]),
+                valid_sections()[1],
+                valid_sections()[2],
+            ],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
+        assert!(audit_elf_bytes(&bad_addr, false).is_err());
+
+        // Thumb-2 `R_ARM_THM_MOVW_ABS_NC` and `R_ARM_THM_MOVT_ABS` in `.text` must be rejected.
+        for r_type in [R_ARM_THM_MOVW_ABS_NC, R_ARM_THM_MOVT_ABS] {
+            let mut thm_sections = valid_sections().to_vec();
+            let text_rel = encode_rel(&[(0x8, 1, r_type)]);
+            thm_sections.push(TestSection {
+                name: ".rel.text",
+                sh_type: 9,
+                sh_flags: 0,
+                sh_addr: 0,
+                sh_info: 3,
+                sh_entsize: 8,
+                link_symtab: true,
+                data: &text_rel,
+            });
+            let bad_thm = build_arm_elf(
+                2,
+                40,
+                &thm_sections,
+                &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+            );
+            let err = audit_elf_bytes(&bad_thm, false).expect_err("thumb abs reloc");
+            assert!(err.contains("unsupported absolute relocation"));
+        }
+
+        // Absolute relocation targeting `.rodata` (SHF_ALLOC) fails even with a spoofed reloc section name.
         let mut abs_sections = valid_sections().to_vec();
-        let rodata_rel = encode_rel(&[(0, 1, R_ARM_ABS32)]);
-        abs_sections.push(TestSection::progbits(".rodata", 0x2, &[0; 4]));
+        let rodata_rel = encode_rel(&[(0x20, 1, R_ARM_ABS32)]);
+        abs_sections.push(TestSection::alloc(".rodata", 0x2, 0x20, &[0; 4]));
         abs_sections.push(TestSection {
             name: ".rel.debug_spoof",
             sh_type: 9,
             sh_flags: 0,
+            sh_addr: 0,
             sh_info: 4,
             sh_entsize: 8,
             link_symtab: true,
@@ -1848,7 +2157,7 @@ mod tests {
             &abs_sections,
             &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
-        let err = audit_flat_image_elf_bytes(&bad_abs, false, true).expect_err("alloc abs32");
+        let err = audit_elf_bytes(&bad_abs, false).expect_err("alloc abs32");
         assert!(err.contains("unsupported absolute relocation"));
     }
 
@@ -1861,22 +2170,23 @@ mod tests {
 
     #[test]
     fn validates_marked_got_via_section_and_alias_and_rejects_in_strict_mode() {
-        let callback_addr = 0x41u32;
+        let callback_addr = 0x9u32;
         let got_bytes = marked_got_bytes(callback_addr);
-        let text_rel = encode_rel(&[(0, 3, R_ARM_GOT_PREL)]);
-        let marker_rel = encode_rel(&[(0, 3, R_ARM_ABS32)]);
+        let text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL)]);
+        let marker_rel = encode_rel(&[(0x0, 3, R_ARM_ABS32)]);
 
         // Sections: 1=.program_ptr, 2=.init_fun, 3=.text, 4=.got, 5=.vescpkg.image_offsets, 6=.rel.text, 7=.rel.vescpkg.image_offsets
         let sections = [
             valid_sections()[0],
             valid_sections()[1],
             valid_sections()[2],
-            TestSection::progbits(".got", 0x3, &got_bytes),
+            TestSection::alloc(".got", 0x3, 0x28, &got_bytes),
             TestSection::progbits(IMAGE_OFFSET_SECTION, 0x0, &[0; 4]),
             TestSection {
                 name: ".rel.text",
                 sh_type: 9,
                 sh_flags: 0,
+                sh_addr: 0,
                 sh_info: 3,
                 sh_entsize: 8,
                 link_symtab: true,
@@ -1886,6 +2196,7 @@ mod tests {
                 name: ".rel.vescpkg.image_offsets",
                 sh_type: 9,
                 sh_flags: 0,
+                sh_addr: 0,
                 sh_info: 5,
                 sh_entsize: 8,
                 link_symtab: true,
@@ -1904,9 +2215,24 @@ mod tests {
             ],
         );
         // Passes when `audit_builtins = false` (marked GOT package), fails when `audit_builtins = true` (strict).
-        audit_flat_image_elf_bytes(&marked_via_section, false, true)
+        audit_elf_bytes(&marked_via_section, false)
             .expect("marked GOT passes normal package audit");
-        assert!(audit_flat_image_elf_bytes(&marked_via_section, true, true).is_err());
+        assert!(audit_elf_bytes(&marked_via_section, true).is_err());
+
+        // `.vescpkg.image_offsets` with `SHF_ALLOC` must fail.
+        let mut alloc_marker = sections;
+        alloc_marker[4] = TestSection::alloc(IMAGE_OFFSET_SECTION, 0x2, 0x40, &[0; 4]);
+        let bad_marker_sec = build_arm_elf(
+            2,
+            40,
+            &alloc_marker,
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("callback", callback_addr, 3, 2),
+            ],
+        );
+        assert!(audit_elf_bytes(&bad_marker_sec, false).is_err());
 
         // Also allowed via `__vescpkg_image_offset_callback` symbol alias without marker reloc.
         let marker_name = format!("{IMAGE_OFFSET_MARKER_PREFIX}callback");
@@ -1917,11 +2243,12 @@ mod tests {
                 valid_sections()[0],
                 valid_sections()[1],
                 valid_sections()[2],
-                TestSection::progbits(".got", 0x3, &got_bytes),
+                TestSection::alloc(".got", 0x3, 0x28, &got_bytes),
                 TestSection {
                     name: ".rel.text",
                     sh_type: 9,
                     sh_flags: 0,
+                    sh_addr: 0,
                     sh_info: 3,
                     sh_entsize: 8,
                     link_symtab: true,
@@ -1935,15 +2262,14 @@ mod tests {
                 (&marker_name, callback_addr, 3, 0),
             ],
         );
-        audit_flat_image_elf_bytes(&marked_via_alias, false, true)
-            .expect("marked alias GOT passes");
+        audit_elf_bytes(&marked_via_alias, false).expect("marked alias GOT passes");
     }
 
     #[test]
-    fn rejects_unmarked_and_unsupported_got_relocations() {
-        let callback_addr = 0x41u32;
+    fn rejects_unmarked_duplicate_name_and_unsupported_got_relocations() {
+        let callback_addr = 0x9u32;
         let got_bytes = marked_got_bytes(callback_addr);
-        let text_rel = encode_rel(&[(0, 3, R_ARM_GOT_PREL)]);
+        let text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL)]);
         let marker_name = format!("{IMAGE_OFFSET_MARKER_PREFIX}callback");
 
         // Unmarked callback fails.
@@ -1954,11 +2280,12 @@ mod tests {
                 valid_sections()[0],
                 valid_sections()[1],
                 valid_sections()[2],
-                TestSection::progbits(".got", 0x3, &got_bytes),
+                TestSection::alloc(".got", 0x3, 0x28, &got_bytes),
                 TestSection {
                     name: ".rel.text",
                     sh_type: 9,
                     sh_flags: 0,
+                    sh_addr: 0,
                     sh_info: 3,
                     sh_entsize: 8,
                     link_symtab: true,
@@ -1971,11 +2298,42 @@ mod tests {
                 ("callback", callback_addr, 3, 2),
             ],
         );
-        let err = audit_flat_image_elf_bytes(&unmarked, false, true).expect_err("unmarked got");
+        let err = audit_elf_bytes(&unmarked, false).expect_err("unmarked got");
         assert!(err.contains("unmarked image-offset symbol"));
 
+        // Marking local symbol #3 (`callback` @ 0x9) must NOT authorize same-named symbol #4 (`callback` @ 0xb).
+        let text_rel_unmarked_dup = encode_rel(&[(0x8, 4, R_ARM_GOT_PREL)]);
+        let dup_name = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                valid_sections()[2],
+                TestSection::alloc(".got", 0x3, 0x28, &marked_got_bytes(0xb)),
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &text_rel_unmarked_dup,
+                },
+            ],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("callback", callback_addr, 3, 2),
+                ("callback", 0xb, 3, 2),
+                (&marker_name, callback_addr, 3, 0),
+            ],
+        );
+        assert!(audit_elf_bytes(&dup_name, false).is_err());
+
         // Non-GOT_PREL relocation (`R_ARM_GOTOFF32`) fails.
-        let bad_got_rel = encode_rel(&[(0, 3, R_ARM_GOTOFF32)]);
+        let bad_got_rel = encode_rel(&[(0x8, 3, R_ARM_GOTOFF32)]);
         let unsupported_got = build_arm_elf(
             2,
             40,
@@ -1987,6 +2345,7 @@ mod tests {
                     name: ".rel.text",
                     sh_type: 9,
                     sh_flags: 0,
+                    sh_addr: 0,
                     sh_info: 3,
                     sh_entsize: 8,
                     link_symtab: true,
@@ -2000,27 +2359,27 @@ mod tests {
                 (&marker_name, callback_addr, 3, 0),
             ],
         );
-        let err = audit_flat_image_elf_bytes(&unsupported_got, false, true)
-            .expect_err("unsupported GOT reloc");
+        let err = audit_elf_bytes(&unsupported_got, false).expect_err("unsupported GOT reloc");
         assert!(err.contains("unsupported GOT relocation"));
     }
 
     #[test]
     fn rejects_forged_and_duplicate_got_sections() {
-        let callback_addr = 0x41u32;
+        let callback_addr = 0x9u32;
         let got_bytes = marked_got_bytes(callback_addr);
-        let text_rel = encode_rel(&[(0, 3, R_ARM_GOT_PREL)]);
-        let marker_rel = encode_rel(&[(0, 3, R_ARM_ABS32)]);
+        let text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL)]);
+        let marker_rel = encode_rel(&[(0x0, 3, R_ARM_ABS32)]);
         let base_sections = [
             valid_sections()[0],
             valid_sections()[1],
             valid_sections()[2],
-            TestSection::progbits(".got", 0x3, &got_bytes),
+            TestSection::alloc(".got", 0x3, 0x28, &got_bytes),
             TestSection::progbits(IMAGE_OFFSET_SECTION, 0x0, &[0; 4]),
             TestSection {
                 name: ".rel.text",
                 sh_type: 9,
                 sh_flags: 0,
+                sh_addr: 0,
                 sh_info: 3,
                 sh_entsize: 8,
                 link_symtab: true,
@@ -2030,6 +2389,7 @@ mod tests {
                 name: ".rel.vescpkg.image_offsets",
                 sh_type: 9,
                 sh_flags: 0,
+                sh_addr: 0,
                 sh_info: 5,
                 sh_entsize: 8,
                 link_symtab: true,
@@ -2047,7 +2407,7 @@ mod tests {
                 base_sections[0],
                 base_sections[1],
                 base_sections[2],
-                TestSection::progbits(".got", 0x3, &forged_got),
+                TestSection::alloc(".got", 0x3, 0x28, &forged_got),
                 base_sections[4],
                 base_sections[5],
                 base_sections[6],
@@ -2058,7 +2418,7 @@ mod tests {
                 ("callback", callback_addr, 3, 2),
             ],
         );
-        assert!(audit_flat_image_elf_bytes(&forged, false, true).is_err());
+        assert!(audit_elf_bytes(&forged, false).is_err());
 
         // Duplicate `.got` section fails.
         let dup_got = build_arm_elf(
@@ -2069,7 +2429,7 @@ mod tests {
                 base_sections[1],
                 base_sections[2],
                 base_sections[3],
-                TestSection::progbits(".got", 0x3, &got_bytes),
+                TestSection::alloc(".got", 0x3, 0x40, &got_bytes),
                 base_sections[4],
                 base_sections[5],
                 base_sections[6],
@@ -2080,12 +2440,61 @@ mod tests {
                 ("callback", callback_addr, 3, 2),
             ],
         );
-        assert!(audit_flat_image_elf_bytes(&dup_got, false, true).is_err());
+        assert!(audit_elf_bytes(&dup_got, false).is_err());
+    }
+
+    #[test]
+    fn rejects_incomplete_got_for_distinct_targets() {
+        // Two distinct GOT targets must NOT pass if `.got` repeats the first target address twice.
+        let mut dup_entry_got = Vec::new();
+        dup_entry_got.extend_from_slice(&0x9u32.to_le_bytes());
+        dup_entry_got.extend_from_slice(&0x9u32.to_le_bytes());
+        dup_entry_got.extend_from_slice(&[0u8; 12]);
+        let two_text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL), (0x8, 4, R_ARM_GOT_PREL)]);
+        let two_marker_rel = encode_rel(&[(0x0, 3, R_ARM_ABS32), (0x4, 4, R_ARM_ABS32)]);
+        let incomplete_got = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                TestSection::alloc(".text", 0x6, 0x8, &[0; 12]),
+                TestSection::alloc(".got", 0x3, 0x28, &dup_entry_got),
+                TestSection::progbits(IMAGE_OFFSET_SECTION, 0x0, &[0; 8]),
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &two_text_rel,
+                },
+                TestSection {
+                    name: ".rel.vescpkg.image_offsets",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 5,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &two_marker_rel,
+                },
+            ],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("cb1", 0x9, 3, 2),
+                ("cb2", 0xd, 3, 2),
+            ],
+        );
+        assert!(audit_elf_bytes(&incomplete_got, false).is_err());
     }
 
     #[test]
     fn rejects_malformed_headers_local_only_symtabs_and_hidden_forbidden_symbols() {
-        // ELF with only `.L*` local labels must not pass the stripped-ELF guard.
+        // ELF with only `.L*` local labels (without real non-local definitions) fails.
         let local_only = build_arm_elf(2, 40, &valid_sections(), &[(".LBB0_1", 8, 3, 2)]);
         assert!(audit_elf_bytes(&local_only, true).is_err());
 
@@ -2094,7 +2503,11 @@ mod tests {
             2,
             40,
             &valid_sections(),
-            &[("foo", 8, 3, 2), ("__aeabi_dadd", 0, 3, 3)],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("__aeabi_dadd", 0, 3, 3),
+            ],
         );
         assert!(audit_elf_bytes(&section_hidden, true).is_err());
 
@@ -2103,19 +2516,33 @@ mod tests {
             2,
             40,
             &valid_sections(),
-            &[("foo", 8, 3, 2), (".L__aeabi_dadd", 0, 3, 2)],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                (".L__aeabi_dadd", 0, 3, 2),
+            ],
         );
         assert!(audit_elf_bytes(&dotl_hidden, true).is_err());
 
         // Malformed program header table past EOF must fail.
-        let mut bad_phdr = build_arm_elf(2, 40, &valid_sections(), &[("foo", 8, 3, 2)]);
+        let mut bad_phdr = build_arm_elf(
+            2,
+            40,
+            &valid_sections(),
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
         bad_phdr[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff = 52
         bad_phdr[42..44].copy_from_slice(&32u16.to_le_bytes()); // e_phentsize = 32
         bad_phdr[44..46].copy_from_slice(&999u16.to_le_bytes()); // e_phnum = 999
         assert!(audit_elf_bytes(&bad_phdr, false).is_err());
 
         // Non-null section header 0 fails (prevents hiding symbols at shndx 0).
-        let mut bad_sh0 = build_arm_elf(2, 40, &valid_sections(), &[("foo", 8, 3, 2)]);
+        let mut bad_sh0 = build_arm_elf(
+            2,
+            40,
+            &valid_sections(),
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
         let shoff =
             u32::from_le_bytes([bad_sh0[32], bad_sh0[33], bad_sh0[34], bad_sh0[35]]) as usize;
         bad_sh0[shoff + 4..shoff + 8].copy_from_slice(&1u32.to_le_bytes());
@@ -2124,10 +2551,20 @@ mod tests {
 
     #[test]
     fn rejects_non_executable_wrong_machine_and_stripped_elfs() {
-        let shared = build_arm_elf(3, 40, &valid_sections(), &[("foo", 8, 3, 2)]);
+        let shared = build_arm_elf(
+            3,
+            40,
+            &valid_sections(),
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
         assert!(audit_elf_bytes(&shared, true).is_err());
 
-        let x86 = build_arm_elf(2, 62, &valid_sections(), &[("foo", 8, 3, 2)]);
+        let x86 = build_arm_elf(
+            2,
+            62,
+            &valid_sections(),
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
         assert!(audit_elf_bytes(&x86, true).is_err());
 
         let stripped = build_arm_elf(2, 40, &valid_sections(), &[]);
@@ -2146,6 +2583,7 @@ mod tests {
                     name: ".program_ptr",
                     sh_type: 8,
                     sh_flags: 0x2,
+                    sh_addr: 0,
                     sh_info: 0,
                     sh_entsize: 0,
                     link_symtab: false,
@@ -2154,7 +2592,7 @@ mod tests {
                 valid_sections()[1],
                 valid_sections()[2],
             ],
-            &[("foo", 8, 3, 2)],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
         assert!(audit_elf_bytes(&nobits_loader, true).is_err());
 
@@ -2165,9 +2603,9 @@ mod tests {
                 valid_sections()[0],
                 valid_sections()[1],
                 valid_sections()[2],
-                TestSection::progbits(".sdata", 0x3, &[0, 0, 0, 0]),
+                TestSection::alloc(".sdata", 0x3, 0x20, &[0, 0, 0, 0]),
             ],
-            &[("foo", 8, 3, 2)],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
         assert!(audit_elf_bytes(&writable_sdata, true).is_err());
 
@@ -2181,13 +2619,14 @@ mod tests {
                     name: ".text",
                     sh_type: 0x7000_0001,
                     sh_flags: 0x2,
+                    sh_addr: 0x8,
                     sh_info: 0,
                     sh_entsize: 0,
                     link_symtab: false,
                     data: &[1, 2, 3, 4],
                 },
             ],
-            &[("foo", 8, 3, 2)],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
         assert!(audit_elf_bytes(&exidx_named_text, true).is_err());
 
@@ -2198,9 +2637,9 @@ mod tests {
                 valid_sections()[0],
                 valid_sections()[1],
                 valid_sections()[2],
-                TestSection::progbits(".eh_frame_hdr", 0x2, &[1, 2, 3, 4]),
+                TestSection::alloc(".eh_frame_hdr", 0x2, 0x20, &[1, 2, 3, 4]),
             ],
-            &[("foo", 8, 3, 2)],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
         assert!(audit_elf_bytes(&eh_frame_hdr, true).is_err());
 
@@ -2211,9 +2650,9 @@ mod tests {
                 valid_sections()[0],
                 valid_sections()[1],
                 valid_sections()[2],
-                TestSection::progbits("x (0)\n    Size: 0\n  }\n]\n", 0x3, &[0u8; 64]),
+                TestSection::alloc("x (0)\n    Size: 0\n  }\n]\n", 0x3, 0x20, &[0u8; 64]),
             ],
-            &[("foo", 8, 3, 2)],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
         );
         assert!(audit_elf_bytes(&newline_writable, true).is_err());
     }
@@ -2240,6 +2679,10 @@ mod tests {
             "__umoddi3",
             "__aeabi_ldivmod.llvm.1234",
             "__divdf3.llvm.1234",
+            "__aeabi_f2d.part.0",
+            "__divdi3.isra.0",
+            "memmove.cold",
+            "sqrtf.part.0",
             "memmove",
             "__aeabi_memmove4",
             "u64_div_rem",
@@ -2252,8 +2695,10 @@ mod tests {
             "_Unwind_Resume",
             "_RNvNtCs1234_4core9panicking18panic_bounds_check",
             "_RNvNtC4core9panicking18panic_bounds_check",
+            "_RNvNtC4core9panicking9panic_fmt_extra",
             "_RNvNtCs1234_5alloc9panicking5panic",
-            "_ZN4core9panicking18panic_bounds_check17h0123456789abcdefE",
+            "_ZN4core9panicking18panic_bounds_check17h0123456789abcdefE.cold",
+            "_ZN4core3fmt5write17h0123456789abcdefE.part.0",
             "_RNvNtCs1234_4core3fmt5write",
             "_RNvNtC4core3fmt5write",
             "_RNvXs_NtNtCs2Y5aVkZPKTG_4core3str5errorNtB4_9Utf8ErrorNtNtB8_3fmt7Display3fmt",
@@ -2263,6 +2708,8 @@ mod tests {
             "_RNvINtNtCs1234_10vescpkg_rs4math3FoojE3pow",
             "_ZN10vescpkg_rs4math3pow17h0123456789abcdefE",
             "_RNvNtNtCs1234_4libm4math4sinf4sinf",
+            "_RNvNtNtCs1234_4libm4math7generic4sqrtINtNtC4core3num3FooE",
+            "_RNvNCNtNtNtCs1234_4libm4math4powf4powfs0_0",
             "_RNvNtCs1234_4libm4math9rem_pio2f",
             "_RNvNtCs1234_4libm4math14rem_pio2_large",
             "_RNvNtCs1234_17compiler_builtins3mem7memmove",
@@ -2290,5 +2737,38 @@ mod tests {
                 "expected `{allowed}` to be allowed"
             );
         }
+    }
+
+    #[test]
+    fn demangle_backreference_dag_respects_step_budget() {
+        // Exponential v0 backreference DAGs must terminate safely under the step budget.
+        let encode_b62_off = |offset: usize| -> String {
+            let mut val = offset - 1;
+            let mut chars = Vec::new();
+            loop {
+                let d = u8::try_from(val % 62).expect("digit < 62");
+                let ch = match d {
+                    0..=9 => b'0' + d,
+                    10..=35 => b'a' + (d - 10),
+                    _ => b'A' + (d - 36),
+                };
+                chars.push(char::from(ch));
+                val /= 62;
+                if val == 0 {
+                    break;
+                }
+            }
+            chars.into_iter().rev().collect()
+        };
+        let mut dag = String::from("_RIC4coreu");
+        let mut prev_pos = 7usize;
+        for _ in 0..16 {
+            let b62 = encode_b62_off(prev_pos);
+            let next_pos = dag.len() - 2;
+            let _ = write!(dag, "TB{b62}_B{b62}_E");
+            prev_pos = next_pos;
+        }
+        dag.push('E');
+        assert!(demangle_rust_symbol(&dag).is_none());
     }
 }

@@ -101,7 +101,7 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
     let artifacts = cargo_build(root, options, &package)?;
-    crate::elf_audit::audit_flat_image_elf_path(&artifacts.elf, package.audit_builtins, true)?;
+    crate::elf_audit::audit_elf_path(&artifacts.elf, package.audit_builtins)?;
     validate_native_stack(&artifacts.elf)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
