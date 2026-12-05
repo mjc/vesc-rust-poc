@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CDPATH
 
 # Audit the release ARM Float Out Boy ELF as an elf32-littlearm executable
 # with required non-writable loader sections, zero writable/unwind sections,
@@ -180,15 +181,15 @@ tmp_root="${TMPDIR:-/tmp}"
 tmp_root="${tmp_root%/}"
 case "$tmp_root" in
   "") tmp_prefix="/fob-elf-audit.XXXXXX" ;;
-  -*|@*) tmp_prefix="./${tmp_root}/fob-elf-audit.XXXXXX" ;;
-  *) tmp_prefix="${tmp_root}/fob-elf-audit.XXXXXX" ;;
+  /*) tmp_prefix="${tmp_root}/fob-elf-audit.XXXXXX" ;;
+  *) tmp_prefix="./${tmp_root}/fob-elf-audit.XXXXXX" ;;
 esac
 work_dir=$(mktemp -d "$tmp_prefix")
 trap 'rm -rf -- "$work_dir"' EXIT
 audit_bin="$work_dir/audit.elf"
 cp -- "$bin" "$audit_bin"
 
-file_headers=$(cd "$work_dir" && "$llvm_readobj" --file-headers audit.elf)
+file_headers=$(CDPATH= cd -- "$work_dir" && "$llvm_readobj" --file-headers audit.elf)
 if ! expected_shcount=$(LC_ALL=C awk '
   seen_hdr_close > 0 {
     if ($0 ~ /[^[:space:]]/) bad = 1
@@ -241,7 +242,7 @@ if ! expected_shcount=$(LC_ALL=C awk '
   exit 1
 fi
 
-sections_report=$(cd "$work_dir" && "$llvm_readobj" --sections audit.elf)
+sections_report=$(CDPATH= cd -- "$work_dir" && "$llvm_readobj" --sections audit.elf)
 section_errors=$(LC_ALL=C awk -v expected_sections="$expected_shcount" '
   function reset_sec() {
     in_sec = 0; idx = -1; name = ""; sec_type = ""; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
