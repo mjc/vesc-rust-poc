@@ -86,9 +86,12 @@ pub(crate) struct LoopState {
 }
 
 impl LoopState {
-    /// Reset transient PID state like upstream `pid_init`.
+    /// Reset transient PID, booster, and filtered balance-current state like upstream
+    /// `pid_reset`, `booster_reset`, and `ema_reset(&d->balance_current, 0.0f)`.
     pub(crate) fn reset_pid(&mut self) {
         self.pid = PidState::default();
+        self.balance_current = MotorCurrent::new(vescpkg_rs::prelude::Current::ZERO);
+        self.booster_torque = MotorTorque::ZERO;
     }
 }
 

@@ -32,7 +32,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
         firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(20_000),
+        TimestampTicks::from_ticks(5_000),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -66,10 +66,11 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
 }
 
 #[test]
-fn shared_motor_control_seeds_idle_brake_timer_on_activation() {
+fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_parking_brake() {
     let firmware = FirmwareTest::new();
     let mut control = MotorControl::default();
 
+    // Stationary > 1 s since default timer epoch: parking-brake entry must NOT reset the expired timer.
     assert!(control.apply(
         firmware.motor(),
         MotorControlRunState::Idle,
@@ -79,9 +80,20 @@ fn shared_motor_control_seeds_idle_brake_timer_on_activation() {
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
     assert_eq!(firmware.keep_alive_count(), 1);
+    assert_eq!(firmware.current_command_count(), 1);
+    assert_eq!(firmware.duty_command_count(), 0);
+    assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+
+    // Moving at 15 ERPM (> 10 ERPM threshold) refreshes the brake timer and engages duty-0 hold.
+    assert!(control.apply(
+        firmware.motor(),
+        MotorControlRunState::Idle,
+        Rpm::from_revolutions_per_minute(15.0),
+        TimestampTicks::from_ticks(20_100),
+        ParkingBrakeMode::IDLE,
+        MotorCurrent::new(Current::from_amps(50.0)),
+    ));
     assert_eq!(firmware.duty_command_count(), 1);
-    assert_eq!(firmware.current_command_count(), 0);
-    assert_eq!(firmware.brake_current_command_count(), 0);
 }
 
 #[test]

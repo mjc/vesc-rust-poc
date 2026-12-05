@@ -797,6 +797,14 @@ impl FloatOutBoyPackageState {
                 self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             };
             self.request_motor_current(requested_current);
+        } else if ride_state.run_state() == FloatOutBoyRunState::Ready
+            && let Some(current) = self.remote_control.request_ready_current(
+                self.all_data_payloads.vehicle_speed().speed(),
+                sample.period().duration(),
+                self.motor_torque_constant(),
+            )
+        {
+            self.request_motor_current(current);
         }
 
         self.all_data_payloads.update_imu_fields(

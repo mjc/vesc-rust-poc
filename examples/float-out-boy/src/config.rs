@@ -123,8 +123,10 @@ impl FloatOutBoyConfigImage {
         NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 97, scale: 100.0;
         INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => input_tilt_angle_limit -> AngleDegrees, offset: 100, scale: 100.0;
         HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => high_voltage_pushback_angle -> AngleDegrees, offset: 71, scale: 100.0;
+        HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => high_voltage_pushback_speed -> AngularVelocity, offset: 73, scale: 100.0;
         HIGH_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => high_voltage_threshold -> Voltage, offset: 75, scale: 100.0;
         LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => low_voltage_pushback_angle -> AngleDegrees, offset: 77, scale: 100.0;
+        LOW_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => low_voltage_pushback_speed -> AngularVelocity, offset: 79, scale: 100.0;
         LOW_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => low_voltage_threshold -> Voltage, offset: 81, scale: 100.0;
         BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 248;
         LEDS_ON_FIELD: CustomConfigFlagField => leds_enabled -> bool, offset: 180;

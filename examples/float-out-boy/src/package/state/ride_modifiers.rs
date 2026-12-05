@@ -558,7 +558,7 @@ impl RideModifierState {
         let filter = config.atr_filter(winddown_time_constant);
         self.atr.angle.configure(filter, frequency);
         let off_speed = AngularVelocity::from_degrees_per_second(
-            filter.on_speed_up.as_degrees_per_second()
+            filter.off_speed_up.as_degrees_per_second()
                 / config.brake_tilt_lingering().value().max(1.0),
         );
         self.brake

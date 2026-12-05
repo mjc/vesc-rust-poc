@@ -695,8 +695,6 @@ fn directional_angle(angle: AngleDegrees, motor_erpm: Rpm) -> AngleDegrees {
 
 enum ProtectiveTarget {
     Hold,
-    Zero,
-    Fixed(AngleDegrees),
     SlewToward {
         target: AngleDegrees,
         step: AngleDegrees,
@@ -711,22 +709,29 @@ struct ProtectiveDecision {
 }
 
 impl ProtectiveDecision {
-    fn fixed_pushback(
+    fn slew_pushback(
         adjustment: FloatOutBoySetpointAdjustment,
-        angle: Option<AngleDegrees>,
-        inactive_target: ProtectiveTarget,
+        target_angle: Option<AngleDegrees>,
+        active_step: AngleDegrees,
+        return_step: AngleDegrees,
         motor_erpm: Rpm,
         beep_reason: FloatOutBoyBeepReason,
         beeper_alert: FloatOutBoyBeeperAlert,
     ) -> Self {
         Self {
-            adjustment: Some(match angle {
+            adjustment: Some(match target_angle {
                 Some(_) => adjustment,
                 None => FloatOutBoySetpointAdjustment::None,
             }),
-            target: match angle {
-                Some(degrees) => ProtectiveTarget::Fixed(directional_angle(degrees, motor_erpm)),
-                None => inactive_target,
+            target: match target_angle {
+                Some(degrees) => ProtectiveTarget::SlewToward {
+                    target: directional_angle(degrees, motor_erpm),
+                    step: active_step,
+                },
+                None => ProtectiveTarget::SlewToward {
+                    target: AngleDegrees::ZERO,
+                    step: return_step,
+                },
             },
             beep_reason: Some(beep_reason),
             beeper_alert: Some(beeper_alert),
@@ -746,7 +751,17 @@ fn select_voltage_or_temp_decision(
     signals: &ProtectionSignals,
     system_time_ticks: TimestampTicks,
     duty: f32,
+    elapsed: VescSeconds,
 ) -> Option<ProtectiveDecision> {
+    let hv_step = vescpkg_rs::angle_step(
+        state.serialized_config.high_voltage_pushback_speed(),
+        elapsed,
+    );
+    let lv_step = vescpkg_rs::angle_step(
+        state.serialized_config.low_voltage_pushback_speed(),
+        elapsed,
+    );
+    let return_step = state.runtime_tiltback_return_step_elapsed(elapsed);
     if duty > 0.05
         && (signals.battery_voltage > signals.high_voltage_threshold
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
@@ -761,40 +776,44 @@ fn select_voltage_or_temp_decision(
             .older_than(system_time_ticks, VescSeconds::from_seconds(0.5))
             || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackHighVoltage,
             tiltback.then(|| state.serialized_config.high_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             beep_reason,
             FloatOutBoyBeeperAlert::Short(3),
         ));
     }
     if signals.has_bms_fault(BmsFaults::CONNECTION) {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackError,
             Some(state.serialized_config.high_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             FloatOutBoyBeepReason::BmsConnection,
             FloatOutBoyBeeperAlert::Long(3),
         ));
     }
     if let Some((reason, tiltback)) = signals.motor_temperature_warning {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackTemperature,
             tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             reason,
             FloatOutBoyBeeperAlert::Long(3),
         ));
     }
     if let Some(reason) = signals.bms_temperature_reason {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackTemperature,
             Some(state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             reason,
             FloatOutBoyBeeperAlert::Long(3),
@@ -819,10 +838,11 @@ fn select_voltage_or_temp_decision(
             || motor_current < Current::from_amps(5.0)
             || exceeds_low_voltage_sag_ratio(voltage_delta, motor_current)
             || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackLowVoltage,
             tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Zero,
+            lv_step,
+            return_step,
             phase.motor_erpm,
             beep_reason,
             FloatOutBoyBeeperAlert::Short(3),
@@ -853,7 +873,7 @@ fn select_protective_setpoint(
         };
     }
     if let Some(decision) =
-        select_voltage_or_temp_decision(state, phase, signals, system_time_ticks, duty)
+        select_voltage_or_temp_decision(state, phase, signals, system_time_ticks, duty, elapsed)
     {
         return decision;
     }
@@ -921,8 +941,6 @@ fn apply_protective_setpoint(
     }
     match decision.target {
         ProtectiveTarget::Hold => {}
-        ProtectiveTarget::Zero => *board_setpoint = AngleDegrees::ZERO,
-        ProtectiveTarget::Fixed(angle) => *board_setpoint = angle,
         ProtectiveTarget::SlewToward { target, step } => {
             *board_setpoint = vescpkg_rs::slew_toward(*board_setpoint, target, step);
         }
@@ -1057,7 +1075,8 @@ fn advance_running_control(
         }
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
-        board_setpoint = AngleDegrees::ZERO;
+        let step = state.runtime_tiltback_return_step_elapsed(elapsed);
+        board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
     }
     state.runtime_board_setpoint = board_setpoint;
     let remote_setpoint = state.remote_control.update_input_tilt_elapsed(
@@ -1138,16 +1157,6 @@ pub(super) fn refresh(
         update_trail_control(state, imu, &phase, elapsed, above_duty_limit);
     } else {
         reset_trail_runtime_state(state);
-        if phase.run_state == FloatOutBoyRunState::Ready
-            && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
-            && let Some(current) = state.remote_control.request_ready_current(
-                state.all_data_payloads.vehicle_speed().speed(),
-                elapsed,
-                state.motor_torque_constant(),
-            )
-        {
-            state.request_motor_current(current);
-        }
     }
 
     if let Some((reason, alert)) = refresh_ready_alert(

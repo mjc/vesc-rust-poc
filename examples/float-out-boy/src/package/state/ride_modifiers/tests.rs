@@ -855,3 +855,47 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     }
     assert!(state.turn.angle.value() < active_turn);
 }
+
+#[test]
+fn brake_tilt_release_rate_uses_atr_off_speed_limit() {
+    let mut config = FloatOutBoyConfigImage::defaults();
+    let mut editor = config.editor();
+    assert!(editor.set(
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD,
+        PidScale::new(5.0)
+    ));
+    assert!(editor.set(
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD,
+        PidScale::new(1.0)
+    ));
+    assert!(editor.set(
+        crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,
+        AngularVelocity::from_degrees_per_second(100.0)
+    ));
+    assert!(editor.set(
+        crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_OFF_SPEED_LIMIT_FIELD,
+        AngularVelocity::from_degrees_per_second(2.0)
+    ));
+
+    let mut state = RideModifierState::default();
+    configure_modifiers(&mut state, &config, VescSeconds::from_seconds(0.01));
+    state
+        .brake
+        .set_value_for_test(AngleDegrees::from_degrees(3.0));
+    let mut coasting = input();
+    coasting.balance_pitch = AngleDegrees::from_degrees(1.0);
+    for _ in 0..100 {
+        state.update_brake(
+            config.balance(),
+            coasting,
+            ModifierMotorState::from_input(coasting),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    // At 2 deg/s off-speed (not 100 deg/s on-speed), 1 s release cannot drop below 1 deg from 3 deg.
+    assert!(
+        state.brake.value() >= AngleDegrees::from_degrees(0.9),
+        "brake released too fast using on_speed_limit: {:?}",
+        state.brake.value()
+    );
+}
