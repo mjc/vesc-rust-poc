@@ -176,15 +176,23 @@ for tool in "$llvm_readobj" "$llvm_nm"; do
   fi
 done
 
-file_headers=$("$llvm_readobj" --file-headers "$bin")
-if ! printf '%s\n' "$file_headers" | grep -qF 'Format: elf32-littlearm' \
-  || ! printf '%s\n' "$file_headers" | grep -qF 'Type: Executable (0x2)' \
-  || ! printf '%s\n' "$file_headers" | grep -qF 'Machine: EM_ARM (0x28)'; then
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/fob-elf-audit.XXXXXX")
+trap 'rm -rf -- "$work_dir"' EXIT
+audit_bin="$work_dir/audit.elf"
+cp -- "$bin" "$audit_bin"
+
+file_headers=$("$llvm_readobj" --file-headers "$audit_bin")
+if ! printf '%s\n' "$file_headers" | LC_ALL=C awk '
+  /^[[:space:]]*Format: elf32-littlearm[[:space:]]*$/ { seen_fmt++ }
+  /^[[:space:]]*Type: Executable \(0x2\)[[:space:]]*$/ { seen_type++ }
+  /^[[:space:]]*Machine: EM_ARM \(0x28\)[[:space:]]*$/ { seen_mach++ }
+  END { exit !(seen_fmt == 1 && seen_type == 1 && seen_mach == 1) }
+'; then
   printf 'fob-elf-audit: %s is not an elf32-littlearm EM_ARM executable\n' "$bin" >&2
   exit 1
 fi
 
-sections_report=$("$llvm_readobj" --sections "$bin")
+sections_report=$("$llvm_readobj" --sections "$audit_bin")
 section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
   function reset_sec() {
     in_sec = 0; name = ""; sec_type = ""; has_name = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
@@ -198,12 +206,14 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
       if (name == ".program_ptr") seen_program_ptr += 1
       if (name == ".init_fun") seen_init_fun += 1
       if (name == ".text") seen_text += 1
-      if (has_write || !has_alloc || (size + 0) <= 0) {
-        bad = bad "\n" name " size=" size " alloc=" has_alloc " write=" has_write
+      if (sec_type != "SHT_PROGBITS" || has_write || !has_alloc || (size + 0) <= 0) {
+        bad = bad "\n" name " type=" sec_type " size=" size " alloc=" has_alloc " write=" has_write
       }
-    } else if (has_write && (size + 0) > 0) {
+    }
+    if (has_write && (size + 0) > 0) {
       bad = bad "\nwritable section " name "=" size
-    } else if ((sec_type == "SHT_ARM_EXIDX" || name ~ /^\.(ARM\.exidx|ARM\.extab|eh_frame)(\.|$)/) && (size + 0) > 0) {
+    }
+    if ((sec_type == "SHT_ARM_EXIDX" || name ~ /^\.(ARM\.exidx|ARM\.extab|eh_frame)(\.|$)/) && (size + 0) > 0) {
       bad = bad "\nunwind section " name "=" size
     }
   }
@@ -212,8 +222,9 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
   !in_sec { next }
   /^[[:space:]]*Name:/ {
     has_name = 1
-    if ($2 ~ /^\(/) name = ""
-    else name = $2
+    name = $0
+    sub(/^[[:space:]]*Name:[[:space:]]*/, "", name)
+    sub(/[[:space:]]*\([0-9]+\)[[:space:]]*$/, "", name)
     next
   }
   /^[[:space:]]*Type:/ { sec_type = $2; next }
@@ -240,12 +251,9 @@ if [ -n "$section_errors" ]; then
   exit 1
 fi
 
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/fob-elf-audit.XXXXXX")
-trap 'rm -rf -- "$work_dir"' EXIT
-
-"$llvm_nm" --defined-only --format=just-symbols "$bin" \
+"$llvm_nm" --defined-only --format=just-symbols "$audit_bin" \
   | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/raw.all"
-"$llvm_nm" --defined-only --demangle --format=just-symbols "$bin" \
+"$llvm_nm" --defined-only --demangle --format=just-symbols "$audit_bin" \
   | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/demangled.all"
 
 if [ ! -s "$work_dir/raw.all" ]; then
@@ -281,6 +289,7 @@ forbidden_patterns=(
   '4core9panicking'
   'rust_begin_unwind'
   '__aeabi_unwind'
+  '(^|::)_Unwind_[[:alnum:]_]+'
 )
 forbidden_regex=$(IFS='|'; printf '%s' "${forbidden_patterns[*]}")
 
