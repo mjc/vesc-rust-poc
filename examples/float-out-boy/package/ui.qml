@@ -38,7 +38,7 @@ function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
-onTriggered:{state.pkgState=state.s_Disconnected;}}
+onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;}}
 Timer{running:true
 repeat:true
 interval:100
@@ -58,7 +58,7 @@ running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentInde
 repeat:true
 interval:100
 triggeredOnStart:true
-onTriggered:{state.refreshTrailSampleAge();commands.sendTrailTelemetry();if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}}}
+onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}}}
 QtObject{id:board
 function getId(){return VescIf.getLastBleAddr();}
 function getName(){var name=VescIf.getBleName(VescIf.getLastBleAddr());if(!name){return null;}
@@ -185,7 +185,7 @@ return(~crc)>>>0;}
 function sendGetTrailConfig(){vescCommands.sendCustomAppData(createData(2,c_GET_TRAIL_CONFIG).buffer);}
 function sendTrailTelemetry(){vescCommands.sendCustomAppData(createData(2,c_TRAIL_TELEMETRY).buffer);}
 function sendSetTrailConfig(modeIdx,shadowEval,gainsEnable,loadGain,thetaMaxDeg,observerTauS){if(!state.trailConfigRaw||state.trailConfigRaw.length!==148){state.trailConfigWriteStatus="Loading config first";sendGetTrailConfig();return;}
-var buf=new ArrayBuffer(150);var out=new Uint8Array(buf);out[0]=101;out[1]=c_SET_TRAIL_CONFIG;out.set(state.trailConfigRaw,2);var dv=new DataView(buf,2,148);dv.setUint8(6,clamp(Math.round(modeIdx),0,2));dv.setUint8(7,(shadowEval?0x01:0)|(gainsEnable?0x02:0));dv.setFloat32(32,clamp(observerTauS,0.01,2.0),true);dv.setFloat32(36,clamp(loadGain,0.0,10.0),true);dv.setFloat32(48,clamp(thetaMaxDeg,0.0,15.0),true);var crc=trailCrc32(out.subarray(2,146),144);dv.setUint32(144,crc,true);state.trailConfigPending=true;state.trailConfigWritePending=true;state.trailConfigWriteStatus="Applying...";vescCommands.sendCustomAppData(buf);}
+var buf=new ArrayBuffer(150);var out=new Uint8Array(buf);out[0]=101;out[1]=c_SET_TRAIL_CONFIG;out.set(state.trailConfigRaw,2);var dv=new DataView(buf,2,148);dv.setUint8(6,clamp(Math.round(modeIdx),0,2));dv.setUint8(7,(shadowEval?0x01:0)|(gainsEnable?0x02:0));dv.setFloat32(32,clamp(observerTauS,0.01,2.0),true);dv.setFloat32(36,clamp(loadGain,0.0,10.0),true);dv.setFloat32(48,clamp(thetaMaxDeg,0.0,15.0),true);var crc=trailCrc32(out.subarray(2,146),144);dv.setUint32(144,crc,true);state.trailConfigPending=true;state.trailConfigWritePending=true;state.trailConfigWriteSentMs=Date.now();state.trailConfigWriteStatus="Applying...";vescCommands.sendCustomAppData(buf);}
 function onValuesSetupReceived(values,mask){batteryBar.value=values.battery_level*100;odometer.value=values.odometer*0.001*vescConfig.imperialFactor;tachometer.value=values.tachometer_abs*0.001*vescConfig.imperialFactor;var speed=Math.abs(values.speed*3.6*vescConfig.imperialFactor);consumption.add(Math.max(Math.min(values.current_in*values.v_in/Math.max(speed,1e-6),60),-60));}
 function onCustomAppDataReceived(data){if(data.byteLength<2){return;}var dv=new DataView(data,0);var ind=0;var packageId=dv.getUint8(ind++);if(packageId!==101){return;}
 var msgtype=dv.getUint8(ind++);if(msgtype==c_INFO){ind+=1;var flags=dv.getUint8(ind++);ind+=47;state.ticksPerSecond=dv.getUint32(ind);ind+=4;var capabilities=dv.getUint32(ind);ind+=4;state.setCapabilities(capabilities);var extraFlags=dv.getUint8(ind++);state.commsState=state.comms_RTDataIDs;}else if(msgtype==c_LIGHTS_CONTROL){var values=dv.getUint8(ind++);lights.on=values&0b01;lights.headlightsOn=values&0b10;}else if(msgtype===c_ALERTS_LIST){alerts.receiveAlertsList(dv,ind);}else if(msgtype===c_REALTIME_DATA_INTERNAL){if(state.commsState!==state.comms_Initialized){return;}
@@ -469,10 +469,11 @@ readonly property int comms_Initialized:3
 property int commsState:comms_Info
 signal commsInitialized
 signal trailConfigSynced
-onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();commands.sendGetTrailConfig();}}
+onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
+property real trailConfigWriteSentMs:0
 property string trailConfigWriteStatus:"Not loaded"
 property var trailConfigRaw:null
 property int trailMode:0
@@ -500,10 +501,11 @@ property real trailICmdActive:0
 property real trailICmdShadow:0
 property bool trailShadowSampleValid:trailTelemetryValid&&trailTelemetryAgeMs<=1500&&trailIntervalSamples>0&&((((trailGateMask>>>0)&0x40)!==0)||(((trailLatchedGateMask>>>0)&0x40)!==0))
 function refreshTrailSampleAge(){if(trailLastTelemetryMs>0){trailTelemetryAgeMs=Math.max(0,Math.round(Date.now()-trailLastTelemetryMs));}}
+function expirePendingTrailWrite(){if(trailConfigWritePending&&trailConfigWriteSentMs>0&&(Date.now()-trailConfigWriteSentMs)>=3000){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailConfigWriteStatus="Write timed out";}}
 function receiveTrailConfig(dv,offset,ackStatus){if(dv.byteLength<offset+148){return;}
 if(trailConfigWritePending&&ackStatus===0){return;}
-var magic=dv.getUint32(offset,true);var ver=dv.getUint16(offset+4,true);if(magic!==0x314C5254||ver!==2){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteStatus="Incompatible config";return;}
-var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,148);var copy=new Uint8Array(148);copy.set(bytes);trailConfigRaw=copy;trailConfigLoaded=true;trailConfigPending=false;trailConfigWritePending=false;trailMode=dv.getUint8(offset+6);var flags=dv.getUint8(offset+7);trailShadowEval=!!(flags&0x01);trailGainsEnable=!!(flags&0x02);trailObserverTauS=dv.getFloat32(offset+32,true);trailLoadGain=dv.getFloat32(offset+36,true);trailThetaMaxDeg=dv.getFloat32(offset+48,true);if(ackStatus===1){trailConfigWriteStatus="Applied in RAM";}else if(ackStatus===2){trailConfigWriteStatus="Saved to EEPROM";}else if(ackStatus===3){trailConfigWriteStatus="RAM ok, EEPROM failed";}else if(ackStatus===4){trailConfigWriteStatus="Rejected";}else{trailConfigWriteStatus="Synced";}
+var magic=dv.getUint32(offset,true);var ver=dv.getUint16(offset+4,true);if(magic!==0x314C5254||ver!==2){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailConfigWriteStatus="Incompatible config";return;}
+var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,148);var copy=new Uint8Array(148);copy.set(bytes);trailConfigRaw=copy;trailConfigLoaded=true;trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailMode=dv.getUint8(offset+6);var flags=dv.getUint8(offset+7);trailShadowEval=!!(flags&0x01);trailGainsEnable=!!(flags&0x02);trailObserverTauS=dv.getFloat32(offset+32,true);trailLoadGain=dv.getFloat32(offset+36,true);trailThetaMaxDeg=dv.getFloat32(offset+48,true);if(ackStatus===1){trailConfigWriteStatus="Applied in RAM";}else if(ackStatus===2){trailConfigWriteStatus="Saved to EEPROM";}else if(ackStatus===3){trailConfigWriteStatus="RAM ok, EEPROM failed";}else if(ackStatus===4){trailConfigWriteStatus="Rejected";}else{trailConfigWriteStatus="Synced";}
 trailConfigSynced();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
@@ -2906,7 +2908,7 @@ value:trailPage.draftObserverTauS
 onMoved:{trailPage.draftObserverTauS=value;}}}
 RowLayout{width:parent.width-0.4*unit
 Button{text:"Read"
-onClicked:{commands.sendGetTrailConfig();}}
+onClicked:{state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
 Button{text:"Apply"
 enabled:!state.trailConfigPending
 onClicked:{commands.sendSetTrailConfig(trailPage.draftMode,trailPage.draftShadowEval,trailPage.draftGainsEnable,trailPage.draftLoadGain,trailPage.draftThetaMaxDeg,trailPage.draftObserverTauS);}}}

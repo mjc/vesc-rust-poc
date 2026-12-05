@@ -603,11 +603,6 @@ impl TrailCurrentAllocator {
             || input.dt_s <= 0.0
             || input.bounds.h_duty <= 0.0
             || input.bounds.h_temp <= 0.0;
-        let elec_dir_sign = if input.bounds.forward_electrical_polarity {
-            1.0
-        } else {
-            -1.0
-        };
         let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
             || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
         let stale_regen_blocked = self.prev_ff_motor_a * elec_dir_sign < 0.0
@@ -914,7 +909,7 @@ fn compute_batt_to_motor_caps(
     // stator copper losses exceed back-EMF generation across balancing torques; fade smoothly to
     // symmetric `motor_drive` authority instead of snapping to `0.0` at `b_mag == 1e-5`.
     let crossover_i = b_mag / a_quad;
-    let standstill_blend = 1.0 - smooth_alpha_window(crossover_i, 0.5, 2.0);
+    let standstill_blend = 1.0 - smooth_alpha_window(crossover_i, 0.1, 0.5);
     let motor_regen = if motor_regen_emf.is_finite() {
         motor_regen_emf + standstill_blend * (motor_drive - motor_regen_emf).max(0.0)
     } else {
@@ -1439,7 +1434,7 @@ mod tests {
             &HardwareHeadroomInput {
                 v_bus_v: 72.0,
                 battery_regen_max_a: 0.0,
-                omega_e_rad_s: 2.28,
+                omega_e_rad_s: 0.56,
                 foc_flux_linkage_wb: 0.025,
                 foc_motor_r_ohm: 0.03,
                 motor_current_max_a: 60.0,
@@ -1456,7 +1451,7 @@ mod tests {
             &HardwareHeadroomInput {
                 v_bus_v: 72.0,
                 battery_regen_max_a: 0.0,
-                omega_e_rad_s: 3.0,
+                omega_e_rad_s: 2.28,
                 foc_flux_linkage_wb: 0.025,
                 foc_motor_r_ohm: 0.03,
                 motor_current_max_a: 60.0,
