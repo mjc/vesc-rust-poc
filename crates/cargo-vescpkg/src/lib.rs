@@ -1,7 +1,7 @@
 //! Command-line tool for building, installing, and debugging Rust VESC packages.
 
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ struct FirmwareImuArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct FobLogArgs {
-    output: PathBuf,
+    output: Option<PathBuf>,
     #[arg(long, default_value = "100")]
     samples: NonZeroU16,
     #[arg(long, default_value = "100")]
@@ -250,44 +250,61 @@ fn run_fob_log(command: FobLogArgs) -> ExitCode {
         }
     };
 
-    let file = match std::fs::File::create(&command.output) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!(
-                "FOB log failed to create {}: {error}",
-                command.output.display()
-            );
-            return ExitCode::from(1);
-        }
-    };
-    let mut output = std::io::BufWriter::new(file);
-    if let Err(error) = write_fob_log_csv(&mut output, &report) {
-        eprintln!(
-            "FOB log failed to write {}: {error}",
-            command.output.display()
-        );
+    let stdout = std::io::stdout();
+    let mut stdout = std::io::BufWriter::new(stdout.lock());
+    let version = report.firmware_version();
+    if let Err(error) = write_fob_log_output(
+        command.output.as_deref(),
+        (version.major(), version.minor()),
+        report.samples(),
+        &mut stdout,
+    ) {
+        eprintln!("{error}");
         return ExitCode::from(1);
     }
-
-    let version = report.firmware_version();
-    println!(
-        "FOB log: firmware={}.{} samples={} output={}",
-        version.major(),
-        version.minor(),
-        report.samples().len(),
-        command.output.display(),
-    );
     ExitCode::SUCCESS
+}
+
+fn write_fob_log_output(
+    output_path: Option<&Path>,
+    firmware_version: (i8, i8),
+    samples: &[deploy::FobLogSample],
+    stdout: &mut impl std::io::Write,
+) -> Result<(), String> {
+    use std::io::Write as _;
+
+    if let Some(path) = output_path {
+        let file = std::fs::File::create(path)
+            .map_err(|error| format!("FOB log failed to create {}: {error}", path.display()))?;
+        let mut output = std::io::BufWriter::new(file);
+        write_fob_log_csv(&mut output, samples)
+            .and_then(|()| output.flush())
+            .map_err(|error| format!("FOB log failed to write {}: {error}", path.display()))?;
+
+        let (major, minor) = firmware_version;
+        writeln!(
+            stdout,
+            "FOB log: firmware={major}.{minor} samples={} output={}",
+            samples.len(),
+            path.display(),
+        )
+        .and_then(|()| stdout.flush())
+        .map_err(|error| format!("FOB log failed to write stdout: {error}"))
+    } else {
+        write_fob_log_csv(stdout, samples)
+            .and_then(|()| stdout.flush())
+            .map_err(|error| format!("FOB log failed to write stdout: {error}"))
+    }
 }
 
 fn write_fob_log_csv(
     output: &mut impl std::io::Write,
-    report: &deploy::FobLogReport,
+    samples: &[deploy::FobLogSample],
 ) -> std::io::Result<()> {
     use std::fmt::Write as _;
 
     writeln!(output, "host_elapsed_ms,response_len,response_hex")?;
-    for sample in report.samples() {
+    for sample in samples {
         let mut hex = String::with_capacity(sample.response().len() * 2);
         for byte in sample.response() {
             write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
@@ -626,9 +643,10 @@ pub mod vesc_uart;
 mod tests {
     use super::{
         BuildArgs, Command, DeployArgs, DeviceArgs, PackageEraseArgs, PackageInstallArgs,
-        PackagePackArgs, parse_args,
+        PackagePackArgs, deploy, parse_args, write_fob_log_output,
     };
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn command_reference_inventories_every_clap_subcommand() {
@@ -785,6 +803,20 @@ mod tests {
     }
 
     #[test]
+    fn parse_args_accepts_fob_log_with_no_parameters() {
+        let command = parse_args(["cargo-vescpkg", "fob-log"]).expect("parse no-arg FOB log");
+
+        let Command::FobLog(args) = command else {
+            panic!("expected FOB log command");
+        };
+        assert_eq!(args.output, None);
+        assert_eq!(args.samples.get(), 100);
+        assert_eq!(args.interval_ms.get(), 100);
+        assert_eq!(args.device.device_name, None);
+        assert_eq!(args.device.address, None);
+    }
+
+    #[test]
     fn parse_args_builds_a_bounded_fob_log() {
         let command = parse_args([
             "cargo-vescpkg",
@@ -800,9 +832,50 @@ mod tests {
         let Command::FobLog(args) = command else {
             panic!("expected FOB log command");
         };
-        assert_eq!(args.output, PathBuf::from("ride.csv"));
+        assert_eq!(args.output, Some(PathBuf::from("ride.csv")));
         assert_eq!(args.samples.get(), 12);
         assert_eq!(args.interval_ms.get(), 50);
+    }
+
+    #[test]
+    fn write_fob_log_output_writes_csv_to_stdout_when_no_path_given() {
+        let samples = vec![deploy::FobLogSample::new_for_test(
+            Duration::from_millis(42),
+            vec![0x65, 0x1f, 0x04],
+        )];
+        let mut stdout = Vec::new();
+
+        write_fob_log_output(None, (7, 0), &samples, &mut stdout).expect("write CSV to stdout");
+
+        assert_eq!(
+            String::from_utf8(stdout).expect("UTF-8 CSV"),
+            "host_elapsed_ms,response_len,response_hex\n42,3,651f04\n"
+        );
+    }
+
+    #[test]
+    fn write_fob_log_output_writes_file_and_summary_when_path_given() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ride.csv");
+        let samples = vec![deploy::FobLogSample::new_for_test(
+            Duration::from_millis(42),
+            vec![0x65, 0x1f, 0x04],
+        )];
+        let mut stdout = Vec::new();
+
+        write_fob_log_output(Some(&path), (7, 0), &samples, &mut stdout).expect("write CSV file");
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read CSV file"),
+            "host_elapsed_ms,response_len,response_hex\n42,3,651f04\n"
+        );
+        assert_eq!(
+            String::from_utf8(stdout).expect("UTF-8 summary"),
+            format!(
+                "FOB log: firmware=7.0 samples=1 output={}\n",
+                path.display()
+            )
+        );
     }
 
     #[test]
