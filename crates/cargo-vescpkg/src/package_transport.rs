@@ -239,12 +239,12 @@ struct FwVersionInfo {
 
 #[derive(Debug)]
 pub(crate) struct VescSession {
-    pub(crate) peripheral: Peripheral,
-    pub(crate) rx_char: Characteristic,
+    peripheral: Peripheral,
+    rx_char: Characteristic,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
     fw_info: FwVersionInfo,
-    write_poisoned: bool,
+    session_unusable: bool,
 }
 
 impl VescSession {
@@ -273,7 +273,7 @@ impl VescSession {
         retry_unless_fatal(attempts, retry_delay, || {
             self.clear_packet_state();
             self.query_fw_info(runtime).map_err(|error| {
-                if self.write_poisoned {
+                if self.session_unusable {
                     RetryOutcome::Fatal(error)
                 } else {
                     RetryOutcome::Retryable(error)
@@ -294,14 +294,15 @@ impl VescSession {
         Ok(packet[1..].to_vec())
     }
 
-    fn send_packet_bytes(
+    pub(crate) fn send_packet_bytes(
         &mut self,
         runtime: &Runtime,
         packet: &[u8],
     ) -> Result<(), PackageInstallError> {
-        if self.write_poisoned {
+        if self.session_unusable {
             return Err(PackageInstallError::Device(
-                "BLE session write stream failed earlier and cannot safely retry".to_owned(),
+                "BLE session is unusable after a write failure or disconnect and cannot safely retry"
+                    .to_owned(),
             ));
         }
         let result = runtime.block_on(write_ble_uart_packet(
@@ -310,7 +311,7 @@ impl VescSession {
             packet,
         ));
         if result.is_err() {
-            self.write_poisoned = true;
+            self.session_unusable = true;
         }
         result
     }
@@ -338,6 +339,13 @@ impl VescSession {
             expected_command,
             Instant::now() + timeout,
         )
+        .map_err(|outcome| match outcome {
+            RetryOutcome::Fatal(error) => {
+                self.session_unusable = true;
+                error
+            }
+            RetryOutcome::Retryable(error) => error,
+        })
     }
 }
 
@@ -346,9 +354,12 @@ fn recv_packet_until(
     decoder: &mut PacketDecoder,
     expected_command: u8,
     deadline: Instant,
-) -> Result<Vec<u8>, PackageInstallError> {
-    let timeout_error =
-        || PackageInstallError::Device("timed out waiting for a BLE reply".to_owned());
+) -> Result<Vec<u8>, RetryOutcome<PackageInstallError>> {
+    let timeout_error = || {
+        RetryOutcome::Retryable(PackageInstallError::Device(
+            "timed out waiting for a BLE reply".to_owned(),
+        ))
+    };
 
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -360,15 +371,17 @@ fn recv_packet_until(
             Ok(bytes) => bytes,
             Err(RecvTimeoutError::Timeout) => return Err(timeout_error()),
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(PackageInstallError::Device(
+                return Err(RetryOutcome::Fatal(PackageInstallError::Device(
                     "BLE device disconnected or notification stream closed while waiting for a reply"
                         .to_owned(),
-                ));
+                )));
             }
         };
-        let packets = decoder
-            .push(&bytes)
-            .map_err(|_| PackageInstallError::Device("failed to decode a BLE reply".to_owned()))?;
+        let packets = decoder.push(&bytes).map_err(|_| {
+            RetryOutcome::Retryable(PackageInstallError::Device(
+                "failed to decode a BLE reply".to_owned(),
+            ))
+        })?;
         for packet in packets {
             if packet.first().copied() == Some(expected_command) {
                 return Ok(packet);
@@ -811,11 +824,23 @@ impl BtlePackageInstallTransport {
         f(session)
     }
 
-    fn is_write_poisoned(&self) -> bool {
-        self.session
+    fn classify_retry_error(
+        &self,
+        error: PackageInstallError,
+    ) -> RetryOutcome<PackageInstallError> {
+        // Once an outbound BLE packet write fails/times out or the link disconnects,
+        // CoreBluetooth's TX queue and peer UART decoder can hold partial frames,
+        // and any retry would either corrupt framing or mask the disconnect diagnostic.
+        if self
+            .session
             .borrow()
             .as_ref()
-            .is_some_and(|session| session.write_poisoned)
+            .is_some_and(|session| session.session_unusable)
+        {
+            RetryOutcome::Fatal(error)
+        } else {
+            RetryOutcome::Retryable(error)
+        }
     }
 
     fn write_command(
@@ -866,16 +891,7 @@ impl BtlePackageInstallTransport {
                         ))
                     }
                 });
-            result.map_err(|error| {
-                // Once an outbound BLE packet write fails or times out, CoreBluetooth's
-                // TX queue and the peer UART decoder can retain partial framing bytes, so
-                // retrying on the same session risks corrupting subsequent packets.
-                if self.is_write_poisoned() {
-                    RetryOutcome::Fatal(error)
-                } else {
-                    RetryOutcome::Retryable(error)
-                }
-            })
+            result.map_err(|error| self.classify_retry_error(error))
         })
     }
 
@@ -887,13 +903,7 @@ impl BtlePackageInstallTransport {
     ) -> Result<(), PackageInstallError> {
         let response = retry_unless_fatal(ERASE_ATTEMPTS, Duration::ZERO, || {
             self.write_command(command, payload, timeout)
-                .map_err(|error| {
-                    if self.is_write_poisoned() {
-                        RetryOutcome::Fatal(error)
-                    } else {
-                        RetryOutcome::Retryable(error)
-                    }
-                })
+                .map_err(|error| self.classify_retry_error(error))
         })?;
         if parse_simple_ack(&response, command)? {
             Ok(())
@@ -1117,6 +1127,8 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
         .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
     tokio::spawn(async move {
+        // Keep the adapter alive while its event stream is polled (required by WinRT).
+        let _adapter = adapter;
         loop {
             let next_notification = notifications.next();
             let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
@@ -1145,7 +1157,7 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
             hw_type: HwType::Vesc,
             has_qml_app: false,
         },
-        write_poisoned: false,
+        session_unusable: false,
     })
 }
 
@@ -1170,7 +1182,7 @@ async fn wait_for_disconnect(
     }
 }
 
-pub(crate) async fn write_ble_uart_packet(
+async fn write_ble_uart_packet(
     peripheral: &Peripheral,
     rx_char: &Characteristic,
     packet: &[u8],
@@ -1453,7 +1465,7 @@ mod tests {
         COMM_FW_VERSION, COMM_GET_APPCONF, COMM_LISP_ERASE_CODE, COMM_LISP_GET_STATS,
         COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, FirmwareImuSettings, FirmwareSetupValues,
         FirmwareVersion, FwVersionInfo, HwType, PlainUploadProgress, ProgressMode, RetryOutcome,
-        app_config_imu_ahrs_offset, ble_write_chunk_size, ble_write_chunks,
+        WRITE_RETRIES, app_config_imu_ahrs_offset, ble_write_chunk_size, ble_write_chunks,
         ble_write_chunks_for_size, build_command_packet, build_lisp_upload_payload,
         clear_response_state, drain_response_channel, parse_firmware_imu_settings,
         parse_firmware_setup_values, parse_fw_version_info, parse_lisp_stats, parse_simple_ack,
@@ -1785,13 +1797,37 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         drop(tx);
 
-        let error = recv_packet_until(
+        let outcome = recv_packet_until(
             &rx,
             &mut PacketDecoder::default(),
             COMM_FW_VERSION,
             Instant::now() + Duration::from_secs(1),
         )
         .expect_err("closed notification channel should return disconnect error");
+        let RetryOutcome::Fatal(error) = outcome else {
+            panic!("disconnect must be fatal, got {outcome:?}");
+        };
+        assert!(error.to_string().contains("disconnected"), "{error}");
+    }
+
+    #[test]
+    fn disconnect_aborts_retries_on_first_attempt() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut attempts = 0;
+
+        let error = retry_unless_fatal(WRITE_RETRIES, Duration::ZERO, || {
+            attempts += 1;
+            recv_packet_until(
+                &rx,
+                &mut PacketDecoder::default(),
+                COMM_FW_VERSION,
+                Instant::now() + Duration::from_secs(1),
+            )
+        })
+        .expect_err("disconnect must abort retries without attempting a second write");
+
+        assert_eq!(attempts, 1);
         assert!(error.to_string().contains("disconnected"), "{error}");
     }
 
@@ -1845,7 +1881,7 @@ mod tests {
         });
         let started = Instant::now();
 
-        let error = recv_packet_until(
+        let outcome = recv_packet_until(
             &rx,
             &mut PacketDecoder::default(),
             COMM_LISP_ERASE_CODE,
@@ -1856,6 +1892,9 @@ mod tests {
         drop(rx);
         sender.join().expect("notification sender");
 
+        let RetryOutcome::Retryable(error) = outcome else {
+            panic!("timeout must remain retryable, got {outcome:?}");
+        };
         assert!(error.to_string().contains("timed out"));
         assert!(elapsed < Duration::from_millis(250), "elapsed {elapsed:?}");
     }
