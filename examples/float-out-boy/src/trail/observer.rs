@@ -63,6 +63,7 @@ enum ObserverFilterState {
     #[default]
     Unprimed,
     Primed {
+        wheel_radius_m: f32,
         v_prev_m_s: f32,
         a_meas_filt_m_s2: f32,
         a_free_filt_m_s2: f32,
@@ -153,9 +154,18 @@ impl LongitudinalLoadObserver {
         self.s_v = s_v_now;
         self.held_dir = dir_now;
 
+        if let ObserverFilterState::Primed { wheel_radius_m, .. } = self.filter
+            && (config.wheel_radius_m - wheel_radius_m).abs() > 1.0e-6
+        {
+            // Re-prime derivative history when `wheel_radius_m` changes mid-ride so the
+            // kinematic offset change `-delta_r * gyro_axle` does not look like physical accel.
+            self.filter = ObserverFilterState::Unprimed;
+        }
+
         match &mut self.filter {
             ObserverFilterState::Unprimed => {
                 self.filter = ObserverFilterState::Primed {
+                    wheel_radius_m: config.wheel_radius_m,
                     v_prev_m_s: v_board,
                     a_meas_filt_m_s2: 0.0,
                     a_free_filt_m_s2: 0.0,
@@ -178,6 +188,7 @@ impl LongitudinalLoadObserver {
                 }
             }
             ObserverFilterState::Primed {
+                wheel_radius_m: _,
                 v_prev_m_s,
                 a_meas_filt_m_s2,
                 a_free_filt_m_s2,
@@ -624,5 +635,30 @@ mod tests {
             assert!(out.r_raw_vesc_m_s.abs() > 0.1);
             assert!(out.a_load_m_s2.abs() < 1.0e-4);
         }
+    }
+
+    #[test]
+    fn changing_wheel_radius_mid_ride_reprimes_derivative_without_spike() {
+        let mut cfg = test_config();
+        cfg.wheel_radius_m = 0.13;
+        let mut obs = LongitudinalLoadObserver::new();
+        let inp = ObserverInput {
+            dt_s: 0.002,
+            eligible: true,
+            wheelslip: false,
+            v_vesc_m_s: 4.0,
+            gyro_axle_rad_s: 2.0,
+            i_q_meas_a: 0.0,
+            motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+        };
+        assert!(!obs.step(&cfg, inp).valid);
+        assert!(obs.step(&cfg, inp).valid);
+
+        cfg.wheel_radius_m = 0.20;
+        let reprime_tick = obs.step(&cfg, inp);
+        assert!(!reprime_tick.valid);
+        let resumed = obs.step(&cfg, inp);
+        assert!(resumed.valid);
+        assert!(resumed.a_meas_board_m_s2.abs() < 1.0e-4);
     }
 }

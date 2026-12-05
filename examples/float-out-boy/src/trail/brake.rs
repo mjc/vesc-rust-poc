@@ -174,9 +174,9 @@ impl TrailBrakeState {
         // to eliminate brake nose-pumping oscillations even with stiff proportional gains.
         let kp_eff = input.kp_eff_a_per_deg.max(0.0);
         let loop_cap_deg = if kp_eff > 1.0e-3 {
-            (BRAKE_LOOP_GAIN_CEIL * i_ref) / (1.5 * kp_eff)
+            ((BRAKE_LOOP_GAIN_CEIL * i_ref) / (1.5 * kp_eff)).max(0.0)
         } else {
-            config.theta_brake_max_deg
+            config.theta_brake_max_deg.max(0.0)
         };
         let theta_max = config.theta_brake_max_deg.max(0.0).min(loop_cap_deg);
 
@@ -196,7 +196,8 @@ impl TrailBrakeState {
         } else {
             BRAKE_RATE_ENTER_DEG_PER_S
         };
-        self.theta_brake_deg = slew_step(self.theta_brake_deg, raw_target, max_rate, input.dt_s);
+        self.theta_brake_deg = slew_step(self.theta_brake_deg, raw_target, max_rate, input.dt_s)
+            .clamp(-loop_cap_deg, loop_cap_deg);
 
         BrakeOutput {
             brake_demand: self.b_filt,
@@ -453,5 +454,27 @@ mod tests {
         assert!(
             (prev_theta - next.theta_brake_deg - BRAKE_RATE_EXIT_DEG_PER_S * 0.002).abs() < 1e-4
         );
+    }
+
+    #[test]
+    fn tightened_kp_eff_enforces_loop_gain_ceiling_on_same_tick() {
+        let mut st = TrailBrakeState::new();
+        let cfg = TrailConfigV1 {
+            theta_brake_max_deg: 2.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let mut low_kp = flat_brake_input(2.5, -35.0);
+        low_kp.kp_eff_a_per_deg = 2.0;
+        let mut settled = 0.0_f32;
+        for _ in 0..400 {
+            settled = st.step(&cfg, low_kp).theta_brake_deg;
+        }
+        assert!(settled > 1.5);
+
+        let mut high_kp = low_kp;
+        high_kp.kp_eff_a_per_deg = 20.0;
+        let bounded = st.step(&cfg, high_kp).theta_brake_deg;
+        // `loop_cap_deg = (0.5 * 30.0) / (1.5 * 20.0) = 0.5` deg.
+        assert!(bounded <= 0.5 + 1.0e-5, "bounded={bounded}");
     }
 }

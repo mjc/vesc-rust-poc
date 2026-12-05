@@ -118,6 +118,12 @@ pub struct TrailOnlineIdTracker {
     cov: [[f32; 3]; 3],
     phi_filt: [f32; 3],
     i_q_slow_a: f32,
+    rls_iq_min: f32,
+    rls_iq_max: f32,
+    rls_vsq_min: f32,
+    rls_vsq_max: f32,
+    rls_accel_min: f32,
+    rls_accel_max: f32,
 
     v_bus_fast_v: f32,
     v_bus_base_v: f32,
@@ -146,6 +152,12 @@ impl TrailOnlineIdTracker {
             cov: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
             phi_filt: [0.0; 3],
             i_q_slow_a: 0.0,
+            rls_iq_min: f32::INFINITY,
+            rls_iq_max: f32::NEG_INFINITY,
+            rls_vsq_min: f32::INFINITY,
+            rls_vsq_max: f32::NEG_INFINITY,
+            rls_accel_min: f32::INFINITY,
+            rls_accel_max: f32::NEG_INFINITY,
             v_bus_fast_v: 0.0,
             v_bus_base_v: 0.0,
             i_batt_fast_a: 0.0,
@@ -171,11 +183,24 @@ impl TrailOnlineIdTracker {
         self.status_flags &= !bit;
     }
 
-    /// Clear dynamic filter state while keeping slow priors until explicit reseed.
+    /// Clear dynamic filter state and session validity while keeping slow priors until explicit reseed.
     pub fn reset(&mut self) {
         self.phi_filt = [0.0; 3];
         self.i_q_slow_a = 0.0;
-        self.clear_flag(STATUS_RPACK_PRIMED | STATUS_RPACK_VALID | STATUS_RS_VALID);
+        self.rls_updates = 0;
+        self.rls_iq_min = f32::INFINITY;
+        self.rls_iq_max = f32::NEG_INFINITY;
+        self.rls_vsq_min = f32::INFINITY;
+        self.rls_vsq_max = f32::NEG_INFINITY;
+        self.rls_accel_min = f32::INFINITY;
+        self.rls_accel_max = f32::NEG_INFINITY;
+        self.clear_flag(
+            STATUS_CONFIG_INIT
+                | STATUS_RLS_VALID
+                | STATUS_RPACK_PRIMED
+                | STATUS_RPACK_VALID
+                | STATUS_RS_VALID,
+        );
         self.prev_foc_i_q_a = None;
     }
 
@@ -252,6 +277,12 @@ impl TrailOnlineIdTracker {
             return;
         }
 
+        if !input.observer_valid || input.wheelslip {
+            self.phi_filt = [0.0; 3];
+            self.i_q_slow_a = 0.0;
+            return;
+        }
+
         // Match-filter regressors identically to `LongitudinalLoadObserver::a_meas_board_m_s2`.
         let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / config.observer_tau_s);
         let raw_phi = [
@@ -272,7 +303,7 @@ impl TrailOnlineIdTracker {
         let excited = (self.phi_filt[0] - self.i_q_slow_a).abs() >= RLS_MIN_EXCITATION_IQ_A
             || input.a_meas_board_m_s2.abs() >= RLS_MIN_EXCITATION_ACCEL_M_S2;
 
-        if !input.observer_valid || input.wheelslip || !straight || !moving || !excited {
+        if !straight || !moving || !excited {
             return;
         }
 
@@ -320,7 +351,17 @@ impl TrailOnlineIdTracker {
         self.cov = [[n00, n01, n02], [n01, n11, n12], [n02, n12, n22]];
 
         self.rls_updates = self.rls_updates.saturating_add(1);
-        if self.rls_updates >= 20 {
+        let v_sq = input.v_board_m_s * input.v_board_m_s;
+        self.rls_iq_min = self.rls_iq_min.min(input.i_q_meas_a);
+        self.rls_iq_max = self.rls_iq_max.max(input.i_q_meas_a);
+        self.rls_vsq_min = self.rls_vsq_min.min(v_sq);
+        self.rls_vsq_max = self.rls_vsq_max.max(v_sq);
+        self.rls_accel_min = self.rls_accel_min.min(input.a_meas_board_m_s2);
+        self.rls_accel_max = self.rls_accel_max.max(input.a_meas_board_m_s2);
+        let multi_axis_excited = (self.rls_iq_max - self.rls_iq_min) >= 4.0
+            && (self.rls_vsq_max - self.rls_vsq_min) >= 2.0
+            && (self.rls_accel_max - self.rls_accel_min) >= 0.5;
+        if self.rls_updates >= 20 && multi_axis_excited {
             self.set_flag(STATUS_RLS_VALID);
         }
     }
@@ -344,8 +385,9 @@ impl TrailOnlineIdTracker {
             let di_batt = self.i_batt_fast_a - self.i_batt_base_a;
             let dv_bus = self.v_bus_fast_v - self.v_bus_base_v;
             if di_batt.abs() >= RPACK_MIN_STEP_I_A {
-                let r_inst = (-dv_bus / di_batt).clamp(0.01, 2.0);
-                if r_inst.is_finite() {
+                let r_raw = -dv_bus / di_batt;
+                if r_raw.is_finite() && r_raw > 0.0 {
+                    let r_inst = r_raw.clamp(0.01, 2.0);
                     if self.has_flag(STATUS_RPACK_VALID) {
                         let smooth = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.15);
                         self.r_pack_ohm += smooth * (r_inst - self.r_pack_ohm);
@@ -574,10 +616,64 @@ mod tests {
         assert!(converged.r_s_valid);
 
         let mut tracker = TrailOnlineIdTracker::new();
-        tracker.set_flag(STATUS_RPACK_VALID | STATUS_RS_VALID);
+        tracker.set_flag(STATUS_RLS_VALID | STATUS_RPACK_VALID | STATUS_RS_VALID);
         tracker.reset();
         let after = tracker.current_output(0.0);
+        assert!(!after.rls_valid);
         assert!(!after.r_pack_valid);
         assert!(!after.r_s_valid);
+    }
+
+    #[test]
+    fn straight_steady_hill_cruise_withholds_rls_valid_and_negative_r_pack_is_rejected() {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailOnlineIdTracker::new();
+        let cfg = TrailConfigV1::DEFAULT;
+
+        for step in 0..200 {
+            let obs = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: 4.0,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: 15.0,
+                    motor_torque_constant_nm_per_a: 0.4,
+                },
+            );
+            // Positive dv_bus under positive di_batt yields negative -dv_bus/di_batt and must be rejected.
+            let i_batt = if step >= 80 { 24.0 } else { 0.0 };
+            let v_bus = if step >= 80 { 71.0 } else { 70.0 };
+            let out = tracker.step(
+                &cfg,
+                OnlineIdInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    observer_valid: obs.valid,
+                    wheelslip: false,
+                    v_board_m_s: obs.v_board_m_s,
+                    a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                    held_dir: obs.held_dir,
+                    i_q_meas_a: 15.0,
+                    torque_constant_nm_per_a: 0.4,
+                    yaw_rate_rad_s: 0.0,
+                    roll_deg: 0.0,
+                    v_bus_v: v_bus,
+                    i_batt_unfiltered_a: i_batt,
+                    foc_i_d_a: None,
+                    foc_i_q_a: None,
+                    foc_v_d_v: None,
+                    foc_v_q_v: None,
+                    erpm: 4_000.0,
+                    foc_motor_l_h: 0.0,
+                    foc_motor_flux_linkage_wb: 0.01,
+                    foc_motor_r_ohm: 0.04,
+                },
+            );
+            assert!(!out.rls_valid);
+            assert!(!out.r_pack_valid);
+        }
     }
 }

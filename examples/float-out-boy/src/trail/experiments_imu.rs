@@ -1,7 +1,9 @@
-//! Read-only 620 Hz IMU experiments: free-fall/landing shock, model-free slip, and curvature proxy.
+//! 620 Hz IMU experiments and shared sensing primitives: free-fall/landing shock, model-free slip, and curvature proxy.
 //!
-//! All computations here are strictly observational and never influence
-//! balance filtering, setpoints, motor current targets, or fault limits.
+//! [`TrailImuExperiments`] is strictly observational and never influences balance filtering,
+//! setpoints, motor current targets, or fault limits. Shared helpers [`TrailImuFastLatch`]
+//! and [`accel_norm_and_fz_world`] also feed [`crate::trail::TrailLandingDetector`], whose
+//! touchdown multiplier adjusts active pitch-rate damping.
 
 use vescpkg_rs::{ImuOrientation, ImuQuaternion, ImuReadSample};
 
@@ -112,9 +114,11 @@ pub(crate) fn accel_norm_and_fz_world(
     if !norm_sq_g.is_finite() {
         return None;
     }
+    let quat = orientation.quaternion();
+    let _ = normalize_quaternion(quat)?;
     let accel_norm_g = vescpkg_rs::sqrt(norm_sq_g);
     let f_w = rotate_body_to_world(
-        orientation.quaternion(),
+        quat,
         [
             comp_x * GRAVITY_M_S2,
             comp_y * GRAVITY_M_S2,
@@ -127,17 +131,36 @@ pub(crate) fn accel_norm_and_fz_world(
     Some((accel_norm_g, f_w[2]))
 }
 
+/// Ordered interval extrema and consecutive free-fall dwell latched across 620 Hz IMU samples.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LatchedLandingInterval {
+    /// Minimum `||f_b||` observed anywhere in the interval (`g`).
+    pub accel_norm_min_g: f32,
+    /// Maximum `f_z_world` observed anywhere in the interval (`m/s^2`).
+    pub f_z_world_max_mps2: f32,
+    /// Consecutive low-g sample duration (`< 0.35 g`) at the start of the interval (`s`).
+    pub leading_low_g_s: f32,
+    /// True when at least one sample in the interval had `||f_b|| >= 0.35 g`.
+    pub had_non_low_g: bool,
+    /// Consecutive low-g sample duration (`< 0.35 g`) at the end of the interval (`s`).
+    pub trailing_low_g_s: f32,
+    /// Longest contiguous low-g duration inside the interval (`s`).
+    pub max_contiguous_low_g_s: f32,
+    /// Maximum `f_z_world` observed after the leading low-g run ended (`m/s^2`).
+    pub post_leading_f_z_max_mps2: f32,
+    /// Maximum `f_z_world` observed after an intra-interval free-fall reached `DEFAULT_AIR_DWELL_S` (`m/s^2`).
+    pub post_self_arm_f_z_max_mps2: f32,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum FastLatchState {
     #[default]
     Empty,
-    Sampled {
-        accel_norm_min_g: f32,
-        f_z_world_max_mps2: f32,
-    },
+    Sampled(LatchedLandingInterval),
 }
 
-/// Lightweight 620 Hz interval latch capturing minimum `accel_norm_g` and peak `f_z_world_mps2`.
+/// Lightweight 620 Hz interval latch capturing minimum `accel_norm_g`, peak `f_z_world_mps2`,
+/// and consecutive low-g / post-free-fall impact ordering.
 ///
 /// Updated directly in the IMU callback (arithmetic only, minimal stack) so short
 /// free-falls or landing shocks between 500 Hz main ticks / 20 Hz telemetry polls are retained.
@@ -168,19 +191,54 @@ impl TrailImuFastLatch {
         let Some((norm_g, f_z_w)) = accel_norm_and_fz_world(accel_g, orientation) else {
             return;
         };
+        let dt_raw = sample.period().duration().as_seconds();
+        let dt_s = if dt_raw.is_finite() && dt_raw > 0.0 {
+            dt_raw.clamp(1.0e-4, 0.2)
+        } else {
+            1.0 / 620.0
+        };
+        let is_low_g = norm_g < crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
+
         match &mut self.state {
-            FastLatchState::Sampled {
-                accel_norm_min_g,
-                f_z_world_max_mps2,
-            } => {
-                *accel_norm_min_g = accel_norm_min_g.min(norm_g);
-                *f_z_world_max_mps2 = f_z_world_max_mps2.max(f_z_w);
+            FastLatchState::Sampled(latched) => {
+                latched.accel_norm_min_g = latched.accel_norm_min_g.min(norm_g);
+                latched.f_z_world_max_mps2 = latched.f_z_world_max_mps2.max(f_z_w);
+                if is_low_g {
+                    latched.trailing_low_g_s += dt_s;
+                    if !latched.had_non_low_g {
+                        latched.leading_low_g_s += dt_s;
+                    } else if latched.max_contiguous_low_g_s
+                        >= crate::trail::landing::DEFAULT_AIR_DWELL_S
+                    {
+                        latched.post_self_arm_f_z_max_mps2 =
+                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
+                    }
+                    latched.max_contiguous_low_g_s =
+                        latched.max_contiguous_low_g_s.max(latched.trailing_low_g_s);
+                } else {
+                    latched.had_non_low_g = true;
+                    latched.post_leading_f_z_max_mps2 =
+                        latched.post_leading_f_z_max_mps2.max(f_z_w);
+                    if latched.max_contiguous_low_g_s >= crate::trail::landing::DEFAULT_AIR_DWELL_S
+                    {
+                        latched.post_self_arm_f_z_max_mps2 =
+                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
+                    }
+                    latched.trailing_low_g_s = 0.0;
+                }
             }
             FastLatchState::Empty => {
-                self.state = FastLatchState::Sampled {
+                let low_dt = if is_low_g { dt_s } else { 0.0 };
+                self.state = FastLatchState::Sampled(LatchedLandingInterval {
                     accel_norm_min_g: norm_g,
                     f_z_world_max_mps2: f_z_w,
-                };
+                    leading_low_g_s: low_dt,
+                    had_non_low_g: !is_low_g,
+                    trailing_low_g_s: low_dt,
+                    max_contiguous_low_g_s: low_dt,
+                    post_leading_f_z_max_mps2: if is_low_g { f32::NEG_INFINITY } else { f_z_w },
+                    post_self_arm_f_z_max_mps2: f32::NEG_INFINITY,
+                });
             }
         }
     }
@@ -197,10 +255,18 @@ impl TrailImuFastLatch {
     pub const fn peek(&self) -> Option<(f32, f32)> {
         match self.state {
             FastLatchState::Empty => None,
-            FastLatchState::Sampled {
-                accel_norm_min_g,
-                f_z_world_max_mps2,
-            } => Some((accel_norm_min_g, f_z_world_max_mps2)),
+            FastLatchState::Sampled(latched) => {
+                Some((latched.accel_norm_min_g, latched.f_z_world_max_mps2))
+            }
+        }
+    }
+
+    /// Borrow the ordered interval summary for [`crate::trail::TrailLandingDetector`].
+    #[must_use]
+    pub const fn peek_landing_interval(&self) -> Option<LatchedLandingInterval> {
+        match self.state {
+            FastLatchState::Empty => None,
+            FastLatchState::Sampled(latched) => Some(latched),
         }
     }
 
@@ -332,17 +398,27 @@ impl TrailImuExperiments {
                 a_tangent_filt_m_s2,
                 prev_gyro_rad_s,
             } => {
-                let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-                *a_tangent_filt_m_s2 += alpha * (a_tangent_raw - *a_tangent_filt_m_s2);
+                if input.observer_valid {
+                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
+                    *a_tangent_filt_m_s2 += alpha * (a_tangent_raw - *a_tangent_filt_m_s2);
+                } else {
+                    *a_tangent_filt_m_s2 = input.a_meas_board_m_s2;
+                }
                 *prev_gyro_rad_s = input.gyro_rad_s;
                 *a_tangent_filt_m_s2
             }
             ImuExperimentFilterState::Unprimed => {
+                let init = if input.observer_valid {
+                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
+                    input.a_meas_board_m_s2 + alpha * (a_tangent_raw - input.a_meas_board_m_s2)
+                } else {
+                    input.a_meas_board_m_s2
+                };
                 self.state = ImuExperimentFilterState::Primed {
-                    a_tangent_filt_m_s2: a_tangent_raw,
+                    a_tangent_filt_m_s2: init,
                     prev_gyro_rad_s: input.gyro_rad_s,
                 };
-                a_tangent_raw
+                init
             }
         };
 
@@ -620,5 +696,93 @@ mod tests {
             });
         }
         assert!(slip_out.slip_imu_mps2 < -5.5);
+    }
+
+    #[test]
+    fn zero_quaternion_rejects_world_vertical_force_and_matched_startup_avoids_slip_spike() {
+        let zero_orientation = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(0.0),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        ));
+        assert_eq!(
+            accel_norm_and_fz_world([0.0, 0.0, 2.0], zero_orientation),
+            None
+        );
+
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailImuExperiments::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let flat = ImuOrientation::identity();
+        let accel = 3.0_f32;
+        let dt_s = 0.002_f32;
+        let i_q =
+            (cfg.mass_kg * (accel + cfg.rolling_resistance_accel_m_s2) * cfg.wheel_radius_m) / 0.4;
+        let mut v_m_s = 1.0_f32;
+
+        // Tick 1: observer unprimed.
+        let obs1 = observer.step(
+            &cfg,
+            ObserverInput {
+                dt_s,
+                eligible: true,
+                wheelslip: false,
+                v_vesc_m_s: v_m_s,
+                gyro_axle_rad_s: 0.0,
+                i_q_meas_a: i_q,
+                motor_torque_constant_nm_per_a: 0.4,
+            },
+        );
+        assert!(!obs1.valid);
+        let _ = tracker.step(ImuExperimentsInput {
+            dt_s,
+            eligible: true,
+            orientation: flat,
+            accel_g: [-accel / GRAVITY_M_S2, 0.0, 1.0],
+            gyro_rad_s: [0.0; 3],
+            v_board_m_s: obs1.v_board_m_s,
+            a_meas_board_m_s2: obs1.a_meas_board_m_s2,
+            observer_valid: obs1.valid,
+            wheelslip: false,
+            observer_tau_s: cfg.observer_tau_s,
+            min_speed_m_s: cfg.min_speed_m_s,
+            rho_body_m: [0.0; 3],
+        });
+
+        // Tick 2: first valid observer tick must have near-zero slip discrepancy.
+        v_m_s += accel * dt_s;
+        let obs2 = observer.step(
+            &cfg,
+            ObserverInput {
+                dt_s,
+                eligible: true,
+                wheelslip: false,
+                v_vesc_m_s: v_m_s,
+                gyro_axle_rad_s: 0.0,
+                i_q_meas_a: i_q,
+                motor_torque_constant_nm_per_a: 0.4,
+            },
+        );
+        assert!(obs2.valid);
+        let out2 = tracker.step(ImuExperimentsInput {
+            dt_s,
+            eligible: true,
+            orientation: flat,
+            accel_g: [-accel / GRAVITY_M_S2, 0.0, 1.0],
+            gyro_rad_s: [0.0; 3],
+            v_board_m_s: obs2.v_board_m_s,
+            a_meas_board_m_s2: obs2.a_meas_board_m_s2,
+            observer_valid: obs2.valid,
+            wheelslip: false,
+            observer_tau_s: cfg.observer_tau_s,
+            min_speed_m_s: cfg.min_speed_m_s,
+            rho_body_m: [0.0; 3],
+        });
+        assert!(
+            out2.slip_imu_mps2.abs() < 1.0e-3,
+            "slip={}",
+            out2.slip_imu_mps2
+        );
     }
 }

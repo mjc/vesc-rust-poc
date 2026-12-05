@@ -907,14 +907,22 @@ fn compute_batt_to_motor_caps(
     };
     // At standstill and micro-creep where back-EMF crossover current `b_mag / a_quad` is tiny,
     // stator copper losses exceed back-EMF generation across balancing torques; fade smoothly to
-    // symmetric `motor_drive` authority instead of snapping to `0.0` at `b_mag == 1e-5`.
+    // symmetric `motor_drive` authority instead of snapping to `0.0` at `b_mag == 1e-5`, while
+    // always capping braking torque by the discharge power limit (`a_quad * I^2 - b_mag * I <= p_drive_net`)
+    // so zero battery discharge allowance blocks copper-loss draw in either torque sign at standstill.
+    let i_brake_discharge_cap = if p_drive_net <= 0.0 && b_mag <= 1.0e-5 {
+        0.0
+    } else {
+        (b_mag + vescpkg_rs::sqrt(disc_drive)) / (2.0 * a_quad)
+    };
     let crossover_i = b_mag / a_quad;
     let standstill_blend = 1.0 - smooth_alpha_window(crossover_i, 0.1, 0.5);
-    let motor_regen = if motor_regen_emf.is_finite() {
+    let motor_regen_blended = if motor_regen_emf.is_finite() {
         motor_regen_emf + standstill_blend * (motor_drive - motor_regen_emf).max(0.0)
     } else {
         f32::INFINITY
     };
+    let motor_regen = motor_regen_blended.min(i_brake_discharge_cap);
 
     (motor_drive, motor_regen)
 }
@@ -1407,6 +1415,25 @@ mod tests {
         );
         assert_f32_eq!(standstill.i_max_motor_a, 60.0);
         assert_f32_eq!(standstill.i_min_motor_a, -60.0);
+
+        // Conversely, when battery discharge allowance is zero at electrical standstill, copper loss
+        // would draw battery power in either direction, so both drive and brake bounds collapse to 0.
+        let zero_discharge_standstill = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_drive_max_a: 0.0,
+                battery_regen_max_a: 20.0,
+                omega_e_rad_s: 0.0,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(zero_discharge_standstill.i_max_motor_a, 0.0);
+        assert_f32_eq!(zero_discharge_standstill.i_min_motor_a, 0.0);
 
         // Micro-creep at 1 ERPM (~0.105 rad/s, copper losses dominate tiny back-EMF) keeps
         // bidirectional balancing authority instead of dropping off a cliff at `b_mag > 1e-5`,

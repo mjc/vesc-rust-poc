@@ -121,7 +121,7 @@ impl TrailLoadSetpointState {
             raw.clamp(-config.theta_load_max_deg, config.theta_load_max_deg)
         };
 
-        let rate = if releasing {
+        let rate = if releasing || prev_theta.abs() > config.theta_load_max_deg {
             config.theta_load_release_rate_deg_per_s
         } else {
             config.theta_load_rate_deg_per_s
@@ -134,7 +134,6 @@ impl TrailLoadSetpointState {
         } else {
             target
         };
-        let next = next.clamp(-config.theta_load_max_deg, config.theta_load_max_deg);
         self.state = SetpointFilterState::Active {
             theta_load_deg: next,
         };
@@ -403,5 +402,48 @@ mod tests {
                 .limit_flags
                 .contains(TRAIL_LIMIT_PROTECTION_RELEASE)
         );
+    }
+
+    #[test]
+    fn lowering_theta_load_max_deg_slews_instead_of_snapping() {
+        let mut cfg = test_config();
+        let mut sp = TrailLoadSetpointState::new();
+        let dt = 0.002;
+        let obs = ObserverOutput {
+            valid: true,
+            a_load_m_s2: 5.0,
+            v_board_m_s: 4.0,
+            s_v: 1.0,
+            ..ObserverOutput::default()
+        };
+        let mut settled = 0.0_f32;
+        for _ in 0..200 {
+            settled = sp
+                .step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: obs,
+                    },
+                )
+                .theta_load_deg;
+        }
+        assert_f32_eq!(settled, 2.5);
+
+        cfg.theta_load_max_deg = 0.5;
+        let stepped = sp.step(
+            &cfg,
+            SetpointInput {
+                dt_s: dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: obs,
+            },
+        );
+        // Release rate is 20 deg/s -> 0.04 deg step from 2.5 to 2.46 instead of snapping to 0.5.
+        assert_f32_eq!(stepped.theta_load_deg, 2.46);
+        assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 }

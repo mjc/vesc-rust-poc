@@ -1515,23 +1515,29 @@ fn step_trail_landing(
             z.acceleration().as_g(),
         ]
     });
-    let latched_or_sample = state.trail_imu_fast_latch.peek().or_else(|| {
-        crate::trail::experiments_imu::accel_norm_and_fz_world(
-            imu_accel_g,
-            state.balance_filter.orientation(),
-        )
-    });
+    let interval = state.trail_imu_fast_latch.peek_landing_interval();
+    let latched_or_sample = interval
+        .map(|latched| (latched.accel_norm_min_g, latched.f_z_world_max_mps2))
+        .or_else(|| {
+            crate::trail::experiments_imu::accel_norm_and_fz_world(
+                imu_accel_g,
+                state.balance_filter.orientation(),
+            )
+        });
     let (imu_valid, accel_norm_min_g, f_z_world_max_mps2) = match latched_or_sample {
         Some((norm_g, f_z_w)) => (true, norm_g, f_z_w),
         None => (false, 0.0, 0.0),
     };
-    let landing_out = state.trail_landing.step(crate::trail::LandingInput {
-        dt_s,
-        active,
-        accel_norm_min_g,
-        f_z_world_max_mps2,
-        imu_valid,
-    });
+    let landing_out = state.trail_landing.step_with_interval(
+        crate::trail::LandingInput {
+            dt_s,
+            active,
+            accel_norm_min_g,
+            f_z_world_max_mps2,
+            imu_valid,
+        },
+        interval,
+    );
     state.trail_landing_output = landing_out;
     landing_out
 }

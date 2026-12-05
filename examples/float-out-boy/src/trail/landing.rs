@@ -4,7 +4,7 @@
 //! `f_z_world` without requiring extra VESC firmware ABI slots. Any touchdown damping boost
 //! decays smoothly back to unity over ~200 ms and resets cleanly on mode or fault gates.
 
-use crate::trail::experiments_imu::GRAVITY_M_S2;
+use crate::trail::experiments_imu::{GRAVITY_M_S2, LatchedLandingInterval};
 
 /// Minimum `||f_b||` threshold in `g` below which the board is considered unloaded/airborne.
 pub const DEFAULT_AIR_ACCEL_NORM_THRESH_G: f32 = 0.35;
@@ -49,6 +49,14 @@ pub struct LandingInput {
     pub f_z_world_max_mps2: f32,
     /// True when IMU readings are valid and finite on this cycle.
     pub imu_valid: bool,
+}
+
+fn impact_excess_g(f_z_world_mps2: f32) -> f32 {
+    if f_z_world_mps2.is_finite() {
+        (f_z_world_mps2 - GRAVITY_M_S2) / GRAVITY_M_S2
+    } else {
+        0.0
+    }
 }
 
 /// Touchdown damping state snapshot emitted by [`TrailLandingDetector::step`].
@@ -131,6 +139,16 @@ impl TrailLandingDetector {
     /// Advance free-fall dwell and touchdown impact boost state for one control tick.
     #[must_use]
     pub fn step(&mut self, input: LandingInput) -> LandingOutput {
+        self.step_with_interval(input, None)
+    }
+
+    /// Advance free-fall dwell and touchdown impact boost state using an ordered 620 Hz interval summary.
+    #[must_use]
+    pub fn step_with_interval(
+        &mut self,
+        input: LandingInput,
+        interval: Option<LatchedLandingInterval>,
+    ) -> LandingOutput {
         if !input.active
             || !input.imu_valid
             || !input.dt_s.is_finite()
@@ -143,7 +161,7 @@ impl TrailLandingDetector {
         }
 
         let dt = input.dt_s.clamp(1.0e-4, 0.2);
-        let impact_excess_g = (input.f_z_world_max_mps2 - GRAVITY_M_S2) / GRAVITY_M_S2;
+        let interval_excess_g = impact_excess_g(input.f_z_world_max_mps2);
 
         self.state = match self.state {
             LandingState::Grounded {
@@ -151,7 +169,9 @@ impl TrailLandingDetector {
                 boost_excess,
             } => {
                 let next_boost = decay_boost_excess(boost_excess, dt);
-                if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
+                if let Some(latched) = interval {
+                    step_armed_or_grounded(air_dwell_s, next_boost, latched, true)
+                } else if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
                     let next_dwell = air_dwell_s + dt;
                     if next_dwell >= DEFAULT_AIR_DWELL_S {
                         LandingState::InAir {
@@ -171,10 +191,11 @@ impl TrailLandingDetector {
                 }
             }
             LandingState::InAir { soft_recover_s } => {
-                if impact_excess_g > DEFAULT_LANDING_EXCESS_G {
+                if interval_excess_g > DEFAULT_LANDING_EXCESS_G {
+                    let trailing_dwell = interval.map_or(0.0, |latched| latched.trailing_low_g_s);
                     LandingState::TouchdownBoost {
                         boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
-                        air_dwell_s: 0.0,
+                        air_dwell_s: trailing_dwell,
                     }
                 } else if input.accel_norm_min_g >= SOFT_GROUND_RECOVER_THRESH_G {
                     let next_recover = soft_recover_s + dt;
@@ -199,7 +220,9 @@ impl TrailLandingDetector {
                 air_dwell_s,
             } => {
                 let next_boost = decay_boost_excess(boost_excess, dt);
-                if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
+                if let Some(latched) = interval {
+                    step_armed_or_grounded(air_dwell_s, next_boost, latched, false)
+                } else if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
                     let next_dwell = air_dwell_s + dt;
                     if next_dwell >= DEFAULT_AIR_DWELL_S {
                         LandingState::InAir {
@@ -226,6 +249,63 @@ impl TrailLandingDetector {
         };
 
         self.state.output()
+    }
+}
+
+fn step_armed_or_grounded(
+    prev_dwell_s: f32,
+    next_boost: f32,
+    latched: LatchedLandingInterval,
+    was_grounded: bool,
+) -> LandingState {
+    let armed_from_leading = prev_dwell_s + latched.leading_low_g_s >= DEFAULT_AIR_DWELL_S;
+    let armed_inside_interval = latched.max_contiguous_low_g_s >= DEFAULT_AIR_DWELL_S;
+
+    if armed_from_leading && latched.had_non_low_g {
+        if impact_excess_g(latched.post_leading_f_z_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+            return LandingState::TouchdownBoost {
+                boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
+                air_dwell_s: latched.trailing_low_g_s,
+            };
+        }
+        return LandingState::InAir {
+            soft_recover_s: 0.0,
+        };
+    }
+
+    if armed_inside_interval {
+        if impact_excess_g(latched.post_self_arm_f_z_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+            return LandingState::TouchdownBoost {
+                boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
+                air_dwell_s: latched.trailing_low_g_s,
+            };
+        }
+        return LandingState::InAir {
+            soft_recover_s: 0.0,
+        };
+    }
+
+    let next_dwell = if latched.had_non_low_g {
+        latched.trailing_low_g_s
+    } else {
+        prev_dwell_s + latched.leading_low_g_s
+    };
+    if next_dwell >= DEFAULT_AIR_DWELL_S {
+        return LandingState::InAir {
+            soft_recover_s: 0.0,
+        };
+    }
+
+    if was_grounded || next_boost < BOOST_CLEAR_EPS {
+        LandingState::Grounded {
+            air_dwell_s: next_dwell,
+            boost_excess: if was_grounded { next_boost } else { 0.0 },
+        }
+    } else {
+        LandingState::TouchdownBoost {
+            boost_excess: next_boost,
+            air_dwell_s: next_dwell,
+        }
     }
 }
 
@@ -380,5 +460,94 @@ mod tests {
         assert!((compose_rate_multiplier(1.1, 1.2) - 1.32).abs() < 1e-5);
         assert!((compose_rate_multiplier(1.25, 1.35) - MAX_COMBINED_RATE_MULTIPLIER).abs() < 1e-6);
         assert!((compose_rate_multiplier(f32::NAN, 1.2) - 1.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fast_latch_requires_consecutive_low_g_and_preserves_same_interval_touchdown_order() {
+        use crate::trail::TrailImuFastLatch;
+        use vescpkg_rs::prelude::*;
+
+        let make_sample = |az_g: f32, dt_s: f32| {
+            ImuReadSample::from_parts(
+                ImuAcceleration::from_axes(
+                    ImuAccelerationX::new(AccelerationG::ZERO),
+                    ImuAccelerationY::new(AccelerationG::ZERO),
+                    ImuAccelerationZ::new(AccelerationG::from_g(az_g)),
+                ),
+                ImuAngularRate::from_axes(
+                    ImuAngularRateRoll::new(AngularVelocity::ZERO),
+                    ImuAngularRatePitch::new(AngularVelocity::ZERO),
+                    ImuAngularRateYaw::new(AngularVelocity::ZERO),
+                ),
+                ImuMagneticField::from_axes(
+                    ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                    ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                    ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+                ),
+                ImuSamplePeriod::new(VescSeconds::from_seconds(dt_s)),
+            )
+        };
+
+        let orientation = ImuOrientation::identity();
+        // 1) One 0.2 g sample amidst 1.0 g samples over 50 ms must NOT arm InAir.
+        let mut detector = TrailLandingDetector::new();
+        let mut latch = TrailImuFastLatch::new();
+        latch.record_sample(make_sample(0.2, 0.002), orientation);
+        for _ in 0..24 {
+            latch.record_sample(make_sample(1.0, 0.002), orientation);
+        }
+        let interval = latch.peek_landing_interval().expect("interval");
+        let out = detector.step_with_interval(
+            LandingInput {
+                dt_s: 0.050,
+                active: true,
+                accel_norm_min_g: interval.accel_norm_min_g,
+                f_z_world_max_mps2: interval.f_z_world_max_mps2,
+                imu_valid: true,
+            },
+            Some(interval),
+        );
+        assert_eq!(out.phase, LandingPhase::Grounded);
+
+        // 2) An impact BEFORE free-fall in the same interval must NOT trigger TouchdownBoost.
+        latch.reset();
+        detector.reset();
+        latch.record_sample(make_sample(2.4, 0.002), orientation);
+        for _ in 0..25 {
+            latch.record_sample(make_sample(0.15, 0.002), orientation);
+        }
+        let interval_pre_impact = latch.peek_landing_interval().expect("interval");
+        let out_pre = detector.step_with_interval(
+            LandingInput {
+                dt_s: 0.052,
+                active: true,
+                accel_norm_min_g: interval_pre_impact.accel_norm_min_g,
+                f_z_world_max_mps2: interval_pre_impact.f_z_world_max_mps2,
+                imu_valid: true,
+            },
+            Some(interval_pre_impact),
+        );
+        assert_eq!(out_pre.phase, LandingPhase::InAir);
+
+        // 3) Reaching dwell threshold AND receiving touchdown shock in the same interval DOES boost.
+        latch.reset();
+        detector.reset();
+        for _ in 0..21 {
+            latch.record_sample(make_sample(0.15, 0.002), orientation);
+        }
+        latch.record_sample(make_sample(2.4, 0.002), orientation);
+        let interval_same = latch.peek_landing_interval().expect("interval");
+        let out_same = detector.step_with_interval(
+            LandingInput {
+                dt_s: 0.044,
+                active: true,
+                accel_norm_min_g: interval_same.accel_norm_min_g,
+                f_z_world_max_mps2: interval_same.f_z_world_max_mps2,
+                imu_valid: true,
+            },
+            Some(interval_same),
+        );
+        assert_eq!(out_same.phase, LandingPhase::TouchdownBoost);
+        assert!(out_same.m_land_r > 1.3);
     }
 }
