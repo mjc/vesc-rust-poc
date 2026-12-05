@@ -152,6 +152,10 @@ else
   bin="${RESOLVED_TARGET_DIR}/thumbv7em-none-eabihf/release/vesc-example-float-out-boy"
 fi
 
+case "$bin" in
+  -*) bin="./$bin" ;;
+esac
+
 if [ ! -f "$bin" ]; then
   printf 'fob-elf-audit: missing ELF %s\n' "$bin" >&2
   exit 1
@@ -249,7 +253,7 @@ if [ ! -s "$work_dir/raw.all" ]; then
 fi
 
 set +e
-grep -vE '^_R[[:alnum:]_]+4core9panicking9panic_fmt$' "$work_dir/raw.all" > "$work_dir/raw.syms"
+grep -vE '^(_R[[:alnum:]_]+4core9panicking9panic_fmt|_ZN4core9panicking9panic_fmt17h[0-9a-f]{16}E)$' "$work_dir/raw.all" > "$work_dir/raw.syms"
 rc_raw=$?
 grep -vxF 'core::panicking::panic_fmt' "$work_dir/demangled.all" > "$work_dir/demangled.syms"
 rc_demangled=$?
