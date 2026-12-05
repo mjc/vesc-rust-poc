@@ -15,11 +15,11 @@ fn input() -> RideModifierInput {
 }
 
 fn nominal_elapsed() -> VescSeconds {
-    VescSeconds::from_seconds(1.0 / LOOP_HERTZ_COMPAT)
+    VescSeconds::from_seconds(1.0 / REFLOAT_COMPAT_LOOP_RATE.as_hertz())
 }
 
 fn nominal_rate() -> SampleRate {
-    SampleRate::from_hertz(LOOP_HERTZ_COMPAT)
+    REFLOAT_COMPAT_LOOP_RATE
 }
 
 fn compat_torque(current_amps: f32) -> MotorTorque {
@@ -365,6 +365,39 @@ fn frozen_setpoints_preserves_channels_without_applying_modifiers_and_resumes_cl
 }
 
 #[test]
+fn clamp_preserves_signed_zero_and_nan() {
+    let neg_zero_angle = AngleDegrees::from_degrees(-0.0);
+    let clamped_zero = clamp(
+        neg_zero_angle,
+        AngleDegrees::from_degrees(-1.0),
+        AngleDegrees::from_degrees(1.0),
+    );
+    assert_eq!(clamped_zero.as_degrees().to_bits(), (-0.0_f32).to_bits());
+
+    let nan_angle = AngleDegrees::from_degrees(f32::NAN);
+    assert!(
+        clamp(
+            nan_angle,
+            AngleDegrees::from_degrees(-1.0),
+            AngleDegrees::from_degrees(1.0),
+        )
+        .as_degrees()
+        .is_nan()
+    );
+
+    let nan_rpm = Rpm::from_revolutions_per_minute(f32::NAN);
+    assert!(
+        clamp(
+            nan_rpm,
+            Rpm::from_revolutions_per_minute(-5.0),
+            Rpm::from_revolutions_per_minute(5.0),
+        )
+        .as_revolutions_per_minute()
+        .is_nan()
+    );
+}
+
+#[test]
 fn source_sign_treats_both_zero_encodings_as_nonnegative() {
     let positive = AngleDegrees::from_degrees(3.0);
     let positive_zero = AngleDegrees::from_degrees(0.0);
@@ -388,9 +421,14 @@ fn atr_transition_boost_scales_only_opposite_sign_transitions() {
     };
 
     assert!((factor(-2.0, 0.5) - 2.0).abs() < f32::EPSILON);
+    assert!((factor(2.0, -0.5) - 2.0).abs() < f32::EPSILON);
     assert!((factor(-1.0, 0.5) - 1.5).abs() < f32::EPSILON);
     assert!((factor(2.0, 0.5) - 1.0).abs() < f32::EPSILON);
     assert!((factor(-0.5, 0.5) - 1.0).abs() < f32::EPSILON);
+    assert!((factor(0.0, -2.0) - 1.0).abs() < f32::EPSILON);
+    assert!((factor(-0.0, 2.0) - 1.0).abs() < f32::EPSILON);
+    assert!((factor(f32::NAN, 1.0) - 1.0).abs() < f32::EPSILON);
+    assert!((factor(1.0, f32::NAN) - 1.0).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -622,13 +660,21 @@ fn atr_expected_acceleration_switches_slope_at_fifteen_newton_meters() {
     let factor = 2.0 * compatibility_constant;
     let offset = 8.0 * compatibility_constant;
 
-    let below = atr_expected_acceleration(MotorTorque::from_newton_meters(14.0), erpm, ratio);
-    let boundary = atr_expected_acceleration(MotorTorque::from_newton_meters(15.0), erpm, ratio);
-    let above = atr_expected_acceleration(MotorTorque::from_newton_meters(16.0), erpm, ratio);
+    let below = atr_expected_acceleration(MotorTorque::from_newton_meters(14.0), erpm, ratio)
+        .as_revolutions_per_minute();
+    let boundary = atr_expected_acceleration(MotorTorque::from_newton_meters(15.0), erpm, ratio)
+        .as_revolutions_per_minute();
+    let above = atr_expected_acceleration(MotorTorque::from_newton_meters(16.0), erpm, ratio)
+        .as_revolutions_per_minute();
 
     assert_f32_eq!(below, (14.0 - offset) / factor);
     assert_f32_eq!(boundary, (15.0 - offset) / factor);
     assert_f32_eq!(above, boundary + 1.0 / (factor * 1.3));
+    assert!(
+        atr_expected_acceleration(MotorTorque::from_newton_meters(f32::NAN), erpm, ratio)
+            .as_revolutions_per_minute()
+            .is_nan()
+    );
 }
 
 #[test]
@@ -638,14 +684,75 @@ fn atr_expected_acceleration_preserves_torque_and_erpm_signs() {
         MotorTorque::from_newton_meters(20.0),
         Rpm::from_revolutions_per_minute(1_000.0),
         ratio,
-    );
+    )
+    .as_revolutions_per_minute();
     let reverse = atr_expected_acceleration(
         MotorTorque::from_newton_meters(-20.0),
         Rpm::from_revolutions_per_minute(-1_000.0),
         ratio,
-    );
+    )
+    .as_revolutions_per_minute();
 
     assert_f32_eq!(forward, -reverse);
+}
+
+#[test]
+fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
+    let mut config = FloatOutBoyConfigImage::defaults();
+    let mut editor = config.editor();
+    assert!(vescpkg_rs::set_custom_config_fields!(
+        editor;
+        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD => PidScale::new(1.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD => PidScale::new(1.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD => AngleDegrees::from_degrees(2.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD => AngleDegrees::from_degrees(2.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD => AngleDegrees::from_degrees(10.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD => PidScale::new(1.0),
+    ));
+    let balance = config.balance();
+    let elapsed = VescSeconds::from_seconds(0.01);
+    let update_rate = SampleRate::from_hertz(100.0);
+
+    let mut small = RideModifierState::default();
+    configure_modifiers(&mut small, &config, elapsed);
+    let small_input = RideModifierInput {
+        motor_erpm: Rpm::from_revolutions_per_minute(1_500.0),
+        filtered_torque: compat_torque(8.5),
+        motor_current: MotorCurrent::new(Current::from_amps(8.5)),
+        ..input()
+    };
+    for _ in 0..200 {
+        small.update_atr(
+            balance,
+            small_input,
+            ModifierMotorState::from_input(small_input),
+            elapsed,
+            update_rate,
+        );
+    }
+    assert!(small.atr_accel_diff() > 0.0);
+    assert_eq!(small.atr.angle.value(), AngleDegrees::ZERO);
+
+    let mut large = RideModifierState::default();
+    configure_modifiers(&mut large, &config, elapsed);
+    let large_input = RideModifierInput {
+        motor_erpm: Rpm::from_revolutions_per_minute(1_500.0),
+        filtered_torque: compat_torque(14.0),
+        motor_current: MotorCurrent::new(Current::from_amps(14.0)),
+        ..input()
+    };
+    for _ in 0..600 {
+        large.update_atr(
+            balance,
+            large_input,
+            ModifierMotorState::from_input(large_input),
+            elapsed,
+            update_rate,
+        );
+    }
+    assert!(large.atr.angle.value().is_positive());
+    assert!(large.atr.angle.value() < AngleDegrees::from_degrees(5.0));
+    assert!((large.atr.angle.value().as_degrees() - (large.atr_accel_diff() - 2.0)).abs() < 0.05);
 }
 
 #[test]
@@ -780,7 +887,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     };
     configure_modifiers(&mut state, &config, VescSeconds::from_seconds(0.01));
 
-    let strength = balance.turn_tilt_strength().value();
+    let strength = balance.turn_tilt_strength();
     assert_eq!(
         turn_target(
             &state.turn,
@@ -854,4 +961,78 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
         );
     }
     assert!(state.turn.angle.value() < active_turn);
+}
+
+#[test]
+fn reverse_brake_tilt_drives_negative_angle() {
+    let mut config = FloatOutBoyConfigImage::defaults();
+    let mut editor = config.editor();
+    assert!(vescpkg_rs::set_custom_config_fields!(
+        editor;
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => PidScale::new(10.0),
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => PidScale::new(2.0),
+    ));
+    let balance = config.balance();
+    let reverse_braking = RideModifierInput {
+        balance_pitch: AngleDegrees::from_degrees(-5.0),
+        motor_erpm: Rpm::from_revolutions_per_minute(-3_000.0),
+        motor_current: MotorCurrent::new(Current::from_amps(-5.0)),
+        ..input()
+    };
+    let mut reverse_state = RideModifierState::default();
+    configure_modifiers(&mut reverse_state, &config, VescSeconds::from_seconds(0.01));
+    for _ in 0..100 {
+        reverse_state.update_brake(
+            balance,
+            reverse_braking,
+            ModifierMotorState::from_input(reverse_braking),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    assert!(reverse_state.brake.value().is_negative());
+
+    let mut attenuated_state = RideModifierState {
+        atr: AtrState {
+            accel_diff: Rpm::from_revolutions_per_minute(1.5),
+            ..AtrState::default()
+        },
+        ..RideModifierState::default()
+    };
+    configure_modifiers(
+        &mut attenuated_state,
+        &config,
+        VescSeconds::from_seconds(0.01),
+    );
+    for _ in 0..100 {
+        attenuated_state.update_brake(
+            balance,
+            reverse_braking,
+            ModifierMotorState::from_input(reverse_braking),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    assert!(attenuated_state.brake.value().is_negative());
+    assert!(attenuated_state.brake.value() > reverse_state.brake.value());
+
+    let mut suppressed_state = RideModifierState {
+        atr: AtrState {
+            accel_diff: Rpm::from_revolutions_per_minute(2.5),
+            ..AtrState::default()
+        },
+        ..RideModifierState::default()
+    };
+    configure_modifiers(
+        &mut suppressed_state,
+        &config,
+        VescSeconds::from_seconds(0.01),
+    );
+    for _ in 0..100 {
+        suppressed_state.update_brake(
+            balance,
+            reverse_braking,
+            ModifierMotorState::from_input(reverse_braking),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    assert_eq!(suppressed_state.brake.value(), AngleDegrees::ZERO);
 }

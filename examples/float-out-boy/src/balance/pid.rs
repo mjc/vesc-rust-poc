@@ -98,7 +98,9 @@ impl LoopState {
         );
         let rate_damping = rate_damping.scaled_by(rate_scale.value());
 
-        let increment = (error * config.ki).scaled_by(PidScale::new(720.0 * elapsed.as_seconds()));
+        let increment = (error * config.ki).scaled_by(PidScale::new(
+            super::REFLOAT_COMPAT_LOOP_RATE.as_hertz() * elapsed.as_seconds(),
+        ));
         let integral = self
             .pid
             .integral_torque
