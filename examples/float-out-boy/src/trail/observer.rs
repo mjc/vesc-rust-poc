@@ -26,6 +26,9 @@ pub struct ObserverInput {
     pub motor_torque_constant_nm_per_a: f32,
 }
 
+/// Slow low-pass time constant splitting sustained terrain `r_slow` from bump `r_transient` (`s`).
+const OBSERVER_TAU_SLOW_S: f32 = 0.35;
+
 /// Output snapshot produced by [`LongitudinalLoadObserver::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ObserverOutput {
@@ -43,6 +46,12 @@ pub struct ObserverOutput {
     pub a_free_board_m_s2: f32,
     /// Estimated longitudinal load acceleration `a_free - a_meas` (`m/s^2`, `+` = uphill when moving forward).
     pub a_load_m_s2: f32,
+    /// Sustained terrain load channel (`tau_slow = 0.35 s`) separating hills from brief bumps (`m/s^2`).
+    pub r_slow_m_s2: f32,
+    /// High-pass transient bump/impact channel `a_load_m_s2 - r_slow_m_s2` (`m/s^2`).
+    pub r_transient_m_s2: f32,
+    /// Combined observer confidence weight (`s_v` attenuated smoothly to `0.0` on invalid/wheelslip).
+    pub confidence: f32,
     /// Held speed confidence weight in `[0.0, 1.0]`.
     pub s_v: f32,
     /// Smoothly held travel direction factor in `[-1.0, 1.0]`.
@@ -56,6 +65,8 @@ pub struct LongitudinalLoadObserver {
     v_prev_m_s: f32,
     a_meas_filt_m_s2: f32,
     a_free_filt_m_s2: f32,
+    r_slow_m_s2: f32,
+    confidence: f32,
     s_v: f32,
     held_dir: f32,
 }
@@ -69,6 +80,8 @@ impl LongitudinalLoadObserver {
             v_prev_m_s: 0.0,
             a_meas_filt_m_s2: 0.0,
             a_free_filt_m_s2: 0.0,
+            r_slow_m_s2: 0.0,
+            confidence: 0.0,
             s_v: 0.0,
             held_dir: 0.0,
         }
@@ -114,11 +127,13 @@ impl LongitudinalLoadObserver {
         let v_board = input.v_vesc_m_s - config.wheel_radius_m * input.gyro_axle_rad_s;
 
         if input.wheelslip {
-            // Freeze confidence `s_v` and drop filter priming so post-slip recovery
-            // re-primes `v_prev` cleanly with zero derivative spike.
+            // Freeze confidence `s_v`, decay dynamic confidence to zero, and drop filter priming
+            // so post-slip recovery re-primes `v_prev` cleanly with zero derivative spike.
             self.primed = false;
             self.a_meas_filt_m_s2 = 0.0;
             self.a_free_filt_m_s2 = 0.0;
+            self.r_slow_m_s2 = 0.0;
+            self.confidence = 0.0;
             return ObserverOutput {
                 valid: false,
                 v_board_m_s: v_board,
@@ -127,6 +142,9 @@ impl LongitudinalLoadObserver {
                 a_meas_board_m_s2: 0.0,
                 a_free_board_m_s2: 0.0,
                 a_load_m_s2: 0.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+                confidence: 0.0,
                 s_v: self.s_v,
                 held_dir: self.held_dir,
             };
@@ -140,6 +158,8 @@ impl LongitudinalLoadObserver {
             self.v_prev_m_s = v_board;
             self.a_meas_filt_m_s2 = 0.0;
             self.a_free_filt_m_s2 = 0.0;
+            self.r_slow_m_s2 = 0.0;
+            self.confidence = 0.0;
             self.primed = true;
             return ObserverOutput {
                 valid: false,
@@ -149,11 +169,23 @@ impl LongitudinalLoadObserver {
                 a_meas_board_m_s2: 0.0,
                 a_free_board_m_s2: 0.0,
                 a_load_m_s2: 0.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+                confidence: 0.0,
                 s_v: self.s_v,
                 held_dir: self.held_dir,
             };
         }
 
+        self.advance_filtered(config, input, v_board)
+    }
+
+    fn advance_filtered(
+        &mut self,
+        config: &TrailConfigV1,
+        input: ObserverInput,
+        v_board: f32,
+    ) -> ObserverOutput {
         // Exact ZOH exponential discretization shared identically across both channels
         // guarantees zero flat-ground acceleration transient step bias (`O4`) and
         // consistent behavior across tick rates (`O7`).
@@ -172,6 +204,11 @@ impl LongitudinalLoadObserver {
         self.a_free_filt_m_s2 += alpha * (a_free_raw - self.a_free_filt_m_s2);
 
         let a_load = self.a_free_filt_m_s2 - self.a_meas_filt_m_s2;
+        let alpha_slow = 1.0 - vescpkg_rs::exp(-input.dt_s / OBSERVER_TAU_SLOW_S);
+        self.r_slow_m_s2 += alpha_slow * (a_load - self.r_slow_m_s2);
+        let r_transient = a_load - self.r_slow_m_s2;
+        let alpha_conf = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.10);
+        self.confidence += alpha_conf * (self.s_v - self.confidence);
 
         ObserverOutput {
             valid: true,
@@ -181,6 +218,9 @@ impl LongitudinalLoadObserver {
             a_meas_board_m_s2: self.a_meas_filt_m_s2,
             a_free_board_m_s2: self.a_free_filt_m_s2,
             a_load_m_s2: a_load,
+            r_slow_m_s2: self.r_slow_m_s2,
+            r_transient_m_s2: r_transient,
+            confidence: self.confidence,
             s_v: self.s_v,
             held_dir: self.held_dir,
         }

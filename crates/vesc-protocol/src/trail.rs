@@ -129,6 +129,8 @@ pub struct TrailConfigV1 {
     pub mode: TrailMode,
     /// Enable shadow-branch evaluation for offline active-vs-shadow comparison.
     pub shadow_eval: bool,
+    /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
+    pub gains_enable: bool,
     /// Opaque rider/board calibration profile ID recorded into telemetry & CSV.
     pub calibration_id: u32,
     /// Effective loaded tire radius in meters (`0.05..=0.50`).
@@ -157,15 +159,55 @@ pub struct TrailConfigV1 {
     pub theta_load_release_rate_deg_per_s: f32,
     /// Minimum wheel speed in m/s below which longitudinal load compensation fades out (`0.0..=5.0`).
     pub min_speed_m_s: f32,
+    /// Optional slow load feedforward gain (`0.0..=0.55`, `ff_load_gain + ff_hit_gain < 0.6`).
+    pub ff_load_gain: f32,
+    /// Optional transient bump feedforward gain (`0.0..=0.55`, `ff_load_gain + ff_hit_gain < 0.6`).
+    pub ff_hit_gain: f32,
+    /// Feedforward current slew limit in `A/s` (`10.0..=2000.0`).
+    pub ff_slew_a_per_s: f32,
+    /// Fallback battery pack internal resistance in `Ohm` (`0.01..=2.0`).
+    pub r_pack_default_ohm: f32,
+    /// Voltage headroom margin below `high_voltage_start` in Volts (`0.0..=10.0`).
+    pub hv_margin_v: f32,
+    /// Maximum downhill/flat brake nose-up tilt in degrees (`0.0..=5.0`).
+    pub theta_brake_max_deg: f32,
+    /// Braking current deadband in Amps (`0.0..=20.0`).
+    pub brake_i_deadband_a: f32,
+    /// Reference braking current scaling `theta_brake` in Amps (`5.0..=150.0`).
+    pub brake_i_ref_a: f32,
+    /// Downhill attenuation coefficient `(m/s^2)^-1` (`0.0..=5.0`).
+    pub brake_k_descent: f32,
+    /// Minimum downhill brake multiplier floor (`0.0..=1.0`).
+    pub brake_descent_floor: f32,
+    /// Turn nose-up tilt gain in degrees per lateral g (`0.0..=15.0`).
+    pub turn_k_deg_per_g: f32,
+    /// Maximum normalized lateral severity in g (`0.1..=2.0`).
+    pub turn_c_max_g: f32,
+    /// Uphill carve tilt attenuation factor (`0.0..=1.0`).
+    pub turn_atten_up: f32,
+    /// Downhill carve tilt attenuation factor (`0.0..=1.0`).
+    pub turn_atten_down: f32,
+    /// Optional-feedforward carve derate gain (`0.0..=1.5`).
+    pub turn_ff_derate_gain: f32,
+    /// Smooth proportional gain scheduling saturation delta (`0.0..=0.5`).
+    pub gain_sched_delta_p: f32,
+    /// Smooth pitch-rate damping gain scheduling delta (`0.0..=0.5`).
+    pub gain_sched_delta_r: f32,
+    /// Smooth integral gain scheduling delta (`0.0..=0.5`).
+    pub gain_sched_delta_i: f32,
+    /// Smoothing time constant for gain scheduling in seconds (`0.02..=2.0`).
+    pub gain_sched_tau_s: f32,
+    /// Feedback-only integrator anti-windup back-calculation gain in `1/s` (`0.0..=30.0`).
+    pub anti_windup_gain: f32,
 }
 
 impl TrailConfigV1 {
     /// Companion image magic tag (`"TRL1"` little-endian `u32`).
     pub const MAGIC: u32 = u32::from_le_bytes(*b"TRL1");
     /// Image schema version handled by this codec.
-    pub const VERSION: u16 = 1;
-    /// Fixed serialized length in bytes (`68` bytes = `17` 32-bit EEPROM words).
-    pub const BYTES: usize = 68;
+    pub const VERSION: u16 = 2;
+    /// Fixed serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
+    pub const BYTES: usize = 148;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
@@ -177,6 +219,7 @@ impl TrailConfigV1 {
     pub const DEFAULT: Self = Self {
         mode: TrailMode::Disabled,
         shadow_eval: false,
+        gains_enable: false,
         calibration_id: 0,
         wheel_radius_m: 0.133,
         mass_kg: 85.0,
@@ -191,6 +234,26 @@ impl TrailConfigV1 {
         theta_load_rate_deg_per_s: 12.0,
         theta_load_release_rate_deg_per_s: 15.0,
         min_speed_m_s: 0.8,
+        ff_load_gain: 0.0,
+        ff_hit_gain: 0.25,
+        ff_slew_a_per_s: 250.0,
+        r_pack_default_ohm: 0.18,
+        hv_margin_v: 2.0,
+        theta_brake_max_deg: 0.5,
+        brake_i_deadband_a: 3.0,
+        brake_i_ref_a: 30.0,
+        brake_k_descent: 0.4,
+        brake_descent_floor: 0.25,
+        turn_k_deg_per_g: 4.0,
+        turn_c_max_g: 0.8,
+        turn_atten_up: 0.4,
+        turn_atten_down: 0.2,
+        turn_ff_derate_gain: 0.6,
+        gain_sched_delta_p: 0.25,
+        gain_sched_delta_r: 0.20,
+        gain_sched_delta_i: 0.20,
+        gain_sched_tau_s: 0.30,
+        anti_windup_gain: 4.0,
     };
 
     /// Validate physical bounds on every parameter.
@@ -249,6 +312,29 @@ impl TrailConfigV1 {
             100.0,
         )?;
         check_range("min_speed_m_s", self.min_speed_m_s, 0.0, 5.0)?;
+        check_range("ff_load_gain", self.ff_load_gain, 0.0, 0.55)?;
+        check_range("ff_hit_gain", self.ff_hit_gain, 0.0, 0.55)?;
+        if self.ff_load_gain + self.ff_hit_gain >= 0.6 {
+            return Err(TrailConfigError::OutOfRangeParameter("ff_load_gain"));
+        }
+        check_range("ff_slew_a_per_s", self.ff_slew_a_per_s, 10.0, 2000.0)?;
+        check_range("r_pack_default_ohm", self.r_pack_default_ohm, 0.01, 2.0)?;
+        check_range("hv_margin_v", self.hv_margin_v, 0.0, 10.0)?;
+        check_range("theta_brake_max_deg", self.theta_brake_max_deg, 0.0, 5.0)?;
+        check_range("brake_i_deadband_a", self.brake_i_deadband_a, 0.0, 20.0)?;
+        check_range("brake_i_ref_a", self.brake_i_ref_a, 5.0, 150.0)?;
+        check_range("brake_k_descent", self.brake_k_descent, 0.0, 5.0)?;
+        check_range("brake_descent_floor", self.brake_descent_floor, 0.0, 1.0)?;
+        check_range("turn_k_deg_per_g", self.turn_k_deg_per_g, 0.0, 15.0)?;
+        check_range("turn_c_max_g", self.turn_c_max_g, 0.1, 2.0)?;
+        check_range("turn_atten_up", self.turn_atten_up, 0.0, 1.0)?;
+        check_range("turn_atten_down", self.turn_atten_down, 0.0, 1.0)?;
+        check_range("turn_ff_derate_gain", self.turn_ff_derate_gain, 0.0, 1.5)?;
+        check_range("gain_sched_delta_p", self.gain_sched_delta_p, 0.0, 0.5)?;
+        check_range("gain_sched_delta_r", self.gain_sched_delta_r, 0.0, 0.5)?;
+        check_range("gain_sched_delta_i", self.gain_sched_delta_i, 0.0, 0.5)?;
+        check_range("gain_sched_tau_s", self.gain_sched_tau_s, 0.02, 2.0)?;
+        check_range("anti_windup_gain", self.anti_windup_gain, 0.0, 30.0)?;
         Ok(())
     }
 
@@ -262,11 +348,8 @@ impl TrailConfigV1 {
         let mut cursor = 0_usize;
         write_bytes(out, &mut cursor, &Self::MAGIC.to_le_bytes());
         write_bytes(out, &mut cursor, &Self::VERSION.to_le_bytes());
-        write_bytes(
-            out,
-            &mut cursor,
-            &[u8::from(self.mode), u8::from(self.shadow_eval)],
-        );
+        let flags_byte = u8::from(self.shadow_eval) | (u8::from(self.gains_enable) << 1);
+        write_bytes(out, &mut cursor, &[u8::from(self.mode), flags_byte]);
         write_bytes(out, &mut cursor, &self.calibration_id.to_le_bytes());
         let floats = [
             self.wheel_radius_m,
@@ -282,6 +365,26 @@ impl TrailConfigV1 {
             self.theta_load_rate_deg_per_s,
             self.theta_load_release_rate_deg_per_s,
             self.min_speed_m_s,
+            self.ff_load_gain,
+            self.ff_hit_gain,
+            self.ff_slew_a_per_s,
+            self.r_pack_default_ohm,
+            self.hv_margin_v,
+            self.theta_brake_max_deg,
+            self.brake_i_deadband_a,
+            self.brake_i_ref_a,
+            self.brake_k_descent,
+            self.brake_descent_floor,
+            self.turn_k_deg_per_g,
+            self.turn_c_max_g,
+            self.turn_atten_up,
+            self.turn_atten_down,
+            self.turn_ff_derate_gain,
+            self.gain_sched_delta_p,
+            self.gain_sched_delta_r,
+            self.gain_sched_delta_i,
+            self.gain_sched_tau_s,
+            self.anti_windup_gain,
         ];
         for value in floats {
             write_bytes(out, &mut cursor, &value.to_le_bytes());
@@ -291,7 +394,7 @@ impl TrailConfigV1 {
         Some(cursor)
     }
 
-    /// Encode this configuration into its fixed 68-byte little-endian EEPROM/wire image.
+    /// Encode this configuration into its fixed 148-byte little-endian EEPROM/wire image.
     #[must_use]
     pub fn encode(&self) -> [u8; Self::BYTES] {
         let mut out = [0_u8; Self::BYTES];
@@ -299,7 +402,7 @@ impl TrailConfigV1 {
         out
     }
 
-    /// Decode and validate a 68-byte Trail Feel companion image.
+    /// Decode and validate a 148-byte Trail Feel companion image.
     ///
     /// # Errors
     ///
@@ -340,12 +443,13 @@ impl TrailConfigV1 {
         let flags_byte = *image.get(7).ok_or(TrailConfigError::InvalidLength {
             actual: bytes.len(),
         })?;
-        if flags_byte & !0x01 != 0 {
+        if flags_byte & !0x03 != 0 {
             return Err(TrailConfigError::InvalidFlags(flags_byte));
         }
         let config = Self {
             mode: TrailMode::try_from(mode_byte)?,
             shadow_eval: (flags_byte & 0x01) != 0,
+            gains_enable: (flags_byte & 0x02) != 0,
             calibration_id: u32::from_le_bytes(read_array::<4>(image, 8)?),
             wheel_radius_m: read_f32_le(image, 12)?,
             mass_kg: read_f32_le(image, 16)?,
@@ -360,6 +464,26 @@ impl TrailConfigV1 {
             theta_load_rate_deg_per_s: read_f32_le(image, 52)?,
             theta_load_release_rate_deg_per_s: read_f32_le(image, 56)?,
             min_speed_m_s: read_f32_le(image, 60)?,
+            ff_load_gain: read_f32_le(image, 64)?,
+            ff_hit_gain: read_f32_le(image, 68)?,
+            ff_slew_a_per_s: read_f32_le(image, 72)?,
+            r_pack_default_ohm: read_f32_le(image, 76)?,
+            hv_margin_v: read_f32_le(image, 80)?,
+            theta_brake_max_deg: read_f32_le(image, 84)?,
+            brake_i_deadband_a: read_f32_le(image, 88)?,
+            brake_i_ref_a: read_f32_le(image, 92)?,
+            brake_k_descent: read_f32_le(image, 96)?,
+            brake_descent_floor: read_f32_le(image, 100)?,
+            turn_k_deg_per_g: read_f32_le(image, 104)?,
+            turn_c_max_g: read_f32_le(image, 108)?,
+            turn_atten_up: read_f32_le(image, 112)?,
+            turn_atten_down: read_f32_le(image, 116)?,
+            turn_ff_derate_gain: read_f32_le(image, 120)?,
+            gain_sched_delta_p: read_f32_le(image, 124)?,
+            gain_sched_delta_r: read_f32_le(image, 128)?,
+            gain_sched_delta_i: read_f32_le(image, 132)?,
+            gain_sched_tau_s: read_f32_le(image, 136)?,
+            anti_windup_gain: read_f32_le(image, 140)?,
         };
         config.validate()?;
         Ok(config)
@@ -575,6 +699,7 @@ mod tests {
             theta_load_rate_deg_per_s: 15.0,
             theta_load_release_rate_deg_per_s: 20.0,
             min_speed_m_s: 0.6,
+            ..TrailConfigV1::DEFAULT
         };
         let encoded = cfg.encode();
         assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
