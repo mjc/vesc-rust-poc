@@ -465,9 +465,11 @@ impl TrailCurrentAllocator {
         if ff_clear {
             let g_sum = config.ff_load_gain + config.ff_hit_gain;
             let scale_cap = if g_sum >= 0.6 { 0.59 / g_sum } else { 1.0 };
+            let travel_dir = if input.v_board_m_s >= 0.0 { 1.0 } else { -1.0 };
             i_load_ff_req =
                 (config.ff_load_gain * scale_cap * input.r_slow_m_s2) / input.k_a_m_s2_per_a;
-            i_hit_ff_req = (config.ff_hit_gain * scale_cap * input.r_transient_m_s2.max(0.0))
+            i_hit_ff_req = travel_dir
+                * (config.ff_hit_gain * scale_cap * (travel_dir * input.r_transient_m_s2).max(0.0))
                 / input.k_a_m_s2_per_a;
         }
 
@@ -1299,5 +1301,47 @@ mod tests {
         assert_f32_eq!(zero_speed.i_min_motor_a, -60.0);
         assert_f32_eq!(zero_speed.i_fb_granted_motor_a, -45.0);
         assert_f32_eq!(zero_speed.i_ff_granted_a, 0.0);
+
+        // Reverse bump impact (`r_transient < 0`) assists reverse travel (`i_hit_ff_req_a < 0`),
+        // while reverse unload (`r_transient > 0`) stays suppressed at zero.
+        let mut rev_alloc = TrailCurrentAllocator::new();
+        let mut rev_observer = running_observer(-4.0, 0.0, -3.0);
+        rev_observer.held_dir = -1.0;
+        let rev_hit = rev_alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.002,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: -10.0,
+                observer: rev_observer,
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput::default(),
+            },
+        );
+        assert!(rev_hit.i_hit_ff_req_a < -5.0);
+        assert!(rev_hit.i_ff_granted_a < 0.0);
+
+        let rev_unload = rev_alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.002,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: -10.0,
+                observer: ObserverOutput {
+                    r_transient_m_s2: 3.0,
+                    ..rev_observer
+                },
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput::default(),
+            },
+        );
+        assert_f32_eq!(rev_unload.i_hit_ff_req_a, 0.0);
+        assert_f32_eq!(rev_unload.i_ff_granted_a, 0.0);
     }
 }

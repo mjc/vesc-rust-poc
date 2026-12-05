@@ -137,7 +137,8 @@ impl TrailTurnState {
         let speed_env = smooth_alpha_window(v_abs, V_TURN_MIN_M_S, V_TURN_LOW_M_S)
             * (1.0 - smooth_alpha_window(v_abs, V_TURN_HIGH_M_S, V_TURN_MAX_M_S));
 
-        let atten = if input.r_slow_m_s2 >= 0.0 {
+        let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
+        let atten = if dir * input.r_slow_m_s2 >= 0.0 {
             config.turn_atten_up
         } else {
             config.turn_atten_down
@@ -145,7 +146,6 @@ impl TrailTurnState {
         let slope_frac = (input.r_slow_m_s2.abs() / R_TURN_REF_M_S2).clamp(0.0, 1.0);
         let terrain_mod = (1.0 - atten.clamp(0.0, 1.0) * slope_frac).clamp(TURN_TERRAIN_FLOOR, 1.0);
 
-        let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
         let theta_target = if input.protection_active {
             0.0
         } else {
@@ -397,5 +397,45 @@ mod tests {
         );
         assert!(rough.turn_conf < 0.35);
         assert!(rough.theta_turn_deg < clean.theta_turn_deg * 0.5);
+    }
+
+    #[test]
+    fn reverse_climb_and_descent_select_matching_turn_attenuation() {
+        let cfg = TrailConfigV1 {
+            turn_k_deg_per_g: 2.0,
+            turn_atten_up: 0.8,
+            turn_atten_down: 0.1,
+            ..TrailConfigV1::DEFAULT
+        };
+        let steady_turn = |r_slow_m_s2: f32| {
+            let mut st = TrailTurnState::new();
+            run_turn_ticks(
+                &mut st,
+                &cfg,
+                TurnInput {
+                    dt_s: 0.002,
+                    mode_enabled: true,
+                    protection_active: false,
+                    quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                    gyro_rad_s: [0.0, 0.0, 1.5],
+                    roll_rad: 0.25,
+                    wheelslip: false,
+                    v_board_m_s: -4.0,
+                    held_dir: -1.0,
+                    r_slow_m_s2,
+                    r_transient_m_s2: 0.0,
+                },
+                500,
+            )
+            .theta_turn_deg
+        };
+
+        // In reverse, `r_slow < 0` is uphill (attenuated more by `turn_atten_up = 0.8`),
+        // and `r_slow > 0` is downhill (attenuated less by `turn_atten_down = 0.1`).
+        let rev_climb = steady_turn(-2.5);
+        let rev_descent = steady_turn(2.5);
+        assert!(rev_climb < 0.0);
+        assert!(rev_descent < 0.0);
+        assert!(rev_climb.abs() < rev_descent.abs() * 0.6);
     }
 }

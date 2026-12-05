@@ -26,7 +26,9 @@ pub struct GainScheduleInput {
     pub active: bool,
     /// Estimated linear board speed (`m/s`).
     pub v_board_m_s: f32,
-    /// Sustained slow longitudinal load acceleration (`m/s^2`, uphill `> 0`).
+    /// Latched travel sign (`+1.0` forward, `-1.0` reverse).
+    pub held_dir: f32,
+    /// Sustained slow longitudinal resistance (`m/s^2`, signed along `+X`).
     pub r_slow_m_s2: f32,
     /// Dynamic observer confidence in `[0.0, 1.0]`.
     pub confidence: f32,
@@ -105,18 +107,16 @@ impl TrailGainScheduler {
         let (target_p, target_r, target_i) = if input.active
             && config.gains_enable
             && input.v_board_m_s.is_finite()
+            && input.held_dir.is_finite()
             && input.r_slow_m_s2.is_finite()
             && input.confidence.is_finite()
         {
+            let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
+            let r_uphill = (dir * input.r_slow_m_s2).max(0.0);
             let conf = input.confidence.clamp(0.0, 1.0);
             let z_v =
                 conf * smooth_ramp(V_SCHED_LOW_M_S, V_SCHED_HIGH_M_S, input.v_board_m_s.abs());
-            let z_l = conf
-                * smooth_ramp(
-                    R_SCHED_LOW_M_S2,
-                    R_SCHED_HIGH_M_S2,
-                    input.r_slow_m_s2.max(0.0),
-                );
+            let z_l = conf * smooth_ramp(R_SCHED_LOW_M_S2, R_SCHED_HIGH_M_S2, r_uphill);
             let raw = (WEIGHT_SPEED * z_v + WEIGHT_LOAD * z_l).clamp(0.0, 1.0);
             (
                 saturated_multiplier(config.gain_sched_delta_p, raw),
@@ -193,6 +193,7 @@ mod tests {
                         dt_s: 0.002,
                         active: true,
                         v_board_m_s: v,
+                        held_dir: 1.0,
                         r_slow_m_s2: 1.5,
                         confidence: 1.0,
                     },
@@ -229,6 +230,7 @@ mod tests {
                     dt_s: 0.002,
                     active: true,
                     v_board_m_s: 6.0,
+                    held_dir: 1.0,
                     r_slow_m_s2: 2.0,
                     confidence: 1.0,
                 },
@@ -242,6 +244,7 @@ mod tests {
                     dt_s: 0.002,
                     active: true,
                     v_board_m_s: 6.0,
+                    held_dir: 1.0,
                     r_slow_m_s2: 2.0,
                     confidence: 0.0,
                 },
@@ -267,6 +270,7 @@ mod tests {
                         dt_s: 0.002,
                         active: true,
                         v_board_m_s: v,
+                        held_dir: 1.0,
                         r_slow_m_s2: r_slow,
                         confidence: 0.8,
                     },
@@ -276,5 +280,37 @@ mod tests {
                 assert!(out.m_i >= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn reverse_climb_boosts_gains_while_reverse_descent_does_not() {
+        let cfg = TrailConfigV1 {
+            gains_enable: true,
+            ..TrailConfigV1::DEFAULT
+        };
+        let steady_mp = |r_slow_m_s2: f32| {
+            let mut st = TrailGainScheduler::new();
+            let mut out = GainScheduleOutput::default();
+            for _ in 0..800 {
+                out = st.step(
+                    &cfg,
+                    GainScheduleInput {
+                        dt_s: 0.002,
+                        active: true,
+                        v_board_m_s: -0.2,
+                        held_dir: -1.0,
+                        r_slow_m_s2,
+                        confidence: 1.0,
+                    },
+                );
+            }
+            out.m_p
+        };
+
+        let flat = steady_mp(0.0);
+        let reverse_descent = steady_mp(3.0);
+        let reverse_climb = steady_mp(-3.0);
+        assert!((reverse_descent - flat).abs() < 1.0e-5);
+        assert!(reverse_climb > flat + 0.05);
     }
 }

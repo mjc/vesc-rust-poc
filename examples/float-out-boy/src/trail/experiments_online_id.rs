@@ -175,7 +175,7 @@ impl TrailOnlineIdTracker {
     pub fn reset(&mut self) {
         self.phi_filt = [0.0; 3];
         self.i_q_slow_a = 0.0;
-        self.clear_flag(STATUS_RPACK_PRIMED);
+        self.clear_flag(STATUS_RPACK_PRIMED | STATUS_RPACK_VALID | STATUS_RS_VALID);
         self.prev_foc_i_q_a = None;
     }
 
@@ -565,5 +565,19 @@ mod tests {
             );
             assert!(!out.rls_valid);
         }
+    }
+
+    #[test]
+    fn reset_clears_r_pack_and_r_s_validity_flags() {
+        let converged = run_online_id_plant_sweep(0.068, 0.22, 0.006, 0.25, 0.085);
+        assert!(converged.r_pack_valid);
+        assert!(converged.r_s_valid);
+
+        let mut tracker = TrailOnlineIdTracker::new();
+        tracker.set_flag(STATUS_RPACK_VALID | STATUS_RS_VALID);
+        tracker.reset();
+        let after = tracker.current_output(0.0);
+        assert!(!after.r_pack_valid);
+        assert!(!after.r_s_valid);
     }
 }

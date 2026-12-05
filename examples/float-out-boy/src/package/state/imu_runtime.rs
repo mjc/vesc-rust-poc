@@ -1296,10 +1296,9 @@ fn update_trail_control(
     let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let centering =
         phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
-    let protection_active = wheelslip
-        || phase.ride_state.setpoint_adjustment().is_pushback()
-        || above_duty_limit
-        || centering;
+    let non_wheelslip_protection =
+        phase.ride_state.setpoint_adjustment().is_pushback() || above_duty_limit || centering;
+    let protection_active = wheelslip || non_wheelslip_protection;
 
     let setpoint_out = state.trail_setpoint.step(
         &state.trail_config,
@@ -1318,7 +1317,11 @@ fn update_trail_control(
         imu,
         phase,
         elapsed,
-        (trail_feel_permitted, protection_active),
+        TrailPhase2Gates {
+            trail_feel_permitted,
+            protection_active,
+            landing_protection_active: non_wheelslip_protection,
+        },
         setpoint_out.theta_load_deg,
         stock_setpoints,
     );
@@ -1349,16 +1352,22 @@ fn update_trail_control(
     update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
 }
 
+#[derive(Clone, Copy)]
+struct TrailPhase2Gates {
+    trail_feel_permitted: bool,
+    protection_active: bool,
+    landing_protection_active: bool,
+}
+
 fn apply_trail_active_setpoints(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
     phase: &TransitionPhase,
     elapsed: VescSeconds,
-    gates: (bool, bool),
+    gates: TrailPhase2Gates,
     theta_load_deg: f32,
     stock_setpoints: crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
 ) {
-    let (trail_feel_permitted, _protection_active) = gates;
     let (brake_out, turn_out, _gains_out) = step_trail_phase2_modules(
         state,
         imu,
@@ -1367,7 +1376,7 @@ fn apply_trail_active_setpoints(
         gates,
         stock_setpoints.board().as_degrees() + theta_load_deg,
     );
-    if trail_feel_permitted {
+    if gates.trail_feel_permitted {
         let theta_total = theta_load_deg + brake_out.theta_brake_deg + turn_out.theta_turn_deg;
         let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
             stock_setpoints.board() + AngleDegrees::from_degrees(theta_total),
@@ -1386,17 +1395,16 @@ fn step_trail_phase2_modules(
     imu: &ImuRuntimeSnapshot,
     phase: &TransitionPhase,
     elapsed: VescSeconds,
-    gates: (bool, bool),
+    gates: TrailPhase2Gates,
     load_plus_stock_deg: f32,
 ) -> (
     crate::trail::BrakeOutput,
     crate::trail::TurnOutput,
     crate::trail::GainScheduleOutput,
 ) {
-    let (trail_feel_permitted, protection_active) = gates;
     let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let phase2_active =
-        trail_feel_permitted && phase.ride_state.mode() == FloatOutBoyMode::Normal && !wheelslip;
+        gates.trail_feel_permitted && phase.ride_state.mode() == FloatOutBoyMode::Normal;
     let observer = state.trail_observer_output;
     let dt_s = elapsed.as_seconds();
     let setpoint_brake_free_deg = load_plus_stock_deg + state.trail_turn.current_theta_turn_deg();
@@ -1414,7 +1422,7 @@ fn step_trail_phase2_modules(
         crate::trail::BrakeInput {
             dt_s,
             mode_enabled: phase2_active,
-            protection_active,
+            protection_active: gates.protection_active,
             s_v: observer.s_v,
             held_dir: observer.held_dir,
             confidence: observer.confidence,
@@ -1445,7 +1453,7 @@ fn step_trail_phase2_modules(
         crate::trail::TurnInput {
             dt_s,
             mode_enabled: phase2_active,
-            protection_active,
+            protection_active: gates.protection_active,
             quat_wxyz,
             gyro_rad_s,
             roll_rad: phase.imu_roll.as_radians(),
@@ -1464,6 +1472,7 @@ fn step_trail_phase2_modules(
             dt_s,
             active: phase2_active,
             v_board_m_s: observer.v_board_m_s,
+            held_dir: observer.held_dir,
             r_slow_m_s2: observer.r_slow_m_s2,
             confidence: observer.confidence,
         },
@@ -1472,7 +1481,7 @@ fn step_trail_phase2_modules(
         state,
         imu,
         dt_s,
-        phase2_active && state.trail_config.gains_enable && !protection_active,
+        phase2_active && state.trail_config.gains_enable && !gates.landing_protection_active,
     );
     gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
     state.trail_gains_output = gains_out;
@@ -1532,6 +1541,7 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_shadow_ahrs.reset();
     state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
     state.trail_online_id.reset();
+    state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1611,6 +1621,7 @@ fn update_trail_shadow_experiments(
 
     if !active_experiments {
         state.trail_online_id.reset();
+        state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
         return;
     }
 

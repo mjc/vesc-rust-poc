@@ -277,9 +277,9 @@ impl RideModifierState {
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
         elapsed: VescSeconds,
-        suppress_brake_and_turn: bool,
+        suppress_legacy_modifiers: bool,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
-        self.advance_modifiers(config, input, elapsed, suppress_brake_and_turn);
+        self.advance_modifiers(config, input, elapsed, suppress_legacy_modifiers);
         self.applied_setpoints(input.base_setpoint, input.remote_setpoint)
     }
 
@@ -288,37 +288,34 @@ impl RideModifierState {
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
         elapsed: VescSeconds,
-        suppress_brake_and_turn: bool,
+        suppress_legacy_modifiers: bool,
     ) {
         let Some(frequency) = elapsed.as_sample_rate() else {
-            if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
-                self.wind_down_for_wheelslip();
+            if input.wheelslip == FloatOutBoyWheelSlipState::Detected || suppress_legacy_modifiers {
+                self.wind_down_modifiers();
             }
             return;
         };
         let balance = config.balance();
         if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
-            self.wind_down_for_wheelslip();
+            self.wind_down_modifiers();
             return;
         }
 
         let motor = ModifierMotorState::from_input(input);
         self.update_nose(config, input.motor_erpm, elapsed);
-        if suppress_brake_and_turn {
-            self.turn.angle.wind_down();
-            self.brake.wind_down();
+        if suppress_legacy_modifiers {
+            self.wind_down_modifiers();
         } else {
             self.update_turn(balance, motor, elapsed);
-        }
-        self.update_torque(balance, input.filtered_torque, motor, elapsed);
-        self.update_atr(balance, input, motor, elapsed, frequency);
-        if !suppress_brake_and_turn {
+            self.update_torque(balance, input.filtered_torque, motor, elapsed);
+            self.update_atr(balance, input, motor, elapsed, frequency);
             self.update_brake(balance, input, motor, elapsed);
         }
     }
 
-    fn wind_down_for_wheelslip(&mut self) {
-        // C map: each cutoff modifier delegates wheelslip decay to SmoothSetpoint.
+    fn wind_down_modifiers(&mut self) {
+        // C map: each cutoff modifier delegates decay to SmoothSetpoint.
         self.turn.angle.wind_down();
         self.torque.wind_down();
         self.atr.angle.wind_down();

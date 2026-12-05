@@ -165,7 +165,7 @@ impl TrailBrakeState {
         let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / tau);
         self.b_filt = (self.b_filt + alpha * (b_target - self.b_filt)).clamp(0.0, 1.0);
 
-        let descent = (-input.r_slow_m_s2).max(0.0);
+        let descent = (-dir * input.r_slow_m_s2).max(0.0);
         let descent_modifier = (1.0 / (1.0 + config.brake_k_descent.max(0.0) * descent))
             .clamp(config.brake_descent_floor.clamp(0.0, 1.0), 1.0);
 
@@ -383,5 +383,46 @@ mod tests {
                 .theta_brake_deg;
         }
         assert_f32_eq!(theta_brake, 0.0);
+    }
+
+    #[test]
+    fn reverse_descent_attenuates_while_reverse_climb_stays_unattenuated() {
+        let cfg = TrailConfigV1 {
+            brake_k_descent: 1.0,
+            brake_descent_floor: 0.3,
+            theta_brake_max_deg: 2.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let step_reverse = |r_slow_m_s2: f32| {
+            let mut st = TrailBrakeState::new();
+            let mut out = BrakeOutput::default();
+            for _ in 0..400 {
+                out = st.step(
+                    &cfg,
+                    BrakeInput {
+                        dt_s: 0.002,
+                        mode_enabled: true,
+                        protection_active: false,
+                        s_v: 0.9,
+                        held_dir: -1.0,
+                        confidence: 1.0,
+                        r_slow_m_s2,
+                        balance_pitch_deg: -3.0,
+                        setpoint_brake_free_deg: 0.0,
+                        i_fb_filtered_a: 40.0,
+                        kp_eff_a_per_deg: 2.0,
+                    },
+                );
+            }
+            out.theta_brake_deg
+        };
+
+        // In reverse (`held_dir = -1.0`), `r_slow < 0` is a reverse climb (no descent attenuation)
+        // while `r_slow > 0` is a reverse descent (attenuates nose-down reverse brake tilt).
+        let climb = step_reverse(-3.0);
+        let descent = step_reverse(3.0);
+        assert!(climb < -0.5);
+        assert!(descent < 0.0);
+        assert!(descent.abs() < climb.abs() * 0.5);
     }
 }

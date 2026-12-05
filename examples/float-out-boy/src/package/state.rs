@@ -791,9 +791,13 @@ impl FloatOutBoyPackageState {
             let elapsed = sample.period().duration();
             let bp = AngleDegrees::from(balance_pitch);
             let requested_current = if self.trail_config.mode == crate::trail::TrailMode::TrailFeel
+                && crate::trail::trail_control_eligibility(ride_state).is_eligible()
             {
                 self.run_trail_feel_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             } else {
+                self.trail_allocator.reset();
+                self.trail_allocator_output = crate::trail::AllocatorOutput::default();
+                self.trail_i_fb_filtered_a = 0.0;
                 self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             };
             self.request_motor_current(requested_current);
@@ -947,16 +951,10 @@ impl FloatOutBoyPackageState {
             self.motor_config.battery_cell_count,
         )
         .as_volts();
-        let r_pack_ohm = if self.trail_online_id_output.r_pack_valid {
-            self.trail_online_id_output.r_pack_ohm
-        } else {
-            self.trail_config.r_pack_default_ohm
-        };
-        let foc_motor_r_ohm = if self.trail_online_id_output.r_s_valid {
-            self.trail_online_id_output.r_s_est_ohm
-        } else {
-            self.motor_config.foc_motor_r_ohm
-        };
+        // Isolate active allocator limits from shadow `online_id` estimates so
+        // `shadow_eval` remains strictly observational and cannot perturb control bounds.
+        let r_pack_ohm = self.trail_config.r_pack_default_ohm;
+        let foc_motor_r_ohm = self.motor_config.foc_motor_r_ohm;
         crate::trail::HardwareHeadroomInput {
             motor_current_max_a: self
                 .motor_config

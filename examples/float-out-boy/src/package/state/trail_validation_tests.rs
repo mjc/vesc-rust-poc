@@ -11,7 +11,7 @@
 use super::*;
 use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
-use crate::protocol::FloatOutBoyDarkRideState;
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyFootpadSample};
 use crate::trail::{
     AllocatorInput, BrakeInput, FeedforwardPermission, GainScheduleInput, HardwareHeadroomInput,
     LongitudinalLoadObserver, ObserverInput, ObserverOutput, SetpointInput, TrailBrakeState,
@@ -756,6 +756,7 @@ fn step_hv_collapse_tick(
             dt_s: dt,
             active: true,
             v_board_m_s: obs_out.v_board_m_s,
+            held_dir: obs_out.held_dir,
             r_slow_m_s2: obs_out.r_slow_m_s2,
             confidence: obs_out.confidence,
         },
@@ -959,4 +960,315 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
         let loaded = load_persisted_trail_config(effects);
         assert_eq!(loaded.value(), &cfg);
     });
+}
+
+fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32) {
+    state.trail_i_fb_filtered_a = -30.0;
+    state.trail_observer_output = ObserverOutput {
+        valid: true,
+        v_board_m_s: 4.0,
+        held_dir: 1.0,
+        s_v: 1.0,
+        confidence: 1.0,
+        ..ObserverOutput::default()
+    };
+
+    for _ in 0..150 {
+        let _ = state.trail_brake.step(
+            &state.trail_config,
+            BrakeInput {
+                dt_s: 0.002,
+                mode_enabled: true,
+                protection_active: false,
+                s_v: 1.0,
+                held_dir: 1.0,
+                confidence: 1.0,
+                r_slow_m_s2: 0.0,
+                balance_pitch_deg: 4.0,
+                setpoint_brake_free_deg: 0.0,
+                i_fb_filtered_a: -30.0,
+                kp_eff_a_per_deg: 10.0,
+            },
+        );
+        let _ = state.trail_turn.step(
+            &state.trail_config,
+            TurnInput {
+                dt_s: 0.002,
+                mode_enabled: true,
+                protection_active: false,
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                gyro_rad_s: [0.0, 0.0, 1.5],
+                roll_rad: 0.25,
+                wheelslip: false,
+                v_board_m_s: 4.0,
+                held_dir: 1.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+            },
+        );
+    }
+    for _ in 0..30 {
+        let _ = state.trail_landing.step(crate::trail::LandingInput {
+            dt_s: 0.002,
+            active: true,
+            accel_norm_min_g: 0.1,
+            f_z_world_max_mps2: 9.8,
+            imu_valid: true,
+        });
+    }
+    let primed_land = state.trail_landing.step(crate::trail::LandingInput {
+        dt_s: 0.002,
+        active: true,
+        accel_norm_min_g: 2.0,
+        f_z_world_max_mps2: 24.0,
+        imu_valid: true,
+    });
+    assert!(primed_land.m_land_r > 1.2);
+    let pre_brake = state.trail_brake.current_theta_brake_deg();
+    let pre_turn = state.trail_turn.current_theta_turn_deg();
+    assert!(pre_brake > 0.3);
+    assert!(pre_turn > 0.2);
+    (pre_brake, pre_turn)
+}
+
+#[test]
+fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+            TotalMotorCurrent::new(Current::from_amps(-30.0)),
+            InputCurrent::new(Current::from_amps(-8.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-30.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    firmware.set_imu_ready(true);
+    firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    let mut state = FloatOutBoyPackageState::from_persisted_config(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        )
+        .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0)))
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(3.0),
+            FloatOutBoyFootpadState::Both,
+        ))
+        .with_balance_current(MotorCurrent::new(Current::from_amps(-30.0))),
+    );
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.trail_config = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        gains_enable: true,
+        turn_k_deg_per_g: 2.0,
+        theta_brake_max_deg: 2.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let (pre_brake, pre_turn) = prime_phase2_for_wheelslip(&mut state);
+
+    // Engage Wheelslip and run one IMU control tick.
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads
+            .ride_state()
+            .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
+    );
+    firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+        ImuAngularRateRoll::new(AngularVelocity::ZERO),
+        ImuAngularRatePitch::new(AngularVelocity::ZERO),
+        ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(1.5)),
+    ));
+    state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(1_000));
+
+    assert!(state.trail_brake_output.theta_brake_deg > 0.0);
+    assert!(state.trail_brake_output.theta_brake_deg < pre_brake);
+    assert!(state.trail_turn_output.theta_turn_deg > 0.0);
+    assert!(state.trail_turn_output.theta_turn_deg < pre_turn);
+    assert!(state.trail_landing_output.m_land_r > 1.05);
+}
+
+#[test]
+fn trail_feel_gates_out_darkride_reversestop_and_flywheel_to_legacy_control() {
+    let sample =
+        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+    let scenarios = [
+        (
+            FloatOutBoyMode::Normal,
+            FloatOutBoyDarkRideState::Active,
+            crate::protocol::FloatOutBoySetpointAdjustment::None,
+        ),
+        (
+            FloatOutBoyMode::Normal,
+            FloatOutBoyDarkRideState::Upright,
+            crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop,
+        ),
+        (
+            FloatOutBoyMode::Flywheel,
+            FloatOutBoyDarkRideState::Upright,
+            crate::protocol::FloatOutBoySetpointAdjustment::None,
+        ),
+    ];
+
+    for (mode, darkride, adj) in scenarios {
+        let run_case = |trail_mode: TrailMode| {
+            let firmware = vescpkg_rs::test_support::FirmwareTest::new().with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-1_500.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(-3.0)),
+                TotalMotorCurrent::new(Current::from_amps(-10.0)),
+                InputCurrent::new(Current::from_amps(5.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(-0.2)),
+            );
+            firmware.set_imu_ready(true);
+            let mut state = FloatOutBoyPackageState::new(
+                sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode)
+                    .with_ride_state(
+                        crate::protocol::FloatOutBoyRideState::new(
+                            FloatOutBoyRunState::Running,
+                            mode,
+                            adj,
+                            crate::protocol::FloatOutBoyStopCondition::None,
+                        )
+                        .with_darkride(darkride),
+                    ),
+            );
+            state.trail_config = calibrated_trail_config(trail_mode);
+            state.handle_imu_control_sample_with_inputs(
+                sample,
+                AngleRadians::from_degrees(3.0),
+                AngleRadians::ZERO,
+                firmware.motor(),
+                TimestampTicks::from_ticks(1_000),
+            );
+            (
+                firmware.commanded_current().current().as_amps(),
+                state.trail_allocator_output,
+            )
+        };
+
+        let (legacy_cmd, _) = run_case(TrailMode::Disabled);
+        let (trail_cmd, alloc_out) = run_case(TrailMode::TrailFeel);
+        assert_f32_eq!(trail_cmd, legacy_cmd);
+        assert_eq!(alloc_out, crate::trail::AllocatorOutput::default());
+    }
+}
+
+#[test]
+fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
+    let run_ticks = |mode: TrailMode| {
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                TotalMotorCurrent::new(Current::from_amps(35.0)),
+                InputCurrent::new(Current::from_amps(12.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+            )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(35.0)))
+            .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+            .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+        firmware.set_imu_ready(true);
+        firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let mut state = FloatOutBoyPackageState::from_persisted_config(
+            sample_all_data_payloads_with_ride_state(
+                FloatOutBoyRunState::Running,
+                FloatOutBoyMode::Normal,
+            )
+            .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0))),
+        );
+        state.refresh_motor_config_runtime_state(firmware.telemetry());
+        let mut config_bytes = state.serialized_config;
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
+            vescpkg_rs::PidScale::new(2.0),
+        ));
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
+            AngleDegrees::ZERO,
+        ));
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD,
+            AngleDegrees::from_degrees(5.0),
+        ));
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD,
+            vescpkg_rs::PidScale::new(5.0),
+        ));
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
+            vescpkg_rs::PidScale::new(0.1),
+        ));
+        assert!(config_bytes.editor().set(
+            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
+            MotorCurrent::new(Current::from_amps(1.0)),
+        ));
+        assert!(state.store_serialized_config(config_bytes.as_bytes()));
+        state.trail_config = TrailConfigV1 {
+            mode,
+            load_gain_deg_per_m_s2: 0.0,
+            ff_load_gain: 0.0,
+            ff_hit_gain: 0.0,
+            theta_brake_max_deg: 0.0,
+            turn_k_deg_per_g: 0.0,
+            gains_enable: false,
+            ..TrailConfigV1::DEFAULT
+        };
+        let mut ticks = 20_000_u32;
+        for _ in 0..200 {
+            ticks += 20;
+            let _ = tick_float_out_boy_main_thread_with(
+                &mut state,
+                firmware.telemetry(),
+                firmware.imu(),
+                firmware.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(ticks),
+            );
+        }
+        state.all_data_payloads().setpoints()
+    };
+
+    let legacy_sp = run_ticks(TrailMode::Disabled);
+    assert!(legacy_sp.torque_tilt().as_degrees() > 0.05);
+    assert!(legacy_sp.atr().as_degrees().abs() > 0.04);
+
+    let trail_sp = run_ticks(TrailMode::TrailFeel);
+    assert!(trail_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
+    assert!(trail_sp.atr().as_degrees().abs() < 1.0e-5);
+}
+
+#[test]
+fn shadow_eval_online_id_stays_isolated_and_clears_on_disable_or_reset() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    firmware.set_imu_ready(true);
+    let mut state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.trail_config = calibrated_trail_config(TrailMode::ObserverOnly);
+    state.trail_config.shadow_eval = false;
+    state.trail_online_id_output = crate::trail::OnlineIdOutput {
+        r_pack_valid: true,
+        r_s_valid: true,
+        r_pack_ohm: 5.0,
+        r_s_est_ohm: 2.5,
+        ..crate::trail::OnlineIdOutput::default()
+    };
+
+    let hw = state.trail_hardware_headroom_input();
+    assert_f32_eq!(hw.r_pack_ohm, state.trail_config.r_pack_default_ohm);
+    assert_f32_eq!(hw.foc_motor_r_ohm, state.motor_config.foc_motor_r_ohm);
+
+    // Ticking while shadow_eval is false clears stale `trail_online_id_output` immediately.
+    state.refresh_imu_runtime_state(firmware.imu(), TimestampTicks::from_ticks(1_000));
+    assert_eq!(
+        state.trail_online_id_output,
+        crate::trail::OnlineIdOutput::default()
+    );
 }
