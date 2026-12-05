@@ -48,7 +48,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
-| `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to a host CSV |
+| `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |
@@ -113,12 +113,14 @@ Package-specific read-only probes:
 ```console
 cargo run -p cargo-vescpkg -- loopback --device "VESC BLE UART"
 cargo run -p cargo-vescpkg -- control-loop --device "VESC BLE UART"
+cargo run -p cargo-vescpkg -- fob-log
 cargo run -p cargo-vescpkg -- fob-log target/fob.csv --samples 100 --interval-ms 100 --device "Floatwheel PintV"
 ```
 
 `fob-log` opens one session, requests Float Out Boy realtime command 31 for
 each sample, validates the package/command prefix, and writes host elapsed
-milliseconds plus the complete response bytes. It does not decode away unknown
+milliseconds plus the complete response bytes as CSV (to stdout when no output
+path is given, or to the specified file). It does not decode away unknown
 future fields.
 
 ## Restrained audio probe
