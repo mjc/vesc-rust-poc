@@ -1193,6 +1193,7 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_landing_output = crate::trail::LandingOutput::default();
     state.trail_allocator.reset();
     state.trail_allocator_output = crate::trail::AllocatorOutput::default();
+    state.trail_voc_estimator.reset();
     let hw = state.trail_hardware_headroom_input();
     state.trail_bounds = crate::trail::precompute_motor_bounds(
         &state.trail_config,
@@ -1463,7 +1464,11 @@ fn step_trail_phase2_modules(
     );
     gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
     state.trail_gains_output = gains_out;
-    let hw = state.trail_hardware_headroom_input();
+    let mut hw = state.trail_hardware_headroom_input();
+    hw.v_oc_est_v = state
+        .trail_voc_estimator
+        .update(dt_s, hw.v_bus_v, hw.i_batt_unfiltered_a, hw.r_pack_ohm)
+        .unwrap_or(0.0);
     state.trail_bounds = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &hw,

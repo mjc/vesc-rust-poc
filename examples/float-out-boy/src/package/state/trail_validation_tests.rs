@@ -721,6 +721,98 @@ struct ClosedLoopStack {
     alloc: TrailCurrentAllocator,
 }
 
+fn step_hv_collapse_tick(
+    cfg: &TrailConfigV1,
+    stack: &mut ClosedLoopStack,
+    plant: &Plant1Dof,
+    ema_a: f32,
+    tick: u16,
+    dt: f32,
+) -> (crate::trail::AllocatorOutput, f32) {
+    let obs_out = stack.obs.step(
+        cfg,
+        ObserverInput {
+            dt_s: dt,
+            eligible: true,
+            wheelslip: false,
+            v_vesc_m_s: plant.v_true_m_s,
+            gyro_axle_rad_s: plant.pitch_rate_deg_s.to_radians(),
+            i_q_meas_a: ema_a,
+            motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+        },
+    );
+    let sp_out = stack.sp.step(
+        cfg,
+        SetpointInput {
+            dt_s: dt,
+            active_permitted: true,
+            protection_active: false,
+            observer: obs_out,
+        },
+    );
+    let g_out = stack.gains.step(
+        cfg,
+        GainScheduleInput {
+            dt_s: dt,
+            active: true,
+            v_board_m_s: obs_out.v_board_m_s,
+            r_slow_m_s2: obs_out.r_slow_m_s2,
+            confidence: obs_out.confidence,
+        },
+    );
+    let br_out = stack.brake.step(
+        cfg,
+        BrakeInput {
+            dt_s: dt,
+            mode_enabled: true,
+            protection_active: tick >= 400,
+            s_v: obs_out.s_v,
+            held_dir: obs_out.held_dir,
+            confidence: obs_out.confidence,
+            r_slow_m_s2: obs_out.r_slow_m_s2,
+            balance_pitch_deg: plant.pitch_deg,
+            setpoint_brake_free_deg: sp_out.theta_load_deg + stack.turn.current_theta_turn_deg(),
+            i_fb_filtered_a: ema_a,
+            kp_eff_a_per_deg: 8.0 * g_out.m_p,
+        },
+    );
+    let setpoint_deg = sp_out.theta_load_deg + br_out.theta_brake_deg;
+    let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
+        - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
+    let alloc_out = stack.alloc.step(
+        cfg,
+        AllocatorInput {
+            dt_s: dt,
+            mode: FloatOutBoyMode::Normal,
+            darkride: FloatOutBoyDarkRideState::Upright,
+            ff_permitted: if tick < 400 {
+                FeedforwardPermission::Allowed
+            } else {
+                FeedforwardPermission::Suppressed
+            },
+            i_fb_req_a: i_fb_req,
+            observer: obs_out,
+            k_a_m_s2_per_a: PLANT_K_A,
+            ff_derate: 0.0,
+            hw: HardwareHeadroomInput {
+                v_bus_v: if tick >= 600 {
+                    80.0
+                } else if tick >= 400 {
+                    84.5
+                } else {
+                    72.0
+                },
+                v_hv_start_v: 86.0,
+                bms_hv_alert: tick >= 600,
+                omega_e_rad_s: (plant.v_true_m_s / PLANT_WHEEL_R_M) * 15.0,
+                ..HardwareHeadroomInput::default()
+            },
+        },
+    );
+    let next_ema = clamp_post_ema_motor_current(alloc_out.emitted_motor_a, &alloc_out);
+    (alloc_out, next_ema)
+}
+
 #[test]
 fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
     let cfg = calibrated_trail_config(TrailMode::TrailFeel);
@@ -728,97 +820,134 @@ fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
     let mut plant = Plant1Dof::new(3.5);
     let mut stack = ClosedLoopStack::default();
     let mut ema_a = 0.0_f32;
-    let alpha_ema = 1.0 - vescpkg_rs::exp(-dt * core::f32::consts::TAU * 25.0);
 
-    for tick in 0_u16..500 {
-        let obs_out = stack.obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: plant.v_true_m_s,
-                gyro_axle_rad_s: plant.pitch_rate_deg_s.to_radians(),
-                i_q_meas_a: ema_a,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
-            },
-        );
-        let sp_out = stack.sp.step(
-            &cfg,
-            SetpointInput {
-                dt_s: dt,
-                active_permitted: true,
-                protection_active: false,
-                observer: obs_out,
-            },
-        );
-        let g_out = stack.gains.step(
-            &cfg,
-            GainScheduleInput {
-                dt_s: dt,
-                active: true,
-                v_board_m_s: obs_out.v_board_m_s,
-                r_slow_m_s2: obs_out.r_slow_m_s2,
-                confidence: obs_out.confidence,
-            },
-        );
-        let br_out = stack.brake.step(
-            &cfg,
-            BrakeInput {
-                dt_s: dt,
-                mode_enabled: true,
-                protection_active: false,
-                s_v: obs_out.s_v,
-                held_dir: obs_out.held_dir,
-                confidence: obs_out.confidence,
-                r_slow_m_s2: obs_out.r_slow_m_s2,
-                balance_pitch_deg: plant.pitch_deg,
-                setpoint_brake_free_deg: sp_out.theta_load_deg
-                    + stack.turn.current_theta_turn_deg(),
-                i_fb_filtered_a: ema_a,
-                kp_eff_a_per_deg: 8.0 * g_out.m_p,
-            },
-        );
-        let setpoint_deg = sp_out.theta_load_deg + br_out.theta_brake_deg;
-        let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
-            - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
-        let hw = HardwareHeadroomInput {
-            v_bus_v: if tick >= 400 { 83.5 } else { 72.0 },
-            v_hv_start_v: 84.0,
-            ..HardwareHeadroomInput::default()
-        };
-        let alloc_out = stack.alloc.step(
-            &cfg,
-            AllocatorInput {
-                dt_s: dt,
-                mode: FloatOutBoyMode::Normal,
-                darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: if tick < 400 {
-                    FeedforwardPermission::Allowed
-                } else {
-                    FeedforwardPermission::Suppressed
-                },
-                i_fb_req_a: i_fb_req,
-                observer: obs_out,
-                k_a_m_s2_per_a: PLANT_K_A,
-                ff_derate: 0.0,
-                hw,
-            },
-        );
-        ema_a = clamp_post_ema_motor_current(
-            ema_a + alpha_ema * (alloc_out.target_motor_a - ema_a),
-            &alloc_out,
-        );
+    for tick in 0_u16..1_000 {
+        let (alloc_out, next_ema) =
+            step_hv_collapse_tick(&cfg, &mut stack, &plant, ema_a, tick, dt);
+        ema_a = next_ema;
+        if tick >= 500 {
+            assert!(alloc_out.h_regen.abs() < 1.0e-6);
+        }
         if tick >= 400 {
+            assert!(alloc_out.i_ff_granted_a.abs() < 1.0e-6);
+            assert!(alloc_out.i_min_motor_a < -20.0);
             assert!(
                 ema_a >= alloc_out.i_min_motor_a - 1.0e-5
                     && ema_a <= alloc_out.i_max_motor_a + 1.0e-5
             );
         }
         plant.step_closed_loop_pitch(ema_a, -1.5, dt);
-        plant.step_longitudinal(ema_a, 0.0, 0.0, 0.0, dt);
-        assert!(plant.pitch_deg.is_finite() && plant.pitch_deg.abs() < 30.0);
+        plant.step_longitudinal(ema_a, -0.025, 0.0, 0.0, dt);
+        assert!(plant.pitch_deg.is_finite() && plant.pitch_deg.abs() < 15.0);
     }
+}
+
+#[test]
+fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
+    let decoded = crate::config::FloatOutBoyConfigImage::defaults();
+    let mut state = FloatOutBoyPackageState {
+        serialized_config: decoded,
+        trail_config: TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: false,
+            ..TrailConfigV1::DEFAULT
+        },
+        ..Default::default()
+    };
+    state.motor_config.battery_cell_count = Some(BatteryCellCount::try_new(20).expect("20s"));
+    state.motor_config.motor_current_limits = DirectionalCurrentLimits::new(
+        MotorCurrentLimit::new(Current::from_amps(60.0)),
+        MotorCurrentLimit::new(Current::from_amps(60.0)),
+    );
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(45.0)),
+        InputCurrent::new(Current::from_amps(35.0)),
+    );
+    state.motor_config.foc_motor_r_ohm = 0.075;
+    state.motor_config.foc_motor_flux_linkage_wb = 0.025;
+    state
+        .all_data_payloads
+        .set_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(84.0)));
+    state.all_data_payloads = state
+        .all_data_payloads
+        .with_electrical_speed(ElectricalSpeed::new(Rpm::from_revolutions_per_minute(
+            3_000.0,
+        )));
+
+    // Without BMS alert on a resting 84.0 V 20S pack: advisory HV sheds FF while preserving core braking.
+    let bounds_full = crate::trail::precompute_motor_bounds(
+        &state.trail_config,
+        &state.trail_hardware_headroom_input(),
+        3.0,
+        FloatOutBoyMode::Normal,
+    );
+    assert!(bounds_full.h_regen.abs() < 1.0e-6);
+    assert!(bounds_full.i_min_motor_a <= -40.0);
+
+    // Trigger BMS CELL_OVER_VOLTAGE (4.35 V > 4.30 V) then age past 5 s stale threshold.
+    let bms_cfg = decoded.bms();
+    state
+        .bms
+        .initialize_start_epoch(TimestampTicks::from_ticks(0));
+    state.bms.record_sample(
+        vescpkg_rs::BmsSample::try_from_telemetry(4.2, 4.35, 25, 25, 30, 0.0)
+            .expect("finite BMS sample"),
+    );
+    state
+        .bms
+        .refresh(true, bms_cfg.thresholds(), TimestampTicks::from_ticks(100));
+    assert!(state.trail_hardware_headroom_input().bms_hv_alert);
+    // Drop v_bus slightly below hv_ceil (83.0 < 84.0) while BMS sample ages > 5 s into CONNECTION fault.
+    state
+        .all_data_payloads
+        .set_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(83.0)));
+    state.bms.refresh(
+        true,
+        bms_cfg.thresholds(),
+        TimestampTicks::from_ticks(60_000),
+    );
+    assert!(
+        state
+            .bms
+            .faults()
+            .contains(vescpkg_rs::BmsFaults::CONNECTION)
+    );
+    assert!(
+        !state
+            .bms
+            .faults()
+            .contains(vescpkg_rs::BmsFaults::CELL_OVER_VOLTAGE)
+    );
+
+    let hw_stale = state.trail_hardware_headroom_input();
+    assert!(hw_stale.bms_hv_alert);
+    let bounds_stale = crate::trail::precompute_motor_bounds(
+        &state.trail_config,
+        &hw_stale,
+        3.0,
+        FloatOutBoyMode::Normal,
+    );
+    assert!(bounds_stale.h_regen.abs() < 1.0e-6);
+    assert!(bounds_stale.i_min_motor_a <= -40.0);
+
+    // Fresh non-stale BMS sample with normal cells (4.10 V) clears the latched HV alert cleanly.
+    state.bms.record_sample(
+        vescpkg_rs::BmsSample::try_from_telemetry(4.08, 4.10, 25, 25, 30, 0.0)
+            .expect("finite BMS sample"),
+    );
+    state.bms.refresh(
+        true,
+        bms_cfg.thresholds(),
+        TimestampTicks::from_ticks(60_100),
+    );
+    let bounds_recovered = crate::trail::precompute_motor_bounds(
+        &state.trail_config,
+        &state.trail_hardware_headroom_input(),
+        3.0,
+        FloatOutBoyMode::Normal,
+    );
+    assert!(!state.trail_hardware_headroom_input().bms_hv_alert);
+    assert!(bounds_recovered.h_regen > 0.0);
 }
 
 #[test]

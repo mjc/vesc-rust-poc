@@ -34,6 +34,7 @@ pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) mosfet_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
     pub(super) motor_temperature_limit_start: TemperatureLimitStart,
     pub(super) motor_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
+    pub(super) temp_accel_dec: f32,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,
     pub(super) foc_motor_r_ohm: f32,
@@ -71,6 +72,9 @@ pub(in crate::package) fn snapshot_motor_config(
         mosfet_temperature_limit_end: settings.mosfet_temperature_end(),
         motor_temperature_limit_start: telemetry.motor_temperature_limit_start(),
         motor_temperature_limit_end: settings.motor_temperature_end(),
+        temp_accel_dec: settings
+            .get_float(vescpkg_rs::FirmwareFloatSetting::TemperatureAccelerationDecrease)
+            .clamp(0.0, 1.0),
         battery_cell_count: telemetry.battery_cell_count(),
         motor_torque_constant: Some(
             crate::motor_torque::motor_torque_constant_from_firmware_config(

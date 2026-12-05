@@ -281,6 +281,7 @@ pub struct FloatOutBoyPackageState {
     trail_allocator: crate::trail::TrailCurrentAllocator,
     trail_allocator_output: crate::trail::AllocatorOutput,
     trail_bounds: crate::trail::PrecomputedMotorBounds,
+    trail_voc_estimator: crate::trail::OpenCircuitVoltageEstimator,
     trail_i_fb_filtered_a: f32,
     trail_shadow: crate::trail::ShadowEvalState,
     trail_shadow_output: crate::trail::ShadowEvalOutput,
@@ -382,6 +383,7 @@ impl FloatOutBoyPackageState {
             trail_allocator: crate::trail::TrailCurrentAllocator::new(),
             trail_allocator_output: crate::trail::AllocatorOutput::default(),
             trail_bounds: crate::trail::PrecomputedMotorBounds::default(),
+            trail_voc_estimator: crate::trail::OpenCircuitVoltageEstimator::new(),
             trail_i_fb_filtered_a: 0.0,
             trail_shadow: crate::trail::ShadowEvalState::new(),
             trail_shadow_output: crate::trail::ShadowEvalOutput::default(),
@@ -932,19 +934,11 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn trail_hardware_headroom_input(&self) -> crate::trail::HardwareHeadroomInput {
-        let cell_over_voltage = self
-            .bms
-            .faults()
-            .contains(vescpkg_rs::BmsFaults::CELL_OVER_VOLTAGE);
-        let v_hv_start_v = if cell_over_voltage {
-            0.0
-        } else {
-            imu_runtime::pack_voltage_threshold(
-                self.serialized_config.high_voltage_threshold(),
-                self.motor_config.battery_cell_count,
-            )
-            .as_volts()
-        };
+        let v_hv_start_v = imu_runtime::pack_voltage_threshold(
+            self.serialized_config.high_voltage_threshold(),
+            self.motor_config.battery_cell_count,
+        )
+        .as_volts();
         let r_pack_ohm = if self.trail_online_id_output.r_pack_valid {
             self.trail_online_id_output.r_pack_ohm
         } else {
@@ -974,15 +968,12 @@ impl FloatOutBoyPackageState {
                 .positive()
                 .current()
                 .as_amps(),
-            battery_regen_max_a: if cell_over_voltage {
-                0.0
-            } else {
-                self.motor_config
-                    .battery_current_limits
-                    .negative()
-                    .current()
-                    .as_amps()
-            },
+            battery_regen_max_a: self
+                .motor_config
+                .battery_current_limits
+                .negative()
+                .current()
+                .as_amps(),
             i_batt_unfiltered_a: self.trail_motor_id_sample.i_batt_unfiltered_a,
             v_bus_v: self
                 .all_data_payloads
@@ -1024,6 +1015,9 @@ impl FloatOutBoyPackageState {
             foc_motor_r_ohm,
             foc_flux_linkage_wb: self.motor_config.foc_motor_flux_linkage_wb,
             foc_i_d_a: self.trail_motor_id_sample.foc_i_d_a.unwrap_or(0.0),
+            temp_accel_dec: self.motor_config.temp_accel_dec,
+            bms_hv_alert: self.bms.is_hv_alert_active(),
+            v_oc_est_v: 0.0,
         }
     }
 

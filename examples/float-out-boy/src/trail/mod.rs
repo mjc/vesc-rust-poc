@@ -16,8 +16,8 @@ pub mod turn;
 
 pub use allocator::{
     AllocatorInput, AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission,
-    HardwareHeadroomInput, PrecomputedMotorBounds, TrailCurrentAllocator,
-    clamp_post_ema_motor_current, precompute_motor_bounds,
+    HardwareHeadroomInput, OpenCircuitVoltageEstimator, PrecomputedMotorBounds,
+    TrailCurrentAllocator, clamp_post_ema_motor_current, precompute_motor_bounds,
 };
 pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
 pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};

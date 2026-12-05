@@ -136,12 +136,8 @@ impl LoopState {
             allocator.reset();
             MotorCurrent::ZERO
         } else {
-            let smoothed = self.smooth_current(
-                MotorCurrent::new(Current::from_amps(out_alloc.target_motor_a)),
-                elapsed,
-            );
             let clamped = MotorCurrent::new(Current::from_amps(clamp_post_ema_motor_current(
-                smoothed.current().as_amps(),
+                out_alloc.emitted_motor_a,
                 out_alloc,
             )));
             self.balance_current = clamped;
