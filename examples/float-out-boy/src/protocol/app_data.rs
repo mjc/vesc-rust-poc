@@ -85,6 +85,14 @@ vesc_protocol::wire_enum! {
     DataRecordHeader = 42,
     /// Data recorder sample-data response.
     DataRecordData = 43,
+    /// Read Trail Feel companion config.
+    GetTrailConfig = 44,
+    /// Update Trail Feel companion config.
+    SetTrailConfig = 45,
+    /// Read Trail Feel session metadata header.
+    TrailSessionInfo = 46,
+    /// Read one interval-latched Trail Feel telemetry snapshot.
+    TrailTelemetry = 47,
     /// LCM debug command reserved for external debugging.
     LcmDebug = 99,
     }

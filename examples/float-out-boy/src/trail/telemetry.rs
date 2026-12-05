@@ -1,0 +1,676 @@
+//! Lock-free Trail Feel telemetry snapshot and interval peak/min event latch.
+
+use crate::protocol::{
+    FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    saturating_trunc_f32_to_i16,
+};
+use crate::trail::{
+    AllocatorOutput, ImuExperimentsOutput, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
+    TrailConfigV1, TrailMode, trail_control_eligibility,
+};
+use vesc_protocol::trail_telemetry::{
+    TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CURVATURE_VALID, TRAIL_EXP_IMU_VALID,
+    TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID, TRAIL_GATE_MODE_ELIGIBLE,
+    TRAIL_GATE_MODE_ENABLED, TRAIL_GATE_NOT_REVERSE_STOP, TRAIL_GATE_OBSERVER_VALID,
+    TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT, TRAIL_GATE_RUNNING, TRAIL_GATE_SHADOW_ENABLED,
+    TRAIL_GATE_TRAIL_FEEL_ACTIVE, TRAIL_GATE_UPRIGHT, TRAIL_LIMIT_CENTERING,
+    TRAIL_LIMIT_PUSHBACK_DUTY, TRAIL_LIMIT_PUSHBACK_ERROR, TRAIL_LIMIT_PUSHBACK_SPEED,
+    TRAIL_LIMIT_PUSHBACK_TEMP, TRAIL_LIMIT_PUSHBACK_VOLTAGE, TRAIL_LIMIT_WHEELSLIP,
+    TRAIL_TELEMETRY_SCHEMA_VERSION, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
+    TrailTelemetryV1,
+};
+
+/// Compensation-stage diagnostic status reported alongside the observer output.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailControlCompensationSnapshot {
+    /// Active applied `theta_load` offset in degrees.
+    pub theta_load_active_deg: f32,
+    /// Shadow-branch computed `theta_load` offset in degrees.
+    pub theta_load_shadow_deg: f32,
+    /// Active total board setpoint in degrees.
+    pub setpoint_active_deg: f32,
+    /// Shadow-branch total setpoint in degrees.
+    pub setpoint_shadow_deg: f32,
+    /// Active commanded PID current in Amps.
+    pub i_cmd_active_a: f32,
+    /// Shadow-branch commanded PID current in Amps.
+    pub i_cmd_shadow_a: f32,
+    /// Additional `TRAIL_LIMIT_*` bits set by compensation/protection guards.
+    pub limit_flags: TrailLimitMask,
+    /// Smoothed downhill brake demand in `[0.0, 1.0]`.
+    pub brake_demand: f32,
+    /// Applied downhill brake nose-up tilt in degrees.
+    pub theta_brake_deg: f32,
+    /// Normalized lateral carve acceleration `a_lat / g`.
+    pub a_lat_g: f32,
+    /// Carve confidence factor in `[0.0, 1.0]`.
+    pub turn_conf: f32,
+    /// Optional-feedforward carve derate fraction in `[0.0, 0.75]`.
+    pub ff_derate: f32,
+    /// Applied symmetric carve nose-up tilt in degrees.
+    pub theta_turn_deg: f32,
+    /// Smoothed proportional gain multiplier `m_p`.
+    pub m_p: f32,
+    /// Smoothed pitch-rate damping multiplier `m_r`.
+    pub m_r: f32,
+    /// Smoothed integral gain multiplier `m_i`.
+    pub m_i: f32,
+    /// Latest feedback-first allocator output and directional headrooms.
+    pub allocator: AllocatorOutput,
+}
+
+impl Default for TrailControlCompensationSnapshot {
+    fn default() -> Self {
+        Self {
+            theta_load_active_deg: 0.0,
+            theta_load_shadow_deg: 0.0,
+            setpoint_active_deg: 0.0,
+            setpoint_shadow_deg: 0.0,
+            i_cmd_active_a: 0.0,
+            i_cmd_shadow_a: 0.0,
+            limit_flags: TrailLimitMask::EMPTY,
+            brake_demand: 0.0,
+            theta_brake_deg: 0.0,
+            a_lat_g: 0.0,
+            turn_conf: 0.0,
+            ff_derate: 0.0,
+            theta_turn_deg: 0.0,
+            m_p: 1.0,
+            m_r: 1.0,
+            m_i: 1.0,
+            allocator: AllocatorOutput::default(),
+        }
+    }
+}
+
+/// Shadow Phase-1 experiment outputs folded into [`TrailControlTickSnapshot`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailExperimentsSnapshot {
+    /// Latest 620 Hz/main IMU experiment outputs.
+    pub imu: ImuExperimentsOutput,
+    /// Interval extrema `(accel_norm_min_g, f_z_world_max_mps2)` captured since previous tick.
+    pub imu_latched: Option<(f32, f32)>,
+    /// Paired shadow AHRS comparison outputs.
+    pub ahrs: ShadowAhrsOutput,
+    /// Online RLS / `R_pack` / `R_s` shadow estimator outputs.
+    pub online_id: OnlineIdOutput,
+}
+
+/// Complete single-tick state fed into [`TrailTelemetryAccumulator::record_tick`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailControlTickSnapshot {
+    /// Active configuration snapshot.
+    pub config: TrailConfigV1,
+    /// Current ride state flags.
+    pub ride_state: FloatOutBoyRideState,
+    /// Current directional motor current (`A`).
+    pub i_q_meas_a: f32,
+    /// Output from [`crate::trail::LongitudinalLoadObserver::step`].
+    pub observer: ObserverOutput,
+    /// Setpoint / shadow delta snapshot.
+    pub compensation: TrailControlCompensationSnapshot,
+    /// Shadow experiment snapshot.
+    pub experiments: TrailExperimentsSnapshot,
+}
+
+/// Build the typed Phase-1 shadow experiments validity/gate mask.
+#[must_use]
+pub const fn build_experiments_valid_mask(exp: &TrailExperimentsSnapshot) -> TrailExperimentsMask {
+    let mut mask = TrailExperimentsMask::EMPTY;
+    if exp.imu.valid {
+        mask.insert(TRAIL_EXP_IMU_VALID);
+    }
+    if exp.imu.curvature_valid {
+        mask.insert(TRAIL_EXP_CURVATURE_VALID);
+    }
+    if exp.ahrs.valid {
+        mask.insert(TRAIL_EXP_AHRS_VALID);
+    }
+    if exp.ahrs.aid_applied {
+        mask.insert(TRAIL_EXP_AHRS_AIDED);
+    }
+    if exp.online_id.rls_valid {
+        mask.insert(TRAIL_EXP_RLS_VALID);
+    }
+    if exp.online_id.r_pack_valid {
+        mask.insert(TRAIL_EXP_RPACK_VALID);
+    }
+    if exp.online_id.r_s_valid {
+        mask.insert(TRAIL_EXP_RS_VALID);
+    }
+    mask
+}
+
+/// Build the typed eligibility/gating mask for one control tick.
+#[must_use]
+pub const fn build_gate_mask(
+    config: &TrailConfigV1,
+    ride_state: FloatOutBoyRideState,
+    observer_valid: bool,
+) -> TrailGateMask {
+    let mut mask = TrailGateMask::EMPTY;
+    let mode_enabled = match config.mode {
+        TrailMode::Disabled => false,
+        TrailMode::ObserverOnly | TrailMode::TrailFeel => true,
+    };
+    if mode_enabled {
+        mask.insert(TRAIL_GATE_MODE_ENABLED);
+    }
+    if match ride_state.run_state() {
+        FloatOutBoyRunState::Running => true,
+        FloatOutBoyRunState::Disabled
+        | FloatOutBoyRunState::Startup
+        | FloatOutBoyRunState::Ready => false,
+    } {
+        mask.insert(TRAIL_GATE_RUNNING);
+    }
+    if match ride_state.mode() {
+        FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest => true,
+        FloatOutBoyMode::Flywheel => false,
+    } {
+        mask.insert(TRAIL_GATE_MODE_ELIGIBLE);
+    }
+    if match ride_state.darkride() {
+        FloatOutBoyDarkRideState::Upright => true,
+        FloatOutBoyDarkRideState::Active => false,
+    } {
+        mask.insert(TRAIL_GATE_UPRIGHT);
+    }
+    if match ride_state.setpoint_adjustment() {
+        FloatOutBoySetpointAdjustment::ReverseStop => false,
+        FloatOutBoySetpointAdjustment::None
+        | FloatOutBoySetpointAdjustment::Centering
+        | FloatOutBoySetpointAdjustment::PushbackSpeed
+        | FloatOutBoySetpointAdjustment::PushbackDuty
+        | FloatOutBoySetpointAdjustment::PushbackError
+        | FloatOutBoySetpointAdjustment::PushbackHighVoltage
+        | FloatOutBoySetpointAdjustment::PushbackLowVoltage
+        | FloatOutBoySetpointAdjustment::PushbackTemperature => true,
+    } {
+        mask.insert(TRAIL_GATE_NOT_REVERSE_STOP);
+    }
+    if observer_valid {
+        mask.insert(TRAIL_GATE_OBSERVER_VALID);
+    }
+    if config.shadow_eval {
+        mask.insert(TRAIL_GATE_SHADOW_ENABLED);
+    }
+    let trail_feel = match config.mode {
+        TrailMode::TrailFeel => true,
+        TrailMode::Disabled | TrailMode::ObserverOnly => false,
+    };
+    if trail_feel
+        && trail_control_eligibility(ride_state).is_eligible()
+        && match ride_state.run_state() {
+            FloatOutBoyRunState::Running => true,
+            FloatOutBoyRunState::Disabled
+            | FloatOutBoyRunState::Startup
+            | FloatOutBoyRunState::Ready => false,
+        }
+    {
+        mask.insert(TRAIL_GATE_TRAIL_FEEL_ACTIVE);
+    }
+    let has_stop = match ride_state.stop_condition() {
+        FloatOutBoyStopCondition::None => false,
+        FloatOutBoyStopCondition::Pitch
+        | FloatOutBoyStopCondition::Roll
+        | FloatOutBoyStopCondition::SwitchHalf
+        | FloatOutBoyStopCondition::SwitchFull
+        | FloatOutBoyStopCondition::QuickStop
+        | FloatOutBoyStopCondition::ImuTimeout
+        | FloatOutBoyStopCondition::ReverseStop => true,
+    };
+    let has_wheelslip = match ride_state.wheelslip() {
+        FloatOutBoyWheelSlipState::Detected => true,
+        FloatOutBoyWheelSlipState::None => false,
+    };
+    if has_stop || has_wheelslip || ride_state.setpoint_adjustment().is_pushback() {
+        mask.insert(TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT);
+    }
+    mask
+}
+
+/// Build the typed limiter and protective event mask for one control tick.
+#[must_use]
+pub const fn build_limit_mask(
+    ride_state: FloatOutBoyRideState,
+    comp: &TrailControlCompensationSnapshot,
+) -> TrailLimitMask {
+    let mut mask = TrailLimitMask::EMPTY;
+    if match ride_state.wheelslip() {
+        FloatOutBoyWheelSlipState::Detected => true,
+        FloatOutBoyWheelSlipState::None => false,
+    } {
+        mask.insert(TRAIL_LIMIT_WHEELSLIP);
+    }
+    mask.insert(match ride_state.setpoint_adjustment() {
+        FloatOutBoySetpointAdjustment::None | FloatOutBoySetpointAdjustment::ReverseStop => {
+            TrailLimitMask::EMPTY
+        }
+        FloatOutBoySetpointAdjustment::Centering => TRAIL_LIMIT_CENTERING,
+        FloatOutBoySetpointAdjustment::PushbackDuty => TRAIL_LIMIT_PUSHBACK_DUTY,
+        FloatOutBoySetpointAdjustment::PushbackSpeed => TRAIL_LIMIT_PUSHBACK_SPEED,
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+        | FloatOutBoySetpointAdjustment::PushbackLowVoltage => TRAIL_LIMIT_PUSHBACK_VOLTAGE,
+        FloatOutBoySetpointAdjustment::PushbackTemperature => TRAIL_LIMIT_PUSHBACK_TEMP,
+        FloatOutBoySetpointAdjustment::PushbackError => TRAIL_LIMIT_PUSHBACK_ERROR,
+    });
+    mask.union(comp.limit_flags)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct IntervalMetrics {
+    sample_count: u16,
+    latched_gate_mask: TrailGateMask,
+    latched_limit_mask: TrailLimitMask,
+    latched_experiments_mask: TrailExperimentsMask,
+    a_load_min_m_s2: f32,
+    a_load_max_m_s2: f32,
+    i_q_meas_min_a: f32,
+    i_q_meas_max_a: f32,
+    theta_load_peak_abs_deg: f32,
+    accel_norm_min_g: f32,
+    f_z_world_max_mps2: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum IntervalExtrema {
+    #[default]
+    Empty,
+    Active(IntervalMetrics),
+}
+
+impl IntervalExtrema {
+    fn fold(
+        &mut self,
+        gate_mask: TrailGateMask,
+        limit_mask: TrailLimitMask,
+        exp_mask: TrailExperimentsMask,
+        tick: &TrailControlTickSnapshot,
+    ) -> IntervalMetrics {
+        let a_load = tick.observer.a_load_m_s2;
+        let i_q = tick.i_q_meas_a;
+        let theta_abs = tick.compensation.theta_load_active_deg.abs();
+        let (tick_norm_min_g, tick_fz_max) = tick.experiments.imu_latched.unwrap_or((
+            tick.experiments.imu.accel_norm_g,
+            tick.experiments.imu.f_z_world_mps2,
+        ));
+        match self {
+            Self::Active(metrics) => {
+                metrics.sample_count = metrics.sample_count.saturating_add(1);
+                metrics.latched_gate_mask |= gate_mask;
+                metrics.latched_limit_mask |= limit_mask;
+                metrics.latched_experiments_mask |= exp_mask;
+                metrics.a_load_min_m_s2 = metrics.a_load_min_m_s2.min(a_load);
+                metrics.a_load_max_m_s2 = metrics.a_load_max_m_s2.max(a_load);
+                metrics.i_q_meas_min_a = metrics.i_q_meas_min_a.min(i_q);
+                metrics.i_q_meas_max_a = metrics.i_q_meas_max_a.max(i_q);
+                metrics.theta_load_peak_abs_deg = metrics.theta_load_peak_abs_deg.max(theta_abs);
+                if tick.experiments.imu.valid || tick.experiments.imu_latched.is_some() {
+                    metrics.accel_norm_min_g = metrics.accel_norm_min_g.min(tick_norm_min_g);
+                    metrics.f_z_world_max_mps2 = metrics.f_z_world_max_mps2.max(tick_fz_max);
+                }
+                *metrics
+            }
+            Self::Empty => {
+                let metrics = IntervalMetrics {
+                    sample_count: 1,
+                    latched_gate_mask: gate_mask,
+                    latched_limit_mask: limit_mask,
+                    latched_experiments_mask: exp_mask,
+                    a_load_min_m_s2: a_load,
+                    a_load_max_m_s2: a_load,
+                    i_q_meas_min_a: i_q,
+                    i_q_meas_max_a: i_q,
+                    theta_load_peak_abs_deg: theta_abs,
+                    accel_norm_min_g: tick_norm_min_g,
+                    f_z_world_max_mps2: tick_fz_max,
+                };
+                *self = Self::Active(metrics);
+                metrics
+            }
+        }
+    }
+}
+
+/// Latest-tick state plus interval min/max/OR latches cleared whenever telemetry is read.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailTelemetryAccumulator {
+    latest: TrailTelemetryV1,
+    interval: IntervalExtrema,
+}
+
+impl TrailTelemetryAccumulator {
+    /// Construct a fresh zeroed accumulator.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            latest: TrailTelemetryV1 {
+                schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
+                device_time_us: 0,
+                imu_seq: 0,
+                main_seq: 0,
+                motor_sample_age_ms: 0,
+                interval_sample_count: 0,
+                mode: TrailMode::Disabled,
+                observer_valid: false,
+                ride_state_raw: 0,
+                gate_mask: TrailGateMask::EMPTY,
+                limit_mask: TrailLimitMask::EMPTY,
+                latched_gate_mask: TrailGateMask::EMPTY,
+                latched_limit_mask: TrailLimitMask::EMPTY,
+                v_vesc_m_s: 0.0,
+                gyro_axle_rad_s: 0.0,
+                v_board_m_s: 0.0,
+                i_q_meas_a: 0.0,
+                a_meas_board_m_s2: 0.0,
+                a_free_board_m_s2: 0.0,
+                a_load_m_s2: 0.0,
+                s_v: 0.0,
+                theta_load_active_deg: 0.0,
+                theta_load_shadow_deg: 0.0,
+                setpoint_active_deg: 0.0,
+                setpoint_shadow_deg: 0.0,
+                i_cmd_active_a: 0.0,
+                i_cmd_shadow_a: 0.0,
+                a_load_min_m_s2: 0.0,
+                a_load_max_m_s2: 0.0,
+                i_q_meas_min_a: 0.0,
+                i_q_meas_max_a: 0.0,
+                theta_load_peak_abs_deg: 0.0,
+                experiments_valid_mask: TrailExperimentsMask::EMPTY,
+                accel_norm_g: 0.0,
+                accel_norm_min_g: 0.0,
+                f_z_world_mps2: 0.0,
+                f_z_world_max_mps2: 0.0,
+                slip_imu_mps2: 0.0,
+                curvature_grad_rate: 0.0,
+                pitch_aided_deg: 0.0,
+                roll_aided_deg: 0.0,
+                pitch_unaided_deg: 0.0,
+                roll_unaided_deg: 0.0,
+                rls_k_a_est: 0.0,
+                rls_a_rr_est: 0.0,
+                rls_k_v_est: 0.0,
+                r_pack_ohm: 0.0,
+                r_s_est_ohm: 0.0,
+                foc_duty_pred: 0.0,
+            },
+            interval: IntervalExtrema::Empty,
+        }
+    }
+
+    /// Record one control tick and fold interval peaks/latches.
+    pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot) {
+        let gate_mask = build_gate_mask(&tick.config, tick.ride_state, tick.observer.valid);
+        let limit_mask = build_limit_mask(tick.ride_state, &tick.compensation);
+        let exp_mask = build_experiments_valid_mask(&tick.experiments);
+        let ride_state_raw = u16::from(tick.ride_state.float_state_compat())
+            | (u16::from(tick.ride_state.setpoint_adjustment_compat()) << 8);
+        let metrics = self.interval.fold(gate_mask, limit_mask, exp_mask, tick);
+
+        self.latest = TrailTelemetryV1 {
+            schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
+            device_time_us: self.latest.device_time_us,
+            imu_seq: self.latest.imu_seq,
+            main_seq: self.latest.main_seq,
+            motor_sample_age_ms: self.latest.motor_sample_age_ms,
+            interval_sample_count: metrics.sample_count,
+            mode: tick.config.mode,
+            observer_valid: tick.observer.valid,
+            ride_state_raw,
+            gate_mask,
+            limit_mask,
+            latched_gate_mask: metrics.latched_gate_mask,
+            latched_limit_mask: metrics.latched_limit_mask,
+            v_vesc_m_s: tick.observer.r_raw_vesc_m_s,
+            gyro_axle_rad_s: tick.observer.gyro_axle_rad_s,
+            v_board_m_s: tick.observer.v_board_m_s,
+            i_q_meas_a: tick.i_q_meas_a,
+            a_meas_board_m_s2: tick.observer.a_meas_board_m_s2,
+            a_free_board_m_s2: tick.observer.a_free_board_m_s2,
+            a_load_m_s2: tick.observer.a_load_m_s2,
+            s_v: tick.observer.s_v,
+            theta_load_active_deg: tick.compensation.theta_load_active_deg,
+            theta_load_shadow_deg: tick.compensation.theta_load_shadow_deg,
+            setpoint_active_deg: tick.compensation.setpoint_active_deg,
+            setpoint_shadow_deg: tick.compensation.setpoint_shadow_deg,
+            i_cmd_active_a: tick.compensation.i_cmd_active_a,
+            i_cmd_shadow_a: tick.compensation.i_cmd_shadow_a,
+            a_load_min_m_s2: metrics.a_load_min_m_s2,
+            a_load_max_m_s2: metrics.a_load_max_m_s2,
+            i_q_meas_min_a: metrics.i_q_meas_min_a,
+            i_q_meas_max_a: metrics.i_q_meas_max_a,
+            theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
+            experiments_valid_mask: metrics.latched_experiments_mask,
+            accel_norm_g: tick.experiments.imu.accel_norm_g,
+            accel_norm_min_g: metrics.accel_norm_min_g,
+            f_z_world_mps2: tick.experiments.imu.f_z_world_mps2,
+            f_z_world_max_mps2: metrics.f_z_world_max_mps2,
+            slip_imu_mps2: tick.experiments.imu.slip_imu_mps2,
+            curvature_grad_rate: tick.experiments.imu.curvature_grad_rate,
+            pitch_aided_deg: tick.experiments.ahrs.pitch_aided_deg,
+            roll_aided_deg: tick.experiments.ahrs.roll_aided_deg,
+            pitch_unaided_deg: tick.experiments.ahrs.pitch_unaided_deg,
+            roll_unaided_deg: tick.experiments.ahrs.roll_unaided_deg,
+            rls_k_a_est: tick.experiments.online_id.rls_k_a_est,
+            rls_a_rr_est: tick.experiments.online_id.rls_a_rr_est,
+            rls_k_v_est: tick.experiments.online_id.rls_k_v_est,
+            r_pack_ohm: tick.experiments.online_id.r_pack_ohm,
+            r_s_est_ohm: tick.experiments.online_id.r_s_est_ohm,
+            foc_duty_pred: tick.experiments.online_id.foc_duty_pred,
+        };
+    }
+
+    /// Snapshot the current interval summary and reset peak/min/latch accumulators.
+    pub fn take_snapshot(
+        &mut self,
+        device_time_us: u64,
+        imu_seq: u32,
+        main_seq: u32,
+        motor_sample_age_ms: u16,
+    ) -> TrailTelemetryV1 {
+        let metrics = match self.interval {
+            IntervalExtrema::Empty => IntervalMetrics::default(),
+            IntervalExtrema::Active(metrics) => metrics,
+        };
+        let out = TrailTelemetryV1 {
+            device_time_us,
+            imu_seq,
+            main_seq,
+            motor_sample_age_ms,
+            interval_sample_count: metrics.sample_count,
+            latched_gate_mask: metrics.latched_gate_mask,
+            latched_limit_mask: metrics.latched_limit_mask,
+            a_load_min_m_s2: metrics.a_load_min_m_s2,
+            a_load_max_m_s2: metrics.a_load_max_m_s2,
+            i_q_meas_min_a: metrics.i_q_meas_min_a,
+            i_q_meas_max_a: metrics.i_q_meas_max_a,
+            theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
+            experiments_valid_mask: metrics.latched_experiments_mask,
+            accel_norm_min_g: metrics.accel_norm_min_g,
+            f_z_world_max_mps2: metrics.f_z_world_max_mps2,
+            ..self.latest
+        };
+        self.interval = IntervalExtrema::Empty;
+        out
+    }
+
+    /// Read latest non-resetting snapshot for throttled VESC terminal diagnostics.
+    #[must_use]
+    pub const fn latest_snapshot(&self) -> TrailTelemetryV1 {
+        self.latest
+    }
+
+    /// Borrow the latest recorded snapshot without copying it onto the caller's stack.
+    #[must_use]
+    pub const fn latest(&self) -> &TrailTelemetryV1 {
+        &self.latest
+    }
+}
+
+const ASCII_DIGITS: [u8; 10] = *b"0123456789";
+
+fn ascii_digit(digit: u16) -> u8 {
+    ASCII_DIGITS
+        .get(usize::from(digit % 10))
+        .copied()
+        .unwrap_or(b'0')
+}
+
+fn write_centi_i16(log: &mut vescpkg_rs::FirmwareLog<192>, value: f32) {
+    let scaled = saturating_trunc_f32_to_i16((value * 100.0).clamp(-32_000.0, 32_000.0));
+    if scaled < 0 {
+        log.write_bytes(b"-");
+    }
+    let abs_val = scaled.unsigned_abs();
+    let whole = abs_val / 100;
+    let frac = abs_val % 100;
+    if whole >= 100 {
+        log.write_u8_decimal(u8::try_from((whole / 100).min(255)).unwrap_or(9));
+    }
+    if whole >= 10 {
+        log.write_bytes(&[ascii_digit(whole / 10)]);
+    }
+    log.write_bytes(&[
+        ascii_digit(whole),
+        b'.',
+        ascii_digit(frac / 10),
+        ascii_digit(frac),
+    ]);
+}
+
+/// Emit a compact fixed-point summary line through VESC native `VESC_IF->printf`.
+///
+/// Format uses fixed-point scaling (no `core::fmt::float`) to keep aux-thread stack and flash small.
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub fn emit_trail_firmware_log(snapshot: &TrailTelemetryV1, effects: &vescpkg_rs::FirmwareEffects) {
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    log.write_bytes(b"trail a_load=");
+    write_centi_i16(&mut log, snapshot.a_load_m_s2);
+    log.write_bytes(b" g_min=");
+    write_centi_i16(&mut log, snapshot.accel_norm_min_g);
+    log.write_bytes(b" slip=");
+    write_centi_i16(&mut log, snapshot.slip_imu_mps2);
+    log.write_bytes(b" p=");
+    write_centi_i16(&mut log, snapshot.pitch_aided_deg);
+    log.write_bytes(b"/");
+    write_centi_i16(&mut log, snapshot.pitch_unaided_deg);
+    log.write_bytes(b" r=");
+    write_centi_i16(&mut log, snapshot.roll_aided_deg);
+    log.write_bytes(b"/");
+    write_centi_i16(&mut log, snapshot.roll_unaided_deg);
+    log.write_bytes(b" rp=");
+    write_centi_i16(&mut log, snapshot.r_pack_ohm);
+    log.write_bytes(b" rs=");
+    write_centi_i16(&mut log, snapshot.r_s_est_ohm);
+    let _ = log.flush(effects);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_latch_retains_transient_spike_and_resets_after_poll() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::ObserverOnly,
+            shadow_eval: true,
+            ..TrailConfigV1::DEFAULT
+        };
+        let clean_ride = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        let slip_ride = clean_ride.with_wheelslip(FloatOutBoyWheelSlipState::Detected);
+
+        for step in 0..10 {
+            let is_spike = step == 4;
+            acc.record_tick(&TrailControlTickSnapshot {
+                config: cfg,
+                ride_state: if is_spike { slip_ride } else { clean_ride },
+                i_q_meas_a: if is_spike { 42.0 } else { 10.0 },
+                observer: ObserverOutput {
+                    valid: !is_spike,
+                    a_load_m_s2: if is_spike { 3.5 } else { 0.4 },
+                    ..ObserverOutput::default()
+                },
+                compensation: TrailControlCompensationSnapshot {
+                    theta_load_active_deg: if is_spike { 2.75 } else { 0.3 },
+                    ..TrailControlCompensationSnapshot::default()
+                },
+                experiments: TrailExperimentsSnapshot {
+                    imu: ImuExperimentsOutput {
+                        valid: true,
+                        curvature_valid: !is_spike,
+                        accel_norm_g: if is_spike { 0.32 } else { 1.01 },
+                        f_z_world_mps2: if is_spike { 19.5 } else { 9.81 },
+                        a_tangent_filt_m_s2: 0.0,
+                        slip_imu_mps2: if is_spike { -4.2 } else { 0.02 },
+                        curvature_grad_rate: 0.15,
+                    },
+                    imu_latched: Some((
+                        if is_spike { 0.25 } else { 0.99 },
+                        if is_spike { 21.0 } else { 9.9 },
+                    )),
+                    ahrs: ShadowAhrsOutput {
+                        valid: true,
+                        aid_applied: !is_spike,
+                        pitch_aided_deg: 1.0,
+                        roll_aided_deg: -10.0,
+                        pitch_unaided_deg: 4.5,
+                        roll_unaided_deg: -5.0,
+                    },
+                    online_id: OnlineIdOutput {
+                        rls_valid: !is_spike,
+                        r_pack_valid: true,
+                        r_s_valid: true,
+                        rls_k_a_est: 0.09,
+                        rls_a_rr_est: 0.15,
+                        rls_k_v_est: 0.004,
+                        r_pack_ohm: 0.22,
+                        r_s_est_ohm: 0.05,
+                        foc_duty_pred: 0.25,
+                    },
+                },
+            });
+        }
+
+        let first = acc.take_snapshot(100_000, 50, 25, 2);
+        assert_eq!(first.interval_sample_count, 10);
+        assert_eq!(first.device_time_us, 100_000);
+        assert_eq!(first.imu_seq, 50);
+        assert_eq!(first.main_seq, 25);
+        assert_eq!(first.motor_sample_age_ms, 2);
+        assert_f32_eq!(first.a_load_m_s2, 0.4);
+        assert_f32_eq!(first.a_load_max_m_s2, 3.5);
+        assert_f32_eq!(first.i_q_meas_max_a, 42.0);
+        assert_f32_eq!(first.theta_load_peak_abs_deg, 2.75);
+        assert_f32_eq!(first.accel_norm_min_g, 0.25);
+        assert_f32_eq!(first.f_z_world_max_mps2, 21.0);
+        assert!(first.latched_limit_mask.contains(TRAIL_LIMIT_WHEELSLIP));
+        assert!(!first.limit_mask.contains(TRAIL_LIMIT_WHEELSLIP));
+        assert!(
+            first
+                .latched_gate_mask
+                .contains(TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT)
+        );
+        assert!(first.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));
+
+        let empty_next = acc.take_snapshot(102_000, 51, 26, 1);
+        assert_eq!(empty_next.interval_sample_count, 0);
+        assert_eq!(empty_next.latched_limit_mask, TrailLimitMask::EMPTY);
+        assert_eq!(empty_next.latched_gate_mask, TrailGateMask::EMPTY);
+        assert_eq!(
+            empty_next.experiments_valid_mask,
+            TrailExperimentsMask::EMPTY
+        );
+        assert_f32_eq!(empty_next.a_load_max_m_s2, 0.0);
+        assert_f32_eq!(empty_next.accel_norm_min_g, 0.0);
+        assert_f32_eq!(empty_next.f_z_world_max_mps2, 0.0);
+    }
+}

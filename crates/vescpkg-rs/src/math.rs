@@ -99,6 +99,18 @@ pub fn sin(x: f32) -> f32 {
     libm::sinf(x)
 }
 
+/// Computes base-e exponential for a single-precision input.
+#[must_use]
+pub fn exp(x: f32) -> f32 {
+    libm::expf(x)
+}
+
+/// Computes hyperbolic tangent for a single-precision input.
+#[must_use]
+pub fn tanh(x: f32) -> f32 {
+    libm::tanhf(x)
+}
+
 /// Computes tangent for a single-precision input.
 #[must_use]
 pub fn tan(x: f32) -> f32 {
@@ -130,7 +142,7 @@ pub fn sqrt(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{asin, cos, floor, pow, remainder, round, sin, sqrt, tan};
+    use super::{asin, cos, exp, floor, pow, remainder, round, sin, sqrt, tan, tanh};
 
     fn approx_eq(left: f32, right: f32) {
         assert!(
@@ -277,5 +289,13 @@ mod tests {
     #[test]
     fn sqrtf_reports_nan_for_negative_inputs() {
         assert!(sqrt(-1.0).is_nan());
+    }
+
+    #[test]
+    fn expf_and_tanhf_match_host_libm() {
+        for value in [-3.0, -0.5, 0.0, 0.5, 2.0] {
+            approx_eq(exp(value), libm::expf(value));
+            approx_eq(tanh(value), libm::tanhf(value));
+        }
     }
 }

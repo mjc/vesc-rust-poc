@@ -703,7 +703,7 @@ fn footpad_and_status_progress_pixels_match_refloat() {
     );
 
     let mut low_battery = super::FloatOutBoyLedStripFrame::new(config);
-    low_battery.render_battery_status(0.1, false, 0.0, overlay);
+    low_battery.render_battery_status(0.1, Ratio::from_ratio_const(0.4), false, 0.0, overlay);
     assert_eq!(
         channels(&low_battery),
         [
@@ -1629,4 +1629,99 @@ fn ready_to_running_headlights_off_uses_accumulated_travel_and_reversed_polarity
     );
     // Initial pitch > 0 seeds direction_split = +1.0; reversed +0.75 m subtracts 1.5 -> -0.5.
     assert_f32_eq!(flipped.direction().0, -0.5);
+}
+
+#[test]
+fn low_battery_turns_whole_bar_red_headlights_on_snaps_and_paused_split_holds() {
+    let config = strip_first(5);
+    let channels = |frame: &super::FloatOutBoyLedStripFrame| {
+        core::array::from_fn(|index| {
+            frame
+                .physical_pixel(index)
+                .map(|pixel| pixel.channels)
+                .unwrap_or_default()
+        })
+    };
+    let overlay = super::FloatOutBoyLedOverlay {
+        brightness: Ratio::from_ratio_const(1.0),
+        blend: Ratio::from_ratio_const(1.0),
+    };
+    let mut low_battery = super::FloatOutBoyLedStripFrame::new(config);
+    low_battery.render_status_progress(
+        0.35,
+        super::FloatOutBoyStatusProgress::Battery,
+        Ratio::from_ratio_const(0.4),
+        false,
+        overlay,
+    );
+    assert_eq!(
+        channels(&low_battery),
+        [
+            [0xff, 0x38, 0x28, 0],
+            [134, 29, 21, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]
+    );
+
+    let bar = bar_solid(super::FloatOutBoyLedColor::WhiteRgb);
+    let mut running_config = super::FloatOutBoyLedsConfig {
+        on: true,
+        headlights_on: false,
+        headlights: bar,
+        taillights: bar_solid(super::FloatOutBoyLedColor::Red),
+        front: bar,
+        rear: bar,
+        status_idle: bar,
+        ..Default::default()
+    };
+    let mut renderer = super::FloatOutBoyLedRenderer::new(
+        super::FloatOutBoyHardwareLedsConfig {
+            mode: super::FloatOutBoyLedMode::Internal,
+            front: strip_first(2),
+            ..Default::default()
+        },
+        running_config,
+        0.0,
+    );
+    let running_input = |distance: f32| super::FloatOutBoyLedUpdate {
+        run_state: crate::FloatOutBoyRunState::Running,
+        mode: crate::FloatOutBoyMode::Normal,
+        travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
+        pitch_degrees: 5.0,
+        distance,
+        ..Default::default()
+    };
+    renderer.update(running_config, running_input(0.0), 0.1);
+    running_config.headlights_on = true;
+    renderer.update(running_config, running_input(0.0), 0.2);
+    for step in 1..=35_u16 {
+        renderer.update(
+            running_config,
+            running_input(0.0),
+            0.2 + f32::from(step) * 0.05,
+        );
+    }
+    renderer.update(running_config, running_input(-0.5), 2.1);
+    assert_f32_eq!(renderer.dynamics.direction().0, 0.0);
+    // Pausing mid-transition (`|split| < 1.0`) keeps split rendered across stationary ticks.
+    renderer.update(running_config, running_input(-0.5), 2.2);
+    assert_f32_eq!(renderer.dynamics.direction().0, 0.0);
+
+    // Turning headlights off then back on mid-split (`-0.2 < 0.0`) snaps direction to `-1.0`.
+    renderer.update(running_config, running_input(-0.6), 2.3);
+    assert_f32_eq!(renderer.dynamics.direction().0, -0.2);
+    running_config.headlights_on = false;
+    renderer.update(running_config, running_input(-0.6), 2.4);
+    for step in 1..=35_u16 {
+        renderer.update(
+            running_config,
+            running_input(-0.6),
+            2.4 + f32::from(step) * 0.05,
+        );
+    }
+    running_config.headlights_on = true;
+    renderer.update(running_config, running_input(-0.6), 4.3);
+    assert_eq!(renderer.dynamics.direction(), (-1.0, false));
 }

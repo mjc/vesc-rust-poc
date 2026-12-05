@@ -189,7 +189,16 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn prepare_flywheel_restore(&mut self) {
         self.force_beeper_on();
-        self.set_ride_mode(FloatOutBoyMode::Normal);
+        let ride_state = self.all_data_payloads.ride_state();
+        let stopped = if ride_state.mode() == FloatOutBoyMode::Flywheel {
+            ride_state
+                .with_mode(FloatOutBoyMode::Normal)
+                .with_run_state(crate::protocol::FloatOutBoyRunState::Ready)
+                .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::None)
+        } else {
+            ride_state.with_mode(FloatOutBoyMode::Normal)
+        };
+        self.all_data_payloads.set_ride_state(stopped);
         self.flywheel.config = None;
         self.flywheel.abort = false;
     }

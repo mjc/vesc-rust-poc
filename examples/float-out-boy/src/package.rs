@@ -50,6 +50,7 @@ pub(crate) fn start(
     // Best-effort tail: upstream registers IMU, config/app-data, and extensions
     // at `third_party/float-out-boy/src/main.c:2454-2459` without failing init.
     startup::install_float_out_boy_package_state(start)?;
+    startup::seed_startup_config_from_eeprom(start);
     threads::start_float_out_boy_runtime_threads(start)?;
     let _ = imu_callback::register_float_out_boy_imu_callback(start);
     let _ = custom_config::register_float_out_boy_callbacks(start);

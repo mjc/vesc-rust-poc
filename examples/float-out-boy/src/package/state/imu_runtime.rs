@@ -16,7 +16,7 @@ use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
 use vescpkg_rs::prelude::{AngleDegrees, BatteryCellCount, Temperature, VescSeconds, Voltage};
 
-fn pack_voltage_threshold(
+pub(super) fn pack_voltage_threshold(
     configured: Voltage,
     battery_cell_count: Option<BatteryCellCount>,
 ) -> Voltage {
@@ -317,7 +317,10 @@ fn evaluate_ready_engagement(
     input: &ReadyEngagementInputs,
     system_time_ticks: TimestampTicks,
 ) -> bool {
-    if run_state != FloatOutBoyRunState::Ready || state.config_persistence_blocks_engagement() {
+    if run_state != FloatOutBoyRunState::Ready
+        || input.ready_flywheel_stop
+        || state.config_persistence_blocks_engagement()
+    {
         return false;
     }
     let faults = state.serialized_config.faults();
@@ -333,10 +336,8 @@ fn evaluate_ready_engagement(
     let roll_tolerance = startup.roll_tolerance();
     let balance_pitch_abs = AngleDegrees::from(input.balance_pitch).abs();
 
-    let ready_engage = !input.ready_flywheel_stop
-        && input.can_engage
-        && balance_pitch_abs < pitch_tolerance
-        && input.roll_abs < roll_tolerance;
+    let ready_engage =
+        input.can_engage && balance_pitch_abs < pitch_tolerance && input.roll_abs < roll_tolerance;
     let ready_darkride = DarkRide::can_engage_ready(
         input.ride_state,
         state.imu_timeout.data_settled(system_time_ticks),
@@ -362,6 +363,8 @@ pub(in crate::package) struct ImuRuntimeSnapshot {
     pub(super) pitch: AngleRadians,
     pub(super) roll: AngleRadians,
     pub(super) yaw: AngleRadians,
+    pub(super) acceleration: vescpkg_rs::ImuAcceleration,
+    pub(super) angular_rate: vescpkg_rs::ImuAngularRate,
 }
 
 impl ImuRuntimeSnapshot {
@@ -371,6 +374,8 @@ impl ImuRuntimeSnapshot {
             pitch: imu.pitch(),
             roll: imu.roll(),
             yaw: imu.yaw(),
+            acceleration: imu.acceleration(),
+            angular_rate: imu.angular_rate(),
         }
     }
 }
@@ -691,8 +696,6 @@ fn directional_angle(angle: AngleDegrees, motor_erpm: Rpm) -> AngleDegrees {
 
 enum ProtectiveTarget {
     Hold,
-    Zero,
-    Fixed(AngleDegrees),
     SlewToward {
         target: AngleDegrees,
         step: AngleDegrees,
@@ -707,22 +710,29 @@ struct ProtectiveDecision {
 }
 
 impl ProtectiveDecision {
-    fn fixed_pushback(
+    fn slew_pushback(
         adjustment: FloatOutBoySetpointAdjustment,
-        angle: Option<AngleDegrees>,
-        inactive_target: ProtectiveTarget,
+        target_angle: Option<AngleDegrees>,
+        active_step: AngleDegrees,
+        return_step: AngleDegrees,
         motor_erpm: Rpm,
         beep_reason: FloatOutBoyBeepReason,
         beeper_alert: FloatOutBoyBeeperAlert,
     ) -> Self {
         Self {
-            adjustment: Some(match angle {
+            adjustment: Some(match target_angle {
                 Some(_) => adjustment,
                 None => FloatOutBoySetpointAdjustment::None,
             }),
-            target: match angle {
-                Some(degrees) => ProtectiveTarget::Fixed(directional_angle(degrees, motor_erpm)),
-                None => inactive_target,
+            target: match target_angle {
+                Some(degrees) => ProtectiveTarget::SlewToward {
+                    target: directional_angle(degrees, motor_erpm),
+                    step: active_step,
+                },
+                None => ProtectiveTarget::SlewToward {
+                    target: AngleDegrees::ZERO,
+                    step: return_step,
+                },
             },
             beep_reason: Some(beep_reason),
             beeper_alert: Some(beeper_alert),
@@ -742,7 +752,17 @@ fn select_voltage_or_temp_decision(
     signals: &ProtectionSignals,
     system_time_ticks: TimestampTicks,
     duty: f32,
+    elapsed: VescSeconds,
 ) -> Option<ProtectiveDecision> {
+    let hv_step = vescpkg_rs::angle_step(
+        state.serialized_config.high_voltage_pushback_speed(),
+        elapsed,
+    );
+    let lv_step = vescpkg_rs::angle_step(
+        state.serialized_config.low_voltage_pushback_speed(),
+        elapsed,
+    );
+    let return_step = state.runtime_tiltback_return_step_elapsed(elapsed);
     if duty > 0.05
         && (signals.battery_voltage > signals.high_voltage_threshold
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
@@ -757,40 +777,44 @@ fn select_voltage_or_temp_decision(
             .older_than(system_time_ticks, VescSeconds::from_seconds(0.5))
             || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackHighVoltage,
             tiltback.then(|| state.serialized_config.high_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             beep_reason,
             FloatOutBoyBeeperAlert::Short(3),
         ));
     }
     if signals.has_bms_fault(BmsFaults::CONNECTION) {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackError,
             Some(state.serialized_config.high_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             FloatOutBoyBeepReason::BmsConnection,
             FloatOutBoyBeeperAlert::Long(3),
         ));
     }
     if let Some((reason, tiltback)) = signals.motor_temperature_warning {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackTemperature,
             tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             reason,
             FloatOutBoyBeeperAlert::Long(3),
         ));
     }
     if let Some(reason) = signals.bms_temperature_reason {
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackTemperature,
             Some(state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Hold,
+            hv_step,
+            return_step,
             phase.motor_erpm,
             reason,
             FloatOutBoyBeeperAlert::Long(3),
@@ -815,10 +839,11 @@ fn select_voltage_or_temp_decision(
             || motor_current < Current::from_amps(5.0)
             || exceeds_low_voltage_sag_ratio(voltage_delta, motor_current)
             || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
-        return Some(ProtectiveDecision::fixed_pushback(
+        return Some(ProtectiveDecision::slew_pushback(
             FloatOutBoySetpointAdjustment::PushbackLowVoltage,
             tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            ProtectiveTarget::Zero,
+            lv_step,
+            return_step,
             phase.motor_erpm,
             beep_reason,
             FloatOutBoyBeeperAlert::Short(3),
@@ -849,7 +874,7 @@ fn select_protective_setpoint(
         };
     }
     if let Some(decision) =
-        select_voltage_or_temp_decision(state, phase, signals, system_time_ticks, duty)
+        select_voltage_or_temp_decision(state, phase, signals, system_time_ticks, duty, elapsed)
     {
         return decision;
     }
@@ -917,8 +942,6 @@ fn apply_protective_setpoint(
     }
     match decision.target {
         ProtectiveTarget::Hold => {}
-        ProtectiveTarget::Zero => *board_setpoint = AngleDegrees::ZERO,
-        ProtectiveTarget::Fixed(angle) => *board_setpoint = angle,
         ProtectiveTarget::SlewToward { target, step } => {
             *board_setpoint = vescpkg_rs::slew_toward(*board_setpoint, target, step);
         }
@@ -1005,7 +1028,7 @@ fn advance_running_control(
     system_time_ticks: TimestampTicks,
     phase: &mut TransitionPhase,
     elapsed: VescSeconds,
-) {
+) -> bool {
     let signals = protection_signals(state);
     if signals.battery_voltage < signals.high_voltage_threshold
         && !signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE)
@@ -1053,19 +1076,22 @@ fn advance_running_control(
         }
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
-        board_setpoint = AngleDegrees::ZERO;
+        let step = state.runtime_tiltback_return_step_elapsed(elapsed);
+        board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
     }
     state.runtime_board_setpoint = board_setpoint;
     let remote_setpoint = state.remote_control.update_input_tilt_elapsed(
         darkride.apply_sign(state.serialized_config.input_tilt_angle_limit()),
         elapsed,
     );
+    let suppress_legacy_modifiers = state.trail_config.mode == crate::trail::TrailMode::TrailFeel
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let setpoints = if darkride.is_active() {
         state
             .ride_modifiers
             .frozen_setpoints(board_setpoint, remote_setpoint)
     } else {
-        state.ride_modifiers.advance_elapsed(
+        state.ride_modifiers.advance_elapsed_with_trail_suppression(
             &state.serialized_config,
             RideModifierInput {
                 base_setpoint: board_setpoint,
@@ -1080,10 +1106,12 @@ fn advance_running_control(
                 wheelslip: phase.ride_state.wheelslip(),
             },
             elapsed,
+            suppress_legacy_modifiers,
         )
     };
     state.all_data_payloads.set_setpoints(setpoints);
     update_duty_warning(state, phase);
+    above_duty_limit
 }
 
 /// Float Out Boy runtime refresh of IMU-derived state and control-loop faults.
@@ -1116,6 +1144,7 @@ pub(super) fn refresh(
             state.serialized_config.balance(),
             state.frequency_trackers.main.filter_frequency(),
         );
+        reset_trail_runtime_state(state);
         let balance_pitch = AngleDegrees::from(phase.balance_pitch);
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
@@ -1124,24 +1153,21 @@ pub(super) fn refresh(
     if phase.run_state == FloatOutBoyRunState::Running
         && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
     {
-        advance_running_control(state, system_time_ticks, &mut phase, elapsed);
-    } else if phase.run_state == FloatOutBoyRunState::Ready
-        && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
-        && let Some(current) = state.remote_control.request_ready_current(
-            state.all_data_payloads.vehicle_speed().speed(),
-            elapsed,
-            state.motor_torque_constant(),
-        )
-    {
-        state.request_motor_current(current);
+        let above_duty_limit =
+            advance_running_control(state, system_time_ticks, &mut phase, elapsed);
+        update_trail_control(state, imu, &phase, elapsed, above_duty_limit);
+    } else {
+        reset_trail_runtime_state(state);
     }
 
-    if let Some((reason, alert)) = refresh_ready_alert(
-        state,
-        phase.run_state,
-        phase.ready_flywheel_stop,
-        system_time_ticks,
-    ) {
+    if !phase.startup_became_ready
+        && let Some((reason, alert)) = refresh_ready_alert(
+            state,
+            phase.run_state,
+            phase.ready_flywheel_stop,
+            system_time_ticks,
+        )
+    {
         phase.beep_reason = reason;
         phase.beeper_alert = Some(alert);
     }
@@ -1160,7 +1186,485 @@ pub(super) fn refresh(
         phase.ride_state,
         beep_reason,
     );
+    record_trail_telemetry_tick(state);
     phase.ready_flywheel_stop
+}
+
+fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
+    state.trail_observer.reset();
+    state.trail_observer_output = crate::trail::ObserverOutput::default();
+    state.trail_setpoint.reset();
+    state.trail_setpoint_output = crate::trail::SetpointOutput::default();
+    state.trail_brake.reset();
+    state.trail_brake_output = crate::trail::BrakeOutput::default();
+    state.trail_turn.reset();
+    state.trail_turn_output = crate::trail::TurnOutput::default();
+    state.trail_gains.reset();
+    state.trail_gains_output = crate::trail::GainScheduleOutput::default();
+    state.trail_landing.reset();
+    state.trail_landing_output = crate::trail::LandingOutput::default();
+    state.trail_allocator.reset();
+    state.trail_allocator_output = crate::trail::AllocatorOutput::default();
+    state.trail_voc_estimator.reset();
+    let hw = state.trail_hardware_headroom_input();
+    state.trail_bounds = crate::trail::precompute_motor_bounds(
+        &state.trail_config,
+        &hw,
+        0.0,
+        state.all_data_payloads.ride_state().mode(),
+    );
+    state.trail_i_fb_filtered_a = 0.0;
+    state.trail_shadow.reset();
+    state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
+    reset_trail_experiments(state);
+    state.trail_active_config = state.trail_config;
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
+    let active_setpoint = state.all_data_payloads.setpoints().board().as_degrees();
+    let active_current = state.balance_loop.balance_current.current().as_amps();
+    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+        theta_load_active_deg: state.trail_setpoint_output.theta_load_deg,
+        theta_load_shadow_deg: state.trail_shadow_output.theta_load_shadow_deg,
+        setpoint_active_deg: active_setpoint,
+        setpoint_shadow_deg: state.trail_shadow_output.setpoint_shadow_deg,
+        i_cmd_active_a: active_current,
+        i_cmd_shadow_a: state.trail_shadow_output.i_cmd_shadow_a,
+        limit_flags: state.trail_setpoint_output.limit_flags,
+        brake_demand: state.trail_brake_output.brake_demand,
+        theta_brake_deg: state.trail_brake_output.theta_brake_deg,
+        a_lat_g: state.trail_turn_output.a_lat_g,
+        turn_conf: state.trail_turn_output.turn_conf,
+        ff_derate: state.trail_turn_output.ff_derate,
+        theta_turn_deg: state.trail_turn_output.theta_turn_deg,
+        m_p: state.trail_gains_output.m_p,
+        m_r: state.trail_gains_output.m_r,
+        m_i: state.trail_gains_output.m_i,
+        allocator: state.trail_allocator_output,
+    });
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn update_trail_control(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    above_duty_limit: bool,
+) {
+    let mode_enabled = match state.trail_config.mode {
+        crate::trail::TrailMode::Disabled => false,
+        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+    };
+    let eligible =
+        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let torque_constant = if state.trail_config.torque_constant_nm_per_a > 0.0 {
+        state.trail_config.torque_constant_nm_per_a
+    } else {
+        state.motor_torque_constant().as_newton_meters_per_amp()
+    };
+    let angular_rate = imu.angular_rate;
+    let gyro_axle =
+        crate::balance::pitch_rate(phase.imu_roll, angular_rate.pitch(), angular_rate.yaw());
+    let observer = state.trail_observer.step(
+        &state.trail_config,
+        crate::trail::ObserverInput {
+            dt_s: elapsed.as_seconds(),
+            eligible,
+            wheelslip: phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
+            v_vesc_m_s: state
+                .all_data_payloads
+                .vehicle_speed()
+                .speed()
+                .as_meters_per_second(),
+            gyro_axle_rad_s: gyro_axle.as_radians_per_second(),
+            i_q_meas_a: state
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            motor_torque_constant_nm_per_a: torque_constant,
+        },
+    );
+    state.trail_observer_output = observer;
+
+    let trail_feel_permitted = eligible
+        && match state.trail_config.mode {
+            crate::trail::TrailMode::TrailFeel => true,
+            crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
+        };
+    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
+    let centering =
+        phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
+    let non_wheelslip_protection =
+        phase.ride_state.setpoint_adjustment().is_pushback() || above_duty_limit || centering;
+    let protection_active = wheelslip || non_wheelslip_protection;
+
+    let setpoint_out = state.trail_setpoint.step(
+        &state.trail_config,
+        crate::trail::SetpointInput {
+            dt_s: elapsed.as_seconds(),
+            active_permitted: trail_feel_permitted,
+            protection_active,
+            observer,
+        },
+    );
+    state.trail_setpoint_output = setpoint_out;
+
+    let stock_setpoints = state.all_data_payloads.setpoints();
+    apply_trail_active_setpoints(
+        state,
+        imu,
+        phase,
+        elapsed,
+        TrailPhase2Gates {
+            trail_feel_permitted,
+            protection_active,
+            landing_protection_active: non_wheelslip_protection,
+        },
+        setpoint_out.theta_load_deg,
+        stock_setpoints,
+    );
+
+    let loop_config = state.runtime_balance_loop_config();
+    let motor_torque_constant = state.motor_torque_constant();
+    let shadow_out = state.trail_shadow.step(&crate::trail::ShadowEvalInput {
+        config: state.trail_config,
+        eligible,
+        protection_active,
+        elapsed,
+        observer,
+        stock_setpoint: stock_setpoints.board(),
+        brake_tilt_setpoint: stock_setpoints.brake_tilt(),
+        active_theta_load_deg: setpoint_out.theta_load_deg,
+        active_cmd_current_a: state.balance_loop.balance_current.current().as_amps(),
+        balance_pitch: AngleDegrees::from(phase.balance_pitch),
+        raw_pitch: AngleDegrees::from(phase.imu_pitch),
+        pitch_rate: gyro_axle,
+        motor_erpm: state.all_data_payloads.electrical_speed(),
+        motor_current: state.all_data_payloads.motor_current(),
+        motor_current_limits: state.motor_config.motor_current_limits,
+        ride_mode: phase.ride_state.mode(),
+        motor_torque_constant,
+        loop_config,
+    });
+    state.trail_shadow_output = shadow_out;
+    update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
+    state.trail_active_config = state.trail_config;
+}
+
+#[derive(Clone, Copy)]
+struct TrailPhase2Gates {
+    trail_feel_permitted: bool,
+    protection_active: bool,
+    landing_protection_active: bool,
+}
+
+fn apply_trail_active_setpoints(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    gates: TrailPhase2Gates,
+    theta_load_deg: f32,
+    stock_setpoints: crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
+) {
+    let (brake_out, turn_out, _gains_out) = step_trail_phase2_modules(
+        state,
+        imu,
+        phase,
+        elapsed,
+        gates,
+        stock_setpoints.board().as_degrees() + theta_load_deg,
+    );
+    if gates.trail_feel_permitted {
+        let theta_total = theta_load_deg + brake_out.theta_brake_deg + turn_out.theta_turn_deg;
+        let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
+            stock_setpoints.board() + AngleDegrees::from_degrees(theta_total),
+            stock_setpoints.atr(),
+            AngleDegrees::from_degrees(brake_out.theta_brake_deg),
+            stock_setpoints.torque_tilt(),
+            AngleDegrees::from_degrees(turn_out.theta_turn_deg),
+            stock_setpoints.remote(),
+        );
+        state.all_data_payloads.set_setpoints(adjusted);
+    }
+}
+
+fn step_trail_phase2_modules(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    gates: TrailPhase2Gates,
+    load_plus_stock_deg: f32,
+) -> (
+    crate::trail::BrakeOutput,
+    crate::trail::TurnOutput,
+    crate::trail::GainScheduleOutput,
+) {
+    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
+    let phase2_active =
+        gates.trail_feel_permitted && phase.ride_state.mode() == FloatOutBoyMode::Normal;
+    let observer = state.trail_observer_output;
+    let dt_s = elapsed.as_seconds();
+    let setpoint_brake_free_deg = load_plus_stock_deg + state.trail_turn.current_theta_turn_deg();
+    let torque_k = state
+        .motor_torque_constant()
+        .as_newton_meters_per_amp()
+        .max(1.0e-3);
+    let kp_eff_a_per_deg = state.serialized_config.balance().kp().as_amps_per_degree()
+        * (crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
+            / torque_k)
+        * state.trail_gains_output.m_p;
+
+    let brake_out = state.trail_brake.step(
+        &state.trail_config,
+        crate::trail::BrakeInput {
+            dt_s,
+            mode_enabled: phase2_active,
+            protection_active: gates.protection_active,
+            s_v: observer.s_v,
+            held_dir: observer.held_dir,
+            confidence: observer.confidence,
+            r_slow_m_s2: observer.r_slow_m_s2,
+            balance_pitch_deg: AngleDegrees::from(phase.balance_pitch).as_degrees(),
+            setpoint_brake_free_deg,
+            i_fb_filtered_a: state.trail_i_fb_filtered_a,
+            kp_eff_a_per_deg,
+        },
+    );
+    state.trail_brake_output = brake_out;
+
+    let q = state.balance_filter.orientation().quaternion();
+    let quat_wxyz = [
+        f32::from(q.w()),
+        f32::from(q.x()),
+        f32::from(q.y()),
+        f32::from(q.z()),
+    ];
+    let angular_rate = imu.angular_rate;
+    let gyro_rad_s = [
+        angular_rate.roll().as_radians_per_second(),
+        angular_rate.pitch().as_radians_per_second(),
+        angular_rate.yaw().as_radians_per_second(),
+    ];
+    let turn_out = state.trail_turn.step(
+        &state.trail_config,
+        crate::trail::TurnInput {
+            dt_s,
+            mode_enabled: phase2_active,
+            protection_active: gates.protection_active,
+            quat_wxyz,
+            gyro_rad_s,
+            roll_rad: phase.imu_roll.as_radians(),
+            wheelslip,
+            v_board_m_s: observer.v_board_m_s,
+            held_dir: observer.held_dir,
+            r_slow_m_s2: observer.r_slow_m_s2,
+            r_transient_m_s2: observer.r_transient_m_s2,
+        },
+    );
+    state.trail_turn_output = turn_out;
+
+    let mut gains_out = state.trail_gains.step(
+        &state.trail_config,
+        crate::trail::GainScheduleInput {
+            dt_s,
+            active: phase2_active,
+            v_board_m_s: observer.v_board_m_s,
+            held_dir: observer.held_dir,
+            r_slow_m_s2: observer.r_slow_m_s2,
+            confidence: observer.confidence,
+        },
+    );
+    let landing_out = step_trail_landing(
+        state,
+        imu,
+        dt_s,
+        phase2_active && state.trail_config.gains_enable && !gates.landing_protection_active,
+    );
+    gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
+    state.trail_gains_output = gains_out;
+    let mut hw = state.trail_hardware_headroom_input();
+    hw.v_oc_est_v = state
+        .trail_voc_estimator
+        .update(dt_s, hw.v_bus_v, hw.i_batt_unfiltered_a, hw.r_pack_ohm)
+        .unwrap_or(0.0);
+    state.trail_bounds = crate::trail::precompute_motor_bounds(
+        &state.trail_config,
+        &hw,
+        observer.v_board_m_s,
+        phase.ride_state.mode(),
+    );
+
+    (brake_out, turn_out, gains_out)
+}
+
+fn step_trail_landing(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    dt_s: f32,
+    active: bool,
+) -> crate::trail::LandingOutput {
+    let imu_accel_g = imu.acceleration.map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let interval = state.trail_imu_fast_latch.peek_landing_interval();
+    let latched_or_sample = interval
+        .map(|latched| (latched.accel_norm_min_g, latched.f_z_world_max_mps2))
+        .or_else(|| {
+            crate::trail::experiments_imu::accel_norm_and_fz_world(
+                imu_accel_g,
+                state.balance_filter.orientation(),
+            )
+        });
+    let (imu_valid, accel_norm_min_g, f_z_world_max_mps2) = match latched_or_sample {
+        Some((norm_g, f_z_w)) => (true, norm_g, f_z_w),
+        None => (false, 0.0, 0.0),
+    };
+    let landing_out = state.trail_landing.step_with_interval(
+        crate::trail::LandingInput {
+            dt_s,
+            active,
+            accel_norm_min_g,
+            f_z_world_max_mps2,
+            imu_valid,
+        },
+        interval,
+    );
+    state.trail_landing_output = landing_out;
+    landing_out
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
+    state.trail_imu_exp.reset();
+    state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
+    state.trail_shadow_ahrs.reset();
+    state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
+    state.trail_online_id.reset();
+    state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn update_trail_shadow_experiments(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    wheelslip: bool,
+    observer: crate::trail::ObserverOutput,
+) {
+    let active_experiments = state.trail_config.shadow_eval
+        && match state.trail_config.mode {
+            crate::trail::TrailMode::Disabled => false,
+            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+        }
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+
+    let accel = imu.acceleration;
+    let accel_g = accel.map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let angular_rate = imu.angular_rate;
+    let gyro_rad_s = [
+        angular_rate.roll().as_radians_per_second(),
+        angular_rate.pitch().as_radians_per_second(),
+        angular_rate.yaw().as_radians_per_second(),
+    ];
+    let balance_orientation = state.balance_filter.orientation();
+    let torque_constant = if state.trail_config.torque_constant_nm_per_a > 0.0 {
+        state.trail_config.torque_constant_nm_per_a
+    } else {
+        state.motor_torque_constant().as_newton_meters_per_amp()
+    };
+
+    state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
+        dt_s: elapsed.as_seconds(),
+        eligible: active_experiments,
+        orientation: balance_orientation,
+        accel_g,
+        gyro_rad_s,
+        v_board_m_s: observer.v_board_m_s,
+        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        observer_valid: observer.valid,
+        wheelslip,
+        observer_tau_s: state.trail_config.observer_tau_s,
+        min_speed_m_s: state.trail_config.min_speed_m_s,
+        rho_body_m: [0.0; 3],
+    });
+
+    let zero_mag = vescpkg_rs::prelude::ImuMagneticField::from_axes(
+        vescpkg_rs::prelude::ImuMagneticFieldX::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+    );
+    let ahrs_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
+        accel,
+        angular_rate,
+        zero_mag,
+        vescpkg_rs::prelude::ImuSamplePeriod::new(elapsed),
+    );
+    state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
+        eligible: active_experiments,
+        active_orientation: balance_orientation,
+        gains: state.balance_filter.configured_gains(),
+        accel_smoothing: state.balance_filter_accel_smoothing,
+        sample: ahrs_sample,
+        observer_valid: observer.valid,
+        wheelslip,
+        v_board_m_s: observer.v_board_m_s,
+        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+    });
+
+    if !active_experiments {
+        state.trail_online_id.reset();
+        state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
+        return;
+    }
+
+    let motor = state.trail_motor_id_sample;
+    let roll_deg = vescpkg_rs::prelude::AngleDegrees::from(phase.imu_roll).as_degrees();
+    state.trail_online_id_output = state.trail_online_id.step(
+        &state.trail_config,
+        crate::trail::OnlineIdInput {
+            dt_s: elapsed.as_seconds(),
+            eligible: active_experiments,
+            observer_valid: observer.valid,
+            wheelslip,
+            v_board_m_s: observer.v_board_m_s,
+            a_meas_board_m_s2: observer.a_meas_board_m_s2,
+            held_dir: observer.held_dir,
+            i_q_meas_a: state
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            torque_constant_nm_per_a: torque_constant,
+            yaw_rate_rad_s: gyro_rad_s[2],
+            roll_deg,
+            v_bus_v: motor.v_bus_v,
+            i_batt_unfiltered_a: motor.i_batt_unfiltered_a,
+            foc_i_d_a: motor.foc_i_d_a,
+            foc_i_q_a: motor.foc_i_q_a,
+            foc_v_d_v: motor.foc_v_d_v,
+            foc_v_q_v: motor.foc_v_q_v,
+            erpm: phase.motor_erpm.as_revolutions_per_minute(),
+            foc_motor_l_h: state.motor_config.foc_motor_l_h,
+            foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
+            foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
+        },
+    );
 }
 
 #[cfg(test)]

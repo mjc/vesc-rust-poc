@@ -360,3 +360,30 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
     state.start_internal_led_confirmation(sixty_hours);
     assert_eq!(state.internal_led_confirmation_pending, Some(sixty_hours));
 }
+
+#[test]
+fn refresh_leds_with_unchanged_hardware_updates_config_in_place_without_teardown() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut bytes = *FloatOutBoyConfigImage::defaults().as_bytes();
+    bytes[232] = FloatOutBoyLedMode::Internal.id();
+    bytes[180] = 1;
+    assert!(state.store_serialized_config(&bytes));
+    state.apply_pending_internal_led_refresh();
+    assert!(state.internal_leds_operational());
+
+    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
+    assert!(state.internal_leds_ref().is_some_and(|leds| leds.config.on));
+
+    bytes[180] = 0;
+    assert!(state.store_serialized_config(&bytes));
+
+    assert!(state.internal_leds_operational());
+    assert!(!state.internal_led_refresh_pending);
+    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
+    assert!(
+        state
+            .internal_leds_ref()
+            .is_some_and(|leds| !leds.config.on)
+    );
+}

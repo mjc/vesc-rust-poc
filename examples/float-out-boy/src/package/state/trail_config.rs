@@ -1,0 +1,621 @@
+//! Package-state integration for Trail Feel companion config & persistence.
+
+use super::FloatOutBoyPackageState;
+use crate::trail::{
+    TrailConfigAckStatus, TrailConfigV1, TrailControlCompensationSnapshot,
+    TrailControlTickSnapshot, TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1,
+    load_persisted_trail_config, store_persisted_trail_config,
+};
+use vescpkg_rs::{DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks};
+
+pub(super) type DeferredTrailConfigPersistence = DeferredPersistence<TrailConfigV1>;
+
+impl FloatOutBoyPackageState {
+    pub(in crate::package) const fn trail_config(&self) -> TrailConfigV1 {
+        self.trail_config
+    }
+
+    #[cfg(test)]
+    pub(in crate::package) const fn trail_observer_output(&self) -> crate::trail::ObserverOutput {
+        self.trail_observer_output
+    }
+
+    pub(in crate::package) fn record_trail_clock_tick(&mut self, now: TimestampTicks) -> u64 {
+        if let Some(prev) = self.trail_device_clock_anchor {
+            let dt_ticks = now.wrapping_duration_since(prev).as_ticks();
+            self.trail_device_time_us = self
+                .trail_device_time_us
+                .saturating_add(u64::from(dt_ticks).saturating_mul(100));
+        }
+        self.trail_device_clock_anchor = Some(now);
+        self.trail_device_time_us
+    }
+
+    pub(in crate::package) fn trail_session_info(&self) -> TrailSessionInfoV1 {
+        TrailSessionInfoV1::from_config(&self.trail_config)
+    }
+
+    pub(in crate::package) fn record_trail_tick_telemetry(
+        &mut self,
+        compensation: TrailControlCompensationSnapshot,
+    ) {
+        let imu_latched = self.trail_imu_fast_latch.take();
+        let tick = TrailControlTickSnapshot {
+            config: self.trail_config,
+            ride_state: self.all_data_payloads.ride_state(),
+            i_q_meas_a: self
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            observer: self.trail_observer_output,
+            compensation,
+            experiments: TrailExperimentsSnapshot {
+                imu: self.trail_imu_exp_output,
+                imu_latched,
+                ahrs: self.trail_shadow_ahrs_output,
+                online_id: self.trail_online_id_output,
+            },
+        };
+        self.trail_telemetry.record_tick(&tick);
+    }
+
+    pub(in crate::package) fn take_trail_firmware_log_due(
+        &mut self,
+        now: TimestampTicks,
+    ) -> Option<TrailTelemetryV1> {
+        let mode_active = match self.trail_config.mode {
+            crate::trail::TrailMode::Disabled => false,
+            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+        };
+        if !mode_active
+            || !self.trail_config.shadow_eval
+            || self.all_data_payloads.ride_state().run_state()
+                != crate::protocol::FloatOutBoyRunState::Running
+        {
+            self.trail_firmware_log_ticks.restart(now);
+            return None;
+        }
+        if !self.trail_firmware_log_ticks.older_than_secs(now, 1) {
+            return None;
+        }
+        self.trail_firmware_log_ticks.restart(now);
+        Some(self.trail_telemetry.latest_snapshot())
+    }
+
+    pub(in crate::package) fn take_trail_telemetry_snapshot(
+        &mut self,
+        now: TimestampTicks,
+    ) -> TrailTelemetryV1 {
+        let device_time_us = self.record_trail_clock_tick(now);
+        let motor_age_ms = self.trail_motor_sample_ticks.map_or(0, |sample_at| {
+            let age_ms = now.wrapping_duration_since(sample_at).as_millis();
+            u16::try_from(age_ms).unwrap_or(u16::MAX)
+        });
+        self.trail_telemetry.take_snapshot(
+            device_time_us,
+            self.trail_imu_seq,
+            self.trail_main_seq,
+            motor_age_ms,
+        )
+    }
+
+    pub(in crate::package) fn apply_persisted_trail_config(
+        &mut self,
+        loaded: &PersistedValue<TrailConfigV1>,
+    ) {
+        let config = *loaded.value();
+        self.trail_config = config;
+        self.trail_active_config = config;
+        self.trail_config_persistence.supersede(config);
+    }
+
+    pub(in crate::package) fn prepare_trail_config_update(
+        &mut self,
+        payload: &[u8],
+        now: TimestampTicks,
+    ) -> (TrailConfigV1, bool, TrailConfigAckStatus) {
+        let Ok(next) = TrailConfigV1::decode(payload) else {
+            return (
+                self.trail_config,
+                false,
+                TrailConfigAckStatus::RejectedInvalidPayload,
+            );
+        };
+        self.trail_config = next;
+        if self.all_data_payloads.ride_state().run_state()
+            != crate::protocol::FloatOutBoyRunState::Running
+        {
+            self.trail_active_config = next;
+        }
+        let can_persist = self.can_persist_config_immediately(now);
+        match self.trail_config_persistence.request(next, can_persist) {
+            Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
+            None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
+        }
+    }
+
+    pub(in crate::package) fn finish_trail_config_persistence(
+        &mut self,
+        config: &TrailConfigV1,
+        stored: bool,
+    ) {
+        self.trail_config_persistence.finish(*config, stored);
+    }
+
+    pub(in crate::package) fn deferred_trail_config_persistence_ready(
+        &self,
+        now: TimestampTicks,
+    ) -> bool {
+        let is_pending = match self.trail_config_persistence {
+            DeferredPersistence::Pending(_) => true,
+            DeferredPersistence::Clean
+            | DeferredPersistence::Writing(_)
+            | DeferredPersistence::Failed(_) => false,
+        };
+        is_pending && self.can_persist_config_immediately(now)
+    }
+
+    pub(in crate::package) fn begin_deferred_trail_config_persistence(
+        &mut self,
+        now: TimestampTicks,
+    ) -> Option<TrailConfigV1> {
+        let can_begin = self.can_persist_config_immediately(now);
+        self.trail_config_persistence.begin_pending(can_begin)
+    }
+
+    #[cfg(test)]
+    pub(super) fn handle_set_trail_config_for_test(
+        &mut self,
+        now: TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        payload: &[u8],
+    ) -> bool {
+        let (active, should_store, mut status) = self.prepare_trail_config_update(payload, now);
+        if should_store {
+            let stored = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                store_companion_trail_config(effects, &active)
+            });
+            self.finish_trail_config_persistence(&active, stored);
+            status = if stored {
+                TrailConfigAckStatus::AppliedAndPersisted
+            } else {
+                TrailConfigAckStatus::AppliedPersistenceFailed
+            };
+        }
+        let response = crate::trail::encode_set_trail_config_response(status, &active);
+        reply(&response)
+    }
+}
+
+pub(in crate::package) fn load_companion_trail_config(
+    effects: &FirmwareEffects,
+) -> PersistedValue<TrailConfigV1> {
+    load_persisted_trail_config(effects)
+}
+
+pub(in crate::package) fn store_companion_trail_config(
+    effects: &FirmwareEffects,
+    config: &TrailConfigV1,
+) -> bool {
+    store_persisted_trail_config(effects, config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
+        FloatOutBoyRunState,
+    };
+    use crate::trail::{
+        TrailMode, decode_get_trail_config_response, decode_set_trail_config_response,
+    };
+
+    #[test]
+    fn get_and_set_trail_config_defer_persist_when_running_and_reload_when_stopped() {
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+        let telemetry = firmware.telemetry();
+        let mut payloads = FloatOutBoyAllDataPayloads::default();
+        payloads.set_ride_state(
+            payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Running),
+        );
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let mut tick = 100_000_u32;
+        let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+
+        // Invalid payload must reject without mutating state.
+        let mut bad_reply = |bytes: &[u8]| {
+            replies.push(bytes.to_vec());
+            true
+        };
+        assert!(state.handle_command_with_telemetry(
+            telemetry,
+            &mut || TimestampTicks::from_ticks(tick),
+            &mut bad_reply,
+            FloatOutBoyAppDataCommand::SetTrailConfig,
+            &[1, 2, 3],
+        ));
+        let (ack, active) = decode_set_trail_config_response(&replies[0]).unwrap();
+        assert_eq!(ack, TrailConfigAckStatus::RejectedInvalidPayload);
+        assert_eq!(active, TrailConfigV1::DEFAULT);
+
+        // Valid update while Running applies in memory only.
+        replies.clear();
+        let updated = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            calibration_id: 303,
+            load_gain_deg_per_m_s2: 1.4,
+            ..TrailConfigV1::DEFAULT
+        };
+        let encoded_updated = updated.encode();
+        assert!(
+            state.handle_packet_with_telemetry(
+                telemetry,
+                &mut || TimestampTicks::from_ticks(tick),
+                &mut |bytes| {
+                    replies.push(bytes.to_vec());
+                    true
+                },
+                &[
+                    &[
+                        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                        FloatOutBoyAppDataCommand::SetTrailConfig.id(),
+                    ],
+                    &encoded_updated[..],
+                ]
+                .concat(),
+            )
+        );
+        let (ack, returned) = decode_set_trail_config_response(&replies[0]).unwrap();
+        assert_eq!(ack, TrailConfigAckStatus::AppliedInMemoryOnly);
+        assert_eq!(returned, updated);
+
+        // Companion EEPROM has not been written yet while running.
+        assert_eq!(
+            vescpkg_rs::test_support::with_firmware_effects(load_companion_trail_config).outcome(),
+            vescpkg_rs::PersistedLoadOutcome::DefaultAfterReadFailure
+        );
+
+        // Transition to Ready and verify deferred persistence waits 1 s after disengage, then flushes.
+        state.all_data_payloads.set_ride_state(
+            state
+                .all_data_payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Ready),
+        );
+        state
+            .disengage_ticks
+            .restart(TimestampTicks::from_ticks(tick));
+        assert!(
+            !state
+                .deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(tick + 5_000))
+        );
+        tick += 20_000; // > 1 s (10_000 ticks/s)
+        assert!(state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(tick)));
+        let pending = state
+            .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(tick))
+            .expect("pending trail config must flush");
+        let stored = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+            store_companion_trail_config(effects, &pending)
+        });
+        assert!(stored);
+        state.finish_trail_config_persistence(&pending, stored);
+
+        // Reload cleanly into a fresh package state and verify GetTrailConfig reports it.
+        let reloaded =
+            FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
+        replies.clear();
+        let mut reloaded_mut = reloaded;
+        assert!(reloaded_mut.handle_command_with_telemetry(
+            telemetry,
+            &mut || TimestampTicks::from_ticks(tick),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::GetTrailConfig,
+            &[],
+        ));
+        assert_eq!(decode_get_trail_config_response(&replies[0]), Ok(updated));
+    }
+
+    #[test]
+    fn observer_only_tracks_uphill_load_without_altering_setpoint_and_resets_when_inverted() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+
+        let run_ticks = |observer_only: bool, inverted: bool| {
+            let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+                .with_runtime_motor(
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                    VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                    TotalMotorCurrent::new(Current::from_amps(30.0)),
+                    InputCurrent::new(Current::from_amps(10.0)),
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+                )
+                .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                    30.0,
+                )))
+                .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+                .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+            firmware.set_imu_ready(true);
+            firmware.set_imu_attitude(
+                if inverted {
+                    AngleRadians::from_degrees(170.0)
+                } else {
+                    AngleRadians::ZERO
+                },
+                AngleRadians::ZERO,
+                AngleRadians::ZERO,
+            );
+            let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+            let mut state = FloatOutBoyPackageState::new(base_payloads);
+            if observer_only {
+                state.trail_config = TrailConfigV1 {
+                    mode: TrailMode::ObserverOnly,
+                    torque_constant_nm_per_a: 0.4,
+                    ..TrailConfigV1::DEFAULT
+                };
+            }
+            if inverted {
+                let dark = state
+                    .all_data_payloads()
+                    .ride_state()
+                    .with_darkride(FloatOutBoyDarkRideState::Active);
+                state.all_data_payloads.set_ride_state(dark);
+            }
+            let mut ticks = 50_000_u32;
+            for _ in 0..60 {
+                ticks += 20; // 2 ms = 20 ticks at 10 kHz
+                let _ = tick_float_out_boy_main_thread_with(
+                    &mut state,
+                    firmware.telemetry(),
+                    firmware.imu(),
+                    firmware.motor(),
+                    adc,
+                    adc,
+                    TimestampTicks::from_ticks(ticks),
+                );
+            }
+            (
+                state.trail_observer_output(),
+                state.all_data_payloads().setpoints().board(),
+            )
+        };
+
+        let (disabled_out, disabled_sp) = run_ticks(false, false);
+        assert!(!disabled_out.valid);
+        assert_f32_eq!(disabled_out.a_load_m_s2, 0.0);
+
+        let (obs_out, obs_sp) = run_ticks(true, false);
+        assert!(obs_out.valid);
+        assert!(obs_out.a_load_m_s2 > 0.5);
+        assert_eq!(obs_sp, disabled_sp);
+
+        let (inverted_out, _) = run_ticks(true, true);
+        assert!(!inverted_out.valid);
+        assert_f32_eq!(inverted_out.a_load_m_s2, 0.0);
+    }
+
+    #[test]
+    fn trail_session_info_and_telemetry_protocol_track_dual_clocks_and_reset_latches() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::FloatOutBoyMode;
+        use vesc_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                TotalMotorCurrent::new(Current::from_amps(30.0)),
+                InputCurrent::new(Current::from_amps(10.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+            )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)));
+        firmware.set_imu_ready(true);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let mut state = FloatOutBoyPackageState::new(base_payloads);
+        state.trail_config = TrailConfigV1 {
+            mode: TrailMode::ObserverOnly,
+            calibration_id: 91,
+            torque_constant_nm_per_a: 0.4,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        let mut ticks = 10_000_u32;
+        for _ in 0..12 {
+            ticks += 20;
+            let _ = tick_float_out_boy_main_thread_with(
+                &mut state,
+                firmware.telemetry(),
+                firmware.imu(),
+                firmware.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(ticks),
+            );
+        }
+
+        let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailSessionInfo,
+            &[],
+        ));
+        let info = TrailSessionInfoV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(info.calibration_id, 91);
+        assert_eq!(info.mode, TrailMode::ObserverOnly);
+
+        replies.clear();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks + 10),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailTelemetry,
+            &[],
+        ));
+        let first = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(first.interval_sample_count, 12);
+        assert_eq!(first.main_seq, 12);
+        assert_eq!(first.motor_sample_age_ms, 1);
+        assert!(first.device_time_us > 0);
+        assert!(first.observer_valid);
+        assert!(first.a_load_m_s2 > 0.0);
+
+        replies.clear();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks + 20),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailTelemetry,
+            &[],
+        ));
+        let second = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(second.interval_sample_count, 0);
+        assert_eq!(
+            second.latched_gate_mask,
+            vesc_protocol::trail_telemetry::TrailGateMask::EMPTY
+        );
+    }
+
+    #[test]
+    fn s2_shadow_eval_is_strictly_isolated_in_observer_only_and_trail_feel_updates_setpoint() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::FloatOutBoyMode;
+        use vesc_protocol::trail_telemetry::TrailTelemetryV1;
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+
+        let run_scenario = |mode: TrailMode, shadow_eval: bool| {
+            let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+                .with_runtime_motor(
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                    VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                    TotalMotorCurrent::new(Current::from_amps(30.0)),
+                    InputCurrent::new(Current::from_amps(10.0)),
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+                )
+                .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                    30.0,
+                )))
+                .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+                .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+            firmware.set_imu_ready(true);
+            let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+            let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
+            state.refresh_motor_config_runtime_state(firmware.telemetry());
+            state.trail_config = TrailConfigV1 {
+                mode,
+                shadow_eval,
+                torque_constant_nm_per_a: 0.4,
+                load_gain_deg_per_m_s2: 1.5,
+                theta_load_max_deg: 4.0,
+                ..TrailConfigV1::DEFAULT
+            };
+            let mut ticks = 20_000_u32;
+            for _ in 0..150 {
+                ticks += 20;
+                let _ = tick_float_out_boy_main_thread_with(
+                    &mut state,
+                    firmware.telemetry(),
+                    firmware.imu(),
+                    firmware.motor(),
+                    adc,
+                    adc,
+                    TimestampTicks::from_ticks(ticks),
+                );
+            }
+            let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(ticks));
+            let fw_log_emitted = state
+                .take_trail_firmware_log_due(TimestampTicks::from_ticks(ticks + 15_000))
+                .map(|snap| {
+                    firmware.with_effects(|effects| {
+                        crate::trail::emit_trail_firmware_log(&snap, effects);
+                    });
+                })
+                .is_some();
+            (
+                telemetry,
+                state.all_data_payloads().setpoints(),
+                state.balance_loop,
+                state.balance_filter,
+                fw_log_emitted,
+            )
+        };
+
+        let (disabled_tel, disabled_sp, disabled_loop, disabled_filter, disabled_log) =
+            run_scenario(TrailMode::Disabled, false);
+        let (shadow_tel, shadow_sp, shadow_loop, shadow_filter, shadow_log) =
+            run_scenario(TrailMode::ObserverOnly, true);
+
+        // Active setpoints, balance_filter, and balance_loop must remain bit-for-bit identical in ObserverOnly + Shadow!
+        assert_eq!(shadow_sp, disabled_sp);
+        assert_eq!(shadow_loop, disabled_loop);
+        assert_eq!(shadow_filter, disabled_filter);
+        assert!(!disabled_log);
+        assert!(shadow_log);
+        assert!(shadow_tel.experiments_valid_mask.contains(
+            vesc_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
+                | vesc_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID
+        ));
+        assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
+        assert_f32_eq!(
+            shadow_tel.setpoint_active_deg,
+            disabled_tel.setpoint_active_deg
+        );
+        // Meanwhile shadow branch evaluated a positive uphill theta_load and nonzero shadow current delta!
+        assert!(shadow_tel.theta_load_shadow_deg > 0.5);
+        assert!(shadow_tel.setpoint_shadow_deg > shadow_tel.setpoint_active_deg + 0.5);
+        assert_f32_ne!(shadow_tel.i_cmd_shadow_a, shadow_tel.i_cmd_active_a);
+
+        // In active TrailFeel + Shadow, active setpoint rises by positive theta_load while legacy ATR/TorqueTilt
+        // wind down cleanly instead of stacking, and shadow tracks the legacy-free stock baseline.
+        let (active_tel, active_sp, _, _, _) = run_scenario(TrailMode::TrailFeel, true);
+        assert!(active_tel.theta_load_active_deg > 0.5);
+        assert!(active_sp.board() > disabled_sp.board() + AngleDegrees::from_degrees(0.5));
+        assert!(disabled_sp.atr().as_degrees().abs() > 0.04);
+        assert!(active_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
+        assert!(active_sp.atr().as_degrees().abs() < 1.0e-5);
+        assert_f32_eq!(active_tel.theta_load_shadow_deg, 0.0);
+        let active_baseline_deg = (active_sp.board()
+            - AngleDegrees::from_degrees(active_tel.theta_load_active_deg)
+            - active_sp.brake_tilt()
+            - active_sp.turn_tilt())
+        .as_degrees();
+        assert_f32_eq!(active_tel.setpoint_shadow_deg, active_baseline_deg);
+        let _ = TrailTelemetryV1::RESPONSE_BYTES;
+    }
+}

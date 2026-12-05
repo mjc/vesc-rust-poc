@@ -34,8 +34,12 @@ pub(super) fn refresh_leds(state: &mut FloatOutBoyPackageState) {
     state
         .lcm
         .set_hardware_mode(state.serialized_config.hardware_led_mode());
-    if let Some((_, config)) = state.effective_led_config() {
+    if let Some((hardware, config)) = state.effective_led_config() {
         state.lcm.configure(&config);
+        if state.internal_leds_match_hardware(hardware) {
+            state.update_internal_led_config(config);
+            return;
+        }
     }
     state.request_internal_led_refresh();
 }

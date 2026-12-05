@@ -37,17 +37,27 @@ fn info_v2_response_matches_float_out_boy_qml_metadata() {
     let internal = internal_response.as_bytes();
     assert_eq!(
         u32::from_be_bytes([internal[55], internal[56], internal[57], internal[58]]),
-        0
+        1
     );
-    let operational_internal = encode_float_out_boy_info_response(&[2, 0], 1, true, false);
+    let gnss_only = encode_float_out_boy_info_response(&[2, 0], 0, true, false);
     assert_eq!(
         u32::from_be_bytes([
-            operational_internal.as_bytes()[55],
-            operational_internal.as_bytes()[56],
-            operational_internal.as_bytes()[57],
-            operational_internal.as_bytes()[58],
+            gnss_only.as_bytes()[55],
+            gnss_only.as_bytes()[56],
+            gnss_only.as_bytes()[57],
+            gnss_only.as_bytes()[58],
         ]),
-        1
+        4
+    );
+    let gnss_active_response = encode_float_out_boy_info_response(&[2, 0], 1, true, false);
+    assert_eq!(
+        u32::from_be_bytes([
+            gnss_active_response.as_bytes()[55],
+            gnss_active_response.as_bytes()[56],
+            gnss_active_response.as_bytes()[57],
+            gnss_active_response.as_bytes()[58],
+        ]),
+        5
     );
     assert_eq!(
         &encode_float_out_boy_info_response(&[2, 0xa5], 0, false, false).as_bytes()[..4],

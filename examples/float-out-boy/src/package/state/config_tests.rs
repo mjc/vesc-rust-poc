@@ -1766,3 +1766,22 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     assert!(state.internal_leds.is_some());
     assert!(state.internal_leds_operational());
 }
+
+#[test]
+fn atr_filter_time_constant_accepts_0_01_seconds() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut image = state.serialized_config;
+    assert!(image.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_TIME_CONSTANT_FIELD,
+        vescpkg_rs::VescSeconds::from_seconds(0.01),
+    ));
+    assert!(state.store_serialized_config(image.as_bytes()));
+    assert_f32_eq!(
+        state
+            .serialized_config
+            .balance()
+            .atr_filter_time_constant()
+            .as_seconds(),
+        0.01
+    );
+}

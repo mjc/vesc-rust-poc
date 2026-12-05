@@ -433,3 +433,36 @@ fn battery_response_uses_float32_auto_and_disabled_lcm_stays_minimal() {
     assert_eq!(dispatch(&mut state, &firmware, &[101, 25]), [101, 25]);
     assert_eq!(dispatch(&mut state, &firmware, &[101, 24]), [101, 24]);
 }
+
+#[test]
+fn lcm_poll_reports_filtered_duty_and_unfiltered_battery_current() {
+    let firmware = FirmwareTest::new()
+        .with_runtime_motor(
+            vescpkg_rs::ElectricalSpeed::new(vescpkg_rs::Rpm::from_revolutions_per_minute(1_200.0)),
+            vescpkg_rs::VehicleSpeed::new(vescpkg_rs::Speed::ZERO),
+            vescpkg_rs::TotalMotorCurrent::new(vescpkg_rs::Current::ZERO),
+            vescpkg_rs::InputCurrent::new(vescpkg_rs::Current::from_amps(-17.0)),
+            vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.88)),
+        )
+        .with_input_voltage(vescpkg_rs::InputVoltage::new(
+            vescpkg_rs::Voltage::from_volts(63.5),
+        ));
+    let mut state = FloatOutBoyPackageState::new(
+        FloatOutBoyAllDataPayloads::default()
+            .with_ride_state(crate::protocol::FloatOutBoyRideState::new(
+                FloatOutBoyRunState::Running,
+                crate::protocol::FloatOutBoyMode::Normal,
+                crate::protocol::FloatOutBoySetpointAdjustment::None,
+                crate::protocol::FloatOutBoyStopCondition::None,
+            ))
+            .with_duty_cycle(vescpkg_rs::DutyCycle::new(
+                vescpkg_rs::SignedRatio::from_ratio_const(-0.42),
+            )),
+    );
+    state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::External);
+
+    let response = dispatch(&mut state, &firmware, &[101, 24]);
+    assert_eq!(response[4], 42);
+    // Test FFI stub `mc_get_tot_current_in()` returns 8.0 A while filtered mock `INPUT_CURRENT` is -17.0 A.
+    assert_eq!(i16::from_be_bytes([response[7], response[8]]), 8);
+}

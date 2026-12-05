@@ -93,6 +93,7 @@ pub mod leds;
 mod motor_torque;
 pub mod package;
 pub mod protocol;
+pub mod trail;
 
 vescpkg_rs::package_start!(
     crate::package::start,

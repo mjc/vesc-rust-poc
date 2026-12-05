@@ -15,6 +15,7 @@ use crate::prelude::{
 use crate::{MotorOutput, WireByte};
 
 const CURRENT_OFF_DELAY: CurrentOffDelay = CurrentOffDelay::new(VescSeconds::from_seconds(0.05));
+const ERPM_MOVING_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(10.0);
 
 /// Package run-state distinctions consumed by shared motor-output policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +157,6 @@ impl MotorControl {
         }
 
         self.disabled = false;
-        let parking_brake_was_active = self.parking_brake_active;
         if parking_brake_mode == ParkingBrakeMode::ALWAYS
             || parking_brake_mode == ParkingBrakeMode::IDLE
                 && run_state == MotorControlRunState::Idle
@@ -167,9 +167,6 @@ impl MotorControl {
             || run_state == MotorControlRunState::Running
         {
             self.parking_brake_active = false;
-        }
-        if self.parking_brake_active && !parking_brake_was_active {
-            self.brake_timer_ticks = system_time_ticks;
         }
 
         if self.tone_ticks > 0 {
@@ -199,7 +196,7 @@ impl MotorControl {
         }
 
         motor.keep_alive();
-        if abs_erpm > Rpm::from_revolutions_per_minute(200.0) {
+        if abs_erpm > ERPM_MOVING_THRESHOLD {
             self.brake_timer_ticks = system_time_ticks;
         }
         if system_time_ticks

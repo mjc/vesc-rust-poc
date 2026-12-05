@@ -100,11 +100,32 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
         ],
     ));
     let expected_current = 6.01 / state.motor_torque_constant().as_newton_meters_per_amp();
-    assert!(state.apply_requested_motor_current(firmware.motor()));
-
-    // Cutoff defaults a zero configured move limit to 5 km/h for command input.
-    // At 2 ms, the PI requests 6.01 Nm, then the production path converts it
-    // with the live firmware-derived motor torque constant.
+    let sample = ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::ZERO),
+            ImuAccelerationY::new(AccelerationG::ZERO),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        ImuSamplePeriod::new(VescSeconds::from_seconds(0.002)),
+    );
+    state.handle_imu_control_sample(
+        sample,
+        imu,
+        firmware.motor(),
+        TimestampTicks::from_ticks(30_021),
+    );
+    assert_eq!(firmware.current_command_count(), 1);
+    assert_eq!(firmware.duty_command_count(), 0);
     assert!(
         (firmware.commanded_current().current().as_amps() - expected_current).abs() < 0.0001,
         "actual={:?} expected={expected_current} torque_constant={} vehicle_speed={}",
@@ -116,6 +137,18 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
             .speed()
             .as_kilometers_per_hour(),
     );
+
+    // Second consecutive IMU tick without main-thread intervention still commands current, not idle brake.
+    state.handle_imu_control_sample(
+        sample,
+        imu,
+        firmware.motor(),
+        TimestampTicks::from_ticks(30_033),
+    );
+    assert_eq!(firmware.current_command_count(), 2);
+    assert_eq!(firmware.duty_command_count(), 0);
+    let expected_second = 6.02 / state.motor_torque_constant().as_newton_meters_per_amp();
+    assert!((firmware.commanded_current().current().as_amps() - expected_second).abs() < 0.0001);
 }
 
 #[test]
@@ -133,7 +166,7 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
         TimestampTicks::from_ticks(0),
     ));
 
-    let firmware = firmware.with_motor_erpm(1_000.0);
+    let firmware = firmware.with_motor_erpm(50.0);
     state.refresh_motor_runtime_state(firmware.telemetry());
     assert!(state.apply_motor_control(
         firmware.motor(),
@@ -141,12 +174,22 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
         TimestampTicks::from_ticks(10_001),
     ));
 
-    // Refloat smooths 0 -> 1,000 ERPM to 100 ERPM before motor control. That
-    // stays below the 200 ERPM moving threshold, so the expired idle timer
+    // Refloat smooths 0 -> 50 ERPM to 5 ERPM before motor control, which
+    // stays below the 10 ERPM moving threshold, so the expired idle timer
     // releases with 0 A instead of refreshing and applying parking duty again.
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.duty_command_count(), 1);
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+
+    // 200 ERPM telemetry smooths above 10 ERPM and refreshes the timer to hold parking duty.
+    let firmware = firmware.with_motor_erpm(200.0);
+    state.refresh_motor_runtime_state(firmware.telemetry());
+    assert!(state.apply_motor_control(
+        firmware.motor(),
+        FloatOutBoyRunState::Ready,
+        TimestampTicks::from_ticks(10_021),
+    ));
+    assert_eq!(firmware.duty_command_count(), 2);
 }
 
 #[test]

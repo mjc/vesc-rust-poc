@@ -477,3 +477,52 @@ fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
         [101, 35, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 75, 2, 1, 0]
     );
 }
+
+#[test]
+fn alldata_uses_raw_duty_and_realtime_encodes_imu_timeout_alert_bit() {
+    let firmware = FirmwareTest::new().with_runtime_motor(
+        vescpkg_rs::ElectricalSpeed::new(vescpkg_rs::Rpm::ZERO),
+        vescpkg_rs::VehicleSpeed::new(vescpkg_rs::Speed::ZERO),
+        vescpkg_rs::TotalMotorCurrent::new(vescpkg_rs::Current::ZERO),
+        vescpkg_rs::InputCurrent::new(vescpkg_rs::Current::ZERO),
+        vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.64)),
+    );
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads().with_duty_cycle(
+        vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.12)),
+    ));
+    state.motor_duty_raw = vescpkg_rs::Ratio::from_ratio_const(0.64);
+    state.alert_tracker.record_alert(
+        crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID,
+        true,
+        TimestampTicks::from_ticks(75),
+    );
+
+    let (handled, alldata) = send_app_data_reply(
+        &mut state,
+        firmware.telemetry(),
+        TimestampTicks::from_ticks(75),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::GetAllData.id(),
+            1,
+        ],
+    );
+    assert!(handled);
+    assert_eq!(alldata.len(), 34);
+    assert_eq!(alldata[32], 192);
+
+    let (handled, realtime) = send_app_data_reply(
+        &mut state,
+        firmware.telemetry(),
+        TimestampTicks::from_ticks(75),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    );
+    assert!(handled);
+    assert_eq!(
+        &realtime[realtime.len() - 9..realtime.len() - 5],
+        &[0, 0, 0, 2]
+    );
+}

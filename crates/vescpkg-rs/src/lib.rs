@@ -119,7 +119,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, floor, pow, remainder, round, sin, sqrt, tan};
+pub use math::{asin, atan2, cos, exp, floor, pow, remainder, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 /// Explicitly unsafe STM32 pad/port access, separate from leased abstract GPIO.

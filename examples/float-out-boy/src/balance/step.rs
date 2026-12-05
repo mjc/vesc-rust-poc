@@ -1,5 +1,11 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
-use vescpkg_rs::prelude::{MotorCurrent, VescSeconds};
+use crate::motor_torque::MotorTorque;
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use crate::trail::{
+    AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, GainScheduleOutput,
+    PrecomputedMotorBounds, TrailConfigV1, TrailCurrentAllocator, clamp_post_ema_motor_current,
+};
+use vescpkg_rs::prelude::{Current, MotorCurrent, VescSeconds};
 
 impl LoopState {
     #[inline]
@@ -53,7 +59,343 @@ impl LoopState {
             .lerp(target, super::ema_alpha(25.0, elapsed));
         self.balance_current
     }
+
+    /// Evaluate tentative PID, run feedback-first allocation, commit anti-windup, and clamp post-EMA current.
+    #[inline]
+    pub(crate) fn advance_balance_loop_in_place_with_trail(
+        &mut self,
+        config: &LoopConfig,
+        input: &LoopInput,
+        step_input: &TrailBalanceStepInput<'_>,
+        allocator: &mut TrailCurrentAllocator,
+        out_alloc: &mut AllocatorOutput,
+    ) -> (MotorCurrent, f32) {
+        let elapsed = step_input.elapsed;
+        let eval = self.evaluate_pid_trail(
+            config,
+            input,
+            elapsed,
+            trail_scale_alpha(step_input.trail_config, elapsed),
+            step_input.gains,
+            step_input.trail_config.gains_enable,
+        );
+        let (fb_req_ride, softstart_pid_limit, softstart_ramping) =
+            compute_trail_fb_request(input, eval, elapsed);
+        let ff_permitted = match step_input.ff_permitted_gate {
+            FeedforwardPermission::Allowed
+                if !softstart_ramping && !step_input.traction_control =>
+            {
+                FeedforwardPermission::Allowed
+            }
+            FeedforwardPermission::Allowed | FeedforwardPermission::Suppressed => {
+                FeedforwardPermission::Suppressed
+            }
+        };
+        *out_alloc = allocator.step_with_bounds(
+            step_input.trail_config,
+            &BoundedAllocatorInput {
+                dt_s: elapsed.as_seconds(),
+                mode: input.mode,
+                darkride: step_input.darkride,
+                ff_permitted,
+                i_fb_req_a: fb_req_ride.current().as_amps(),
+                observer_valid: step_input.observer_valid,
+                v_board_m_s: step_input.v_board_m_s,
+                r_slow_m_s2: step_input.r_slow_m_s2,
+                r_transient_m_s2: step_input.r_transient_m_s2,
+                s_v: step_input.s_v,
+                confidence: step_input.confidence,
+                k_a_m_s2_per_a: step_input.k_a_m_s2_per_a,
+                ff_derate: step_input.ff_derate,
+                bounds: *step_input.bounds,
+            },
+        );
+        let i_fb_clip_pid = step_input
+            .darkride
+            .apply_sign(MotorCurrent::new(Current::from_amps(
+                out_alloc.i_fb_clip_motor_a,
+            )));
+        *self = Self {
+            booster_torque: MotorTorque::ZERO,
+            softstart_pid_limit,
+            ..eval.next_state
+        }
+        .commit_trail_anti_windup(
+            config,
+            input.motor_torque_constant,
+            eval,
+            i_fb_clip_pid,
+            (
+                step_input.trail_config.anti_windup_gain,
+                step_input.traction_control,
+            ),
+            elapsed,
+        );
+        let commanded_current = if step_input.traction_control {
+            self.balance_current = MotorCurrent::ZERO;
+            allocator.reset();
+            MotorCurrent::ZERO
+        } else {
+            let clamped = MotorCurrent::new(Current::from_amps(clamp_post_ema_motor_current(
+                out_alloc.emitted_motor_a,
+                out_alloc,
+            )));
+            self.balance_current = clamped;
+            clamped
+        };
+        let i_fb_granted_ride_a = step_input
+            .darkride
+            .apply_sign(MotorCurrent::new(Current::from_amps(
+                out_alloc.i_fb_granted_motor_a,
+            )))
+            .current()
+            .as_amps();
+        (commanded_current, i_fb_granted_ride_a)
+    }
+}
+
+fn trail_scale_alpha(trail_config: &TrailConfigV1, elapsed: VescSeconds) -> f32 {
+    if trail_config.gains_enable {
+        let tau = trail_config.gain_sched_tau_s.max(0.02);
+        1.0 - vescpkg_rs::exp(-elapsed.as_seconds() / tau)
+    } else {
+        super::ema_alpha(1.0, elapsed)
+    }
+}
+
+fn compute_trail_fb_request(
+    input: &LoopInput,
+    eval: super::pid::TrailPidEval,
+    elapsed: VescSeconds,
+) -> (MotorCurrent, MotorCurrent, bool) {
+    // Suppress legacy booster in `TrailFeel` so `theta_brake` / feedforward never double-actuate.
+    let pitch_based = super::current::PitchBasedCurrent::from_rate_and_booster(
+        eval.torques.rate_damping,
+        MotorTorque::ZERO,
+        input.motor_torque_constant,
+        eval.next_state.softstart_pid_limit,
+        input.motor_current_limits.positive(),
+        elapsed,
+    );
+    let fb_req_ride = input
+        .motor_torque_constant
+        .motor_current_from_torque(eval.torques.angle_proportional.plus(eval.torques.integral))
+        + pitch_based.current;
+    let softstart_ramping = input.mode == FloatOutBoyMode::Normal
+        && pitch_based.softstart_pid_limit.current().as_amps()
+            < input.motor_current_limits.positive().current().as_amps() - 1.0e-3;
+    (
+        fb_req_ride,
+        pitch_based.softstart_pid_limit,
+        softstart_ramping,
+    )
+}
+
+/// Compact parameter block for [`LoopState::advance_balance_loop_in_place_with_trail`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrailBalanceStepInput<'a> {
+    pub(crate) elapsed: VescSeconds,
+    pub(crate) darkride: FloatOutBoyDarkRideState,
+    pub(crate) traction_control: bool,
+    pub(crate) ff_permitted_gate: FeedforwardPermission,
+    pub(crate) trail_config: &'a TrailConfigV1,
+    pub(crate) gains: GainScheduleOutput,
+    pub(crate) observer_valid: bool,
+    pub(crate) v_board_m_s: f32,
+    pub(crate) r_slow_m_s2: f32,
+    pub(crate) r_transient_m_s2: f32,
+    pub(crate) s_v: f32,
+    pub(crate) confidence: f32,
+    pub(crate) k_a_m_s2_per_a: f32,
+    pub(crate) ff_derate: f32,
+    pub(crate) bounds: &'a PrecomputedMotorBounds,
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod trail_anti_windup_tests {
+    use super::*;
+    use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
+    use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
+    use vescpkg_rs::DirectionalCurrentLimits;
+    use vescpkg_rs::prelude::{
+        AngleCurrentGain, AngleDegrees, AngularVelocity, ElectricalSpeed, IntegralCurrentGain,
+        MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
+    };
+
+    fn test_loop_config(ki_val: f32) -> LoopConfig {
+        LoopConfig {
+            kp: AngleCurrentGain::new(4.0),
+            kp2: RateCurrentGain::new(0.5),
+            ki: IntegralCurrentGain::new(ki_val),
+            kp_brake: PidScale::new(1.0),
+            kp2_brake: PidScale::new(1.0),
+            ki_limit: MotorCurrentLimit::new(Current::from_amps(30.0)),
+            booster_angle: AngleDegrees::from_degrees(0.0),
+            booster_ramp: AngleDegrees::from_degrees(0.0),
+            booster_current: MotorCurrent::ZERO,
+            brkbooster_angle: AngleDegrees::from_degrees(0.0),
+            brkbooster_ramp: AngleDegrees::from_degrees(0.0),
+            brkbooster_current: MotorCurrent::ZERO,
+        }
+    }
+
+    fn test_loop_input(error_deg: f32, limit_a: f32) -> LoopInput {
+        LoopInput {
+            setpoint: AngleDegrees::from_degrees(error_deg),
+            brake_tilt_setpoint: AngleDegrees::from_degrees(0.0),
+            balance_pitch: AngleDegrees::from_degrees(0.0),
+            raw_pitch: AngleDegrees::from_degrees(0.0),
+            pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
+            motor_erpm: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            motor_current: MotorCurrent::ZERO,
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::new(Current::from_amps(limit_a)),
+                MotorCurrentLimit::new(Current::from_amps(limit_a)),
+            ),
+            mode: FloatOutBoyMode::Normal,
+            motor_torque_constant: REFLOAT_COMPAT_TORQUE_CONSTANT,
+        }
+    }
+
+    fn seeded_state(limit_a: f32, integral_a: f32) -> LoopState {
+        let mut st = LoopState {
+            softstart_pid_limit: MotorCurrent::new(Current::from_amps(limit_a)),
+            ..LoopState::default()
+        };
+        st.pid.integral_torque = REFLOAT_COMPAT_TORQUE_CONSTANT
+            .torque_from_motor_current(MotorCurrent::new(Current::from_amps(integral_a)));
+        st
+    }
+
+    #[test]
+    fn optional_ff_clip_never_unwinds_integral_and_ki_zero_clears_stale_integral() {
+        let cfg = test_loop_config(0.05);
+        let input = test_loop_input(2.0, 10.0);
+        let trail_cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            ff_load_gain: 0.5,
+            ff_slew_a_per_s: 2_000.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let hw = HardwareHeadroomInput {
+            motor_current_max_a: 10.0,
+            motor_current_min_a: 10.0,
+            ..HardwareHeadroomInput::default()
+        };
+        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 4.0, FloatOutBoyMode::Normal);
+        let mut alloc = TrailCurrentAllocator::new();
+        let mut out_alloc = AllocatorOutput::default();
+        let mut st = seeded_state(10.0, 0.0);
+        st.advance_balance_loop_in_place_with_trail(
+            &cfg,
+            &input,
+            &TrailBalanceStepInput {
+                elapsed: VescSeconds::from_seconds(0.01),
+                darkride: FloatOutBoyDarkRideState::Upright,
+                traction_control: false,
+                ff_permitted_gate: FeedforwardPermission::Allowed,
+                trail_config: &trail_cfg,
+                gains: GainScheduleOutput::default(),
+                observer_valid: true,
+                v_board_m_s: 4.0,
+                r_slow_m_s2: 1.0,
+                r_transient_m_s2: 0.0,
+                s_v: 1.0,
+                confidence: 1.0,
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                bounds: &bounds,
+            },
+            &mut alloc,
+            &mut out_alloc,
+        );
+        assert_f32_eq!(out_alloc.i_fb_clip_motor_a, 0.0);
+        assert!(st.pid.integral_torque.as_newton_meters() > 0.0);
+
+        let mut stale = seeded_state(20.0, 3.0);
+        let hw20 = HardwareHeadroomInput {
+            motor_current_max_a: 20.0,
+            motor_current_min_a: 20.0,
+            ..HardwareHeadroomInput::default()
+        };
+        stale.advance_balance_loop_in_place_with_trail(
+            &test_loop_config(0.0),
+            &test_loop_input(10.0, 20.0),
+            &TrailBalanceStepInput {
+                elapsed: VescSeconds::from_seconds(0.01),
+                darkride: FloatOutBoyDarkRideState::Upright,
+                traction_control: false,
+                ff_permitted_gate: FeedforwardPermission::Allowed,
+                trail_config: &trail_cfg,
+                gains: GainScheduleOutput::default(),
+                observer_valid: false,
+                v_board_m_s: 0.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+                s_v: 0.0,
+                confidence: 0.0,
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                bounds: &precompute_motor_bounds(&trail_cfg, &hw20, 0.0, FloatOutBoyMode::Normal),
+            },
+            &mut TrailCurrentAllocator::new(),
+            &mut AllocatorOutput::default(),
+        );
+        assert_f32_eq!(stale.pid.integral_torque.as_newton_meters(), 0.0);
+    }
+
+    #[test]
+    fn fb_saturation_anti_windup_freezes_and_unwinds_cleanly_in_upright_and_darkride() {
+        let cfg = test_loop_config(0.10);
+        let trail_cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            anti_windup_gain: 5.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let hw = HardwareHeadroomInput {
+            motor_current_max_a: 20.0,
+            motor_current_min_a: 20.0,
+            ..HardwareHeadroomInput::default()
+        };
+        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 0.0, FloatOutBoyMode::Normal);
+
+        for darkride in [
+            FloatOutBoyDarkRideState::Upright,
+            FloatOutBoyDarkRideState::Active,
+        ] {
+            let mut st = seeded_state(20.0, 5.0);
+            let before_nm = st.pid.integral_torque.as_newton_meters();
+            st.advance_balance_loop_in_place_with_trail(
+                &cfg,
+                &test_loop_input(6.25, 20.0),
+                &TrailBalanceStepInput {
+                    elapsed: VescSeconds::from_seconds(0.01),
+                    darkride,
+                    traction_control: false,
+                    ff_permitted_gate: FeedforwardPermission::Suppressed,
+                    trail_config: &trail_cfg,
+                    gains: GainScheduleOutput::default(),
+                    observer_valid: false,
+                    v_board_m_s: 0.0,
+                    r_slow_m_s2: 0.0,
+                    r_transient_m_s2: 0.0,
+                    s_v: 0.0,
+                    confidence: 0.0,
+                    k_a_m_s2_per_a: 0.1,
+                    ff_derate: 0.0,
+                    bounds: &bounds,
+                },
+                &mut TrailCurrentAllocator::new(),
+                &mut AllocatorOutput::default(),
+            );
+            let after_nm = st.pid.integral_torque.as_newton_meters();
+            assert!(
+                after_nm > 0.0 && after_nm < before_nm,
+                "darkride={darkride:?}: before={before_nm} after={after_nm}"
+            );
+        }
+    }
+}

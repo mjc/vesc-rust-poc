@@ -165,13 +165,13 @@ fn continuous_beeper_respects_alert_guard_and_force_like_float_out_boy() {
 }
 
 #[test]
-fn disabled_beeper_rejects_on_but_still_allows_forced_off_like_float_out_boy() {
+fn disabled_beeper_ignores_on_and_off_so_shared_ppm_pin_stays_untouched() {
     let mut beeper = FloatOutBoyBeeper::new(false);
 
     beeper.on(true);
     assert_eq!(beeper.take_level(), None);
     beeper.off(true);
-    assert_eq!(beeper.take_level(), Some(FloatOutBoyBeeperLevel::Low));
+    assert_eq!(beeper.take_level(), None);
 }
 
 #[test]
