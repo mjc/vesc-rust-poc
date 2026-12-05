@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # Audit the release ARM Float Out Boy ELF as an elf32-littlearm executable
-# with required loader sections, zero writable/unwind sections, and no
-# forbidden builtin, soft-float, 64-bit divmod, memmove, replaced libm math,
-# vtable, core::fmt, or unexpected panic/unwind symbols.
+# with required non-writable loader sections, zero writable/unwind sections,
+# and no forbidden builtin, soft-float, 64-bit divmod, memmove, replaced libm
+# math, vtable, core::fmt, or unexpected panic/unwind symbols.
 #
 # core::panicking::panic_fmt is the single accepted abort sink; any other
 # panicking, unwind, or core::fmt symbol fails the check.
@@ -16,45 +16,128 @@ resolve_target_dir() {
     return
   fi
 
+  local -a cargo_cmd=()
+  read -r -a cargo_cmd <<< "${CARGO:-cargo}"
+  if [ "${#cargo_cmd[@]}" -eq 0 ]; then
+    printf 'fob-elf-audit: empty CARGO command\n' >&2
+    return 1
+  fi
+
   local meta target_dir
-  if ! meta=$("${CARGO:-cargo}" metadata --no-deps --format-version 1); then
+  if ! meta=$("${cargo_cmd[@]}" metadata --no-deps --format-version 1); then
     printf 'fob-elf-audit: cargo metadata failed\n' >&2
     return 1
   fi
 
-  target_dir=$(printf '%s\n' "$meta" | awk '
-    {
-      if (!match($0, /"target_directory"[[:space:]]*:[[:space:]]*"/)) next
-      s = substr($0, RSTART + RLENGTH)
+  target_dir=$(printf '%s\n' "$meta" | LC_ALL=C awk '
+    function hex4(s,    i, ch, idx, val) {
+      val = 0
+      for (i = 1; i <= 4; i++) {
+        ch = substr(s, i, 1)
+        idx = index("0123456789abcdef", tolower(ch))
+        if (idx == 0) return -1
+        val = val * 16 + (idx - 1)
+      }
+      return val
+    }
+    function utf8_cp(cp) {
+      if (cp <= 0) return ""
+      if (cp < 128) return sprintf("%c", cp)
+      if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+      if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+      return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+    }
+    function read_json_string(src, pos,    n, out, c, esc, cp, lo, ch_u) {
+      n = length(src)
       out = ""
-      n = length(s)
-      for (i = 1; i <= n; i++) {
-        c = substr(s, i, 1)
+      pos++
+      while (pos <= n) {
+        c = substr(src, pos, 1)
         if (c == "\"") {
-          print out
-          found = 1
-          exit 0
+          STR_VAL = out
+          NEXT_POS = pos
+          return 1
         }
         if (c == "\\") {
-          i++
-          if (i > n) exit 1
-          esc = substr(s, i, 1)
+          pos++
+          if (pos > n) return 0
+          esc = substr(src, pos, 1)
           if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
           else if (esc == "t") out = out "\t"
           else if (esc == "n") out = out "\n"
           else if (esc == "r") out = out "\r"
           else if (esc == "b") out = out "\b"
           else if (esc == "f") out = out "\f"
-          else exit 1
+          else if (esc == "u") {
+            if (pos + 4 > n) return 0
+            cp = hex4(substr(src, pos + 1, 4))
+            if (cp <= 0) return 0
+            pos += 4
+            if (cp >= 55296 && cp <= 56319) {
+              if (pos + 6 > n || substr(src, pos + 1, 2) != "\\u") return 0
+              lo = hex4(substr(src, pos + 3, 4))
+              if (lo < 56320 || lo > 57343) return 0
+              pos += 6
+              cp = 65536 + ((cp - 55296) * 1024) + (lo - 56320)
+            } else if (cp >= 56320 && cp <= 57343) {
+              return 0
+            }
+            ch_u = utf8_cp(cp)
+            if (ch_u == "") return 0
+            out = out ch_u
+          } else {
+            return 0
+          }
         } else {
           out = out c
         }
+        pos++
       }
-      exit 1
+      return 0
     }
-    END { if (!found) exit 1 }
+    { doc = (doc == "" ? $0 : doc "\n" $0) }
+    END {
+      n = length(doc)
+      depth = 0
+      expect_key = 0
+      pending_target = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(doc, i, 1)
+        if (c ~ /[[:space:]]/) continue
+        if (c == "\"") {
+          if (!read_json_string(doc, i)) exit 1
+          i = NEXT_POS
+          if (depth == 1 && expect_key) {
+            last_key = STR_VAL
+            expect_key = 0
+          } else if (depth == 1 && pending_target) {
+            print STR_VAL
+            found = 1
+            exit 0
+          } else if (depth == 1) {
+            pending_target = 0
+          }
+        } else if (c == "{" || c == "[") {
+          depth++
+          expect_key = (depth == 1 && c == "{")
+          pending_target = 0
+        } else if (c == "}" || c == "]") {
+          depth--
+          expect_key = 0
+          pending_target = 0
+        } else if (c == "," && depth == 1) {
+          expect_key = 1
+          pending_target = 0
+        } else if (c == ":" && depth == 1) {
+          pending_target = (last_key == "target_directory")
+        } else if (depth == 1) {
+          pending_target = 0
+        }
+      }
+      if (!found) exit 1
+    }
   ') || {
-    printf 'fob-elf-audit: failed to parse cargo metadata target_directory\n' >&2
+    printf 'fob-elf-audit: failed to parse top-level cargo metadata target_directory\n' >&2
     return 1
   }
 
@@ -84,9 +167,8 @@ if [ -z "$rust_host" ]; then
 fi
 llvm_dir="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin"
 llvm_readobj="${llvm_dir}/llvm-readobj"
-llvm_size="${llvm_dir}/llvm-size"
 llvm_nm="${llvm_dir}/llvm-nm"
-for tool in "$llvm_readobj" "$llvm_size" "$llvm_nm"; do
+for tool in "$llvm_readobj" "$llvm_nm"; do
   if [ ! -x "$tool" ]; then
     printf 'fob-elf-audit: missing LLVM tool %s (install llvm-tools-preview)\n' "$tool" >&2
     exit 1
@@ -101,17 +183,49 @@ if ! printf '%s\n' "$file_headers" | grep -qF 'Format: elf32-littlearm' \
   exit 1
 fi
 
-section_sizes=$("$llvm_size" -A -d "$bin")
-section_errors=$(printf '%s\n' "$section_sizes" | awk '
-  $1 == ".program_ptr" { seen_program_ptr += 1; if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
-  $1 == ".init_fun"    { seen_init_fun += 1;    if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
-  $1 == ".text"        { seen_text += 1;        if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
-  $1 == ".data" || $1 == ".bss" || $1 == ".got" || $1 == ".data.rel.ro" || $1 == ".ARM.exidx" || $1 == ".ARM.extab" || $1 == ".eh_frame" {
-    if ($2 !~ /^[0-9]+$/ || ($2 + 0) > 0) {
-      bad = bad "\n" $1 "=" $2
+sections_report=$("$llvm_readobj" --sections "$bin")
+section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
+  function reset_sec() {
+    in_sec = 0; name = ""; has_name = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
+  }
+  function check_sec() {
+    if (!has_name || size !~ /^[0-9]+$/) {
+      bad = bad "\nmalformed section=" name
+      return
+    }
+    if (name == ".program_ptr" || name == ".init_fun" || name == ".text") {
+      if (name == ".program_ptr") seen_program_ptr += 1
+      if (name == ".init_fun") seen_init_fun += 1
+      if (name == ".text") seen_text += 1
+      if (has_write || !has_alloc || (size + 0) <= 0) {
+        bad = bad "\n" name " size=" size " alloc=" has_alloc " write=" has_write
+      }
+    } else if (has_write && (size + 0) > 0) {
+      bad = bad "\nwritable section " name "=" size
+    } else if ((name == ".ARM.exidx" || name == ".ARM.extab" || name == ".eh_frame") && (size + 0) > 0) {
+      bad = bad "\nunwind section " name "=" size
     }
   }
+  BEGIN { reset_sec() }
+  /^[[:space:]]*Section[[:space:]]*\{[[:space:]]*$/ { reset_sec(); in_sec = 1; next }
+  !in_sec { next }
+  /^[[:space:]]*Name:/ {
+    has_name = 1
+    if ($2 ~ /^\(/) name = ""
+    else name = $2
+    next
+  }
+  /^[[:space:]]*Flags[[:space:]]*\[/ { in_flags = 1; next }
+  in_flags && /^[[:space:]]*\]/ { in_flags = 0; next }
+  in_flags {
+    if ($1 == "SHF_ALLOC") has_alloc = 1
+    if ($1 == "SHF_WRITE") has_write = 1
+    next
+  }
+  /^[[:space:]]*Size:/ { size = $2; next }
+  /^[[:space:]]*\}[[:space:]]*$/ { check_sec(); reset_sec(); next }
   END {
+    if (in_sec) bad = bad "\nunterminated section block"
     if (seen_program_ptr != 1) bad = bad "\nmissing .program_ptr"
     if (seen_init_fun != 1) bad = bad "\nmissing .init_fun"
     if (seen_text != 1) bad = bad "\nmissing .text"
@@ -168,8 +282,10 @@ forbidden_patterns=(
 )
 forbidden_regex=$(IFS='|'; printf '%s' "${forbidden_patterns[*]}")
 
+sort -u "$work_dir/raw.syms" "$work_dir/demangled.syms" > "$work_dir/all.syms"
+
 set +e
-hits=$(sort -u "$work_dir/raw.syms" "$work_dir/demangled.syms" | grep -E "$forbidden_regex")
+hits=$(grep -E "$forbidden_regex" "$work_dir/all.syms")
 grep_rc=$?
 set -e
 if [ "$grep_rc" -gt 1 ]; then
