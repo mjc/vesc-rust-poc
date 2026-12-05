@@ -235,6 +235,8 @@ pub struct AllocatorInput {
 /// Compact hardware bounds & headroom snapshot precomputed at 500 Hz for the 620 Hz IMU loop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PrecomputedMotorBounds {
+    /// Electrical rotation polarity (`true` when forward `omega_e_rad_s >= 0`, else reverse).
+    pub forward_electrical_polarity: bool,
     /// Enforceable minimum allowed motor-frame current for core feedback (`A <= 0`).
     pub i_min_motor_a: f32,
     /// Enforceable maximum allowed motor-frame current for core feedback (`A >= 0`).
@@ -258,6 +260,7 @@ pub struct PrecomputedMotorBounds {
 impl Default for PrecomputedMotorBounds {
     fn default() -> Self {
         Self {
+            forward_electrical_polarity: true,
             i_min_motor_a: -60.0,
             i_max_motor_a: 60.0,
             i_min_ff_a: -60.0,
@@ -536,7 +539,12 @@ impl TrailCurrentAllocator {
             directional_headroom(-i_fb_granted_motor, -i_min_ff)
                 .min(directional_headroom(-ema_fb, -i_min_ff))
         };
-        let power_flow = if ff_raw * input.v_board_m_s >= 0.0 {
+        let elec_dir_sign = if input.bounds.forward_electrical_polarity {
+            1.0
+        } else {
+            -1.0
+        };
+        let power_flow = if ff_raw * elec_dir_sign >= 0.0 {
             BatteryPowerFlow::Drive
         } else {
             BatteryPowerFlow::Regen
@@ -595,9 +603,14 @@ impl TrailCurrentAllocator {
             || input.dt_s <= 0.0
             || input.bounds.h_duty <= 0.0
             || input.bounds.h_temp <= 0.0;
+        let elec_dir_sign = if input.bounds.forward_electrical_polarity {
+            1.0
+        } else {
+            -1.0
+        };
         let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
             || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
-        let stale_regen_blocked = self.prev_ff_motor_a * input.v_board_m_s < 0.0
+        let stale_regen_blocked = self.prev_ff_motor_a * elec_dir_sign < 0.0
             && (input.bounds.h_regen <= 0.0 || input.bounds.h_batt_regen <= 0.0);
 
         let ff_granted = if ff_invalidated || stale_opposes || stale_regen_blocked {
@@ -616,7 +629,7 @@ impl TrailCurrentAllocator {
             let clamped = clamp_finite(slewed, ema_rem_neg, ema_rem_pos);
             let emitted_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * clamped < 0.0)
                 || (ema_fb != 0.0 && ema_fb * clamped < 0.0)
-                || (clamped * input.v_board_m_s < 0.0
+                || (clamped * elec_dir_sign < 0.0
                     && (input.bounds.h_regen <= 0.0 || input.bounds.h_batt_regen <= 0.0));
             let emitted = if emitted_opposes { 0.0 } else { clamped };
             self.prev_ff_motor_a = emitted;
@@ -839,6 +852,7 @@ fn compute_signed_motor_bounds(
     };
 
     PrecomputedMotorBounds {
+        forward_electrical_polarity,
         i_min_motor_a,
         i_max_motor_a,
         i_min_ff_a,
@@ -883,9 +897,7 @@ fn compute_batt_to_motor_caps(
     // Match stock VESC `lo_in_current_min / mod_q` (`mcpwm_foc.c:3644-3649`): do not credit I_d copper loss on regen.
     let p_regen_allow = (v_bus * i_batt_regen_allow).max(0.0);
     let disc_regen = b_mag * b_mag - 4.0 * a_quad * p_regen_allow;
-    let motor_regen = if b_mag <= 1.0e-5 {
-        motor_drive
-    } else if i_batt_regen_allow <= 1.0e-4 {
+    let motor_regen_emf = if i_batt_regen_allow <= 1.0e-4 {
         0.0
     } else if disc_regen <= 0.0 {
         // Copper loss exceeds back-EMF regen below motor limit; battery regen cap is not binding.
@@ -897,6 +909,16 @@ fn compute_batt_to_motor_caps(
         } else {
             f32::INFINITY
         }
+    };
+    // At standstill and micro-creep where back-EMF crossover current `b_mag / a_quad` is tiny,
+    // stator copper losses exceed back-EMF generation across balancing torques; fade smoothly to
+    // symmetric `motor_drive` authority instead of snapping to `0.0` at `b_mag == 1e-5`.
+    let crossover_i = b_mag / a_quad;
+    let standstill_blend = 1.0 - smooth_alpha_window(crossover_i, 0.5, 2.0);
+    let motor_regen = if motor_regen_emf.is_finite() {
+        motor_regen_emf + standstill_blend * (motor_drive - motor_regen_emf).max(0.0)
+    } else {
+        f32::INFINITY
     };
 
     (motor_drive, motor_regen)
@@ -948,10 +970,7 @@ mod tests {
                 observer: running_observer(4.0, 1.0, 1.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw: HardwareHeadroomInput {
-                    omega_e_rad_s: -400.0,
-                    ..hw
-                },
+                hw,
             },
         );
         assert_f32_eq!(out.i_fb_granted_motor_a, 8.0);
@@ -989,10 +1008,7 @@ mod tests {
                 observer: running_observer(5.0, -2.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw: HardwareHeadroomInput {
-                    omega_e_rad_s: -400.0,
-                    ..hw
-                },
+                hw,
             },
         );
         assert_f32_eq!(out.h_regen, 0.0);
@@ -1036,10 +1052,7 @@ mod tests {
                 observer: running_observer(5.0, 1.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw: HardwareHeadroomInput {
-                    omega_e_rad_s: -400.0,
-                    ..hw
-                },
+                hw,
             },
         );
         assert!(drive_out.i_ff_granted_a > 0.5);
@@ -1378,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn f2b_standstill_zero_regen_keeps_symmetric_torque_and_polarity_tracks_omega_e() {
+    fn f2b_standstill_and_micro_creep_keep_symmetric_torque_with_zero_regen() {
         let cfg = TrailConfigV1::DEFAULT;
 
         // At electrical standstill (`omega_e = 0`) there is no back-EMF, so both directions
@@ -1400,6 +1413,66 @@ mod tests {
         assert_f32_eq!(standstill.i_max_motor_a, 60.0);
         assert_f32_eq!(standstill.i_min_motor_a, -60.0);
 
+        // Micro-creep at 1 ERPM (~0.105 rad/s, copper losses dominate tiny back-EMF) keeps
+        // bidirectional balancing authority instead of dropping off a cliff at `b_mag > 1e-5`,
+        // then smoothly tapers to zero once genuine regen capability builds with speed.
+        let micro_creep = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_regen_max_a: 0.0,
+                omega_e_rad_s: 0.105,
+                foc_flux_linkage_wb: 0.025,
+                foc_motor_r_ohm: 0.03,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(micro_creep.i_max_motor_a, 60.0);
+        assert_f32_eq!(micro_creep.i_min_motor_a, -60.0);
+
+        let mid_creep = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_regen_max_a: 0.0,
+                omega_e_rad_s: 2.28,
+                foc_flux_linkage_wb: 0.025,
+                foc_motor_r_ohm: 0.03,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert!(mid_creep.i_min_motor_a < 0.0 && mid_creep.i_min_motor_a > -60.0);
+
+        let full_regen_cap = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_regen_max_a: 0.0,
+                omega_e_rad_s: 3.0,
+                foc_flux_linkage_wb: 0.025,
+                foc_motor_r_ohm: 0.03,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(full_regen_cap.i_min_motor_a, 0.0);
+    }
+
+    #[test]
+    fn f2b_electrical_polarity_drives_both_bounds_and_ff_headroom() {
+        let cfg = TrailConfigV1::DEFAULT;
+
         // When axle pitch motion makes observer `v_board_m_s` negative while the motor is still
         // spinning positively (`omega_e_rad_s > 0`), drive vs regen polarity must follow
         // `omega_e_rad_s`: positive drive remains available and negative regen is blocked.
@@ -1418,5 +1491,48 @@ mod tests {
         );
         assert_f32_eq!(cross_sign.i_max_motor_a, 60.0);
         assert_f32_eq!(cross_sign.i_min_motor_a, 0.0);
+
+        // Feedforward power-flow headroom must also follow electrical polarity when `v_board`
+        // and `omega_e` temporarily have opposite signs.
+        let mut ff_alloc = TrailCurrentAllocator::new();
+        let ff_cfg = TrailConfigV1 {
+            ff_load_gain: 0.25,
+            ff_hit_gain: 0.0,
+            ff_slew_a_per_s: 2_000.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let ff_cross = ff_alloc.step(
+            &ff_cfg,
+            AllocatorInput {
+                dt_s: 0.02,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: -5.0,
+                observer: ObserverOutput {
+                    valid: true,
+                    v_board_m_s: -0.35,
+                    r_slow_m_s2: -2.0,
+                    s_v: 1.0,
+                    confidence: 1.0,
+                    ..ObserverOutput::default()
+                },
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput {
+                    v_bus_v: 72.0,
+                    v_hv_start_v: 0.0,
+                    battery_drive_max_a: 40.0,
+                    battery_regen_max_a: 5.0,
+                    i_batt_unfiltered_a: -5.0,
+                    omega_e_rad_s: 120.0,
+                    motor_current_max_a: 60.0,
+                    motor_current_min_a: 60.0,
+                    ..HardwareHeadroomInput::default()
+                },
+            },
+        );
+        assert_f32_eq!(ff_cross.i_ff_granted_a, 0.0);
+        assert_f32_eq!(ff_cross.h_batt, 0.0);
     }
 }

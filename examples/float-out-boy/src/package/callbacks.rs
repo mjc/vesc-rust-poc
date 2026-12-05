@@ -229,9 +229,8 @@ fn handle_set_trail_config_packet(
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let request_time = now();
     let (active, should_store, mut status) =
-        context.with_state(|state| state.prepare_trail_config_update(payload, request_time));
+        context.with_state(|state| state.prepare_trail_config_update(payload, now()));
     if should_store {
         let stored = context
             .with_effects(|effects| super::state::store_companion_trail_config(effects, &active));

@@ -107,7 +107,7 @@ impl LoopState {
                 confidence: step_input.confidence,
                 k_a_m_s2_per_a: step_input.k_a_m_s2_per_a,
                 ff_derate: step_input.ff_derate,
-                bounds: step_input.bounds,
+                bounds: *step_input.bounds,
             },
         );
         let i_fb_clip_pid = step_input
@@ -208,7 +208,7 @@ pub(crate) struct TrailBalanceStepInput<'a> {
     pub(crate) confidence: f32,
     pub(crate) k_a_m_s2_per_a: f32,
     pub(crate) ff_derate: f32,
-    pub(crate) bounds: PrecomputedMotorBounds,
+    pub(crate) bounds: &'a PrecomputedMotorBounds,
 }
 
 #[cfg(test)]
@@ -307,7 +307,7 @@ mod trail_anti_windup_tests {
                 confidence: 1.0,
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                bounds,
+                bounds: &bounds,
             },
             &mut alloc,
             &mut out_alloc,
@@ -339,7 +339,7 @@ mod trail_anti_windup_tests {
                 confidence: 0.0,
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                bounds: precompute_motor_bounds(&trail_cfg, &hw20, 0.0, FloatOutBoyMode::Normal),
+                bounds: &precompute_motor_bounds(&trail_cfg, &hw20, 0.0, FloatOutBoyMode::Normal),
             },
             &mut TrailCurrentAllocator::new(),
             &mut AllocatorOutput::default(),
@@ -386,7 +386,7 @@ mod trail_anti_windup_tests {
                     confidence: 0.0,
                     k_a_m_s2_per_a: 0.1,
                     ff_derate: 0.0,
-                    bounds,
+                    bounds: &bounds,
                 },
                 &mut TrailCurrentAllocator::new(),
                 &mut AllocatorOutput::default(),

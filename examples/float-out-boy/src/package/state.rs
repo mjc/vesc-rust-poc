@@ -265,7 +265,7 @@ pub struct FloatOutBoyPackageState {
     pub(in crate::package) serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
     trail_config: crate::trail::TrailConfigV1,
-    trail_active_mode: crate::trail::TrailMode,
+    trail_active_config: crate::trail::TrailConfigV1,
     trail_config_persistence: DeferredTrailConfigPersistence,
     trail_observer: crate::trail::LongitudinalLoadObserver,
     trail_observer_output: crate::trail::ObserverOutput,
@@ -368,7 +368,7 @@ impl FloatOutBoyPackageState {
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
             trail_config: crate::trail::TrailConfigV1::default(),
-            trail_active_mode: crate::trail::TrailMode::default(),
+            trail_active_config: crate::trail::TrailConfigV1::default(),
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
             trail_observer: crate::trail::LongitudinalLoadObserver::new(),
             trail_observer_output: crate::trail::ObserverOutput::default(),
@@ -792,7 +792,8 @@ impl FloatOutBoyPackageState {
             ));
             let elapsed = sample.period().duration();
             let bp = AngleDegrees::from(balance_pitch);
-            let requested_current = if self.trail_active_mode == crate::trail::TrailMode::TrailFeel
+            let requested_current = if self.trail_active_config.mode
+                == crate::trail::TrailMode::TrailFeel
                 && crate::trail::trail_control_eligibility(ride_state).is_eligible()
             {
                 self.run_trail_feel_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
@@ -904,14 +905,14 @@ impl FloatOutBoyPackageState {
         } else {
             crate::trail::FeedforwardPermission::Suppressed
         };
-        let k_t = if self.trail_config.torque_constant_nm_per_a > 0.0 {
-            self.trail_config.torque_constant_nm_per_a
+        let k_t = if self.trail_active_config.torque_constant_nm_per_a > 0.0 {
+            self.trail_active_config.torque_constant_nm_per_a
         } else {
             motor_torque_constant.as_newton_meters_per_amp()
         };
         let k_a_m_s2_per_a = crate::trail::PropulsionGain::try_new(
-            k_t / (self.trail_config.wheel_radius_m.max(0.05)
-                * self.trail_config.mass_kg.max(20.0)),
+            k_t / (self.trail_active_config.wheel_radius_m.max(0.05)
+                * self.trail_active_config.mass_kg.max(20.0)),
         )
         .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
         let loop_cfg = self.runtime_balance_loop_config();
@@ -920,7 +921,7 @@ impl FloatOutBoyPackageState {
             darkride: ride_state.darkride(),
             traction_control: self.traction_control,
             ff_permitted_gate,
-            trail_config: &self.trail_config,
+            trail_config: &self.trail_active_config,
             gains: self.trail_gains_output,
             observer_valid: self.trail_observer_output.valid,
             v_board_m_s: self.trail_observer_output.v_board_m_s,
@@ -930,7 +931,7 @@ impl FloatOutBoyPackageState {
             confidence: self.trail_observer_output.confidence,
             k_a_m_s2_per_a,
             ff_derate: self.trail_turn_output.ff_derate,
-            bounds: self.trail_bounds,
+            bounds: &self.trail_bounds,
         };
         let (commanded_current, i_fb_granted_ride_a) =
             self.balance_loop.advance_balance_loop_in_place_with_trail(
