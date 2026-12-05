@@ -62,10 +62,13 @@ const R_ARM_MOVT_ABS: u8 = 44;
 const R_ARM_THM_MOVW_ABS_NC: u8 = 47;
 const R_ARM_THM_MOVT_ABS: u8 = 48;
 const R_ARM_ABS32_NOI: u8 = 55;
+const R_ARM_TLS_GOTDESC: u8 = 90;
 const R_ARM_GOT_ABS: u8 = 95;
 const R_ARM_GOT_PREL: u8 = 96;
 const R_ARM_GOT_BREL12: u8 = 97;
 const R_ARM_GOTOFF12: u8 = 98;
+const R_ARM_GOTRELAX: u8 = 99;
+const R_ARM_THM_GOT_BREL12: u8 = 131;
 
 const IMAGE_OFFSET_SECTION: &str = ".vescpkg.image_offsets";
 const IMAGE_OFFSET_MARKER_PREFIX: &str = "__vescpkg_image_offset_";
@@ -110,11 +113,18 @@ struct ParsedReloc {
     reloc_type: u8,
 }
 
+/// Options controlling section, `.got`, and builtin-symbol enforcement.
+#[derive(Clone, Copy)]
+pub(crate) struct AuditOptions {
+    pub(crate) audit_builtins: bool,
+    pub(crate) strict_writable_and_got: bool,
+}
+
 /// Audit the ARM ELF flat-image file at `path` (loader layout, sections, relocations, `.got`, and optional builtins).
-pub(crate) fn audit_elf_path(path: &Path, audit_builtins: bool) -> Result<(), BuildError> {
+pub(crate) fn audit_elf_path(path: &Path, options: AuditOptions) -> Result<(), BuildError> {
     let bytes = fs::read(path)
         .map_err(|error| BuildError(format!("failed to read ELF `{}`: {error}", path.display())))?;
-    audit_elf_bytes(&bytes, audit_builtins).map_err(|reason| {
+    audit_elf_bytes(&bytes, options).map_err(|reason| {
         BuildError(format!(
             "ELF audit failed for `{}`: {reason}",
             path.display()
@@ -123,12 +133,12 @@ pub(crate) fn audit_elf_path(path: &Path, audit_builtins: bool) -> Result<(), Bu
 }
 
 /// Audit raw ARM ELF32 flat-image bytes in memory.
-pub(crate) fn audit_elf_bytes(bytes: &[u8], audit_builtins: bool) -> Result<(), String> {
+pub(crate) fn audit_elf_bytes(bytes: &[u8], options: AuditOptions) -> Result<(), String> {
     let sections = parse_elf32(bytes)?;
-    let allow_got = validate_relocations_and_got(&sections, audit_builtins)?;
-    validate_sections(&sections, allow_got)?;
+    let allow_got = validate_relocations_and_got(&sections, options.strict_writable_and_got)?;
+    validate_sections(&sections, allow_got, options.strict_writable_and_got)?;
     validate_loader_entrypoints(&sections)?;
-    if audit_builtins {
+    if options.audit_builtins {
         validate_builtin_symbols(&sections)?;
     }
     Ok(())
@@ -486,10 +496,13 @@ fn is_got_relocation(r_type: u8) -> bool {
         R_ARM_GOTOFF32
             | R_ARM_GOTPC
             | R_ARM_GOT_BREL
+            | R_ARM_TLS_GOTDESC
             | R_ARM_GOT_ABS
             | R_ARM_GOT_PREL
             | R_ARM_GOT_BREL12
             | R_ARM_GOTOFF12
+            | R_ARM_GOTRELAX
+            | R_ARM_THM_GOT_BREL12
     )
 }
 
@@ -849,7 +862,11 @@ fn validate_required_section(
     }
 }
 
-fn validate_sections(sections: &[ElfSection<'_>], allow_got: bool) -> Result<(), String> {
+fn validate_sections(
+    sections: &[ElfSection<'_>],
+    allow_got: bool,
+    strict_writable_and_got: bool,
+) -> Result<(), String> {
     let mut tracker = RequiredSectionTracker {
         init_fun_end: 4,
         ..RequiredSectionTracker::default()
@@ -866,7 +883,12 @@ fn validate_sections(sections: &[ElfSection<'_>], allow_got: bool) -> Result<(),
             ));
         }
         validate_required_section(section, &mut tracker, &mut problems);
-        if is_write && section.sh_size > 0 && !(allow_got && section.name == ".got") {
+        let disallowed_writable = if strict_writable_and_got {
+            is_write && section.sh_size > 0
+        } else {
+            is_write && is_alloc && section.sh_size > 0 && !(allow_got && section.name == ".got")
+        };
+        if disallowed_writable {
             problems.push(format!(
                 "writable section `{}` has non-zero size {}",
                 section.name, section.sh_size
@@ -1766,10 +1788,20 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::{
-        IMAGE_OFFSET_MARKER_PREFIX, IMAGE_OFFSET_SECTION, R_ARM_ABS32, R_ARM_GOT_PREL,
-        R_ARM_GOTOFF32, R_ARM_THM_MOVT_ABS, R_ARM_THM_MOVW_ABS_NC, audit_elf_bytes,
+        AuditOptions, IMAGE_OFFSET_MARKER_PREFIX, IMAGE_OFFSET_SECTION, R_ARM_ABS32,
+        R_ARM_GOT_PREL, R_ARM_GOTOFF32, R_ARM_THM_MOVT_ABS, R_ARM_THM_MOVW_ABS_NC,
         demangle_rust_symbol, is_forbidden_symbol,
     };
+
+    fn audit_elf_bytes(bytes: &[u8], audit_builtins: bool) -> Result<(), String> {
+        super::audit_elf_bytes(
+            bytes,
+            AuditOptions {
+                audit_builtins,
+                strict_writable_and_got: audit_builtins,
+            },
+        )
+    }
 
     #[derive(Clone, Copy)]
     struct TestSection<'a> {
@@ -2201,6 +2233,77 @@ mod tests {
         assert!(err.contains("unsupported absolute relocation"));
     }
 
+    #[test]
+    fn rejects_thumb_got_and_preserves_non_alloc_writable_metadata() {
+        // Non-allocated writable sections remain valid in ordinary package builds (`strict_writable_and_got = false`),
+        // while strict mode rejects any non-zero writable section.
+        let mut metadata_write = valid_sections().to_vec();
+        metadata_write.push(TestSection::progbits(".note.write", 0x1, &[1, 2, 3, 4]));
+        let metadata_elf = build_arm_elf(
+            2,
+            40,
+            &metadata_write,
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
+        super::audit_elf_bytes(
+            &metadata_elf,
+            AuditOptions {
+                audit_builtins: false,
+                strict_writable_and_got: false,
+            },
+        )
+        .expect("non-allocated writable metadata stays valid in ordinary mode");
+        assert!(
+            super::audit_elf_bytes(
+                &metadata_elf,
+                AuditOptions {
+                    audit_builtins: false,
+                    strict_writable_and_got: true,
+                },
+            )
+            .is_err()
+        );
+
+        // Unsupported Thumb GOT relocation (`R_ARM_THM_GOT_BREL12` = 131) must fail even with a valid marked alias.
+        let callback_addr = 0x9u32;
+        let marker_name = format!("{IMAGE_OFFSET_MARKER_PREFIX}callback");
+        let thm_got_rel = encode_rel(&[(0x8, 3, super::R_ARM_THM_GOT_BREL12)]);
+        let thm_got_elf = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                valid_sections()[2],
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &thm_got_rel,
+                },
+            ],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("callback", callback_addr, 3, 2),
+                (&marker_name, callback_addr, 3, 0),
+            ],
+        );
+        let err = super::audit_elf_bytes(
+            &thm_got_elf,
+            AuditOptions {
+                audit_builtins: false,
+                strict_writable_and_got: false,
+            },
+        )
+        .expect_err("thumb GOT reloc");
+        assert!(err.contains("unsupported GOT relocation"));
+    }
+
     fn marked_got_bytes(callback_addr: u32) -> Vec<u8> {
         let mut got_bytes = Vec::new();
         got_bytes.extend_from_slice(&callback_addr.to_le_bytes());
@@ -2254,10 +2357,20 @@ mod tests {
                 ("callback", callback_addr, 3, 2),
             ],
         );
-        // Passes when `audit_builtins = false` (marked GOT package), fails when `audit_builtins = true` (strict).
+        // Passes only when `strict_writable_and_got = false`; disabling builtin scans does NOT relax strict `.got`.
         audit_elf_bytes(&marked_via_section, false)
             .expect("marked GOT passes normal package audit");
         assert!(audit_elf_bytes(&marked_via_section, true).is_err());
+        assert!(
+            super::audit_elf_bytes(
+                &marked_via_section,
+                AuditOptions {
+                    audit_builtins: false,
+                    strict_writable_and_got: true,
+                },
+            )
+            .is_err()
+        );
 
         // `.vescpkg.image_offsets` with `SHF_ALLOC` must fail.
         let mut alloc_marker = sections;
@@ -2534,9 +2647,12 @@ mod tests {
 
     #[test]
     fn rejects_malformed_headers_local_only_symtabs_and_hidden_forbidden_symbols() {
-        // ELF with only `.L*` local labels (without real non-local definitions) fails.
+        // ELF with only `.L*` local labels must fail the builtin validator even if loader checks pass.
         let local_only = build_arm_elf(2, 40, &valid_sections(), &[(".LBB0_1", 8, 3, 2)]);
-        assert!(audit_elf_bytes(&local_only, true).is_err());
+        let local_sections = super::parse_elf32(&local_only).expect("valid ELF32 structure");
+        let err = super::validate_builtin_symbols(&local_sections)
+            .expect_err("local-only symbol table must fail stripped-ELF check");
+        assert!(err.contains("no defined symbols"));
 
         // Forbidden symbol tagged `STT_SECTION` (3) must still fail.
         let section_hidden = build_arm_elf(

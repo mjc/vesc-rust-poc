@@ -489,7 +489,14 @@ fn run_build(args: BuildArgs) -> ExitCode {
 
 fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
     let result = if let Some(path) = &args.elf {
-        elf_audit::audit_elf_path(path, !args.no_builtins).map(|()| path.clone())
+        elf_audit::audit_elf_path(
+            path,
+            elf_audit::AuditOptions {
+                audit_builtins: !args.no_builtins,
+                strict_writable_and_got: true,
+            },
+        )
+        .map(|()| path.clone())
     } else {
         match std::env::current_dir() {
             Ok(root) => build::audit_built_package_elf(

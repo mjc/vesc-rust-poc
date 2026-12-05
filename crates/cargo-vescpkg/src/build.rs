@@ -101,7 +101,13 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
     let artifacts = cargo_build(root, options, &package)?;
-    crate::elf_audit::audit_elf_path(&artifacts.elf, package.audit_builtins)?;
+    crate::elf_audit::audit_elf_path(
+        &artifacts.elf,
+        crate::elf_audit::AuditOptions {
+            audit_builtins: package.audit_builtins,
+            strict_writable_and_got: package.audit_builtins,
+        },
+    )?;
     validate_native_stack(&artifacts.elf)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
@@ -436,7 +442,13 @@ pub(crate) fn audit_built_package_elf(
     };
     let elf_path = target_dir.join(target).join(profile_dir).join(elf_name);
     let check_builtins = audit_builtins.unwrap_or(package.audit_builtins);
-    crate::elf_audit::audit_elf_path(&elf_path, check_builtins)?;
+    crate::elf_audit::audit_elf_path(
+        &elf_path,
+        crate::elf_audit::AuditOptions {
+            audit_builtins: check_builtins,
+            strict_writable_and_got: package.audit_builtins,
+        },
+    )?;
     Ok(elf_path)
 }
 
