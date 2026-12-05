@@ -20,11 +20,11 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vesc-example-loopback",
     "vesc-example-float-out-boy",
 ];
-const ARM_CLIPPY_PACKAGES: &[(&str, bool)] = &[
-    ("vesc-example-loopback", false),
-    ("vesc-example-alloc-smoke", false),
-    ("vesc-example-control-loop-smoke", false),
-    ("vesc-example-float-out-boy", false),
+const ARM_CLIPPY_PACKAGES: &[&str] = &[
+    "vesc-example-loopback",
+    "vesc-example-alloc-smoke",
+    "vesc-example-control-loop-smoke",
+    "vesc-example-float-out-boy",
 ];
 const SAFE_EXAMPLES: &[&str] = &[
     "examples/alloc-smoke",
@@ -50,7 +50,8 @@ const PACKAGING_EXAMPLES: &[&str] = &[
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        None | Some("-h" | "--help" | "help") => {
+        None => run_task("check", &[]),
+        Some("-h" | "--help" | "help") => {
             print_usage();
             Ok(())
         }
@@ -410,7 +411,7 @@ fn run_arm_clippy(root: &Path) -> Result<(), String> {
     sys_args.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
     cargo_status(root, &sys_args)?;
 
-    for (package, _) in ARM_CLIPPY_PACKAGES {
+    for package in ARM_CLIPPY_PACKAGES {
         let mut args = vec![
             "clippy",
             "-p",
@@ -450,18 +451,42 @@ fn run_package_examples(root: &Path) -> Result<(), String> {
 }
 
 fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
-    let mut args = vec!["run", "-p", "cargo-vescpkg", "--", "elf-audit"];
     match rest {
-        [] => {}
+        [] => {
+            run_task("package-only", &[])?;
+            cargo_status(
+                root,
+                &[
+                    "run",
+                    "-p",
+                    "cargo-vescpkg",
+                    "--",
+                    "elf-audit",
+                    "-p",
+                    "vesc-example-float-out-boy",
+                ],
+            )
+        }
         [elf] => {
-            args.push("--elf");
-            args.push(elf);
+            let resolved = resolve_caller_path(elf)?;
+            let elf_arg = format!("--elf={}", resolved.display());
+            cargo_status(
+                root,
+                &["run", "-p", "cargo-vescpkg", "--", "elf-audit", &elf_arg],
+            )
         }
-        _ => {
-            return Err("usage: cargo xtask fob-elf-audit [ELF_PATH]".to_owned());
-        }
+        _ => Err("usage: cargo xtask fob-elf-audit [ELF_PATH]".to_owned()),
     }
-    cargo_status(root, &args)
+}
+
+fn resolve_caller_path(path: &str) -> Result<PathBuf, String> {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        return Ok(candidate.to_path_buf());
+    }
+    env::current_dir()
+        .map(|cwd| cwd.join(candidate))
+        .map_err(|error| format!("failed to resolve current directory: {error}"))
 }
 
 fn run_fob_production_loc(root: &Path, rest: &[String]) -> Result<(), String> {
@@ -591,7 +616,17 @@ fn has_forbid_or_deny_unsafe(source: &str) -> bool {
 }
 
 fn contains_sys_crate_reference(text: &str) -> bool {
-    text.contains("vescpkg-rs-sys") || text.contains("vescpkg_rs_sys")
+    const PREFIX: &[u8] = b"vescpkg";
+    const SUFFIX: &[u8] = b"sys";
+    const WINDOW_LEN: usize = PREFIX.len() + 1 + 2 + 1 + SUFFIX.len();
+
+    text.as_bytes().windows(WINDOW_LEN).any(|window| {
+        window.starts_with(PREFIX)
+            && matches!(window[7], b'-' | b'_')
+            && &window[8..10] == b"rs"
+            && matches!(window[10], b'-' | b'_')
+            && &window[11..14] == SUFFIX
+    })
 }
 
 fn verify_loopback_modules(source: &str) -> Result<(), String> {
@@ -707,7 +742,7 @@ fn verify_thumb_dispatch(manifest: &str, disassembly: &str) -> Result<(), String
         })?;
         let has_ldr_offset = block
             .lines()
-            .any(|line| line.contains("ldr.w") && line.contains(&expected_offset));
+            .any(|line| line.contains("ldr.w") && line_has_exact_offset(line, &expected_offset));
         if !has_ldr_offset {
             return Err(format!(
                 "`{symbol}` disassembly missing `ldr.w ... {expected_offset}` (slot {slot})"
@@ -733,6 +768,22 @@ fn verify_thumb_dispatch(manifest: &str, disassembly: &str) -> Result<(), String
         return Err("`can_status_msg_id` missing `cbz` null check".to_owned());
     }
     Ok(())
+}
+
+fn line_has_exact_offset(line: &str, expected_offset: &str) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find(expected_offset) {
+        let tail = &rest[pos + expected_offset.len()..];
+        if !tail
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return true;
+        }
+        rest = tail;
+    }
+    false
 }
 
 fn contains_bx_r1(block: &str) -> bool {
@@ -915,6 +966,13 @@ struct TempDir {
 impl TempDir {
     fn new(prefix: &str) -> Result<Self, String> {
         let base = env::temp_dir();
+        let base = if base.is_absolute() {
+            base
+        } else {
+            env::current_dir()
+                .map_err(|error| format!("failed to resolve current directory: {error}"))?
+                .join(base)
+        };
         let pid = std::process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1035,6 +1093,8 @@ pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
         assert!(!has_forbid_or_deny_unsafe("fn main() {}\n"));
         assert!(contains_sys_crate_reference("vescpkg-rs-sys = \"0.1\""));
         assert!(contains_sys_crate_reference("use vescpkg_rs_sys::raw;"));
+        assert!(contains_sys_crate_reference("vescpkg-rs_sys = \"0.1\""));
+        assert!(contains_sys_crate_reference("vescpkg_rs-sys = \"0.1\""));
         assert!(verify_loopback_modules("pub mod audio;\npub mod config;\npub mod custom_data;\npub mod display;\npub mod sync;\npub mod threads;\n").is_ok());
 
         run_safe_example_check(&repo_root().expect("repo root"))

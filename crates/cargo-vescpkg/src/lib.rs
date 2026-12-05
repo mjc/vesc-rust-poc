@@ -497,7 +497,7 @@ fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
                 &args.package,
                 &args.target,
                 &args.profile,
-                (!args.no_builtins).then_some(true),
+                args.no_builtins.then_some(false),
             ),
             Err(error) => Err(build::BuildError::from(error)),
         }
@@ -628,6 +628,7 @@ mod tests {
         let reference = include_str!("../../../docs/cargo-vescpkg-command.md");
         for command in [
             "build",
+            "elf-audit",
             "package-pack",
             "audio-beep",
             "loopback",
@@ -683,6 +684,25 @@ mod tests {
         .expect("parse Cargo subcommand invocation");
 
         assert!(matches!(command, Command::Build(_)));
+    }
+
+    #[test]
+    fn parse_args_supports_elf_audit_options() {
+        let command = parse_args([
+            "cargo-vescpkg",
+            "elf-audit",
+            "-p",
+            "vesc-example-float-out-boy",
+            "--no-builtins",
+        ])
+        .expect("parse elf-audit command");
+
+        let Command::ElfAudit(args) = command else {
+            panic!("expected elf-audit command");
+        };
+        assert_eq!(args.package, "vesc-example-float-out-boy");
+        assert!(args.no_builtins);
+        assert!(args.elf.is_none());
     }
 
     #[test]
