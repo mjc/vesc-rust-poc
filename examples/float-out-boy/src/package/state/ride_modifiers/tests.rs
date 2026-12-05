@@ -730,17 +730,18 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
             update_rate,
         );
     }
+    assert!(small.atr_accel_diff() > 0.0);
     assert_eq!(small.atr.angle.value(), AngleDegrees::ZERO);
 
     let mut large = RideModifierState::default();
     configure_modifiers(&mut large, &config, elapsed);
     let large_input = RideModifierInput {
         motor_erpm: Rpm::from_revolutions_per_minute(1_500.0),
-        filtered_torque: compat_torque(20.0),
-        motor_current: MotorCurrent::new(Current::from_amps(20.0)),
+        filtered_torque: compat_torque(14.0),
+        motor_current: MotorCurrent::new(Current::from_amps(14.0)),
         ..input()
     };
-    for _ in 0..400 {
+    for _ in 0..600 {
         large.update_atr(
             balance,
             large_input,
@@ -750,7 +751,8 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
         );
     }
     assert!(large.atr.angle.value().is_positive());
-    assert!(large.atr.angle.value() < AngleDegrees::from_degrees(large.atr_accel_diff() - 1.5));
+    assert!(large.atr.angle.value() < AngleDegrees::from_degrees(5.0));
+    assert!((large.atr.angle.value().as_degrees() - (large.atr_accel_diff() - 2.0)).abs() < 0.05);
 }
 
 #[test]
@@ -988,4 +990,49 @@ fn reverse_brake_tilt_drives_negative_angle() {
         );
     }
     assert!(reverse_state.brake.value().is_negative());
+
+    let mut attenuated_state = RideModifierState {
+        atr: AtrState {
+            accel_diff: Rpm::from_revolutions_per_minute(1.5),
+            ..AtrState::default()
+        },
+        ..RideModifierState::default()
+    };
+    configure_modifiers(
+        &mut attenuated_state,
+        &config,
+        VescSeconds::from_seconds(0.01),
+    );
+    for _ in 0..100 {
+        attenuated_state.update_brake(
+            balance,
+            reverse_braking,
+            ModifierMotorState::from_input(reverse_braking),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    assert!(attenuated_state.brake.value().is_negative());
+    assert!(attenuated_state.brake.value() > reverse_state.brake.value());
+
+    let mut suppressed_state = RideModifierState {
+        atr: AtrState {
+            accel_diff: Rpm::from_revolutions_per_minute(2.5),
+            ..AtrState::default()
+        },
+        ..RideModifierState::default()
+    };
+    configure_modifiers(
+        &mut suppressed_state,
+        &config,
+        VescSeconds::from_seconds(0.01),
+    );
+    for _ in 0..100 {
+        suppressed_state.update_brake(
+            balance,
+            reverse_braking,
+            ModifierMotorState::from_input(reverse_braking),
+            VescSeconds::from_seconds(0.01),
+        );
+    }
+    assert_eq!(suppressed_state.brake.value(), AngleDegrees::ZERO);
 }
