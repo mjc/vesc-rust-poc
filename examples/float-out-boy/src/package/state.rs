@@ -81,7 +81,7 @@ pub(in crate::package) use haptic_feedback::HapticAudioCommand as FloatOutBoyHap
 use haptic_feedback::{
     HapticAudioCommand, HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback,
 };
-pub(in crate::package) use imu_runtime::ImuRuntimeSnapshot;
+use imu_runtime::ImuRuntimeSnapshot;
 pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;
 use konami::FloatOutBoyKonami;
 use lcm::LcmState;
@@ -654,6 +654,13 @@ impl FloatOutBoyPackageState {
         self.latency_tracker.update(imu_ready, timer_now, dt);
     }
 
+    pub(in crate::package) fn accept_imu_callback_sample(
+        sample_age: vescpkg_rs::VescSeconds,
+    ) -> bool {
+        let age = sample_age.as_seconds();
+        age.is_finite() && age >= 0.0 && age < IMU_TIMEOUT.as_seconds()
+    }
+
     #[cfg(test)]
     pub(crate) fn handle_imu_control_sample(
         &mut self,
@@ -1027,10 +1034,9 @@ impl FloatOutBoyPackageState {
             self.refresh_motor_config_runtime_state(telemetry);
         }
         let telemetry_snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
-        let imu_snapshot = imu_runtime::ImuRuntimeSnapshot::sample(imu);
         let (restore_flywheel_config, foc_audio) = self.refresh_main_loop_runtime_state_elapsed(
             &telemetry_snapshot,
-            &imu_snapshot,
+            imu,
             motor,
             (footpad_adc1, footpad_adc2),
             system_time_ticks,
@@ -1045,7 +1051,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn refresh_main_loop_runtime_state_elapsed(
         &mut self,
         telemetry: &MotorRuntimeSnapshot,
-        imu: &ImuRuntimeSnapshot,
+        imu: &impl Imu,
         motor: &impl MotorOutput,
         footpads: (AdcVoltage, AdcVoltage),
         system_time_ticks: TimestampTicks,
@@ -1064,11 +1070,13 @@ impl FloatOutBoyPackageState {
         );
         self.check_imu_timeout(motor, system_time_ticks);
         self.refresh_footpad_runtime_state(footpads.0, footpads.1);
+        let imu_snapshot = ImuRuntimeSnapshot::sample(imu);
         let restore_flywheel_config =
-            self.refresh_konami_runtime_state(imu.pitch, system_time_ticks);
+            self.refresh_konami_runtime_state(imu_snapshot.pitch, system_time_ticks);
         self.refresh_charging_runtime_state(system_time_ticks);
         self.refresh_bms_runtime_state(system_time_ticks);
-        let imu_restore = self.refresh_imu_runtime_state_elapsed(imu, system_time_ticks, elapsed);
+        let imu_restore =
+            self.refresh_imu_runtime_state_elapsed(&imu_snapshot, system_time_ticks, elapsed);
         (imu_restore || restore_flywheel_config, foc_audio)
     }
 

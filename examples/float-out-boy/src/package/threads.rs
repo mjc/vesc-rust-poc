@@ -82,7 +82,7 @@ struct FloatOutBoyMainThreadPrepare {
 fn prepare_float_out_boy_main_thread_tick(
     state: &mut FloatOutBoyPackageState,
     telemetry: &super::state::MotorRuntimeSnapshot,
-    imu: &super::state::ImuRuntimeSnapshot,
+    imu: &impl Imu,
     motor: &impl MotorOutput,
     footpads: (AdcVoltage, AdcVoltage),
     system_time_ticks: TimestampTicks,
@@ -148,11 +148,10 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
         state.refresh_motor_config_runtime_state(telemetry);
     }
     let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
-    let imu_snapshot = super::state::ImuRuntimeSnapshot::sample(imu);
     let prepared = prepare_float_out_boy_main_thread_tick(
         state,
         &telemetry_snapshot,
-        &imu_snapshot,
+        imu,
         motor,
         (footpad_adc1, footpad_adc2),
         system_time_ticks,
@@ -259,10 +258,10 @@ enum MainThreadTickOutcome {
     },
 }
 
-struct MainThreadStateTickInputs<'a, M: MotorOutput + ?Sized> {
+struct MainThreadStateTickInputs<'a, I: Imu + ?Sized, M: MotorOutput + ?Sized> {
     input: super::state::ControllerInputSnapshot,
     telemetry: &'a super::state::MotorRuntimeSnapshot,
-    imu: &'a super::state::ImuRuntimeSnapshot,
+    imu: &'a I,
     motor: &'a M,
     footpads: (AdcVoltage, AdcVoltage),
     elapsed: VescSeconds,
@@ -270,7 +269,7 @@ struct MainThreadStateTickInputs<'a, M: MotorOutput + ?Sized> {
 
 fn prepare_main_thread_state_tick(
     state: &mut FloatOutBoyPackageState,
-    inputs: &MainThreadStateTickInputs<'_, impl MotorOutput>,
+    inputs: &MainThreadStateTickInputs<'_, impl Imu, impl MotorOutput>,
     now: impl FnOnce() -> TimestampTicks,
     input_elapsed: impl FnOnce() -> VescSeconds,
 ) -> MainThreadTickOutcome {
@@ -389,22 +388,21 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                     read_float_out_boy_footpads(firmware.gpio());
                 let source = ctx.with_state_mut(|state| state.controller_input_source());
                 if let Some(source) = source {
+                    let telemetry_snapshot =
+                        super::state::snapshot_motor_runtime(firmware.telemetry());
                     let firmware_inputs = firmware.inputs();
                     let input = super::state::ControllerInputSnapshot::sample(
                         source,
                         firmware_inputs,
                         || firmware.clock().timer_now(),
                     );
-                    let telemetry_snapshot =
-                        super::state::snapshot_motor_runtime(firmware.telemetry());
-                    let imu_snapshot = super::state::ImuRuntimeSnapshot::sample(firmware.imu());
                     let tick_or_pending = ctx.with_state_mut(|state| {
                         prepare_main_thread_state_tick(
                             state,
                             &MainThreadStateTickInputs {
                                 input,
                                 telemetry: &telemetry_snapshot,
-                                imu: &imu_snapshot,
+                                imu: firmware.imu(),
                                 motor: firmware.motor(),
                                 footpads: (footpad_voltage1, footpad_voltage2),
                                 elapsed,

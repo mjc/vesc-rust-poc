@@ -97,3 +97,76 @@ fn imu_callback_state_update_feeds_normal_balance_pitch_like_float_out_boy_loop(
     // before RUNNING PID reads it at `third_party/float-out-boy/src/pid.c:40`.
     assert!(state.all_data_payloads().balance_pitch().as_radians() > 0.0);
 }
+
+#[test]
+fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_running_pid() {
+    let firmware = FirmwareTest::new().with_motor_current_limits(
+        MotorCurrentLimit::new(Current::from_amps(40.0)),
+        MotorCurrentLimit::new(Current::from_amps(40.0)),
+    );
+    firmware.set_imu_ready(true);
+    firmware.set_timer_ticks(0);
+    firmware.set_clock_ticks(0);
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            AngleCurrentGain::new(10.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            RateCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            IntegralCurrentGain::new(0.0)
+        ));
+    });
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+
+    let clock = firmware.clock();
+    let inputs = super::ImuCallbackInputs::sample(firmware.imu(), clock);
+
+    // Simulate stalling across the 100 ms IMU timeout before acquiring the state lock.
+    firmware.set_timer_ticks(1_400_000);
+    firmware.set_clock_ticks(1_000);
+    let entered_at = clock.timer_now();
+    let now = clock.now();
+    let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
+
+    super::commit_imu_callback_sample(
+        &mut state,
+        &inputs,
+        pitch_rate_imu_sample(),
+        entered_at,
+        now,
+        sample_age,
+        firmware.motor(),
+    );
+
+    assert_eq!(firmware.current_command_count(), 0);
+
+    let timed_out_at = TimestampTicks::from_ticks(1_001);
+    firmware.set_clock_ticks(timed_out_at.as_ticks());
+    state.refresh_main_loop_runtime_state(
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        AdcVoltage::new(Voltage::ZERO),
+        AdcVoltage::new(Voltage::ZERO),
+        timed_out_at,
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().stop_condition(),
+        crate::protocol::FloatOutBoyStopCondition::ImuTimeout
+    );
+}
