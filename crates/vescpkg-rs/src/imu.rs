@@ -719,13 +719,14 @@ unsafe extern "C" fn leased_imu_read_callback<T: ImuReadCallback>(
 ///
 /// VESC package callbacks recover package state through `ARG(PROG_ADDR)` at
 /// `third_party/vesc_pkg_lib/vesc_c_if.h:697-700`; the generated callback
-/// shares the package's runtime state and package code only handles typed samples.
+/// provides a [`crate::StatefulCallbackContext`] so firmware reads and effects
+/// can execute outside exclusive package-state locks.
 pub trait ImuReadHandler {
     /// Package state installed during startup.
     type State: crate::PackageRuntimeState;
 
     /// Handle one typed hardware IMU sample.
-    fn read(state: &mut Self::State, sample: ImuReadSample);
+    fn read(context: &mut crate::StatefulCallbackContext<'_, Self::State>, sample: ImuReadSample);
 }
 
 /// Concrete package-local IMU callback generated for a typed handler.
@@ -843,7 +844,21 @@ fn dispatch_imu_read<T: ImuReadHandler>(
     // source as app-data and custom-config: resolving only the Rust runtime
     // slot dropped IMU samples when that slot was absent, leaving raw VESC
     // pitch live while Float Out Boy's balance pitch stayed frozen.
-    let _ = state_source.with_mut(|state| T::read(state, sample));
+    if let Some(mut context) = crate::StatefulCallbackContext::begin(state_source) {
+        T::read(&mut context, sample);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn invoke_stateful_imu_read_handler_with_phase_count<T: ImuReadHandler>(
+    sample: ImuReadSample,
+) -> Option<usize> {
+    let source = crate::PackageStateAccess::runtime(
+        <T::State as crate::PackageRuntimeState>::runtime_store(),
+    );
+    let mut context = crate::StatefulCallbackContext::begin(source)?;
+    T::read(&mut context, sample);
+    Some(context.state_phase_count())
 }
 
 impl<T> ImuReadCallback for T
@@ -1262,9 +1277,14 @@ mod tests {
     impl ImuReadHandler for RuntimeImuRead {
         type State = State;
 
-        fn read(state: &mut Self::State, _sample: ImuReadSample) {
-            state.samples += 1;
-            OBSERVED_SAMPLES.store(state.samples, Ordering::SeqCst);
+        fn read(
+            context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            _sample: ImuReadSample,
+        ) {
+            context.with_state(|state| {
+                state.samples += 1;
+                OBSERVED_SAMPLES.store(state.samples, Ordering::SeqCst);
+            });
         }
     }
 
@@ -1279,8 +1299,13 @@ mod tests {
     impl ImuReadHandler for LoaderImuRead {
         type State = State;
 
-        fn read(state: &mut Self::State, _sample: ImuReadSample) {
-            state.samples += 1;
+        fn read(
+            context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            _sample: ImuReadSample,
+        ) {
+            context.with_state(|state| {
+                state.samples += 1;
+            });
         }
     }
 

@@ -322,7 +322,7 @@ pub struct StatefulCallbackContext<'a, T: crate::PackageRuntimeState> {
 }
 
 impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
-    fn begin(source: crate::PackageStateAccess<'a, T>) -> Option<Self> {
+    pub(crate) fn begin(source: crate::PackageStateAccess<'a, T>) -> Option<Self> {
         source.begin_callback().map(|state| Self {
             state,
             #[cfg(any(test, feature = "test-support"))]
@@ -365,7 +365,7 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    const fn state_phase_count(&self) -> usize {
+    pub(crate) const fn state_phase_count(&self) -> usize {
         self.state_phase_count
     }
 

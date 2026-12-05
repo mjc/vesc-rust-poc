@@ -57,6 +57,14 @@ where
     crate::firmware::invoke_stateful_custom_config_handler::<T, LEN>(config)
 }
 
+/// Invoke a stateful IMU read handler and count its exclusive state phases.
+#[must_use]
+pub fn invoke_stateful_imu_read_handler_with_phase_count<T: crate::ImuReadHandler>(
+    sample: crate::ImuReadSample,
+) -> Option<usize> {
+    crate::imu::invoke_stateful_imu_read_handler_with_phase_count::<T>(sample)
+}
+
 /// Host fixture that observes ordinary `Firmware` calls through the test FFI.
 #[cfg(all(feature = "test-support", not(test)))]
 pub struct FirmwareTest {
