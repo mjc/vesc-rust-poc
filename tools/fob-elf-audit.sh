@@ -189,27 +189,65 @@ audit_bin="$work_dir/audit.elf"
 cp -- "$bin" "$audit_bin"
 
 file_headers=$("$llvm_readobj" --file-headers "$audit_bin")
-if ! printf '%s\n' "$file_headers" | LC_ALL=C awk -v expected_file="File: $audit_bin" '
-  $0 == expected_file { seen_file++ }
-  /^Format: elf32-littlearm[[:space:]]*$/ { seen_fmt++ }
-  /^ElfHeader[[:space:]]*\{[[:space:]]*$/ && hdr_depth == 0 { hdr_depth = 1; next }
-  hdr_depth > 0 && /\{[[:space:]]*$/ { hdr_depth++; next }
-  hdr_depth > 0 && /^[[:space:]]*\}[[:space:]]*$/ { hdr_depth--; next }
-  hdr_depth == 1 && /^  Type: Executable \(0x2\)[[:space:]]*$/ { seen_type++ }
-  hdr_depth == 1 && /^  Machine: EM_ARM \(0x28\)[[:space:]]*$/ { seen_mach++ }
-  END { exit !(seen_file == 1 && seen_fmt == 1 && seen_type == 1 && seen_mach == 1 && hdr_depth == 0) }
-'; then
+if ! expected_shcount=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk '
+  BEGIN { expected_file = ENVIRON["EXPECTED_FILE"] }
+  $0 == expected_file { seen_file++; next }
+  /^File: / { other_file++; next }
+  /^LoadName: / {
+    all_load++
+    if ($0 == "LoadName: <Not found>") seen_load_none++
+    next
+  }
+  /^Format: / {
+    all_fmt++
+    if ($0 == "Format: elf32-littlearm") seen_fmt++
+    next
+  }
+  /^ElfHeader \{$/ {
+    all_hdr++
+    if (hdr_depth == 0) hdr_depth = 1
+    next
+  }
+  hdr_depth > 0 && /\{$/ { hdr_depth++; next }
+  hdr_depth > 0 && /^[[:space:]]*\}$/ { hdr_depth--; next }
+  hdr_depth == 1 && /^  Type: / {
+    all_type++
+    if ($0 == "  Type: Executable (0x2)") seen_type++
+    next
+  }
+  hdr_depth == 1 && /^  Machine: / {
+    all_mach++
+    if ($0 == "  Machine: EM_ARM (0x28)") seen_mach++
+    next
+  }
+  hdr_depth == 1 && /^  SectionHeaderCount: [0-9]+$/ {
+    all_shc++
+    shc = $2
+    next
+  }
+  END {
+    if (seen_file == 1 && other_file == 0 && all_load == 1 && seen_load_none == 1 \
+        && all_fmt == 1 && seen_fmt == 1 && all_hdr == 1 && hdr_depth == 0 \
+        && all_type == 1 && seen_type == 1 && all_mach == 1 && seen_mach == 1 \
+        && all_shc == 1 && shc ~ /^[0-9]+$/) {
+      print shc
+      exit 0
+    }
+    exit 1
+  }
+' <<< "$file_headers"); then
   printf 'fob-elf-audit: %s is not an elf32-littlearm EM_ARM executable\n' "$bin" >&2
   exit 1
 fi
 
 sections_report=$("$llvm_readobj" --sections "$audit_bin")
-section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
+section_errors=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk -v expected_sections="$expected_shcount" '
   function reset_sec() {
-    in_sec = 0; name = ""; sec_type = ""; has_name = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
+    in_sec = 0; name = ""; sec_type = ""; has_name = 0; has_type = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
   }
   function check_sec() {
-    if (!has_name || size !~ /^[0-9]+$/) {
+    parsed_sections += 1
+    if (!has_name || !has_type || size !~ /^[0-9]+$/) {
       bad = bad "\nmalformed section=" name
       return
     }
@@ -228,35 +266,52 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
       bad = bad "\nunwind section " name "=" size
     }
   }
-  BEGIN { reset_sec() }
-  /^[[:space:]]*Section[[:space:]]*\{[[:space:]]*$/ { reset_sec(); in_sec = 1; next }
-  !in_sec { next }
-  /^[[:space:]]*Name:/ {
-    has_name = 1
-    name = $0
-    sub(/^[[:space:]]*Name: /, "", name)
-    sub(/ \([0-9]+\)[[:space:]]*$/, "", name)
+  BEGIN { expected_file = ENVIRON["EXPECTED_FILE"]; reset_sec() }
+  $0 == expected_file { seen_file++; next }
+  /^File: / { other_file++; next }
+  /^LoadName: / {
+    all_load++
+    if ($0 == "LoadName: <Not found>") seen_load_none++
     next
   }
-  /^[[:space:]]*Type:/ { sec_type = $2; next }
-  /^[[:space:]]*Flags[[:space:]]*\[/ { in_flags = 1; next }
-  in_flags && /^[[:space:]]*\]/ { in_flags = 0; next }
+  /^Sections \[$/ && !in_sections { in_sections = 1; seen_sections_open++; next }
+  !in_sections { next }
+  /^\]$/ && !in_sec { in_sections = 0; seen_sections_close++; next }
+  /^  Section \{$/ && !in_sec { reset_sec(); in_sec = 1; next }
+  !in_sec {
+    if ($0 ~ /[^[:space:]]/) bad = bad "\nunexpected section wrapper line=" $0
+    next
+  }
+  /^    Name: .* \([0-9]+\)$/ {
+    has_name = 1
+    name = $0
+    sub(/^    Name: /, "", name)
+    sub(/ \([0-9]+\)$/, "", name)
+    next
+  }
+  /^    Name:/ { bad = bad "\nmalformed section name=" $0; next }
+  /^    Type: / { has_type = 1; sec_type = $2; next }
+  /^    Flags \[ \([0-9a-fxA-FX]+\)$/ { in_flags = 1; next }
+  in_flags && /^    \]$/ { in_flags = 0; next }
   in_flags {
     if ($1 == "SHF_ALLOC") has_alloc = 1
     if ($1 == "SHF_WRITE") has_write = 1
     next
   }
-  /^[[:space:]]*Size:/ { size = $2; next }
-  /^[[:space:]]*\}[[:space:]]*$/ { check_sec(); reset_sec(); next }
+  /^    Size: / { size = $2; next }
+  /^  \}$/ { check_sec(); reset_sec(); next }
   END {
+    if (seen_file != 1 || other_file != 0 || all_load != 1 || seen_load_none != 1) bad = bad "\ninvalid section report header"
+    if (seen_sections_open != 1 || seen_sections_close != 1 || in_sections) bad = bad "\nunterminated Sections block"
     if (in_sec) bad = bad "\nunterminated section block"
+    if (parsed_sections != (expected_sections + 0)) bad = bad "\nsection count mismatch=" parsed_sections "!=" expected_sections
     if (seen_program_ptr != 1) bad = bad "\nmissing .program_ptr"
     if (seen_init_fun != 1) bad = bad "\nmissing .init_fun"
     if (seen_text != 1) bad = bad "\nmissing .text"
     sub(/^\n/, "", bad)
     if (length(bad) > 0) print bad
   }
-')
+' <<< "$sections_report")
 if [ -n "$section_errors" ]; then
   printf 'fob-elf-audit: %s failed section checks:\n%s\n' "$bin" "$section_errors" >&2
   exit 1
