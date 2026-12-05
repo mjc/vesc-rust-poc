@@ -21,12 +21,6 @@ pub(crate) use vescpkg_rs::AxisMahony as BalanceFilter;
 pub(crate) const REFLOAT_COMPAT_LOOP_RATE: vescpkg_rs::prelude::SampleRate =
     vescpkg_rs::prelude::SampleRate::from_hertz(720.0);
 
-pub(crate) fn compat_loop_steps(
-    elapsed: vescpkg_rs::prelude::VescSeconds,
-) -> vescpkg_rs::prelude::PidScale {
-    vescpkg_rs::prelude::PidScale::new(REFLOAT_COMPAT_LOOP_RATE.as_hertz() * elapsed.as_seconds())
-}
-
 fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
     vescpkg_rs::ema_alpha_elapsed(
         vescpkg_rs::prelude::Frequency::from_hertz(cutoff_hertz),
