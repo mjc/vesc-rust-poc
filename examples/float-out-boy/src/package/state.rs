@@ -77,7 +77,11 @@ use darkride::DarkRide;
 use data_recorder::FloatOutBoyDataRecorder;
 pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
 use flywheel::FloatOutBoyFlywheelRuntime;
-use haptic_feedback::{HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback};
+pub(in crate::package) use haptic_feedback::HapticAudioCommand as FloatOutBoyHapticAudioCommand;
+use haptic_feedback::{
+    HapticAudioCommand, HapticFeedbackInput, HapticFeedbackState, update_haptic_feedback,
+};
+pub(in crate::package) use imu_runtime::ImuRuntimeSnapshot;
 pub(in crate::package) use internal_leds::FloatOutBoyInternalLedTick;
 use konami::FloatOutBoyKonami;
 use lcm::LcmState;
@@ -85,7 +89,9 @@ pub(in crate::package) use lcm::{
     LcmPollTelemetrySnapshot, encode_lcm_battery_response, encode_lights_control_response,
 };
 use motor_kinematics::MotorKinematicsTracker;
-pub(in crate::package) use motor_runtime::{MotorConfigSnapshot, snapshot_motor_config};
+pub(in crate::package) use motor_runtime::{
+    MotorConfigSnapshot, MotorRuntimeSnapshot, snapshot_motor_config, snapshot_motor_runtime,
+};
 pub(in crate::package) use packet_response::{
     AllDataQueryPlan, RealtimeTelemetrySnapshot, RuntimeAllDataTelemetrySnapshot,
     prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
@@ -648,10 +654,22 @@ impl FloatOutBoyPackageState {
         self.latency_tracker.update(imu_ready, timer_now, dt);
     }
 
+    #[cfg(test)]
     pub(crate) fn handle_imu_control_sample(
         &mut self,
         sample: ImuReadSample,
         imu: &impl Imu,
+        motor: &impl MotorOutput,
+        now: TimestampTicks,
+    ) {
+        self.handle_imu_control_sample_with_inputs(sample, imu.pitch(), imu.roll(), motor, now);
+    }
+
+    pub(in crate::package) fn handle_imu_control_sample_with_inputs(
+        &mut self,
+        sample: ImuReadSample,
+        imu_pitch: AngleRadians,
+        imu_roll: AngleRadians,
         motor: &impl MotorOutput,
         now: TimestampTicks,
     ) {
@@ -661,8 +679,8 @@ impl FloatOutBoyPackageState {
         let ride_state = self.all_data_payloads.ride_state();
         let (pitch, roll) = self.flywheel_attitude(
             ride_state.mode(),
-            AngleDegrees::from(imu.pitch()),
-            AngleDegrees::from(imu.roll()),
+            AngleDegrees::from(imu_pitch),
+            AngleDegrees::from(imu_roll),
         );
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
             AngleRadians::from(pitch)
@@ -683,7 +701,7 @@ impl FloatOutBoyPackageState {
                     balance_pitch: AngleDegrees::from(balance_pitch),
                     raw_pitch: pitch,
                     pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
-                        imu.roll(),
+                        imu_roll,
                         angular_rate.pitch(),
                         angular_rate.yaw(),
                     )),
@@ -1005,44 +1023,53 @@ impl FloatOutBoyPackageState {
         footpad_adc2: AdcVoltage,
         system_time_ticks: TimestampTicks,
     ) -> bool {
-        self.refresh_main_loop_runtime_state_elapsed(
-            telemetry,
-            imu,
+        if !self.motor_config.initialized {
+            self.refresh_motor_config_runtime_state(telemetry);
+        }
+        let telemetry_snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
+        let imu_snapshot = imu_runtime::ImuRuntimeSnapshot::sample(imu);
+        let (restore_flywheel_config, foc_audio) = self.refresh_main_loop_runtime_state_elapsed(
+            &telemetry_snapshot,
+            &imu_snapshot,
             motor,
             (footpad_adc1, footpad_adc2),
             system_time_ticks,
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
-        )
+        );
+        if let Some(command) = foc_audio {
+            command.apply(vescpkg_rs::FocAudio);
+        }
+        restore_flywheel_config
     }
 
-    pub(crate) fn refresh_main_loop_runtime_state_elapsed(
+    pub(in crate::package) fn refresh_main_loop_runtime_state_elapsed(
         &mut self,
-        telemetry: &impl MotorTelemetry,
-        imu: &impl Imu,
+        telemetry: &MotorRuntimeSnapshot,
+        imu: &ImuRuntimeSnapshot,
         motor: &impl MotorOutput,
         footpads: (AdcVoltage, AdcVoltage),
         system_time_ticks: TimestampTicks,
         elapsed: vescpkg_rs::prelude::VescSeconds,
-    ) -> bool {
+    ) -> (bool, Option<HapticAudioCommand>) {
         self.frequency_trackers.main.update(elapsed);
         // Keep the ARM refresh phases in separate frames so LTO cannot merge
         // their independent stack use inside VESC's fixed thread working area.
         self.refresh_config_runtime_state();
         self.refresh_motor_runtime_state_elapsed(telemetry, elapsed);
-        self.refresh_haptic_runtime_state(system_time_ticks);
+        let foc_audio = self.refresh_haptic_runtime_state(system_time_ticks);
         self.alert_tracker.update(
-            telemetry.firmware_fault(),
+            telemetry.firmware_fault,
             system_time_ticks,
             self.serialized_config.persistent_fatal_error(),
         );
         self.check_imu_timeout(motor, system_time_ticks);
         self.refresh_footpad_runtime_state(footpads.0, footpads.1);
         let restore_flywheel_config =
-            self.refresh_konami_runtime_state(imu.pitch(), system_time_ticks);
+            self.refresh_konami_runtime_state(imu.pitch, system_time_ticks);
         self.refresh_charging_runtime_state(system_time_ticks);
         self.refresh_bms_runtime_state(system_time_ticks);
-        self.refresh_imu_runtime_state_elapsed(imu, system_time_ticks, elapsed)
-            || restore_flywheel_config
+        let imu_restore = self.refresh_imu_runtime_state_elapsed(imu, system_time_ticks, elapsed);
+        (imu_restore || restore_flywheel_config, foc_audio)
     }
 
     fn refresh_konami_runtime_state(
@@ -1116,7 +1143,10 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
-    fn refresh_haptic_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
+    fn refresh_haptic_runtime_state(
+        &mut self,
+        system_time_ticks: TimestampTicks,
+    ) -> Option<HapticAudioCommand> {
         let config = &self.serialized_config;
         let payloads = &self.all_data_payloads;
         let ride_state = payloads.ride_state();
@@ -1143,7 +1173,7 @@ impl FloatOutBoyPackageState {
             &mut self.motor_control,
             system_time_ticks,
             self.frequency_trackers.imu.filter_frequency(),
-        );
+        )
     }
 
     /// Handle one decoded app-data command after refreshing live telemetry fields.
@@ -1346,25 +1376,28 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
+    pub(in crate::package) const fn motor_config_initialized_for_test(&self) -> bool {
+        self.motor_config.initialized
+    }
+
+    #[cfg(test)]
     pub(crate) fn refresh_motor_runtime_state(&mut self, telemetry: &impl MotorTelemetry) {
+        if !self.motor_config.initialized {
+            self.refresh_motor_config_runtime_state(telemetry);
+        }
+        let snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
         self.refresh_motor_runtime_state_elapsed(
-            telemetry,
+            &snapshot,
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
         );
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
-    pub(crate) fn refresh_motor_runtime_state_elapsed(
+    pub(in crate::package) fn refresh_motor_runtime_state_elapsed(
         &mut self,
-        telemetry: &impl MotorTelemetry,
+        telemetry: &MotorRuntimeSnapshot,
         elapsed: vescpkg_rs::prelude::VescSeconds,
     ) {
-        #[cfg(test)]
-        {
-            if !self.motor_config.initialized {
-                self.refresh_motor_config_runtime_state(telemetry);
-            }
-        }
         motor_runtime::refresh(self, telemetry, elapsed);
     }
 
@@ -1383,8 +1416,9 @@ impl FloatOutBoyPackageState {
         imu: &impl Imu,
         system_time_ticks: TimestampTicks,
     ) -> bool {
+        let snapshot = imu_runtime::ImuRuntimeSnapshot::sample(imu);
         self.refresh_imu_runtime_state_elapsed(
-            imu,
+            &snapshot,
             system_time_ticks,
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
         )
@@ -1393,7 +1427,7 @@ impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn refresh_imu_runtime_state_elapsed(
         &mut self,
-        imu: &impl Imu,
+        imu: &ImuRuntimeSnapshot,
         system_time_ticks: TimestampTicks,
         elapsed: vescpkg_rs::prelude::VescSeconds,
     ) -> bool {

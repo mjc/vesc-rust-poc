@@ -356,20 +356,39 @@ fn evaluate_ready_engagement(
     ready_engage || ready_darkride || ready_push_start
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::package) struct ImuRuntimeSnapshot {
+    pub(super) is_ready: bool,
+    pub(super) pitch: AngleRadians,
+    pub(super) roll: AngleRadians,
+    pub(super) yaw: AngleRadians,
+}
+
+impl ImuRuntimeSnapshot {
+    pub(in crate::package) fn sample(imu: &impl Imu) -> Self {
+        Self {
+            is_ready: imu.is_ready(),
+            pitch: imu.pitch(),
+            roll: imu.roll(),
+            yaw: imu.yaw(),
+        }
+    }
+}
+
 fn read_phase_attitude(
     state: &FloatOutBoyPackageState,
     mode: FloatOutBoyMode,
-    imu: &impl Imu,
+    imu: &ImuRuntimeSnapshot,
 ) -> (AngleRadians, AngleRadians) {
     if mode == FloatOutBoyMode::Flywheel {
         let (pitch, roll) = state.flywheel_attitude(
             mode,
-            AngleDegrees::from(imu.pitch()),
-            AngleDegrees::from(imu.roll()),
+            AngleDegrees::from(imu.pitch),
+            AngleDegrees::from(imu.roll),
         );
         (AngleRadians::from(pitch), AngleRadians::from(roll))
     } else {
-        (imu.pitch(), imu.roll())
+        (imu.pitch, imu.roll)
     }
 }
 
@@ -414,13 +433,13 @@ struct PhaseInputs {
 
 fn prepare_phase_inputs(
     state: &mut FloatOutBoyPackageState,
-    imu: &impl Imu,
+    imu: &ImuRuntimeSnapshot,
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
 ) -> PhaseInputs {
     let mut ride_state = state.all_data_payloads.ride_state();
     let startup_became_ready =
-        ride_state.run_state() == FloatOutBoyRunState::Startup && imu.is_ready();
+        ride_state.run_state() == FloatOutBoyRunState::Startup && imu.is_ready;
     let run_state = if startup_became_ready {
         FloatOutBoyRunState::Ready
     } else {
@@ -444,7 +463,7 @@ fn prepare_phase_inputs(
     let pitch_abs = AngleDegrees::from(imu_pitch).abs();
     let roll_abs = AngleDegrees::from(imu_roll).abs();
     state.ride_modifiers.aggregate_yaw(
-        AngleDegrees::from(imu.yaw()),
+        AngleDegrees::from(imu.yaw),
         elapsed,
         state.frequency_trackers.main.filter_frequency(),
     );
@@ -488,7 +507,7 @@ fn prepare_phase_inputs(
 
 fn evaluate_transition_phase(
     state: &mut FloatOutBoyPackageState,
-    imu: &impl Imu,
+    imu: &ImuRuntimeSnapshot,
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
 ) -> TransitionPhase {
@@ -1075,7 +1094,7 @@ fn advance_running_control(
 /// `third_party/float-out-boy/src/main.c:833-838`, and `third_party/float-out-boy/src/main.c:957-1067`.
 pub(super) fn refresh(
     state: &mut FloatOutBoyPackageState,
-    imu: &impl Imu,
+    imu: &ImuRuntimeSnapshot,
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
 ) -> bool {

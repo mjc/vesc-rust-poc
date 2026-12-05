@@ -7,12 +7,13 @@ use super::state::FloatOutBoyPackageState;
 use super::state::snapshot_motor_config;
 use core::time::Duration;
 use vescpkg_rs::FixedRateLoopTiming;
+use vescpkg_rs::Imu;
 use vescpkg_rs::ThreadWorkingAreaSize;
 use vescpkg_rs::prelude::{
     AdcVoltage, OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::{AnalogPin, DigitalPin};
-use vescpkg_rs::{FirmwareThreads, Imu, MotorOutput, MotorTelemetry};
+use vescpkg_rs::{FirmwareThreads, MotorOutput, MotorTelemetry};
 
 // C map: `LEDS_REFRESH_RATE` is `30` at `third_party/float-out-boy/src/leds.h:26`;
 // `aux_thd` sleeps `1e6 / LEDS_REFRESH_RATE` at `third_party/float-out-boy/src/main.c:1155`.
@@ -75,12 +76,13 @@ pub(crate) struct FloatOutBoyMainThreadTick {
 struct FloatOutBoyMainThreadPrepare {
     alert_level: Option<crate::beeper::FloatOutBoyBeeperLevel>,
     restore_flywheel_config: bool,
+    foc_audio: Option<super::state::FloatOutBoyHapticAudioCommand>,
 }
 
 fn prepare_float_out_boy_main_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
+    telemetry: &super::state::MotorRuntimeSnapshot,
+    imu: &super::state::ImuRuntimeSnapshot,
     motor: &impl MotorOutput,
     footpads: (AdcVoltage, AdcVoltage),
     system_time_ticks: TimestampTicks,
@@ -92,7 +94,7 @@ fn prepare_float_out_boy_main_thread_tick(
     // C calls `beeper_update` before its state switch at
     // `third_party/float-out-boy/src/main.c:776-824`.
     let alert_level = state.tick_beeper_at(system_time_ticks);
-    let restore_flywheel_config = state.refresh_main_loop_runtime_state_elapsed(
+    let (restore_flywheel_config, foc_audio) = state.refresh_main_loop_runtime_state_elapsed(
         telemetry,
         imu,
         motor,
@@ -103,6 +105,7 @@ fn prepare_float_out_boy_main_thread_tick(
     FloatOutBoyMainThreadPrepare {
         alert_level,
         restore_flywheel_config,
+        foc_audio,
     }
 }
 
@@ -141,15 +144,23 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
             u16::try_from(FloatOutBoyPackageState::configured_loop_time_us()).unwrap_or(u16::MAX),
         ) / 1_000_000.0,
     );
+    if !state.motor_config_initialized_for_test() {
+        state.refresh_motor_config_runtime_state(telemetry);
+    }
+    let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
+    let imu_snapshot = super::state::ImuRuntimeSnapshot::sample(imu);
     let prepared = prepare_float_out_boy_main_thread_tick(
         state,
-        telemetry,
-        imu,
+        &telemetry_snapshot,
+        &imu_snapshot,
         motor,
         (footpad_adc1, footpad_adc2),
         system_time_ticks,
         elapsed,
     );
+    if let Some(command) = prepared.foc_audio {
+        command.apply(vescpkg_rs::FocAudio);
+    }
     if prepared.restore_flywheel_config {
         let loaded =
             vescpkg_rs::test_support::with_firmware_effects(super::state::load_persisted_config);
@@ -238,22 +249,20 @@ pub fn start_float_out_boy_runtime_threads(
 }
 
 enum MainThreadTickOutcome {
-    Finished(FloatOutBoyMainThreadTick),
+    Finished(
+        FloatOutBoyMainThreadTick,
+        Option<super::state::FloatOutBoyHapticAudioCommand>,
+    ),
     Pending {
         system_time_ticks: TimestampTicks,
         prepared: FloatOutBoyMainThreadPrepare,
     },
 }
 
-struct MainThreadStateTickInputs<
-    'a,
-    T: MotorTelemetry + ?Sized,
-    I: Imu + ?Sized,
-    M: MotorOutput + ?Sized,
-> {
+struct MainThreadStateTickInputs<'a, M: MotorOutput + ?Sized> {
     input: super::state::ControllerInputSnapshot,
-    telemetry: &'a T,
-    imu: &'a I,
+    telemetry: &'a super::state::MotorRuntimeSnapshot,
+    imu: &'a super::state::ImuRuntimeSnapshot,
     motor: &'a M,
     footpads: (AdcVoltage, AdcVoltage),
     elapsed: VescSeconds,
@@ -261,7 +270,7 @@ struct MainThreadStateTickInputs<
 
 fn prepare_main_thread_state_tick(
     state: &mut FloatOutBoyPackageState,
-    inputs: &MainThreadStateTickInputs<'_, impl MotorTelemetry, impl Imu, impl MotorOutput>,
+    inputs: &MainThreadStateTickInputs<'_, impl MotorOutput>,
     now: impl FnOnce() -> TimestampTicks,
     input_elapsed: impl FnOnce() -> VescSeconds,
 ) -> MainThreadTickOutcome {
@@ -281,7 +290,10 @@ fn prepare_main_thread_state_tick(
     if !prepared.restore_flywheel_config
         && !state.deferred_config_persistence_ready(system_time_ticks)
     {
-        MainThreadTickOutcome::Finished(finish_float_out_boy_main_thread_tick(state, prepared))
+        MainThreadTickOutcome::Finished(
+            finish_float_out_boy_main_thread_tick(state, prepared),
+            prepared.foc_audio,
+        )
     } else {
         MainThreadTickOutcome::Pending {
             system_time_ticks,
@@ -383,13 +395,16 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                         firmware_inputs,
                         || firmware.clock().timer_now(),
                     );
+                    let telemetry_snapshot =
+                        super::state::snapshot_motor_runtime(firmware.telemetry());
+                    let imu_snapshot = super::state::ImuRuntimeSnapshot::sample(firmware.imu());
                     let tick_or_pending = ctx.with_state_mut(|state| {
                         prepare_main_thread_state_tick(
                             state,
                             &MainThreadStateTickInputs {
                                 input,
-                                telemetry: firmware.telemetry(),
-                                imu: firmware.imu(),
+                                telemetry: &telemetry_snapshot,
+                                imu: &imu_snapshot,
                                 motor: firmware.motor(),
                                 footpads: (footpad_voltage1, footpad_voltage2),
                                 elapsed,
@@ -400,11 +415,19 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                     });
 
                     match tick_or_pending {
-                        Some(MainThreadTickOutcome::Finished(tick)) => Some(tick),
+                        Some(MainThreadTickOutcome::Finished(tick, foc_audio)) => {
+                            if let Some(command) = foc_audio {
+                                command.apply(firmware.audio());
+                            }
+                            Some(tick)
+                        }
                         Some(MainThreadTickOutcome::Pending {
                             system_time_ticks,
                             prepared,
                         }) => {
+                            if let Some(command) = prepared.foc_audio {
+                                command.apply(firmware.audio());
+                            }
                             finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
                         }
                         None => None,

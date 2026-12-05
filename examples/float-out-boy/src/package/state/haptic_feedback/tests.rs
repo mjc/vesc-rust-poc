@@ -22,14 +22,16 @@ fn duty_pushback_starts_the_scaled_warning_tone_like_float_out_boy() {
     let mut haptic = HapticFeedbackState::new();
     let mut motor_control = vescpkg_rs::MotorControl::new();
 
-    update_haptic_feedback(
+    if let Some(command) = update_haptic_feedback(
         &mut haptic,
         FloatOutBoyConfigImage::defaults().haptic(),
         duty_input(),
         &mut motor_control,
         TimestampTicks::from_ticks(0),
         SampleRate::from_hertz(832.0),
-    );
+    ) {
+        command.apply(firmware.audio());
+    }
 
     assert_eq!(firmware.foc_tone_command_count(), 1);
     assert_f32_eq!(
@@ -90,14 +92,16 @@ fn warning_pattern_stops_on_the_odd_beat_and_restarts_on_the_next_even_beat() {
     let mut haptic = HapticFeedbackState::new();
     let mut motor_control = vescpkg_rs::MotorControl::new();
     for tick in [0, TONE_LENGTH_TICKS, TONE_LENGTH_TICKS * 2] {
-        update_haptic_feedback(
+        if let Some(command) = update_haptic_feedback(
             &mut haptic,
             config.haptic(),
             duty_input(),
             &mut motor_control,
             TimestampTicks::from_ticks(tick),
             SampleRate::from_hertz(832.0),
-        );
+        ) {
+            command.apply(firmware.audio());
+        }
     }
 
     assert_eq!(firmware.foc_tone_command_count(), 3);
@@ -134,14 +138,16 @@ fn fatal_alert_uses_the_error_tone_before_pushback_selection() {
     let mut input = duty_input();
     input.fatal_error = true;
 
-    update_haptic_feedback(
+    if let Some(command) = update_haptic_feedback(
         &mut haptic,
         FloatOutBoyConfigImage::defaults().haptic(),
         input,
         &mut motor_control,
         TimestampTicks::from_ticks(0),
         SampleRate::from_hertz(832.0),
-    );
+    ) {
+        command.apply(firmware.audio());
+    }
 
     assert_f32_eq!(
         firmware
@@ -158,24 +164,28 @@ fn handtest_stops_an_active_haptic_tone() {
     let config = FloatOutBoyConfigImage::defaults();
     let mut haptic = HapticFeedbackState::new();
     let mut motor_control = vescpkg_rs::MotorControl::new();
-    update_haptic_feedback(
+    if let Some(command) = update_haptic_feedback(
         &mut haptic,
         config.haptic(),
         duty_input(),
         &mut motor_control,
         TimestampTicks::from_ticks(0),
         SampleRate::from_hertz(832.0),
-    );
+    ) {
+        command.apply(firmware.audio());
+    }
     let mut handtest = duty_input();
     handtest.mode = FloatOutBoyMode::HandTest;
-    update_haptic_feedback(
+    if let Some(command) = update_haptic_feedback(
         &mut haptic,
         config.haptic(),
         handtest,
         &mut motor_control,
         TimestampTicks::from_ticks(1),
         SampleRate::from_hertz(832.0),
-    );
+    ) {
+        command.apply(firmware.audio());
+    }
 
     assert_eq!(firmware.foc_tone_command_count(), 2);
     assert_f32_eq!(
@@ -198,14 +208,16 @@ fn configured_current_saturation_starts_the_continuous_warning() {
     input.setpoint_adjustment = FloatOutBoySetpointAdjustment::None;
     input.current_saturation = Ratio::from_ratio_const(0.81);
 
-    update_haptic_feedback(
+    if let Some(command) = update_haptic_feedback(
         &mut haptic,
         config.haptic(),
         input,
         &mut motor_control,
         TimestampTicks::from_ticks(0),
         SampleRate::from_hertz(832.0),
-    );
+    ) {
+        command.apply(firmware.audio());
+    }
 
     assert_eq!(firmware.foc_tone_command_count(), 1);
 }

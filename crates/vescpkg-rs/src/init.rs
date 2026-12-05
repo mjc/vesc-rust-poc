@@ -1377,7 +1377,11 @@ mod tests {
     impl crate::ImuReadHandler for TestPackageImuRead {
         type State = TestImuState;
 
-        fn read(_state: &mut Self::State, _sample: crate::ImuReadSample) {}
+        fn read(
+            _context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            _sample: crate::ImuReadSample,
+        ) {
+        }
     }
 
     unsafe impl crate::__macro_support::PackageImuReadCallback for TestPackageImuRead {
@@ -1389,7 +1393,11 @@ mod tests {
     impl crate::ImuReadHandler for WrongPackageImuRead {
         type State = WrongImuState;
 
-        fn read(_state: &mut Self::State, _sample: crate::ImuReadSample) {}
+        fn read(
+            _context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            _sample: crate::ImuReadSample,
+        ) {
+        }
     }
 
     unsafe impl crate::__macro_support::PackageImuReadCallback for WrongPackageImuRead {
@@ -2346,11 +2354,19 @@ mod tests {
         }
         impl crate::ImuReadHandler for ImuA {
             type State = StateA;
-            fn read(_: &mut Self::State, _: crate::ImuReadSample) {}
+            fn read(
+                _: &mut crate::StatefulCallbackContext<'_, Self::State>,
+                _: crate::ImuReadSample,
+            ) {
+            }
         }
         impl crate::ImuReadHandler for ImuB {
             type State = StateB;
-            fn read(_: &mut Self::State, _: crate::ImuReadSample) {}
+            fn read(
+                _: &mut crate::StatefulCallbackContext<'_, Self::State>,
+                _: crate::ImuReadSample,
+            ) {
+            }
         }
         impl crate::StatefulCustomConfigCallback<1> for ConfigA {
             type State = StateA;

@@ -450,11 +450,11 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
 fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
     let firmware = FirmwareTest::new()
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
-    let telemetry = firmware.telemetry();
+    let telemetry = super::motor_runtime::snapshot_motor_runtime(firmware.telemetry());
     let mut state_500hz = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state_500hz.reconfigure_active_config();
     state_500hz.refresh_motor_runtime_state_elapsed(
-        telemetry,
+        &telemetry,
         crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
     );
 
@@ -466,7 +466,7 @@ fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
         .recalibrate(SampleRate::from_hertz(250.0), TimestampTicks::from_ticks(0));
     state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(10_001));
     state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(20_002));
-    state_250hz.refresh_motor_runtime_state_elapsed(telemetry, VescSeconds::from_seconds(0.004));
+    state_250hz.refresh_motor_runtime_state_elapsed(&telemetry, VescSeconds::from_seconds(0.004));
 
     assert!(
         state_250hz

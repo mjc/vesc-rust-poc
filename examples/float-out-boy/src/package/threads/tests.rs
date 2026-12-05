@@ -45,12 +45,14 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
     firmware.set_clock_ticks(committed_at.as_ticks());
     state.initialize_imu_timeout(committed_at);
 
+    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
+    let imu_snapshot = crate::package::state::ImuRuntimeSnapshot::sample(firmware.imu());
     super::prepare_main_thread_state_tick(
         &mut state,
         &super::MainThreadStateTickInputs {
             input,
-            telemetry: firmware.telemetry(),
-            imu: firmware.imu(),
+            telemetry: &telemetry_snapshot,
+            imu: &imu_snapshot,
             motor: firmware.motor(),
             footpads: (
                 AdcVoltage::new(Voltage::ZERO),
@@ -184,6 +186,68 @@ fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio()
         TimestampTicks::from_ticks(0),
     );
 
+    assert_eq!(firmware.foc_tone_command_count(), 1);
+    assert_f32_eq!(
+        firmware
+            .commanded_foc_tone_frequency()
+            .frequency()
+            .as_hertz(),
+        495.0
+    );
+}
+
+#[test]
+fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
+    let firmware = FirmwareTest::new().with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
+        VehicleSpeed::new(Speed::ZERO),
+        TotalMotorCurrent::new(Current::ZERO),
+        InputCurrent::new(Current::ZERO),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.81)),
+    );
+    firmware.set_imu_ready(true);
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    )
+    .with_ride_state(FloatOutBoyRideState::new(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::PushbackDuty,
+        FloatOutBoyStopCondition::None,
+    ));
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    let input = crate::package::state::ControllerInputSnapshot::sample(
+        crate::package::state::ControllerInputSource::Disabled,
+        firmware.inputs(),
+        || firmware.clock().timer_now(),
+    );
+    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
+    let imu_snapshot = crate::package::state::ImuRuntimeSnapshot::sample(firmware.imu());
+
+    let outcome = super::prepare_main_thread_state_tick(
+        &mut state,
+        &super::MainThreadStateTickInputs {
+            input,
+            telemetry: &telemetry_snapshot,
+            imu: &imu_snapshot,
+            motor: firmware.motor(),
+            footpads: (
+                AdcVoltage::new(Voltage::from_volts(2.5)),
+                AdcVoltage::new(Voltage::from_volts(2.5)),
+            ),
+            elapsed: VescSeconds::from_seconds(0.002),
+        },
+        || firmware.clock().now(),
+        || firmware.clock().timer_elapsed_since(input.sampled_at),
+    );
+
+    assert_eq!(firmware.foc_tone_command_count(), 0);
+    let super::MainThreadTickOutcome::Finished(_, Some(command)) = outcome else {
+        panic!("expected finished tick with deferred haptic audio command");
+    };
+    command.apply(firmware.audio());
     assert_eq!(firmware.foc_tone_command_count(), 1);
     assert_f32_eq!(
         firmware

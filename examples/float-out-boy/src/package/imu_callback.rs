@@ -1,21 +1,53 @@
 use super::FloatOutBoyPackageState;
-use vescpkg_rs::{Imu, ImuReadSample};
+use vescpkg_rs::prelude::AngleRadians;
+use vescpkg_rs::{Imu, ImuReadSample, TimerInstant};
 
 struct FloatOutBoyImuRead;
+
+struct ImuCallbackInputs {
+    imu_ready: bool,
+    timer_now: TimerInstant,
+    pitch: AngleRadians,
+    roll: AngleRadians,
+}
+
+impl ImuCallbackInputs {
+    fn sample(imu: &impl Imu, clock: vescpkg_rs::FirmwareClock) -> Self {
+        Self {
+            imu_ready: imu.is_ready(),
+            timer_now: clock.timer_now(),
+            pitch: imu.pitch(),
+            roll: imu.roll(),
+        }
+    }
+}
 
 impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
     type State = FloatOutBoyPackageState;
 
-    fn read(state: &mut Self::State, sample: ImuReadSample) {
-        let firmware = vescpkg_rs::Firmware::new();
-        let imu = firmware.imu();
+    fn read(
+        context: &mut vescpkg_rs::StatefulCallbackContext<'_, Self::State>,
+        sample: ImuReadSample,
+    ) {
+        let firmware = context.firmware();
         let clock = firmware.clock();
-        state.update_imu_latency(
-            imu.is_ready(),
-            clock.timer_now(),
-            sample.period().duration(),
-        );
-        state.handle_imu_control_sample(sample, imu, firmware.motor(), clock.now());
+        let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
+        let motor = firmware.motor();
+        context.with_state(|state| {
+            let now = clock.now();
+            state.update_imu_latency(
+                inputs.imu_ready,
+                inputs.timer_now,
+                sample.period().duration(),
+            );
+            state.handle_imu_control_sample_with_inputs(
+                sample,
+                inputs.pitch,
+                inputs.roll,
+                motor,
+                now,
+            );
+        });
     }
 }
 
@@ -26,7 +58,21 @@ pub(super) fn float_out_boy_imu_callback_with_state(
     state: &mut FloatOutBoyPackageState,
     sample: ImuReadSample,
 ) {
-    <FloatOutBoyImuRead as vescpkg_rs::ImuReadHandler>::read(state, sample);
+    let firmware = vescpkg_rs::Firmware::new();
+    let clock = firmware.clock();
+    let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
+    state.update_imu_latency(
+        inputs.imu_ready,
+        inputs.timer_now,
+        sample.period().duration(),
+    );
+    state.handle_imu_control_sample_with_inputs(
+        sample,
+        inputs.pitch,
+        inputs.roll,
+        firmware.motor(),
+        clock.now(),
+    );
 }
 
 /// Register Float Out Boy's concrete IMU read handler.

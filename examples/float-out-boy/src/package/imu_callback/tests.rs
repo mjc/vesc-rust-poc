@@ -60,10 +60,16 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(telemetry.telemetry());
 
-    <super::FloatOutBoyImuRead as vescpkg_rs::ImuReadHandler>::read(
-        &mut state,
-        pitch_rate_imu_sample(),
+    let installed =
+        super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
+    assert!(installed.is_some());
+    assert_eq!(
+        vescpkg_rs::test_support::invoke_stateful_imu_read_handler_with_phase_count::<
+            super::FloatOutBoyImuRead,
+        >(pitch_rate_imu_sample()),
+        Some(1)
     );
+    drop(installed);
     assert_eq!(telemetry.current_command_count(), 1);
     assert!(!telemetry.commanded_current().current().is_zero());
 
