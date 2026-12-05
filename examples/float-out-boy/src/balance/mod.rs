@@ -13,11 +13,12 @@ mod pid;
 mod step;
 
 pub(crate) use loop_io::{LoopConfig, LoopInput, LoopState};
-pub(crate) use pid::pitch_rate;
+pub(crate) use pid::{bounded_sin_cos, pitch_rate};
+pub(crate) use step::TrailBalanceStepInput;
 /// Reusable axis-weighted Mahony state; Float Out Boy owns its gains and confidence policy.
 pub(crate) use vescpkg_rs::AxisMahony as BalanceFilter;
 
-fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
+pub(crate) fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
     vescpkg_rs::ema_alpha_elapsed(
         vescpkg_rs::prelude::Frequency::from_hertz(cutoff_hertz),
         elapsed,

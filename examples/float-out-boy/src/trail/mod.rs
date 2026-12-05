@@ -6,6 +6,7 @@ pub mod config;
 pub mod experiments_ahrs;
 pub mod experiments_imu;
 pub mod experiments_online_id;
+pub mod gains;
 pub mod observer;
 pub mod setpoint;
 pub mod shadow;
@@ -13,10 +14,12 @@ pub mod telemetry;
 pub mod turn;
 
 pub use allocator::{
-    AllocatorInput, AllocatorOutput, HardwareHeadroomInput, TrailCurrentAllocator,
-    clamp_post_ema_motor_current,
+    AllocatorInput, AllocatorOutput, BoundedAllocatorInput, HardwareHeadroomInput,
+    PrecomputedMotorBounds, TrailCurrentAllocator, clamp_post_ema_motor_current,
+    precompute_motor_bounds,
 };
 pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
+pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
 pub use turn::{TrailTurnState, TurnInput, TurnOutput};
 
 pub use config::{

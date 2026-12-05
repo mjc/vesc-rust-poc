@@ -268,6 +268,7 @@ impl RideModifierState {
         )
     }
 
+    #[cfg(test)]
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn advance_elapsed(
         &mut self,
@@ -275,7 +276,18 @@ impl RideModifierState {
         input: RideModifierInput,
         elapsed: VescSeconds,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
-        self.advance_modifiers(config, input, elapsed);
+        self.advance_elapsed_with_trail_suppression(config, input, elapsed, false)
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn advance_elapsed_with_trail_suppression(
+        &mut self,
+        config: &FloatOutBoyConfigImage,
+        input: RideModifierInput,
+        elapsed: VescSeconds,
+        suppress_brake_and_turn: bool,
+    ) -> FloatOutBoyRealtimeRuntimeSetpoints {
+        self.advance_modifiers(config, input, elapsed, suppress_brake_and_turn);
         self.applied_setpoints(input.base_setpoint, input.remote_setpoint)
     }
 
@@ -284,6 +296,7 @@ impl RideModifierState {
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
         elapsed: VescSeconds,
+        suppress_brake_and_turn: bool,
     ) {
         let Some(frequency) = elapsed.as_sample_rate() else {
             if input.wheelslip == FloatOutBoyWheelSlipState::Detected {
@@ -299,10 +312,17 @@ impl RideModifierState {
 
         let motor = ModifierMotorState::from_input(input);
         self.update_nose(config, input.motor_erpm, elapsed);
-        self.update_turn(balance, motor, elapsed);
+        if suppress_brake_and_turn {
+            self.turn.angle.wind_down();
+            self.brake.wind_down();
+        } else {
+            self.update_turn(balance, motor, elapsed);
+        }
         self.update_torque(balance, input.filtered_torque, motor, elapsed);
         self.update_atr(balance, input, motor, elapsed, frequency);
-        self.update_brake(balance, input, motor, elapsed);
+        if !suppress_brake_and_turn {
+            self.update_brake(balance, input, motor, elapsed);
+        }
     }
 
     fn wind_down_for_wheelslip(&mut self) {

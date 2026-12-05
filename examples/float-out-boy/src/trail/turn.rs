@@ -120,9 +120,8 @@ impl TrailTurnState {
 
         // Compute soft-guarded `c_roll` strictly finite even approaching 90 deg roll;
         // rely on `c_yaw` primarily because centrifugal vector alignment washes out AHRS roll.
-        let _c_roll_guard = (vescpkg_rs::sin(input.roll_rad).abs()
-            / vescpkg_rs::cos(input.roll_rad).abs().max(0.1))
-        .min(c_max);
+        let (roll_sin, roll_cos) = crate::balance::bounded_sin_cos(input.roll_rad);
+        let _c_roll_guard = (roll_sin.abs() / roll_cos.abs().max(0.1)).min(c_max);
 
         let conf_target = if input.wheelslip {
             0.0

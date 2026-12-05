@@ -268,6 +268,16 @@ pub struct FloatOutBoyPackageState {
     trail_observer_output: crate::trail::ObserverOutput,
     trail_setpoint: crate::trail::TrailLoadSetpointState,
     trail_setpoint_output: crate::trail::SetpointOutput,
+    trail_brake: crate::trail::TrailBrakeState,
+    trail_brake_output: crate::trail::BrakeOutput,
+    trail_turn: crate::trail::TrailTurnState,
+    trail_turn_output: crate::trail::TurnOutput,
+    trail_gains: crate::trail::TrailGainScheduler,
+    trail_gains_output: crate::trail::GainScheduleOutput,
+    trail_allocator: crate::trail::TrailCurrentAllocator,
+    trail_allocator_output: crate::trail::AllocatorOutput,
+    trail_bounds: crate::trail::PrecomputedMotorBounds,
+    trail_i_fb_filtered_a: f32,
     trail_shadow: crate::trail::ShadowEvalState,
     trail_shadow_output: crate::trail::ShadowEvalOutput,
     trail_imu_fast_latch: crate::trail::TrailImuFastLatch,
@@ -355,6 +365,16 @@ impl FloatOutBoyPackageState {
             trail_observer_output: crate::trail::ObserverOutput::default(),
             trail_setpoint: crate::trail::TrailLoadSetpointState::new(),
             trail_setpoint_output: crate::trail::SetpointOutput::default(),
+            trail_brake: crate::trail::TrailBrakeState::new(),
+            trail_brake_output: crate::trail::BrakeOutput::default(),
+            trail_turn: crate::trail::TrailTurnState::new(),
+            trail_turn_output: crate::trail::TurnOutput::default(),
+            trail_gains: crate::trail::TrailGainScheduler::new(),
+            trail_gains_output: crate::trail::GainScheduleOutput::default(),
+            trail_allocator: crate::trail::TrailCurrentAllocator::new(),
+            trail_allocator_output: crate::trail::AllocatorOutput::default(),
+            trail_bounds: crate::trail::PrecomputedMotorBounds::default(),
+            trail_i_fb_filtered_a: 0.0,
             trail_shadow: crate::trail::ShadowEvalState::new(),
             trail_shadow_output: crate::trail::ShadowEvalOutput::default(),
             trail_imu_fast_latch: crate::trail::TrailImuFastLatch::new(),
@@ -751,36 +771,18 @@ impl FloatOutBoyPackageState {
 
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             let angular_rate = sample.angular_rate();
-            let setpoints = self.all_data_payloads.setpoints();
-            let darkride = ride_state.darkride();
+            let pitch_rate = ride_state.darkride().apply_sign(crate::balance::pitch_rate(
+                imu_roll,
+                angular_rate.pitch(),
+                angular_rate.yaw(),
+            ));
             let elapsed = sample.period().duration();
-            let output = self.balance_loop.advance_balance_loop_elapsed(
-                self.runtime_balance_loop_config(),
-                LoopInput {
-                    setpoint: setpoints.board(),
-                    brake_tilt_setpoint: setpoints.brake_tilt(),
-                    balance_pitch: AngleDegrees::from(balance_pitch),
-                    raw_pitch: pitch,
-                    pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
-                        imu_roll,
-                        angular_rate.pitch(),
-                        angular_rate.yaw(),
-                    )),
-                    motor_erpm: self.all_data_payloads.electrical_speed(),
-                    motor_current: self.all_data_payloads.motor_current(),
-                    motor_current_limits: self.motor_config.motor_current_limits,
-                    mode: ride_state.mode(),
-                    motor_torque_constant: self.motor_torque_constant(),
-                },
-                elapsed,
-            );
-            self.balance_loop = output.state;
-            let requested_current = if self.traction_control {
-                self.balance_loop.balance_current = MotorCurrent::ZERO;
-                MotorCurrent::ZERO
+            let bp = AngleDegrees::from(balance_pitch);
+            let requested_current = if self.trail_config.mode == crate::trail::TrailMode::TrailFeel
+            {
+                self.run_trail_feel_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             } else {
-                self.balance_loop
-                    .smooth_current(darkride.apply_sign(output.target_current), elapsed)
+                self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             };
             self.request_motor_current(requested_current);
         }
@@ -795,6 +797,216 @@ impl FloatOutBoyPackageState {
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
         self.sample_data_recorder(now);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn run_legacy_imu_control_step(
+        &mut self,
+        ride_state: crate::protocol::FloatOutBoyRideState,
+        balance_pitch: AngleDegrees,
+        raw_pitch: AngleDegrees,
+        pitch_rate: vescpkg_rs::prelude::AngularVelocity,
+        elapsed: VescSeconds,
+    ) -> MotorCurrent {
+        let setpoints = self.all_data_payloads.setpoints();
+        let darkride = ride_state.darkride();
+        let output = self.balance_loop.advance_balance_loop_elapsed(
+            self.runtime_balance_loop_config(),
+            LoopInput {
+                setpoint: setpoints.board(),
+                brake_tilt_setpoint: setpoints.brake_tilt(),
+                balance_pitch,
+                raw_pitch,
+                pitch_rate,
+                motor_erpm: self.all_data_payloads.electrical_speed(),
+                motor_current: self.all_data_payloads.motor_current(),
+                motor_current_limits: self.motor_config.motor_current_limits,
+                mode: ride_state.mode(),
+                motor_torque_constant: self.motor_torque_constant(),
+            },
+            elapsed,
+        );
+        self.balance_loop = output.state;
+        if self.traction_control {
+            self.balance_loop.balance_current = MotorCurrent::ZERO;
+            MotorCurrent::ZERO
+        } else {
+            self.balance_loop
+                .smooth_current(darkride.apply_sign(output.target_current), elapsed)
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn run_trail_feel_imu_control_step(
+        &mut self,
+        ride_state: crate::protocol::FloatOutBoyRideState,
+        balance_pitch: AngleDegrees,
+        raw_pitch: AngleDegrees,
+        pitch_rate: vescpkg_rs::prelude::AngularVelocity,
+        elapsed: VescSeconds,
+    ) -> MotorCurrent {
+        let setpoints = self.all_data_payloads.setpoints();
+        let motor_torque_constant = self.motor_torque_constant();
+        let loop_input = LoopInput {
+            setpoint: setpoints.board(),
+            brake_tilt_setpoint: setpoints.brake_tilt(),
+            balance_pitch,
+            raw_pitch,
+            pitch_rate,
+            motor_erpm: self.all_data_payloads.electrical_speed(),
+            motor_current: self.all_data_payloads.motor_current(),
+            motor_current_limits: self.motor_config.motor_current_limits,
+            mode: ride_state.mode(),
+            motor_torque_constant,
+        };
+        let wheelslip = ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
+        let centering =
+            ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
+        let protection_active = wheelslip
+            || ride_state.setpoint_adjustment().is_pushback()
+            || centering
+            || ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
+            || self.motor_duty_raw.as_ratio().abs()
+                >= self.serialized_config.duty_pushback_threshold().as_ratio();
+        let ff_permitted_gate =
+            crate::trail::trail_control_eligibility(ride_state).is_eligible() && !protection_active;
+        let k_t = if self.trail_config.torque_constant_nm_per_a > 0.0 {
+            self.trail_config.torque_constant_nm_per_a
+        } else {
+            motor_torque_constant.as_newton_meters_per_amp()
+        };
+        let k_a_m_s2_per_a = k_t
+            / (self.trail_config.wheel_radius_m.max(0.05) * self.trail_config.mass_kg.max(20.0));
+        let loop_cfg = self.runtime_balance_loop_config();
+        let step_in = crate::balance::TrailBalanceStepInput {
+            elapsed,
+            darkride: ride_state.darkride(),
+            traction_control: self.traction_control,
+            ff_permitted_gate,
+            trail_config: &self.trail_config,
+            gains: self.trail_gains_output,
+            observer_valid: self.trail_observer_output.valid,
+            v_board_m_s: self.trail_observer_output.v_board_m_s,
+            r_slow_m_s2: self.trail_observer_output.r_slow_m_s2,
+            r_transient_m_s2: self.trail_observer_output.r_transient_m_s2,
+            s_v: self.trail_observer_output.s_v,
+            confidence: self.trail_observer_output.confidence,
+            k_a_m_s2_per_a,
+            ff_derate: self.trail_turn_output.ff_derate,
+            bounds: self.trail_bounds,
+        };
+        let (commanded_current, i_fb_granted_ride_a) =
+            self.balance_loop.advance_balance_loop_in_place_with_trail(
+                &loop_cfg,
+                &loop_input,
+                &step_in,
+                &mut self.trail_allocator,
+                &mut self.trail_allocator_output,
+            );
+        let alpha_25hz = crate::balance::ema_alpha(25.0, elapsed);
+        if self.traction_control {
+            self.trail_i_fb_filtered_a = 0.0;
+        } else {
+            self.trail_i_fb_filtered_a +=
+                alpha_25hz * (i_fb_granted_ride_a - self.trail_i_fb_filtered_a);
+        }
+        commanded_current
+    }
+
+    pub(super) fn trail_hardware_headroom_input(&self) -> crate::trail::HardwareHeadroomInput {
+        let cell_over_voltage = self
+            .bms
+            .faults()
+            .contains(vescpkg_rs::BmsFaults::CELL_OVER_VOLTAGE);
+        let v_hv_start_v = if cell_over_voltage {
+            0.0
+        } else {
+            imu_runtime::pack_voltage_threshold(
+                self.serialized_config.high_voltage_threshold(),
+                self.motor_config.battery_cell_count,
+            )
+            .as_volts()
+        };
+        let r_pack_ohm = if self.trail_online_id_output.r_pack_valid {
+            self.trail_online_id_output.r_pack_ohm
+        } else {
+            self.trail_config.r_pack_default_ohm
+        };
+        let foc_motor_r_ohm = if self.trail_online_id_output.r_s_valid {
+            self.trail_online_id_output.r_s_est_ohm
+        } else {
+            self.motor_config.foc_motor_r_ohm
+        };
+        crate::trail::HardwareHeadroomInput {
+            motor_current_max_a: self
+                .motor_config
+                .motor_current_limits
+                .positive()
+                .current()
+                .as_amps(),
+            motor_current_min_a: self
+                .motor_config
+                .motor_current_limits
+                .negative()
+                .current()
+                .as_amps(),
+            battery_drive_max_a: self
+                .motor_config
+                .battery_current_limits
+                .positive()
+                .current()
+                .as_amps(),
+            battery_regen_max_a: if cell_over_voltage {
+                0.0
+            } else {
+                self.motor_config
+                    .battery_current_limits
+                    .negative()
+                    .current()
+                    .as_amps()
+            },
+            i_batt_unfiltered_a: self.trail_motor_id_sample.i_batt_unfiltered_a,
+            v_bus_v: self
+                .all_data_payloads
+                .motor_battery_voltage()
+                .voltage()
+                .as_volts(),
+            v_hv_start_v,
+            r_pack_ohm,
+            duty_max_with_margin: self.motor_config.duty_max_with_margin.ratio().as_ratio(),
+            motor_duty_abs: self.motor_duty_raw.as_ratio().abs(),
+            mosfet_temp_c: self.mosfet_temperature.temperature().as_degrees_celsius(),
+            mosfet_temp_start_c: self
+                .motor_config
+                .mosfet_temperature_limit_start
+                .temperature()
+                .as_degrees_celsius(),
+            mosfet_temp_end_c: self
+                .motor_config
+                .mosfet_temperature_limit_end
+                .temperature()
+                .as_degrees_celsius(),
+            motor_temp_c: self.motor_temperature.temperature().as_degrees_celsius(),
+            motor_temp_start_c: self
+                .motor_config
+                .motor_temperature_limit_start
+                .temperature()
+                .as_degrees_celsius(),
+            motor_temp_end_c: self
+                .motor_config
+                .motor_temperature_limit_end
+                .temperature()
+                .as_degrees_celsius(),
+            omega_e_rad_s: self
+                .all_data_payloads
+                .electrical_speed()
+                .rpm()
+                .as_revolutions_per_minute()
+                * (core::f32::consts::TAU / 60.0),
+            foc_motor_r_ohm,
+            foc_flux_linkage_wb: self.motor_config.foc_motor_flux_linkage_wb,
+            foc_i_d_a: self.trail_motor_id_sample.foc_i_d_a.unwrap_or(0.0),
+        }
     }
 
     pub(crate) fn initialize_frequency_tracking(

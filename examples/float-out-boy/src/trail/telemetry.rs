@@ -6,8 +6,8 @@ use crate::protocol::{
     saturating_trunc_f32_to_i16,
 };
 use crate::trail::{
-    ImuExperimentsOutput, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput, TrailConfigV1,
-    TrailMode, trail_control_eligibility,
+    AllocatorOutput, ImuExperimentsOutput, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
+    TrailConfigV1, TrailMode, trail_control_eligibility,
 };
 use vesc_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CURVATURE_VALID, TRAIL_EXP_IMU_VALID,
@@ -21,7 +21,7 @@ use vesc_protocol::trail_telemetry::{
 };
 
 /// Compensation-stage diagnostic status reported alongside the observer output.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailControlCompensationSnapshot {
     /// Active applied `theta_load` offset in degrees.
     pub theta_load_active_deg: f32,
@@ -37,6 +37,50 @@ pub struct TrailControlCompensationSnapshot {
     pub i_cmd_shadow_a: f32,
     /// Additional `TRAIL_LIMIT_*` bits set by compensation/protection guards.
     pub limit_flags: u32,
+    /// Smoothed downhill brake demand in `[0.0, 1.0]`.
+    pub brake_demand: f32,
+    /// Applied downhill brake nose-up tilt in degrees.
+    pub theta_brake_deg: f32,
+    /// Normalized lateral carve acceleration `a_lat / g`.
+    pub a_lat_g: f32,
+    /// Carve confidence factor in `[0.0, 1.0]`.
+    pub turn_conf: f32,
+    /// Optional-feedforward carve derate fraction in `[0.0, 0.75]`.
+    pub ff_derate: f32,
+    /// Applied symmetric carve nose-up tilt in degrees.
+    pub theta_turn_deg: f32,
+    /// Smoothed proportional gain multiplier `m_p`.
+    pub m_p: f32,
+    /// Smoothed pitch-rate damping multiplier `m_r`.
+    pub m_r: f32,
+    /// Smoothed integral gain multiplier `m_i`.
+    pub m_i: f32,
+    /// Latest feedback-first allocator output and directional headrooms.
+    pub allocator: AllocatorOutput,
+}
+
+impl Default for TrailControlCompensationSnapshot {
+    fn default() -> Self {
+        Self {
+            theta_load_active_deg: 0.0,
+            theta_load_shadow_deg: 0.0,
+            setpoint_active_deg: 0.0,
+            setpoint_shadow_deg: 0.0,
+            i_cmd_active_a: 0.0,
+            i_cmd_shadow_a: 0.0,
+            limit_flags: 0,
+            brake_demand: 0.0,
+            theta_brake_deg: 0.0,
+            a_lat_g: 0.0,
+            turn_conf: 0.0,
+            ff_derate: 0.0,
+            theta_turn_deg: 0.0,
+            m_p: 1.0,
+            m_r: 1.0,
+            m_i: 1.0,
+            allocator: AllocatorOutput::default(),
+        }
+    }
 }
 
 /// Shadow Phase-1 experiment outputs folded into [`TrailControlTickSnapshot`].

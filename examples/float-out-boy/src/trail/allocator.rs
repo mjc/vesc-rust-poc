@@ -108,6 +108,93 @@ pub struct AllocatorInput {
     pub hw: HardwareHeadroomInput,
 }
 
+/// Compact hardware bounds & headroom snapshot precomputed at 500 Hz for the 620 Hz IMU loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrecomputedMotorBounds {
+    /// Minimum allowed motor-frame current (`A <= 0`).
+    pub i_min_motor_a: f32,
+    /// Maximum allowed motor-frame current (`A >= 0`).
+    pub i_max_motor_a: f32,
+    /// Thermal margin headroom in `[0.0, 1.0]`.
+    pub h_temp: f32,
+    /// High-voltage regen margin in `[0.0, 1.0]`.
+    pub h_regen: f32,
+    /// Duty cycle headroom in `[0.0, 1.0]`.
+    pub h_duty: f32,
+    /// Battery drive current headroom in `[0.0, 1.0]`.
+    pub h_batt_drive: f32,
+    /// Battery regen current headroom in `[0.0, 1.0]`.
+    pub h_batt_regen: f32,
+}
+
+impl Default for PrecomputedMotorBounds {
+    fn default() -> Self {
+        Self {
+            i_min_motor_a: -60.0,
+            i_max_motor_a: 60.0,
+            h_temp: 1.0,
+            h_regen: 1.0,
+            h_duty: 1.0,
+            h_batt_drive: 1.0,
+            h_batt_regen: 1.0,
+        }
+    }
+}
+
+/// Pre-bounded single-tick input to [`TrailCurrentAllocator::step_with_bounds`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundedAllocatorInput {
+    /// Step period in seconds (`> 0.0`).
+    pub dt_s: f32,
+    /// Active ride mode (`Normal`, `HandTest`, `Flywheel`).
+    pub mode: FloatOutBoyMode,
+    /// Active darkride orientation state.
+    pub darkride: FloatOutBoyDarkRideState,
+    /// True when `TrailMode::TrailFeel` optional feedforward is permitted.
+    pub ff_permitted: bool,
+    /// Core PID stabilization current request (`i_fb_req`, directional ride frame, `A`).
+    pub i_fb_req_a: f32,
+    /// True when observer output is primed and valid.
+    pub observer_valid: bool,
+    /// Kinematics-corrected board speed (`m/s`).
+    pub v_board_m_s: f32,
+    /// Slow sustained longitudinal load (`m/s^2`).
+    pub r_slow_m_s2: f32,
+    /// Transient disturbance (`m/s^2`).
+    pub r_transient_m_s2: f32,
+    /// Smooth speed confidence weight in `[0.0, 1.0]`.
+    pub s_v: f32,
+    /// Dynamic observer confidence in `[0.0, 1.0]`.
+    pub confidence: f32,
+    /// Effective `k_a = K_t / (r_w * m)` in `m / (s^2 * A)`. Zero suppresses feedforward.
+    pub k_a_m_s2_per_a: f32,
+    /// Turn/carve optional feedforward derate fraction in `[0.0, 1.0]`.
+    pub ff_derate: f32,
+    /// Precomputed directional limits and normalized hardware headrooms.
+    pub bounds: PrecomputedMotorBounds,
+}
+
+/// Precompute signed motor bounds and directional headrooms on the 500 Hz thread.
+#[must_use]
+pub fn precompute_motor_bounds(
+    config: &TrailConfigV1,
+    hw: &HardwareHeadroomInput,
+    v_board_m_s: f32,
+    mode: FloatOutBoyMode,
+) -> PrecomputedMotorBounds {
+    let (i_min_motor_a, i_max_motor_a, h_temp, h_regen, h_duty) =
+        compute_signed_motor_bounds(config, hw, v_board_m_s, mode);
+    PrecomputedMotorBounds {
+        i_min_motor_a,
+        i_max_motor_a,
+        h_temp,
+        h_regen,
+        h_duty,
+        h_batt_drive: compute_battery_headroom(hw, true),
+        h_batt_regen: compute_battery_headroom(hw, false),
+    }
+}
+
 /// Signed motor bounds, directional headrooms, and feedback/FF grants emitted by [`TrailCurrentAllocator`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AllocatorOutput {
@@ -164,8 +251,42 @@ impl TrailCurrentAllocator {
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: AllocatorInput) -> AllocatorOutput {
-        let (i_min_motor, i_max_motor, h_temp, h_regen, h_duty) =
-            compute_signed_motor_bounds(config, &input.hw, input.observer.v_board_m_s, input.mode);
+        let bounds =
+            precompute_motor_bounds(config, &input.hw, input.observer.v_board_m_s, input.mode);
+        self.step_with_bounds(
+            config,
+            &BoundedAllocatorInput {
+                dt_s: input.dt_s,
+                mode: input.mode,
+                darkride: input.darkride,
+                ff_permitted: input.ff_permitted,
+                i_fb_req_a: input.i_fb_req_a,
+                observer_valid: input.observer.valid,
+                v_board_m_s: input.observer.v_board_m_s,
+                r_slow_m_s2: input.observer.r_slow_m_s2,
+                r_transient_m_s2: input.observer.r_transient_m_s2,
+                s_v: input.observer.s_v,
+                confidence: input.observer.confidence,
+                k_a_m_s2_per_a: input.k_a_m_s2_per_a,
+                ff_derate: input.ff_derate,
+                bounds,
+            },
+        )
+    }
+
+    /// Lightweight 620 Hz feedback-first allocation against precomputed bounds.
+    #[inline]
+    #[must_use]
+    pub fn step_with_bounds(
+        &mut self,
+        config: &TrailConfigV1,
+        input: &BoundedAllocatorInput,
+    ) -> AllocatorOutput {
+        let i_min_motor = input.bounds.i_min_motor_a;
+        let i_max_motor = input.bounds.i_max_motor_a;
+        let h_temp = input.bounds.h_temp;
+        let h_regen = input.bounds.h_regen;
+        let h_duty = input.bounds.h_duty;
 
         let i_fb_req_motor = input
             .darkride
@@ -178,8 +299,8 @@ impl TrailCurrentAllocator {
         let ff_clear = input.ff_permitted
             && input.mode == FloatOutBoyMode::Normal
             && input.darkride == FloatOutBoyDarkRideState::Upright
-            && input.observer.valid
-            && input.observer.v_board_m_s.abs() > STANDSTILL_SPEED_MIN_M_S
+            && input.observer_valid
+            && input.v_board_m_s.abs() > STANDSTILL_SPEED_MIN_M_S
             && input.k_a_m_s2_per_a.is_finite()
             && input.k_a_m_s2_per_a > 0.0;
 
@@ -188,11 +309,10 @@ impl TrailCurrentAllocator {
         if ff_clear {
             let g_sum = config.ff_load_gain + config.ff_hit_gain;
             let scale_cap = if g_sum >= 0.6 { 0.59 / g_sum } else { 1.0 };
-            i_load_ff_req = (config.ff_load_gain * scale_cap * input.observer.r_slow_m_s2)
+            i_load_ff_req =
+                (config.ff_load_gain * scale_cap * input.r_slow_m_s2) / input.k_a_m_s2_per_a;
+            i_hit_ff_req = (config.ff_hit_gain * scale_cap * input.r_transient_m_s2.max(0.0))
                 / input.k_a_m_s2_per_a;
-            i_hit_ff_req =
-                (config.ff_hit_gain * scale_cap * input.observer.r_transient_m_s2.max(0.0))
-                    / input.k_a_m_s2_per_a;
         }
 
         let ff_raw = i_load_ff_req + i_hit_ff_req;
@@ -202,14 +322,18 @@ impl TrailCurrentAllocator {
         } else {
             directional_headroom(-i_fb_granted_motor, -i_min_motor)
         };
-        let is_driving = ff_raw * input.observer.v_board_m_s >= 0.0;
-        let h_batt = compute_battery_headroom(&input.hw, is_driving);
+        let is_driving = ff_raw * input.v_board_m_s >= 0.0;
+        let h_batt = if is_driving {
+            input.bounds.h_batt_drive
+        } else {
+            input.bounds.h_batt_regen
+        };
         let h_dir = h_duty.min(h_motor).min(h_batt).min(h_temp).min(h_regen);
         let h_fade = smooth_alpha_window(h_dir, 0.0, 0.25);
 
         let gate_scale = if ff_clear {
             let derate = (1.0 - input.ff_derate.clamp(0.0, 1.0)).max(0.0);
-            (input.observer.s_v * input.observer.confidence * h_fade * derate).clamp(0.0, 1.0)
+            (input.s_v * input.confidence * h_fade * derate).clamp(0.0, 1.0)
         } else {
             0.0
         };
