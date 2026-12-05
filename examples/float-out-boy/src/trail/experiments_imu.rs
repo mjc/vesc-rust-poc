@@ -182,6 +182,16 @@ impl TrailImuFastLatch {
         Some(out)
     }
 
+    /// Borrow latched `(accel_norm_min_g, f_z_world_max_mps2)` without clearing it.
+    #[must_use]
+    pub const fn peek(&self) -> Option<(f32, f32)> {
+        if self.has_samples {
+            Some((self.accel_norm_min_g, self.f_z_world_max_mps2))
+        } else {
+            None
+        }
+    }
+
     /// Clear latched extrema without emitting them.
     pub fn reset(&mut self) {
         *self = Self::new();

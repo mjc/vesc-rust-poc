@@ -603,6 +603,36 @@ pub(crate) fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfi
     Ok(f32::from_le_bytes(read_array::<4>(bytes, offset)?))
 }
 
+/// Derive the longitudinal propulsion gain prior `k_a` in `(m/s^2) / A` from motor and chassis geometry.
+///
+/// Uses torque constant `K_t = 1.5 * 0.5 * motor_poles * flux_linkage_wb` scaled by `gear_ratio`
+/// divided by `(0.5 * wheel_diameter_m * total_mass_kg)`. Returns `None` if any value is invalid.
+#[must_use]
+pub fn derive_ka_prior(
+    wheel_diameter_m: f32,
+    motor_poles: u16,
+    gear_ratio: f32,
+    flux_linkage_wb: f32,
+    total_mass_kg: f32,
+) -> Option<f32> {
+    if motor_poles < 2
+        || !wheel_diameter_m.is_finite()
+        || wheel_diameter_m <= 0.01
+        || !gear_ratio.is_finite()
+        || gear_ratio <= 0.0
+        || !flux_linkage_wb.is_finite()
+        || flux_linkage_wb <= 0.001
+        || !total_mass_kg.is_finite()
+        || total_mass_kg < 20.0
+    {
+        return None;
+    }
+    let wheel_radius_m = 0.5 * wheel_diameter_m;
+    let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
+    let k_a = k_t / (wheel_radius_m * total_mass_kg);
+    (k_a.is_finite() && k_a > 0.0).then_some(k_a)
+}
+
 /// Standard IEEE 802.3 CRC-32 (`0xEDB8_8320`), allocation-free for `no_std`.
 #[must_use]
 pub fn crc32_ieee(bytes: &[u8]) -> u32 {
@@ -863,5 +893,21 @@ mod tests {
         assert!(extreme.validate().is_ok());
         assert!((extreme.theta_load_max_deg - 12.0).abs() < 1e-4);
         assert!((extreme.theta_brake_max_deg - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn derive_ka_prior_matches_hub_motor_physics_and_rejects_invalid_inputs() {
+        // 30 total poles, 0.027 Wb, 11.5" wheel (0.2921 m), 1:1 direct drive, 100 kg -> ~0.0416 (m/s^2)/A.
+        let prior = derive_ka_prior(0.2921, 30, 1.0, 0.027, 100.0).expect("valid prior");
+        assert!((prior - 0.041_595).abs() < 1e-5);
+        // Gear reduction multiplies effective wheel torque and k_a proportionally.
+        let geared = derive_ka_prior(0.2921, 30, 2.0, 0.027, 100.0).expect("valid geared");
+        assert!((geared - 2.0 * prior).abs() < 1e-5);
+        // Invalid or old-firmware (< 0.001 Wb) inputs return None cleanly.
+        assert!(derive_ka_prior(0.2921, 0, 1.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.0005, 100.0).is_none());
+        assert!(derive_ka_prior(0.0, 30, 1.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 0.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.027, f32::NAN).is_none());
     }
 }

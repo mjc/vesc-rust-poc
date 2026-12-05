@@ -1189,6 +1189,8 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_turn_output = crate::trail::TurnOutput::default();
     state.trail_gains.reset();
     state.trail_gains_output = crate::trail::GainScheduleOutput::default();
+    state.trail_landing.reset();
+    state.trail_landing_output = crate::trail::LandingOutput::default();
     state.trail_allocator.reset();
     state.trail_allocator_output = crate::trail::AllocatorOutput::default();
     let hw = state.trail_hardware_headroom_input();
@@ -1443,7 +1445,7 @@ fn step_trail_phase2_modules(
     );
     state.trail_turn_output = turn_out;
 
-    let gains_out = state.trail_gains.step(
+    let mut gains_out = state.trail_gains.step(
         &state.trail_config,
         crate::trail::GainScheduleInput {
             dt_s,
@@ -1453,6 +1455,13 @@ fn step_trail_phase2_modules(
             confidence: observer.confidence,
         },
     );
+    let landing_out = step_trail_landing(
+        state,
+        imu,
+        dt_s,
+        phase2_active && state.trail_config.gains_enable && !protection_active,
+    );
+    gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
     state.trail_gains_output = gains_out;
     let hw = state.trail_hardware_headroom_input();
     state.trail_bounds = crate::trail::precompute_motor_bounds(
@@ -1463,6 +1472,40 @@ fn step_trail_phase2_modules(
     );
 
     (brake_out, turn_out, gains_out)
+}
+
+fn step_trail_landing(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    dt_s: f32,
+    active: bool,
+) -> crate::trail::LandingOutput {
+    let imu_accel_g = imu.acceleration.map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let latched_or_sample = state.trail_imu_fast_latch.peek().or_else(|| {
+        crate::trail::experiments_imu::accel_norm_and_fz_world(
+            imu_accel_g,
+            state.balance_filter.orientation(),
+        )
+    });
+    let (imu_valid, accel_norm_min_g, f_z_world_max_mps2) = match latched_or_sample {
+        Some((norm_g, f_z_w)) => (true, norm_g, f_z_w),
+        None => (false, 0.0, 0.0),
+    };
+    let landing_out = state.trail_landing.step(crate::trail::LandingInput {
+        dt_s,
+        active,
+        accel_norm_min_g,
+        f_z_world_max_mps2,
+        imu_valid,
+    });
+    state.trail_landing_output = landing_out;
+    landing_out
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]

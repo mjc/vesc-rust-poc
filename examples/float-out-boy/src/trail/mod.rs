@@ -7,6 +7,7 @@ pub mod experiments_ahrs;
 pub mod experiments_imu;
 pub mod experiments_online_id;
 pub mod gains;
+pub mod landing;
 pub mod observer;
 pub mod setpoint;
 pub mod shadow;
@@ -23,14 +24,17 @@ pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
 pub use turn::{TrailTurnState, TurnInput, TurnOutput};
 
 pub use config::{
-    TrailControlEligibility, load_persisted_trail_config, store_persisted_trail_config,
-    trail_control_eligibility,
+    TrailControlEligibility, derive_ka_prior_from_firmware, derive_ka_prior_from_params,
+    load_persisted_trail_config, store_persisted_trail_config, trail_control_eligibility,
 };
 pub use experiments_ahrs::{ShadowAhrsInput, ShadowAhrsOutput, TrailShadowAhrs};
 pub use experiments_imu::{
     ImuExperimentsInput, ImuExperimentsOutput, TrailImuExperiments, TrailImuFastLatch,
 };
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
+pub use landing::{
+    LandingInput, LandingOutput, LandingPhase, TrailLandingDetector, compose_rate_multiplier,
+};
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
 pub(crate) use shadow::ShadowEvalInput;

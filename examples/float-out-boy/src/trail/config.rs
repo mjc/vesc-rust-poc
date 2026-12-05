@@ -92,6 +92,53 @@ pub fn store_persisted_trail_config(effects: &FirmwareEffects, config: &TrailCon
         .is_ok()
 }
 
+/// Derive a physics-seeded propulsion gain prior `k_a` in `(m/s^2) / A` from typed motor/wheel params.
+#[must_use]
+pub fn derive_ka_prior_from_params(
+    wheel_diameter: vescpkg_rs::prelude::WheelDiameter,
+    motor_poles: vescpkg_rs::prelude::MotorPoleCount,
+    gear_ratio: vescpkg_rs::prelude::GearRatio,
+    flux_linkage: vescpkg_rs::prelude::FocMotorFluxLinkage,
+    total_mass_kg: f32,
+) -> Option<f32> {
+    let k_t =
+        crate::motor_torque::MotorTorqueConstant::try_from_foc_params(flux_linkage, motor_poles)?
+            .as_newton_meters_per_amp();
+    let wheel_diameter_m = wheel_diameter.distance().as_meters();
+    let gear = gear_ratio.as_f32();
+    if !wheel_diameter_m.is_finite()
+        || wheel_diameter_m <= 0.01
+        || !gear.is_finite()
+        || gear <= 0.0
+        || !total_mass_kg.is_finite()
+        || total_mass_kg < 20.0
+    {
+        return None;
+    }
+    let k_a = (k_t * gear) / (0.5 * wheel_diameter_m * total_mass_kg);
+    (k_a.is_finite() && k_a > 0.0).then_some(k_a)
+}
+
+/// Derive `k_a` prior in `(m/s^2) / A` directly from VESC `FirmwareSettings` and total mass.
+#[must_use]
+pub fn derive_ka_prior_from_firmware(
+    settings: vescpkg_rs::FirmwareSettings,
+    total_mass_kg: f32,
+) -> Option<f32> {
+    let poles = settings.motor_pole_count().ok()?;
+    let gear = settings
+        .gear_ratio()
+        .ok()
+        .or_else(|| vescpkg_rs::prelude::GearRatio::try_new(1.0).ok())?;
+    derive_ka_prior_from_params(
+        settings.wheel_diameter(),
+        poles,
+        gear,
+        settings.foc_motor_flux_linkage(),
+        total_mass_kg,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +284,25 @@ mod tests {
         assert_eq!(migrated.mode, TrailMode::Disabled);
         assert!(!migrated.shadow_eval);
         assert!(migrated.validate().is_ok());
+    }
+
+    #[test]
+    fn derive_ka_prior_from_params_matches_physics_for_hub_motor() {
+        use vescpkg_rs::prelude::{
+            Distance, FluxLinkage, FocMotorFluxLinkage, GearRatio, MotorPoleCount, WheelDiameter,
+        };
+
+        let wheel = WheelDiameter::new(Distance::from_meters(0.2921));
+        let poles = MotorPoleCount::try_new(30).expect("valid poles");
+        let gear = GearRatio::try_new(1.0).expect("valid ratio");
+        let flux = FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.027));
+        let k_a = derive_ka_prior_from_params(wheel, poles, gear, flux, 100.0)
+            .expect("valid derived prior");
+        assert!((k_a - 0.041_595).abs() < 1e-5);
+
+        let geared = GearRatio::try_new(2.5).expect("valid ratio");
+        let k_a_geared = derive_ka_prior_from_params(wheel, poles, geared, flux, 100.0)
+            .expect("valid geared prior");
+        assert!((k_a_geared - 2.5 * k_a).abs() < 1e-5);
     }
 }

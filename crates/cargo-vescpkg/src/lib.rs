@@ -187,6 +187,21 @@ struct FobTrailConfigArgs {
     release_rate_deg_s: Option<f32>,
     #[arg(long)]
     min_speed_m_s: Option<f32>,
+    /// Seed `wheel_radius_m` and `torque_constant` physics prior from motor/wheel geometry.
+    #[arg(long)]
+    seed_ka_prior: bool,
+    /// Loaded wheel diameter in meters (for `--seed-ka-prior`, e.g. `0.2921` for 11.5").
+    #[arg(long)]
+    wheel_diameter_m: Option<f32>,
+    /// Total motor magnetic poles (for `--seed-ka-prior`, e.g. `30`, not pole pairs).
+    #[arg(long)]
+    motor_poles: Option<u16>,
+    /// Drivetrain gear reduction ratio (for `--seed-ka-prior`, default `1.0`).
+    #[arg(long)]
+    gear_ratio: Option<f32>,
+    /// FOC motor flux linkage in Webers (for `--seed-ka-prior`, e.g. `0.027`).
+    #[arg(long)]
+    flux_linkage_wb: Option<f32>,
     #[arg(long)]
     reset_defaults: bool,
     #[command(flatten)]
@@ -196,6 +211,7 @@ struct FobTrailConfigArgs {
 impl FobTrailConfigArgs {
     const fn has_mutations(&self) -> bool {
         self.reset_defaults
+            || self.seed_ka_prior
             || self.mode.is_some()
             || self.shadow_eval.is_some()
             || self.calibration_id.is_some()
@@ -476,6 +492,26 @@ fn apply_trail_config_patch(
     if let Some(v) = args.min_speed_m_s {
         next.min_speed_m_s = v;
     }
+    if args.seed_ka_prior {
+        let poles = args
+            .motor_poles
+            .ok_or_else(|| "--seed-ka-prior requires --motor-poles".to_owned())?;
+        let flux_wb = args
+            .flux_linkage_wb
+            .ok_or_else(|| "--seed-ka-prior requires --flux-linkage-wb".to_owned())?;
+        let gear = args.gear_ratio.unwrap_or(1.0);
+        let wheel_diameter_m = args.wheel_diameter_m.unwrap_or(2.0 * next.wheel_radius_m);
+        let _ka_prior = vesc_protocol::trail::derive_ka_prior(
+            wheel_diameter_m,
+            poles,
+            gear,
+            flux_wb,
+            next.mass_kg,
+        )
+        .ok_or_else(|| "invalid physics inputs for --seed-ka-prior".to_owned())?;
+        next.wheel_radius_m = 0.5 * wheel_diameter_m;
+        next.torque_constant_nm_per_a = 1.5 * 0.5 * f32::from(poles) * flux_wb * gear;
+    }
     next.validate()
         .map_err(|error| format!("invalid Trail Feel config parameter: {error:?}"))?;
     Ok(next)
@@ -497,14 +533,20 @@ fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
             version.minor()
         );
     }
+    let ka_prior = if cfg.torque_constant_nm_per_a > 0.0 {
+        cfg.torque_constant_nm_per_a / (cfg.wheel_radius_m * cfg.mass_kg)
+    } else {
+        0.0
+    };
     println!(
-        "mode={:?} shadow_eval={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        "mode={:?} shadow_eval={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
         cfg.mode,
         cfg.shadow_eval,
         cfg.calibration_id,
         cfg.wheel_radius_m,
         cfg.mass_kg,
         cfg.torque_constant_nm_per_a,
+        ka_prior,
         cfg.rolling_resistance_accel_m_s2,
         cfg.aero_drag_coeff_n_per_mps2,
         cfg.observer_tau_s,
@@ -1552,6 +1594,32 @@ mod tests {
             )
             .is_err()
         );
+
+        let Command::FobTrailConfig(seed_args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--seed-ka-prior",
+            "--wheel-diameter-m",
+            "0.2921",
+            "--motor-poles",
+            "30",
+            "--flux-linkage-wb",
+            "0.027",
+            "--mass-kg",
+            "100",
+        ])
+        .expect("parsed seed ka args") else {
+            panic!("expected FobTrailConfig command");
+        };
+        let seeded = super::apply_trail_config_patch(
+            vesc_protocol::trail::TrailConfigV1::DEFAULT,
+            &seed_args,
+        )
+        .expect("valid seed ka prior");
+        assert!((seeded.wheel_radius_m - 0.14605).abs() < 1e-5);
+        assert!((seeded.torque_constant_nm_per_a - 0.6075).abs() < 1e-5);
+        let ka_prior = seeded.torque_constant_nm_per_a / (seeded.wheel_radius_m * seeded.mass_kg);
+        assert!((ka_prior - 0.041_595).abs() < 1e-5);
     }
 
     #[test]
