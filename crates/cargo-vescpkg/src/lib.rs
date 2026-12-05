@@ -124,8 +124,11 @@ struct FobTrailDumpArgs {
     #[arg(default_value = "trail-dump.csv")]
     output: PathBuf,
     /// Select the `TrailTuning` CCM RAM profile without downloading samples yet.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "compact")]
     arm: bool,
+    /// Restore the standard `Compact` CCM RAM profile (clears any retained capture).
+    #[arg(long, conflicts_with = "arm")]
+    compact: bool,
     /// Override recorder subsample decimation (`1` = full 620 Hz).
     #[arg(long)]
     decimation: Option<NonZeroU8>,
@@ -709,6 +712,23 @@ fn write_fob_trail_log_csv(
 }
 
 fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode {
+    if command.compact {
+        return match deploy::run_fob_trail_restore_compact(command.device.into_target()) {
+            Ok(fw) => {
+                println!(
+                    "trail dump profile restored: firmware={}.{} profile=Compact",
+                    fw.major(),
+                    fw.minor(),
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("trail dump failed: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
     let decimation = command.decimation.map(NonZeroU8::get);
     let report = match deploy::run_fob_trail_dump_probe(
         command.device.into_target(),
@@ -1837,8 +1857,18 @@ mod tests {
         };
         assert_eq!(args.output, std::path::PathBuf::from("ccm.csv"));
         assert!(args.arm);
+        assert!(!args.compact);
         assert_eq!(args.decimation.map(std::num::NonZeroU8::get), Some(2));
         assert!(args.start);
+
+        let Command::FobTrailDump(compact_args) =
+            parse_args(["cargo-vescpkg", "fob-trail-dump", "--compact"])
+                .expect("fob-trail-dump --compact")
+        else {
+            panic!("expected FobTrailDump command");
+        };
+        assert!(compact_args.compact);
+        assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--arm", "--compact"]).is_err());
 
         let sample = vesc_protocol::trail_telemetry::TrailTuningSampleV1 {
             timestamp_ticks: 1000,

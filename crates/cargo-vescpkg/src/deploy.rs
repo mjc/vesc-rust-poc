@@ -539,6 +539,43 @@ pub fn run_fob_trail_dump_probe(
     result
 }
 
+/// Opens one BLE session and restores the standard `Compact` CCM recorder profile,
+/// clearing any retained `TrailTuning` capture.
+///
+/// # Errors
+///
+/// Returns an error when BLE, firmware preflight, transport, or profile confirmation fails.
+pub fn run_fob_trail_restore_compact(
+    target: LoopbackTarget,
+) -> Result<FirmwareVersion, DeployError> {
+    let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
+    transport.open(target).map_err(DeployError::Transport)?;
+    let result = (|| {
+        let firmware_version = transport
+            .firmware_version()
+            .map_err(DeployError::Transport)?;
+        let ack_raw = transport
+            .custom_app_data(
+                &encode_data_recorder_select_profile(DataRecorderProfile::Compact),
+                CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+            )
+            .map_err(DeployError::Transport)?;
+        let profile = decode_data_recorder_profile_ack(&ack_raw).map_err(|error| {
+            DeployError::Transport(PackageInstallError::Device(format!(
+                "device rejected Compact recorder profile: {error:?}"
+            )))
+        })?;
+        if profile != DataRecorderProfile::Compact {
+            return Err(DeployError::Transport(PackageInstallError::Device(
+                "device did not restore Compact recorder profile".to_owned(),
+            )));
+        }
+        Ok(firmware_version)
+    })();
+    transport.close();
+    result
+}
+
 /// Opens one BLE session and reads the active Float Out Boy `TrailConfigV1`.
 ///
 /// # Errors

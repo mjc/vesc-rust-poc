@@ -176,7 +176,9 @@ readonly property int dr_RECORD:1
 readonly property int dr_AUTOSTART:2
 readonly property int dr_AUTOSTOP:3
 readonly property int dr_DECIMATION:4
+readonly property int dr_PROFILE:5
 function sendDataRecordControl(key,value){var data=createData(5,c_DATA_RECORD);data.setUint8(2,1);data.setUint8(3,key);data.setUint8(4,value);vescCommands.sendCustomAppData(data.buffer);}
+function sendDataRecordProfile(profile){sendDataRecordControl(dr_PROFILE,profile);}
 function sendDataRecordStatus(){var data=createData(4,c_DATA_RECORD);data.setUint8(2,1);data.setUint8(3,dr_STATUS);vescCommands.sendCustomAppData(data.buffer);}
 function sendDataRecordRequest(header,offset){if(header){var data=createData(4,c_DATA_RECORD);data.setUint8(2,2);data.setUint8(3,1);}else{var data=createData(8,c_DATA_RECORD);data.setUint8(2,2);data.setUint8(3,2);data.setUint32(4,offset);}
 vescCommands.sendCustomAppData(data.buffer);}
@@ -842,18 +844,19 @@ if(scalesChanged){scalesUpdate();}
 timeStart=data[0][0];timeEnd=data[data.length-1][0];timeRange=timeEnd-timeStart;}}
 component RecordedPlotData:PlotData{id:recPlotData
 property bool noData:false
+property bool trailTuningActive:false
 property bool timeout:false
 property int sampleCount:0
 property int requestTries:0
 property Timer receiveTimeout:Timer{interval:1000
 onTriggered:{recPlotData.requestPlot(true);}}
-function fetch(ticksPerSec){reset();ticksPerSecond=ticksPerSec;noData=false;timeout=false;requestPlot();}
+function fetch(ticksPerSec){reset();ticksPerSecond=ticksPerSec;noData=false;trailTuningActive=false;timeout=false;requestPlot();}
 function requestPlot(isARetry){var reqTries=requestTries;if(!isARetry){reqTries=1;}else if(reqTries>5){timeout=true;return;}
 if(!initialized){commands.sendDataRecordRequest(true);}else{commands.sendDataRecordRequest(false,sampleNr);}
 reqTries++;requestTries=reqTries;receiveTimeout.start();}
 function receiveHeader(dv,ind){if(initialized){return;}
 receiveTimeout.stop();if(ind+5>dv.byteLength){noData=true;return;}
-sampleCount=dv.getUint32(ind);ind+=4;var sampleSize=dv.getUint8(ind++);if(sampleSize===0x81){noData=true;return;}
+sampleCount=dv.getUint32(ind);ind+=4;var sampleSize=dv.getUint8(ind++);if(sampleSize===0x81){trailTuningActive=true;noData=true;return;}
 var ids=[];for(var i=0;i<sampleSize;i++){if(ind>=dv.byteLength){noData=true;return;}var id="";var size=dv.getUint8(ind++);if(ind+size>dv.byteLength){noData=true;return;}for(var j=0;j<size;j++){id+=String.fromCharCode(dv.getUint8(ind++));}
 ids.push(id);}
 initSeries(ids,true);if(sampleCount===0){noData=true;}else{requestPlot();}}
@@ -2038,13 +2041,19 @@ seriesMetaData:plotSeriesMetaData
 seriesExtraColors:plotSeriesExtraColors}
 function show(){init(state.ticksPerSecond);plotData.fetch(state.ticksPerSecond);visible=true;}
 function hide(){visible=false;}
-Text{anchors.centerIn:parent
+Column{anchors.centerIn:parent
+spacing:8
 visible:!recordedPlotData.dataReady
+Text{anchors.horizontalCenter:parent.horizontalCenter
 property bool timeout:recordedPlotData.timeout
 color:timeout?Utility.getAppHexColor("red"):getDarkThemeColor("lightText")
 font.pixelSize:fontSizeNormal
 horizontalAlignment:Text.AlignHCenter
-text:timeout?"timeout":recordedPlotData.noData?"no plot data":recordedPlotData.initialized?"loading: %1".arg(recordedPlotData.sampleNr):"loading..."}}
+text:timeout?"timeout":recordedPlotData.trailTuningActive?"TrailTuning profile active (%1 samples).\nDownload via fob-trail-dump first; switching to Compact clears capture.".arg(recordedPlotData.sampleCount):recordedPlotData.noData?"no plot data":recordedPlotData.initialized?"loading: %1".arg(recordedPlotData.sampleNr):"loading..."}
+Button{anchors.horizontalCenter:parent.horizontalCenter
+visible:recordedPlotData.trailTuningActive
+text:"Switch to Compact (Clears Capture)"
+onClicked:{commands.sendDataRecordProfile(0);recordedPlotData.fetch(state.ticksPerSecond);}}}}
 Popup{id:remoteOverlay
 parent:mainItem
 width:parent.width

@@ -6,10 +6,10 @@ use crate::protocol::{
 };
 use vesc_protocol::trail_telemetry::{
     DATA_RECORDER_PROFILE_SUBCOMMAND, DataRecorderProfile, TRAIL_TELEMETRY_SCHEMA_VERSION,
-    TRAIL_TUNING_SAMPLE_BYTES, TrailTuningHeaderV1, encode_data_recorder_profile_ack,
-    encode_trail_tuning_sample_from_telemetry,
+    TRAIL_TUNING_SAMPLE_BYTES, TrailTuningFastFields, TrailTuningHeaderV1,
+    encode_data_recorder_profile_ack, encode_trail_tuning_sample_with_fast_fields,
 };
-use vescpkg_rs::{DataRecorder, SampleRate, TimestampTicks};
+use vescpkg_rs::{DataRecorder, DataRecorderFlags, SampleRate, TimestampTicks};
 
 const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
 const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
@@ -129,15 +129,26 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
         let hz = sample_rate.as_hertz();
-        if hz.is_finite() && hz > 0.0 {
+        let effective_hz = if hz.is_finite() && hz > 0.0 {
             let clamped =
                 vesc_protocol::buffer::saturating_round_f32_to_i16(hz.clamp(1.0, 10_000.0)).max(1);
-            self.data_recorder_sample_rate_hz =
-                u16::try_from(clamped).unwrap_or(DEFAULT_SAMPLE_RATE_HZ);
+            u16::try_from(clamped).unwrap_or(DEFAULT_SAMPLE_RATE_HZ)
+        } else {
+            DEFAULT_SAMPLE_RATE_HZ
+        };
+        self.data_recorder_sample_rate_hz = effective_hz;
+        self.data_recorder.records_mut().configure_sample_rate(
+            SampleRate::from_hertz(f32::from(effective_hz)),
+            Some(TARGET_RECORDING_SECONDS),
+        );
+        if self.data_recorder.records().is_empty()
+            || self
+                .data_recorder
+                .flags()
+                .contains(DataRecorderFlags::RECORDING)
+        {
+            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
         }
-        self.data_recorder
-            .records_mut()
-            .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
@@ -179,15 +190,37 @@ impl FloatOutBoyPackageState {
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn sample_trail_tuning_data_recorder(&mut self, timestamp: TimestampTicks) {
-        let sample = encode_trail_tuning_sample_from_telemetry(
+        let ride_state = self.all_data_payloads.ride_state();
+        let fast = TrailTuningFastFields {
+            mode: self.trail_active_config.mode,
+            running: ride_state.run_state() == FloatOutBoyRunState::Running,
+            shadow_eval: self.trail_active_config.shadow_eval,
+            i_q_meas_a: self
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            setpoint_active_deg: self.all_data_payloads.setpoints().board().as_degrees(),
+            i_cmd_active_a: self.balance_loop.balance_current.current().as_amps(),
+        };
+        let sample = encode_trail_tuning_sample_with_fast_fields(
             timestamp.as_ticks(),
             self.trail_telemetry.latest(),
+            fast,
         );
         let _ = self.data_recorder.sample(sample);
     }
 
     pub(super) fn trigger_data_recorder(&mut self, engage: bool) {
+        let starting = engage
+            && self
+                .data_recorder
+                .flags()
+                .contains(DataRecorderFlags::AUTOSTART);
         self.data_recorder.trigger(engage);
+        if starting {
+            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+        }
     }
 
     pub(in crate::package) fn prepare_data_recorder_reply(
@@ -208,6 +241,7 @@ impl FloatOutBoyPackageState {
                 self.data_recorder.stop();
                 self.data_recorder.records_mut().reset();
                 self.data_recorder_profile = next_profile;
+                self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
             }
             return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
         }
@@ -215,7 +249,24 @@ impl FloatOutBoyPackageState {
         let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
         #[cfg(not(test))]
         let reported_capacity = None;
-        match self.data_recorder.handle_request(payload) {
+        let was_recording = self
+            .data_recorder
+            .flags()
+            .contains(DataRecorderFlags::RECORDING);
+        let prev_decimation = self.data_recorder.records().decimation();
+        let reply = self.data_recorder.handle_request(payload);
+        if let [1, 1, value, ..] = payload
+            && *value > 0
+        {
+            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+        } else if let [1, 4, ..] = payload
+            && was_recording
+            && self.data_recorder.records().decimation() != prev_decimation
+        {
+            self.data_recorder.start();
+            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+        }
+        match reply {
             vescpkg_rs::DataRecorderReply::None => DataRecorderReplySnapshot::None,
             vescpkg_rs::DataRecorderReply::Status => {
                 let duration = reported_capacity.map_or_else(
@@ -248,7 +299,7 @@ impl FloatOutBoyPackageState {
                                 .unwrap_or(1),
                             sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
                             sample_rate_hz: self.data_recorder_sample_rate_hz,
-                            decimation: self.data_recorder.records().decimation(),
+                            decimation: self.data_recorder_capture_decimation,
                         })
                     }
                 }

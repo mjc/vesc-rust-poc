@@ -276,12 +276,13 @@ impl TrailSessionInfoV1 {
     #[must_use]
     pub fn from_config(config: &TrailConfigV1) -> Self {
         let encoded = config.encode();
+        let body_len = TrailConfigV1::BYTES.saturating_sub(4);
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             mode: config.mode,
             shadow_eval: config.shadow_eval,
             calibration_id: config.calibration_id,
-            config_crc32: crc32_ieee(&encoded),
+            config_crc32: encoded.get(..body_len).map_or(0, crc32_ieee),
             wheel_radius_m: config.wheel_radius_m,
             mass_kg: config.mass_kg,
             torque_constant_nm_per_a: config.torque_constant_nm_per_a,
@@ -1022,6 +1023,65 @@ fn encode_trail_tuning_record_bytes(
     out
 }
 
+/// Fast-loop control values sampled directly on the IMU tick for `TrailTuning` CCM capture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailTuningFastFields {
+    /// Active [`TrailMode`] latched for this IMU tick.
+    pub mode: TrailMode,
+    /// Active balance loop engagement flag (`TRAIL_GATE_RUNNING`).
+    pub running: bool,
+    /// Active shadow-eval flag (`TRAIL_GATE_SHADOW_ENABLED`).
+    pub shadow_eval: bool,
+    /// Current directional q-axis motor current `i_q_meas` in Amps.
+    pub i_q_meas_a: f32,
+    /// Current active total board setpoint in degrees.
+    pub setpoint_active_deg: f32,
+    /// Current active commanded balance current in Amps.
+    pub i_cmd_active_a: f32,
+}
+
+/// Encode a 31-byte `TrailTuning` CCM record from slow `&TrailTelemetryV1` observer fields
+/// overridden with fast-loop values captured on the current IMU tick.
+#[must_use]
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub fn encode_trail_tuning_sample_with_fast_fields(
+    timestamp_ticks: u32,
+    telemetry: &TrailTelemetryV1,
+    fast: TrailTuningFastFields,
+) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
+    let mut gate_bits = telemetry.gate_mask.bits();
+    if fast.running {
+        gate_bits |= TRAIL_GATE_RUNNING.bits();
+    } else {
+        gate_bits &= !TRAIL_GATE_RUNNING.bits();
+    }
+    if fast.shadow_eval {
+        gate_bits |= TRAIL_GATE_SHADOW_ENABLED.bits();
+    } else {
+        gate_bits &= !TRAIL_GATE_SHADOW_ENABLED.bits();
+    }
+    encode_trail_tuning_record_bytes(
+        timestamp_ticks,
+        fast.mode,
+        telemetry.observer_valid,
+        fast.running,
+        fast.shadow_eval,
+        TrailGateMask::from_bits(gate_bits),
+        telemetry.limit_mask,
+        [
+            (telemetry.v_board_m_s, SCALE_VEL_CENTI_MPS),
+            (fast.i_q_meas_a, SCALE_CURRENT_TWENTIETH_A),
+            (telemetry.a_load_m_s2, SCALE_ACCEL_HALF_THOUSANDTH_MPS2),
+            (telemetry.s_v, SCALE_UNIT_MILLI),
+            (telemetry.theta_load_active_deg, SCALE_ANGLE_CENTI_DEG),
+            (fast.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
+            (telemetry.setpoint_shadow_deg, SCALE_ANGLE_CENTI_DEG),
+            (fast.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
+            (telemetry.i_cmd_shadow_a, SCALE_CURRENT_TWENTIETH_A),
+        ],
+    )
+}
+
 /// Encode a 31-byte `TrailTuning` CCM record straight from `&TrailTelemetryV1` without building an intermediate struct.
 #[must_use]
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1029,25 +1089,17 @@ pub fn encode_trail_tuning_sample_from_telemetry(
     timestamp_ticks: u32,
     telemetry: &TrailTelemetryV1,
 ) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
-    encode_trail_tuning_record_bytes(
+    encode_trail_tuning_sample_with_fast_fields(
         timestamp_ticks,
-        telemetry.mode,
-        telemetry.observer_valid,
-        telemetry.gate_mask.contains(TRAIL_GATE_RUNNING),
-        telemetry.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED),
-        telemetry.gate_mask,
-        telemetry.limit_mask,
-        [
-            (telemetry.v_board_m_s, SCALE_VEL_CENTI_MPS),
-            (telemetry.i_q_meas_a, SCALE_CURRENT_TWENTIETH_A),
-            (telemetry.a_load_m_s2, SCALE_ACCEL_HALF_THOUSANDTH_MPS2),
-            (telemetry.s_v, SCALE_UNIT_MILLI),
-            (telemetry.theta_load_active_deg, SCALE_ANGLE_CENTI_DEG),
-            (telemetry.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
-            (telemetry.setpoint_shadow_deg, SCALE_ANGLE_CENTI_DEG),
-            (telemetry.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
-            (telemetry.i_cmd_shadow_a, SCALE_CURRENT_TWENTIETH_A),
-        ],
+        telemetry,
+        TrailTuningFastFields {
+            mode: telemetry.mode,
+            running: telemetry.gate_mask.contains(TRAIL_GATE_RUNNING),
+            shadow_eval: telemetry.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED),
+            i_q_meas_a: telemetry.i_q_meas_a,
+            setpoint_active_deg: telemetry.setpoint_active_deg,
+            i_cmd_active_a: telemetry.i_cmd_active_a,
+        },
     )
 }
 
@@ -1073,6 +1125,12 @@ mod tests {
         let wire = info.encode_response();
         assert_eq!(wire.len(), TrailSessionInfoV1::RESPONSE_BYTES);
         assert_eq!(TrailSessionInfoV1::decode_response(&wire), Ok(info));
+
+        let mut modified = cfg;
+        modified.theta_brake_max_deg += 0.5;
+        let modified_info = TrailSessionInfoV1::from_config(&modified);
+        assert_ne!(modified_info.config_crc32, info.config_crc32);
+        assert_ne!(info.config_crc32, 0x2144_DF1C);
     }
 
     #[test]

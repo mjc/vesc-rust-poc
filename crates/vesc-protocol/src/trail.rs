@@ -498,7 +498,7 @@ impl TrailConfigV1 {
         let safe = |value: f32| if value.is_finite() { value } else { 0.0 };
         let atr_up = safe(legacy.atr_strength_up).max(0.0);
         let atr_down = safe(legacy.atr_strength_down).max(0.0);
-        let avg_atr = 0.5 * (atr_up + atr_down);
+        let avg_atr = atr_up.midpoint(atr_down);
         let load_gain_deg_per_m_s2 = if avg_atr > 0.0 {
             (avg_atr * 0.85).clamp(0.2, 6.0)
         } else {

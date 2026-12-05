@@ -501,9 +501,18 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
 
     let _ = handle(
         &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
+    );
+    let _ = handle(
+        &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     state.sample_data_recorder(TimestampTicks::from_ticks(11));
+    let (_, pre_switch_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(&pre_switch_hdr[0][2..6], &[0, 0, 0, 1]);
 
     let (_, switch_trail) = handle(
         &mut state,
@@ -528,7 +537,7 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
             schema_version: 1,
             sample_size: 31,
             sample_rate_hz: 620,
-            decimation: 255,
+            decimation: 1,
         })
     );
 
@@ -572,6 +581,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     cfg.mode = crate::trail::TrailMode::TrailFeel;
     cfg.shadow_eval = true;
     state.trail_config = cfg;
+    state.trail_active_config = cfg;
     state.trail_observer_output = crate::trail::ObserverOutput {
         valid: true,
         v_board_m_s: 5.5,
@@ -579,6 +589,18 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
         s_v: 0.96,
         ..crate::trail::ObserverOutput::default()
     };
+    state.balance_loop.balance_current =
+        vescpkg_rs::MotorCurrent::new(vescpkg_rs::prelude::Current::from_amps(24.5));
+    state.all_data_payloads.set_setpoints(
+        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
+            vescpkg_rs::AngleDegrees::from_degrees(-1.5),
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+        ),
+    );
     state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
         theta_load_active_deg: -1.8,
         setpoint_active_deg: -1.5,
@@ -664,4 +686,101 @@ fn data_recorder_falls_back_to_620hz_when_imu_filter_frequency_is_zero() {
 
     state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::from_hertz(832.0));
     assert_eq!(state.data_recorder_sample_rate_hz, 832);
+    let (_, rate_832_status) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    // 24 slots @ 832 Hz -> duration = floor(24 * 100 / 832) = 2 cs.
+    assert_eq!(rate_832_status, [vec![101, 41, 1, 0b110, 255, 0, 2]]);
+
+    // Returning to ZERO after 832 Hz falls both header and ring rate back to 620 Hz.
+    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::ZERO);
+    assert_eq!(state.data_recorder_sample_rate_hz, 620);
+    let (_, fallback_status) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    assert_eq!(fallback_status, [vec![101, 41, 1, 0b110, 255, 0, 3]]);
+
+    // Fractional rate rounds identically for header and ring (619.6 -> 620).
+    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::from_hertz(619.6));
+    assert_eq!(state.data_recorder_sample_rate_hz, 620);
+    let (_, fractional_status) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    assert_eq!(fractional_status, [vec![101, 41, 1, 0b110, 255, 0, 3]]);
+}
+
+#[test]
+fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_decimation() {
+    use vesc_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
+
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
+    );
+    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
+    cfg.mode = crate::trail::TrailMode::TrailFeel;
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+        i_cmd_active_a: 5.0,
+        setpoint_active_deg: 0.25,
+        ..crate::trail::TrailControlCompensationSnapshot::default()
+    });
+
+    // Advance fast-loop state on the IMU tick without refreshing `record_trail_tick_telemetry`.
+    state.balance_loop.balance_current =
+        vescpkg_rs::MotorCurrent::new(vescpkg_rs::prelude::Current::from_amps(31.5));
+    state.all_data_payloads.set_setpoints(
+        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
+            vescpkg_rs::AngleDegrees::from_degrees(-1.75),
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+            vescpkg_rs::AngleDegrees::ZERO,
+        ),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    state.sample_data_recorder(TimestampTicks::from_ticks(42));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
+    );
+
+    // Changing decimation after stopping must not relabel the retained capture's header.
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 4]),
+    );
+    let (_, hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let decoded_hdr =
+        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
+    assert_eq!(decoded_hdr.sample_count, 1);
+    assert_eq!(decoded_hdr.decimation, 1);
+
+    let (_, page) = handle(
+        &mut state,
+        &request(
+            FloatOutBoyAppDataCommand::DataRecordRequest,
+            &[2, 2, 0, 0, 0, 0],
+        ),
+    );
+    let sample = TrailTuningSampleV1::decode(&page[0][6..]).expect("sample decodes");
+    assert!((sample.i_cmd_active_a - 31.5).abs() <= 0.02);
+    assert!((sample.setpoint_active_deg - (-1.75)).abs() <= 0.01);
 }
