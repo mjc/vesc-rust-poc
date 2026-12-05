@@ -176,17 +176,28 @@ for tool in "$llvm_readobj" "$llvm_nm"; do
   fi
 done
 
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/fob-elf-audit.XXXXXX")
+tmp_root="${TMPDIR:-/tmp}"
+tmp_root="${tmp_root%/}"
+case "$tmp_root" in
+  "") tmp_prefix="/fob-elf-audit.XXXXXX" ;;
+  -*|@*) tmp_prefix="./${tmp_root}/fob-elf-audit.XXXXXX" ;;
+  *) tmp_prefix="${tmp_root}/fob-elf-audit.XXXXXX" ;;
+esac
+work_dir=$(mktemp -d "$tmp_prefix")
 trap 'rm -rf -- "$work_dir"' EXIT
 audit_bin="$work_dir/audit.elf"
 cp -- "$bin" "$audit_bin"
 
 file_headers=$("$llvm_readobj" --file-headers "$audit_bin")
-if ! printf '%s\n' "$file_headers" | LC_ALL=C awk '
-  /^[[:space:]]*Format: elf32-littlearm[[:space:]]*$/ { seen_fmt++ }
-  /^[[:space:]]*Type: Executable \(0x2\)[[:space:]]*$/ { seen_type++ }
-  /^[[:space:]]*Machine: EM_ARM \(0x28\)[[:space:]]*$/ { seen_mach++ }
-  END { exit !(seen_fmt == 1 && seen_type == 1 && seen_mach == 1) }
+if ! printf '%s\n' "$file_headers" | LC_ALL=C awk -v expected_file="File: $audit_bin" '
+  $0 == expected_file { seen_file++ }
+  /^Format: elf32-littlearm[[:space:]]*$/ { seen_fmt++ }
+  /^ElfHeader[[:space:]]*\{[[:space:]]*$/ && hdr_depth == 0 { hdr_depth = 1; next }
+  hdr_depth > 0 && /\{[[:space:]]*$/ { hdr_depth++; next }
+  hdr_depth > 0 && /^[[:space:]]*\}[[:space:]]*$/ { hdr_depth--; next }
+  hdr_depth == 1 && /^  Type: Executable \(0x2\)[[:space:]]*$/ { seen_type++ }
+  hdr_depth == 1 && /^  Machine: EM_ARM \(0x28\)[[:space:]]*$/ { seen_mach++ }
+  END { exit !(seen_file == 1 && seen_fmt == 1 && seen_type == 1 && seen_mach == 1 && hdr_depth == 0) }
 '; then
   printf 'fob-elf-audit: %s is not an elf32-littlearm EM_ARM executable\n' "$bin" >&2
   exit 1
@@ -213,7 +224,7 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
     if (has_write && (size + 0) > 0) {
       bad = bad "\nwritable section " name "=" size
     }
-    if ((sec_type == "SHT_ARM_EXIDX" || name ~ /^\.(ARM\.exidx|ARM\.extab|eh_frame)(\.|$)/) && (size + 0) > 0) {
+    if ((sec_type == "SHT_ARM_EXIDX" || name ~ /^\.(ARM\.exidx|ARM\.extab|eh_frame(_hdr)?)(\.|$)/) && (size + 0) > 0) {
       bad = bad "\nunwind section " name "=" size
     }
   }
@@ -223,8 +234,8 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
   /^[[:space:]]*Name:/ {
     has_name = 1
     name = $0
-    sub(/^[[:space:]]*Name:[[:space:]]*/, "", name)
-    sub(/[[:space:]]*\([0-9]+\)[[:space:]]*$/, "", name)
+    sub(/^[[:space:]]*Name: /, "", name)
+    sub(/ \([0-9]+\)[[:space:]]*$/, "", name)
     next
   }
   /^[[:space:]]*Type:/ { sec_type = $2; next }
@@ -254,7 +265,7 @@ fi
 "$llvm_nm" --defined-only --format=just-symbols "$audit_bin" \
   | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/raw.all"
 "$llvm_nm" --defined-only --demangle --format=just-symbols "$audit_bin" \
-  | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/demangled.all"
+  | sed -E 's/( \(\.llvm\.[[:alnum:]_]+\)|\.llvm\.[[:alnum:]_]+)$//; s/::h[0-9a-f]{16}$//' > "$work_dir/demangled.all"
 
 if [ ! -s "$work_dir/raw.all" ]; then
   printf 'fob-elf-audit: %s has no defined symbols (stripped ELF?)\n' "$bin" >&2
