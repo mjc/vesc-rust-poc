@@ -479,3 +479,157 @@ fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
 
     assert_eq!(snapshot.write_to(&mut response), None);
 }
+
+#[test]
+fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
+    use vesc_protocol::trail_telemetry::{
+        DataRecorderProfile, TrailTuningHeaderV1, decode_data_recorder_profile_ack,
+    };
+
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
+
+    let (_, query_default) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5]),
+    );
+    assert_eq!(query_default, [vec![101, 41, 1, 5, 0]]);
+    assert_eq!(
+        decode_data_recorder_profile_ack(&query_default[0]),
+        Ok(DataRecorderProfile::Compact)
+    );
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    state.sample_data_recorder(TimestampTicks::from_ticks(11));
+
+    let (_, switch_trail) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
+    );
+    assert_eq!(switch_trail, [vec![101, 41, 1, 5, 1]]);
+
+    let (_, unknown_profile) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 99]),
+    );
+    assert_eq!(unknown_profile, [vec![101, 41, 1, 5, 1]]);
+
+    let (_, cleared_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(
+        TrailTuningHeaderV1::decode_response(&cleared_hdr[0]),
+        Ok(TrailTuningHeaderV1 {
+            sample_count: 0,
+            schema_version: 1,
+            sample_size: 31,
+            sample_rate_hz: 620,
+            decimation: 255,
+        })
+    );
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
+    );
+    let (_, compact_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(compact_hdr[0].len(), 172);
+    assert_eq!(compact_hdr[0][6], 13);
+}
+
+#[test]
+fn trail_tuning_profile_records_bit31_masks_and_wraps() {
+    use vesc_protocol::trail_telemetry::{
+        TRAIL_LIMIT_HIGH_BIT_DIAG, TRAIL_TUNING_SAMPLE_BYTES, TrailTuningHeaderV1,
+        TrailTuningSampleV1,
+    };
+
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
+    );
+
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads
+            .ride_state()
+            .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
+    );
+    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
+    cfg.mode = crate::trail::TrailMode::TrailFeel;
+    cfg.shadow_eval = true;
+    state.trail_config = cfg;
+    state.trail_observer_output = crate::trail::ObserverOutput {
+        valid: true,
+        v_board_m_s: 5.5,
+        a_load_m_s2: 1.75,
+        s_v: 0.96,
+        ..crate::trail::ObserverOutput::default()
+    };
+    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+        theta_load_active_deg: -1.8,
+        setpoint_active_deg: -1.5,
+        setpoint_shadow_deg: 0.3,
+        i_cmd_active_a: 24.5,
+        i_cmd_shadow_a: -12.2,
+        limit_flags: TRAIL_LIMIT_HIGH_BIT_DIAG,
+        ..crate::trail::TrailControlCompensationSnapshot::default()
+    });
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    for tick in 100..128_u32 {
+        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+    }
+
+    let (_, hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let decoded_hdr =
+        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
+    assert_eq!(decoded_hdr.sample_count, 24);
+    assert_eq!(decoded_hdr.sample_size, 31);
+    assert_eq!(decoded_hdr.sample_rate_hz, 620);
+
+    let (_, page0) = handle(
+        &mut state,
+        &request(
+            FloatOutBoyAppDataCommand::DataRecordRequest,
+            &[2, 2, 0, 0, 0, 0],
+        ),
+    );
+    assert_eq!(page0[0].len(), 6 + 16 * TRAIL_TUNING_SAMPLE_BYTES);
+    let first = TrailTuningSampleV1::decode(&page0[0][6..6 + TRAIL_TUNING_SAMPLE_BYTES])
+        .expect("sample 0 decodes");
+    assert_eq!(first.timestamp_ticks, 104);
+    assert_eq!(first.mode, crate::trail::TrailMode::TrailFeel);
+    assert!(first.observer_valid);
+    assert!(first.shadow_eval);
+    assert_ne!(
+        first.gate_mask & vesc_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT,
+        0
+    );
+    assert_ne!(first.limit_mask & TRAIL_LIMIT_HIGH_BIT_DIAG, 0);
+    assert!((first.v_board_m_s - 5.5).abs() <= 0.01);
+    assert!((first.a_load_m_s2 - 1.75).abs() <= 0.002);
+    assert!((first.setpoint_active_deg - (-1.5)).abs() <= 0.01);
+    assert!((first.setpoint_shadow_deg - 0.3).abs() <= 0.01);
+    assert!((first.i_cmd_active_a - 24.5).abs() <= 0.02);
+    assert!((first.i_cmd_shadow_a - (-12.2)).abs() <= 0.02);
+}

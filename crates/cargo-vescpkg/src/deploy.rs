@@ -11,13 +11,15 @@ use vesc_protocol::control_loop::{
     encode_status_command,
 };
 use vesc_protocol::trail::{
-    TrailConfigAckStatus, TrailConfigV1, decode_get_trail_config_response,
-    decode_set_trail_config_response, encode_get_trail_config_request,
-    encode_set_trail_config_request,
+    FLOAT_OUT_BOY_PACKAGE_ID, TrailConfigAckStatus, TrailConfigV1,
+    decode_get_trail_config_response, decode_set_trail_config_response,
+    encode_get_trail_config_request, encode_set_trail_config_request,
 };
 use vesc_protocol::trail_telemetry::{
-    TrailSessionInfoV1, TrailTelemetryV1, encode_trail_session_info_request,
-    encode_trail_telemetry_request,
+    DATA_RECORDER_DATA_COMMAND, DATA_RECORDER_REQUEST_COMMAND, DataRecorderProfile,
+    TRAIL_TUNING_SAMPLE_BYTES, TrailSessionInfoV1, TrailTelemetryV1, TrailTuningHeaderV1,
+    TrailTuningSampleV1, decode_data_recorder_profile_ack, encode_data_recorder_select_profile,
+    encode_trail_session_info_request, encode_trail_telemetry_request,
 };
 
 use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
@@ -297,6 +299,244 @@ impl FobTrailConfigProbeReport {
     pub const fn config(&self) -> TrailConfigV1 {
         self.config
     }
+}
+
+/// Downloaded `TrailTuning` CCM RAM recorder session and decoded samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FobTrailDumpReport {
+    firmware_version: FirmwareVersion,
+    session_info: TrailSessionInfoV1,
+    header: TrailTuningHeaderV1,
+    samples: Vec<TrailTuningSampleV1>,
+}
+
+impl FobTrailDumpReport {
+    /// Construct a report from decoded session metadata, recorder header, and samples.
+    #[must_use]
+    pub fn new(
+        firmware_version: FirmwareVersion,
+        session_info: TrailSessionInfoV1,
+        header: TrailTuningHeaderV1,
+        samples: Vec<TrailTuningSampleV1>,
+    ) -> Self {
+        Self {
+            firmware_version,
+            session_info,
+            header,
+            samples,
+        }
+    }
+
+    /// Firmware identity captured during preflight.
+    #[must_use]
+    pub const fn firmware_version(&self) -> FirmwareVersion {
+        self.firmware_version
+    }
+
+    /// Active Trail Feel session metadata captured before downloading samples.
+    #[must_use]
+    pub const fn session_info(&self) -> TrailSessionInfoV1 {
+        self.session_info
+    }
+
+    /// Active recorder header metadata (`sample_count`, `sample_rate_hz`, `decimation`).
+    #[must_use]
+    pub const fn header(&self) -> TrailTuningHeaderV1 {
+        self.header
+    }
+
+    /// Decoded `TrailTuning` CCM recorder samples in chronological order.
+    #[must_use]
+    pub fn samples(&self) -> &[TrailTuningSampleV1] {
+        &self.samples
+    }
+}
+
+/// Decode one `[101, 43, offset_be_4, ...]` data-recorder page as `TrailTuningSampleV1` rows.
+///
+/// # Errors
+///
+/// Returns an error if packet framing, chunk alignment, or sample decoding fails.
+pub fn decode_trail_tuning_data_page(
+    response: &[u8],
+) -> Result<(u32, Vec<TrailTuningSampleV1>), DeployError> {
+    if response.len() < 6
+        || response[0] != FLOAT_OUT_BOY_PACKAGE_ID
+        || response[1] != DATA_RECORDER_DATA_COMMAND
+    {
+        return Err(DeployError::Transport(PackageInstallError::Device(
+            format!("unexpected TrailTuning data page header: {response:02x?}"),
+        )));
+    }
+    let offset = u32::from_be_bytes([response[2], response[3], response[4], response[5]]);
+    let payload = &response[6..];
+    if !payload.len().is_multiple_of(TRAIL_TUNING_SAMPLE_BYTES) {
+        return Err(DeployError::Transport(PackageInstallError::Device(
+            format!(
+                "misaligned TrailTuning data page length: {} bytes",
+                payload.len()
+            ),
+        )));
+    }
+    let mut decoded = Vec::with_capacity(payload.len() / TRAIL_TUNING_SAMPLE_BYTES);
+    for chunk in payload.chunks_exact(TRAIL_TUNING_SAMPLE_BYTES) {
+        let sample = TrailTuningSampleV1::decode(chunk).map_err(|error| {
+            DeployError::Transport(PackageInstallError::Device(format!(
+                "invalid TrailTuning sample: {error:?}"
+            )))
+        })?;
+        decoded.push(sample);
+    }
+    Ok((offset, decoded))
+}
+
+/// Arms `TrailTuning` CCM capture and/or downloads recorded samples over BLE.
+///
+/// # Errors
+///
+/// Returns an error when BLE, firmware preflight, protocol framing, or sample decoding fails.
+pub fn run_fob_trail_dump_probe(
+    target: LoopbackTarget,
+    arm_only: bool,
+    decimation: Option<u8>,
+    start: bool,
+) -> Result<FobTrailDumpReport, DeployError> {
+    let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
+    transport.open(target).map_err(DeployError::Transport)?;
+    let result = (|| {
+        let firmware_version = transport
+            .firmware_version()
+            .map_err(DeployError::Transport)?;
+        let session_raw = transport
+            .custom_app_data(
+                &encode_trail_session_info_request(),
+                CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+            )
+            .map_err(DeployError::Transport)?;
+        let session_info = TrailSessionInfoV1::decode_response(&session_raw).map_err(|error| {
+            DeployError::Transport(PackageInstallError::Device(format!(
+                "invalid TrailSessionInfo response: {error:?}"
+            )))
+        })?;
+
+        if arm_only {
+            let ack_raw = transport
+                .custom_app_data(
+                    &encode_data_recorder_select_profile(DataRecorderProfile::TrailTuning),
+                    CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+                )
+                .map_err(DeployError::Transport)?;
+            let profile = decode_data_recorder_profile_ack(&ack_raw).map_err(|error| {
+                DeployError::Transport(PackageInstallError::Device(format!(
+                    "device rejected TrailTuning recorder profile: {error:?}"
+                )))
+            })?;
+            if profile != DataRecorderProfile::TrailTuning {
+                return Err(DeployError::Transport(PackageInstallError::Device(
+                    "device did not activate TrailTuning recorder profile".to_owned(),
+                )));
+            }
+            if let Some(div) = decimation {
+                let _ = transport
+                    .custom_app_data(
+                        &[
+                            FLOAT_OUT_BOY_PACKAGE_ID,
+                            DATA_RECORDER_REQUEST_COMMAND,
+                            1,
+                            4,
+                            div.max(1),
+                        ],
+                        CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+                    )
+                    .map_err(DeployError::Transport)?;
+            }
+            if start {
+                let _ = transport
+                    .custom_app_data(
+                        &[
+                            FLOAT_OUT_BOY_PACKAGE_ID,
+                            DATA_RECORDER_REQUEST_COMMAND,
+                            1,
+                            1,
+                            1,
+                        ],
+                        CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+                    )
+                    .map_err(DeployError::Transport)?;
+            }
+            return Ok(FobTrailDumpReport::new(
+                firmware_version,
+                session_info,
+                TrailTuningHeaderV1 {
+                    sample_count: 0,
+                    schema_version: 1,
+                    sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
+                    sample_rate_hz: 620,
+                    decimation: decimation.unwrap_or(1),
+                },
+                Vec::new(),
+            ));
+        }
+
+        let header_raw = transport
+            .custom_app_data(
+                &[
+                    FLOAT_OUT_BOY_PACKAGE_ID,
+                    DATA_RECORDER_REQUEST_COMMAND,
+                    2,
+                    1,
+                ],
+                CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+            )
+            .map_err(DeployError::Transport)?;
+        let header = TrailTuningHeaderV1::decode_response(&header_raw).map_err(|error| {
+            DeployError::Transport(PackageInstallError::Device(format!(
+                "invalid TrailTuning recorder header (arm with `fob-trail-dump --arm` first?): {error:?}"
+            )))
+        })?;
+        let target_count = usize::try_from(header.sample_count).unwrap_or(usize::MAX);
+        let mut samples = Vec::with_capacity(target_count);
+        let mut offset = 0_u32;
+        while samples.len() < target_count {
+            let offset_bytes = offset.to_be_bytes();
+            let page_raw = transport
+                .custom_app_data(
+                    &[
+                        FLOAT_OUT_BOY_PACKAGE_ID,
+                        DATA_RECORDER_REQUEST_COMMAND,
+                        2,
+                        2,
+                        offset_bytes[0],
+                        offset_bytes[1],
+                        offset_bytes[2],
+                        offset_bytes[3],
+                    ],
+                    CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
+                )
+                .map_err(DeployError::Transport)?;
+            let (page_offset, page_samples) = decode_trail_tuning_data_page(&page_raw)?;
+            if page_offset != offset || page_samples.is_empty() {
+                return Err(DeployError::Transport(PackageInstallError::Device(
+                    format!(
+                        "incomplete TrailTuning recorder transfer at offset {offset} (got offset {page_offset}, {} samples)",
+                        page_samples.len()
+                    ),
+                )));
+            }
+            let page_len = u32::try_from(page_samples.len()).unwrap_or(u32::MAX);
+            samples.extend(page_samples);
+            offset = offset.saturating_add(page_len);
+        }
+        samples.truncate(target_count);
+        Ok(FobTrailDumpReport::new(
+            firmware_version,
+            session_info,
+            header,
+            samples,
+        ))
+    })();
+    transport.close();
+    result
 }
 
 /// Opens one BLE session and reads the active Float Out Boy `TrailConfigV1`.

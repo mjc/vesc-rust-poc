@@ -487,6 +487,12 @@ impl TrailTelemetryAccumulator {
     pub const fn latest_snapshot(&self) -> TrailTelemetryV1 {
         self.latest
     }
+
+    /// Borrow the latest recorded snapshot without copying it onto the caller's stack.
+    #[must_use]
+    pub const fn latest(&self) -> &TrailTelemetryV1 {
+        &self.latest
+    }
 }
 
 const ASCII_DIGITS: [u8; 10] = *b"0123456789";

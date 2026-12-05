@@ -1,9 +1,58 @@
 //! Shared `no_std` wire codecs for Trail Feel session info and interval-latched telemetry.
 
+use crate::buffer::saturating_round_f32_to_i16;
 use crate::trail::{
     FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND,
     TrailConfigError, TrailConfigV1, TrailMode, crc32_ieee, read_array, read_f32_le, write_bytes,
 };
+
+/// Command ID for Float Out Boy data-recorder control and status requests.
+pub const DATA_RECORDER_REQUEST_COMMAND: u8 = 41;
+/// Command ID for Float Out Boy data-recorder header responses.
+pub const DATA_RECORDER_HEADER_COMMAND: u8 = 42;
+/// Command ID for Float Out Boy data-recorder sample payload pages.
+pub const DATA_RECORDER_DATA_COMMAND: u8 = 43;
+/// Data-recorder control subcommand byte (`[1, 5, profile]`) selecting active capture format.
+pub const DATA_RECORDER_PROFILE_SUBCOMMAND: u8 = 5;
+
+/// Fixed sample size in bytes for the `TrailTuning` high-rate CCM RAM recorder profile.
+pub const TRAIL_TUNING_SAMPLE_BYTES: usize = 31;
+/// Fixed response size in bytes for `[101, 42, ...]` when the `TrailTuning` profile is active.
+pub const TRAIL_TUNING_HEADER_BYTES: usize = 12;
+/// Discriminator byte placed at header offset `6` to identify `TrailTuning` headers vs `Compact`.
+pub const TRAIL_TUNING_HEADER_PROFILE_TAG: u8 = 0x81;
+
+/// Selectable Float Out Boy CCM RAM data-recorder profile.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DataRecorderProfile {
+    /// Default Float Out Boy 13-item `float16_auto` recorder format (backward compatible).
+    #[default]
+    Compact = 0,
+    /// Fixed-point 31-byte Trail Feel tuning profile with raw `u32` gate and limit bitmasks.
+    TrailTuning = 1,
+}
+
+impl From<DataRecorderProfile> for u8 {
+    fn from(profile: DataRecorderProfile) -> Self {
+        match profile {
+            DataRecorderProfile::Compact => 0,
+            DataRecorderProfile::TrailTuning => 1,
+        }
+    }
+}
+
+impl TryFrom<u8> for DataRecorderProfile {
+    type Error = TrailConfigError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Compact),
+            1 => Ok(Self::TrailTuning),
+            other => Err(TrailConfigError::InvalidMode(other)),
+        }
+    }
+}
 
 /// Active schema version for [`TrailSessionInfoV1`] and [`TrailTelemetryV1`].
 pub const TRAIL_TELEMETRY_SCHEMA_VERSION: u16 = 1;
@@ -484,6 +533,383 @@ pub const fn encode_trail_telemetry_request() -> [u8; 2] {
     [FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_TELEMETRY_COMMAND]
 }
 
+/// Encode a request `[101, 41, 1, 5, profile]` selecting the active CCM recorder profile.
+#[must_use]
+pub const fn encode_data_recorder_select_profile(profile: DataRecorderProfile) -> [u8; 5] {
+    let profile_byte = match profile {
+        DataRecorderProfile::Compact => 0,
+        DataRecorderProfile::TrailTuning => 1,
+    };
+    [
+        FLOAT_OUT_BOY_PACKAGE_ID,
+        DATA_RECORDER_REQUEST_COMMAND,
+        1,
+        DATA_RECORDER_PROFILE_SUBCOMMAND,
+        profile_byte,
+    ]
+}
+
+/// Encode a confirmation response `[101, 41, 1, 5, profile]`.
+#[must_use]
+pub const fn encode_data_recorder_profile_ack(profile: DataRecorderProfile) -> [u8; 5] {
+    encode_data_recorder_select_profile(profile)
+}
+
+/// Decode a `[101, 41, 1, 5, profile]` profile selection confirmation.
+///
+/// # Errors
+///
+/// Returns [`TrailConfigError`] if length, command header, or profile discriminant is invalid.
+pub fn decode_data_recorder_profile_ack(
+    response: &[u8],
+) -> Result<DataRecorderProfile, TrailConfigError> {
+    let raw: &[u8; 5] = response
+        .try_into()
+        .map_err(|_| TrailConfigError::InvalidLength {
+            actual: response.len(),
+        })?;
+    if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
+        || raw[1] != DATA_RECORDER_REQUEST_COMMAND
+        || raw[2] != 1
+        || raw[3] != DATA_RECORDER_PROFILE_SUBCOMMAND
+    {
+        return Err(TrailConfigError::UnexpectedHeader);
+    }
+    DataRecorderProfile::try_from(raw[4])
+}
+
+/// Recorder header `[101, 42, ...]` emitted when `DataRecorderProfile::TrailTuning` is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrailTuningHeaderV1 {
+    /// Total valid samples currently retained in the CCM RAM ring.
+    pub sample_count: u32,
+    /// Schema version (`1`).
+    pub schema_version: u8,
+    /// Sample stride in bytes (`31`).
+    pub sample_size: u8,
+    /// Base capture frequency before decimation in Hz.
+    pub sample_rate_hz: u16,
+    /// Active subsample divider (`>= 1`).
+    pub decimation: u8,
+}
+
+impl TrailTuningHeaderV1 {
+    /// Fixed wire size of a `TrailTuning` `[101, 42, ...]` header response (`12` bytes).
+    pub const RESPONSE_BYTES: usize = TRAIL_TUNING_HEADER_BYTES;
+
+    /// Encode this header into a `[u8; 12]` response packet.
+    #[must_use]
+    pub fn encode_response(&self) -> [u8; Self::RESPONSE_BYTES] {
+        let mut out = [0_u8; Self::RESPONSE_BYTES];
+        let _ = self.encode_response_into(&mut out);
+        out
+    }
+
+    /// Encode `[101, 42, ...]` into `out`, returning `Some(RESPONSE_BYTES)`.
+    pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
+        if out.len() < Self::RESPONSE_BYTES {
+            return None;
+        }
+        let mut cursor = 0_usize;
+        write_bytes(
+            out,
+            &mut cursor,
+            &[FLOAT_OUT_BOY_PACKAGE_ID, DATA_RECORDER_HEADER_COMMAND],
+        );
+        write_bytes(out, &mut cursor, &self.sample_count.to_be_bytes());
+        write_bytes(
+            out,
+            &mut cursor,
+            &[
+                TRAIL_TUNING_HEADER_PROFILE_TAG,
+                self.schema_version,
+                self.sample_size,
+            ],
+        );
+        write_bytes(out, &mut cursor, &self.sample_rate_hz.to_be_bytes());
+        write_bytes(out, &mut cursor, &[self.decimation]);
+        Some(cursor)
+    }
+
+    /// Decode a `TrailTuning` `[101, 42, ...]` header response.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] on bad length, header tag, schema version, or sample size.
+    pub fn decode_response(response: &[u8]) -> Result<Self, TrailConfigError> {
+        let raw: &[u8; Self::RESPONSE_BYTES] =
+            response
+                .try_into()
+                .map_err(|_| TrailConfigError::InvalidLength {
+                    actual: response.len(),
+                })?;
+        if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
+            || raw[1] != DATA_RECORDER_HEADER_COMMAND
+            || raw[6] != TRAIL_TUNING_HEADER_PROFILE_TAG
+        {
+            return Err(TrailConfigError::UnexpectedHeader);
+        }
+        let schema_version = raw[7];
+        if u16::from(schema_version) != TRAIL_TELEMETRY_SCHEMA_VERSION {
+            return Err(TrailConfigError::UnsupportedVersion(u16::from(
+                schema_version,
+            )));
+        }
+        let sample_size = raw[8];
+        if usize::from(sample_size) != TRAIL_TUNING_SAMPLE_BYTES {
+            return Err(TrailConfigError::InvalidLength {
+                actual: usize::from(sample_size),
+            });
+        }
+        Ok(Self {
+            sample_count: u32::from_be_bytes(read_array::<4>(raw, 2)?),
+            schema_version,
+            sample_size,
+            sample_rate_hz: u16::from_be_bytes(read_array::<2>(raw, 9)?),
+            decimation: raw[11],
+        })
+    }
+}
+
+const FLAG_OBSERVER_VALID: u8 = 1 << 2;
+const FLAG_RUNNING: u8 = 1 << 3;
+const FLAG_SHADOW_EVAL: u8 = 1 << 4;
+
+const SCALE_VEL_CENTI_MPS: f32 = 100.0;
+const SCALE_CURRENT_TWENTIETH_A: f32 = 50.0;
+const SCALE_ACCEL_HALF_THOUSANDTH_MPS2: f32 = 500.0;
+const SCALE_UNIT_MILLI: f32 = 1000.0;
+const SCALE_ANGLE_CENTI_DEG: f32 = 100.0;
+
+#[inline]
+fn quantize_scaled_i16(value: f32, scale: f32) -> i16 {
+    if !value.is_finite() {
+        return 0;
+    }
+    saturating_round_f32_to_i16(value * scale)
+}
+
+#[inline]
+fn dequantize_scaled_i16(raw: i16, scale: f32) -> f32 {
+    f32::from(raw) / scale
+}
+
+/// Fixed-point 31-byte `TrailTuning` CCM RAM recorder sample with raw `u32` bitmasks.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailTuningSampleV1 {
+    /// VESC timestamp ticks at capture (`10 kHz` / `100 us` per tick).
+    pub timestamp_ticks: u32,
+    /// Active configured [`TrailMode`].
+    pub mode: TrailMode,
+    /// Observer primed/valid flag on sample capture.
+    pub observer_valid: bool,
+    /// Balance loop engaged (`TRAIL_GATE_RUNNING`) on sample capture.
+    pub running: bool,
+    /// Shadow evaluation enabled (`TRAIL_GATE_SHADOW_ENABLED`) on sample capture.
+    pub shadow_eval: bool,
+    /// Raw 32-bit eligibility/gate bitmask (preserves bit 31).
+    pub gate_mask: u32,
+    /// Raw 32-bit limiter/protection bitmask (preserves bit 31).
+    pub limit_mask: u32,
+    /// Kinematics-corrected board speed `v_board` in m/s (`0.01 m/s` resolution).
+    pub v_board_m_s: f32,
+    /// Measured directional q-axis motor current `i_q_meas` in Amps (`0.02 A` resolution).
+    pub i_q_meas_a: f32,
+    /// Estimated longitudinal load acceleration `a_load` in m/s^2 (`0.002 m/s^2` resolution).
+    pub a_load_m_s2: f32,
+    /// Speed confidence factor `s_v` in `[0.0, 1.0]` (`0.001` resolution).
+    pub s_v: f32,
+    /// Active `theta_load` offset in degrees (`0.01 deg` resolution).
+    pub theta_load_active_deg: f32,
+    /// Active total board setpoint in degrees (`0.01 deg` resolution).
+    pub setpoint_active_deg: f32,
+    /// Shadow-branch total board setpoint in degrees (`0.01 deg` resolution).
+    pub setpoint_shadow_deg: f32,
+    /// Active commanded PID current in Amps (`0.02 A` resolution).
+    pub i_cmd_active_a: f32,
+    /// Shadow-branch commanded PID current in Amps (`0.02 A` resolution).
+    pub i_cmd_shadow_a: f32,
+}
+
+impl TrailTuningSampleV1 {
+    /// Fixed byte size per stored CCM sample (`31` bytes).
+    pub const SAMPLE_BYTES: usize = TRAIL_TUNING_SAMPLE_BYTES;
+
+    /// Construct a `TrailTuningSampleV1` view from `&TrailTelemetryV1`.
+    #[must_use]
+    pub const fn from_telemetry(timestamp_ticks: u32, telemetry: &TrailTelemetryV1) -> Self {
+        Self {
+            timestamp_ticks,
+            mode: telemetry.mode,
+            observer_valid: telemetry.observer_valid,
+            running: telemetry.gate_mask & TRAIL_GATE_RUNNING != 0,
+            shadow_eval: telemetry.gate_mask & TRAIL_GATE_SHADOW_ENABLED != 0,
+            gate_mask: telemetry.gate_mask,
+            limit_mask: telemetry.limit_mask,
+            v_board_m_s: telemetry.v_board_m_s,
+            i_q_meas_a: telemetry.i_q_meas_a,
+            a_load_m_s2: telemetry.a_load_m_s2,
+            s_v: telemetry.s_v,
+            theta_load_active_deg: telemetry.theta_load_active_deg,
+            setpoint_active_deg: telemetry.setpoint_active_deg,
+            setpoint_shadow_deg: telemetry.setpoint_shadow_deg,
+            i_cmd_active_a: telemetry.i_cmd_active_a,
+            i_cmd_shadow_a: telemetry.i_cmd_shadow_a,
+        }
+    }
+
+    /// Encode this sample into a fixed 31-byte big-endian CCM record.
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::SAMPLE_BYTES] {
+        encode_trail_tuning_record_bytes(
+            self.timestamp_ticks,
+            self.mode,
+            self.observer_valid,
+            self.running,
+            self.shadow_eval,
+            self.gate_mask,
+            self.limit_mask,
+            [
+                (self.v_board_m_s, SCALE_VEL_CENTI_MPS),
+                (self.i_q_meas_a, SCALE_CURRENT_TWENTIETH_A),
+                (self.a_load_m_s2, SCALE_ACCEL_HALF_THOUSANDTH_MPS2),
+                (self.s_v, SCALE_UNIT_MILLI),
+                (self.theta_load_active_deg, SCALE_ANGLE_CENTI_DEG),
+                (self.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
+                (self.setpoint_shadow_deg, SCALE_ANGLE_CENTI_DEG),
+                (self.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
+                (self.i_cmd_shadow_a, SCALE_CURRENT_TWENTIETH_A),
+            ],
+        )
+    }
+
+    /// Decode a 31-byte `TrailTuning` CCM record back into engineering units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] if slice length != `31` or mode bits are reserved (`3`).
+    pub fn decode(raw: &[u8]) -> Result<Self, TrailConfigError> {
+        let bytes: &[u8; Self::SAMPLE_BYTES] = raw
+            .try_into()
+            .map_err(|_| TrailConfigError::InvalidLength { actual: raw.len() })?;
+        let flags = bytes[4];
+        Ok(Self {
+            timestamp_ticks: u32::from_be_bytes(read_array::<4>(bytes, 0)?),
+            mode: TrailMode::try_from(flags & 0x03)?,
+            observer_valid: flags & FLAG_OBSERVER_VALID != 0,
+            running: flags & FLAG_RUNNING != 0,
+            shadow_eval: flags & FLAG_SHADOW_EVAL != 0,
+            gate_mask: u32::from_be_bytes(read_array::<4>(bytes, 5)?),
+            limit_mask: u32::from_be_bytes(read_array::<4>(bytes, 9)?),
+            v_board_m_s: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 13)?),
+                SCALE_VEL_CENTI_MPS,
+            ),
+            i_q_meas_a: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 15)?),
+                SCALE_CURRENT_TWENTIETH_A,
+            ),
+            a_load_m_s2: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 17)?),
+                SCALE_ACCEL_HALF_THOUSANDTH_MPS2,
+            ),
+            s_v: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 19)?),
+                SCALE_UNIT_MILLI,
+            ),
+            theta_load_active_deg: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 21)?),
+                SCALE_ANGLE_CENTI_DEG,
+            ),
+            setpoint_active_deg: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 23)?),
+                SCALE_ANGLE_CENTI_DEG,
+            ),
+            setpoint_shadow_deg: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 25)?),
+                SCALE_ANGLE_CENTI_DEG,
+            ),
+            i_cmd_active_a: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 27)?),
+                SCALE_CURRENT_TWENTIETH_A,
+            ),
+            i_cmd_shadow_a: dequantize_scaled_i16(
+                i16::from_be_bytes(read_array::<2>(bytes, 29)?),
+                SCALE_CURRENT_TWENTIETH_A,
+            ),
+        })
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct scalar encoding avoids building an intermediate struct on the IMU stack"
+)]
+fn encode_trail_tuning_record_bytes(
+    timestamp_ticks: u32,
+    mode: TrailMode,
+    observer_valid: bool,
+    running: bool,
+    shadow_eval: bool,
+    gate_mask: u32,
+    limit_mask: u32,
+    scaled_fields: [(f32, f32); 9],
+) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
+    let mut out = [0_u8; TRAIL_TUNING_SAMPLE_BYTES];
+    let mut cursor = 0_usize;
+    write_bytes(&mut out, &mut cursor, &timestamp_ticks.to_be_bytes());
+    let mut flags = u8::from(mode) & 0x03;
+    if observer_valid {
+        flags |= FLAG_OBSERVER_VALID;
+    }
+    if running {
+        flags |= FLAG_RUNNING;
+    }
+    if shadow_eval {
+        flags |= FLAG_SHADOW_EVAL;
+    }
+    write_bytes(&mut out, &mut cursor, &[flags]);
+    write_bytes(&mut out, &mut cursor, &gate_mask.to_be_bytes());
+    write_bytes(&mut out, &mut cursor, &limit_mask.to_be_bytes());
+    for (value, scale) in scaled_fields {
+        write_bytes(
+            &mut out,
+            &mut cursor,
+            &quantize_scaled_i16(value, scale).to_be_bytes(),
+        );
+    }
+    out
+}
+
+/// Encode a 31-byte `TrailTuning` CCM record straight from `&TrailTelemetryV1` without building an intermediate struct.
+#[must_use]
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub fn encode_trail_tuning_sample_from_telemetry(
+    timestamp_ticks: u32,
+    telemetry: &TrailTelemetryV1,
+) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
+    encode_trail_tuning_record_bytes(
+        timestamp_ticks,
+        telemetry.mode,
+        telemetry.observer_valid,
+        telemetry.gate_mask & TRAIL_GATE_RUNNING != 0,
+        telemetry.gate_mask & TRAIL_GATE_SHADOW_ENABLED != 0,
+        telemetry.gate_mask,
+        telemetry.limit_mask,
+        [
+            (telemetry.v_board_m_s, SCALE_VEL_CENTI_MPS),
+            (telemetry.i_q_meas_a, SCALE_CURRENT_TWENTIETH_A),
+            (telemetry.a_load_m_s2, SCALE_ACCEL_HALF_THOUSANDTH_MPS2),
+            (telemetry.s_v, SCALE_UNIT_MILLI),
+            (telemetry.theta_load_active_deg, SCALE_ANGLE_CENTI_DEG),
+            (telemetry.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
+            (telemetry.setpoint_shadow_deg, SCALE_ANGLE_CENTI_DEG),
+            (telemetry.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
+            (telemetry.i_cmd_shadow_a, SCALE_CURRENT_TWENTIETH_A),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,5 +1001,86 @@ mod tests {
             decoded.experiments_valid_mask,
             TRAIL_EXP_HIGH_BIT_DIAG | TRAIL_EXP_IMU_VALID | TRAIL_EXP_RLS_VALID
         );
+    }
+
+    #[test]
+    fn data_recorder_profile_and_trail_tuning_header_round_trip() {
+        let req = encode_data_recorder_select_profile(DataRecorderProfile::TrailTuning);
+        assert_eq!(req, [101, 41, 1, 5, 1]);
+        assert_eq!(
+            decode_data_recorder_profile_ack(&req),
+            Ok(DataRecorderProfile::TrailTuning)
+        );
+        assert!(decode_data_recorder_profile_ack(&[101, 41, 1, 0, 1, 0, 3]).is_err());
+
+        let hdr = TrailTuningHeaderV1 {
+            sample_count: 1984,
+            schema_version: 1,
+            sample_size: 31,
+            sample_rate_hz: 620,
+            decimation: 2,
+        };
+        let encoded = hdr.encode_response();
+        assert_eq!(encoded.len(), TrailTuningHeaderV1::RESPONSE_BYTES);
+        assert_eq!(TrailTuningHeaderV1::decode_response(&encoded), Ok(hdr));
+
+        // Compact header byte 6 = item count (13 != 0x81) is rejected cleanly.
+        let mut compact = encoded;
+        compact[6] = 13;
+        assert_eq!(
+            TrailTuningHeaderV1::decode_response(&compact),
+            Err(TrailConfigError::UnexpectedHeader)
+        );
+    }
+
+    #[test]
+    fn trail_tuning_sample_round_trips_and_preserves_bit_31_raw_u32_masks() {
+        let telemetry = TrailTelemetryV1 {
+            mode: TrailMode::TrailFeel,
+            observer_valid: true,
+            gate_mask: 0x8000_00DF,
+            limit_mask: 0x8000_0305,
+            v_board_m_s: -6.42,
+            i_q_meas_a: 34.84,
+            a_load_m_s2: 2.416,
+            s_v: 0.987,
+            theta_load_active_deg: -2.75,
+            setpoint_active_deg: -2.25,
+            setpoint_shadow_deg: 0.50,
+            i_cmd_active_a: 29.50,
+            i_cmd_shadow_a: -18.20,
+            ..TrailTelemetryV1::default()
+        };
+        let bytes = encode_trail_tuning_sample_from_telemetry(0x0102_0304, &telemetry);
+        assert_eq!(bytes.len(), 31);
+        let decoded = TrailTuningSampleV1::decode(&bytes).expect("valid trail tuning sample");
+        assert_eq!(decoded.timestamp_ticks, 0x0102_0304);
+        assert_eq!(decoded.mode, TrailMode::TrailFeel);
+        assert!(decoded.observer_valid);
+        assert!(decoded.running);
+        assert!(decoded.shadow_eval);
+        assert_eq!(decoded.gate_mask, 0x8000_00DF);
+        assert_eq!(decoded.limit_mask, 0x8000_0305);
+        assert!((decoded.v_board_m_s - (-6.42)).abs() <= 0.01);
+        assert!((decoded.i_q_meas_a - 34.84).abs() <= 0.02);
+        assert!((decoded.a_load_m_s2 - 2.416).abs() <= 0.002);
+        assert!((decoded.s_v - 0.987).abs() <= 0.001);
+        assert!((decoded.theta_load_active_deg - (-2.75)).abs() <= 0.01);
+        assert!((decoded.setpoint_active_deg - (-2.25)).abs() <= 0.01);
+        assert!((decoded.setpoint_shadow_deg - 0.50).abs() <= 0.01);
+        assert!((decoded.i_cmd_active_a - 29.50).abs() <= 0.02);
+        assert!((decoded.i_cmd_shadow_a - (-18.20)).abs() <= 0.02);
+
+        // Non-finite floats saturate deterministically to zero instead of garbage.
+        let non_finite = TrailTuningSampleV1 {
+            v_board_m_s: f32::NAN,
+            a_load_m_s2: f32::INFINITY,
+            i_cmd_shadow_a: f32::NEG_INFINITY,
+            ..TrailTuningSampleV1::default()
+        };
+        let dec_nf = TrailTuningSampleV1::decode(&non_finite.encode()).expect("valid");
+        assert_eq!(dec_nf.v_board_m_s.to_bits(), 0);
+        assert_eq!(dec_nf.a_load_m_s2.to_bits(), 0);
+        assert_eq!(dec_nf.i_cmd_shadow_a.to_bits(), 0);
     }
 }

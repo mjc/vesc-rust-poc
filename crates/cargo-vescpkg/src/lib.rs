@@ -1,6 +1,6 @@
 //! Command-line tool for building, installing, and debugging Rust VESC packages.
 
-use std::num::NonZeroU16;
+use std::num::{NonZeroU8, NonZeroU16};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,6 +44,8 @@ enum Command {
     FobTrailConfig(FobTrailConfigArgs),
     #[command(name = "fob-trail-log")]
     FobTrailLog(FobTrailLogArgs),
+    #[command(name = "fob-trail-dump")]
+    FobTrailDump(FobTrailDumpArgs),
     LispStats(DeviceArgs),
     #[command(name = "control-loop")]
     ControlLoopProbe(DeviceArgs),
@@ -113,6 +115,23 @@ struct FobTrailLogArgs {
     samples: NonZeroU16,
     #[arg(long, default_value = "20")]
     interval_ms: NonZeroU16,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct FobTrailDumpArgs {
+    #[arg(default_value = "trail-dump.csv")]
+    output: PathBuf,
+    /// Select the `TrailTuning` CCM RAM profile without downloading samples yet.
+    #[arg(long)]
+    arm: bool,
+    /// Override recorder subsample decimation (`1` = full 620 Hz).
+    #[arg(long)]
+    decimation: Option<NonZeroU8>,
+    /// Start recording immediately after arming.
+    #[arg(long)]
+    start: bool,
     #[command(flatten)]
     device: DeviceArgs,
 }
@@ -265,6 +284,7 @@ where
         Ok(Command::FobLog(command)) => run_fob_log(command),
         Ok(Command::FobTrailConfig(command)) => run_fob_trail_config(command),
         Ok(Command::FobTrailLog(command)) => run_fob_trail_log(command),
+        Ok(Command::FobTrailDump(command)) => run_fob_trail_dump(command),
         Ok(Command::LispStats(command)) => run_lisp_stats(command),
         Ok(Command::ControlLoopProbe(command)) => run_control_loop_probe(command),
         Ok(Command::ControlLoopDeploy(command)) => run_control_loop_deploy(command),
@@ -621,6 +641,126 @@ fn write_fob_trail_log_csv(
             t.r_pack_ohm,
             t.r_s_est_ohm,
             t.foc_duty_pred,
+        )?;
+    }
+    output.flush()
+}
+
+fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode {
+    let decimation = command.decimation.map(NonZeroU8::get);
+    let report = match deploy::run_fob_trail_dump_probe(
+        command.device.into_target(),
+        command.arm,
+        decimation,
+        command.start,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("trail dump failed: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let fw = report.firmware_version();
+    let hdr = report.header();
+    if command.arm {
+        println!(
+            "trail dump armed: firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} started={}",
+            fw.major(),
+            fw.minor(),
+            hdr.sample_rate_hz,
+            hdr.decimation,
+            command.start,
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let file = match std::fs::File::create(&command.output) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!(
+                "trail dump failed to create {}: {error}",
+                command.output.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let mut output = std::io::BufWriter::new(file);
+    if let Err(error) = write_fob_trail_dump_csv(&mut output, &report) {
+        eprintln!(
+            "trail dump failed to write {}: {error}",
+            command.output.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    println!(
+        "trail dump: firmware={}.{} samples={} rate_hz={} decimation={} output={}",
+        fw.major(),
+        fw.minor(),
+        report.samples().len(),
+        hdr.sample_rate_hz,
+        hdr.decimation,
+        command.output.display(),
+    );
+    ExitCode::SUCCESS
+}
+
+const TRAIL_DUMP_CSV_HEADER: &str = "device_time_us,mode,observer_valid,running,shadow_eval,gate_mask,limit_mask,v_board_m_s,i_q_meas_a,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,timestamp_ticks";
+
+fn write_fob_trail_dump_csv(
+    output: &mut impl std::io::Write,
+    report: &deploy::FobTrailDumpReport,
+) -> std::io::Result<()> {
+    let fw = report.firmware_version();
+    let info = report.session_info();
+    let hdr = report.header();
+    writeln!(
+        output,
+        "# schema_version={} firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} mode={:?} shadow_eval={} calibration_id={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} observer_tau_s={} k_a={} theta_max_deg={}",
+        info.schema_version,
+        fw.major(),
+        fw.minor(),
+        hdr.sample_rate_hz,
+        hdr.decimation,
+        info.mode,
+        info.shadow_eval,
+        info.calibration_id,
+        info.config_crc32,
+        info.wheel_radius_m,
+        info.mass_kg,
+        info.torque_constant_nm_per_a,
+        info.observer_tau_s,
+        info.load_gain_deg_per_m_s2,
+        info.theta_load_max_deg,
+    )?;
+    writeln!(output, "{TRAIL_DUMP_CSV_HEADER}")?;
+    let first_tick = report
+        .samples()
+        .first()
+        .map_or(0_u32, |sample| sample.timestamp_ticks);
+    for sample in report.samples() {
+        let elapsed_us = u64::from(sample.timestamp_ticks.wrapping_sub(first_tick)) * 100;
+        writeln!(
+            output,
+            "{},{},{},{},{},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
+            elapsed_us,
+            u8::from(sample.mode),
+            u8::from(sample.observer_valid),
+            u8::from(sample.running),
+            u8::from(sample.shadow_eval),
+            sample.gate_mask,
+            sample.limit_mask,
+            sample.v_board_m_s,
+            sample.i_q_meas_a,
+            sample.a_load_m_s2,
+            sample.s_v,
+            sample.theta_load_active_deg,
+            sample.setpoint_active_deg,
+            sample.setpoint_shadow_deg,
+            sample.i_cmd_active_a,
+            sample.i_cmd_shadow_a,
+            sample.timestamp_ticks,
         )?;
     }
     output.flush()
@@ -1510,5 +1650,82 @@ mod tests {
         ));
         assert!(row.contains(",0x0000005f,"));
         assert!(!row.contains("-2147"));
+    }
+
+    #[test]
+    fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
+        let Command::FobTrailDump(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-dump",
+            "ccm.csv",
+            "--arm",
+            "--decimation",
+            "2",
+            "--start",
+        ])
+        .expect("fob-trail-dump args") else {
+            panic!("expected FobTrailDump command");
+        };
+        assert_eq!(args.output, std::path::PathBuf::from("ccm.csv"));
+        assert!(args.arm);
+        assert_eq!(args.decimation.map(std::num::NonZeroU8::get), Some(2));
+        assert!(args.start);
+
+        let sample = vesc_protocol::trail_telemetry::TrailTuningSampleV1 {
+            timestamp_ticks: 1000,
+            mode: vesc_protocol::trail::TrailMode::TrailFeel,
+            observer_valid: true,
+            running: true,
+            shadow_eval: true,
+            gate_mask: 0x8000_00DF,
+            limit_mask: 0x8000_0305,
+            v_board_m_s: 4.5,
+            i_q_meas_a: 22.0,
+            a_load_m_s2: 1.85,
+            s_v: 0.99,
+            theta_load_active_deg: -1.75,
+            setpoint_active_deg: -1.4,
+            setpoint_shadow_deg: 0.35,
+            i_cmd_active_a: 25.0,
+            i_cmd_shadow_a: 21.0,
+        };
+        let mut page = vec![101_u8, 43, 0, 0, 0, 7];
+        page.extend_from_slice(&sample.encode());
+        let (offset, decoded) =
+            super::deploy::decode_trail_tuning_data_page(&page).expect("decoded page");
+        assert_eq!(offset, 7);
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].gate_mask, 0x8000_00DF);
+        assert_eq!(decoded[0].limit_mask, 0x8000_0305);
+
+        let info = vesc_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
+            &vesc_protocol::trail::TrailConfigV1::DEFAULT,
+        );
+        let hdr = vesc_protocol::trail_telemetry::TrailTuningHeaderV1 {
+            sample_count: 1,
+            schema_version: 1,
+            sample_size: 31,
+            sample_rate_hz: 620,
+            decimation: 1,
+        };
+        let report = super::deploy::FobTrailDumpReport::new(
+            crate::package_transport::FirmwareVersion::new(6, 5),
+            info,
+            hdr,
+            decoded,
+        );
+        let mut buf = Vec::new();
+        super::write_fob_trail_dump_csv(&mut buf, &report).expect("write CSV");
+        let text = String::from_utf8(buf).expect("UTF-8 CSV");
+        let mut lines = text.lines();
+        let meta = lines.next().expect("metadata line");
+        assert!(meta.contains("profile=TrailTuning sample_rate_hz=620 decimation=1"));
+        let header = lines.next().expect("header line");
+        assert_eq!(header, super::TRAIL_DUMP_CSV_HEADER);
+        assert_eq!(header.split(',').count(), 17);
+        let row = lines.next().expect("row line");
+        assert_eq!(row.split(',').count(), 17);
+        assert!(row.starts_with("0,2,1,1,1,0x800000df,0x80000305,"));
+        assert!(row.ends_with(",1000"));
     }
 }

@@ -4,6 +4,11 @@ use crate::protocol::{
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
+use vesc_protocol::trail_telemetry::{
+    DATA_RECORDER_PROFILE_SUBCOMMAND, DataRecorderProfile, TRAIL_TELEMETRY_SCHEMA_VERSION,
+    TRAIL_TUNING_SAMPLE_BYTES, TrailTuningHeaderV1, encode_data_recorder_profile_ack,
+    encode_trail_tuning_sample_from_telemetry,
+};
 use vescpkg_rs::{DataRecorder, SampleRate, TimestampTicks};
 
 const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
@@ -26,6 +31,7 @@ pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMP
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::package) enum DataRecorderReplySnapshot {
     None,
+    ProfileAck(DataRecorderProfile),
     Status {
         capability: u8,
         flags: u8,
@@ -35,6 +41,7 @@ pub(in crate::package) enum DataRecorderReplySnapshot {
     Header {
         count: u32,
     },
+    TrailTuningHeader(TrailTuningHeaderV1),
     Data {
         offset: u32,
         sample_len: usize,
@@ -48,6 +55,11 @@ impl DataRecorderReplySnapshot {
     ) -> Option<usize> {
         match self {
             Self::None => None,
+            Self::ProfileAck(profile) => {
+                let bytes = encode_data_recorder_profile_ack(profile);
+                response.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+                Some(bytes.len())
+            }
             Self::Status {
                 capability,
                 flags,
@@ -72,6 +84,7 @@ impl DataRecorderReplySnapshot {
                 response[2..6].copy_from_slice(&count.to_be_bytes());
                 Some(HEADER_RESPONSE_LEN)
             }
+            Self::TrailTuningHeader(header) => header.encode_response_into(response),
             Self::Data { offset, sample_len } => {
                 response[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
                 response[1] = FloatOutBoyAppDataCommand::DataRecordData.id();
@@ -94,6 +107,10 @@ pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
     )
 }
 
+pub(super) const fn default_data_recorder_profile() -> DataRecorderProfile {
+    DataRecorderProfile::Compact
+}
+
 impl FloatOutBoyPackageState {
     pub(crate) fn stop_data_recorder(&mut self) {
         self.data_recorder.replace_storage(None);
@@ -111,12 +128,26 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
+        let hz = sample_rate.as_hertz();
+        if hz.is_finite() && hz > 0.0 {
+            let clamped =
+                vesc_protocol::buffer::saturating_round_f32_to_i16(hz.clamp(1.0, 10_000.0)).max(1);
+            self.data_recorder_sample_rate_hz =
+                u16::try_from(clamped).unwrap_or(DEFAULT_SAMPLE_RATE_HZ);
+        }
         self.data_recorder
             .records_mut()
             .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
+        match self.data_recorder_profile {
+            DataRecorderProfile::Compact => self.sample_compact_data_recorder(timestamp),
+            DataRecorderProfile::TrailTuning => self.sample_trail_tuning_data_recorder(timestamp),
+        }
+    }
+
+    fn sample_compact_data_recorder(&mut self, timestamp: TimestampTicks) {
         let ride_state = self.all_data_payloads.ride_state();
         let flags = ride_state.setpoint_adjustment().id() << 4
             | self.all_data_payloads.footpad().state().id() << 2
@@ -146,6 +177,15 @@ impl FloatOutBoyPackageState {
         let _ = self.data_recorder.sample(sample);
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn sample_trail_tuning_data_recorder(&mut self, timestamp: TimestampTicks) {
+        let sample = encode_trail_tuning_sample_from_telemetry(
+            timestamp.as_ticks(),
+            self.trail_telemetry.latest(),
+        );
+        let _ = self.data_recorder.sample(sample);
+    }
+
     pub(super) fn trigger_data_recorder(&mut self, engage: bool) {
         self.data_recorder.trigger(engage);
     }
@@ -157,6 +197,19 @@ impl FloatOutBoyPackageState {
     ) -> DataRecorderReplySnapshot {
         if !self.data_recorder.has_capability() {
             return DataRecorderReplySnapshot::None;
+        }
+        if let [1, subcommand, rest @ ..] = payload
+            && *subcommand == DATA_RECORDER_PROFILE_SUBCOMMAND
+        {
+            if let [profile_byte] = rest
+                && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
+                && next_profile != self.data_recorder_profile
+            {
+                self.data_recorder.stop();
+                self.data_recorder.records_mut().reset();
+                self.data_recorder_profile = next_profile;
+            }
+            return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
         }
         #[cfg(test)]
         let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
@@ -184,9 +237,22 @@ impl FloatOutBoyPackageState {
                     duration,
                 }
             }
-            vescpkg_rs::DataRecorderReply::Header => DataRecorderReplySnapshot::Header {
-                count: u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX),
-            },
+            vescpkg_rs::DataRecorderReply::Header => {
+                let count = u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX);
+                match self.data_recorder_profile {
+                    DataRecorderProfile::Compact => DataRecorderReplySnapshot::Header { count },
+                    DataRecorderProfile::TrailTuning => {
+                        DataRecorderReplySnapshot::TrailTuningHeader(TrailTuningHeaderV1 {
+                            sample_count: count,
+                            schema_version: u8::try_from(TRAIL_TELEMETRY_SCHEMA_VERSION)
+                                .unwrap_or(1),
+                            sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
+                            sample_rate_hz: self.data_recorder_sample_rate_hz,
+                            decimation: self.data_recorder.records().decimation(),
+                        })
+                    }
+                }
+            }
             vescpkg_rs::DataRecorderReply::Data(offset) => {
                 let mut sample_len = 0_usize;
                 let mut index = usize::try_from(offset).unwrap_or(usize::MAX);
