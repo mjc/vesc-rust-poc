@@ -307,7 +307,7 @@ vescpkg_rs::typed_field_groups! {
     /// fault code at `third_party/float-out-boy/src/main.c:1956-1958`.
     #[derive(Eq)]
     pub struct FloatOutBoyRealtimeTail {
-        firmware_fault_active: bool => firmware_fault_active,
+        active_alert_mask: u32 => active_alert_mask,
         firmware_fault_code: FirmwareFaultWireCode => firmware_fault_code,
     }
 }

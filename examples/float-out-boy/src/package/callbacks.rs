@@ -325,9 +325,12 @@ fn handle_phased_info_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
+    let gnss_active = vescpkg_rs::Gnss
+        .snapshot()
+        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
     let snapshot = context.with_state(|state| state.info_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_info_snapshot(snapshot, payload, &mut write_reply)
+    super::state::reply_info_snapshot(snapshot, gnss_active, payload, &mut write_reply)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -401,8 +404,9 @@ fn handle_phased_all_data_packet(
             crate::protocol::encode_float_out_boy_all_data_fault_response(fault).as_bytes(),
         ),
         super::state::AllDataQueryPlan::State(request, sampled) => {
-            let payloads = context.with_state(|state| state.all_data_payloads());
-            super::state::reply_all_data(request, payloads, sampled, &mut write_reply)
+            let (payloads, duty_raw) = context
+                .with_state(|state| (state.all_data_payloads(), state.motor_duty_raw_signed()));
+            super::state::reply_all_data(request, payloads, duty_raw, sampled, &mut write_reply)
         }
     }
 }

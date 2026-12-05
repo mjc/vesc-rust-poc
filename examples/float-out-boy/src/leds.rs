@@ -580,10 +580,42 @@ impl FloatOutBoyLedDynamics {
         let headlights_should = run_state == crate::FloatOutBoyRunState::Running
             && mode != crate::FloatOutBoyMode::Flywheel
             && config.headlights_on;
+        let was_headlights_transitioning =
+            self.update_headlights(run_state, headlights_should, distance, current_time);
+
+        if run_state == crate::FloatOutBoyRunState::Running
+            && !was_headlights_transitioning
+            && !self.headlights_state.is_transitioning()
+        {
+            let distance_change = match travel_direction {
+                FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
+                FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
+            };
+            self.direction_split = (self.direction_split + distance_change * 2.0).clamp(-1.0, 1.0);
+            self.split_distance = distance;
+            if self.direction_split >= 1.0 {
+                self.direction_forward = true;
+            } else if self.direction_split <= -1.0 {
+                self.direction_forward = false;
+            }
+        }
+        true
+    }
+
+    fn update_headlights(
+        &mut self,
+        run_state: crate::FloatOutBoyRunState,
+        headlights_should: bool,
+        distance: f32,
+        current_time: f32,
+    ) -> bool {
         let headlights_on = self.headlights_state.is_on();
         let transitioning = self.headlights_state.is_transitioning();
-        let was_headlights_transitioning = transitioning;
         if headlights_should != headlights_on && !transitioning {
+            if run_state == crate::FloatOutBoyRunState::Running && headlights_should {
+                self.direction_forward = self.direction_split > 0.0;
+                self.direction_split = if self.direction_forward { 1.0 } else { -1.0 };
+            }
             self.headlights_split = -1.0;
             self.headlights_time = current_time;
             self.headlights_state = if headlights_should {
@@ -612,24 +644,7 @@ impl FloatOutBoyLedDynamics {
                 self.split_distance = distance;
             }
         }
-
-        if run_state == crate::FloatOutBoyRunState::Running
-            && !was_headlights_transitioning
-            && !self.headlights_state.is_transitioning()
-        {
-            let distance_change = match travel_direction {
-                FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
-                FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
-            };
-            self.direction_split = (self.direction_split + distance_change * 2.0).clamp(-1.0, 1.0);
-            self.split_distance = distance;
-            if self.direction_split >= 1.0 {
-                self.direction_forward = true;
-            } else if self.direction_split <= -1.0 {
-                self.direction_forward = false;
-            }
-        }
-        true
+        transitioning
     }
 
     /// Return the global renderer fade for characterizations.
@@ -1001,7 +1016,8 @@ impl FloatOutBoyLedRenderer {
         }
         if headlights_state.is_on()
             && !headlights_transitioning
-            && direction_split.to_bits() != previous.direction_split.to_bits()
+            && (direction_split.abs() < 1.0
+                || direction_split.to_bits() != previous.direction_split.to_bits())
         {
             let targets = select_front_rear_bars_ref(config, true, !previous.direction_forward);
             let progress = if previous.direction_forward {
@@ -1192,6 +1208,7 @@ impl FloatOutBoyLedStripFrame {
         if !idle_blend.is_full() && !utilization_blend.is_full() {
             self.render_battery_status(
                 battery,
+                red_percentage,
                 reverse,
                 current_time,
                 overlay(blend.min(idle_blend.complement())),
@@ -1226,23 +1243,33 @@ impl FloatOutBoyLedStripFrame {
         let len = usize::from(self.config.count);
         let len_float = f32::from(self.config.count);
         let progress = len_float * value;
-        let offset = usize::from(crate::protocol::saturating_trunc_f32_to_u8(progress));
+        let floor_u8 = crate::protocol::saturating_trunc_f32_to_u8(progress);
+        let offset = usize::from(floor_u8);
+        let ceil_u8 = if progress > f32::from(floor_u8) {
+            floor_u8.saturating_add(1)
+        } else {
+            floor_u8
+        };
         let remaining = (progress - vescpkg_rs::floor(progress)) * 0.7;
         let red_count = usize::from(crate::protocol::saturating_trunc_f32_to_u8(
             vescpkg_rs::round(len_float * red_percentage.as_ratio()),
         ));
         let red_offset = len.saturating_sub(red_count);
         let red = FloatOutBoyLedPixel::rgb(0xff, 0x38, 0x28);
-        let base = match kind {
+        let mut base = match kind {
             FloatOutBoyStatusProgress::Battery => FloatOutBoyLedPixel::rgb(0x90, 0x90, 0x90),
             FloatOutBoyStatusProgress::Duty => FloatOutBoyLedPixel::rgb(0xff, 0xb0, 0x30),
             FloatOutBoyStatusProgress::MotorCurrent => FloatOutBoyLedPixel::rgb(0xff, 0x50, 0x90),
             FloatOutBoyStatusProgress::BatteryCurrent => FloatOutBoyLedPixel::rgb(0, 0xff, 0x80),
         };
+        let color_end = kind != FloatOutBoyStatusProgress::Battery;
+        if !color_end && usize::from(ceil_u8) <= red_count {
+            base = red;
+        }
 
         for index in 0..len {
             let (target, dim) = if index <= offset {
-                let target = if kind != FloatOutBoyStatusProgress::Battery && index >= red_offset {
+                let target = if color_end && index >= red_offset {
                     red
                 } else {
                     base
@@ -1265,6 +1292,7 @@ impl FloatOutBoyLedStripFrame {
     fn render_battery_status(
         &mut self,
         value: f32,
+        red_percentage: Ratio,
         reverse: bool,
         current_time: f32,
         overlay: FloatOutBoyLedOverlay,
@@ -1273,7 +1301,7 @@ impl FloatOutBoyLedStripFrame {
         self.render_status_progress(
             battery,
             FloatOutBoyStatusProgress::Battery,
-            Ratio::from_ratio_const(0.0),
+            red_percentage,
             reverse,
             overlay,
         );

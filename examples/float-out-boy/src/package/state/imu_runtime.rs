@@ -317,7 +317,10 @@ fn evaluate_ready_engagement(
     input: &ReadyEngagementInputs,
     system_time_ticks: TimestampTicks,
 ) -> bool {
-    if run_state != FloatOutBoyRunState::Ready || state.config_persistence_blocks_engagement() {
+    if run_state != FloatOutBoyRunState::Ready
+        || input.ready_flywheel_stop
+        || state.config_persistence_blocks_engagement()
+    {
         return false;
     }
     let faults = state.serialized_config.faults();
@@ -333,10 +336,8 @@ fn evaluate_ready_engagement(
     let roll_tolerance = startup.roll_tolerance();
     let balance_pitch_abs = AngleDegrees::from(input.balance_pitch).abs();
 
-    let ready_engage = !input.ready_flywheel_stop
-        && input.can_engage
-        && balance_pitch_abs < pitch_tolerance
-        && input.roll_abs < roll_tolerance;
+    let ready_engage =
+        input.can_engage && balance_pitch_abs < pitch_tolerance && input.roll_abs < roll_tolerance;
     let ready_darkride = DarkRide::can_engage_ready(
         input.ride_state,
         state.imu_timeout.data_settled(system_time_ticks),
@@ -1159,12 +1160,14 @@ pub(super) fn refresh(
         reset_trail_runtime_state(state);
     }
 
-    if let Some((reason, alert)) = refresh_ready_alert(
-        state,
-        phase.run_state,
-        phase.ready_flywheel_stop,
-        system_time_ticks,
-    ) {
+    if !phase.startup_became_ready
+        && let Some((reason, alert)) = refresh_ready_alert(
+            state,
+            phase.run_state,
+            phase.ready_flywheel_stop,
+            system_time_ticks,
+        )
+    {
         phase.beep_reason = reason;
         phase.beeper_alert = Some(alert);
     }

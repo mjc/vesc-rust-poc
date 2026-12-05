@@ -180,7 +180,7 @@ impl FloatOutBoyConfigImage {
     fn has_valid_semantics(&self) -> bool {
         let balance = self.balance();
         let haptic = self.haptic();
-        (0.05..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+        (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(&self.0)
                 .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
@@ -203,6 +203,21 @@ impl FloatOutBoyConfigImage {
 
     pub(crate) fn copy_from_bytes(&mut self, bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
         self.0.as_mut_bytes().copy_from_slice(bytes);
+    }
+
+    pub(crate) fn reset_to_defaults_in_place(&mut self) {
+        self.0
+            .as_mut_bytes()
+            .copy_from_slice(&FLOAT_OUT_BOY_DEFAULT_CONFIG);
+    }
+
+    pub(crate) fn has_valid_startup_signature_and_semantics(&self) -> bool {
+        self.0.as_bytes().get(..4) == Some(FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES.as_slice())
+            && self.has_valid_semantics()
+    }
+
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
+        self.0.as_mut_bytes()
     }
 
     pub(crate) fn led_configs(

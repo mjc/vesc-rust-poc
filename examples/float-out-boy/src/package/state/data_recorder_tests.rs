@@ -634,3 +634,34 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     assert!((first.i_cmd_active_a - 24.5).abs() <= 0.02);
     assert!((first.i_cmd_shadow_a - (-12.2)).abs() <= 0.02);
 }
+
+#[test]
+fn data_recorder_falls_back_to_620hz_when_imu_filter_frequency_is_zero() {
+    use vesc_protocol::trail_telemetry::TrailTuningHeaderV1;
+
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::ZERO);
+    assert_eq!(state.data_recorder_sample_rate_hz, 620);
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    for tick in 100..128_u32 {
+        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+    }
+    let (_, hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let decoded_hdr =
+        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
+    assert_eq!(decoded_hdr.sample_rate_hz, 620);
+
+    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::from_hertz(832.0));
+    assert_eq!(state.data_recorder_sample_rate_hz, 832);
+}

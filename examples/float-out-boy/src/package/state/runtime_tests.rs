@@ -2789,3 +2789,45 @@ fn running_config_write_preserves_motor_kinematics_acceleration_history() {
 
     assert_eq!(state.motor_kinematics.0.average(), before);
 }
+
+#[test]
+fn startup_to_ready_preserves_low_battery_beep_over_cell_balance() {
+    let telemetry = FirmwareTest::new()
+        .with_battery_cell_count(
+            vescpkg_rs::BatteryCellCount::try_new(15).expect("valid cell count"),
+        )
+        .with_input_voltage(vescpkg_rs::InputVoltage::new(Voltage::from_volts(45.0)));
+    telemetry.set_imu_ready(true);
+    let mut state = FloatOutBoyPackageState::new(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Startup,
+            FloatOutBoyMode::Normal,
+        )
+        .with_motor_battery_voltage(vescpkg_rs::BatteryVoltage::new(Voltage::from_volts(45.0))),
+    );
+    enable_bms(&mut state);
+    enable_beeper(&mut state);
+    state.refresh_motor_config_runtime_state(telemetry.telemetry());
+    record_bms_sample(
+        &mut state,
+        Voltage::from_volts(3.7),
+        Voltage::from_volts(4.1),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(20),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(30),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(35),
+        VescSeconds::ZERO,
+    );
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    state
+        .disengage_ticks
+        .restart(TimestampTicks::from_ticks(100_000));
+
+    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+    assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::LowBattery);
+}

@@ -262,7 +262,7 @@ impl TestDiagnostics {
 #[cfg_attr(test, derive(Clone, Copy, PartialEq))]
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
-    serialized_config: FloatOutBoyConfigImage,
+    pub(in crate::package) serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
     trail_config: crate::trail::TrailConfigV1,
     trail_config_persistence: DeferredTrailConfigPersistence,
@@ -1047,7 +1047,7 @@ impl FloatOutBoyPackageState {
         self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
             self.frequency_trackers.imu.filter_frequency(),
         );
-        self.configure_data_recorder_sample_rate(imu_frequency);
+        self.configure_data_recorder_sample_rate(self.frequency_trackers.imu.filter_frequency());
     }
 
     pub(crate) fn recalibrate_imu_frequency(
@@ -1396,7 +1396,9 @@ impl FloatOutBoyPackageState {
             false
         };
 
-        if self.serialized_config.hardware_led_mode() == crate::leds::FloatOutBoyLedMode::Off {
+        if ride_state.run_state() != FloatOutBoyRunState::Ready
+            || self.serialized_config.hardware_led_mode() == crate::leds::FloatOutBoyLedMode::Off
+        {
             return restore_flywheel_config;
         }
         let status = self.led_runtime_status();

@@ -92,6 +92,7 @@ impl ConfirmationCooldown {
 #[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy))]
 pub(super) struct FloatOutBoyInternalLedRuntime {
     renderer: FloatOutBoyLedRenderer,
+    hardware: FloatOutBoyHardwareLedsConfig,
     config: FloatOutBoyLedsConfig,
     driver: FloatOutBoyInternalLedDriver,
     confirmation_cooldown: ConfirmationCooldown,
@@ -115,6 +116,17 @@ impl FloatOutBoyPackageState {
 
     fn internal_leds_mut(&mut self) -> Option<&mut FloatOutBoyInternalLedRuntime> {
         self.internal_leds.as_deref_mut()
+    }
+
+    pub(super) fn internal_leds_match_hardware(
+        &self,
+        hardware: FloatOutBoyHardwareLedsConfig,
+    ) -> bool {
+        self.internal_led_tick.is_none()
+            && !self.internal_led_refresh_pending
+            && self
+                .internal_leds_ref()
+                .is_some_and(|runtime| runtime.hardware == hardware)
     }
 
     pub(super) fn request_internal_led_refresh(&mut self) {
@@ -311,6 +323,7 @@ impl FloatOutBoyPackageState {
         destroyed
     }
 
+    #[cfg(test)]
     pub(crate) fn internal_leds_operational(&self) -> bool {
         self.internal_led_tick == Some(true)
             || self
@@ -478,6 +491,7 @@ fn configure_runtime(
     }
     let runtime = FloatOutBoyInternalLedRuntime {
         renderer: FloatOutBoyLedRenderer::new(hardware, config, 0.0),
+        hardware,
         config,
         driver: FloatOutBoyInternalLedDriver::new(hardware),
         confirmation_cooldown: ConfirmationCooldown::Ready,

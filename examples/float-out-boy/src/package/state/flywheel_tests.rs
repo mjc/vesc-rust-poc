@@ -1019,3 +1019,76 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
         );
     }
 }
+
+#[test]
+fn command_flywheel_stop_while_running_exits_to_ready_normal_and_clears_wheelslip() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(ready_at(
+        AngleDegrees::from_degrees(80.0),
+        AngleDegrees::ZERO,
+    ));
+    assert!(send_flywheel(
+        &mut state,
+        firmware.telemetry(),
+        &flywheel_packet(&[0x81, 90, 0, 0, 0, 1]),
+    ));
+
+    let running_wheelslip = state
+        .all_data_payloads()
+        .ride_state()
+        .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
+    state.all_data_payloads = state.all_data_payloads.with_ride_state(
+        FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            running_wheelslip.mode(),
+            running_wheelslip.setpoint_adjustment(),
+            running_wheelslip.stop_condition(),
+        )
+        .with_wheelslip(FloatOutBoyWheelSlipState::Detected),
+    );
+    set_footpad(&mut state, FloatOutBoyFootpadState::None);
+
+    assert!(send_flywheel(
+        &mut state,
+        firmware.telemetry(),
+        &flywheel_packet(&[0x80, 0, 0, 0, 0, 0]),
+    ));
+
+    let ride_state = state.all_data_payloads().ride_state();
+    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(ride_state.mode(), FloatOutBoyMode::Normal);
+    assert_eq!(ride_state.wheelslip(), FloatOutBoyWheelSlipState::None);
+}
+
+#[test]
+fn headlight_konami_sequences_are_ignored_outside_ready() {
+    let _firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(ready_at(AngleDegrees::ZERO, AngleDegrees::ZERO));
+    let mut config = state.serialized_config.as_bytes().to_vec();
+    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
+    assert!(state.store_serialized_config(&config));
+    assert!(state.led_runtime_status().headlights_enabled);
+
+    for run_state in [FloatOutBoyRunState::Running, FloatOutBoyRunState::Startup] {
+        set_ride_state(&mut state, run_state);
+        for (index, footpad) in [
+            FloatOutBoyFootpadState::Right,
+            FloatOutBoyFootpadState::None,
+            FloatOutBoyFootpadState::Right,
+            FloatOutBoyFootpadState::None,
+            FloatOutBoyFootpadState::Left,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            set_footpad(&mut state, footpad);
+            refresh_konami_at(
+                &mut state,
+                AngleDegrees::ZERO,
+                u32::try_from(index + 1).unwrap_or(u32::MAX) * 1_501,
+            );
+        }
+        assert!(state.led_runtime_status().headlights_enabled);
+        assert_eq!(state.internal_led_confirmation_start_for_test(), None);
+    }
+}
