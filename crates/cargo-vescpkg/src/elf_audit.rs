@@ -1049,7 +1049,14 @@ pub(crate) fn demangle_rust_symbol(symbol: &str) -> Option<String> {
 }
 
 fn demangle_legacy(symbol: &str) -> Option<String> {
+    demangle_legacy_with_terminator(symbol, false)
+}
+
+fn demangle_legacy_with_terminator(symbol: &str, allow_suffix_terminator: bool) -> Option<String> {
     let bytes = symbol.as_bytes();
+    if !bytes.starts_with(b"_ZN") {
+        return None;
+    }
     let mut pos = 3;
     let mut segments = Vec::new();
     while let Some(&byte) = bytes.get(pos) {
@@ -1063,7 +1070,12 @@ fn demangle_legacy(symbol: &str) -> Option<String> {
         segments.push(ident);
         pos = next;
     }
-    if bytes.get(pos) != Some(&b'E') || pos + 1 != bytes.len() || segments.is_empty() {
+    let terminator_ok = if allow_suffix_terminator {
+        pos + 1 < bytes.len() && matches!(bytes.get(pos + 1), Some(b'.' | b'$'))
+    } else {
+        pos + 1 == bytes.len()
+    };
+    if bytes.get(pos) != Some(&b'E') || !terminator_ok || segments.is_empty() {
         return None;
     }
     if let Some(last) = segments.last().copied()
@@ -1532,11 +1544,12 @@ fn parse_prefixed_ident(bytes: &[u8], pos: usize, skip_underscore: bool) -> Opti
     Some((ident, end))
 }
 
-fn stem_before_unrecognized_suffix(candidate: &str) -> Option<&str> {
+fn demangled_stem_before_unrecognized_suffix(candidate: &str) -> Option<String> {
     if candidate.starts_with("_R") {
-        candidate.split_once(['.', '$']).map(|(stem, _)| stem)
+        let stem = candidate.split_once(['.', '$']).map(|(stem, _)| stem)?;
+        demangle_rust_symbol(stem)
     } else if candidate.starts_with("_ZN") {
-        candidate.rsplit_once('.').map(|(stem, _)| stem)
+        demangle_legacy_with_terminator(candidate, true)
     } else {
         None
     }
@@ -1565,8 +1578,7 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
     // Defense-in-depth for unrecognized suffixes (`.custom`, `$suffix`) or partial Rust manglings:
     // recheck the mangled stem before any dot/dollar suffix plus every separated token/segment.
     if demangled.is_none() && (candidate.starts_with("_R") || candidate.starts_with("_ZN")) {
-        if let Some(stem) = stem_before_unrecognized_suffix(candidate)
-            && let Some(stem_demangled) = demangle_rust_symbol(stem)
+        if let Some(stem_demangled) = demangled_stem_before_unrecognized_suffix(candidate)
             && is_forbidden_demangled(&stem_demangled)
         {
             return true;
@@ -1617,9 +1629,6 @@ fn crate_path_tails<'a>(demangled: &'a str, prefix: &str) -> Vec<&'a str> {
 }
 
 fn is_forbidden_demangled(demangled: &str) -> bool {
-    if demangled == "core::panicking::panic_fmt" {
-        return false;
-    }
     if !crate_path_tails(demangled, "core::fmt::").is_empty()
         || demangled.contains("::panicking::")
         || demangled.starts_with("panicking::")
@@ -2733,6 +2742,11 @@ mod tests {
             "_RNvCs1234_3foo3bar$__aeabi_dadd",
             "_RNvNtC4core3fmt5write.custom",
             ".L_RNvNtC4core3fmt5write.custom",
+            ".L_RNvNtC4core9panicking9panic_fmt",
+            "_ZN4core3fmt5write17h0123456789abcdefE.custom.extra",
+            "_ZN4core3fmt5write17h0123456789abcdefE$custom",
+            "_ZN4libm4math4sqrt17h0123456789abcdefE.custom.0",
+            "_ZN10vescpkg_rs4math3pow17h0123456789abcdefE.foo.bar",
             "_RNvNtCs1234_5alloc9panicking5panic",
             "_ZN4core9panicking18panic_bounds_check17h0123456789abcdefE.cold",
             "_ZN4core3fmt5write17h0123456789abcdefE.part.0",
