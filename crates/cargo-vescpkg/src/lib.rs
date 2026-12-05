@@ -840,12 +840,31 @@ fn run_fob_trail_config(command: FobTrailConfigArgs) -> ExitCode {
     match result {
         Ok(report) => {
             print_trail_config_report(&report);
-            ExitCode::SUCCESS
+            exit_code_for_trail_config_ack(report.ack_status())
         }
         Err(error) => {
             eprintln!("trail config failed: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+fn exit_code_for_trail_config_ack(
+    ack_status: Option<vesc_protocol::trail::TrailConfigAckStatus>,
+) -> ExitCode {
+    match ack_status {
+        Some(
+            vesc_protocol::trail::TrailConfigAckStatus::RejectedInvalidPayload
+            | vesc_protocol::trail::TrailConfigAckStatus::AppliedPersistenceFailed,
+        ) => {
+            eprintln!("trail config update did not complete cleanly: {ack_status:?}");
+            ExitCode::from(1)
+        }
+        None
+        | Some(
+            vesc_protocol::trail::TrailConfigAckStatus::AppliedAndPersisted
+            | vesc_protocol::trail::TrailConfigAckStatus::AppliedInMemoryOnly,
+        ) => ExitCode::SUCCESS,
     }
 }
 
@@ -1883,5 +1902,35 @@ mod tests {
         assert_eq!(row.split(',').count(), 17);
         assert!(row.starts_with("0,2,1,1,1,0x800000df,0x80000305,"));
         assert!(row.ends_with(",1000"));
+    }
+
+    #[test]
+    fn fob_trail_config_exit_code_fails_on_reject_or_persistence_failure() {
+        use vesc_protocol::trail::TrailConfigAckStatus;
+
+        assert_eq!(
+            super::exit_code_for_trail_config_ack(None),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::AppliedAndPersisted)),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::AppliedInMemoryOnly)),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_ne!(
+            super::exit_code_for_trail_config_ack(Some(
+                TrailConfigAckStatus::RejectedInvalidPayload
+            )),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_ne!(
+            super::exit_code_for_trail_config_ack(Some(
+                TrailConfigAckStatus::AppliedPersistenceFailed
+            )),
+            std::process::ExitCode::SUCCESS
+        );
     }
 }

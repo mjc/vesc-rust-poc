@@ -281,8 +281,7 @@ fn handle_phased_trail_telemetry_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let poll_time = now();
-    let telemetry = context.with_state(|state| state.take_trail_telemetry_snapshot(poll_time));
+    let telemetry = context.with_state(|state| state.take_trail_telemetry_snapshot(now()));
     reply
         .write_with_scratch::<{ crate::trail::TrailTelemetryV1::RESPONSE_BYTES }>(|scratch| {
             telemetry.encode_response_into(scratch)

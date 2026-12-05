@@ -1217,6 +1217,7 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_shadow.reset();
     state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
     reset_trail_experiments(state);
+    state.trail_active_mode = state.trail_config.mode;
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1350,6 +1351,7 @@ fn update_trail_control(
     });
     state.trail_shadow_output = shadow_out;
     update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
+    state.trail_active_mode = state.trail_config.mode;
 }
 
 #[derive(Clone, Copy)]

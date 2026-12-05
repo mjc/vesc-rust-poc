@@ -2865,7 +2865,7 @@ font.pixelSize:fontSizeNormal
 text:"Shadow Compare"}
 Switch{id:trailShadowSwitch
 checked:trailPage.draftShadowEval
-onToggled:{trailPage.draftShadowEval=checked;if(state.trailConfigLoaded){commands.sendSetTrailConfig(trailPage.draftMode,trailPage.draftShadowEval,trailPage.draftGainsEnable,trailPage.draftLoadGain,trailPage.draftThetaMaxDeg,trailPage.draftObserverTauS);}}}}
+onToggled:{trailPage.draftShadowEval=checked;}}}
 RowLayout{width:parent.width-0.4*unit
 LText{Layout.fillWidth:true
 font.pixelSize:fontSizeNormal
@@ -2875,7 +2875,7 @@ checked:trailPage.draftGainsEnable
 onToggled:{trailPage.draftGainsEnable=checked;}}}
 RowLayout{width:parent.width-0.4*unit
 NText{Layout.preferredWidth:2.6*unit
-text:"k_a: %1".arg(toFixed2Zero(trailPage.draftLoadGain))}
+text:"Load gain: %1".arg(toFixed2Zero(trailPage.draftLoadGain))}
 Slider{Layout.fillWidth:true
 from:0.0
 to:6.0

@@ -376,6 +376,18 @@ impl TrailCurrentAllocator {
         self.voc_estimator.reset();
     }
 
+    /// Synchronize the filtered feedback state from the active legacy balance loop
+    /// while keeping feedforward slew and OCV history reset across handoff ticks.
+    pub fn sync_from_legacy(&mut self, balance_current_a: f32) {
+        self.prev_ff_motor_a = 0.0;
+        self.fb_ema_motor_a = if balance_current_a.is_finite() {
+            balance_current_a
+        } else {
+            0.0
+        };
+        self.voc_estimator.reset();
+    }
+
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, mut input: AllocatorInput) -> AllocatorOutput {
@@ -807,7 +819,13 @@ fn compute_signed_motor_bounds(
         .min(i_motor_hv_regen)
         .min(brake_core_cap);
 
-    let (i_min_motor_a, i_max_motor_a, i_min_ff_a, i_max_ff_a) = if v_board_m_s >= 0.0 {
+    let forward_electrical_polarity =
+        if hw.omega_e_rad_s.is_finite() && hw.omega_e_rad_s.abs() > 1.0e-3 {
+            hw.omega_e_rad_s >= 0.0
+        } else {
+            v_board_m_s >= 0.0
+        };
+    let (i_min_motor_a, i_max_motor_a, i_min_ff_a, i_max_ff_a) = if forward_electrical_polarity {
         (-brake_core_cap, drive_core_cap, -brake_ff_cap, drive_ff_cap)
     } else {
         (-drive_core_cap, brake_core_cap, -drive_ff_cap, brake_ff_cap)
@@ -865,7 +883,9 @@ fn compute_batt_to_motor_caps(
     // Match stock VESC `lo_in_current_min / mod_q` (`mcpwm_foc.c:3644-3649`): do not credit I_d copper loss on regen.
     let p_regen_allow = (v_bus * i_batt_regen_allow).max(0.0);
     let disc_regen = b_mag * b_mag - 4.0 * a_quad * p_regen_allow;
-    let motor_regen = if i_batt_regen_allow <= 1.0e-4 {
+    let motor_regen = if b_mag <= 1.0e-5 {
+        motor_drive
+    } else if i_batt_regen_allow <= 1.0e-4 {
         0.0
     } else if disc_regen <= 0.0 {
         // Copper loss exceeds back-EMF regen below motor limit; battery regen cap is not binding.
@@ -928,7 +948,10 @@ mod tests {
                 observer: running_observer(4.0, 1.0, 1.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw,
+                hw: HardwareHeadroomInput {
+                    omega_e_rad_s: -400.0,
+                    ..hw
+                },
             },
         );
         assert_f32_eq!(out.i_fb_granted_motor_a, 8.0);
@@ -966,7 +989,10 @@ mod tests {
                 observer: running_observer(5.0, -2.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw,
+                hw: HardwareHeadroomInput {
+                    omega_e_rad_s: -400.0,
+                    ..hw
+                },
             },
         );
         assert_f32_eq!(out.h_regen, 0.0);
@@ -1010,7 +1036,10 @@ mod tests {
                 observer: running_observer(5.0, 1.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw,
+                hw: HardwareHeadroomInput {
+                    omega_e_rad_s: -400.0,
+                    ..hw
+                },
             },
         );
         assert!(drive_out.i_ff_granted_a > 0.5);
@@ -1062,7 +1091,10 @@ mod tests {
                 observer: running_observer(-5.0, 1.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                hw,
+                hw: HardwareHeadroomInput {
+                    omega_e_rad_s: -400.0,
+                    ..hw
+                },
             },
         );
         assert_f32_eq!(rev.i_max_motor_a, 0.0);
@@ -1343,5 +1375,48 @@ mod tests {
         );
         assert_f32_eq!(rev_unload.i_hit_ff_req_a, 0.0);
         assert_f32_eq!(rev_unload.i_ff_granted_a, 0.0);
+    }
+
+    #[test]
+    fn f2b_standstill_zero_regen_keeps_symmetric_torque_and_polarity_tracks_omega_e() {
+        let cfg = TrailConfigV1::DEFAULT;
+
+        // At electrical standstill (`omega_e = 0`) there is no back-EMF, so both directions
+        // discharge the battery through copper loss and retain full balancing authority even
+        // when `battery_regen_max_a = 0.0`.
+        let standstill = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_regen_max_a: 0.0,
+                omega_e_rad_s: 0.0,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(standstill.i_max_motor_a, 60.0);
+        assert_f32_eq!(standstill.i_min_motor_a, -60.0);
+
+        // When axle pitch motion makes observer `v_board_m_s` negative while the motor is still
+        // spinning positively (`omega_e_rad_s > 0`), drive vs regen polarity must follow
+        // `omega_e_rad_s`: positive drive remains available and negative regen is blocked.
+        let cross_sign = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                battery_regen_max_a: 0.0,
+                omega_e_rad_s: 120.0,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                ..HardwareHeadroomInput::default()
+            },
+            -0.3,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(cross_sign.i_max_motor_a, 60.0);
+        assert_f32_eq!(cross_sign.i_min_motor_a, 0.0);
     }
 }

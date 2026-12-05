@@ -265,6 +265,7 @@ pub struct FloatOutBoyPackageState {
     pub(in crate::package) serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
     trail_config: crate::trail::TrailConfigV1,
+    trail_active_mode: crate::trail::TrailMode,
     trail_config_persistence: DeferredTrailConfigPersistence,
     trail_observer: crate::trail::LongitudinalLoadObserver,
     trail_observer_output: crate::trail::ObserverOutput,
@@ -367,6 +368,7 @@ impl FloatOutBoyPackageState {
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
             trail_config: crate::trail::TrailConfigV1::default(),
+            trail_active_mode: crate::trail::TrailMode::default(),
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
             trail_observer: crate::trail::LongitudinalLoadObserver::new(),
             trail_observer_output: crate::trail::ObserverOutput::default(),
@@ -790,15 +792,18 @@ impl FloatOutBoyPackageState {
             ));
             let elapsed = sample.period().duration();
             let bp = AngleDegrees::from(balance_pitch);
-            let requested_current = if self.trail_config.mode == crate::trail::TrailMode::TrailFeel
+            let requested_current = if self.trail_active_mode == crate::trail::TrailMode::TrailFeel
                 && crate::trail::trail_control_eligibility(ride_state).is_eligible()
             {
                 self.run_trail_feel_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
             } else {
-                self.trail_allocator.reset();
+                let legacy_current =
+                    self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed);
+                self.trail_allocator
+                    .sync_from_legacy(legacy_current.current().as_amps());
                 self.trail_allocator_output = crate::trail::AllocatorOutput::default();
                 self.trail_i_fb_filtered_a = 0.0;
-                self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
+                legacy_current
             };
             self.request_motor_current(requested_current);
         } else if ride_state.run_state() == FloatOutBoyRunState::Ready

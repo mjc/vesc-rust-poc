@@ -140,7 +140,8 @@ impl TrailBrakeState {
         if let Some(prev) = self.prev_dir
             && prev != travel_sign
         {
-            self.reset();
+            self.latch = BrakeLatchState::Released;
+            self.b_filt = 0.0;
         }
         self.prev_dir = Some(travel_sign);
         let dir = travel_sign.as_f32();
@@ -424,5 +425,33 @@ mod tests {
         assert!(climb < -0.5);
         assert!(descent < 0.0);
         assert!(descent.abs() < climb.abs() * 0.5);
+    }
+
+    #[test]
+    fn b3_direction_reversal_slews_theta_brake_down_instead_of_snapping() {
+        let mut st = TrailBrakeState::new();
+        let cfg = TrailConfigV1 {
+            theta_brake_max_deg: 2.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let mut fwd_input = flat_brake_input(2.5, -35.0);
+        fwd_input.kp_eff_a_per_deg = 2.0;
+        let mut prev_theta = 0.0_f32;
+        for _ in 0..400 {
+            prev_theta = st.step(&cfg, fwd_input).theta_brake_deg;
+        }
+        assert!(prev_theta > 1.0);
+
+        let reverse_input = BrakeInput {
+            held_dir: -1.0,
+            ..fwd_input
+        };
+        let next = st.step(&cfg, reverse_input);
+        assert_f32_eq!(next.brake_demand, 0.0);
+        assert!(next.theta_brake_deg > 0.45);
+        assert!(next.theta_brake_deg < prev_theta);
+        assert!(
+            (prev_theta - next.theta_brake_deg - BRAKE_RATE_EXIT_DEG_PER_S * 0.002).abs() < 1e-4
+        );
     }
 }

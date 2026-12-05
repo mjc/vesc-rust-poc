@@ -106,6 +106,7 @@ impl FloatOutBoyPackageState {
     ) {
         let config = *loaded.value();
         self.trail_config = config;
+        self.trail_active_mode = config.mode;
         self.trail_config_persistence.supersede(config);
     }
 
@@ -122,6 +123,11 @@ impl FloatOutBoyPackageState {
             );
         };
         self.trail_config = next;
+        if self.all_data_payloads.ride_state().run_state()
+            != crate::protocol::FloatOutBoyRunState::Running
+        {
+            self.trail_active_mode = next.mode;
+        }
         let can_persist = self.can_persist_config_immediately(now);
         match self.trail_config_persistence.request(next, can_persist) {
             Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),

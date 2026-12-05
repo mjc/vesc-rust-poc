@@ -234,7 +234,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) const fn config_persistence_blocks_engagement(&self) -> bool {
-        self.deferred_config_persistence.is_writing()
+        self.deferred_config_persistence.is_writing() || self.trail_config_persistence.is_writing()
     }
 
     pub(super) const fn config_eeprom_operation_in_progress(&self) -> bool {

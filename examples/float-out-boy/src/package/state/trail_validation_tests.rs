@@ -1135,6 +1135,7 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_to_legacy_control() {
                     ),
             );
             state.trail_config = calibrated_trail_config(trail_mode);
+            state.trail_active_mode = trail_mode;
             state.handle_imu_control_sample_with_inputs(
                 sample,
                 AngleRadians::from_degrees(3.0),
@@ -1271,4 +1272,232 @@ fn shadow_eval_online_id_stays_isolated_and_clears_on_disable_or_reset() {
         state.trail_online_id_output,
         crate::trail::OnlineIdOutput::default()
     );
+}
+
+#[test]
+fn deferred_trail_config_write_in_flight_blocks_ready_engagement() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    firmware.set_imu_ready(true);
+    let mut state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    let next_cfg = calibrated_trail_config(TrailMode::ObserverOnly);
+    let (active, should_store, ack) =
+        state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
+    assert_eq!(active.mode, TrailMode::ObserverOnly);
+    assert!(!should_store);
+    assert_eq!(ack, crate::trail::TrailConfigAckStatus::AppliedInMemoryOnly);
+    state
+        .all_data_payloads
+        .set_ride_state(crate::protocol::FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+            crate::protocol::FloatOutBoySetpointAdjustment::None,
+            crate::protocol::FloatOutBoyStopCondition::None,
+        ));
+    assert!(state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(7_000)));
+    let pending = state
+        .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(7_000))
+        .expect("deferred write must start after settle delay");
+    assert!(state.config_persistence_blocks_engagement());
+
+    let engage_adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        engage_adc,
+        engage_adc,
+        TimestampTicks::from_ticks(7_020),
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+
+    state.finish_trail_config_persistence(&pending, true);
+    assert!(!state.config_persistence_blocks_engagement());
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        engage_adc,
+        engage_adc,
+        TimestampTicks::from_ticks(7_040),
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+}
+
+#[test]
+fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_200.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(8.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(15.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    firmware.set_imu_ready(true);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let sample =
+        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+
+    let mut state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.trail_config = TrailConfigV1 {
+        ff_load_gain: 0.0,
+        ff_hit_gain: 0.0,
+        gains_enable: false,
+        ..calibrated_trail_config(TrailMode::TrailFeel)
+    };
+    state.trail_active_mode = TrailMode::TrailFeel;
+
+    // Start in ReverseStop (legacy control active) for several IMU ticks so current builds up.
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads
+            .ride_state()
+            .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop),
+    );
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_000),
+    );
+    let mut legacy_cmd = 0.0_f32;
+    for step in 0_u32..10 {
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            AngleRadians::from_degrees(3.0),
+            AngleRadians::ZERO,
+            firmware.motor(),
+            TimestampTicks::from_ticks(1_002 + step * 2),
+        );
+        legacy_cmd = firmware.commanded_current().current().as_amps();
+    }
+    assert!(legacy_cmd.abs() > 5.0);
+
+    // Return to normal TrailFeel eligibility; first IMU tick must not sag toward zero.
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads
+            .ride_state()
+            .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::None),
+    );
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_040),
+    );
+    state.handle_imu_control_sample_with_inputs(
+        sample,
+        AngleRadians::from_degrees(3.0),
+        AngleRadians::ZERO,
+        firmware.motor(),
+        TimestampTicks::from_ticks(1_042),
+    );
+    let handoff_cmd = firmware.commanded_current().current().as_amps();
+    assert!(
+        handoff_cmd.abs() > legacy_cmd.abs() * 0.85,
+        "expected bumpless handoff from {legacy_cmd} A, got {handoff_cmd} A"
+    );
+}
+
+#[test]
+fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.5)),
+            TotalMotorCurrent::new(Current::from_amps(12.0)),
+            InputCurrent::new(Current::from_amps(6.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(12.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    firmware.set_imu_ready(true);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let sample =
+        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+
+    let mut state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_000),
+    );
+    assert_eq!(state.trail_active_mode, TrailMode::Disabled);
+
+    // Simulate an asynchronous SetTrailConfig switching to TrailFeel mid-ride.
+    let next = calibrated_trail_config(TrailMode::TrailFeel);
+    let _ = state.prepare_trail_config_update(&next.encode(), TimestampTicks::from_ticks(1_001));
+    assert_eq!(state.trail_config.mode, TrailMode::TrailFeel);
+    // Until main refresh runs, IMU callback must stay on the previously latched mode so it does
+    // not mix uninitialized or disabled main-thread bounds with active TrailFeel control.
+    assert_eq!(state.trail_active_mode, TrailMode::Disabled);
+    state.handle_imu_control_sample_with_inputs(
+        sample,
+        AngleRadians::from_degrees(3.0),
+        AngleRadians::ZERO,
+        firmware.motor(),
+        TimestampTicks::from_ticks(1_002),
+    );
+    assert_eq!(
+        state.trail_allocator_output,
+        crate::trail::AllocatorOutput::default()
+    );
+
+    // Once the main thread refreshes, bounds and active mode latch atomically together.
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_020),
+    );
+    assert_eq!(state.trail_active_mode, TrailMode::TrailFeel);
+    assert!(state.trail_bounds.i_max_motor_a > 0.0);
+    state.handle_imu_control_sample_with_inputs(
+        sample,
+        AngleRadians::from_degrees(3.0),
+        AngleRadians::ZERO,
+        firmware.motor(),
+        TimestampTicks::from_ticks(1_022),
+    );
+    assert!(state.trail_allocator_output.emitted_motor_a.abs() > 0.0);
 }
