@@ -985,9 +985,7 @@ fn strip_compiler_suffixes(mut symbol: &str) -> &str {
         if let Some((stem, suffix)) = symbol.rsplit_once(".llvm.")
             && !stem.is_empty()
             && !suffix.is_empty()
-            && suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             symbol = stem;
             continue;
@@ -1145,15 +1143,11 @@ fn demangle_v0(symbol: &str) -> Option<String> {
     }
     let mut steps = 0usize;
     let (path, mut end) = parse_v0_path(tail, pos, 0, &mut steps)?;
-    if end < tail.len() && tail[end] != b'$' {
+    if end < tail.len() {
         let (_, after_crate) = parse_v0_path(tail, end, 0, &mut steps)?;
         end = after_crate;
     }
-    if end == tail.len() || tail.get(end) == Some(&b'$') {
-        Some(path)
-    } else {
-        None
-    }
+    (end == tail.len()).then_some(path)
 }
 
 fn parse_v0_base62(tail: &[u8], mut pos: usize) -> Option<(usize, usize)> {
@@ -1538,11 +1532,23 @@ fn parse_prefixed_ident(bytes: &[u8], pos: usize, skip_underscore: bool) -> Opti
     Some((ident, end))
 }
 
+fn stem_before_unrecognized_suffix(candidate: &str) -> Option<&str> {
+    if candidate.starts_with("_R") {
+        candidate.split_once(['.', '$']).map(|(stem, _)| stem)
+    } else if candidate.starts_with("_ZN") {
+        candidate.rsplit_once('.').map(|(stem, _)| stem)
+    } else {
+        None
+    }
+}
+
 fn is_forbidden_symbol(symbol: &str) -> bool {
     let raw = strip_compiler_suffixes(symbol);
-    let demangled = demangle_rust_symbol(raw);
+    let candidate = raw.strip_prefix(".L").unwrap_or(raw);
+    let is_local = raw.len() != candidate.len();
+    let demangled = demangle_rust_symbol(candidate);
 
-    if is_allowed_panic_fmt(raw, demangled.as_deref()) {
+    if !is_local && is_allowed_panic_fmt(candidate, demangled.as_deref()) {
         return false;
     }
 
@@ -1552,29 +1558,24 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
         return true;
     }
 
-    if is_forbidden_leaf(raw) {
+    if is_forbidden_leaf(raw) || (is_local && is_forbidden_leaf(candidate)) {
         return true;
     }
 
-    if let Some(after_local) = raw.strip_prefix(".L") {
-        if is_forbidden_leaf(after_local) {
-            return true;
-        }
-        if let Some(local_demangled) = demangle_rust_symbol(after_local)
-            && is_forbidden_demangled(&local_demangled)
+    // Defense-in-depth for unrecognized suffixes (`.custom`, `$suffix`) or partial Rust manglings:
+    // recheck the mangled stem before any dot/dollar suffix plus every separated token/segment.
+    if demangled.is_none() && (candidate.starts_with("_R") || candidate.starts_with("_ZN")) {
+        if let Some(stem) = stem_before_unrecognized_suffix(candidate)
+            && let Some(stem_demangled) = demangle_rust_symbol(stem)
+            && is_forbidden_demangled(&stem_demangled)
         {
             return true;
         }
-    }
-
-    // Defense-in-depth for unrecognized or partial Rust manglings: check dot/dollar-separated
-    // components and `<len>[_]<ident>` segments against C/leaf symbols and path hints.
-    if demangled.is_none() && (raw.starts_with("_R") || raw.starts_with("_ZN")) {
-        if raw.split(['.', '$']).any(is_forbidden_leaf) {
+        if candidate.split(['.', '$']).any(is_forbidden_leaf) {
             return true;
         }
         let mut pos = 0;
-        let bytes = raw.as_bytes();
+        let bytes = candidate.as_bytes();
         while pos < bytes.len() {
             if bytes[pos].is_ascii_digit()
                 && let Some((ident, next)) = parse_prefixed_ident(bytes, pos, true)
@@ -1599,36 +1600,40 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
     false
 }
 
-fn find_crate_path_tail<'a>(demangled: &'a str, prefix: &str) -> Option<&'a str> {
+fn crate_path_tails<'a>(demangled: &'a str, prefix: &str) -> Vec<&'a str> {
     let bytes = demangled.as_bytes();
+    let mut tails = Vec::new();
     let mut start = 0usize;
     while let Some(rel) = demangled[start..].find(prefix) {
         let pos = start + rel;
         if pos == 0
-            || !bytes[pos - 1].is_ascii_alphanumeric() && !matches!(bytes[pos - 1], b'_' | b':')
+            || (!bytes[pos - 1].is_ascii_alphanumeric() && !matches!(bytes[pos - 1], b'_' | b':'))
         {
-            return Some(&demangled[pos + prefix.len()..]);
+            tails.push(&demangled[pos + prefix.len()..]);
         }
         start = pos + prefix.len();
     }
-    None
+    tails
 }
 
 fn is_forbidden_demangled(demangled: &str) -> bool {
     if demangled == "core::panicking::panic_fmt" {
         return false;
     }
-    if find_crate_path_tail(demangled, "core::fmt::").is_some()
+    if !crate_path_tails(demangled, "core::fmt::").is_empty()
         || demangled.contains("::panicking::")
         || demangled.starts_with("panicking::")
         || demangled.contains("{vtable")
-        || find_crate_path_tail(demangled, "compiler_builtins::mem::memmove").is_some()
+        || !crate_path_tails(demangled, "compiler_builtins::mem::memmove").is_empty()
     {
         return true;
     }
 
-    if let Some(tail) = find_crate_path_tail(demangled, "libm::math::") {
-        let head = tail.split('<').next().unwrap_or(tail);
+    for tail in crate_path_tails(demangled, "libm::math::") {
+        let head = tail
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
+            .next()
+            .unwrap_or(tail);
         if head.split("::").any(|segment| {
             matches!(
                 segment,
@@ -1651,7 +1656,7 @@ fn is_forbidden_demangled(demangled: &str) -> bool {
         }
     }
 
-    if let Some(tail) = find_crate_path_tail(demangled, "vescpkg_rs::math::") {
+    for tail in crate_path_tails(demangled, "vescpkg_rs::math::") {
         let matched = tail
             .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
             .any(|token| matches!(token, "pow" | "sin" | "cos" | "tan"));
@@ -2723,6 +2728,11 @@ mod tests {
             "_RNvNtC4core9panicking18panic_bounds_check",
             "_RNvNtC4core9panicking9panic_fmt_extra",
             "_RNvNtC4core9panicking9panic_fmt.__aeabi_dadd",
+            "_RNvNtC4core9panicking9panic_fmt$__aeabi_dadd",
+            "_RNvNtC4core9panicking9panic_fmt.llvm.__aeabi_dadd",
+            "_RNvCs1234_3foo3bar$__aeabi_dadd",
+            "_RNvNtC4core3fmt5write.custom",
+            ".L_RNvNtC4core3fmt5write.custom",
             "_RNvNtCs1234_5alloc9panicking5panic",
             "_ZN4core9panicking18panic_bounds_check17h0123456789abcdefE.cold",
             "_ZN4core3fmt5write17h0123456789abcdefE.part.0",
@@ -2746,6 +2756,10 @@ mod tests {
                 "expected `{forbidden}` to be forbidden"
             );
         }
+
+        assert!(super::is_forbidden_demangled(
+            "foo<libm::math::safe, libm::math::sqrt>"
+        ));
 
         for allowed in [
             "core::panicking::panic_fmt",
