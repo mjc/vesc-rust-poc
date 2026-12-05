@@ -188,28 +188,29 @@ trap 'rm -rf -- "$work_dir"' EXIT
 audit_bin="$work_dir/audit.elf"
 cp -- "$bin" "$audit_bin"
 
-file_headers=$("$llvm_readobj" --file-headers "$audit_bin")
-if ! expected_shcount=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk '
-  BEGIN { expected_file = ENVIRON["EXPECTED_FILE"] }
-  $0 == expected_file { seen_file++; next }
-  /^File: / { other_file++; next }
-  /^LoadName: / {
-    all_load++
-    if ($0 == "LoadName: <Not found>") seen_load_none++
+file_headers=$(cd "$work_dir" && "$llvm_readobj" --file-headers audit.elf)
+if ! expected_shcount=$(LC_ALL=C awk '
+  seen_hdr_close > 0 {
+    if ($0 ~ /[^[:space:]]/) bad = 1
     next
   }
-  /^Format: / {
-    all_fmt++
-    if ($0 == "Format: elf32-littlearm") seen_fmt++
-    next
-  }
-  /^ElfHeader \{$/ {
-    all_hdr++
-    if (hdr_depth == 0) hdr_depth = 1
+  hdr_depth == 0 {
+    if ($0 == "" && seen_file == 0) next
+    if ($0 == "File: audit.elf") { seen_file++; next }
+    if ($0 == "Format: elf32-littlearm") { seen_fmt++; next }
+    if ($0 == "Arch: arm") { seen_arch++; next }
+    if ($0 == "AddressSize: 32bit") { seen_addr32++; next }
+    if ($0 == "LoadName: <Not found>") { seen_load_none++; next }
+    if ($0 == "ElfHeader {") { all_hdr++; hdr_depth = 1; next }
+    bad = 1
     next
   }
   hdr_depth > 0 && /\{$/ { hdr_depth++; next }
-  hdr_depth > 0 && /^[[:space:]]*\}$/ { hdr_depth--; next }
+  hdr_depth > 0 && /^[[:space:]]*\}$/ {
+    hdr_depth--
+    if (hdr_depth == 0) seen_hdr_close++
+    next
+  }
   hdr_depth == 1 && /^  Type: / {
     all_type++
     if ($0 == "  Type: Executable (0x2)") seen_type++
@@ -226,8 +227,8 @@ if ! expected_shcount=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk '
     next
   }
   END {
-    if (seen_file == 1 && other_file == 0 && all_load == 1 && seen_load_none == 1 \
-        && all_fmt == 1 && seen_fmt == 1 && all_hdr == 1 && hdr_depth == 0 \
+    if (!bad && seen_file == 1 && seen_fmt == 1 && seen_arch == 1 && seen_addr32 == 1 \
+        && seen_load_none == 1 && all_hdr == 1 && seen_hdr_close == 1 && hdr_depth == 0 \
         && all_type == 1 && seen_type == 1 && all_mach == 1 && seen_mach == 1 \
         && all_shc == 1 && shc ~ /^[0-9]+$/) {
       print shc
@@ -240,17 +241,22 @@ if ! expected_shcount=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk '
   exit 1
 fi
 
-sections_report=$("$llvm_readobj" --sections "$audit_bin")
-section_errors=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk -v expected_sections="$expected_shcount" '
+sections_report=$(cd "$work_dir" && "$llvm_readobj" --sections audit.elf)
+section_errors=$(LC_ALL=C awk -v expected_sections="$expected_shcount" '
   function reset_sec() {
-    in_sec = 0; name = ""; sec_type = ""; has_name = 0; has_type = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
+    in_sec = 0; idx = -1; name = ""; sec_type = ""; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
+    has_index = 0; has_name = 0; has_type = 0; has_flags = 0; has_addr = 0; has_off = 0
+    has_size = 0; has_link = 0; has_info = 0; has_align = 0; has_entsize = 0
   }
   function check_sec() {
-    parsed_sections += 1
-    if (!has_name || !has_type || size !~ /^[0-9]+$/) {
+    if (in_flags || has_index != 1 || has_name != 1 || has_type != 1 || has_flags != 1 \
+        || has_addr != 1 || has_off != 1 || has_size != 1 || has_link != 1 || has_info != 1 \
+        || has_align != 1 || has_entsize != 1 || (idx + 0) != parsed_sections || size !~ /^[0-9]+$/) {
       bad = bad "\nmalformed section=" name
+      parsed_sections += 1
       return
     }
+    parsed_sections += 1
     if (name == ".program_ptr" || name == ".init_fun" || name == ".text") {
       if (name == ".program_ptr") seen_program_ptr += 1
       if (name == ".init_fun") seen_init_fun += 1
@@ -266,42 +272,57 @@ section_errors=$(EXPECTED_FILE="File: $audit_bin" LC_ALL=C awk -v expected_secti
       bad = bad "\nunwind section " name "=" size
     }
   }
-  BEGIN { expected_file = ENVIRON["EXPECTED_FILE"]; reset_sec() }
-  $0 == expected_file { seen_file++; next }
-  /^File: / { other_file++; next }
-  /^LoadName: / {
-    all_load++
-    if ($0 == "LoadName: <Not found>") seen_load_none++
+  BEGIN { reset_sec() }
+  seen_sections_close > 0 {
+    if ($0 ~ /[^[:space:]]/) bad = bad "\nunexpected trailing line=" $0
     next
   }
-  /^Sections \[$/ && !in_sections { in_sections = 1; seen_sections_open++; next }
-  !in_sections { next }
+  !in_sections {
+    if ($0 == "" && seen_file == 0) next
+    if ($0 == "File: audit.elf") { seen_file++; next }
+    if ($0 == "Format: elf32-littlearm") { seen_fmt++; next }
+    if ($0 == "Arch: arm") { seen_arch++; next }
+    if ($0 == "AddressSize: 32bit") { seen_addr32++; next }
+    if ($0 == "LoadName: <Not found>") { seen_load_none++; next }
+    if ($0 == "Sections [") { in_sections = 1; seen_sections_open++; next }
+    bad = bad "\nunexpected section preamble line=" $0
+    next
+  }
   /^\]$/ && !in_sec { in_sections = 0; seen_sections_close++; next }
   /^  Section \{$/ && !in_sec { reset_sec(); in_sec = 1; next }
   !in_sec {
     if ($0 ~ /[^[:space:]]/) bad = bad "\nunexpected section wrapper line=" $0
     next
   }
+  /^    Index: [0-9]+$/ { has_index++; idx = $2; next }
   /^    Name: .* \([0-9]+\)$/ {
-    has_name = 1
+    has_name++
     name = $0
     sub(/^    Name: /, "", name)
     sub(/ \([0-9]+\)$/, "", name)
     next
   }
-  /^    Name:/ { bad = bad "\nmalformed section name=" $0; next }
-  /^    Type: / { has_type = 1; sec_type = $2; next }
-  /^    Flags \[ \([0-9a-fxA-FX]+\)$/ { in_flags = 1; next }
+  /^    Type: [^[:space:]]+ \(0x[0-9a-fA-F]+\)$/ { has_type++; sec_type = $2; next }
+  /^    Flags \[ \(0x[0-9a-fA-F]+\)$/ { has_flags++; in_flags = 1; next }
   in_flags && /^    \]$/ { in_flags = 0; next }
-  in_flags {
+  in_flags && /^      ([^[:space:]]+ \(0x[0-9a-fA-F]+\)|0x[0-9a-fA-F]+)$/ {
     if ($1 == "SHF_ALLOC") has_alloc = 1
     if ($1 == "SHF_WRITE") has_write = 1
     next
   }
-  /^    Size: / { size = $2; next }
+  /^    Address: 0x[0-9a-fA-F]+$/ { has_addr++; next }
+  /^    Offset: 0x[0-9a-fA-F]+$/ { has_off++; next }
+  /^    Size: [0-9]+$/ { has_size++; size = $2; next }
+  /^    Link: [0-9]+$/ { has_link++; next }
+  /^    Info: [0-9]+$/ { has_info++; next }
+  /^    AddressAlignment: [0-9]+$/ { has_align++; next }
+  /^    EntrySize: [0-9]+$/ { has_entsize++; next }
   /^  \}$/ { check_sec(); reset_sec(); next }
+  { bad = bad "\nunexpected section field=" $0 }
   END {
-    if (seen_file != 1 || other_file != 0 || all_load != 1 || seen_load_none != 1) bad = bad "\ninvalid section report header"
+    if (seen_file != 1 || seen_fmt != 1 || seen_arch != 1 || seen_addr32 != 1 || seen_load_none != 1) {
+      bad = bad "\ninvalid section report header"
+    }
     if (seen_sections_open != 1 || seen_sections_close != 1 || in_sections) bad = bad "\nunterminated Sections block"
     if (in_sec) bad = bad "\nunterminated section block"
     if (parsed_sections != (expected_sections + 0)) bad = bad "\nsection count mismatch=" parsed_sections "!=" expected_sections
