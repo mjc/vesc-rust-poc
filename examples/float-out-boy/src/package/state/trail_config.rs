@@ -494,7 +494,10 @@ mod tests {
         ));
         let second = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
         assert_eq!(second.interval_sample_count, 0);
-        assert_eq!(second.latched_gate_mask, 0);
+        assert_eq!(
+            second.latched_gate_mask,
+            vesc_protocol::trail_telemetry::TrailGateMask::EMPTY
+        );
     }
 
     #[test]
@@ -578,12 +581,10 @@ mod tests {
         assert_eq!(shadow_filter, disabled_filter);
         assert!(!disabled_log);
         assert!(shadow_log);
-        assert_ne!(
-            shadow_tel.experiments_valid_mask
-                & (vesc_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
-                    | vesc_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID),
-            0
-        );
+        assert!(shadow_tel.experiments_valid_mask.contains(
+            vesc_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
+                | vesc_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID
+        ));
         assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
         assert_f32_eq!(
             shadow_tel.setpoint_active_deg,

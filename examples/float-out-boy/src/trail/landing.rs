@@ -69,13 +69,40 @@ impl Default for LandingOutput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LandingState {
+    Grounded { air_dwell_s: f32, boost_excess: f32 },
+    InAir { soft_recover_s: f32 },
+    TouchdownBoost { boost_excess: f32, air_dwell_s: f32 },
+}
+
+impl Default for LandingState {
+    fn default() -> Self {
+        Self::Grounded {
+            air_dwell_s: 0.0,
+            boost_excess: 0.0,
+        }
+    }
+}
+
+impl LandingState {
+    const fn output(self) -> LandingOutput {
+        let (phase, boost_excess) = match self {
+            Self::Grounded { boost_excess, .. } => (LandingPhase::Grounded, boost_excess),
+            Self::InAir { .. } => (LandingPhase::InAir, 0.0),
+            Self::TouchdownBoost { boost_excess, .. } => {
+                (LandingPhase::TouchdownBoost, boost_excess)
+            }
+        };
+        let m_land_r = (1.0 + boost_excess).clamp(1.0, 1.0 + DEFAULT_LANDING_BOOST_DELTA_R);
+        LandingOutput { phase, m_land_r }
+    }
+}
+
 /// Free-fall detector and exponentially decaying touchdown `kp2` boost state.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailLandingDetector {
-    phase: LandingPhase,
-    air_dwell_s: f32,
-    soft_recover_s: f32,
-    boost_excess: f32,
+    state: LandingState,
 }
 
 impl TrailLandingDetector {
@@ -83,10 +110,10 @@ impl TrailLandingDetector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            phase: LandingPhase::Grounded,
-            air_dwell_s: 0.0,
-            soft_recover_s: 0.0,
-            boost_excess: 0.0,
+            state: LandingState::Grounded {
+                air_dwell_s: 0.0,
+                boost_excess: 0.0,
+            },
         }
     }
 
@@ -98,10 +125,7 @@ impl TrailLandingDetector {
     /// Return the latest phase and damping multiplier without advancing time.
     #[must_use]
     pub const fn current_output(&self) -> LandingOutput {
-        LandingOutput {
-            phase: self.phase,
-            m_land_r: 1.0 + self.boost_excess,
-        }
+        self.state.output()
     }
 
     /// Advance free-fall dwell and touchdown impact boost state for one control tick.
@@ -121,70 +145,99 @@ impl TrailLandingDetector {
         let dt = input.dt_s.clamp(1.0e-4, 0.2);
         let impact_excess_g = (input.f_z_world_max_mps2 - GRAVITY_M_S2) / GRAVITY_M_S2;
 
-        match self.phase {
-            LandingPhase::Grounded => {
-                self.decay_boost(dt);
+        self.state = match self.state {
+            LandingState::Grounded {
+                air_dwell_s,
+                boost_excess,
+            } => {
+                let next_boost = decay_boost_excess(boost_excess, dt);
                 if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
-                    self.air_dwell_s += dt;
-                    if self.air_dwell_s >= DEFAULT_AIR_DWELL_S {
-                        self.phase = LandingPhase::InAir;
-                        self.soft_recover_s = 0.0;
+                    let next_dwell = air_dwell_s + dt;
+                    if next_dwell >= DEFAULT_AIR_DWELL_S {
+                        LandingState::InAir {
+                            soft_recover_s: 0.0,
+                        }
+                    } else {
+                        LandingState::Grounded {
+                            air_dwell_s: next_dwell,
+                            boost_excess: next_boost,
+                        }
                     }
                 } else {
-                    self.air_dwell_s = 0.0;
+                    LandingState::Grounded {
+                        air_dwell_s: 0.0,
+                        boost_excess: next_boost,
+                    }
                 }
             }
-            LandingPhase::InAir => {
+            LandingState::InAir { soft_recover_s } => {
                 if impact_excess_g > DEFAULT_LANDING_EXCESS_G {
-                    self.phase = LandingPhase::TouchdownBoost;
-                    self.boost_excess = DEFAULT_LANDING_BOOST_DELTA_R;
-                    self.air_dwell_s = 0.0;
-                    self.soft_recover_s = 0.0;
+                    LandingState::TouchdownBoost {
+                        boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
+                        air_dwell_s: 0.0,
+                    }
                 } else if input.accel_norm_min_g >= SOFT_GROUND_RECOVER_THRESH_G {
-                    self.soft_recover_s += dt;
-                    if self.soft_recover_s >= SOFT_GROUND_RECOVER_DWELL_S {
-                        self.phase = LandingPhase::Grounded;
-                        self.air_dwell_s = 0.0;
-                        self.soft_recover_s = 0.0;
+                    let next_recover = soft_recover_s + dt;
+                    if next_recover >= SOFT_GROUND_RECOVER_DWELL_S {
+                        LandingState::Grounded {
+                            air_dwell_s: 0.0,
+                            boost_excess: 0.0,
+                        }
+                    } else {
+                        LandingState::InAir {
+                            soft_recover_s: next_recover,
+                        }
                     }
                 } else {
-                    self.soft_recover_s = 0.0;
+                    LandingState::InAir {
+                        soft_recover_s: 0.0,
+                    }
                 }
             }
-            LandingPhase::TouchdownBoost => {
-                self.decay_boost(dt);
+            LandingState::TouchdownBoost {
+                boost_excess,
+                air_dwell_s,
+            } => {
+                let next_boost = decay_boost_excess(boost_excess, dt);
                 if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
-                    self.air_dwell_s += dt;
-                    if self.air_dwell_s >= DEFAULT_AIR_DWELL_S {
-                        self.phase = LandingPhase::InAir;
-                        self.soft_recover_s = 0.0;
+                    let next_dwell = air_dwell_s + dt;
+                    if next_dwell >= DEFAULT_AIR_DWELL_S {
+                        LandingState::InAir {
+                            soft_recover_s: 0.0,
+                        }
+                    } else {
+                        LandingState::TouchdownBoost {
+                            boost_excess: next_boost,
+                            air_dwell_s: next_dwell,
+                        }
+                    }
+                } else if next_boost < BOOST_CLEAR_EPS {
+                    LandingState::Grounded {
+                        air_dwell_s: 0.0,
+                        boost_excess: 0.0,
                     }
                 } else {
-                    self.air_dwell_s = 0.0;
-                    if self.boost_excess < BOOST_CLEAR_EPS {
-                        self.boost_excess = 0.0;
-                        self.phase = LandingPhase::Grounded;
+                    LandingState::TouchdownBoost {
+                        boost_excess: next_boost,
+                        air_dwell_s: 0.0,
                     }
                 }
             }
-        }
+        };
 
-        let m_land_r = (1.0 + self.boost_excess).clamp(1.0, 1.0 + DEFAULT_LANDING_BOOST_DELTA_R);
-        LandingOutput {
-            phase: self.phase,
-            m_land_r,
+        self.state.output()
+    }
+}
+
+fn decay_boost_excess(mut boost_excess: f32, dt_s: f32) -> f32 {
+    if boost_excess > 0.0 {
+        let decay_factor = DEFAULT_LANDING_DECAY_TAU_S / (DEFAULT_LANDING_DECAY_TAU_S + dt_s);
+        boost_excess *= decay_factor;
+        if boost_excess < BOOST_CLEAR_EPS {
+            boost_excess = 0.0;
         }
     }
-
-    fn decay_boost(&mut self, dt_s: f32) {
-        if self.boost_excess > 0.0 {
-            let decay_factor = DEFAULT_LANDING_DECAY_TAU_S / (DEFAULT_LANDING_DECAY_TAU_S + dt_s);
-            self.boost_excess *= decay_factor;
-            if self.boost_excess < BOOST_CLEAR_EPS {
-                self.boost_excess = 0.0;
-            }
-        }
-    }
+    boost_excess
 }
 
 /// Combine scheduled rate multiplier `m_sched_r` and touchdown boost `m_land_r` within a hard ceiling.

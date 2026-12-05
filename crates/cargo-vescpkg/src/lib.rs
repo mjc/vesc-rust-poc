@@ -534,7 +534,10 @@ fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
         );
     }
     let ka_prior = if cfg.torque_constant_nm_per_a > 0.0 {
-        cfg.torque_constant_nm_per_a / (cfg.wheel_radius_m * cfg.mass_kg)
+        vesc_protocol::trail::PropulsionGain::try_new(
+            cfg.torque_constant_nm_per_a / (cfg.wheel_radius_m * cfg.mass_kg),
+        )
+        .map_or(0.0, vesc_protocol::trail::PropulsionGain::as_m_s2_per_a)
     } else {
         0.0
     };
@@ -1653,10 +1656,14 @@ mod tests {
             mode: vesc_protocol::trail::TrailMode::ObserverOnly,
             observer_valid: true,
             ride_state_raw: 0x0201,
-            gate_mask: 0x8000_005F,
-            limit_mask: 0x8000_0001,
-            latched_gate_mask: 0x8000_007F,
-            latched_limit_mask: 0x8000_0101,
+            gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_005F),
+            limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0001),
+            latched_gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(
+                0x8000_007F,
+            ),
+            latched_limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(
+                0x8000_0101,
+            ),
             v_vesc_m_s: 3.5,
             gyro_axle_rad_s: 0.25,
             v_board_m_s: 3.46675,
@@ -1676,7 +1683,9 @@ mod tests {
             i_q_meas_min_a: 2.0,
             i_q_meas_max_a: 25.0,
             theta_load_peak_abs_deg: 1.12,
-            experiments_valid_mask: 0x0000_005F,
+            experiments_valid_mask: vesc_protocol::trail_telemetry::TrailExperimentsMask::from_bits(
+                0x0000_005F,
+            ),
             accel_norm_g: 1.0,
             accel_norm_min_g: 0.92,
             f_z_world_mps2: 9.81,
@@ -1745,8 +1754,8 @@ mod tests {
             observer_valid: true,
             running: true,
             shadow_eval: true,
-            gate_mask: 0x8000_00DF,
-            limit_mask: 0x8000_0305,
+            gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF),
+            limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305),
             v_board_m_s: 4.5,
             i_q_meas_a: 22.0,
             a_load_m_s2: 1.85,
@@ -1763,8 +1772,14 @@ mod tests {
             super::deploy::decode_trail_tuning_data_page(&page).expect("decoded page");
         assert_eq!(offset, 7);
         assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].gate_mask, 0x8000_00DF);
-        assert_eq!(decoded[0].limit_mask, 0x8000_0305);
+        assert_eq!(
+            decoded[0].gate_mask,
+            vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF)
+        );
+        assert_eq!(
+            decoded[0].limit_mask,
+            vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305)
+        );
 
         let info = vesc_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
             &vesc_protocol::trail::TrailConfigV1::DEFAULT,

@@ -3,7 +3,7 @@
 use crate::protocol::{
     FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoySetpointAdjustment,
 };
-use vesc_protocol::trail::{TRAIL_EEPROM_START_WORD, TrailConfigV1};
+use vesc_protocol::trail::{PropulsionGain, TRAIL_EEPROM_START_WORD, TrailConfigV1};
 use vescpkg_rs::{EepromWordOffset, FirmwareEffects, PersistedValue};
 
 /// Result of checking whether Trail Feel observer/compensation may engage for the current ride state.
@@ -100,7 +100,7 @@ pub fn derive_ka_prior_from_params(
     gear_ratio: vescpkg_rs::prelude::GearRatio,
     flux_linkage: vescpkg_rs::prelude::FocMotorFluxLinkage,
     total_mass_kg: f32,
-) -> Option<f32> {
+) -> Option<PropulsionGain> {
     let k_t =
         crate::motor_torque::MotorTorqueConstant::try_from_foc_params(flux_linkage, motor_poles)?
             .as_newton_meters_per_amp();
@@ -116,7 +116,7 @@ pub fn derive_ka_prior_from_params(
         return None;
     }
     let k_a = (k_t * gear) / (0.5 * wheel_diameter_m * total_mass_kg);
-    (k_a.is_finite() && k_a > 0.0).then_some(k_a)
+    PropulsionGain::try_new(k_a)
 }
 
 /// Derive `k_a` prior in `(m/s^2) / A` directly from VESC `FirmwareSettings` and total mass.
@@ -124,7 +124,7 @@ pub fn derive_ka_prior_from_params(
 pub fn derive_ka_prior_from_firmware(
     settings: vescpkg_rs::FirmwareSettings,
     total_mass_kg: f32,
-) -> Option<f32> {
+) -> Option<PropulsionGain> {
     let poles = settings.motor_pole_count().ok()?;
     let gear = settings
         .gear_ratio()
@@ -298,11 +298,11 @@ mod tests {
         let flux = FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.027));
         let k_a = derive_ka_prior_from_params(wheel, poles, gear, flux, 100.0)
             .expect("valid derived prior");
-        assert!((k_a - 0.041_595).abs() < 1e-5);
+        assert!((k_a.as_m_s2_per_a() - 0.041_595).abs() < 1e-5);
 
         let geared = GearRatio::try_new(2.5).expect("valid ratio");
         let k_a_geared = derive_ka_prior_from_params(wheel, poles, geared, flux, 100.0)
             .expect("valid geared prior");
-        assert!((k_a_geared - 2.5 * k_a).abs() < 1e-5);
+        assert!((k_a_geared.as_m_s2_per_a() - 2.5 * k_a.as_m_s2_per_a()).abs() < 1e-5);
     }
 }

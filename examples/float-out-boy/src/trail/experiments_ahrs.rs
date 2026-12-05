@@ -62,28 +62,34 @@ pub struct ShadowAhrsOutput {
     pub roll_unaided_deg: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ShadowAhrsState {
+    #[default]
+    Unprimed,
+    Primed {
+        unaided: AxisMahony,
+        aided: AxisMahony,
+    },
+}
+
 /// Paired unaided vs. kinematics-aided shadow `AxisMahony` filters.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailShadowAhrs {
-    unaided: AxisMahony,
-    aided: AxisMahony,
-    primed: bool,
+    state: ShadowAhrsState,
 }
 
 impl TrailShadowAhrs {
     /// Construct an unprimed dual AHRS comparator.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            unaided: AxisMahony::default(),
-            aided: AxisMahony::default(),
-            primed: false,
+            state: ShadowAhrsState::Unprimed,
         }
     }
 
     /// Clear priming state so the next active tick re-seeds from `balance_filter`.
     pub fn reset(&mut self) {
-        self.primed = false;
+        self.state = ShadowAhrsState::Unprimed;
     }
 
     /// Seed both shadow trackers directly from active `balance_filter` orientation and gains.
@@ -92,11 +98,12 @@ impl TrailShadowAhrs {
         orientation: ImuOrientation,
         gains: (MahonyPitchGain, MahonyRollGain),
     ) {
-        self.unaided = AxisMahony::from_orientation(orientation);
-        self.unaided.configure(gains.0, gains.1);
-        self.aided = AxisMahony::from_orientation(orientation);
-        self.aided.configure(gains.0, gains.1);
-        self.primed = true;
+        let mut filter = AxisMahony::from_orientation(orientation);
+        filter.configure(gains.0, gains.1);
+        self.state = ShadowAhrsState::Primed {
+            unaided: filter,
+            aided: filter,
+        };
     }
 
     /// Advance both shadow `AxisMahony` filters by one tick without affecting active control.
@@ -108,94 +115,39 @@ impl TrailShadowAhrs {
             self.reset();
             return ShadowAhrsOutput::default();
         }
-        if self.primed {
-            self.unaided.configure(input.gains.0, input.gains.1);
-            self.aided.configure(input.gains.0, input.gains.1);
-        } else {
-            self.seed_from(input.active_orientation, input.gains);
-        }
+        let (unaided, aided) = match &mut self.state {
+            ShadowAhrsState::Primed { unaided, aided } => {
+                unaided.configure(input.gains.0, input.gains.1);
+                aided.configure(input.gains.0, input.gains.1);
+                (unaided, aided)
+            }
+            ShadowAhrsState::Unprimed => {
+                self.seed_from(input.active_orientation, input.gains);
+                let ShadowAhrsState::Primed { unaided, aided } = &mut self.state else {
+                    return ShadowAhrsOutput::default();
+                };
+                (unaided, aided)
+            }
+        };
 
-        self.unaided.update(
+        unaided.update(
             input.sample,
             input.accel_smoothing,
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
 
-        let accel_g = input.sample.acceleration().map_axes(|x, y, z| {
-            [
-                x.acceleration().as_g(),
-                y.acceleration().as_g(),
-                z.acceleration().as_g(),
-            ]
-        });
-        let norm_sq_g = accel_g[0] * accel_g[0] + accel_g[1] * accel_g[1] + accel_g[2] * accel_g[2];
-        let norm_g = if norm_sq_g.is_finite() {
-            vescpkg_rs::sqrt(norm_sq_g)
-        } else {
-            0.0
-        };
-        let omega_b = [
-            input.sample.angular_rate().roll().as_radians_per_second(),
-            input.sample.angular_rate().pitch().as_radians_per_second(),
-            input.sample.angular_rate().yaw().as_radians_per_second(),
-        ];
-        let omega_finite = omega_b.iter().all(|value| value.is_finite());
+        let (aid_applied, aided_sample) = prepare_aided_sample(aided, &input);
 
-        let aid_applied = input.observer_valid
-            && !input.wheelslip
-            && omega_finite
-            && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g)
-            && input.v_board_m_s.is_finite()
-            && input.a_meas_board_m_s2.is_finite();
-
-        let aided_sample = if aid_applied {
-            let q_aided = self.aided.orientation().quaternion();
-            let forward_w = forward_tangent_world(q_aided);
-            let omega_w = rotate_body_to_world(q_aided, omega_b);
-            let v_vec_w = [
-                input.v_board_m_s * forward_w[0],
-                input.v_board_m_s * forward_w[1],
-                input.v_board_m_s * forward_w[2],
-            ];
-            let a_cent_w = cross3(omega_w, v_vec_w);
-            let a_kin_w = [
-                input.a_meas_board_m_s2 * forward_w[0] + a_cent_w[0],
-                input.a_meas_board_m_s2 * forward_w[1] + a_cent_w[1],
-                input.a_meas_board_m_s2 * forward_w[2] + a_cent_w[2],
-            ];
-            let a_kin_b_mps2 = rotate_world_to_body(q_aided, a_kin_w);
-            let corr_accel = ImuAcceleration::from_axes(
-                ImuAccelerationX::new(AccelerationG::from_g(
-                    accel_g[0] - a_kin_b_mps2[0] / GRAVITY_M_S2,
-                )),
-                ImuAccelerationY::new(AccelerationG::from_g(
-                    accel_g[1] - a_kin_b_mps2[1] / GRAVITY_M_S2,
-                )),
-                ImuAccelerationZ::new(AccelerationG::from_g(
-                    accel_g[2] - a_kin_b_mps2[2] / GRAVITY_M_S2,
-                )),
-            );
-            ImuReadSample::from_parts(
-                corr_accel,
-                input.sample.angular_rate(),
-                input.sample.magnetic_field(),
-                input.sample.period(),
-            )
-        } else {
-            input.sample
-        };
-
-        self.aided.update(
+        aided.update(
             aided_sample,
             input.accel_smoothing,
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
 
-        let pitch_aided_deg = AngleDegrees::from(self.aided.pitch()).as_degrees();
-        let roll_aided_deg = quat_roll_radians(self.aided.orientation().quaternion()) * RAD_TO_DEG;
-        let pitch_unaided_deg = AngleDegrees::from(self.unaided.pitch()).as_degrees();
-        let roll_unaided_deg =
-            quat_roll_radians(self.unaided.orientation().quaternion()) * RAD_TO_DEG;
+        let pitch_aided_deg = AngleDegrees::from(aided.pitch()).as_degrees();
+        let roll_aided_deg = quat_roll_radians(aided.orientation().quaternion()) * RAD_TO_DEG;
+        let pitch_unaided_deg = AngleDegrees::from(unaided.pitch()).as_degrees();
+        let roll_unaided_deg = quat_roll_radians(unaided.orientation().quaternion()) * RAD_TO_DEG;
 
         ShadowAhrsOutput {
             valid: true,
@@ -206,6 +158,75 @@ impl TrailShadowAhrs {
             roll_unaided_deg,
         }
     }
+}
+
+fn prepare_aided_sample(aided: &AxisMahony, input: &ShadowAhrsInput) -> (bool, ImuReadSample) {
+    let accel_g = input.sample.acceleration().map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let norm_sq_g = accel_g[0] * accel_g[0] + accel_g[1] * accel_g[1] + accel_g[2] * accel_g[2];
+    let norm_g = if norm_sq_g.is_finite() {
+        vescpkg_rs::sqrt(norm_sq_g)
+    } else {
+        0.0
+    };
+    let omega_b = [
+        input.sample.angular_rate().roll().as_radians_per_second(),
+        input.sample.angular_rate().pitch().as_radians_per_second(),
+        input.sample.angular_rate().yaw().as_radians_per_second(),
+    ];
+    let omega_finite = omega_b.iter().all(|value| value.is_finite());
+
+    let aid_applied = input.observer_valid
+        && !input.wheelslip
+        && omega_finite
+        && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g)
+        && input.v_board_m_s.is_finite()
+        && input.a_meas_board_m_s2.is_finite();
+
+    if !aid_applied {
+        return (false, input.sample);
+    }
+
+    let q_aided = aided.orientation().quaternion();
+    let forward_w = forward_tangent_world(q_aided);
+    let omega_w = rotate_body_to_world(q_aided, omega_b);
+    let v_vec_w = [
+        input.v_board_m_s * forward_w[0],
+        input.v_board_m_s * forward_w[1],
+        input.v_board_m_s * forward_w[2],
+    ];
+    let a_cent_w = cross3(omega_w, v_vec_w);
+    let a_kin_w = [
+        input.a_meas_board_m_s2 * forward_w[0] + a_cent_w[0],
+        input.a_meas_board_m_s2 * forward_w[1] + a_cent_w[1],
+        input.a_meas_board_m_s2 * forward_w[2] + a_cent_w[2],
+    ];
+    let a_kin_b_mps2 = rotate_world_to_body(q_aided, a_kin_w);
+    let corr_accel = ImuAcceleration::from_axes(
+        ImuAccelerationX::new(AccelerationG::from_g(
+            accel_g[0] - a_kin_b_mps2[0] / GRAVITY_M_S2,
+        )),
+        ImuAccelerationY::new(AccelerationG::from_g(
+            accel_g[1] - a_kin_b_mps2[1] / GRAVITY_M_S2,
+        )),
+        ImuAccelerationZ::new(AccelerationG::from_g(
+            accel_g[2] - a_kin_b_mps2[2] / GRAVITY_M_S2,
+        )),
+    );
+    (
+        true,
+        ImuReadSample::from_parts(
+            corr_accel,
+            input.sample.angular_rate(),
+            input.sample.magnetic_field(),
+            input.sample.period(),
+        ),
+    )
 }
 
 #[cfg(test)]

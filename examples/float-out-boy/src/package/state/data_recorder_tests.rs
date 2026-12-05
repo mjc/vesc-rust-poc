@@ -621,11 +621,12 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     assert_eq!(first.mode, crate::trail::TrailMode::TrailFeel);
     assert!(first.observer_valid);
     assert!(first.shadow_eval);
-    assert_ne!(
-        first.gate_mask & vesc_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT,
-        0
+    assert!(
+        first
+            .gate_mask
+            .contains(vesc_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT)
     );
-    assert_ne!(first.limit_mask & TRAIL_LIMIT_HIGH_BIT_DIAG, 0);
+    assert!(first.limit_mask.contains(TRAIL_LIMIT_HIGH_BIT_DIAG));
     assert!((first.v_board_m_s - 5.5).abs() <= 0.01);
     assert!((first.a_load_m_s2 - 1.75).abs() <= 0.002);
     assert!((first.setpoint_active_deg - (-1.5)).abs() <= 0.01);

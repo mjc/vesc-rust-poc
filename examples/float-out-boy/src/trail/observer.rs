@@ -58,15 +58,23 @@ pub struct ObserverOutput {
     pub held_dir: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ObserverFilterState {
+    #[default]
+    Unprimed,
+    Primed {
+        v_prev_m_s: f32,
+        a_meas_filt_m_s2: f32,
+        a_free_filt_m_s2: f32,
+        r_slow_m_s2: f32,
+        confidence: f32,
+    },
+}
+
 /// Stateful matched-filter longitudinal load observer.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct LongitudinalLoadObserver {
-    primed: bool,
-    v_prev_m_s: f32,
-    a_meas_filt_m_s2: f32,
-    a_free_filt_m_s2: f32,
-    r_slow_m_s2: f32,
-    confidence: f32,
+    filter: ObserverFilterState,
     s_v: f32,
     held_dir: f32,
 }
@@ -76,12 +84,7 @@ impl LongitudinalLoadObserver {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            primed: false,
-            v_prev_m_s: 0.0,
-            a_meas_filt_m_s2: 0.0,
-            a_free_filt_m_s2: 0.0,
-            r_slow_m_s2: 0.0,
-            confidence: 0.0,
+            filter: ObserverFilterState::Unprimed,
             s_v: 0.0,
             held_dir: 0.0,
         }
@@ -127,13 +130,9 @@ impl LongitudinalLoadObserver {
         let v_board = input.v_vesc_m_s - config.wheel_radius_m * input.gyro_axle_rad_s;
 
         if input.wheelslip {
-            // Freeze confidence `s_v`, decay dynamic confidence to zero, and drop filter priming
-            // so post-slip recovery re-primes `v_prev` cleanly with zero derivative spike.
-            self.primed = false;
-            self.a_meas_filt_m_s2 = 0.0;
-            self.a_free_filt_m_s2 = 0.0;
-            self.r_slow_m_s2 = 0.0;
-            self.confidence = 0.0;
+            // Freeze `s_v` and `held_dir`, and drop filter priming so post-slip
+            // recovery re-primes `v_prev_m_s` cleanly without a derivative spike.
+            self.filter = ObserverFilterState::Unprimed;
             return ObserverOutput {
                 valid: false,
                 v_board_m_s: v_board,
@@ -154,76 +153,104 @@ impl LongitudinalLoadObserver {
         self.s_v = s_v_now;
         self.held_dir = dir_now;
 
-        if !self.primed {
-            self.v_prev_m_s = v_board;
-            self.a_meas_filt_m_s2 = 0.0;
-            self.a_free_filt_m_s2 = 0.0;
-            self.r_slow_m_s2 = 0.0;
-            self.confidence = 0.0;
-            self.primed = true;
-            return ObserverOutput {
-                valid: false,
-                v_board_m_s: v_board,
-                r_raw_vesc_m_s: input.v_vesc_m_s,
-                gyro_axle_rad_s: input.gyro_axle_rad_s,
-                a_meas_board_m_s2: 0.0,
-                a_free_board_m_s2: 0.0,
-                a_load_m_s2: 0.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
-                confidence: 0.0,
-                s_v: self.s_v,
-                held_dir: self.held_dir,
-            };
+        match &mut self.filter {
+            ObserverFilterState::Unprimed => {
+                self.filter = ObserverFilterState::Primed {
+                    v_prev_m_s: v_board,
+                    a_meas_filt_m_s2: 0.0,
+                    a_free_filt_m_s2: 0.0,
+                    r_slow_m_s2: 0.0,
+                    confidence: 0.0,
+                };
+                ObserverOutput {
+                    valid: false,
+                    v_board_m_s: v_board,
+                    r_raw_vesc_m_s: input.v_vesc_m_s,
+                    gyro_axle_rad_s: input.gyro_axle_rad_s,
+                    a_meas_board_m_s2: 0.0,
+                    a_free_board_m_s2: 0.0,
+                    a_load_m_s2: 0.0,
+                    r_slow_m_s2: 0.0,
+                    r_transient_m_s2: 0.0,
+                    confidence: 0.0,
+                    s_v: self.s_v,
+                    held_dir: self.held_dir,
+                }
+            }
+            ObserverFilterState::Primed {
+                v_prev_m_s,
+                a_meas_filt_m_s2,
+                a_free_filt_m_s2,
+                r_slow_m_s2,
+                confidence,
+            } => advance_primed_filter(
+                config,
+                input,
+                v_board,
+                self.s_v,
+                self.held_dir,
+                v_prev_m_s,
+                a_meas_filt_m_s2,
+                a_free_filt_m_s2,
+                r_slow_m_s2,
+                confidence,
+            ),
         }
-
-        self.advance_filtered(config, input, v_board)
     }
+}
 
-    fn advance_filtered(
-        &mut self,
-        config: &TrailConfigV1,
-        input: ObserverInput,
-        v_board: f32,
-    ) -> ObserverOutput {
-        // Exact ZOH exponential discretization shared identically across both channels
-        // guarantees zero flat-ground acceleration transient step bias (`O4`) and
-        // consistent behavior across tick rates (`O7`).
-        let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / config.observer_tau_s);
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mutates ObserverFilterState::Primed fields in place without struct copies"
+)]
+fn advance_primed_filter(
+    config: &TrailConfigV1,
+    input: ObserverInput,
+    v_board: f32,
+    s_v: f32,
+    held_dir: f32,
+    v_prev_m_s: &mut f32,
+    a_meas_filt_m_s2: &mut f32,
+    a_free_filt_m_s2: &mut f32,
+    r_slow_m_s2: &mut f32,
+    confidence: &mut f32,
+) -> ObserverOutput {
+    // Exact ZOH exponential discretization shared identically across both channels
+    // guarantees zero flat-ground acceleration transient step bias (`O4`) and
+    // consistent behavior across tick rates (`O7`).
+    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / config.observer_tau_s);
 
-        let a_meas_raw = (v_board - self.v_prev_m_s) / input.dt_s;
-        self.v_prev_m_s = v_board;
+    let a_meas_raw = (v_board - *v_prev_m_s) / input.dt_s;
+    *v_prev_m_s = v_board;
 
-        let f_drive =
-            (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / config.wheel_radius_m;
-        let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
-        let a_rr_term = config.rolling_resistance_accel_m_s2 * self.held_dir;
-        let a_free_raw = (f_drive - f_aero) / config.mass_kg - a_rr_term;
+    let f_drive = (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / config.wheel_radius_m;
+    let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
+    let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
+    let a_free_raw = (f_drive - f_aero) / config.mass_kg - a_rr_term;
 
-        self.a_meas_filt_m_s2 += alpha * (a_meas_raw - self.a_meas_filt_m_s2);
-        self.a_free_filt_m_s2 += alpha * (a_free_raw - self.a_free_filt_m_s2);
+    *a_meas_filt_m_s2 += alpha * (a_meas_raw - *a_meas_filt_m_s2);
+    *a_free_filt_m_s2 += alpha * (a_free_raw - *a_free_filt_m_s2);
 
-        let a_load = self.a_free_filt_m_s2 - self.a_meas_filt_m_s2;
-        let alpha_slow = 1.0 - vescpkg_rs::exp(-input.dt_s / OBSERVER_TAU_SLOW_S);
-        self.r_slow_m_s2 += alpha_slow * (a_load - self.r_slow_m_s2);
-        let r_transient = a_load - self.r_slow_m_s2;
-        let alpha_conf = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.10);
-        self.confidence += alpha_conf * (self.s_v - self.confidence);
+    let a_load = *a_free_filt_m_s2 - *a_meas_filt_m_s2;
+    let alpha_slow = 1.0 - vescpkg_rs::exp(-input.dt_s / OBSERVER_TAU_SLOW_S);
+    *r_slow_m_s2 += alpha_slow * (a_load - *r_slow_m_s2);
+    let r_transient = a_load - *r_slow_m_s2;
+    let alpha_conf = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.10);
+    *confidence += alpha_conf * (s_v - *confidence);
 
-        ObserverOutput {
-            valid: true,
-            v_board_m_s: v_board,
-            r_raw_vesc_m_s: input.v_vesc_m_s,
-            gyro_axle_rad_s: input.gyro_axle_rad_s,
-            a_meas_board_m_s2: self.a_meas_filt_m_s2,
-            a_free_board_m_s2: self.a_free_filt_m_s2,
-            a_load_m_s2: a_load,
-            r_slow_m_s2: self.r_slow_m_s2,
-            r_transient_m_s2: r_transient,
-            confidence: self.confidence,
-            s_v: self.s_v,
-            held_dir: self.held_dir,
-        }
+    ObserverOutput {
+        valid: true,
+        v_board_m_s: v_board,
+        r_raw_vesc_m_s: input.v_vesc_m_s,
+        gyro_axle_rad_s: input.gyro_axle_rad_s,
+        a_meas_board_m_s2: *a_meas_filt_m_s2,
+        a_free_board_m_s2: *a_free_filt_m_s2,
+        a_load_m_s2: a_load,
+        r_slow_m_s2: *r_slow_m_s2,
+        r_transient_m_s2: r_transient,
+        confidence: *confidence,
+        s_v,
+        held_dir,
     }
 }
 

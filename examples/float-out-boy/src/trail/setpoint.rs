@@ -3,7 +3,7 @@
 use crate::trail::{ObserverOutput, TrailConfigV1};
 use vesc_protocol::trail_telemetry::{
     TRAIL_LIMIT_FIRST_TICK_MASKED, TRAIL_LIMIT_PROTECTION_RELEASE, TRAIL_LIMIT_SLEW_LIMITED,
-    TRAIL_LIMIT_THETA_CLAMPED,
+    TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
 };
 
 /// Per-tick inputs for [`TrailLoadSetpointState::step`].
@@ -27,14 +27,22 @@ pub struct SetpointOutput {
     /// Raw unclamped pre-slew target (`deg`) before bounds/masking.
     pub target_deg: f32,
     /// Diagnostic `TRAIL_LIMIT_*` flags contributed by bounds, slew limiting, and protection masking.
-    pub limit_flags: u32,
+    pub limit_flags: TrailLimitMask,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum SetpointFilterState {
+    #[default]
+    Inactive,
+    Active {
+        theta_load_deg: f32,
+    },
 }
 
 /// Symmetric rate-limited `theta_load` setpoint filter.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailLoadSetpointState {
-    theta_load_deg: f32,
-    activated: bool,
+    state: SetpointFilterState,
 }
 
 impl TrailLoadSetpointState {
@@ -42,21 +50,22 @@ impl TrailLoadSetpointState {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            theta_load_deg: 0.0,
-            activated: false,
+            state: SetpointFilterState::Inactive,
         }
     }
 
     /// Immediately clear applied offset and activation state (used on engage/ineligible exit).
     pub fn reset(&mut self) {
-        self.theta_load_deg = 0.0;
-        self.activated = false;
+        self.state = SetpointFilterState::Inactive;
     }
 
     /// Return the currently held offset in degrees.
     #[must_use]
     pub const fn theta_load_deg(&self) -> f32 {
-        self.theta_load_deg
+        match self.state {
+            SetpointFilterState::Inactive => 0.0,
+            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+        }
     }
 
     /// Advance `theta_load` by one tick while enforcing deadband, bounds, slew, and protection masking.
@@ -68,20 +77,26 @@ impl TrailLoadSetpointState {
             return SetpointOutput::default();
         }
 
-        let mut limit_flags = 0_u32;
-        let was_activated = self.activated;
-        self.activated = true;
+        let prev_theta = match self.state {
+            SetpointFilterState::Inactive => {
+                if input.protection_active {
+                    // First-tick protection masking (`L1`): if protection is already present before any
+                    // compensation has ramped in, hold output at 0.0 and tag `FIRST_TICK_MASKED`.
+                    self.state = SetpointFilterState::Active {
+                        theta_load_deg: 0.0,
+                    };
+                    return SetpointOutput {
+                        theta_load_deg: 0.0,
+                        target_deg: 0.0,
+                        limit_flags: TRAIL_LIMIT_FIRST_TICK_MASKED | TRAIL_LIMIT_PROTECTION_RELEASE,
+                    };
+                }
+                0.0
+            }
+            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+        };
 
-        // First-tick protection masking (`L1`): if protection is already present before any
-        // compensation has ramped in, hold output at 0.0 and tag `FIRST_TICK_MASKED`.
-        if input.protection_active && !was_activated {
-            self.theta_load_deg = 0.0;
-            return SetpointOutput {
-                theta_load_deg: 0.0,
-                target_deg: 0.0,
-                limit_flags: TRAIL_LIMIT_FIRST_TICK_MASKED | TRAIL_LIMIT_PROTECTION_RELEASE,
-            };
-        }
+        let mut limit_flags = TrailLimitMask::EMPTY;
 
         // Compute raw symmetric load target if observer is valid and no protection is active.
         let releasing = input.protection_active || !input.observer.valid;
@@ -106,26 +121,23 @@ impl TrailLoadSetpointState {
             raw.clamp(-config.theta_load_max_deg, config.theta_load_max_deg)
         };
 
-        // First-tick mask when output is starting from 0 and already protected or releasing cleanly.
-        if !was_activated && input.protection_active {
-            limit_flags |= TRAIL_LIMIT_FIRST_TICK_MASKED;
-        }
-
         let rate = if releasing {
             config.theta_load_release_rate_deg_per_s
         } else {
             config.theta_load_rate_deg_per_s
         };
         let max_step = (rate * input.dt_s).max(0.0);
-        let delta = target - self.theta_load_deg;
+        let delta = target - prev_theta;
         let next = if delta.abs() > max_step {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
-            self.theta_load_deg + max_step.copysign(delta)
+            prev_theta + max_step.copysign(delta)
         } else {
             target
         };
         let next = next.clamp(-config.theta_load_max_deg, config.theta_load_max_deg);
-        self.theta_load_deg = next;
+        self.state = SetpointFilterState::Active {
+            theta_load_deg: next,
+        };
 
         SetpointOutput {
             theta_load_deg: next,
@@ -193,8 +205,8 @@ mod tests {
 
         assert_f32_eq!(pos.theta_load_deg, 0.02);
         assert_f32_eq!(neg.theta_load_deg, -0.02);
-        assert_ne!(pos.limit_flags & TRAIL_LIMIT_THETA_CLAMPED, 0);
-        assert_ne!(pos.limit_flags & TRAIL_LIMIT_SLEW_LIMITED, 0);
+        assert!(pos.limit_flags.contains(TRAIL_LIMIT_THETA_CLAMPED));
+        assert!(pos.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
 
         // Converge to clamp limits cleanly and verify exact +/- symmetry.
         let mut last_pos = pos;
@@ -340,7 +352,11 @@ mod tests {
             },
         );
         assert_f32_eq!(first_masked.theta_load_deg, 0.0);
-        assert_ne!(first_masked.limit_flags & TRAIL_LIMIT_FIRST_TICK_MASKED, 0);
+        assert!(
+            first_masked
+                .limit_flags
+                .contains(TRAIL_LIMIT_FIRST_TICK_MASKED)
+        );
 
         // Ramp up cleanly without protection.
         let mut prev = 0.0_f32;
@@ -382,6 +398,10 @@ mod tests {
             },
         );
         assert!(release_step.theta_load_deg < prev);
-        assert_ne!(release_step.limit_flags & TRAIL_LIMIT_PROTECTION_RELEASE, 0);
+        assert!(
+            release_step
+                .limit_flags
+                .contains(TRAIL_LIMIT_PROTECTION_RELEASE)
+        );
     }
 }

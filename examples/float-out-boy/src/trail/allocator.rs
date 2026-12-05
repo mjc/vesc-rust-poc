@@ -12,6 +12,33 @@ const HANDTEST_CAP_A: f32 = 7.0;
 const FLYWHEEL_CAP_A: f32 = 40.0;
 const STANDSTILL_SPEED_MIN_M_S: f32 = 0.25;
 
+/// Whether optional load/bump feedforward is permitted on the current control tick.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FeedforwardPermission {
+    /// Feedforward is suppressed (soft-start ramp, protection, wheelslip, traction control, or mode gate).
+    #[default]
+    Suppressed,
+    /// Feedforward is permitted within available directional headroom and slew bounds.
+    Allowed,
+}
+
+impl FeedforwardPermission {
+    /// Returns `true` when optional feedforward is permitted.
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        match self {
+            Self::Suppressed => false,
+            Self::Allowed => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatteryPowerFlow {
+    Drive,
+    Regen,
+}
+
 /// Physical electrical, thermal, and hardware limits sampled for headroom evaluation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HardwareHeadroomInput {
@@ -93,9 +120,9 @@ pub struct AllocatorInput {
     pub mode: FloatOutBoyMode,
     /// Active darkride orientation state.
     pub darkride: FloatOutBoyDarkRideState,
-    /// True when `TrailMode::TrailFeel` optional feedforward is permitted
+    /// Whether `TrailMode::TrailFeel` optional feedforward is permitted
     /// (not ramping soft-start, no Pushback/Centering/`ReverseStop`/Duty protection, no wheelslip).
-    pub ff_permitted: bool,
+    pub ff_permitted: FeedforwardPermission,
     /// Core PID stabilization current request (`i_fb_req`, directional ride frame, `A`).
     pub i_fb_req_a: f32,
     /// Latest observer snapshot.
@@ -150,8 +177,8 @@ pub struct BoundedAllocatorInput {
     pub mode: FloatOutBoyMode,
     /// Active darkride orientation state.
     pub darkride: FloatOutBoyDarkRideState,
-    /// True when `TrailMode::TrailFeel` optional feedforward is permitted.
-    pub ff_permitted: bool,
+    /// Whether `TrailMode::TrailFeel` optional feedforward is permitted.
+    pub ff_permitted: FeedforwardPermission,
     /// Core PID stabilization current request (`i_fb_req`, directional ride frame, `A`).
     pub i_fb_req_a: f32,
     /// True when observer output is primed and valid.
@@ -190,8 +217,8 @@ pub fn precompute_motor_bounds(
         h_temp,
         h_regen,
         h_duty,
-        h_batt_drive: compute_battery_headroom(hw, true),
-        h_batt_regen: compute_battery_headroom(hw, false),
+        h_batt_drive: compute_battery_headroom(hw, BatteryPowerFlow::Drive),
+        h_batt_regen: compute_battery_headroom(hw, BatteryPowerFlow::Regen),
     }
 }
 
@@ -296,7 +323,7 @@ impl TrailCurrentAllocator {
         let i_fb_granted_motor = clamp_finite(i_fb_req_motor, i_min_motor, i_max_motor);
         let i_fb_clip_motor = i_fb_granted_motor - i_fb_req_motor;
 
-        let ff_clear = input.ff_permitted
+        let ff_clear = input.ff_permitted.is_allowed()
             && input.mode == FloatOutBoyMode::Normal
             && input.darkride == FloatOutBoyDarkRideState::Upright
             && input.observer_valid
@@ -315,20 +342,75 @@ impl TrailCurrentAllocator {
                 / input.k_a_m_s2_per_a;
         }
 
+        let (ff_granted, h_motor, h_batt) = self.allocate_feedforward(
+            config,
+            input,
+            ff_clear,
+            i_fb_req_motor,
+            i_fb_granted_motor,
+            i_load_ff_req,
+            i_hit_ff_req,
+        );
+
+        let target_motor = clamp_finite(i_fb_granted_motor + ff_granted, i_min_motor, i_max_motor);
+
+        AllocatorOutput {
+            i_min_motor_a: i_min_motor,
+            i_max_motor_a: i_max_motor,
+            i_fb_req_motor_a: i_fb_req_motor,
+            i_fb_granted_motor_a: i_fb_granted_motor,
+            i_fb_clip_motor_a: i_fb_clip_motor,
+            i_load_ff_req_a: i_load_ff_req,
+            i_hit_ff_req_a: i_hit_ff_req,
+            i_ff_granted_a: ff_granted,
+            target_motor_a: target_motor,
+            h_duty,
+            h_motor,
+            h_batt,
+            h_temp,
+            h_regen,
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps 620 Hz allocator headroom calculation flat on the stack"
+    )]
+    fn allocate_feedforward(
+        &mut self,
+        config: &TrailConfigV1,
+        input: &BoundedAllocatorInput,
+        ff_clear: bool,
+        i_fb_req_motor: f32,
+        i_fb_granted_motor: f32,
+        i_load_ff_req: f32,
+        i_hit_ff_req: f32,
+    ) -> (f32, f32, f32) {
+        let i_min_motor = input.bounds.i_min_motor_a;
+        let i_max_motor = input.bounds.i_max_motor_a;
         let ff_raw = i_load_ff_req + i_hit_ff_req;
-        let dir_is_positive = ff_raw >= 0.0;
-        let h_motor = if dir_is_positive {
+        let h_motor = if ff_raw >= 0.0 {
             directional_headroom(i_fb_granted_motor, i_max_motor)
         } else {
             directional_headroom(-i_fb_granted_motor, -i_min_motor)
         };
-        let is_driving = ff_raw * input.v_board_m_s >= 0.0;
-        let h_batt = if is_driving {
-            input.bounds.h_batt_drive
+        let power_flow = if ff_raw * input.v_board_m_s >= 0.0 {
+            BatteryPowerFlow::Drive
         } else {
-            input.bounds.h_batt_regen
+            BatteryPowerFlow::Regen
         };
-        let h_dir = h_duty.min(h_motor).min(h_batt).min(h_temp).min(h_regen);
+        let h_batt = match power_flow {
+            BatteryPowerFlow::Drive => input.bounds.h_batt_drive,
+            BatteryPowerFlow::Regen => input.bounds.h_batt_regen,
+        };
+        let h_dir = input
+            .bounds
+            .h_duty
+            .min(h_motor)
+            .min(h_batt)
+            .min(input.bounds.h_temp)
+            .min(input.bounds.h_regen);
         let h_fade = smooth_alpha_window(h_dir, 0.0, 0.25);
 
         let gate_scale = if ff_clear {
@@ -375,24 +457,7 @@ impl TrailCurrentAllocator {
             0.0
         };
 
-        let target_motor = clamp_finite(i_fb_granted_motor + ff_granted, i_min_motor, i_max_motor);
-
-        AllocatorOutput {
-            i_min_motor_a: i_min_motor,
-            i_max_motor_a: i_max_motor,
-            i_fb_req_motor_a: i_fb_req_motor,
-            i_fb_granted_motor_a: i_fb_granted_motor,
-            i_fb_clip_motor_a: i_fb_clip_motor,
-            i_load_ff_req_a: i_load_ff_req,
-            i_hit_ff_req_a: i_hit_ff_req,
-            i_ff_granted_a: ff_granted,
-            target_motor_a: target_motor,
-            h_duty,
-            h_motor,
-            h_batt,
-            h_temp,
-            h_regen,
-        }
+        (ff_granted, h_motor, h_batt)
     }
 }
 
@@ -443,24 +508,27 @@ fn thermal_scale(temp_c: f32, start_c: f32, end_c: f32) -> f32 {
     }
 }
 
-fn compute_battery_headroom(hw: &HardwareHeadroomInput, is_driving: bool) -> f32 {
+fn compute_battery_headroom(hw: &HardwareHeadroomInput, power_flow: BatteryPowerFlow) -> f32 {
     let i_batt = if hw.i_batt_unfiltered_a.is_finite() {
         hw.i_batt_unfiltered_a
     } else {
         0.0
     };
-    if is_driving {
-        let i_batt_max = hw.battery_drive_max_a.max(0.0);
-        if i_batt_max <= 1.0e-3 {
-            return 0.0;
+    match power_flow {
+        BatteryPowerFlow::Drive => {
+            let i_batt_max = hw.battery_drive_max_a.max(0.0);
+            if i_batt_max <= 1.0e-3 {
+                return 0.0;
+            }
+            ((i_batt_max - i_batt.max(0.0)) / i_batt_max).clamp(0.0, 1.0)
         }
-        ((i_batt_max - i_batt.max(0.0)) / i_batt_max).clamp(0.0, 1.0)
-    } else {
-        let i_batt_regen = hw.battery_regen_max_a.abs();
-        if i_batt_regen <= 1.0e-3 {
-            return 0.0;
+        BatteryPowerFlow::Regen => {
+            let i_batt_regen = hw.battery_regen_max_a.abs();
+            if i_batt_regen <= 1.0e-3 {
+                return 0.0;
+            }
+            ((i_batt_regen - (-i_batt).max(0.0)) / i_batt_regen).clamp(0.0, 1.0)
         }
-        ((i_batt_regen - (-i_batt).max(0.0)) / i_batt_regen).clamp(0.0, 1.0)
     }
 }
 
@@ -654,7 +722,7 @@ mod tests {
                 dt_s: 0.02,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: true,
+                ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req_a: 8.0,
                 observer: running_observer(4.0, 1.0, 1.0),
                 k_a_m_s2_per_a: 0.1,
@@ -686,7 +754,7 @@ mod tests {
                 dt_s: 0.002,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: true,
+                ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req_a: -30.0,
                 observer: running_observer(5.0, -1.0, 0.0),
                 k_a_m_s2_per_a: 0.1,
@@ -715,7 +783,7 @@ mod tests {
                 dt_s: 0.002,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: true,
+                ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req_a: 5.0,
                 observer: running_observer(4.0, 0.0, -3.5),
                 k_a_m_s2_per_a: 0.1,
@@ -733,7 +801,7 @@ mod tests {
                 dt_s: 0.002,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Active,
-                ff_permitted: true,
+                ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req_a: 12.0,
                 observer: running_observer(4.0, 2.0, 1.0),
                 k_a_m_s2_per_a: 0.1,
@@ -751,7 +819,7 @@ mod tests {
                 dt_s: 0.002,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: true,
+                ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req_a: -45.0,
                 observer: running_observer(0.0, 0.0, 2.0),
                 k_a_m_s2_per_a: 0.1,

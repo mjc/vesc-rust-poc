@@ -15,9 +15,9 @@ pub mod telemetry;
 pub mod turn;
 
 pub use allocator::{
-    AllocatorInput, AllocatorOutput, BoundedAllocatorInput, HardwareHeadroomInput,
-    PrecomputedMotorBounds, TrailCurrentAllocator, clamp_post_ema_motor_current,
-    precompute_motor_bounds,
+    AllocatorInput, AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission,
+    HardwareHeadroomInput, PrecomputedMotorBounds, TrailCurrentAllocator,
+    clamp_post_ema_motor_current, precompute_motor_bounds,
 };
 pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
 pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
@@ -44,9 +44,12 @@ pub use telemetry::{
     TrailTelemetryAccumulator, emit_trail_firmware_log,
 };
 pub use vesc_protocol::trail::{
-    TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TrailConfigAckStatus, TrailConfigError,
-    TrailConfigV1, TrailMode, decode_get_trail_config_response, decode_set_trail_config_response,
-    encode_get_trail_config_response, encode_get_trail_config_response_into,
-    encode_set_trail_config_response, encode_set_trail_config_response_into,
+    PropulsionGain, TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TrailConfigAckStatus,
+    TrailConfigError, TrailConfigV1, TrailMode, decode_get_trail_config_response,
+    decode_set_trail_config_response, encode_get_trail_config_response,
+    encode_get_trail_config_response_into, encode_set_trail_config_response,
+    encode_set_trail_config_response_into,
 };
-pub use vesc_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
+pub use vesc_protocol::trail_telemetry::{
+    TrailExperimentsMask, TrailGateMask, TrailLimitMask, TrailSessionInfoV1, TrailTelemetryV1,
+};

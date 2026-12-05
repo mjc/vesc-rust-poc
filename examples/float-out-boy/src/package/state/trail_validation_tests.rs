@@ -13,10 +13,10 @@ use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
 use crate::protocol::FloatOutBoyDarkRideState;
 use crate::trail::{
-    AllocatorInput, BrakeInput, GainScheduleInput, HardwareHeadroomInput, LongitudinalLoadObserver,
-    ObserverInput, ObserverOutput, SetpointInput, TrailBrakeState, TrailConfigV1,
-    TrailCurrentAllocator, TrailGainScheduler, TrailLoadSetpointState, TrailMode, TrailTurnState,
-    TurnInput, clamp_post_ema_motor_current, load_persisted_trail_config,
+    AllocatorInput, BrakeInput, FeedforwardPermission, GainScheduleInput, HardwareHeadroomInput,
+    LongitudinalLoadObserver, ObserverInput, ObserverOutput, SetpointInput, TrailBrakeState,
+    TrailConfigV1, TrailCurrentAllocator, TrailGainScheduler, TrailLoadSetpointState, TrailMode,
+    TrailTurnState, TurnInput, clamp_post_ema_motor_current, load_persisted_trail_config,
     store_persisted_trail_config,
 };
 use vescpkg_rs::prelude::*;
@@ -314,7 +314,7 @@ fn o5_o6_unload_and_zero_crossing() {
             dt_s: dt,
             mode: FloatOutBoyMode::Normal,
             darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: true,
+            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req_a: 6.0,
             observer: ObserverOutput {
                 valid: true,
@@ -495,7 +495,7 @@ fn assert_protection_clears_optional_terms(
             dt_s: dt,
             mode: FloatOutBoyMode::Normal,
             darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: false,
+            ff_permitted: FeedforwardPermission::Suppressed,
             i_fb_req_a: 15.0,
             observer: obs_warm,
             k_a_m_s2_per_a: PLANT_K_A,
@@ -793,7 +793,11 @@ fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
                 dt_s: dt,
                 mode: FloatOutBoyMode::Normal,
                 darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: tick < 400,
+                ff_permitted: if tick < 400 {
+                    FeedforwardPermission::Allowed
+                } else {
+                    FeedforwardPermission::Suppressed
+                },
                 i_fb_req_a: i_fb_req,
                 observer: obs_out,
                 k_a_m_s2_per_a: PLANT_K_A,

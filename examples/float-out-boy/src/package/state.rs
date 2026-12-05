@@ -878,15 +878,23 @@ impl FloatOutBoyPackageState {
             || ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
             || self.motor_duty_raw.as_ratio().abs()
                 >= self.serialized_config.duty_pushback_threshold().as_ratio();
-        let ff_permitted_gate =
-            crate::trail::trail_control_eligibility(ride_state).is_eligible() && !protection_active;
+        let ff_permitted_gate = if crate::trail::trail_control_eligibility(ride_state).is_eligible()
+            && !protection_active
+        {
+            crate::trail::FeedforwardPermission::Allowed
+        } else {
+            crate::trail::FeedforwardPermission::Suppressed
+        };
         let k_t = if self.trail_config.torque_constant_nm_per_a > 0.0 {
             self.trail_config.torque_constant_nm_per_a
         } else {
             motor_torque_constant.as_newton_meters_per_amp()
         };
-        let k_a_m_s2_per_a = k_t
-            / (self.trail_config.wheel_radius_m.max(0.05) * self.trail_config.mass_kg.max(20.0));
+        let k_a_m_s2_per_a = crate::trail::PropulsionGain::try_new(
+            k_t / (self.trail_config.wheel_radius_m.max(0.05)
+                * self.trail_config.mass_kg.max(20.0)),
+        )
+        .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
         let loop_cfg = self.runtime_balance_loop_config();
         let step_in = crate::balance::TrailBalanceStepInput {
             elapsed,

@@ -54,12 +54,43 @@ pub struct BrakeOutput {
     pub theta_brake_deg: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum BrakeLatchState {
+    #[default]
+    Released,
+    Engaged {
+        dwell_remaining_s: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TravelSign {
+    Forward,
+    Reverse,
+}
+
+impl TravelSign {
+    const fn from_held_dir(held_dir: f32) -> Self {
+        if held_dir >= 0.0 {
+            Self::Forward
+        } else {
+            Self::Reverse
+        }
+    }
+
+    const fn as_f32(self) -> f32 {
+        match self {
+            Self::Forward => 1.0,
+            Self::Reverse => -1.0,
+        }
+    }
+}
+
 /// Stateful hysteretic downhill brake tilt controller.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailBrakeState {
-    braking_latched: bool,
-    dwell_remaining_s: f32,
-    prev_dir: f32,
+    latch: BrakeLatchState,
+    prev_dir: Option<TravelSign>,
     b_filt: f32,
     theta_brake_deg: f32,
 }
@@ -69,9 +100,8 @@ impl TrailBrakeState {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            braking_latched: false,
-            dwell_remaining_s: 0.0,
-            prev_dir: 0.0,
+            latch: BrakeLatchState::Released,
+            prev_dir: None,
             b_filt: 0.0,
             theta_brake_deg: 0.0,
         }
@@ -79,9 +109,8 @@ impl TrailBrakeState {
 
     /// Clear hysteretic latch and filtered brake tilt immediately.
     pub fn reset(&mut self) {
-        self.braking_latched = false;
-        self.dwell_remaining_s = 0.0;
-        self.prev_dir = 0.0;
+        self.latch = BrakeLatchState::Released;
+        self.prev_dir = None;
         self.b_filt = 0.0;
         self.theta_brake_deg = 0.0;
     }
@@ -107,11 +136,14 @@ impl TrailBrakeState {
             return BrakeOutput::default();
         }
 
-        let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
-        if self.prev_dir != 0.0 && (self.prev_dir * dir) < 0.0 {
+        let travel_sign = TravelSign::from_held_dir(input.held_dir);
+        if let Some(prev) = self.prev_dir
+            && prev != travel_sign
+        {
             self.reset();
         }
-        self.prev_dir = dir;
+        self.prev_dir = Some(travel_sign);
+        let dir = travel_sign.as_f32();
 
         let braking_amps = (-dir * input.i_fb_filtered_a).max(0.0);
         let i_ref = config.brake_i_ref_a.max(1.0);
@@ -180,29 +212,33 @@ impl TrailBrakeState {
         lean_back_deg: f32,
     ) -> f32 {
         if protection_active {
-            self.braking_latched = false;
-            self.dwell_remaining_s = 0.0;
+            self.latch = BrakeLatchState::Released;
             return 0.0;
         }
 
-        if !self.braking_latched {
-            if b_raw >= BRAKE_ENTER_THRESH {
-                self.braking_latched = true;
-                self.dwell_remaining_s = BRAKE_DWELL_S;
-                b_raw
-            } else {
-                0.0
+        match &mut self.latch {
+            BrakeLatchState::Released => {
+                if b_raw >= BRAKE_ENTER_THRESH {
+                    self.latch = BrakeLatchState::Engaged {
+                        dwell_remaining_s: BRAKE_DWELL_S,
+                    };
+                    b_raw
+                } else {
+                    0.0
+                }
             }
-        } else if b_raw >= BRAKE_EXIT_THRESH {
-            self.dwell_remaining_s = BRAKE_DWELL_S;
-            b_raw
-        } else if self.dwell_remaining_s > 0.0 && lean_back_deg > 0.0 {
-            self.dwell_remaining_s = (self.dwell_remaining_s - dt_s).max(0.0);
-            BRAKE_EXIT_THRESH
-        } else {
-            self.braking_latched = false;
-            self.dwell_remaining_s = 0.0;
-            0.0
+            BrakeLatchState::Engaged { dwell_remaining_s } => {
+                if b_raw >= BRAKE_EXIT_THRESH {
+                    *dwell_remaining_s = BRAKE_DWELL_S;
+                    b_raw
+                } else if *dwell_remaining_s > 0.0 && lean_back_deg > 0.0 {
+                    *dwell_remaining_s = (*dwell_remaining_s - dt_s).max(0.0);
+                    BRAKE_EXIT_THRESH
+                } else {
+                    self.latch = BrakeLatchState::Released;
+                    0.0
+                }
+            }
         }
     }
 }

@@ -2,8 +2,8 @@ use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
 use crate::motor_torque::MotorTorque;
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::{
-    AllocatorOutput, BoundedAllocatorInput, GainScheduleOutput, PrecomputedMotorBounds,
-    TrailConfigV1, TrailCurrentAllocator, clamp_post_ema_motor_current,
+    AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, GainScheduleOutput,
+    PrecomputedMotorBounds, TrailConfigV1, TrailCurrentAllocator, clamp_post_ema_motor_current,
 };
 use vescpkg_rs::prelude::{Current, MotorCurrent, VescSeconds};
 
@@ -81,15 +81,23 @@ impl LoopState {
         );
         let (fb_req_ride, softstart_pid_limit, softstart_ramping) =
             compute_trail_fb_request(input, eval, elapsed);
+        let ff_permitted = match step_input.ff_permitted_gate {
+            FeedforwardPermission::Allowed
+                if !softstart_ramping && !step_input.traction_control =>
+            {
+                FeedforwardPermission::Allowed
+            }
+            FeedforwardPermission::Allowed | FeedforwardPermission::Suppressed => {
+                FeedforwardPermission::Suppressed
+            }
+        };
         *out_alloc = allocator.step_with_bounds(
             step_input.trail_config,
             &BoundedAllocatorInput {
                 dt_s: elapsed.as_seconds(),
                 mode: input.mode,
                 darkride: step_input.darkride,
-                ff_permitted: step_input.ff_permitted_gate
-                    && !softstart_ramping
-                    && !step_input.traction_control,
+                ff_permitted,
                 i_fb_req_a: fb_req_ride.current().as_amps(),
                 observer_valid: step_input.observer_valid,
                 v_board_m_s: step_input.v_board_m_s,
@@ -193,7 +201,7 @@ pub(crate) struct TrailBalanceStepInput<'a> {
     pub(crate) elapsed: VescSeconds,
     pub(crate) darkride: FloatOutBoyDarkRideState,
     pub(crate) traction_control: bool,
-    pub(crate) ff_permitted_gate: bool,
+    pub(crate) ff_permitted_gate: FeedforwardPermission,
     pub(crate) trail_config: &'a TrailConfigV1,
     pub(crate) gains: GainScheduleOutput,
     pub(crate) observer_valid: bool,
@@ -292,7 +300,7 @@ mod trail_anti_windup_tests {
                 elapsed: VescSeconds::from_seconds(0.01),
                 darkride: FloatOutBoyDarkRideState::Upright,
                 traction_control: false,
-                ff_permitted_gate: true,
+                ff_permitted_gate: FeedforwardPermission::Allowed,
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
                 observer_valid: true,
@@ -324,7 +332,7 @@ mod trail_anti_windup_tests {
                 elapsed: VescSeconds::from_seconds(0.01),
                 darkride: FloatOutBoyDarkRideState::Upright,
                 traction_control: false,
-                ff_permitted_gate: true,
+                ff_permitted_gate: FeedforwardPermission::Allowed,
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
                 observer_valid: false,
@@ -371,7 +379,7 @@ mod trail_anti_windup_tests {
                     elapsed: VescSeconds::from_seconds(0.01),
                     darkride,
                     traction_control: false,
-                    ff_permitted_gate: false,
+                    ff_permitted_gate: FeedforwardPermission::Suppressed,
                     trail_config: &trail_cfg,
                     gains: GainScheduleOutput::default(),
                     observer_valid: false,

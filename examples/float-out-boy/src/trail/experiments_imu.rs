@@ -127,15 +127,23 @@ pub(crate) fn accel_norm_and_fz_world(
     Some((accel_norm_g, f_w[2]))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum FastLatchState {
+    #[default]
+    Empty,
+    Sampled {
+        accel_norm_min_g: f32,
+        f_z_world_max_mps2: f32,
+    },
+}
+
 /// Lightweight 620 Hz interval latch capturing minimum `accel_norm_g` and peak `f_z_world_mps2`.
 ///
 /// Updated directly in the IMU callback (arithmetic only, minimal stack) so short
 /// free-falls or landing shocks between 500 Hz main ticks / 20 Hz telemetry polls are retained.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailImuFastLatch {
-    has_samples: bool,
-    accel_norm_min_g: f32,
-    f_z_world_max_mps2: f32,
+    state: FastLatchState,
 }
 
 impl TrailImuFastLatch {
@@ -143,9 +151,7 @@ impl TrailImuFastLatch {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            has_samples: false,
-            accel_norm_min_g: 0.0,
-            f_z_world_max_mps2: 0.0,
+            state: FastLatchState::Empty,
         }
     }
 
@@ -162,39 +168,45 @@ impl TrailImuFastLatch {
         let Some((norm_g, f_z_w)) = accel_norm_and_fz_world(accel_g, orientation) else {
             return;
         };
-        if self.has_samples {
-            self.accel_norm_min_g = self.accel_norm_min_g.min(norm_g);
-            self.f_z_world_max_mps2 = self.f_z_world_max_mps2.max(f_z_w);
-        } else {
-            self.has_samples = true;
-            self.accel_norm_min_g = norm_g;
-            self.f_z_world_max_mps2 = f_z_w;
+        match &mut self.state {
+            FastLatchState::Sampled {
+                accel_norm_min_g,
+                f_z_world_max_mps2,
+            } => {
+                *accel_norm_min_g = accel_norm_min_g.min(norm_g);
+                *f_z_world_max_mps2 = f_z_world_max_mps2.max(f_z_w);
+            }
+            FastLatchState::Empty => {
+                self.state = FastLatchState::Sampled {
+                    accel_norm_min_g: norm_g,
+                    f_z_world_max_mps2: f_z_w,
+                };
+            }
         }
     }
 
     /// Take latched `(accel_norm_min_g, f_z_world_max_mps2)` and reset for the next interval.
     pub fn take(&mut self) -> Option<(f32, f32)> {
-        if !self.has_samples {
-            return None;
-        }
-        let out = (self.accel_norm_min_g, self.f_z_world_max_mps2);
-        *self = Self::new();
+        let out = self.peek()?;
+        self.reset();
         Some(out)
     }
 
     /// Borrow latched `(accel_norm_min_g, f_z_world_max_mps2)` without clearing it.
     #[must_use]
     pub const fn peek(&self) -> Option<(f32, f32)> {
-        if self.has_samples {
-            Some((self.accel_norm_min_g, self.f_z_world_max_mps2))
-        } else {
-            None
+        match self.state {
+            FastLatchState::Empty => None,
+            FastLatchState::Sampled {
+                accel_norm_min_g,
+                f_z_world_max_mps2,
+            } => Some((accel_norm_min_g, f_z_world_max_mps2)),
         }
     }
 
     /// Clear latched extrema without emitting them.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.state = FastLatchState::Empty;
     }
 }
 
@@ -246,12 +258,20 @@ pub struct ImuExperimentsOutput {
     pub curvature_grad_rate: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ImuExperimentFilterState {
+    #[default]
+    Unprimed,
+    Primed {
+        a_tangent_filt_m_s2: f32,
+        prev_gyro_rad_s: [f32; 3],
+    },
+}
+
 /// Stateful matched-filter tracker for read-only 620 Hz IMU experiments.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailImuExperiments {
-    primed: bool,
-    a_tangent_filt_m_s2: f32,
-    prev_gyro_rad_s: [f32; 3],
+    state: ImuExperimentFilterState,
 }
 
 impl TrailImuExperiments {
@@ -259,15 +279,13 @@ impl TrailImuExperiments {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            primed: false,
-            a_tangent_filt_m_s2: 0.0,
-            prev_gyro_rad_s: [0.0; 3],
+            state: ImuExperimentFilterState::Unprimed,
         }
     }
 
     /// Clear filter history.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.state = ImuExperimentFilterState::Unprimed;
     }
 
     /// Advance the shadow IMU experiment signals by one tick without side effects.
@@ -305,53 +323,31 @@ impl TrailImuExperiments {
             };
         }
 
-        // Body linear acceleration at the IMU: `a_b = f_b - R_bw^T * [0, 0, g]`.
-        let q = input.orientation.quaternion();
-        let f_b_mps2 = [
-            input.accel_g[0] * GRAVITY_M_S2,
-            input.accel_g[1] * GRAVITY_M_S2,
-            input.accel_g[2] * GRAVITY_M_S2,
-        ];
-        let g_b = rotate_world_to_body(q, [0.0, 0.0, GRAVITY_M_S2]);
-        let mut a_b = [
-            f_b_mps2[0] - g_b[0],
-            f_b_mps2[1] - g_b[1],
-            f_b_mps2[2] - g_b[2],
-        ];
-
-        // Subtract `alpha x rho + omega x (omega x rho)` when IMU offset `rho` is non-zero.
-        let has_rho = input.rho_body_m.iter().any(|value| *value != 0.0);
-        if has_rho {
-            let omega = input.gyro_rad_s;
-            let omega_x_omega_x_rho = cross3(omega, cross3(omega, input.rho_body_m));
-            let alpha_x_rho = if self.primed {
-                let alpha = [
-                    (omega[0] - self.prev_gyro_rad_s[0]) / input.dt_s,
-                    (omega[1] - self.prev_gyro_rad_s[1]) / input.dt_s,
-                    (omega[2] - self.prev_gyro_rad_s[2]) / input.dt_s,
-                ];
-                cross3(alpha, input.rho_body_m)
-            } else {
-                [0.0; 3]
-            };
-            a_b[0] -= alpha_x_rho[0] + omega_x_omega_x_rho[0];
-            a_b[1] -= alpha_x_rho[1] + omega_x_omega_x_rho[1];
-            a_b[2] -= alpha_x_rho[2] + omega_x_omega_x_rho[2];
-        }
-        self.prev_gyro_rad_s = input.gyro_rad_s;
+        let a_b = body_linear_accel_at_axle(&input, self.state);
 
         // Rolling forward tangent in body coordinates is `[-1, 0, 0]`.
         let a_tangent_raw = -a_b[0];
-        if self.primed {
-            let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-            self.a_tangent_filt_m_s2 += alpha * (a_tangent_raw - self.a_tangent_filt_m_s2);
-        } else {
-            self.primed = true;
-            self.a_tangent_filt_m_s2 = a_tangent_raw;
-        }
+        let a_tangent_filt_m_s2 = match &mut self.state {
+            ImuExperimentFilterState::Primed {
+                a_tangent_filt_m_s2,
+                prev_gyro_rad_s,
+            } => {
+                let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
+                *a_tangent_filt_m_s2 += alpha * (a_tangent_raw - *a_tangent_filt_m_s2);
+                *prev_gyro_rad_s = input.gyro_rad_s;
+                *a_tangent_filt_m_s2
+            }
+            ImuExperimentFilterState::Unprimed => {
+                self.state = ImuExperimentFilterState::Primed {
+                    a_tangent_filt_m_s2: a_tangent_raw,
+                    prev_gyro_rad_s: input.gyro_rad_s,
+                };
+                a_tangent_raw
+            }
+        };
 
         let slip_imu_mps2 = if input.observer_valid {
-            self.a_tangent_filt_m_s2 - input.a_meas_board_m_s2
+            a_tangent_filt_m_s2 - input.a_meas_board_m_s2
         } else {
             0.0
         };
@@ -370,11 +366,54 @@ impl TrailImuExperiments {
             curvature_valid,
             accel_norm_g,
             f_z_world_mps2,
-            a_tangent_filt_m_s2: self.a_tangent_filt_m_s2,
+            a_tangent_filt_m_s2,
             slip_imu_mps2,
             curvature_grad_rate,
         }
     }
+}
+
+fn body_linear_accel_at_axle(
+    input: &ImuExperimentsInput,
+    state: ImuExperimentFilterState,
+) -> [f32; 3] {
+    // Body linear acceleration at the IMU: `a_b = f_b - R_bw^T * [0, 0, g]`.
+    let q = input.orientation.quaternion();
+    let f_b_mps2 = [
+        input.accel_g[0] * GRAVITY_M_S2,
+        input.accel_g[1] * GRAVITY_M_S2,
+        input.accel_g[2] * GRAVITY_M_S2,
+    ];
+    let g_b = rotate_world_to_body(q, [0.0, 0.0, GRAVITY_M_S2]);
+    let mut a_b = [
+        f_b_mps2[0] - g_b[0],
+        f_b_mps2[1] - g_b[1],
+        f_b_mps2[2] - g_b[2],
+    ];
+
+    // Subtract `alpha x rho + omega x (omega x rho)` when IMU offset `rho` is non-zero.
+    let has_rho = input.rho_body_m.iter().any(|value| *value != 0.0);
+    if has_rho {
+        let omega = input.gyro_rad_s;
+        let omega_x_omega_x_rho = cross3(omega, cross3(omega, input.rho_body_m));
+        let alpha_x_rho = match state {
+            ImuExperimentFilterState::Primed {
+                prev_gyro_rad_s, ..
+            } => {
+                let alpha = [
+                    (omega[0] - prev_gyro_rad_s[0]) / input.dt_s,
+                    (omega[1] - prev_gyro_rad_s[1]) / input.dt_s,
+                    (omega[2] - prev_gyro_rad_s[2]) / input.dt_s,
+                ];
+                cross3(alpha, input.rho_body_m)
+            }
+            ImuExperimentFilterState::Unprimed => [0.0; 3],
+        };
+        a_b[0] -= alpha_x_rho[0] + omega_x_omega_x_rho[0];
+        a_b[1] -= alpha_x_rho[1] + omega_x_omega_x_rho[1];
+        a_b[2] -= alpha_x_rho[2] + omega_x_omega_x_rho[2];
+    }
+    a_b
 }
 
 #[cfg(test)]

@@ -603,6 +603,45 @@ pub(crate) fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfi
     Ok(f32::from_le_bytes(read_array::<4>(bytes, offset)?))
 }
 
+/// Longitudinal propulsion gain `k_a = K_t / (r_w * m)` in `(m/s^2) / A`.
+///
+/// Distinct from [`TrailConfigV1::load_gain_deg_per_m_s2`] (`deg / (m/s^2)`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub struct PropulsionGain(f32);
+
+impl PropulsionGain {
+    /// Construct a validated positive finite propulsion gain in `(m/s^2) / A`.
+    #[must_use]
+    pub const fn try_new(m_s2_per_a: f32) -> Option<Self> {
+        if m_s2_per_a.is_finite() && m_s2_per_a > 0.0 {
+            Some(Self(m_s2_per_a))
+        } else {
+            None
+        }
+    }
+
+    /// Return the propulsion gain in `(m/s^2) / A`.
+    #[must_use]
+    pub const fn as_m_s2_per_a(self) -> f32 {
+        self.0
+    }
+}
+
+impl TryFrom<f32> for PropulsionGain {
+    type Error = TrailConfigError;
+
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        Self::try_new(value).ok_or(TrailConfigError::OutOfRangeParameter("propulsion_gain"))
+    }
+}
+
+impl From<PropulsionGain> for f32 {
+    fn from(gain: PropulsionGain) -> Self {
+        gain.0
+    }
+}
+
 /// Derive the longitudinal propulsion gain prior `k_a` in `(m/s^2) / A` from motor and chassis geometry.
 ///
 /// Uses torque constant `K_t = 1.5 * 0.5 * motor_poles * flux_linkage_wb` scaled by `gear_ratio`
@@ -614,7 +653,7 @@ pub fn derive_ka_prior(
     gear_ratio: f32,
     flux_linkage_wb: f32,
     total_mass_kg: f32,
-) -> Option<f32> {
+) -> Option<PropulsionGain> {
     if motor_poles < 2
         || !wheel_diameter_m.is_finite()
         || wheel_diameter_m <= 0.01
@@ -630,7 +669,7 @@ pub fn derive_ka_prior(
     let wheel_radius_m = 0.5 * wheel_diameter_m;
     let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
     let k_a = k_t / (wheel_radius_m * total_mass_kg);
-    (k_a.is_finite() && k_a > 0.0).then_some(k_a)
+    PropulsionGain::try_new(k_a)
 }
 
 /// Standard IEEE 802.3 CRC-32 (`0xEDB8_8320`), allocation-free for `no_std`.
@@ -899,10 +938,10 @@ mod tests {
     fn derive_ka_prior_matches_hub_motor_physics_and_rejects_invalid_inputs() {
         // 30 total poles, 0.027 Wb, 11.5" wheel (0.2921 m), 1:1 direct drive, 100 kg -> ~0.0416 (m/s^2)/A.
         let prior = derive_ka_prior(0.2921, 30, 1.0, 0.027, 100.0).expect("valid prior");
-        assert!((prior - 0.041_595).abs() < 1e-5);
+        assert!((prior.as_m_s2_per_a() - 0.041_595).abs() < 1e-5);
         // Gear reduction multiplies effective wheel torque and k_a proportionally.
         let geared = derive_ka_prior(0.2921, 30, 2.0, 0.027, 100.0).expect("valid geared");
-        assert!((geared - 2.0 * prior).abs() < 1e-5);
+        assert!((geared.as_m_s2_per_a() - 2.0 * prior.as_m_s2_per_a()).abs() < 1e-5);
         // Invalid or old-firmware (< 0.001 Wb) inputs return None cleanly.
         assert!(derive_ka_prior(0.2921, 0, 1.0, 0.027, 100.0).is_none());
         assert!(derive_ka_prior(0.2921, 30, 1.0, 0.0005, 100.0).is_none());
