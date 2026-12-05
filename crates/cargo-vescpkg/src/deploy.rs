@@ -592,12 +592,8 @@ fn send_control_loop_packet(
 ) -> Result<Vec<u8>, ControlLoopProbeError> {
     session.clear_packet_state();
     let wire = build_custom_app_data_packet(payload);
-    runtime
-        .block_on(crate::package_transport::write_ble_uart_packet(
-            &session.peripheral,
-            &session.rx_char,
-            &wire,
-        ))
+    session
+        .send_packet_bytes(runtime, &wire)
         .map_err(ControlLoopProbeError::Transport)?;
     session
         .receive_custom_app_data(CONTROL_LOOP_RESPONSE_TIMEOUT)
@@ -648,12 +644,8 @@ fn run_loopback_on_session(
             wire.len(),
             hex_snippet(&wire, 48)
         ));
-        runtime
-            .block_on(crate::package_transport::write_ble_uart_packet(
-                &session.peripheral,
-                &session.rx_char,
-                &wire,
-            ))
+        session
+            .send_packet_bytes(runtime, &wire)
             .map_err(map_package_device_error)?;
 
         let response = session
