@@ -55,6 +55,7 @@ const R_ARM_RELATIVE: u8 = 23;
 const R_ARM_GOTOFF32: u8 = 24;
 const R_ARM_GOTPC: u8 = 25;
 const R_ARM_GOT_BREL: u8 = 26;
+const R_ARM_BASE_ABS: u8 = 31;
 const R_ARM_TARGET1: u8 = 38;
 const R_ARM_MOVW_ABS_NC: u8 = 43;
 const R_ARM_MOVT_ABS: u8 = 44;
@@ -469,6 +470,7 @@ fn is_absolute_relocation(r_type: u8) -> bool {
             | R_ARM_THM_ABS5
             | R_ARM_ABS8
             | R_ARM_RELATIVE
+            | R_ARM_BASE_ABS
             | R_ARM_TARGET1
             | R_ARM_MOVW_ABS_NC
             | R_ARM_MOVT_ABS
@@ -574,6 +576,7 @@ fn collect_symtabs_and_marked_symbols<'a>(
         }
         for reloc in parse_reloc_section(section)? {
             if reloc.reloc_type == R_ARM_ABS32 {
+                validate_reloc_offset(section.name, target, reloc.offset)?;
                 let sym = symbols.get(reloc.sym).ok_or_else(|| {
                     format!(
                         "relocation in `{}` references out-of-range symbol {}",
@@ -685,6 +688,11 @@ fn validate_got_section(
         .filter(|section| section.name == ".got" && section.sh_size > 0)
         .collect();
     if nonempty_got_sections.is_empty() {
+        if !validated_got_targets.is_empty() {
+            return Err(
+                "`R_ARM_GOT_PREL` relocations require a non-empty `.got` section".to_owned(),
+            );
+        }
         return Ok(false);
     }
     if strict_no_writable {
@@ -798,7 +806,7 @@ fn validate_required_section(
                 || is_write
                 || !is_alloc
                 || section.sh_addr != 0
-                || section.sh_size < 4
+                || section.sh_size != 4
             {
                 problems.push(format!(
                     "required section `.program_ptr` has invalid attributes (addr={:#x}, type={}, flags={:#x}, size={})",
@@ -1137,11 +1145,11 @@ fn demangle_v0(symbol: &str) -> Option<String> {
     }
     let mut steps = 0usize;
     let (path, mut end) = parse_v0_path(tail, pos, 0, &mut steps)?;
-    if end < tail.len() && !matches!(tail[end], b'.' | b'$') {
+    if end < tail.len() && tail[end] != b'$' {
         let (_, after_crate) = parse_v0_path(tail, end, 0, &mut steps)?;
         end = after_crate;
     }
-    if end == tail.len() || matches!(tail.get(end), Some(b'.' | b'$')) {
+    if end == tail.len() || tail.get(end) == Some(&b'$') {
         Some(path)
     } else {
         None
@@ -1559,9 +1567,12 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
         }
     }
 
-    // Defense-in-depth for unrecognized or partial Rust manglings: scan leaf `<len>[_]<ident>`
-    // segments against C/leaf symbols and path hints if full demangling did not succeed.
+    // Defense-in-depth for unrecognized or partial Rust manglings: check dot/dollar-separated
+    // components and `<len>[_]<ident>` segments against C/leaf symbols and path hints.
     if demangled.is_none() && (raw.starts_with("_R") || raw.starts_with("_ZN")) {
+        if raw.split(['.', '$']).any(is_forbidden_leaf) {
+            return true;
+        }
         let mut pos = 0;
         let bytes = raw.as_bytes();
         while pos < bytes.len() {
@@ -1588,20 +1599,35 @@ fn is_forbidden_symbol(symbol: &str) -> bool {
     false
 }
 
+fn find_crate_path_tail<'a>(demangled: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = demangled.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = demangled[start..].find(prefix) {
+        let pos = start + rel;
+        if pos == 0
+            || !bytes[pos - 1].is_ascii_alphanumeric() && !matches!(bytes[pos - 1], b'_' | b':')
+        {
+            return Some(&demangled[pos + prefix.len()..]);
+        }
+        start = pos + prefix.len();
+    }
+    None
+}
+
 fn is_forbidden_demangled(demangled: &str) -> bool {
     if demangled == "core::panicking::panic_fmt" {
         return false;
     }
-    if demangled.contains("core::fmt::")
+    if find_crate_path_tail(demangled, "core::fmt::").is_some()
         || demangled.contains("::panicking::")
         || demangled.starts_with("panicking::")
         || demangled.contains("{vtable")
-        || demangled.contains("compiler_builtins::mem::memmove")
+        || find_crate_path_tail(demangled, "compiler_builtins::mem::memmove").is_some()
     {
         return true;
     }
 
-    if let Some((_, tail)) = demangled.split_once("libm::math::") {
+    if let Some(tail) = find_crate_path_tail(demangled, "libm::math::") {
         let head = tail.split('<').next().unwrap_or(tail);
         if head.split("::").any(|segment| {
             matches!(
@@ -1625,7 +1651,7 @@ fn is_forbidden_demangled(demangled: &str) -> bool {
         }
     }
 
-    if let Some((_, tail)) = demangled.split_once("vescpkg_rs::math::") {
+    if let Some(tail) = find_crate_path_tail(demangled, "vescpkg_rs::math::") {
         let matched = tail
             .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
             .any(|token| matches!(token, "pow" | "sin" | "cos" | "tan"));
@@ -2696,6 +2722,7 @@ mod tests {
             "_RNvNtCs1234_4core9panicking18panic_bounds_check",
             "_RNvNtC4core9panicking18panic_bounds_check",
             "_RNvNtC4core9panicking9panic_fmt_extra",
+            "_RNvNtC4core9panicking9panic_fmt.__aeabi_dadd",
             "_RNvNtCs1234_5alloc9panicking5panic",
             "_ZN4core9panicking18panic_bounds_check17h0123456789abcdefE.cold",
             "_ZN4core3fmt5write17h0123456789abcdefE.part.0",
@@ -2729,6 +2756,8 @@ mod tests {
             "_RNvNtCsbQ0wusAtIYn_26vesc_example_float_out_boy4leds8pow_unit",
             "_RNvMs6_NtNtCsjbIMIXEk0Ax_10vescpkg_rs5types6configINtB5_17CustomConfigImageKj11a_E22read_scaled_be16_pow10",
             "_RNvNtCsjbIMIXEk0Ax_10vescpkg_rs4math9remainder",
+            "mylibm::math::sqrt",
+            "_RNvNtCs1234_6mylibm4math4sqrt",
             "__aeabi_memcpy4",
             "__aeabi_memclr8",
         ] {
@@ -2737,6 +2766,129 @@ mod tests {
                 "expected `{allowed}` to be allowed"
             );
         }
+    }
+
+    #[test]
+    fn rejects_overlapping_loader_sections() {
+        // Overlapping 8-byte `.program_ptr` covering `.init_fun` at 0x4 must fail.
+        let overlap_prog = build_arm_elf(
+            2,
+            40,
+            &[
+                super::tests::TestSection::alloc(".program_ptr", 0x2, 0x0, &[1; 8]),
+                valid_sections()[1],
+                valid_sections()[2],
+            ],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
+        assert!(audit_elf_bytes(&overlap_prog, false).is_err());
+    }
+
+    #[test]
+    fn rejects_base_abs_relocation() {
+        // `R_ARM_BASE_ABS` (31) in `.text` must be rejected.
+        let base_abs_rel = encode_rel(&[(0x8, 1, super::R_ARM_BASE_ABS)]);
+        let bad_base_abs = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                valid_sections()[2],
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &base_abs_rel,
+                },
+            ],
+            &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+        );
+        assert!(audit_elf_bytes(&bad_base_abs, false).is_err());
+    }
+
+    #[test]
+    fn rejects_got_prel_with_missing_got() {
+        // `R_ARM_GOT_PREL` with missing `.got` section must be rejected.
+        let callback_addr = 0x9u32;
+        let text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL)]);
+        let marker_name = format!("{IMAGE_OFFSET_MARKER_PREFIX}callback");
+        let missing_got = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                valid_sections()[2],
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &text_rel,
+                },
+            ],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("callback", callback_addr, 3, 2),
+                (&marker_name, callback_addr, 3, 0),
+            ],
+        );
+        assert!(audit_elf_bytes(&missing_got, false).is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_image_offset_marker() {
+        // Out-of-bounds marker relocation at offset 0x4 inside 4-byte `.vescpkg.image_offsets` fails.
+        let callback_addr = 0x9u32;
+        let text_rel = encode_rel(&[(0x8, 3, R_ARM_GOT_PREL)]);
+        let oob_marker_rel = encode_rel(&[(0x4, 3, R_ARM_ABS32)]);
+        let got_bytes = marked_got_bytes(callback_addr);
+        let oob_marker = build_arm_elf(
+            2,
+            40,
+            &[
+                valid_sections()[0],
+                valid_sections()[1],
+                valid_sections()[2],
+                TestSection::alloc(".got", 0x3, 0x28, &got_bytes),
+                TestSection::progbits(IMAGE_OFFSET_SECTION, 0x0, &[0; 4]),
+                TestSection {
+                    name: ".rel.text",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 3,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &text_rel,
+                },
+                TestSection {
+                    name: ".rel.vescpkg.image_offsets",
+                    sh_type: 9,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_info: 5,
+                    sh_entsize: 8,
+                    link_symtab: true,
+                    data: &oob_marker_rel,
+                },
+            ],
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                ("callback", callback_addr, 3, 2),
+            ],
+        );
+        assert!(audit_elf_bytes(&oob_marker, false).is_err());
     }
 
     #[test]
