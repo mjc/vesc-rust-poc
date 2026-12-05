@@ -32,6 +32,13 @@ pub struct VescPackageInput<'a> {
     pub qml_is_fullscreen: bool,
 }
 
+/// Options controlling how a VESC package archive is encoded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VescPackageBuildOptions {
+    /// Strip `;` comments and redundant whitespace from Lisp scripts before packing.
+    pub reduce_lisp: bool,
+}
+
 /// Summary of packing a `.vescpkg` archive from a `pkgdesc.qml` descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedDescriptorReport {
@@ -57,16 +64,30 @@ enum PackageField<'a> {
 /// The VESC wire `description` field is rendered HTML derived from
 /// `description_md`; the original markdown is also emitted as `description_md`.
 pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
-    let lisp_data = pack_lisp_imports(input.lisp_source, |path| {
+    let lisp_data = pack_lisp_imports_with_options(input.lisp_source, false, |path| {
         join_relative(input.lisp_editor_path, path, "Lisp import")
     })?;
     encode_package(input, &lisp_data)
 }
 
 /// Packs and validates a `.vescpkg` archive described by an external `pkgdesc.qml`.
+#[cfg(test)]
 pub fn pack_vesc_package_from_descriptor(
     descriptor_path: &Path,
     output_override: Option<&Path>,
+) -> io::Result<PackedDescriptorReport> {
+    pack_vesc_package_from_descriptor_with_options(
+        descriptor_path,
+        output_override,
+        VescPackageBuildOptions::default(),
+    )
+}
+
+/// Packs and validates a `.vescpkg` archive with explicit build options.
+pub fn pack_vesc_package_from_descriptor_with_options(
+    descriptor_path: &Path,
+    output_override: Option<&Path>,
+    options: VescPackageBuildOptions,
 ) -> io::Result<PackedDescriptorReport> {
     let descriptor = descriptor_path.canonicalize()?;
     let pkg_desc_qml = fs::read_to_string(&descriptor)?;
@@ -123,7 +144,12 @@ pub fn pack_vesc_package_from_descriptor(
         pkg_desc_qml: &pkg_desc_qml,
         qml_is_fullscreen,
     };
-    let bytes = build_vesc_package_with_import_roots(&input, &pkg_root, &mut consumed)?;
+    let bytes = build_vesc_package_with_import_roots(
+        &input,
+        &pkg_root,
+        options.reduce_lisp,
+        &mut consumed,
+    )?;
     let decoded = crate::package::Package::from_bytes(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
 
@@ -203,12 +229,13 @@ fn write_package(destination: &Path, consumed: &[PathBuf], bytes: &[u8]) -> io::
 fn build_vesc_package_with_import_roots(
     input: &VescPackageInput<'_>,
     pkg_root: &Path,
+    reduce_lisp: bool,
     consumed: &mut Vec<PathBuf>,
 ) -> io::Result<Vec<u8>> {
     let lisp_data = if input.lisp_source.is_empty() {
         Vec::new()
     } else {
-        pack_lisp_imports(input.lisp_source, |path| {
+        pack_lisp_imports_with_options(input.lisp_source, reduce_lisp, |path| {
             let resolved = resolve_package_import(input.lisp_editor_path, pkg_root, path)?;
             consumed.push(resolved.clone());
             Ok(resolved)
@@ -483,8 +510,9 @@ struct LispImportPayload {
     data: Vec<u8>,
 }
 
-fn pack_lisp_imports(
+fn pack_lisp_imports_with_options(
     code_str: &str,
+    reduce_lisp: bool,
     mut resolve_import: impl FnMut(&str) -> io::Result<PathBuf>,
 ) -> io::Result<Vec<u8>> {
     let imports = code_str
@@ -494,6 +522,17 @@ fn pack_lisp_imports(
             let path = resolve_import(&path)?;
             let mut data =
                 fs::read(&path).map_err(|error| path_error("Lisp import", &path, &error))?;
+            if reduce_lisp
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("lisp") || ext.eq_ignore_ascii_case("lbm")
+                    })
+                && let Ok(text) = std::str::from_utf8(&data)
+            {
+                data = compact_lisp_source(text).into_bytes();
+            }
             data.push(0);
             Ok(LispImportPayload { tag, data })
         })
@@ -504,7 +543,14 @@ fn pack_lisp_imports(
         .iter()
         .map(|import| import.tag.len() + 9)
         .sum::<usize>();
-    let mut packed = lisp_code_prefix(code_str);
+    let packed_source;
+    let code_for_prefix = if reduce_lisp {
+        packed_source = compact_lisp_source(code_str);
+        packed_source.as_str()
+    } else {
+        code_str
+    };
+    let mut packed = lisp_code_prefix(code_for_prefix);
     append_i16_be(&mut packed, count);
 
     let mut offset = packed
@@ -538,6 +584,57 @@ fn pack_lisp_imports(
         packed.extend_from_slice(&import.data);
     }
     Ok(packed)
+}
+
+/// Strips `;` comments and redundant whitespace outside string literals.
+pub(crate) fn compact_lisp_source(source: &str) -> String {
+    let mut compacted = String::with_capacity(source.len());
+    for line in source.lines() {
+        let mut out_line = String::with_capacity(line.len());
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut pending_space = false;
+
+        for ch in line.chars() {
+            if in_string {
+                out_line.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+
+            if ch == ';' {
+                break;
+            }
+            if ch.is_whitespace() {
+                if !out_line.is_empty() && !out_line.ends_with(['(', '{']) {
+                    pending_space = true;
+                }
+                continue;
+            }
+            if pending_space && !matches!(ch, ')' | '}') {
+                out_line.push(' ');
+            }
+            pending_space = false;
+            if ch == '"' {
+                in_string = true;
+            }
+            out_line.push(ch);
+        }
+
+        if !out_line.is_empty() {
+            if !compacted.is_empty() {
+                compacted.push('\n');
+            }
+            compacted.push_str(&out_line);
+        }
+    }
+    compacted
 }
 
 fn lisp_code_prefix(code_str: &str) -> Vec<u8> {
@@ -675,8 +772,9 @@ mod tests {
 
     use super::{
         VESC_LISP_DATA_LIMIT, VESC_STM32_LISP_FLASH_BYTES, VESC_TOOL_LISP_UPLOAD_HEADROOM_BYTES,
-        VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES, pack_vesc_package_from_descriptor, parse_import_line,
-        validate_vesc_lisp_data_len,
+        VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES, VescPackageBuildOptions, compact_lisp_source,
+        pack_vesc_package_from_descriptor, pack_vesc_package_from_descriptor_with_options,
+        parse_import_line, validate_vesc_lisp_data_len,
     };
 
     #[test]
@@ -979,5 +1077,62 @@ property string pkgName: "/* New */"
         let error = pack_vesc_package_from_descriptor(&root.join("pkgdesc.qml"), None)
             .expect_err("reject traversal");
         assert!(error.to_string().contains("relative"));
+    }
+
+    #[test]
+    fn compacts_lisp_comments_and_whitespace_without_corrupting_strings() {
+        let source = "\
+; header comment\n\
+(defun demo () {\n\
+    ; indented comment\n\
+    (print   \"keep ; comment and   spaces \\\"here\\\"\")  ; trailing comment\n\
+    (var x   (+  1   2 ))\n\
+})\n";
+        assert_eq!(
+            compact_lisp_source(source),
+            "(defun demo () {\n(print \"keep ; comment and   spaces \\\"here\\\"\")\n(var x (+ 1 2))\n})"
+        );
+    }
+
+    #[test]
+    fn reduce_lisp_shrinks_packed_lisp_data_while_leaving_binary_imports_intact() {
+        let (root, descriptor) = qml_fixture("property string pkgLisp: \"main.lisp\"");
+        let binary_asset = vec![0x7f, b';', b' ', 0x00, 0xaa, 0xbb];
+        fs::write(root.path().join("asset.bin"), &binary_asset).unwrap();
+        fs::write(
+            root.path().join("helper.lisp"),
+            "; comment\n(define   x   42)\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("main.lisp"),
+            "; comment\n(import \"asset.bin\" 'asset)\n(import \"helper.lisp\" 'helper)\n",
+        )
+        .unwrap();
+
+        let full_out = root.path().join("full.vescpkg");
+        let slim_out = root.path().join("slim.vescpkg");
+        let full = pack_vesc_package_from_descriptor(&descriptor, Some(&full_out)).expect("full");
+        let slim = pack_vesc_package_from_descriptor_with_options(
+            &descriptor,
+            Some(&slim_out),
+            VescPackageBuildOptions { reduce_lisp: true },
+        )
+        .expect("slim");
+
+        assert!(slim.lisp_data_len < full.lisp_data_len);
+        let decoded = Package::from_bytes(&fs::read(&slim_out).unwrap()).expect("decode slim");
+        assert!(
+            decoded
+                .lisp_data
+                .windows(binary_asset.len())
+                .any(|w| w == binary_asset)
+        );
+        assert!(
+            decoded
+                .lisp_data
+                .windows(b"(define x 42)".len())
+                .any(|w| w == b"(define x 42)")
+        );
     }
 }

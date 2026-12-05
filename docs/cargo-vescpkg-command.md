@@ -81,6 +81,9 @@ To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:
 cargo run -p cargo-vescpkg -- package-pack pkgdesc.qml
 ```
 
+Pass `--reduce-lisp` to strip `;` comments and redundant whitespace from Lisp
+sources before packing into the archive (binary imports are unchanged).
+
 Declare `pkgName` and, unless you pass `--output <path>` (`-o`), `pkgOutput`.
 The optional `pkgDescriptionMd`, `pkgLisp`, and `pkgQml` properties default to
 empty strings. The archive needs a Lisp or QML payload. `pkgQmlIsFullscreen`
@@ -198,6 +201,11 @@ cargo run -p cargo-vescpkg -- package-install target/vescpkg/Example.vescpkg --d
 
 > **Warning:** `package-install` stops the running LispBM program and replaces
 > package Lisp, QML, and native payload data.
+
+Pass `--skip-qml` to `package-install`, `deploy`, or `control-loop-deploy` to
+reuse the QML App UI already stored on the controller instead of erasing and
+re-uploading it. The installer checks that the controller reports an existing
+QML App UI before erasing Lisp flash.
 
 Build and install in one command:
 

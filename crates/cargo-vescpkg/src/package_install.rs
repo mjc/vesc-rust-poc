@@ -64,6 +64,13 @@ impl PackageInstallStep {
     }
 }
 
+/// Options controlling how a package is installed onto the controller.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackageInstallOptions {
+    /// Skip erasing and uploading QML when the controller already has a QML App UI.
+    pub skip_qml: bool,
+}
+
 /// Summary of the package operations issued to the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageInstallReport {
@@ -301,9 +308,22 @@ pub fn install_over_ble(
     package_path: impl AsRef<Path>,
     target: LoopbackTarget,
 ) -> Result<PackageInstallReport, PackageInstallError> {
+    install_over_ble_with_options(package_path, target, PackageInstallOptions::default())
+}
+
+/// Opens BLE, installs a package from disk using `options`, and closes the transport.
+///
+/// # Errors
+///
+/// Returns an error when package decoding, BLE setup, or installation fails.
+pub fn install_over_ble_with_options(
+    package_path: impl AsRef<Path>,
+    target: LoopbackTarget,
+    options: PackageInstallOptions,
+) -> Result<PackageInstallReport, PackageInstallError> {
     let package = read_package_from_path(package_path)?;
     with_open_transport(target, OpenMode::Preflight, |transport| {
-        install_package(&package, transport)
+        install_package_with_options(&package, transport, options)
     })
 }
 
@@ -343,15 +363,35 @@ pub fn install_package<T: PackageInstallTransport>(
     package: &VescPackage,
     transport: &T,
 ) -> Result<PackageInstallReport, PackageInstallError> {
+    install_package_with_options(package, transport, PackageInstallOptions::default())
+}
+
+/// Installs a validated package with explicit transfer options.
+///
+/// # Errors
+///
+/// Returns an error when validation, `--skip-qml` preconditions, or any transport
+/// operation fails.
+pub fn install_package_with_options<T: PackageInstallTransport>(
+    package: &VescPackage,
+    transport: &T,
+    options: PackageInstallOptions,
+) -> Result<PackageInstallReport, PackageInstallError> {
     let package = checked_package(package)?;
-    let qml = package
-        .qml_app_ui
-        .as_ref()
-        .map(|app_ui| qml_compress(&app_ui.source).map(|qml| (qml, app_ui.mode.is_fullscreen())))
-        .transpose()?;
+    let qml = if options.skip_qml && package.qml_app_ui.is_some() {
+        None
+    } else {
+        package
+            .qml_app_ui
+            .as_ref()
+            .map(|app_ui| {
+                qml_compress(&app_ui.source).map(|qml| (qml, app_ui.mode.is_fullscreen()))
+            })
+            .transpose()?
+    };
     let attempt = PackageInstallAttempt::new(transport);
 
-    let (attempt, qml_actions) = match qml.as_ref() {
+    let (attempt, qml_actions, requires_qml_app) = match qml.as_ref() {
         Some((qml, fullscreen)) => (
             attempt,
             [
@@ -363,7 +403,24 @@ pub fn install_package<T: PackageInstallTransport>(
                     fullscreen: *fullscreen,
                 }),
             ],
+            true,
         ),
+        None if options.skip_qml && package.qml_app_ui.is_some() => match transport.has_qml_app() {
+            Ok(true) => (attempt, [None, None], true),
+            Ok(false) => (
+                attempt.fail(PackageInstallError::Device(
+                    "cannot --skip-qml: target does not currently have a QML App UI installed"
+                        .to_owned(),
+                )),
+                [None, None],
+                true,
+            ),
+            Err(error) => (
+                attempt.fail(step_error("read QML App UI state", error)),
+                [None, None],
+                true,
+            ),
+        },
         None => match transport.has_qml_app() {
             Ok(true) => (
                 attempt,
@@ -373,11 +430,13 @@ pub fn install_package<T: PackageInstallTransport>(
                     }),
                     None,
                 ],
+                false,
             ),
-            Ok(false) => (attempt, [None, None]),
+            Ok(false) => (attempt, [None, None], false),
             Err(error) => (
                 attempt.fail(step_error("read QML App UI state", error)),
                 [None, None],
+                false,
             ),
         },
     };
@@ -391,7 +450,6 @@ pub fn install_package<T: PackageInstallTransport>(
         lisp.map(|_| PackageInstallAction::SetLispRunning),
     ];
 
-    let requires_qml_app = qml.is_some();
     qml_actions
         .into_iter()
         .chain(lisp_actions)
@@ -482,8 +540,9 @@ fn step_error(step: impl AsRef<str>, error: PackageInstallError) -> PackageInsta
 #[cfg(test)]
 mod tests {
     use super::{
-        PackageInstallAction, PackageInstallAttempt, PackageInstallError, PackageInstallStep,
-        PackageInstallTransport, decode_package, erase_package, install_package,
+        PackageInstallAction, PackageInstallAttempt, PackageInstallError, PackageInstallOptions,
+        PackageInstallStep, PackageInstallTransport, decode_package, erase_package,
+        install_package, install_package_with_options,
     };
     use flate2::{Compression, write::ZlibEncoder};
     use std::cell::{Cell, RefCell};
@@ -832,6 +891,54 @@ mod tests {
                 },
                 PackageInstallStep::ReloadFirmware,
             ]
+        );
+    }
+
+    #[test]
+    fn skips_qml_erase_and_upload_when_target_already_has_qml_app() {
+        let package = decode_package(&build_package_bytes()).expect("package");
+        let transport = FakePackageInstallTransport::default();
+        transport.qml_app_present.set(true);
+
+        let report = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect("install with skip_qml");
+
+        assert_eq!(report.package_name, "A minimal package");
+        assert_eq!(
+            &*transport.steps.borrow(),
+            &[
+                PackageInstallStep::EraseLisp {
+                    bytes: package.lisp_data.len() + 100,
+                },
+                PackageInstallStep::UploadLisp {
+                    bytes: package.lisp_data.len(),
+                },
+                PackageInstallStep::SetRunning { running: true },
+                PackageInstallStep::ReloadFirmware,
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_skip_qml_before_erasing_lisp_when_target_lacks_qml_app() {
+        let package = decode_package(&build_package_bytes()).expect("package");
+        let transport = FakePackageInstallTransport::default();
+
+        let error = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect_err("skip_qml without existing QML must fail");
+
+        assert!(error.to_string().contains("--skip-qml"), "{error}");
+        assert_eq!(
+            &*transport.steps.borrow(),
+            &[PackageInstallStep::ReloadFirmware]
         );
     }
 
