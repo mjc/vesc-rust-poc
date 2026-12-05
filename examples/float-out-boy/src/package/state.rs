@@ -59,6 +59,8 @@ mod ride_modifiers;
 #[cfg(test)]
 mod runtime_tests;
 mod trail_config;
+#[cfg(test)]
+mod trail_validation_tests;
 mod transition;
 #[cfg(test)]
 mod transition_tests;
