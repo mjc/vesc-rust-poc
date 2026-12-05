@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 mod build;
+mod elf_audit;
 mod package;
 mod package_format;
 mod package_wire;
@@ -27,6 +28,8 @@ struct Cli {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
     Build(BuildArgs),
+    #[command(name = "elf-audit")]
+    ElfAudit(ElfAuditArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
@@ -106,6 +109,20 @@ impl DeviceArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct ElfAuditArgs {
+    #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
+    package: String,
+    #[arg(long)]
+    elf: Option<PathBuf>,
+    #[arg(long, default_value = "thumbv7em-none-eabihf")]
+    target: String,
+    #[arg(long, default_value = "release")]
+    profile: String,
+    #[arg(long)]
+    no_builtins: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackagePackArgs {
     descriptor_path: PathBuf,
     #[arg(short = 'o', long)]
@@ -143,6 +160,7 @@ where
 {
     match parse_args(args) {
         Ok(Command::Build(args)) => run_build(args),
+        Ok(Command::ElfAudit(args)) => run_elf_audit(&args),
         Ok(Command::PackagePack(command)) => run_package_pack(&command),
         Ok(Command::AudioBeep(command)) => run_audio_beep(command),
         Ok(Command::Probe(command)) => run_probe(command),
@@ -464,6 +482,33 @@ fn run_build(args: BuildArgs) -> ExitCode {
         }
         Err(error) => {
             eprintln!("cargo vescpkg package failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
+    let result = if let Some(path) = &args.elf {
+        elf_audit::audit_elf_path(path, !args.no_builtins).map(|()| path.clone())
+    } else {
+        match std::env::current_dir() {
+            Ok(root) => build::audit_built_package_elf(
+                &root,
+                &args.package,
+                &args.target,
+                &args.profile,
+                (!args.no_builtins).then_some(true),
+            ),
+            Err(error) => Err(build::BuildError::from(error)),
+        }
+    };
+    match result {
+        Ok(path) => {
+            println!("elf-audit: ok ({})", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("elf-audit failed: {error}");
             ExitCode::from(1)
         }
     }

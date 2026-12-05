@@ -51,7 +51,7 @@ pub(crate) struct BuildOptions {
 }
 
 #[derive(Debug)]
-pub(crate) struct BuildError(String);
+pub(crate) struct BuildError(pub(crate) String);
 
 impl std::fmt::Display for BuildError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -76,6 +76,7 @@ struct PackageMetadata {
     display_name: String,
     payload_kind: PayloadKind,
     qml_fullscreen: bool,
+    audit_builtins: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +104,12 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
     let artifacts = cargo_build(root, options, &package)?;
-    validate_flat_image_relocations(&artifacts.elf)?;
+    let allow_got = validate_flat_image_relocations(&artifacts.elf)?;
+    crate::elf_audit::audit_elf_path_with_options(
+        &artifacts.elf,
+        package.audit_builtins,
+        allow_got,
+    )?;
     validate_native_stack(&artifacts.elf)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
@@ -403,7 +409,43 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
         qml_fullscreen: package["metadata"]["vescpkg"]["qml-fullscreen"]
             .as_bool()
             .unwrap_or(false),
+        audit_builtins: package["metadata"]["vescpkg"]["audit-builtins"]
+            .as_bool()
+            .unwrap_or(false),
     })
+}
+
+pub(crate) fn audit_built_package_elf(
+    root: &Path,
+    package_name: &str,
+    target: &str,
+    profile: &str,
+    audit_builtins: Option<bool>,
+) -> Result<PathBuf, BuildError> {
+    validate_target(target)?;
+    let options = BuildOptions {
+        package: package_name.to_owned(),
+        manifest_path: None,
+        target: target.to_owned(),
+        profile: profile.to_owned(),
+        features: None,
+    };
+    let metadata = cargo_metadata(root, &options)?;
+    let package = select_package(&metadata, package_name)?;
+    let target_dir = metadata_target_dir(&metadata)?;
+    let profile_dir = match profile {
+        "dev" | "test" => "debug",
+        "bench" => "release",
+        other => other,
+    };
+    let elf_name = match package.payload_kind {
+        PayloadKind::Binary => package.target_name,
+        PayloadKind::Staticlib => format!("{}.elf", package.target_name.replace('-', "_")),
+    };
+    let elf_path = target_dir.join(target).join(profile_dir).join(elf_name);
+    let check_builtins = audit_builtins.unwrap_or(package.audit_builtins);
+    crate::elf_audit::audit_elf_path(&elf_path, check_builtins)?;
+    Ok(elf_path)
 }
 
 fn metadata_target_dir(metadata: &Value) -> Result<PathBuf, BuildError> {
@@ -545,7 +587,7 @@ fn write_flattened_elf(elf: &Path, output: &Path) -> Result<(), BuildError> {
     })
 }
 
-fn validate_flat_image_relocations(elf: &Path) -> Result<(), BuildError> {
+fn validate_flat_image_relocations(elf: &Path) -> Result<bool, BuildError> {
     let output = Command::new("arm-none-eabi-readelf")
         .args(["--relocs", "--sections", "--symbols", "--wide"])
         .arg(elf)
@@ -561,7 +603,8 @@ fn validate_flat_image_relocations(elf: &Path) -> Result<(), BuildError> {
     validate_loader_entrypoint_layout(&report)?;
     let allow_got = validate_image_offset_relocations(&report)?;
     validate_writable_section_report(&report, allow_got)?;
-    validate_relocation_report(&report)
+    validate_relocation_report(&report)?;
+    Ok(allow_got)
 }
 
 fn validate_native_stack(elf: &Path) -> Result<(), BuildError> {
@@ -1508,6 +1551,7 @@ mod tests {
             display_name: "Fullscreen fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: true,
+            audit_builtins: false,
         };
 
         let bytes = build_package_bytes(&package, "Fullscreen-fixture-0.1.0", temp.path())
@@ -1555,6 +1599,7 @@ mod tests {
             display_name: "Float Out Boy".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
 
         let bytes = build_package_bytes(&package, "Float-Out-Boy-0.1.0", temp.path())
@@ -1605,6 +1650,7 @@ mod tests {
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
 
         let error = build_package_bytes(&package, "Fixture-0.1.0", temp.path())
@@ -1904,6 +1950,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Staticlib,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let options = BuildOptions {
             package: "fixture".to_owned(),
@@ -1944,6 +1991,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Fixture".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let options = BuildOptions {
             package: "fixture".to_owned(),
@@ -2000,6 +2048,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Minimal package".to_owned(),
             payload_kind: PayloadKind::Binary,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let artifact = json!({
             "reason": "compiler-artifact",
@@ -2040,6 +2089,7 @@ Symbol table '.symtab' contains 3 entries:\n\
             display_name: "Static package".to_owned(),
             payload_kind: PayloadKind::Staticlib,
             qml_fullscreen: false,
+            audit_builtins: false,
         };
         let artifact = json!({
             "reason": "compiler-artifact",

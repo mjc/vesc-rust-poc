@@ -10,6 +10,7 @@ publish = false
 [package.metadata.vescpkg]
 name = "Float Out Boy"
 version = "0.1.0"
+audit-builtins = true
 
 [lints]
 workspace = true

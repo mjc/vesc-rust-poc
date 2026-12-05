@@ -12,7 +12,7 @@
     targets = ["thumbv7em-none-eabihf"];
     extensions = ["llvm-tools-preview" "rust-src"];
   };
-  makeTask = target: description: {
+  cargoTask = target: description: {
     exec = ''
       set -eu
       : "''${DEVENV_ROOT:?devenv task must provide DEVENV_ROOT}"
@@ -21,7 +21,7 @@
       : "''${LIBCLANG_PATH:?devenv must provide LIBCLANG_PATH}"
       command -v cargo >/dev/null
       cd "$DEVENV_ROOT"
-      exec make ${target}
+      exec cargo xtask ${target}
     '';
     inherit description;
   };
@@ -34,9 +34,6 @@ in {
     cargo-nextest
     coreutils
     gcc
-    gnumake
-    gnugrep
-    gnused
     git
     libclang.lib
     pkg-config
@@ -49,7 +46,7 @@ in {
     export CARGO_TARGET_DIR="$DEVENV_ROOT/target/devenv-rust-1.100.0"
   '';
 
-  tasks."repo:check" = makeTask "check" "Run formatting, Clippy, workspace tests, and doc tests";
-  tasks."repo:check-full" = makeTask "check-full" "Run the full verification gate including ARM checks and package builds";
-  tasks."repo:package" = makeTask "package" "Run checks and build Float-Out-Boy .vescpkg";
+  tasks."repo:check" = cargoTask "check" "Run formatting, Clippy, workspace tests, and doc tests";
+  tasks."repo:check-full" = cargoTask "check-full" "Run the full verification gate including ARM checks and package builds";
+  tasks."repo:package" = cargoTask "package" "Run checks and build Float-Out-Boy .vescpkg";
 }

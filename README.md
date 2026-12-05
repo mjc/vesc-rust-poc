@@ -20,13 +20,13 @@ All commands below assume that environment is active.
 ## Quick start
 
 ```console
-$ make check
+$ cargo xtask check
 ```
 
 Build the full Float Out Boy example package:
 
 ```console
-$ make package-only
+$ cargo xtask package-only
 ```
 
 Generated packages are written below `target/vescpkg/`.
@@ -68,8 +68,8 @@ warning. Device operations use the VESC BLE UART transport directly.
 ## Development
 
 ```console
-$ make check
-$ make check-full
+$ cargo xtask check
+$ cargo xtask check-full
 ```
 
 More detail is available in the documentation for the

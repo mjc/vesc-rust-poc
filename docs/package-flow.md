@@ -58,12 +58,12 @@ warnings live in the
 ## Repository checks
 
 ```console
-make check
-make check-full
+cargo xtask check
+cargo xtask check-full
 ```
 
-`make check` covers formatting, host and target checks, lints, tests, and
-documentation. `make check-full` adds representative ARM ELF and package
+`cargo xtask check` covers formatting, host and target checks, lints, tests, and
+documentation. `cargo xtask check-full` adds representative ARM ELF and package
 assembly gates. Hardware-in-the-loop deployment is separate because a green
 host/package build cannot establish BLE, firmware, or physical-controller
 behavior.
