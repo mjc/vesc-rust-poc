@@ -13,7 +13,11 @@ crate-type = ["staticlib"]
 name = "Relocation rejection fixture"
 
 [features]
+clean = []
 marked-image-offset = []
 unmarked-image-offset = []
+oversized-init-stack = []
+oversized-packet-stack-audit = []
+oversized-thread-stack-audit = []
 
 [workspace]

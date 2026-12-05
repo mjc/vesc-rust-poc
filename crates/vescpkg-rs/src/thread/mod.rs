@@ -202,7 +202,8 @@ impl ThreadWorkingAreaSize {
     ///
     /// VESC passes package thread sizes directly to `chThdCreateStatic`, so the
     /// supplied working area also contains the thread metadata, saved ARM/FPU
-    /// contexts, and interrupt reserve.
+    /// contexts, and interrupt reserve. Callers must still leave headroom inside
+    /// `usable_stack_bytes()` for any indirect `VESC_IF` firmware C callees.
     #[must_use]
     pub const fn usable_stack_bytes(self) -> usize {
         self.0 - Self::F407_OVERHEAD_BYTES
@@ -243,12 +244,35 @@ impl<S: 'static> Clone for ThreadSpec<S> {
     }
 }
 
+struct ValidWorkingArea<const BYTES: usize>;
+
+impl<const BYTES: usize> ValidWorkingArea<BYTES> {
+    const SIZE: ThreadWorkingAreaSize = {
+        assert!(
+            BYTES <= u32::MAX as usize,
+            "thread working area exceeds u32"
+        );
+        ThreadWorkingAreaSize::new_const(BYTES)
+    };
+    #[cfg(all(not(test), target_arch = "arm"))]
+    const SIZE_U32: u32 = {
+        let bytes = BYTES.to_le_bytes();
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    };
+}
+
 impl<S: 'static> ThreadSpec<S> {
-    /// Build spawn settings for a typed firmware thread.
-    pub fn new<T>(stack_size: ThreadWorkingAreaSize, name: ThreadName) -> Self
+    /// Build spawn settings for a typed firmware thread with a compile-time working area.
+    pub fn new<T, const WORKING_AREA_BYTES: usize>(name: ThreadName) -> Self
     where
         T: FirmwareThread<State = S>,
     {
+        let stack_size = ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE;
+        crate::__vescpkg_stack_audit_record!(
+            crate::__macro_support::__STACK_AUDIT_THREAD_SPAWN,
+            ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE_U32,
+            firmware_thread_entry::<T>
+        );
         Self::from_entry(
             firmware_thread_entry::<T>,
             stack_size,
@@ -258,10 +282,16 @@ impl<S: 'static> ThreadSpec<S> {
     }
 
     /// Build spawn settings for a typed firmware thread that ignores package state.
-    pub fn stateless<T>(stack_size: ThreadWorkingAreaSize, name: ThreadName) -> Self
+    pub fn stateless<T, const WORKING_AREA_BYTES: usize>(name: ThreadName) -> Self
     where
         T: StatelessFirmwareThread,
     {
+        let stack_size = ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE;
+        crate::__vescpkg_stack_audit_record!(
+            crate::__macro_support::__STACK_AUDIT_THREAD_SPAWN,
+            ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE_U32,
+            stateless_firmware_thread_entry::<T>
+        );
         Self::from_entry(
             stateless_firmware_thread_entry::<T>,
             stack_size,

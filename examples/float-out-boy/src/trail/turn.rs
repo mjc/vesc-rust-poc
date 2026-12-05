@@ -97,13 +97,15 @@ impl TrailTurnState {
     /// Advance world-yaw carve estimation and emit `theta_turn_deg` and `ff_derate`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: TurnInput) -> TurnOutput {
-        let inputs_valid = input.dt_s.is_finite()
-            && input.dt_s > 0.0
-            && input.quat_wxyz.iter().all(|v| v.is_finite())
-            && input.gyro_rad_s.iter().all(|v| v.is_finite())
-            && input.roll_rad.is_finite()
-            && input.v_board_m_s.is_finite()
-            && input.held_dir.is_finite();
+        let inputs_valid = input.dt_s > 0.0
+            && crate::trail::all_finite(&input.quat_wxyz)
+            && crate::trail::all_finite(&input.gyro_rad_s)
+            && crate::trail::all_finite(&[
+                input.dt_s,
+                input.roll_rad,
+                input.v_board_m_s,
+                input.held_dir,
+            ]);
 
         if !input.mode_enabled || !inputs_valid {
             self.reset();
@@ -111,8 +113,12 @@ impl TrailTurnState {
         }
 
         let omega_z_raw = world_vertical_yaw_rate(input.quat_wxyz, input.gyro_rad_s);
-        let alpha_yaw = 1.0 - vescpkg_rs::exp(-input.dt_s / TAU_YAW_S);
-        self.omega_z_filt_rad_s += alpha_yaw * (omega_z_raw - self.omega_z_filt_rad_s);
+        crate::trail::lpf_step(
+            &mut self.omega_z_filt_rad_s,
+            omega_z_raw,
+            input.dt_s,
+            TAU_YAW_S,
+        );
 
         let a_lat_m_s2 = (input.v_board_m_s * self.omega_z_filt_rad_s).abs();
         let c_max = config.turn_c_max_g.max(0.1);
@@ -129,13 +135,13 @@ impl TrailTurnState {
             let rough_ratio = (input.r_transient_m_s2.abs() / ROUGH_TRANSIENT_REF_M_S2).max(0.0);
             1.0 / (1.0 + rough_ratio * rough_ratio)
         };
-        let alpha_conf = 1.0 - vescpkg_rs::exp(-input.dt_s / TAU_TURN_CONF_S);
+        let alpha_conf = crate::trail::lpf_alpha(input.dt_s, TAU_TURN_CONF_S);
         self.turn_conf =
             (self.turn_conf + alpha_conf * (conf_target - self.turn_conf)).clamp(0.0, 1.0);
 
         let v_abs = input.v_board_m_s.abs();
-        let speed_env = smooth_alpha_window(v_abs, V_TURN_MIN_M_S, V_TURN_LOW_M_S)
-            * (1.0 - smooth_alpha_window(v_abs, V_TURN_HIGH_M_S, V_TURN_MAX_M_S));
+        let speed_env = crate::trail::smoothstep_window(v_abs, V_TURN_MIN_M_S, V_TURN_LOW_M_S)
+            * (1.0 - crate::trail::smoothstep_window(v_abs, V_TURN_HIGH_M_S, V_TURN_MAX_M_S));
 
         let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
         let atten = if dir * input.r_slow_m_s2 >= 0.0 {
@@ -162,7 +168,12 @@ impl TrailTurnState {
         } else {
             TURN_RATE_ENTER_DEG_PER_S
         };
-        self.theta_turn_deg = slew_step(self.theta_turn_deg, theta_target, max_rate, input.dt_s);
+        self.theta_turn_deg = crate::trail::slew_towards_rate(
+            self.theta_turn_deg,
+            theta_target,
+            max_rate,
+            input.dt_s,
+        );
 
         let ff_derate = (config.turn_ff_derate_gain.max(0.0) * c_yaw * self.turn_conf)
             .clamp(0.0, FF_DERATE_MAX);
@@ -194,26 +205,6 @@ fn world_vertical_yaw_rate(q: [f32; 4], gyro: [f32; 3]) -> f32 {
     let z_z = 1.0 - 2.0 * (qx * qx + qy * qy);
 
     gyro[0] * z_x + gyro[1] * z_y + gyro[2] * z_z
-}
-
-#[inline]
-fn smooth_alpha_window(x: f32, low: f32, high: f32) -> f32 {
-    if high <= low {
-        return 1.0;
-    }
-    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-fn slew_step(current: f32, target: f32, rate_deg_per_s: f32, dt_s: f32) -> f32 {
-    let delta = target - current;
-    let max_step = (rate_deg_per_s * dt_s).max(0.0);
-    if delta.abs() <= max_step {
-        target
-    } else {
-        current + max_step.copysign(delta)
-    }
 }
 
 #[cfg(test)]

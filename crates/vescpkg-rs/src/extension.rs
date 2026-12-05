@@ -1871,7 +1871,6 @@ mod tests {
         let _lock = SLOT_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
         let state = Box::leak(Box::new(State { calls: 0 }));
         // SAFETY: `state` is leaked for the duration of this test and cleared before exit.
         assert!(unsafe { SLOT.install(state) });

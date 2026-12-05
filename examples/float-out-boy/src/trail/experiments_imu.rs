@@ -203,15 +203,16 @@ impl TrailImuFastLatch {
             FastLatchState::Sampled(latched) => {
                 latched.accel_norm_min_g = latched.accel_norm_min_g.min(norm_g);
                 latched.f_z_world_max_mps2 = latched.f_z_world_max_mps2.max(f_z_w);
+                if (latched.had_non_low_g || !is_low_g)
+                    && latched.max_contiguous_low_g_s >= crate::trail::landing::DEFAULT_AIR_DWELL_S
+                {
+                    latched.post_self_arm_f_z_max_mps2 =
+                        latched.post_self_arm_f_z_max_mps2.max(f_z_w);
+                }
                 if is_low_g {
                     latched.trailing_low_g_s += dt_s;
                     if !latched.had_non_low_g {
                         latched.leading_low_g_s += dt_s;
-                    } else if latched.max_contiguous_low_g_s
-                        >= crate::trail::landing::DEFAULT_AIR_DWELL_S
-                    {
-                        latched.post_self_arm_f_z_max_mps2 =
-                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
                     }
                     latched.max_contiguous_low_g_s =
                         latched.max_contiguous_low_g_s.max(latched.trailing_low_g_s);
@@ -219,11 +220,6 @@ impl TrailImuFastLatch {
                     latched.had_non_low_g = true;
                     latched.post_leading_f_z_max_mps2 =
                         latched.post_leading_f_z_max_mps2.max(f_z_w);
-                    if latched.max_contiguous_low_g_s >= crate::trail::landing::DEFAULT_AIR_DWELL_S
-                    {
-                        latched.post_self_arm_f_z_max_mps2 =
-                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
-                    }
                     latched.trailing_low_g_s = 0.0;
                 }
             }
@@ -358,14 +354,15 @@ impl TrailImuExperiments {
     #[cfg_attr(target_arch = "arm", inline(never))]
     #[must_use]
     pub fn step(&mut self, input: ImuExperimentsInput) -> ImuExperimentsOutput {
-        let gyro_finite = input.gyro_rad_s.iter().all(|value| value.is_finite());
-        let rho_finite = input.rho_body_m.iter().all(|value| value.is_finite());
-        let inputs_ok = input.dt_s.is_finite()
-            && input.dt_s > 0.0
-            && input.observer_tau_s.is_finite()
+        let gyro_finite = crate::trail::all_finite(&input.gyro_rad_s);
+        let rho_finite = crate::trail::all_finite(&input.rho_body_m);
+        let inputs_ok = crate::trail::all_finite(&[
+            input.dt_s,
+            input.observer_tau_s,
+            input.v_board_m_s,
+            input.a_meas_board_m_s2,
+        ]) && input.dt_s > 0.0
             && input.observer_tau_s > 0.0
-            && input.v_board_m_s.is_finite()
-            && input.a_meas_board_m_s2.is_finite()
             && gyro_finite
             && rho_finite;
 
@@ -399,8 +396,12 @@ impl TrailImuExperiments {
                 prev_gyro_rad_s,
             } => {
                 if input.observer_valid {
-                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-                    *a_tangent_filt_m_s2 += alpha * (a_tangent_raw - *a_tangent_filt_m_s2);
+                    crate::trail::lpf_step(
+                        a_tangent_filt_m_s2,
+                        a_tangent_raw,
+                        input.dt_s,
+                        input.observer_tau_s,
+                    );
                 } else {
                     *a_tangent_filt_m_s2 = input.a_meas_board_m_s2;
                 }
@@ -408,12 +409,15 @@ impl TrailImuExperiments {
                 *a_tangent_filt_m_s2
             }
             ImuExperimentFilterState::Unprimed => {
-                let init = if input.observer_valid {
-                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-                    input.a_meas_board_m_s2 + alpha * (a_tangent_raw - input.a_meas_board_m_s2)
-                } else {
-                    input.a_meas_board_m_s2
-                };
+                let mut init = input.a_meas_board_m_s2;
+                if input.observer_valid {
+                    crate::trail::lpf_step(
+                        &mut init,
+                        a_tangent_raw,
+                        input.dt_s,
+                        input.observer_tau_s,
+                    );
+                }
                 self.state = ImuExperimentFilterState::Primed {
                     a_tangent_filt_m_s2: init,
                     prev_gyro_rad_s: input.gyro_rad_s,
@@ -598,6 +602,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 3.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             out = tracker.step(ImuExperimentsInput {
@@ -635,6 +640,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 3.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             ramp_out = tracker.step(ImuExperimentsInput {
@@ -678,6 +684,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 15.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             slip_out = tracker.step(ImuExperimentsInput {
@@ -717,8 +724,10 @@ mod tests {
         let flat = ImuOrientation::identity();
         let accel = 3.0_f32;
         let dt_s = 0.002_f32;
+        let wheel_radius = crate::trail::WheelRadius::DEFAULT;
         let i_q =
-            (cfg.mass_kg * (accel + cfg.rolling_resistance_accel_m_s2) * cfg.wheel_radius_m) / 0.4;
+            (cfg.mass_kg * (accel + cfg.rolling_resistance_accel_m_s2) * wheel_radius.as_meters())
+                / 0.4;
         let mut v_m_s = 1.0_f32;
 
         // Tick 1: observer unprimed.
@@ -732,6 +741,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: 0.4,
+                wheel_radius,
             },
         );
         assert!(!obs1.valid);
@@ -762,6 +772,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: 0.4,
+                wheel_radius,
             },
         );
         assert!(obs2.valid);

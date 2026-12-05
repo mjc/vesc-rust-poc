@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::convert::TryInto;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -77,6 +76,8 @@ const MAX_BLE_WRITE_CHUNK_SIZE: usize = 512;
 // writeChunk() retries chunk writes with int tries = 5.
 const WRITE_RETRIES: usize = 5;
 const QML_UPLOAD_LIMIT: usize = 1024 * 120;
+// Source: bldc/flash_helper.c:50 (`#define QMLUI_MAX_SIZE (1024 * 128 - 8)`).
+const QML_READ_MAX_SIZE: usize = 1024 * 128 - 8;
 const SERIAL_BAUD_RATE: u32 = 115_200;
 #[cfg(unix)]
 const SERIAL_READ_TIMEOUT: Duration = Duration::from_millis(100);
@@ -87,7 +88,14 @@ const ESP32_USB_VID: u16 = 0x303a;
 const ESP32_JTAG_PID: u16 = 0x1001;
 const LISP_UPLOAD_LIMIT_ESP32: usize = 1024 * 512 - 6;
 const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
+// Source: third_party/vesc_tool/vescinterface.cpp:4120-4126 reads QML App UI
+// starting with a 10-byte probe followed by 400-byte chunks (5 retries, 1500 ms).
+const QML_READ_PROBE_CHUNK_SIZE: usize = 10;
+const QML_READ_CHUNK_SIZE: usize = 400;
+const QML_READ_ATTEMPTS: usize = 5;
+const QML_READ_TIMEOUT: Duration = Duration::from_millis(1500);
 
+const COMM_GET_QML_UI_APP: u8 = 118;
 const COMM_QMLUI_ERASE: u8 = 120;
 const COMM_QMLUI_WRITE: u8 = 121;
 const COMM_LISP_WRITE_CODE: u8 = 131;
@@ -260,11 +268,54 @@ impl LispStats {
     }
 }
 
+/// Firmware QML/custom-config identity metadata returned by `COMM_FW_VERSION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QmlAppMetadata {
+    version: FirmwareVersion,
+    custom_config_num: u8,
+    qml_app_flags: u8,
+    hw_conf_crc: Option<u32>,
+}
+
+impl QmlAppMetadata {
+    /// Return the firmware major/minor version.
+    #[must_use]
+    pub const fn version(self) -> FirmwareVersion {
+        self.version
+    }
+
+    /// Return the number of registered custom configs (`conf_custom_cfg_num()`).
+    #[must_use]
+    pub const fn custom_config_num(self) -> u8 {
+        self.custom_config_num
+    }
+
+    /// Return the `COMM_FW_VERSION` QML App flag (`0` none, `1` embedded, `2` fullscreen).
+    #[must_use]
+    pub const fn qml_app_flags(self) -> u8 {
+        self.qml_app_flags
+    }
+
+    /// Return `main_calc_hw_crc()` when reported by firmware, which VESC Tool uses for `hw_cache`.
+    #[must_use]
+    pub const fn hw_conf_crc(self) -> Option<u32> {
+        self.hw_conf_crc
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FwVersionInfo {
     version: FirmwareVersion,
     hw_type: HwType,
-    has_qml_app: bool,
+    custom_config_num: u8,
+    qml_app_flags: u8,
+    hw_conf_crc: Option<u32>,
+}
+
+impl FwVersionInfo {
+    const fn has_qml_app(self) -> bool {
+        self.qml_app_flags > 0
+    }
 }
 
 trait SerialPacketWriter: Send {
@@ -902,6 +953,80 @@ impl BtlePackageInstallTransport {
         self.with_session(|session| Ok(session.fw_info.version))
     }
 
+    /// Return firmware QML and custom-config metadata captured during preflight.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no BLE session is open.
+    pub fn qml_app_metadata(&self) -> Result<QmlAppMetadata, PackageInstallError> {
+        self.with_session(|session| {
+            let info = session.fw_info;
+            Ok(QmlAppMetadata {
+                version: info.version,
+                custom_config_num: info.custom_config_num,
+                qml_app_flags: info.qml_app_flags,
+                hw_conf_crc: info.hw_conf_crc,
+            })
+        })
+    }
+
+    /// Read back the raw `qCompress`-encoded QML App UI payload via `COMM_GET_QML_UI_APP`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when BLE reads fail, time out, or return malformed chunk headers.
+    pub fn read_qml_app(&self) -> Result<Vec<u8>, PackageInstallError> {
+        let (total_len, first_chunk) = self.read_qml_app_chunk(QML_READ_PROBE_CHUNK_SIZE, 0)?;
+        if total_len == 0 {
+            return Ok(Vec::new());
+        }
+        if total_len > QML_READ_MAX_SIZE {
+            return Err(malformed_reply("device reported QML App size above limit"));
+        }
+
+        let mut data = Vec::with_capacity(total_len);
+        data.extend_from_slice(&first_chunk);
+        while data.len() < total_len {
+            let offset = data.len();
+            let request_len = (total_len - offset).min(QML_READ_CHUNK_SIZE);
+            let (chunk_total, chunk) = self.read_qml_app_chunk(request_len, offset)?;
+            if chunk_total != total_len {
+                return Err(malformed_reply(
+                    "device changed QML App length mid-transfer",
+                ));
+            }
+            if chunk.is_empty() {
+                return Err(malformed_reply("device returned an empty QML App chunk"));
+            }
+            data.extend_from_slice(&chunk);
+        }
+        if data.len() != total_len {
+            return Err(malformed_reply("device returned extra QML App bytes"));
+        }
+
+        Ok(data)
+    }
+
+    fn read_qml_app_chunk(
+        &self,
+        len: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<u8>), PackageInstallError> {
+        let len_i32 =
+            i32::try_from(len).map_err(|_| malformed_reply("QML chunk length exceeds i32"))?;
+        let offset_i32 =
+            i32::try_from(offset).map_err(|_| malformed_reply("QML chunk offset exceeds i32"))?;
+        let mut request = Vec::with_capacity(8);
+        request.extend_from_slice(&len_i32.to_be_bytes());
+        request.extend_from_slice(&offset_i32.to_be_bytes());
+
+        retry_unless_fatal(QML_READ_ATTEMPTS, Duration::ZERO, || {
+            self.write_command(COMM_GET_QML_UI_APP, &request, QML_READ_TIMEOUT)
+                .and_then(|response| parse_qml_app_chunk(&response, offset))
+                .map_err(|error| self.classify_retry_error(error))
+        })
+    }
+
     pub(crate) fn with_loopback_session<R>(
         &self,
         f: impl FnOnce(&mut VescSession) -> Result<R, LoopbackTransportError>,
@@ -1389,7 +1514,7 @@ const fn max_attempts_nonzero(max_attempts: usize) -> usize {
 
 impl PackageInstallTransport for BtlePackageInstallTransport {
     fn has_qml_app(&self) -> Result<bool, PackageInstallError> {
-        self.with_session(|session| Ok(session.fw_info.has_qml_app))
+        self.with_session(|session| Ok(session.fw_info.has_qml_app()))
     }
 
     fn erase_qml(&self, bytes: usize) -> Result<(), PackageInstallError> {
@@ -1742,7 +1867,9 @@ fn open_polled_serial_session<T: PolledSerialPort>(port: T) -> VescSession {
         fw_info: FwVersionInfo {
             version: FirmwareVersion { major: 0, minor: 0 },
             hw_type: HwType::Vesc,
-            has_qml_app: false,
+            custom_config_num: 0,
+            qml_app_flags: 0,
+            hw_conf_crc: None,
         },
         session_unusable: false,
     }
@@ -1787,7 +1914,9 @@ fn open_serial_stream_session(
         fw_info: FwVersionInfo {
             version: FirmwareVersion { major: 0, minor: 0 },
             hw_type: HwType::Vesc,
-            has_qml_app: false,
+            custom_config_num: 0,
+            qml_app_flags: 0,
+            hw_conf_crc: None,
         },
         session_unusable: false,
     }
@@ -1915,7 +2044,9 @@ async fn open_ble_session(
         fw_info: FwVersionInfo {
             version: FirmwareVersion { major: 0, minor: 0 },
             hw_type: HwType::Vesc,
-            has_qml_app: false,
+            custom_config_num: 0,
+            qml_app_flags: 0,
+            hw_conf_crc: None,
         },
         session_unusable: false,
     })
@@ -2239,16 +2370,45 @@ fn parse_fw_version_info(response: &[u8]) -> Result<FwVersionInfo, PackageInstal
     let _is_paired = read_i8(&mut cursor)?;
     let _is_test_fw = read_i8(&mut cursor)?;
     let hw_type = HwType::from_raw(read_i8(&mut cursor)?);
-    let _custom_config_num = read_i8(&mut cursor)?;
+    let custom_config_num = read_u8(&mut cursor)?;
     let _has_phase_filters = read_i8(&mut cursor)?;
     let _qml_hw = read_i8(&mut cursor)?;
-    let qml_app = read_i8(&mut cursor)?;
+    let qml_app_flags = read_u8(&mut cursor)?;
+    let hw_conf_crc = parse_optional_hw_conf_crc(cursor);
 
     Ok(FwVersionInfo {
         version,
         hw_type,
-        has_qml_app: qml_app > 0,
+        custom_config_num,
+        qml_app_flags,
+        hw_conf_crc,
     })
+}
+
+fn parse_optional_hw_conf_crc(mut cursor: &[u8]) -> Option<u32> {
+    let _nrf_flags = read_u8(&mut cursor).ok()?;
+    let _fw_name = read_string(&mut cursor).ok()?;
+    read_u32_be(&mut cursor).ok()
+}
+
+fn parse_qml_app_chunk(
+    response: &[u8],
+    expected_offset: usize,
+) -> Result<(usize, Vec<u8>), PackageInstallError> {
+    let mut cursor = response;
+    if read_u8(&mut cursor)? != COMM_GET_QML_UI_APP {
+        return Err(malformed_reply("unexpected QML App read reply"));
+    }
+
+    let total_len = usize::try_from(read_i32_be(&mut cursor)?)
+        .map_err(|_| malformed_reply("negative QML App length"))?;
+    let offset = usize::try_from(read_i32_be(&mut cursor)?)
+        .map_err(|_| malformed_reply("negative QML App offset"))?;
+    if total_len > 0 && offset != expected_offset {
+        return Err(malformed_reply("QML App chunk offset mismatch"));
+    }
+
+    Ok((total_len, cursor.to_vec()))
 }
 
 fn parse_lisp_stats(response: &[u8]) -> Result<LispStats, PackageInstallError> {
@@ -2330,15 +2490,23 @@ fn read_i8(cursor: &mut &[u8]) -> Result<i8, PackageInstallError> {
 }
 
 fn read_i16_be(cursor: &mut &[u8]) -> Result<i16, PackageInstallError> {
-    Ok(i16::from_be_bytes(
-        take_bytes(cursor, 2)?.try_into().expect("slice length"),
-    ))
+    Ok(i16::from_be_bytes(take_array::<2>(cursor)?))
 }
 
 fn read_u32_be(cursor: &mut &[u8]) -> Result<u32, PackageInstallError> {
-    Ok(u32::from_be_bytes(
-        take_bytes(cursor, 4)?.try_into().expect("slice length"),
-    ))
+    Ok(u32::from_be_bytes(take_array::<4>(cursor)?))
+}
+
+fn read_i32_be(cursor: &mut &[u8]) -> Result<i32, PackageInstallError> {
+    Ok(i32::from_be_bytes(take_array::<4>(cursor)?))
+}
+
+fn take_array<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], PackageInstallError> {
+    let Some((chunk, rest)) = cursor.split_first_chunk::<N>() else {
+        return Err(malformed_reply("truncated VESC reply"));
+    };
+    *cursor = rest;
+    Ok(*chunk)
 }
 
 fn take_bytes<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8], PackageInstallError> {
@@ -2466,8 +2634,54 @@ mod tests {
                     minor: 15,
                 },
                 hw_type: HwType::VescBms,
-                has_qml_app: true,
+                custom_config_num: 0,
+                qml_app_flags: 1,
+                hw_conf_crc: None,
             }
+        );
+
+        let mut full = Vec::new();
+        full.push(COMM_FW_VERSION);
+        full.extend_from_slice(&[7, 0]);
+        full.extend_from_slice(b"Thor300\0");
+        full.extend_from_slice(&[0_u8; 12]);
+        full.extend_from_slice(&[0, 0, 0, 1, 1, 0, 1]);
+        full.push(0); // nrf_flags
+        full.extend_from_slice(b"\0"); // fw_name
+        full.extend_from_slice(&0x1234_5678_u32.to_be_bytes());
+        let parsed = parse_fw_version_info(&full).expect("full firmware info");
+        assert!(parsed.has_qml_app());
+        assert_eq!(
+            parsed,
+            FwVersionInfo {
+                version: FirmwareVersion { major: 7, minor: 0 },
+                hw_type: HwType::Vesc,
+                custom_config_num: 1,
+                qml_app_flags: 1,
+                hw_conf_crc: Some(0x1234_5678),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_qml_app_chunks_and_rejects_mismatched_offsets() {
+        let mut reply = vec![super::COMM_GET_QML_UI_APP];
+        reply.extend_from_slice(&41448_i32.to_be_bytes());
+        reply.extend_from_slice(&10_i32.to_be_bytes());
+        reply.extend_from_slice(b"chunk-data");
+
+        assert_eq!(
+            super::parse_qml_app_chunk(&reply, 10).expect("matching chunk"),
+            (41448, b"chunk-data".to_vec())
+        );
+        assert!(super::parse_qml_app_chunk(&reply, 0).is_err());
+
+        let mut empty = vec![super::COMM_GET_QML_UI_APP];
+        empty.extend_from_slice(&0_i32.to_be_bytes());
+        empty.extend_from_slice(&0_i32.to_be_bytes());
+        assert_eq!(
+            super::parse_qml_app_chunk(&empty, 0).expect("empty qml"),
+            (0, Vec::new())
         );
     }
 

@@ -23,6 +23,7 @@ pub(crate) use self::test_support::set_float_out_boy_custom_config_for_test;
 
 pub(crate) fn stop(state: &mut FloatOutBoyPackageState) -> vescpkg_rs::PackageStopDisposition {
     state.stop_data_recorder();
+    state.reset_trail_protection_runtime();
     if state.destroy_internal_leds() {
         vescpkg_rs::PackageStopDisposition::Drop
     } else {

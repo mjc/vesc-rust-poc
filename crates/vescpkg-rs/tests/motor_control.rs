@@ -6,7 +6,7 @@ use vescpkg_rs::prelude::{
     Current, Frequency, MotorCurrent, Rpm, SampleRate, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{MotorControl, MotorControlRunState, ParkingBrakeMode};
+use vescpkg_rs::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 
 #[test]
 fn parking_brake_mode_preserves_unknown_firmware_values() {
@@ -193,7 +193,6 @@ fn shared_motor_control_preserves_long_tone_half_periods_above_255_ticks() {
 
     assert_eq!(control.tone_counter_for_test(), 500);
 }
-
 #[test]
 fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
     let firmware = FirmwareTest::new();
@@ -231,4 +230,92 @@ fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
         ));
         assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
     }
+}
+
+#[test]
+fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
+    let firmware = FirmwareTest::new();
+    let mut control = MotorControl::default();
+    control.play_tone(
+        Frequency::from_hertz(250.0),
+        MotorCurrent::new(Current::from_amps(10.0)),
+        SampleRate::from_hertz(1_000.0),
+    );
+    // Advance one tick so the tone flips high (+10 A) on this apply pass.
+    control.set_tone_phase_for_test(2, 1);
+    control.request_current(MotorCurrent::new(Current::from_amps(12.0)));
+    let bounds = MotorCurrentBounds::try_new(
+        MotorCurrent::new(Current::from_amps(-60.0)),
+        MotorCurrent::new(Current::from_amps(15.0)),
+    )
+    .expect("valid bounds");
+    assert!(control.apply_with_current_bounds(
+        &firmware.motor(),
+        MotorControlRunState::Running,
+        Rpm::from_revolutions_per_minute(1_500.0),
+        TimestampTicks::from_ticks(100),
+        ParkingBrakeMode::IDLE,
+        MotorCurrent::new(Current::from_amps(5.0)),
+        Some(bounds),
+    ));
+    assert_eq!(firmware.commanded_current().current().as_amps(), 15.0);
+
+    // Braking direction (-35 A - 10 A = -45 A) stays within [-60 A, 15 A].
+    control.set_tone_phase_for_test(2, 1);
+    control.request_current(MotorCurrent::new(Current::from_amps(-35.0)));
+    assert!(control.apply_with_current_bounds(
+        &firmware.motor(),
+        MotorControlRunState::Running,
+        Rpm::from_revolutions_per_minute(1_500.0),
+        TimestampTicks::from_ticks(102),
+        ParkingBrakeMode::IDLE,
+        MotorCurrent::new(Current::from_amps(5.0)),
+        Some(bounds),
+    ));
+    assert_eq!(firmware.commanded_current().current().as_amps(), -45.0);
+}
+
+#[test]
+fn motor_current_bounds_reject_invalid_intervals_and_clamp_non_finite_requests() {
+    assert!(
+        MotorCurrentBounds::try_new(
+            MotorCurrent::new(Current::from_amps(10.0)),
+            MotorCurrent::new(Current::from_amps(-10.0)),
+        )
+        .is_none()
+    );
+    assert!(
+        MotorCurrentBounds::try_new(
+            MotorCurrent::new(Current::from_amps(f32::NAN)),
+            MotorCurrent::new(Current::from_amps(10.0)),
+        )
+        .is_none()
+    );
+    assert!(
+        MotorCurrentBounds::try_new(
+            MotorCurrent::new(Current::from_amps(-10.0)),
+            MotorCurrent::new(Current::from_amps(f32::INFINITY)),
+        )
+        .is_none()
+    );
+
+    let firmware = FirmwareTest::new();
+    let mut control = MotorControl::default();
+    let bounds = MotorCurrentBounds::try_new(
+        MotorCurrent::new(Current::from_amps(-60.0)),
+        MotorCurrent::new(Current::from_amps(15.0)),
+    )
+    .expect("valid bounds");
+    control.request_current(MotorCurrent::new(Current::from_amps(f32::NAN)));
+    assert!(control.apply_with_current_bounds(
+        &firmware.motor(),
+        MotorControlRunState::Running,
+        Rpm::from_revolutions_per_minute(1_500.0),
+        TimestampTicks::from_ticks(104),
+        ParkingBrakeMode::IDLE,
+        MotorCurrent::new(Current::from_amps(5.0)),
+        Some(bounds),
+    ));
+    assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+    assert_eq!(firmware.brake_current_command_count(), 0);
 }

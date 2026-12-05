@@ -106,17 +106,23 @@ impl TrailGainScheduler {
 
         let (target_p, target_r, target_i) = if input.active
             && config.gains_enable
-            && input.v_board_m_s.is_finite()
-            && input.held_dir.is_finite()
-            && input.r_slow_m_s2.is_finite()
-            && input.confidence.is_finite()
-        {
+            && crate::trail::all_finite(&[
+                input.v_board_m_s,
+                input.held_dir,
+                input.r_slow_m_s2,
+                input.confidence,
+            ]) {
             let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
             let r_uphill = (dir * input.r_slow_m_s2).max(0.0);
             let conf = input.confidence.clamp(0.0, 1.0);
-            let z_v =
-                conf * smooth_ramp(V_SCHED_LOW_M_S, V_SCHED_HIGH_M_S, input.v_board_m_s.abs());
-            let z_l = conf * smooth_ramp(R_SCHED_LOW_M_S2, R_SCHED_HIGH_M_S2, r_uphill);
+            let z_v = conf
+                * crate::trail::smoothstep_window(
+                    input.v_board_m_s.abs(),
+                    V_SCHED_LOW_M_S,
+                    V_SCHED_HIGH_M_S,
+                );
+            let z_l = conf
+                * crate::trail::smoothstep_window(r_uphill, R_SCHED_LOW_M_S2, R_SCHED_HIGH_M_S2);
             let raw = (WEIGHT_SPEED * z_v + WEIGHT_LOAD * z_l).clamp(0.0, 1.0);
             (
                 saturated_multiplier(config.gain_sched_delta_p, raw),
@@ -128,22 +134,13 @@ impl TrailGainScheduler {
         };
 
         let tau = config.gain_sched_tau_s.max(MIN_TAU_GAIN_S);
-        let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / tau);
+        let alpha = crate::trail::lpf_alpha(input.dt_s, tau);
         self.proportional += alpha * (target_p - self.proportional);
         self.rate += alpha * (target_r - self.rate);
         self.integral += alpha * (target_i - self.integral);
 
         self.current_output()
     }
-}
-
-#[inline]
-fn smooth_ramp(low: f32, high: f32, x: f32) -> f32 {
-    if high <= low {
-        return 1.0;
-    }
-    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[inline]

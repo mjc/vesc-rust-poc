@@ -107,7 +107,7 @@ impl LoopState {
                 confidence: step_input.confidence,
                 k_a_m_s2_per_a: step_input.k_a_m_s2_per_a,
                 ff_derate: step_input.ff_derate,
-                bounds: *step_input.bounds,
+                bounds: step_input.bounds,
             },
         );
         let i_fb_clip_pid = step_input
@@ -157,7 +157,7 @@ impl LoopState {
 fn trail_scale_alpha(trail_config: &TrailConfigV1, elapsed: VescSeconds) -> f32 {
     if trail_config.gains_enable {
         let tau = trail_config.gain_sched_tau_s.max(0.02);
-        1.0 - vescpkg_rs::exp(-elapsed.as_seconds() / tau)
+        crate::trail::lpf_alpha(elapsed.as_seconds(), tau)
     } else {
         super::ema_alpha(1.0, elapsed)
     }

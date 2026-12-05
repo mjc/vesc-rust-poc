@@ -3,7 +3,7 @@
 //! All estimates are purely observational for CSV telemetry and never mutate
 //! active `TrailConfigV1`, EEPROM, balance loop gains, or motor current limits.
 
-use crate::trail::TrailConfigV1;
+use crate::trail::{TrailConfigV1, WheelRadius};
 
 const RLS_FORGETTING_LAMBDA: f32 = 0.996;
 const RLS_MIN_DENOM: f32 = 1.0e-5;
@@ -54,6 +54,8 @@ pub struct OnlineIdInput {
     pub i_q_meas_a: f32,
     /// Effective motor torque constant (`N*m/A`).
     pub torque_constant_nm_per_a: f32,
+    /// Validated effective loaded wheel radius (`0.05..=0.50 m`).
+    pub wheel_radius: WheelRadius,
     /// World yaw angular rate (`rad/s`) used to gate straight-line RLS updates.
     pub yaw_rate_rad_s: f32,
     /// Board roll angle magnitude/value in degrees used to gate upright RLS updates.
@@ -205,14 +207,22 @@ impl TrailOnlineIdTracker {
     }
 
     fn seed_from_config(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
-        let propulsion_k_0 = if config.wheel_radius_m > 0.0 && config.mass_kg > 0.0 {
-            (input.torque_constant_nm_per_a / (config.wheel_radius_m * config.mass_kg))
+        let valid_mass = config.mass_kg.is_finite() && config.mass_kg > 0.0;
+        let propulsion_k_0 = if input.torque_constant_nm_per_a.is_finite()
+            && input.torque_constant_nm_per_a > 0.0
+            && valid_mass
+        {
+            (input.torque_constant_nm_per_a / (input.wheel_radius.as_meters() * config.mass_kg))
                 .clamp(KA_MIN, KA_MAX)
         } else {
             0.1
         };
-        let roll_drag_0 = config.rolling_resistance_accel_m_s2.clamp(ARR_MIN, ARR_MAX);
-        let aero_k_0 = if config.mass_kg > 0.0 {
+        let roll_drag_0 = if config.rolling_resistance_accel_m_s2.is_finite() {
+            config.rolling_resistance_accel_m_s2.clamp(ARR_MIN, ARR_MAX)
+        } else {
+            0.18
+        };
+        let aero_k_0 = if config.aero_drag_coeff_n_per_mps2.is_finite() && valid_mass {
             (config.aero_drag_coeff_n_per_mps2 / config.mass_kg).clamp(KV_MIN, KV_MAX)
         } else {
             0.004
@@ -267,13 +277,14 @@ impl TrailOnlineIdTracker {
     }
 
     fn update_rls(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
-        if !input.v_board_m_s.is_finite()
-            || !input.a_meas_board_m_s2.is_finite()
-            || !input.i_q_meas_a.is_finite()
-            || !input.held_dir.is_finite()
-            || !input.yaw_rate_rad_s.is_finite()
-            || !input.roll_deg.is_finite()
-        {
+        if !crate::trail::all_finite(&[
+            input.v_board_m_s,
+            input.a_meas_board_m_s2,
+            input.i_q_meas_a,
+            input.held_dir,
+            input.yaw_rate_rad_s,
+            input.roll_deg,
+        ]) {
             return;
         }
 
@@ -284,80 +295,95 @@ impl TrailOnlineIdTracker {
         }
 
         // Match-filter regressors identically to `LongitudinalLoadObserver::a_meas_board_m_s2`.
-        let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / config.observer_tau_s);
-        let raw_phi = [
+        crate::trail::lpf_step(
+            &mut self.phi_filt[0],
             input.i_q_meas_a,
+            input.dt_s,
+            config.observer_tau_s,
+        );
+        crate::trail::lpf_step(
+            &mut self.phi_filt[1],
             -input.held_dir,
+            input.dt_s,
+            config.observer_tau_s,
+        );
+        crate::trail::lpf_step(
+            &mut self.phi_filt[2],
             -(input.v_board_m_s * input.v_board_m_s.abs()) * RLS_AERO_FEATURE_SCALE,
-        ];
-        for (filt, raw) in self.phi_filt.iter_mut().zip(raw_phi) {
-            *filt += alpha * (raw - *filt);
-        }
+            input.dt_s,
+            config.observer_tau_s,
+        );
 
-        let slow_alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / 2.0);
-        self.i_q_slow_a += slow_alpha * (self.phi_filt[0] - self.i_q_slow_a);
+        let phi0 = self.phi_filt[0];
+        crate::trail::lpf_step(&mut self.i_q_slow_a, phi0, input.dt_s, 2.0);
 
         let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
             && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;
         let moving = input.v_board_m_s.abs() >= config.min_speed_m_s.max(0.5);
-        let excited = (self.phi_filt[0] - self.i_q_slow_a).abs() >= RLS_MIN_EXCITATION_IQ_A
+        let excited = (phi0 - self.i_q_slow_a).abs() >= RLS_MIN_EXCITATION_IQ_A
             || input.a_meas_board_m_s2.abs() >= RLS_MIN_EXCITATION_ACCEL_M_S2;
 
         if !straight || !moving || !excited {
             return;
         }
 
-        let [phi0, phi1, phi2] = self.phi_filt;
+        let phi = self.phi_filt;
         let y = input.a_meas_board_m_s2;
 
-        let [row0, row1, row2] = self.cov;
-        let p_phi0 = row0[0] * phi0 + row0[1] * phi1 + row0[2] * phi2;
-        let p_phi1 = row1[0] * phi0 + row1[1] * phi1 + row1[2] * phi2;
-        let p_phi2 = row2[0] * phi0 + row2[1] * phi1 + row2[2] * phi2;
+        let p_phi = [
+            dot3(&self.cov[0], &phi),
+            dot3(&self.cov[1], &phi),
+            dot3(&self.cov[2], &phi),
+        ];
 
-        let quad = phi0 * p_phi0 + phi1 * p_phi1 + phi2 * p_phi2;
+        let quad = dot3(&phi, &p_phi);
         let denom = RLS_FORGETTING_LAMBDA + quad;
         if !denom.is_finite() || denom <= RLS_MIN_DENOM {
             return;
         }
         let inv_denom = 1.0 / denom;
-        let k0 = p_phi0 * inv_denom;
-        let k1 = p_phi1 * inv_denom;
-        let k2 = p_phi2 * inv_denom;
+        let k = [
+            p_phi[0] * inv_denom,
+            p_phi[1] * inv_denom,
+            p_phi[2] * inv_denom,
+        ];
 
-        let y_hat =
-            phi0 * self.theta_scaled[0] + phi1 * self.theta_scaled[1] + phi2 * self.theta_scaled[2];
+        let y_hat = dot3(&phi, &self.theta_scaled);
         let err = y - y_hat;
         if !err.is_finite() {
             return;
         }
 
-        let next_ka = (self.theta_scaled[0] + k0 * err).clamp(KA_MIN, KA_MAX);
-        let next_arr = (self.theta_scaled[1] + k1 * err).clamp(ARR_MIN, ARR_MAX);
-        let next_kv_scaled = (self.theta_scaled[2] + k2 * err).clamp(
-            KV_MIN / RLS_AERO_FEATURE_SCALE,
-            KV_MAX / RLS_AERO_FEATURE_SCALE,
-        );
-        self.theta_scaled = [next_ka, next_arr, next_kv_scaled];
+        self.theta_scaled = [
+            (self.theta_scaled[0] + k[0] * err).clamp(KA_MIN, KA_MAX),
+            (self.theta_scaled[1] + k[1] * err).clamp(ARR_MIN, ARR_MAX),
+            (self.theta_scaled[2] + k[2] * err).clamp(
+                KV_MIN / RLS_AERO_FEATURE_SCALE,
+                KV_MAX / RLS_AERO_FEATURE_SCALE,
+            ),
+        ];
 
         // Covariance update `P <- (P - k * p_phi^T) / lambda`, symmetrized and bounded.
-        let inv_lambda = 1.0 / RLS_FORGETTING_LAMBDA;
-        let n00 = ((row0[0] - k0 * p_phi0) * inv_lambda).clamp(1.0e-5, RLS_MAX_COVARIANCE);
-        let n01 = 0.5 * ((row0[1] - k0 * p_phi1) + (row1[0] - k1 * p_phi0)) * inv_lambda;
-        let n02 = 0.5 * ((row0[2] - k0 * p_phi2) + (row2[0] - k2 * p_phi0)) * inv_lambda;
-        let n11 = ((row1[1] - k1 * p_phi1) * inv_lambda).clamp(1.0e-5, RLS_MAX_COVARIANCE);
-        let n12 = 0.5 * ((row1[2] - k1 * p_phi2) + (row2[1] - k2 * p_phi1)) * inv_lambda;
-        let n22 = ((row2[2] - k2 * p_phi2) * inv_lambda).clamp(1.0e-5, RLS_MAX_COVARIANCE);
+        let row0 = self.cov[0];
+        let row1 = self.cov[1];
+        let row2 = self.cov[2];
+        let n00 = diag_cov(row0[0], k[0], p_phi[0]);
+        let n01 = sym_offdiag_cov(row0[1], row1[0], (k[0], p_phi[1]), (k[1], p_phi[0]));
+        let n02 = sym_offdiag_cov(row0[2], row2[0], (k[0], p_phi[2]), (k[2], p_phi[0]));
+        let n11 = diag_cov(row1[1], k[1], p_phi[1]);
+        let n12 = sym_offdiag_cov(row1[2], row2[1], (k[1], p_phi[2]), (k[2], p_phi[1]));
+        let n22 = diag_cov(row2[2], k[2], p_phi[2]);
         self.cov = [[n00, n01, n02], [n01, n11, n12], [n02, n12, n22]];
 
         self.rls_updates = self.rls_updates.saturating_add(1);
         let v_sq = input.v_board_m_s * input.v_board_m_s;
-        self.rls_iq_min = self.rls_iq_min.min(input.i_q_meas_a);
-        self.rls_iq_max = self.rls_iq_max.max(input.i_q_meas_a);
-        self.rls_vsq_min = self.rls_vsq_min.min(v_sq);
-        self.rls_vsq_max = self.rls_vsq_max.max(v_sq);
-        self.rls_accel_min = self.rls_accel_min.min(input.a_meas_board_m_s2);
-        self.rls_accel_max = self.rls_accel_max.max(input.a_meas_board_m_s2);
+        track_span(&mut self.rls_iq_min, &mut self.rls_iq_max, input.i_q_meas_a);
+        track_span(&mut self.rls_vsq_min, &mut self.rls_vsq_max, v_sq);
+        track_span(
+            &mut self.rls_accel_min,
+            &mut self.rls_accel_max,
+            input.a_meas_board_m_s2,
+        );
         let multi_axis_excited = (self.rls_iq_max - self.rls_iq_min) >= 4.0
             && (self.rls_vsq_max - self.rls_vsq_min) >= 2.0
             && (self.rls_accel_max - self.rls_accel_min) >= 0.5;
@@ -375,8 +401,8 @@ impl TrailOnlineIdTracker {
         }
 
         if self.has_flag(STATUS_RPACK_PRIMED) {
-            let alpha_fast = 1.0 - vescpkg_rs::exp(-input.dt_s / RPACK_TAU_FAST_S);
-            let alpha_base = 1.0 - vescpkg_rs::exp(-input.dt_s / RPACK_TAU_BASE_S);
+            let alpha_fast = crate::trail::lpf_alpha(input.dt_s, RPACK_TAU_FAST_S);
+            let alpha_base = crate::trail::lpf_alpha(input.dt_s, RPACK_TAU_BASE_S);
             self.v_bus_fast_v += alpha_fast * (input.v_bus_v - self.v_bus_fast_v);
             self.v_bus_base_v += alpha_base * (input.v_bus_v - self.v_bus_base_v);
             self.i_batt_fast_a += alpha_fast * (input.i_batt_unfiltered_a - self.i_batt_fast_a);
@@ -388,13 +414,13 @@ impl TrailOnlineIdTracker {
                 let r_raw = -dv_bus / di_batt;
                 if r_raw.is_finite() && r_raw > 0.0 {
                     let r_inst = r_raw.clamp(0.01, 2.0);
-                    if self.has_flag(STATUS_RPACK_VALID) {
-                        let smooth = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.15);
-                        self.r_pack_ohm += smooth * (r_inst - self.r_pack_ohm);
-                    } else {
-                        self.r_pack_ohm = r_inst;
-                        self.set_flag(STATUS_RPACK_VALID);
-                    }
+                    self.update_flagged_estimate(
+                        true,
+                        STATUS_RPACK_VALID,
+                        r_inst,
+                        input.dt_s,
+                        0.15,
+                    );
                 }
             }
         } else {
@@ -407,24 +433,17 @@ impl TrailOnlineIdTracker {
     }
 
     fn update_foc(&mut self, input: &OnlineIdInput) -> f32 {
-        let Some(i_d) = input.foc_i_d_a else {
-            self.prev_foc_i_q_a = None;
-            return 0.0;
-        };
-        let Some(i_q) = input.foc_i_q_a else {
-            self.prev_foc_i_q_a = None;
-            return 0.0;
-        };
-        let Some(v_d) = input.foc_v_d_v else {
-            self.prev_foc_i_q_a = None;
-            return 0.0;
-        };
-        let Some(v_q) = input.foc_v_q_v else {
+        let (Some(i_d), Some(i_q), Some(v_d), Some(v_q)) = (
+            input.foc_i_d_a,
+            input.foc_i_q_a,
+            input.foc_v_d_v,
+            input.foc_v_q_v,
+        ) else {
             self.prev_foc_i_q_a = None;
             return 0.0;
         };
 
-        if !i_d.is_finite() || !i_q.is_finite() || !v_d.is_finite() || !v_q.is_finite() {
+        if !crate::trail::all_finite(&[i_d, i_q, v_d, v_q]) {
             self.prev_foc_i_q_a = None;
             return 0.0;
         }
@@ -445,10 +464,12 @@ impl TrailOnlineIdTracker {
         if !steady_current
             || i_q.abs() < RS_MIN_IQ_A
             || i_d.abs() > RS_MAX_ID_A
-            || !omega_e.is_finite()
+            || !crate::trail::all_finite(&[
+                omega_e,
+                input.foc_motor_flux_linkage_wb,
+                input.foc_motor_l_h,
+            ])
             || omega_e.abs() > RS_MAX_OMEGA_E_RAD_S
-            || !input.foc_motor_flux_linkage_wb.is_finite()
-            || !input.foc_motor_l_h.is_finite()
         {
             return duty_pred;
         }
@@ -456,16 +477,53 @@ impl TrailOnlineIdTracker {
         let back_emf_v = omega_e * (input.foc_motor_flux_linkage_wb + input.foc_motor_l_h * i_d);
         let r_s_inst = ((v_q - back_emf_v) / i_q).clamp(0.002, 0.5);
         if r_s_inst.is_finite() {
-            if self.has_flag(STATUS_RS_VALID) {
-                let smooth = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.25);
-                self.r_s_est_ohm += smooth * (r_s_inst - self.r_s_est_ohm);
-            } else {
-                self.r_s_est_ohm = r_s_inst;
-                self.set_flag(STATUS_RS_VALID);
-            }
+            self.update_flagged_estimate(false, STATUS_RS_VALID, r_s_inst, input.dt_s, 0.25);
         }
         duty_pred
     }
+
+    fn update_flagged_estimate(
+        &mut self,
+        is_r_pack: bool,
+        bit: u8,
+        inst: f32,
+        dt_s: f32,
+        tau_s: f32,
+    ) {
+        let already_valid = self.has_flag(bit);
+        let slot = if is_r_pack {
+            &mut self.r_pack_ohm
+        } else {
+            &mut self.r_s_est_ohm
+        };
+        if already_valid {
+            crate::trail::lpf_step(slot, inst, dt_s, tau_s);
+        } else {
+            *slot = inst;
+            self.set_flag(bit);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn diag_cov(r_ii: f32, k_i: f32, p_i: f32) -> f32 {
+    ((r_ii - k_i * p_i) * (1.0 / RLS_FORGETTING_LAMBDA)).clamp(1.0e-5, RLS_MAX_COVARIANCE)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn sym_offdiag_cov(r_ij: f32, r_ji: f32, (k_i, p_j): (f32, f32), (k_j, p_i): (f32, f32)) -> f32 {
+    0.5 * ((r_ij - k_i * p_j) + (r_ji - k_j * p_i)) * (1.0 / RLS_FORGETTING_LAMBDA)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn track_span(min_slot: &mut f32, max_slot: &mut f32, value: f32) {
+    *min_slot = min_slot.min(value);
+    *max_slot = max_slot.max(value);
 }
 
 #[cfg(test)]
@@ -511,6 +569,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_q_cmd,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                 },
             );
             let i_batt = if (step / 175) % 2 == 1 { 24.0 } else { 0.0 };
@@ -528,6 +587,7 @@ mod tests {
                     held_dir: obs.held_dir,
                     i_q_meas_a: i_q_cmd,
                     torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate_rad_s: 0.0,
                     roll_deg: 0.0,
                     v_bus_v: v_ocv - pack_res * i_batt,
@@ -577,6 +637,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 15.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                 },
             );
             let out = tracker.step(
@@ -591,6 +652,7 @@ mod tests {
                     held_dir: obs.held_dir,
                     i_q_meas_a: 15.0,
                     torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate_rad_s: 0.8,
                     roll_deg: 18.0,
                     v_bus_v: 72.0,
@@ -641,6 +703,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 15.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                 },
             );
             // Positive dv_bus under positive di_batt yields negative -dv_bus/di_batt and must be rejected.
@@ -658,6 +721,7 @@ mod tests {
                     held_dir: obs.held_dir,
                     i_q_meas_a: 15.0,
                     torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate_rad_s: 0.0,
                     roll_deg: 0.0,
                     v_bus_v: v_bus,

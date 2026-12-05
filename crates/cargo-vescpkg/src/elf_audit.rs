@@ -73,8 +73,26 @@ const R_ARM_THM_GOT_BREL12: u8 = 131;
 
 const IMAGE_OFFSET_SECTION: &str = ".vescpkg.image_offsets";
 const IMAGE_OFFSET_MARKER_PREFIX: &str = "__vescpkg_image_offset_";
+const STACK_AUDIT_SECTION: &str = ".vescpkg.stack_audit";
+const STACK_AUDIT_RECORD_SIZE: usize = 12;
+const STACK_AUDIT_KIND_PACKET_CALLBACK: u32 = 1;
+const STACK_AUDIT_KIND_IMU_CALLBACK: u32 = 2;
+const STACK_AUDIT_KIND_THREAD_SPAWN: u32 = 3;
 const MAX_DEMANGLE_DEPTH: usize = 64;
 const MAX_DEMANGLE_STEPS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElfStackAuditKind {
+    PacketCallback,
+    ImuCallback,
+    ThreadSpawn { working_area_bytes: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ElfStackAuditRecord {
+    pub(crate) kind: ElfStackAuditKind,
+    pub(crate) func_addr: u32,
+}
 
 struct ElfSection<'a> {
     name: &'a str,
@@ -154,7 +172,7 @@ pub(crate) struct AuditOptions {
     pub(crate) strict_writable_and_got: bool,
 }
 
-/// Audit the ARM ELF flat-image file at `path` (loader layout, sections, relocations, `.got`, and optional builtins).
+/// Audit the ARM ELF flat-image file at `path` (loader layout, sections, relocations, `.got`, optional builtins, and stack call chains).
 pub(crate) fn audit_elf_path(path: &Path, options: AuditOptions) -> Result<(), BuildError> {
     let bytes = fs::read(path)
         .map_err(|error| BuildError(format!("failed to read ELF `{}`: {error}", path.display())))?;
@@ -163,7 +181,8 @@ pub(crate) fn audit_elf_path(path: &Path, options: AuditOptions) -> Result<(), B
             "ELF audit failed for `{}`: {reason}",
             path.display()
         ))
-    })
+    })?;
+    crate::build::validate_native_stack(path)
 }
 
 /// Audit raw ARM ELF32 flat-image bytes in memory.
@@ -912,10 +931,10 @@ fn validate_sections(
     for section in sections {
         let is_alloc = (section.sh_flags & SHF_ALLOC) != 0;
         let is_write = (section.sh_flags & SHF_WRITE) != 0;
-        if section.name == IMAGE_OFFSET_SECTION && is_alloc {
+        if [IMAGE_OFFSET_SECTION, STACK_AUDIT_SECTION].contains(&section.name) && is_alloc {
             problems.push(format!(
-                "`{IMAGE_OFFSET_SECTION}` section must be non-allocated (found flags={:#x})",
-                section.sh_flags
+                "`{}` section must be non-allocated (found flags={:#x})",
+                section.name, section.sh_flags
             ));
         }
         validate_required_section(section, &mut tracker, &mut problems);
@@ -1966,6 +1985,143 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
         has_unwind_sections,
         has_symbol_table,
     })
+}
+
+/// Extract `.vescpkg.stack_audit` callback and thread-spawn audit records from an ARM ELF32 image.
+pub(crate) fn inspect_elf_stack_audit(bytes: &[u8]) -> Result<Vec<ElfStackAuditRecord>, String> {
+    let sections = parse_elf32(bytes)?;
+    let audit_indices: Vec<usize> = sections
+        .iter()
+        .enumerate()
+        .filter(|(_, section)| section.name == STACK_AUDIT_SECTION)
+        .map(|(index, _)| index)
+        .collect();
+    if audit_indices.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut symtab_cache: SymtabCache<'_> = Vec::with_capacity(sections.len());
+    for section in &sections {
+        if section.sh_type == SHT_SYMTAB {
+            symtab_cache.push(Some(symtab_entries(&sections, section)?));
+        } else {
+            symtab_cache.push(None);
+        }
+    }
+
+    let mut relocs_by_section: HashMap<usize, HashMap<u32, u32>> = HashMap::new();
+    for section in &sections {
+        if section.sh_type != SHT_REL && section.sh_type != SHT_RELA {
+            continue;
+        }
+        let target_index = usize::try_from(section.sh_info)
+            .map_err(|_| format!("relocation sh_info overflow in `{}`", section.name))?;
+        if !audit_indices.contains(&target_index) {
+            continue;
+        }
+        let (target, _, symbols) = reloc_target_and_symtab(&sections, &symtab_cache, section)?;
+        let entries = relocs_by_section.entry(target_index).or_default();
+        for reloc in parse_reloc_section(section)? {
+            if reloc.reloc_type != R_ARM_ABS32 {
+                continue;
+            }
+            validate_reloc_offset(section.name, target, reloc.offset)?;
+            let sym = symbols.get(reloc.sym).ok_or_else(|| {
+                format!(
+                    "relocation in `{}` references out-of-range symbol {}",
+                    section.name, reloc.sym
+                )
+            })?;
+            if sym.st_shndx == SHN_UNDEF {
+                return Err(format!(
+                    "stack-audit relocation in `{}` references undefined symbol `{}`",
+                    section.name, sym.name
+                ));
+            }
+            let rel_offset = reloc.offset - target.sh_addr;
+            if sym.sym_type != STT_SECTION {
+                entries.insert(rel_offset, sym.st_value);
+            }
+        }
+    }
+
+    let mut records = Vec::new();
+    for audit_idx in audit_indices {
+        let section = &sections[audit_idx];
+        if section.sh_type != SHT_PROGBITS {
+            return Err(format!(
+                "`{STACK_AUDIT_SECTION}` section must be SHT_PROGBITS (found sh_type={})",
+                section.sh_type
+            ));
+        }
+        if (section.sh_flags & SHF_ALLOC) != 0 {
+            return Err(format!(
+                "`{STACK_AUDIT_SECTION}` section must be non-allocated (found flags={:#x})",
+                section.sh_flags
+            ));
+        }
+        if !section.data.len().is_multiple_of(STACK_AUDIT_RECORD_SIZE) {
+            return Err(format!(
+                "`{STACK_AUDIT_SECTION}` section size {} is not a multiple of {STACK_AUDIT_RECORD_SIZE} bytes",
+                section.data.len()
+            ));
+        }
+        let reloc_targets = relocs_by_section.get(&audit_idx);
+        for (chunk_idx, chunk) in section
+            .data
+            .chunks_exact(STACK_AUDIT_RECORD_SIZE)
+            .enumerate()
+        {
+            let record_offset = u32::try_from(chunk_idx * STACK_AUDIT_RECORD_SIZE)
+                .map_err(|_| "stack-audit section offset overflow".to_owned())?;
+            let kind_raw = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let arg = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            let raw_addr = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+            let func_field_offset = record_offset + 8;
+            let resolved_addr = if raw_addr != 0 {
+                raw_addr
+            } else {
+                reloc_targets
+                    .and_then(|map| map.get(&func_field_offset).copied())
+                    .unwrap_or(0)
+            };
+            let func_addr = resolved_addr & !1;
+            if func_addr == 0 {
+                return Err(format!(
+                    "stack-audit record at offset {record_offset} in `{STACK_AUDIT_SECTION}` resolved to null address"
+                ));
+            }
+            let kind = match kind_raw {
+                STACK_AUDIT_KIND_PACKET_CALLBACK => {
+                    if arg != 0 {
+                        return Err(format!(
+                            "packet-callback stack-audit record at offset {record_offset} has non-zero arg {arg}"
+                        ));
+                    }
+                    ElfStackAuditKind::PacketCallback
+                }
+                STACK_AUDIT_KIND_IMU_CALLBACK => {
+                    if arg != 0 {
+                        return Err(format!(
+                            "IMU-callback stack-audit record at offset {record_offset} has non-zero arg {arg}"
+                        ));
+                    }
+                    ElfStackAuditKind::ImuCallback
+                }
+                STACK_AUDIT_KIND_THREAD_SPAWN => ElfStackAuditKind::ThreadSpawn {
+                    working_area_bytes: arg,
+                },
+                other => {
+                    return Err(format!(
+                        "unknown stack-audit record kind {other} at offset {record_offset} in `{STACK_AUDIT_SECTION}`"
+                    ));
+                }
+            };
+            records.push(ElfStackAuditRecord { kind, func_addr });
+        }
+    }
+
+    Ok(records)
 }
 
 #[cfg(test)]
@@ -3270,5 +3426,109 @@ mod tests {
         assert!(!super::prefer_symbol_alias(
             "__subdf3", true, "__adddf3", true
         ));
+    }
+
+    #[test]
+    fn stack_audit_section_parsing_and_validation() {
+        let mut records_data = Vec::new();
+        // Record 0: PacketCallback targeting 0x1001 (in-place Thumb bit set)
+        records_data.extend_from_slice(&1_u32.to_le_bytes());
+        records_data.extend_from_slice(&0_u32.to_le_bytes());
+        records_data.extend_from_slice(&0x1001_u32.to_le_bytes());
+        // Record 1: ImuCallback targeting sym via R_ARM_ABS32 relocation (raw field = 0)
+        records_data.extend_from_slice(&2_u32.to_le_bytes());
+        records_data.extend_from_slice(&0_u32.to_le_bytes());
+        records_data.extend_from_slice(&0_u32.to_le_bytes());
+        // Record 2: ThreadSpawn with 3072-byte working area
+        records_data.extend_from_slice(&3_u32.to_le_bytes());
+        records_data.extend_from_slice(&3_072_u32.to_le_bytes());
+        records_data.extend_from_slice(&0x1081_u32.to_le_bytes());
+
+        let mut audit_rel = Vec::new();
+        // Reloc at offset 12 + 8 = 20 pointing to symbol index 3 (imu_cb) with R_ARM_ABS32 (2).
+        audit_rel.extend_from_slice(&20_u32.to_le_bytes());
+        audit_rel.extend_from_slice(&((3_u32 << 8) | u32::from(R_ARM_ABS32)).to_le_bytes());
+
+        let base = valid_sections();
+        let sections = [
+            base[0],
+            base[1],
+            base[2],
+            TestSection::progbits(super::STACK_AUDIT_SECTION, 0x0, &records_data),
+            TestSection {
+                name: ".rel.vescpkg.stack_audit",
+                sh_type: 9,
+                sh_flags: 0,
+                sh_addr: 0,
+                sh_info: 4,
+                sh_entsize: 8,
+                link_symtab: true,
+                data: &audit_rel,
+            },
+        ];
+        let symbols = [
+            ("prog_ptr", 0, 1, 1),
+            ("init", 5, 2, 2),
+            ("imu_cb", 0x1041, 3, 2),
+        ];
+        let elf = build_arm_elf(2, 40, &sections, &symbols);
+        audit_elf_bytes(&elf, false).expect("non-alloc .vescpkg.stack_audit must pass ELF audit");
+        let parsed = super::inspect_elf_stack_audit(&elf).expect("parse stack audit records");
+        assert_eq!(
+            parsed,
+            vec![
+                super::ElfStackAuditRecord {
+                    kind: super::ElfStackAuditKind::PacketCallback,
+                    func_addr: 0x1000,
+                },
+                super::ElfStackAuditRecord {
+                    kind: super::ElfStackAuditKind::ImuCallback,
+                    func_addr: 0x1040,
+                },
+                super::ElfStackAuditRecord {
+                    kind: super::ElfStackAuditKind::ThreadSpawn {
+                        working_area_bytes: 3_072,
+                    },
+                    func_addr: 0x1080,
+                },
+            ]
+        );
+
+        let bad_alloc = [
+            base[0],
+            base[1],
+            base[2],
+            TestSection::alloc(super::STACK_AUDIT_SECTION, 0x2, 0x40, &records_data),
+        ];
+        let alloc_elf = build_arm_elf(2, 40, &bad_alloc, &symbols[..2]);
+        assert!(audit_elf_bytes(&alloc_elf, false).is_err());
+        assert!(super::inspect_elf_stack_audit(&alloc_elf).is_err());
+
+        let bad_len = [
+            base[0],
+            base[1],
+            base[2],
+            TestSection::progbits(super::STACK_AUDIT_SECTION, 0x0, &[1, 2, 3, 4]),
+        ];
+        let len_elf = build_arm_elf(2, 40, &bad_len, &symbols[..2]);
+        assert!(super::inspect_elf_stack_audit(&len_elf).is_err());
+
+        let bad_nobits = [
+            base[0],
+            base[1],
+            base[2],
+            TestSection {
+                name: super::STACK_AUDIT_SECTION,
+                sh_type: super::SHT_NOBITS,
+                sh_flags: 0,
+                sh_addr: 0,
+                sh_info: 0,
+                sh_entsize: 0,
+                link_symtab: false,
+                data: &records_data,
+            },
+        ];
+        let nobits_elf = build_arm_elf(2, 40, &bad_nobits, &symbols[..2]);
+        assert!(super::inspect_elf_stack_audit(&nobits_elf).is_err());
     }
 }

@@ -33,7 +33,7 @@ impl MotorKinematicsTracker {
     pub(super) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
         pin_init::init_from_closure(|state| {
             let mut state = state.init(vescpkg_rs::init_in_place!(MotorKinematicsTracker(
-                vescpkg_rs::MotorKinematics::default()
+                vescpkg_rs::MotorKinematics::default_in_place()
             )))?;
             MOTOR_KINEMATICS_CONFIG.configure(
                 &mut state.as_mut().get_mut().0,

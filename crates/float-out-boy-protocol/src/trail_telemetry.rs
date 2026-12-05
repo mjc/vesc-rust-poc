@@ -3,8 +3,8 @@
 use core::num::NonZeroU8;
 
 use crate::trail::{
-    FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TrailConfigV1,
-    TrailMode,
+    FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TorqueConstant,
+    TrailConfigV1, TrailMode, WheelRadius, crc32_ieee,
 };
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use vesc_protocol::buffer::{
@@ -241,6 +241,12 @@ crate::trail_bitmask! {
     const FIRST_TICK_MASKED = 1 << 9;
     /// `limit_mask` bit 10: releasing toward zero under protective state.
     const PROTECTION_RELEASE = 1 << 10;
+    /// `limit_mask` bit 11: unloaded wheelslip `I_q` drive cap active.
+    const UNLOADED_SPINUP_CAP = 1 << 11;
+    /// `limit_mask` bit 12: confirmed-airborne `I_q` drive cap active.
+    const AIRBORNE_IQ_CAP = 1 << 12;
+    /// `limit_mask` bit 13: early high-voltage pushback headroom limiter active.
+    const EARLY_HV_PUSHBACK = 1 << 13;
     /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
     const HIGH_BIT_DIAG = 1 << 31;
 }
@@ -312,6 +318,12 @@ pub const TRAIL_LIMIT_SLEW_LIMITED: TrailLimitMask = TrailLimitMask::SLEW_LIMITE
 pub const TRAIL_LIMIT_FIRST_TICK_MASKED: TrailLimitMask = TrailLimitMask::FIRST_TICK_MASKED;
 /// `limit_mask` bit 10: releasing toward zero under protective state.
 pub const TRAIL_LIMIT_PROTECTION_RELEASE: TrailLimitMask = TrailLimitMask::PROTECTION_RELEASE;
+/// `limit_mask` bit 11: unloaded wheelslip `I_q` drive cap active.
+pub const TRAIL_LIMIT_UNLOADED_SPINUP_CAP: TrailLimitMask = TrailLimitMask::UNLOADED_SPINUP_CAP;
+/// `limit_mask` bit 12: confirmed-airborne `I_q` drive cap active.
+pub const TRAIL_LIMIT_AIRBORNE_IQ_CAP: TrailLimitMask = TrailLimitMask::AIRBORNE_IQ_CAP;
+/// `limit_mask` bit 13: early high-voltage pushback headroom limiter active.
+pub const TRAIL_LIMIT_EARLY_HV_PUSHBACK: TrailLimitMask = TrailLimitMask::EARLY_HV_PUSHBACK;
 /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
 pub const TRAIL_LIMIT_HIGH_BIT_DIAG: TrailLimitMask = TrailLimitMask::HIGH_BIT_DIAG;
 
@@ -345,11 +357,11 @@ pub struct TrailSessionInfoV1 {
     pub calibration_id: u32,
     /// IEEE CRC-32 of active [`TrailConfigV1::encode()`].
     pub config_crc32: u32,
-    /// Configured loaded wheel radius in meters.
+    /// Effective loaded wheel radius in meters (configured override or firmware `si_wheel_diameter / 2`).
     pub wheel_radius_m: f32,
     /// Configured rider + board mass in kilograms.
     pub mass_kg: f32,
-    /// Effective torque constant override (`0.0` means auto-derived from motor config).
+    /// Effective torque constant in N*m/A (configured override or firmware-derived FOC constant).
     pub torque_constant_nm_per_a: f32,
     /// Observer filter time constant in seconds.
     pub observer_tau_s: f32,
@@ -363,18 +375,24 @@ impl TrailSessionInfoV1 {
     /// Wire length of the full `[101, 46, ...]` `TrailSessionInfo` reply (`38` bytes).
     pub const RESPONSE_BYTES: usize = 38;
 
-    /// Build session metadata directly from active [`TrailConfigV1`].
+    /// Build session metadata directly from active [`TrailConfigV1`] and resolved plant parameters.
     #[must_use]
-    pub fn from_config(config: &TrailConfigV1) -> Self {
+    pub fn from_resolved_config(
+        config: &TrailConfigV1,
+        wheel_radius: WheelRadius,
+        torque_constant: TorqueConstant,
+    ) -> Self {
+        let encoded = config.encode();
+        let body_len = TrailConfigV1::BYTES.saturating_sub(4);
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             mode: config.mode,
             shadow_eval: config.shadow_eval,
             calibration_id: config.calibration_id,
-            config_crc32: config.crc32(),
-            wheel_radius_m: config.wheel_radius_m,
+            config_crc32: encoded.get(..body_len).map_or(0, crc32_ieee),
+            wheel_radius_m: wheel_radius.as_meters(),
             mass_kg: config.mass_kg,
-            torque_constant_nm_per_a: config.torque_constant_nm_per_a,
+            torque_constant_nm_per_a: torque_constant.as_nm_per_a(),
             observer_tau_s: config.observer_tau_s,
             load_gain_deg_per_m_s2: config.load_gain_deg_per_m_s2,
             theta_load_max_deg: config.theta_load_max_deg,
@@ -1258,7 +1276,11 @@ mod tests {
 
     #[test]
     fn strict_boolean_decoding_rejects_non_binary_wire_bytes() {
-        let info = TrailSessionInfoV1::from_config(&TrailConfigV1::DEFAULT);
+        let info = TrailSessionInfoV1::from_resolved_config(
+            &TrailConfigV1::DEFAULT,
+            WheelRadius::DEFAULT,
+            TorqueConstant::DEFAULT,
+        );
         let mut info_wire = info.encode_response();
         info_wire[5] = 2;
         assert_eq!(
@@ -1301,14 +1323,19 @@ mod tests {
             theta_load_max_deg: 4.0,
             ..TrailConfigV1::DEFAULT
         };
-        let info = TrailSessionInfoV1::from_config(&cfg);
+        let radius = cfg.wheel_radius_override().expect("explicit wheel radius");
+        let torque_constant = cfg
+            .torque_constant_override()
+            .expect("explicit torque constant");
+        let info = TrailSessionInfoV1::from_resolved_config(&cfg, radius, torque_constant);
         let wire = info.encode_response();
         assert_eq!(wire.len(), TrailSessionInfoV1::RESPONSE_BYTES);
         assert_eq!(TrailSessionInfoV1::decode_response(&wire), Ok(info));
 
         let mut modified = cfg;
         modified.theta_brake_max_deg += 0.5;
-        let modified_info = TrailSessionInfoV1::from_config(&modified);
+        let modified_info =
+            TrailSessionInfoV1::from_resolved_config(&modified, radius, torque_constant);
         assert_ne!(modified_info.config_crc32, info.config_crc32);
         assert_ne!(info.config_crc32, 0x2144_DF1C);
     }

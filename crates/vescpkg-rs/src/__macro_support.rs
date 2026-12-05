@@ -41,6 +41,40 @@ macro_rules! __vescpkg_sym_image_offset {
     };
 }
 
+/// Packet-thread callback role (`1536`-byte package stack budget).
+#[doc(hidden)]
+pub const __STACK_AUDIT_PACKET_CALLBACK: u32 = 1;
+/// IMU-thread callback role (`640`-byte package stack budget).
+#[doc(hidden)]
+pub const __STACK_AUDIT_IMU_CALLBACK: u32 = 2;
+/// Spawned firmware thread role (`working_area_bytes - 416` usable stack budget).
+#[doc(hidden)]
+pub const __STACK_AUDIT_THREAD_SPAWN: u32 = 3;
+
+/// Record a stack-audit metadata entry `(kind, arg, func)` in `.vescpkg.stack_audit` on ARM.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __vescpkg_stack_audit_record {
+    ($kind:expr, $arg:expr, $func:path) => {
+        #[cfg(all(not(test), target_arch = "arm"))]
+        // SAFETY: assembler section directives emit non-allocated `(INFO)` metadata only.
+        unsafe {
+            core::arch::asm!(
+                ".pushsection .vescpkg.stack_audit,\"R\",%progbits",
+                ".balign 4",
+                ".4byte {kind}",
+                ".4byte {arg}",
+                ".4byte {func}",
+                ".popsection",
+                kind = const $kind,
+                arg = const $arg,
+                func = sym $func,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    };
+}
+
 /// Build package state access from a macro-generated firmware lookup.
 ///
 /// # Safety

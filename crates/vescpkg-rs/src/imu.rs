@@ -706,6 +706,11 @@ macro_rules! firmware_imu_read_callback {
 
                 fn image_address() -> usize {
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_imu_read_callback);
+                    $crate::__vescpkg_stack_audit_record!(
+                        $crate::__macro_support::__STACK_AUDIT_IMU_CALLBACK,
+                        0_u32,
+                        __vescpkg_imu_read_callback
+                    );
                     __vescpkg_imu_read_callback as *const () as usize
                 }
             }
@@ -748,6 +753,11 @@ macro_rules! firmware_imu_read_callback {
             }
 
             fn image_address() -> usize {
+                $crate::__vescpkg_stack_audit_record!(
+                    $crate::__macro_support::__STACK_AUDIT_IMU_CALLBACK,
+                    0_u32,
+                    $name
+                );
                 $name as *const () as usize
             }
         }

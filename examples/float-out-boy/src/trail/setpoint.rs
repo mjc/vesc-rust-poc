@@ -126,14 +126,11 @@ impl TrailLoadSetpointState {
         } else {
             config.theta_load_rate_deg_per_s
         };
-        let max_step = (rate * input.dt_s).max(0.0);
-        let delta = target - prev_theta;
-        let next = if delta.abs() > max_step {
+        let (next, slew_limited) =
+            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, input.dt_s);
+        if slew_limited {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
-            prev_theta + max_step.copysign(delta)
-        } else {
-            target
-        };
+        }
         self.state = SetpointFilterState::Active {
             theta_load_deg: next,
         };
@@ -277,6 +274,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_up,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             up_deg = sp_up
@@ -311,6 +309,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_down,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             down_deg = sp_down

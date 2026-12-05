@@ -51,6 +51,8 @@ enum Command {
     #[command(name = "fob-trail-dump")]
     FobTrailDump(FobTrailDumpArgs),
     LispStats(DeviceArgs),
+    #[command(name = "qml-read")]
+    QmlRead(QmlReadArgs),
     #[command(name = "control-loop")]
     ControlLoopProbe(DeviceArgs),
     #[command(name = "control-loop-deploy")]
@@ -174,6 +176,14 @@ struct FobTrailConfigArgs {
     #[arg(long)]
     shadow_eval: Option<bool>,
     #[arg(long)]
+    gains_enable: Option<bool>,
+    #[arg(long)]
+    unloaded_spinup_cap: Option<bool>,
+    #[arg(long)]
+    airborne_iq_cap: Option<bool>,
+    #[arg(long)]
+    early_hv_pushback: Option<bool>,
+    #[arg(long)]
     calibration_id: Option<u32>,
     #[arg(long)]
     wheel_radius_m: Option<f32>,
@@ -228,6 +238,10 @@ impl FobTrailConfigArgs {
             || self.seed_ka_prior
             || self.mode.is_some()
             || self.shadow_eval.is_some()
+            || self.gains_enable.is_some()
+            || self.unloaded_spinup_cap.is_some()
+            || self.airborne_iq_cap.is_some()
+            || self.early_hv_pushback.is_some()
             || self.calibration_id.is_some()
             || self.wheel_radius_m.is_some()
             || self.mass_kg.is_some()
@@ -341,6 +355,16 @@ struct DeployArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct QmlReadArgs {
+    #[arg(long)]
+    vescpkg: Option<PathBuf>,
+    #[arg(short = 'o', long)]
+    output: Option<PathBuf>,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackageEraseArgs {
     #[command(flatten)]
     device: DeviceArgs,
@@ -370,6 +394,7 @@ where
         Ok(Command::FobTrailLog(command)) => run_fob_trail_log(command),
         Ok(Command::FobTrailDump(command)) => run_fob_trail_dump(command),
         Ok(Command::LispStats(command)) => run_lisp_stats(command),
+        Ok(Command::QmlRead(command)) => run_qml_read(&command),
         Ok(Command::ControlLoopProbe(command)) => run_control_loop_probe(command),
         Ok(Command::ControlLoopDeploy(command)) => run_control_loop_deploy(command),
         Ok(Command::Deploy(command)) => run_deploy(command),
@@ -414,6 +439,173 @@ fn run_lisp_stats(command: DeviceArgs) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn first_byte_mismatch(actual: &[u8], expected: &[u8]) -> Option<(usize, Option<u8>, Option<u8>)> {
+    let common = actual.len().min(expected.len());
+    for index in 0..common {
+        if actual[index] != expected[index] {
+            return Some((index, Some(actual[index]), Some(expected[index])));
+        }
+    }
+    if actual.len() != expected.len() {
+        return Some((
+            common,
+            actual.get(common).copied(),
+            expected.get(common).copied(),
+        ));
+    }
+    None
+}
+
+fn paths_refer_to_same_file(first: &Path, second: &Path) -> bool {
+    if first == second {
+        return true;
+    }
+    let (Ok(first_meta), Ok(second_meta)) = (std::fs::metadata(first), std::fs::metadata(second))
+    else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if first_meta.dev() == second_meta.dev() && first_meta.ino() == second_meta.ino() {
+            return true;
+        }
+    }
+    if let (Ok(first_canon), Ok(second_canon)) =
+        (std::fs::canonicalize(first), std::fs::canonicalize(second))
+    {
+        return first_canon == second_canon;
+    }
+    false
+}
+
+fn validate_qml_read_paths(output: Option<&Path>, package: Option<&Path>) -> Result<(), String> {
+    if let (Some(output_path), Some(package_path)) = (output, package)
+        && paths_refer_to_same_file(output_path, package_path)
+    {
+        return Err(format!(
+            "qml-read: output path {} refers to the same file as --vescpkg {}",
+            output_path.display(),
+            package_path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn run_qml_read(command: &QmlReadArgs) -> ExitCode {
+    if let Err(error) =
+        validate_qml_read_paths(command.output.as_deref(), command.vescpkg.as_deref())
+    {
+        eprintln!("{error}");
+        return ExitCode::from(1);
+    }
+    let report = match deploy::run_qml_read_probe(command.device.clone().into_target()) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("qml-read failed: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let meta = report.metadata();
+    let version = meta.version();
+    let hw_crc = meta
+        .hw_conf_crc()
+        .map_or_else(|| "none".to_owned(), |crc| format!("0x{crc:08x}"));
+    let (decompressed_len, tab_title, decoded_source, decompress_error) = match report.payload() {
+        deploy::QmlAppPayload::Empty => (0, "<none>", None, None),
+        deploy::QmlAppPayload::Decoded { source, tab_title } => (
+            source.len(),
+            tab_title.as_deref().unwrap_or("<none>"),
+            Some(source.as_str()),
+            None,
+        ),
+        deploy::QmlAppPayload::DecompressFailed(error) => (0, "<none>", None, Some(error)),
+    };
+    println!(
+        "qml-read: firmware={}.{} custom_configs={} qml_app_flags={} hw_conf_crc={} compressed={} decompressed={} tab_title={:?}",
+        version.major(),
+        version.minor(),
+        meta.custom_config_num(),
+        meta.qml_app_flags(),
+        hw_crc,
+        report.compressed().len(),
+        decompressed_len,
+        tab_title,
+    );
+
+    if let Some(error) = decompress_error {
+        eprintln!("qml-read decompression failed: {error}");
+        return ExitCode::from(1);
+    }
+
+    if let Some(output_path) = command.output.as_ref() {
+        let Some(qml_text) = decoded_source else {
+            eprintln!("qml-read: controller returned no QML App UI to write");
+            return ExitCode::from(1);
+        };
+        if let Err(error) = std::fs::write(output_path, qml_text) {
+            eprintln!(
+                "qml-read failed to write {}: {error}",
+                output_path.display()
+            );
+            return ExitCode::from(1);
+        }
+        println!("wrote {}", output_path.display());
+    }
+
+    if let Some(package_path) = command.vescpkg.as_ref() {
+        let package = match package_install::read_package_from_path(package_path) {
+            Ok(package) => package,
+            Err(error) => {
+                eprintln!(
+                    "qml-read failed to read {}: {error}",
+                    package_path.display()
+                );
+                return ExitCode::from(1);
+            }
+        };
+        let Some(app_ui) = package.qml_app_ui.as_ref() else {
+            eprintln!(
+                "qml-read: {} has no embedded QML App UI",
+                package_path.display()
+            );
+            return ExitCode::from(1);
+        };
+        let expected_compressed =
+            match package_install::qml_compress(&app_ui.source, PackageCompression::default()) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("qml-read failed to compress expected QML: {error}");
+                    return ExitCode::from(1);
+                }
+            };
+        let expected_qml = package_install::qml_with_vesc_imports(&app_ui.source);
+        let compressed_match = first_byte_mismatch(report.compressed(), &expected_compressed);
+        let source_match = decoded_source.is_some_and(|actual| actual == expected_qml);
+        if source_match {
+            if let Some(mismatch) = compressed_match {
+                println!(
+                    "matches_vescpkg=true ({}) compressed_mismatch={mismatch:?}",
+                    package_path.display()
+                );
+            } else {
+                println!("matches_vescpkg=true ({})", package_path.display());
+            }
+        } else {
+            eprintln!(
+                "matches_vescpkg=false ({}) source_match={} compressed_mismatch={:?}",
+                package_path.display(),
+                source_match,
+                compressed_match,
+            );
+            return ExitCode::from(1);
+        }
+    }
+
+    ExitCode::SUCCESS
 }
 
 fn run_firmware_values(command: DeviceArgs) -> ExitCode {
@@ -520,16 +712,20 @@ fn write_fob_log_csv(
     Ok(())
 }
 
-fn derive_cli_ka_prior(
+struct CliMotorWheelGeometry {
+    wheel_radius: float_out_boy_protocol::trail::WheelRadius,
+    torque_constant: float_out_boy_protocol::trail::TorqueConstant,
+}
+
+fn derive_cli_motor_wheel_geometry(
     wheel_diameter_m: f32,
     motor_poles: u16,
     gear_ratio: f32,
     flux_linkage_wb: f32,
     total_mass_kg: f32,
-) -> Option<vescpkg_rs_units::PropulsionGain> {
+) -> Option<CliMotorWheelGeometry> {
+    let wheel_radius = float_out_boy_protocol::trail::WheelRadius::try_new(0.5 * wheel_diameter_m)?;
     if motor_poles < 2
-        || !wheel_diameter_m.is_finite()
-        || wheel_diameter_m <= 0.01
         || !gear_ratio.is_finite()
         || gear_ratio <= 0.0
         || !flux_linkage_wb.is_finite()
@@ -539,9 +735,16 @@ fn derive_cli_ka_prior(
     {
         return None;
     }
-    let wheel_radius_m = 0.5 * wheel_diameter_m;
-    let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
-    vescpkg_rs_units::PropulsionGain::try_new(k_t / (wheel_radius_m * total_mass_kg))
+    let torque_constant = float_out_boy_protocol::trail::TorqueConstant::try_new(
+        1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio,
+    )?;
+    let _ka_prior = vescpkg_rs_units::PropulsionGain::try_new(
+        torque_constant.as_nm_per_a() / (wheel_radius.as_meters() * total_mass_kg),
+    )?;
+    Some(CliMotorWheelGeometry {
+        wheel_radius,
+        torque_constant,
+    })
 }
 
 fn apply_trail_config_patch(
@@ -558,6 +761,18 @@ fn apply_trail_config_patch(
     }
     if let Some(shadow_eval) = args.shadow_eval {
         next.shadow_eval = shadow_eval;
+    }
+    if let Some(gains_enable) = args.gains_enable {
+        next.gains_enable = gains_enable;
+    }
+    if let Some(enable) = args.unloaded_spinup_cap {
+        next.unloaded_spinup_cap_enable = enable;
+    }
+    if let Some(enable) = args.airborne_iq_cap {
+        next.airborne_iq_cap_enable = enable;
+    }
+    if let Some(enable) = args.early_hv_pushback {
+        next.early_hv_pushback_enable = enable;
     }
     if let Some(calibration_id) = args.calibration_id {
         next.calibration_id = calibration_id;
@@ -609,15 +824,73 @@ fn apply_trail_config_patch(
             .flux_linkage_wb
             .ok_or_else(|| "--seed-ka-prior requires --flux-linkage-wb".to_owned())?;
         let gear = args.gear_ratio.unwrap_or(1.0);
-        let wheel_diameter_m = args.wheel_diameter_m.unwrap_or(2.0 * next.wheel_radius_m);
-        let _ka_prior = derive_cli_ka_prior(wheel_diameter_m, poles, gear, flux_wb, next.mass_kg)
-            .ok_or_else(|| "invalid physics inputs for --seed-ka-prior".to_owned())?;
-        next.wheel_radius_m = 0.5 * wheel_diameter_m;
-        next.torque_constant_nm_per_a = 1.5 * 0.5 * f32::from(poles) * flux_wb * gear;
+        let wheel_diameter_m = if let Some(d) = args.wheel_diameter_m {
+            d
+        } else if let Some(radius) = next.wheel_radius_override() {
+            2.0 * radius.as_meters()
+        } else if next.wheel_radius_m.to_bits() == 0.0_f32.to_bits() {
+            return Err(
+                "--seed-ka-prior requires --wheel-diameter-m when wheel_radius_m is 0.0 (auto)"
+                    .to_owned(),
+            );
+        } else {
+            return Err(format!(
+                "invalid Trail Feel config parameter: wheel_radius_m ({})",
+                next.wheel_radius_m
+            ));
+        };
+        let geometry =
+            derive_cli_motor_wheel_geometry(wheel_diameter_m, poles, gear, flux_wb, next.mass_kg)
+                .ok_or_else(|| "invalid physics inputs for --seed-ka-prior".to_owned())?;
+        next.wheel_radius_m = geometry.wheel_radius.as_meters();
+        next.torque_constant_nm_per_a = geometry.torque_constant.as_nm_per_a();
     }
     next.validate()
         .map_err(|error| format!("invalid Trail Feel config parameter: {error}"))?;
     Ok(next)
+}
+
+fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV1) -> String {
+    let ka_prior = match (cfg.torque_constant_override(), cfg.wheel_radius_override()) {
+        (Some(kt), Some(radius)) if cfg.mass_kg.is_finite() && cfg.mass_kg > 0.0 => {
+            vescpkg_rs_units::PropulsionGain::try_new(
+                kt.as_nm_per_a() / (radius.as_meters() * cfg.mass_kg),
+            )
+            .map_or(0.0, vescpkg_rs_units::PropulsionGain::as_m_s2_per_a)
+        }
+        _ => 0.0,
+    };
+    let wheel_radius_display = cfg.wheel_radius_override().map_or_else(
+        || "auto".to_owned(),
+        |radius| format!("{}", radius.as_meters()),
+    );
+    let torque_constant_display = cfg
+        .torque_constant_override()
+        .map_or_else(|| "auto".to_owned(), |kt| format!("{}", kt.as_nm_per_a()));
+    format!(
+        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        cfg.mode,
+        cfg.shadow_eval,
+        cfg.gains_enable,
+        cfg.unloaded_spinup_cap_enable,
+        cfg.airborne_iq_cap_enable,
+        cfg.early_hv_pushback_enable,
+        cfg.calibration_id,
+        wheel_radius_display,
+        cfg.mass_kg,
+        torque_constant_display,
+        ka_prior,
+        cfg.rolling_resistance_accel_m_s2,
+        cfg.aero_drag_coeff_n_per_mps2,
+        cfg.observer_tau_s,
+        cfg.load_gain_deg_per_m_s2,
+        cfg.load_velocity_damping_deg_per_m_s,
+        cfg.load_deadband_m_s2,
+        cfg.theta_load_max_deg,
+        cfg.theta_load_rate_deg_per_s,
+        cfg.theta_load_release_rate_deg_per_s,
+        cfg.min_speed_m_s,
+    )
 }
 
 fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
@@ -636,34 +909,7 @@ fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
             version.minor()
         );
     }
-    let ka_prior = if cfg.torque_constant_nm_per_a > 0.0 {
-        vescpkg_rs_units::PropulsionGain::try_new(
-            cfg.torque_constant_nm_per_a / (cfg.wheel_radius_m * cfg.mass_kg),
-        )
-        .map_or(0.0, vescpkg_rs_units::PropulsionGain::as_m_s2_per_a)
-    } else {
-        0.0
-    };
-    println!(
-        "mode={:?} shadow_eval={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
-        cfg.mode,
-        cfg.shadow_eval,
-        cfg.calibration_id,
-        cfg.wheel_radius_m,
-        cfg.mass_kg,
-        cfg.torque_constant_nm_per_a,
-        ka_prior,
-        cfg.rolling_resistance_accel_m_s2,
-        cfg.aero_drag_coeff_n_per_mps2,
-        cfg.observer_tau_s,
-        cfg.load_gain_deg_per_m_s2,
-        cfg.load_velocity_damping_deg_per_m_s,
-        cfg.load_deadband_m_s2,
-        cfg.theta_load_max_deg,
-        cfg.theta_load_rate_deg_per_s,
-        cfg.theta_load_release_rate_deg_per_s,
-        cfg.min_speed_m_s,
-    );
+    println!("{}", format_trail_config_summary(&cfg));
 }
 
 fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
@@ -2136,6 +2382,62 @@ mod tests {
         assert!((seeded.torque_constant_nm_per_a - 0.6075).abs() < 1e-5);
         let ka_prior = seeded.torque_constant_nm_per_a / (seeded.wheel_radius_m * seeded.mass_kg);
         assert!((ka_prior - 0.041_595).abs() < 1e-5);
+
+        let Command::FobTrailConfig(missing_diameter_args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--seed-ka-prior",
+            "--motor-poles",
+            "30",
+            "--flux-linkage-wb",
+            "0.027",
+            "--mass-kg",
+            "100",
+        ])
+        .expect("parsed seed ka args without wheel diameter") else {
+            panic!("expected FobTrailConfig command");
+        };
+        let err = super::apply_trail_config_patch(
+            float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+            &missing_diameter_args,
+        )
+        .expect_err("omitting --wheel-diameter-m when wheel_radius_m is auto must error");
+        assert!(err.contains("--wheel-diameter-m"), "unexpected err: {err}");
+
+        let with_explicit_radius = super::apply_trail_config_patch(
+            float_out_boy_protocol::trail::TrailConfigV1 {
+                wheel_radius_m: 0.14605,
+                ..float_out_boy_protocol::trail::TrailConfigV1::DEFAULT
+            },
+            &missing_diameter_args,
+        )
+        .expect("existing non-zero wheel_radius_m should allow omitting --wheel-diameter-m");
+        assert!((with_explicit_radius.wheel_radius_m - 0.14605).abs() < 1e-5);
+        assert!((with_explicit_radius.torque_constant_nm_per_a - 0.6075).abs() < 1e-5);
+
+        let default_line = super::format_trail_config_summary(
+            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+        );
+        assert!(default_line.contains("wheel_radius_m=auto"));
+        assert!(default_line.contains("torque_constant_nm_per_a=auto"));
+        assert!(default_line.contains("k_a_prior_m_s2_per_a=0.000000"));
+        assert!(!default_line.contains("inf") && !default_line.contains("NaN"));
+
+        let auto_radius_explicit_kt_line =
+            super::format_trail_config_summary(&float_out_boy_protocol::trail::TrailConfigV1 {
+                torque_constant_nm_per_a: 0.6075,
+                ..float_out_boy_protocol::trail::TrailConfigV1::DEFAULT
+            });
+        assert!(auto_radius_explicit_kt_line.contains("wheel_radius_m=auto"));
+        assert!(auto_radius_explicit_kt_line.contains("k_a_prior_m_s2_per_a=0.000000"));
+        assert!(
+            !auto_radius_explicit_kt_line.contains("inf")
+                && !auto_radius_explicit_kt_line.contains("NaN")
+        );
+
+        let seeded_line = super::format_trail_config_summary(&seeded);
+        assert!(seeded_line.contains("wheel_radius_m=0.14605"));
+        assert!(seeded_line.contains("k_a_prior_m_s2_per_a=0.041595"));
     }
 
     #[test]
@@ -2156,9 +2458,12 @@ mod tests {
         assert_eq!(args.samples.get(), 50);
         assert_eq!(args.interval_ms.get(), 20);
 
-        let info = float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
-            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
-        );
+        let info =
+            float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_resolved_config(
+                &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+                float_out_boy_protocol::trail::WheelRadius::DEFAULT,
+                float_out_boy_protocol::trail::TorqueConstant::DEFAULT,
+            );
         let sample =
             float_out_boy_protocol::trail_telemetry::TrailTelemetryV1 {
                 schema_version: 1,
@@ -2312,9 +2617,12 @@ mod tests {
             float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305)
         );
 
-        let info = float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
-            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
-        );
+        let info =
+            float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_resolved_config(
+                &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+                float_out_boy_protocol::trail::WheelRadius::DEFAULT,
+                float_out_boy_protocol::trail::TorqueConstant::DEFAULT,
+            );
         let hdr = float_out_boy_protocol::trail_telemetry::TrailTuningHeaderV1 {
             sample_count: 1,
             schema_version: 1,
@@ -2432,6 +2740,109 @@ mod tests {
             ])
             .is_err(),
             "--features must conflict with --vescpkg"
+        );
+    }
+
+    #[test]
+    fn fob_trail_config_parses_and_patches_guard_flags() {
+        let Command::FobTrailConfig(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--mode",
+            "trail-feel",
+            "--gains-enable",
+            "true",
+            "--unloaded-spinup-cap",
+            "true",
+            "--airborne-iq-cap",
+            "true",
+            "--early-hv-pushback",
+            "true",
+        ])
+        .expect("fob-trail-config flags parse") else {
+            panic!("expected FobTrailConfig command");
+        };
+        assert!(args.has_mutations());
+        let patched = super::apply_trail_config_patch(
+            float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+            &args,
+        )
+        .expect("valid patched config");
+        assert_eq!(
+            patched.mode,
+            float_out_boy_protocol::trail::TrailMode::TrailFeel
+        );
+        assert!(patched.gains_enable);
+        assert!(patched.unloaded_spinup_cap_enable);
+        assert!(patched.airborne_iq_cap_enable);
+        assert!(patched.early_hv_pushback_enable);
+    }
+
+    #[test]
+    fn qml_read_parses_flags_and_extracts_tab_title() {
+        let Command::QmlRead(args) = parse_args([
+            "cargo-vescpkg",
+            "qml-read",
+            "--vescpkg",
+            "Float-Out-Boy-0.1.0.vescpkg",
+            "-o",
+            "dump.qml",
+        ])
+        .expect("qml-read flags parse") else {
+            panic!("expected QmlRead command");
+        };
+        assert_eq!(
+            args.vescpkg,
+            Some(PathBuf::from("Float-Out-Boy-0.1.0.vescpkg"))
+        );
+        assert_eq!(args.output, Some(PathBuf::from("dump.qml")));
+        assert_eq!(
+            deploy::extract_qml_tab_title(
+                "Item{id:mainItem\nproperty string tabTitle:\"Float Out Boy\"\n}"
+            ),
+            Some("Float Out Boy".to_owned())
+        );
+        assert_eq!(
+            deploy::extract_qml_tab_title(
+                "// tabTitle is shown below\n/* property string tabTitle: \"ignored\" */\nItem {\n  property string otherTabTitle: \"nope\"\n  property string tabTitle: \"Float \\\"Out\\\" Boy\"\n}"
+            ),
+            Some("Float \"Out\" Boy".to_owned())
+        );
+        assert_eq!(
+            deploy::extract_qml_tab_title("// property string tabTitle: \"only in comment\""),
+            None
+        );
+        assert_eq!(
+            deploy::extract_qml_tab_title(
+                "Item {\n  var s = cond ? tabTitle : \"Fallback\";\n  var r = /[']/;\n  var u = `café`;\n  property string tabTitle: \"Real Title\"\n}"
+            ),
+            Some("Real Title".to_owned())
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pkg = dir.path().join("Float-Out-Boy.vescpkg");
+        let other = dir.path().join("dump.qml");
+        let hardlink = dir.path().join("pkg-hardlink.vescpkg");
+        std::fs::write(&pkg, b"vescpkg").expect("write pkg");
+        std::fs::hard_link(&pkg, &hardlink).expect("create hard link");
+        assert!(super::validate_qml_read_paths(Some(&pkg), Some(&pkg)).is_err());
+        assert!(super::validate_qml_read_paths(Some(&hardlink), Some(&pkg)).is_err());
+        #[cfg(unix)]
+        {
+            let symlink = dir.path().join("pkg-symlink.vescpkg");
+            std::os::unix::fs::symlink(&pkg, &symlink).expect("create symlink");
+            assert!(super::validate_qml_read_paths(Some(&symlink), Some(&pkg)).is_err());
+        }
+        assert!(super::validate_qml_read_paths(Some(&other), Some(&pkg)).is_ok());
+
+        assert_eq!(super::first_byte_mismatch(b"abc", b"abc"), None);
+        assert_eq!(
+            super::first_byte_mismatch(b"abc", b"axc"),
+            Some((1, Some(b'b'), Some(b'x')))
+        );
+        assert_eq!(
+            super::first_byte_mismatch(b"ab", b"abc"),
+            Some((2, None, Some(b'c')))
         );
     }
 }

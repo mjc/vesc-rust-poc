@@ -78,6 +78,7 @@ vescpkg_rs::firmware_stateful_custom_config_callbacks!(
 ///
 /// C map: upstream registers custom config followed by `on_command_received`
 /// at `third_party/float-out-boy/src/main.c:2455-2456`.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn register_float_out_boy_callbacks(
     start: &mut StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {

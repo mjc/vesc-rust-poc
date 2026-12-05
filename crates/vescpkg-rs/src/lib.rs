@@ -299,7 +299,7 @@ pub use inputs::{
     TimeoutSnapshot,
 };
 pub use logging::{FirmwareLog, LogError};
-pub use motor_control::{MotorControl, MotorControlRunState, ParkingBrakeMode};
+pub use motor_control::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 #[cfg(feature = "math")]
 pub use numeric::BiquadLowPass;
 #[cfg(feature = "math")]
@@ -435,9 +435,9 @@ pub mod prelude {
         LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
         LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
         MAX_APP_DATA_PAYLOAD_LEN, MAX_RETAINED_TOMBSTONE_GENERATIONS, MotorCommandError,
-        MotorControl, MotorControlRunState, MotorKinematics, MotorOutput, MotorReleaseOutcome,
-        MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset, Output,
-        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
+        MotorControl, MotorControlRunState, MotorCurrentBounds, MotorKinematics, MotorOutput,
+        MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset,
+        Output, PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
         PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
         PacketRegistration, PacketWriter, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
         Plot, PlotError, PpmSnapshot, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease,

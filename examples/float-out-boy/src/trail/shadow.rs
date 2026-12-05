@@ -25,9 +25,9 @@ pub struct ShadowEvalOutput {
 
 /// All inputs required to evaluate the isolated shadow control branch without touching active PID state.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ShadowEvalInput {
+pub(crate) struct ShadowEvalInput<'a> {
     /// Active Trail Feel config.
-    pub(crate) config: TrailConfigV1,
+    pub(crate) config: &'a TrailConfigV1,
     /// True when board eligibility gate permits Trail Feel operation (`Normal | HandTest`, `Upright`, `!ReverseStop`).
     pub(crate) eligible: bool,
     /// True when protective adjustments or wheelslip are active.
@@ -35,7 +35,7 @@ pub(crate) struct ShadowEvalInput {
     /// Control step interval.
     pub(crate) elapsed: VescSeconds,
     /// Latest observer output.
-    pub(crate) observer: ObserverOutput,
+    pub(crate) observer: &'a ObserverOutput,
     /// Unmodified stock board setpoint (`deg`) before Trail Feel offset.
     pub(crate) stock_setpoint: Angle,
     /// Brake-tilt setpoint component (`deg`).
@@ -59,13 +59,13 @@ pub(crate) struct ShadowEvalInput {
     /// Measured motor current.
     pub(crate) motor_current: MotorCurrent,
     /// Active current limits.
-    pub(crate) motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
+    pub(crate) motor_current_limits: &'a DirectionalCurrentLimits<MotorCurrentLimit>,
     /// Active package ride mode.
     pub(crate) ride_mode: FloatOutBoyMode,
     /// Active torque constant.
     pub(crate) motor_torque_constant: MotorTorqueConstant,
     /// Balance loop configuration snapshot.
-    pub(crate) loop_config: LoopConfig,
+    pub(crate) loop_config: &'a LoopConfig,
 }
 
 /// Strictly isolated shadow-evaluation state (`ShadowEval` Wave 3).
@@ -110,7 +110,7 @@ impl ShadowEvalState {
     /// - When `ObserverOnly && shadow_eval`: computes shadow `TrailFeel` setpoint + current while active stays stock.
     /// - When `TrailFeel && shadow_eval`: computes baseline (`0.0` offset) setpoint + current so active-vs-baseline delta stays visible.
     #[must_use]
-    pub(crate) fn step(&mut self, input: &ShadowEvalInput) -> ShadowEvalOutput {
+    pub(crate) fn step(&mut self, input: &ShadowEvalInput<'_>) -> ShadowEvalOutput {
         let active_total = input.stock_setpoint.as_degrees()
             + input.active_theta_load_deg
             + input.active_theta_brake_deg
@@ -136,12 +136,12 @@ impl ShadowEvalState {
             TrailMode::ObserverOnly => {
                 self.setpoint
                     .step(
-                        &input.config,
+                        input.config,
                         SetpointInput {
                             dt_s: input.elapsed.as_seconds(),
                             active_permitted: true,
                             protection_active: input.protection_active,
-                            observer: input.observer,
+                            observer: *input.observer,
                         },
                     )
                     .theta_load_deg
@@ -155,7 +155,7 @@ impl ShadowEvalState {
 
         let setpoint_shadow = input.stock_setpoint + Angle::from_degrees(theta_load_shadow_deg);
         let output = self.loop_state.advance_balance_loop_elapsed(
-            input.loop_config,
+            *input.loop_config,
             LoopInput {
                 setpoint: setpoint_shadow,
                 brake_tilt_setpoint: input.brake_tilt_setpoint,
@@ -164,7 +164,7 @@ impl ShadowEvalState {
                 pitch_rate: input.pitch_rate,
                 motor_erpm: input.motor_erpm,
                 motor_current: input.motor_current,
-                motor_current_limits: input.motor_current_limits,
+                motor_current_limits: *input.motor_current_limits,
                 mode: input.ride_mode,
                 motor_torque_constant: input.motor_torque_constant,
             },
@@ -201,11 +201,11 @@ mod tests {
             ..TrailConfigV1::DEFAULT
         };
         let out = shadow.step(&ShadowEvalInput {
-            config: cfg,
+            config: &cfg,
             eligible: true,
             protection_active: false,
             elapsed: VescSeconds::from_seconds(0.002),
-            observer: ObserverOutput::default(),
+            observer: &ObserverOutput::default(),
             stock_setpoint: Angle::from_degrees(0.5),
             brake_tilt_setpoint: Angle::ZERO,
             active_theta_load_deg: -1.2,
@@ -217,14 +217,14 @@ mod tests {
             pitch_rate: AngularVelocity::ZERO,
             motor_erpm: ElectricalSpeed::default(),
             motor_current: MotorCurrent::ZERO,
-            motor_current_limits: DirectionalCurrentLimits::new(
+            motor_current_limits: &DirectionalCurrentLimits::new(
                 MotorCurrentLimit::new(Current::from_amps(60.0)),
                 MotorCurrentLimit::new(Current::from_amps(60.0)),
             ),
             ride_mode: FloatOutBoyMode::Normal,
             motor_torque_constant: MotorTorqueConstant::try_from_newton_meters_per_amp(0.1)
                 .expect("positive torque constant"),
-            loop_config: LoopConfig {
+            loop_config: &LoopConfig {
                 kp: AngleCurrentGain::new(10.0),
                 kp2: RateCurrentGain::new(0.5),
                 ki: IntegralCurrentGain::new(0.0),

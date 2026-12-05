@@ -22,6 +22,9 @@ pub const MAX_COMBINED_RATE_MULTIPLIER: f32 = 1.60;
 /// Sustained re-loaded acceleration (`||f_b|| > 0.75 g`) timeout to exit `InAir` after gentle drops.
 const SOFT_GROUND_RECOVER_THRESH_G: f32 = 0.75;
 const SOFT_GROUND_RECOVER_DWELL_S: f32 = 0.15;
+const SOFT_GROUND_RECOVER_MAX_CONTIGUOUS_DT_S: f32 = 0.025;
+/// Maximum duration `InAir` may persist across continuous invalid IMU samples before resetting to `Grounded`.
+const MAX_INVALID_AIR_HOLD_S: f32 = 0.25;
 const BOOST_CLEAR_EPS: f32 = 0.01;
 
 /// Discrete landing state machine phase.
@@ -36,6 +39,42 @@ pub enum LandingPhase {
     TouchdownBoost,
 }
 
+/// Validated IMU acceleration sample supplied to [`TrailLandingDetector`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandingSample {
+    /// Interval minimum body-frame specific force norm `||f_b||` in `g`.
+    accel_norm_min_g: f32,
+    /// Interval maximum world vertical specific force `f_z_world` in `m/s^2`.
+    f_z_world_max_mps2: f32,
+}
+
+impl LandingSample {
+    /// Construct a validated finite landing IMU sample.
+    #[must_use]
+    pub const fn try_new(accel_norm_min_g: f32, f_z_world_max_mps2: f32) -> Option<Self> {
+        if accel_norm_min_g.is_finite() && f_z_world_max_mps2.is_finite() {
+            Some(Self {
+                accel_norm_min_g,
+                f_z_world_max_mps2,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Return the interval minimum body-frame specific force norm in `g`.
+    #[must_use]
+    pub const fn accel_norm_min_g(self) -> f32 {
+        self.accel_norm_min_g
+    }
+
+    /// Return the interval maximum world vertical specific force in `m/s^2`.
+    #[must_use]
+    pub const fn f_z_world_max_mps2(self) -> f32 {
+        self.f_z_world_max_mps2
+    }
+}
+
 /// Per-tick inputs supplied to [`TrailLandingDetector::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandingInput {
@@ -43,12 +82,8 @@ pub struct LandingInput {
     pub dt_s: f32,
     /// True when `TrailFeel`, `gains_enable`, upright `Normal` mode, and protection gates allow boost.
     pub active: bool,
-    /// Interval minimum body-frame specific force norm `||f_b||` in `g`.
-    pub accel_norm_min_g: f32,
-    /// Interval maximum world vertical specific force `f_z_world` in `m/s^2`.
-    pub f_z_world_max_mps2: f32,
-    /// True when IMU readings are valid and finite on this cycle.
-    pub imu_valid: bool,
+    /// Validated IMU acceleration sample when finite on this cycle, or `None` when IMU is invalid.
+    pub sample: Option<LandingSample>,
 }
 
 fn impact_excess_g(f_z_world_mps2: f32) -> f32 {
@@ -79,9 +114,18 @@ impl Default for LandingOutput {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum LandingState {
-    Grounded { air_dwell_s: f32, boost_excess: f32 },
-    InAir { soft_recover_s: f32 },
-    TouchdownBoost { boost_excess: f32, air_dwell_s: f32 },
+    Grounded {
+        air_dwell_s: f32,
+        boost_excess: f32,
+    },
+    InAir {
+        soft_recover_s: Option<f32>,
+        invalid_hold_s: f32,
+    },
+    TouchdownBoost {
+        boost_excess: f32,
+        air_dwell_s: f32,
+    },
 }
 
 impl Default for LandingState {
@@ -94,6 +138,13 @@ impl Default for LandingState {
 }
 
 impl LandingState {
+    const fn in_air() -> Self {
+        Self::InAir {
+            soft_recover_s: None,
+            invalid_hold_s: 0.0,
+        }
+    }
+
     const fn output(self) -> LandingOutput {
         let (phase, boost_excess) = match self {
             Self::Grounded { boost_excess, .. } => (LandingPhase::Grounded, boost_excess),
@@ -149,106 +200,131 @@ impl TrailLandingDetector {
         input: LandingInput,
         interval: Option<LatchedLandingInterval>,
     ) -> LandingOutput {
-        if !input.active
-            || !input.imu_valid
-            || !input.dt_s.is_finite()
-            || input.dt_s <= 0.0
-            || !input.accel_norm_min_g.is_finite()
-            || !input.f_z_world_max_mps2.is_finite()
-        {
+        if !input.active {
             self.reset();
             return LandingOutput::default();
         }
-
-        let dt = input.dt_s.clamp(1.0e-4, 0.2);
-        let interval_excess_g = impact_excess_g(input.f_z_world_max_mps2);
+        let finite_dt = (input.dt_s.is_finite() && input.dt_s > 0.0).then_some(input.dt_s);
+        let valid_dt = finite_dt.map(|dt| dt.clamp(1.0e-4, 0.2));
+        let (Some(dt), Some(sample)) = (valid_dt, input.sample) else {
+            return self.handle_invalid_sample(finite_dt);
+        };
 
         self.state = match self.state {
             LandingState::Grounded {
                 air_dwell_s,
                 boost_excess,
-            } => {
-                let next_boost = decay_boost_excess(boost_excess, dt);
-                if let Some(latched) = interval {
-                    step_armed_or_grounded(air_dwell_s, next_boost, latched, true)
-                } else if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
-                    let next_dwell = air_dwell_s + dt;
-                    if next_dwell >= DEFAULT_AIR_DWELL_S {
-                        LandingState::InAir {
-                            soft_recover_s: 0.0,
-                        }
-                    } else {
-                        LandingState::Grounded {
-                            air_dwell_s: next_dwell,
-                            boost_excess: next_boost,
-                        }
-                    }
-                } else {
-                    LandingState::Grounded {
-                        air_dwell_s: 0.0,
-                        boost_excess: next_boost,
-                    }
-                }
-            }
-            LandingState::InAir { soft_recover_s } => {
-                if interval_excess_g > DEFAULT_LANDING_EXCESS_G {
-                    let trailing_dwell = interval.map_or(0.0, |latched| latched.trailing_low_g_s);
-                    LandingState::TouchdownBoost {
-                        boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
-                        air_dwell_s: trailing_dwell,
-                    }
-                } else if input.accel_norm_min_g >= SOFT_GROUND_RECOVER_THRESH_G {
-                    let next_recover = soft_recover_s + dt;
-                    if next_recover >= SOFT_GROUND_RECOVER_DWELL_S {
-                        LandingState::Grounded {
-                            air_dwell_s: 0.0,
-                            boost_excess: 0.0,
-                        }
-                    } else {
-                        LandingState::InAir {
-                            soft_recover_s: next_recover,
-                        }
-                    }
-                } else {
-                    LandingState::InAir {
-                        soft_recover_s: 0.0,
-                    }
-                }
+            } => step_non_airborne(air_dwell_s, boost_excess, true, sample, interval, dt),
+            LandingState::InAir { soft_recover_s, .. } => {
+                step_in_air(soft_recover_s, sample, interval, dt)
             }
             LandingState::TouchdownBoost {
                 boost_excess,
                 air_dwell_s,
-            } => {
-                let next_boost = decay_boost_excess(boost_excess, dt);
-                if let Some(latched) = interval {
-                    step_armed_or_grounded(air_dwell_s, next_boost, latched, false)
-                } else if input.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
-                    let next_dwell = air_dwell_s + dt;
-                    if next_dwell >= DEFAULT_AIR_DWELL_S {
-                        LandingState::InAir {
-                            soft_recover_s: 0.0,
-                        }
-                    } else {
-                        LandingState::TouchdownBoost {
-                            boost_excess: next_boost,
-                            air_dwell_s: next_dwell,
-                        }
-                    }
-                } else if next_boost < BOOST_CLEAR_EPS {
-                    LandingState::Grounded {
-                        air_dwell_s: 0.0,
-                        boost_excess: 0.0,
-                    }
-                } else {
-                    LandingState::TouchdownBoost {
-                        boost_excess: next_boost,
-                        air_dwell_s: 0.0,
-                    }
-                }
-            }
+            } => step_non_airborne(air_dwell_s, boost_excess, false, sample, interval, dt),
         };
 
         self.state.output()
+    }
+
+    fn handle_invalid_sample(&mut self, finite_dt: Option<f32>) -> LandingOutput {
+        // Hold `InAir` briefly across transient invalid IMU samples, but bound the
+        // hold so a persistent IMU/quaternion failure cannot pin airborne drive caps forever.
+        if let LandingState::InAir { invalid_hold_s, .. } = self.state {
+            let hold_dt = finite_dt.unwrap_or(0.002);
+            let next_invalid_hold = invalid_hold_s + hold_dt;
+            if next_invalid_hold >= MAX_INVALID_AIR_HOLD_S {
+                self.reset();
+                return LandingOutput::default();
+            }
+            self.state = LandingState::InAir {
+                soft_recover_s: None,
+                invalid_hold_s: next_invalid_hold,
+            };
+            return self.state.output();
+        }
+        self.reset();
+        LandingOutput::default()
+    }
+}
+
+fn step_non_airborne(
+    air_dwell_s: f32,
+    boost_excess: f32,
+    is_grounded: bool,
+    sample: LandingSample,
+    interval: Option<LatchedLandingInterval>,
+    dt: f32,
+) -> LandingState {
+    let next_boost = decay_boost_excess(boost_excess, dt);
+    if let Some(latched) = interval {
+        return step_armed_or_grounded(air_dwell_s, next_boost, latched, is_grounded);
+    }
+    if sample.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
+        let next_dwell = air_dwell_s + dt;
+        if next_dwell >= DEFAULT_AIR_DWELL_S {
+            LandingState::in_air()
+        } else if is_grounded {
+            LandingState::Grounded {
+                air_dwell_s: next_dwell,
+                boost_excess: next_boost,
+            }
+        } else {
+            LandingState::TouchdownBoost {
+                boost_excess: next_boost,
+                air_dwell_s: next_dwell,
+            }
+        }
+    } else if is_grounded || next_boost < BOOST_CLEAR_EPS {
+        LandingState::Grounded {
+            air_dwell_s: 0.0,
+            boost_excess: if is_grounded { next_boost } else { 0.0 },
+        }
+    } else {
+        LandingState::TouchdownBoost {
+            boost_excess: next_boost,
+            air_dwell_s: 0.0,
+        }
+    }
+}
+
+fn step_in_air(
+    soft_recover_s: Option<f32>,
+    sample: LandingSample,
+    interval: Option<LatchedLandingInterval>,
+    dt: f32,
+) -> LandingState {
+    if impact_excess_g(sample.f_z_world_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+        let trailing_dwell = interval.map_or(0.0, |latched| latched.trailing_low_g_s);
+        LandingState::TouchdownBoost {
+            boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
+            air_dwell_s: trailing_dwell,
+        }
+    } else if sample.accel_norm_min_g >= SOFT_GROUND_RECOVER_THRESH_G {
+        if dt > SOFT_GROUND_RECOVER_MAX_CONTIGUOUS_DT_S {
+            // Unsampled loop gap / overrun: re-arm dwell from 0 instead of crediting the gap.
+            return LandingState::InAir {
+                soft_recover_s: Some(0.0),
+                invalid_hold_s: 0.0,
+            };
+        }
+        let next_recover = match soft_recover_s {
+            None => 0.0,
+            Some(elapsed_s) => elapsed_s + dt,
+        };
+        if next_recover >= SOFT_GROUND_RECOVER_DWELL_S {
+            LandingState::Grounded {
+                air_dwell_s: 0.0,
+                boost_excess: 0.0,
+            }
+        } else {
+            LandingState::InAir {
+                soft_recover_s: Some(next_recover),
+                invalid_hold_s: 0.0,
+            }
+        }
+    } else {
+        LandingState::in_air()
     }
 }
 
@@ -268,9 +344,7 @@ fn step_armed_or_grounded(
                 air_dwell_s: latched.trailing_low_g_s,
             };
         }
-        return LandingState::InAir {
-            soft_recover_s: 0.0,
-        };
+        return LandingState::in_air();
     }
 
     if armed_inside_interval {
@@ -280,9 +354,7 @@ fn step_armed_or_grounded(
                 air_dwell_s: latched.trailing_low_g_s,
             };
         }
-        return LandingState::InAir {
-            soft_recover_s: 0.0,
-        };
+        return LandingState::in_air();
     }
 
     let next_dwell = if latched.had_non_low_g {
@@ -291,9 +363,7 @@ fn step_armed_or_grounded(
         prev_dwell_s + latched.leading_low_g_s
     };
     if next_dwell >= DEFAULT_AIR_DWELL_S {
-        return LandingState::InAir {
-            soft_recover_s: 0.0,
-        };
+        return LandingState::in_air();
     }
 
     if was_grounded || next_boost < BOOST_CLEAR_EPS {
@@ -340,6 +410,10 @@ pub fn compose_rate_multiplier(m_sched_r: f32, m_land_r: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn sample(accel_norm_min_g: f32, f_z_world_max_mps2: f32) -> Option<LandingSample> {
+        LandingSample::try_new(accel_norm_min_g, f_z_world_max_mps2)
+    }
+
     #[test]
     fn brief_unloading_spike_below_dwell_does_not_latch_in_air() {
         let mut detector = TrailLandingDetector::new();
@@ -347,9 +421,7 @@ mod tests {
             let out = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 0.2,
-                f_z_world_max_mps2: GRAVITY_M_S2,
-                imu_valid: true,
+                sample: sample(0.2, GRAVITY_M_S2),
             });
             assert_eq!(out.phase, LandingPhase::Grounded);
             assert!((out.m_land_r - 1.0).abs() < 1e-6);
@@ -363,9 +435,7 @@ mod tests {
             let out = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 0.15,
-                f_z_world_max_mps2: 1.5,
-                imu_valid: true,
+                sample: sample(0.15, 1.5),
             });
             assert!((out.m_land_r - 1.0).abs() < 1e-6);
         }
@@ -375,9 +445,7 @@ mod tests {
         let impact = detector.step(LandingInput {
             dt_s: 0.002,
             active: true,
-            accel_norm_min_g: 1.4,
-            f_z_world_max_mps2: 2.1 * GRAVITY_M_S2,
-            imu_valid: true,
+            sample: sample(1.4, 2.1 * GRAVITY_M_S2),
         });
         assert_eq!(impact.phase, LandingPhase::TouchdownBoost);
         assert!(impact.m_land_r > 1.3);
@@ -388,9 +456,7 @@ mod tests {
             let out = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 1.0,
-                f_z_world_max_mps2: GRAVITY_M_S2,
-                imu_valid: true,
+                sample: sample(1.0, GRAVITY_M_S2),
             });
             assert!(out.m_land_r <= prev + 1e-6);
             assert!(out.m_land_r >= 1.0);
@@ -406,9 +472,7 @@ mod tests {
             let _ = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 0.2,
-                f_z_world_max_mps2: 2.0,
-                imu_valid: true,
+                sample: sample(0.2, 2.0),
             });
         }
         assert_eq!(detector.current_output().phase, LandingPhase::InAir);
@@ -417,9 +481,7 @@ mod tests {
             let _ = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 1.0,
-                f_z_world_max_mps2: 1.1 * GRAVITY_M_S2,
-                imu_valid: true,
+                sample: sample(1.0, 1.1 * GRAVITY_M_S2),
             });
         }
         assert_eq!(detector.current_output().phase, LandingPhase::Grounded);
@@ -429,26 +491,20 @@ mod tests {
             let _ = detector.step(LandingInput {
                 dt_s: 0.002,
                 active: true,
-                accel_norm_min_g: 0.1,
-                f_z_world_max_mps2: 1.0,
-                imu_valid: true,
+                sample: sample(0.1, 1.0),
             });
         }
         let boosted = detector.step(LandingInput {
             dt_s: 0.002,
             active: true,
-            accel_norm_min_g: 1.5,
-            f_z_world_max_mps2: 2.2 * GRAVITY_M_S2,
-            imu_valid: true,
+            sample: sample(1.5, 2.2 * GRAVITY_M_S2),
         });
         assert!(boosted.m_land_r > 1.3);
 
         let gated = detector.step(LandingInput {
             dt_s: 0.002,
             active: false,
-            accel_norm_min_g: 1.0,
-            f_z_world_max_mps2: GRAVITY_M_S2,
-            imu_valid: true,
+            sample: sample(1.0, GRAVITY_M_S2),
         });
         assert_eq!(gated.phase, LandingPhase::Grounded);
         assert!((gated.m_land_r - 1.0).abs() < 1e-6);
@@ -501,9 +557,7 @@ mod tests {
             LandingInput {
                 dt_s: 0.050,
                 active: true,
-                accel_norm_min_g: interval.accel_norm_min_g,
-                f_z_world_max_mps2: interval.f_z_world_max_mps2,
-                imu_valid: true,
+                sample: sample(interval.accel_norm_min_g, interval.f_z_world_max_mps2),
             },
             Some(interval),
         );
@@ -521,9 +575,10 @@ mod tests {
             LandingInput {
                 dt_s: 0.052,
                 active: true,
-                accel_norm_min_g: interval_pre_impact.accel_norm_min_g,
-                f_z_world_max_mps2: interval_pre_impact.f_z_world_max_mps2,
-                imu_valid: true,
+                sample: sample(
+                    interval_pre_impact.accel_norm_min_g,
+                    interval_pre_impact.f_z_world_max_mps2,
+                ),
             },
             Some(interval_pre_impact),
         );
@@ -541,13 +596,127 @@ mod tests {
             LandingInput {
                 dt_s: 0.044,
                 active: true,
-                accel_norm_min_g: interval_same.accel_norm_min_g,
-                f_z_world_max_mps2: interval_same.f_z_world_max_mps2,
-                imu_valid: true,
+                sample: sample(
+                    interval_same.accel_norm_min_g,
+                    interval_same.f_z_world_max_mps2,
+                ),
             },
             Some(interval_same),
         );
         assert_eq!(out_same.phase, LandingPhase::TouchdownBoost);
         assert!(out_same.m_land_r > 1.3);
+    }
+
+    #[test]
+    fn invalid_imu_sample_holds_in_air_briefly_then_releases_while_inactive_resets_immediately() {
+        let mut detector = TrailLandingDetector::new();
+        let mut out = LandingOutput::default();
+        for _ in 0..25 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: sample(0.15, 0.0),
+            });
+        }
+        assert_eq!(out.phase, LandingPhase::InAir);
+
+        assert!(LandingSample::try_new(f32::NAN, 0.0).is_none());
+        assert!(LandingSample::try_new(1.0, f32::INFINITY).is_none());
+
+        // Brief invalid IMU samples preserve InAir across transient glitches.
+        for bad in [
+            LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: None,
+            },
+            LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: LandingSample::try_new(f32::NAN, 0.0),
+            },
+            LandingInput {
+                dt_s: f32::NAN,
+                active: true,
+                sample: sample(0.15, 0.0),
+            },
+        ] {
+            let out = detector.step(bad);
+            assert_eq!(out.phase, LandingPhase::InAir);
+        }
+
+        // Persistent invalid IMU (> 0.25 s) must fail open back to Grounded so airborne drive caps release.
+        for _ in 0..130 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: None,
+            });
+        }
+        assert_eq!(out.phase, LandingPhase::Grounded);
+
+        // Re-arm InAir, then confirm becoming inactive still resets immediately to Grounded.
+        for _ in 0..25 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: sample(0.15, 0.0),
+            });
+        }
+        assert_eq!(out.phase, LandingPhase::InAir);
+        let out_inactive = detector.step(LandingInput {
+            dt_s: 0.002,
+            active: false,
+            sample: sample(0.15, 0.0),
+        });
+        assert_eq!(out_inactive.phase, LandingPhase::Grounded);
+
+        // Long loop overrun (> MAX_INVALID_AIR_HOLD_S) with missing sample must release immediately
+        // instead of capping hold credit at 0.20 s.
+        for _ in 0..25 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: sample(0.15, 0.0),
+            });
+        }
+        assert_eq!(out.phase, LandingPhase::InAir);
+        let overrun = detector.step(LandingInput {
+            dt_s: 0.30,
+            active: true,
+            sample: None,
+        });
+        assert_eq!(overrun.phase, LandingPhase::Grounded);
+
+        // Unsampled gap / overrun with a single ordinary 1.0 g sample must NOT satisfy the
+        // 150 ms soft-ground recovery dwell without contiguous grounded samples afterwards.
+        for _ in 0..25 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: sample(0.15, 0.0),
+            });
+        }
+        assert_eq!(out.phase, LandingPhase::InAir);
+        let gap_sample = detector.step(LandingInput {
+            dt_s: 0.20,
+            active: true,
+            sample: sample(1.0, 9.81),
+        });
+        assert_eq!(gap_sample.phase, LandingPhase::InAir);
+        for _ in 0..75 {
+            out = detector.step(LandingInput {
+                dt_s: 0.002,
+                active: true,
+                sample: sample(1.0, 9.81),
+            });
+            assert_eq!(out.phase, LandingPhase::InAir);
+        }
+        let recovered = detector.step(LandingInput {
+            dt_s: 0.002,
+            active: true,
+            sample: sample(1.0, 9.81),
+        });
+        assert_eq!(recovered.phase, LandingPhase::Grounded);
     }
 }

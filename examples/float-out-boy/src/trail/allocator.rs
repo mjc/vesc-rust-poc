@@ -86,8 +86,10 @@ pub struct HardwareHeadroomInput {
     pub temp_accel_dec: f32,
     /// True when package BMS cell over-voltage alert is active (including across stale timeout).
     pub bms_hv_alert: bool,
-    /// Pre-filtered package open-circuit voltage estimate (`V`). Non-positive uses `v_bus_v`.
-    pub v_oc_est_v: f32,
+    /// Pre-filtered package open-circuit voltage estimate (`V`). `None` uses `v_bus_v`.
+    pub v_oc_est_v: Option<f32>,
+    /// Optional active unloaded/airborne forward-drive `I_q` ceiling (`None` when inactive).
+    pub drive_cap_limit: Option<crate::trail::DriveCapLimit>,
 }
 
 impl Default for HardwareHeadroomInput {
@@ -115,7 +117,8 @@ impl Default for HardwareHeadroomInput {
             foc_i_d_a: 0.0,
             temp_accel_dec: 0.0,
             bms_hv_alert: false,
-            v_oc_est_v: 0.0,
+            v_oc_est_v: None,
+            drive_cap_limit: None,
         }
     }
 }
@@ -191,9 +194,13 @@ impl OpenCircuitVoltageEstimator {
                 mut v_bus_lp_v,
                 mut i_batt_lp_a,
             } => {
-                let alpha_pre = 1.0 - vescpkg_rs::exp(-dt_s / VESC_VBUS_LAG_TAU_S);
-                i_batt_pre_lpf_a += alpha_pre * (i_batt_raw_a - i_batt_pre_lpf_a);
-                let alpha_oc = 1.0 - vescpkg_rs::exp(-dt_s / OCV_MATCHED_LPF_TAU_S);
+                crate::trail::lpf_step(
+                    &mut i_batt_pre_lpf_a,
+                    i_batt_raw_a,
+                    dt_s,
+                    VESC_VBUS_LAG_TAU_S,
+                );
+                let alpha_oc = crate::trail::lpf_alpha(dt_s, OCV_MATCHED_LPF_TAU_S);
                 v_bus_lp_v += alpha_oc * (v_bus_v - v_bus_lp_v);
                 i_batt_lp_a += alpha_oc * (i_batt_pre_lpf_a - i_batt_lp_a);
                 self.state = VocFilterState::Primed {
@@ -276,7 +283,7 @@ impl Default for PrecomputedMotorBounds {
 
 /// Pre-bounded single-tick input to [`TrailCurrentAllocator::step_with_bounds`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoundedAllocatorInput {
+pub struct BoundedAllocatorInput<'a> {
     /// Step period in seconds (`> 0.0`).
     pub dt_s: f32,
     /// Active ride mode (`Normal`, `HandTest`, `Flywheel`).
@@ -304,7 +311,7 @@ pub struct BoundedAllocatorInput {
     /// Turn/carve optional feedforward derate fraction in `[0.0, 1.0]`.
     pub ff_derate: f32,
     /// Precomputed directional limits and normalized hardware headrooms.
-    pub bounds: PrecomputedMotorBounds,
+    pub bounds: &'a PrecomputedMotorBounds,
 }
 
 /// Precompute signed motor bounds and directional headrooms on the 500 Hz thread.
@@ -405,8 +412,12 @@ impl TrailCurrentAllocator {
             input.hw.i_batt_unfiltered_a,
             r_pack,
         );
-        if !input.hw.v_oc_est_v.is_finite() || input.hw.v_oc_est_v <= 1.0 {
-            input.hw.v_oc_est_v = local_voc.unwrap_or(0.0);
+        if input
+            .hw
+            .v_oc_est_v
+            .is_none_or(|v| !v.is_finite() || v <= 1.0)
+        {
+            input.hw.v_oc_est_v = local_voc.filter(|&v| v.is_finite() && v > 1.0);
         }
         let bounds =
             precompute_motor_bounds(config, &input.hw, input.observer.v_board_m_s, input.mode);
@@ -426,18 +437,17 @@ impl TrailCurrentAllocator {
                 confidence: input.observer.confidence,
                 k_a_m_s2_per_a: input.k_a_m_s2_per_a,
                 ff_derate: input.ff_derate,
-                bounds,
+                bounds: &bounds,
             },
         )
     }
 
     /// Lightweight 620 Hz feedback-first allocation against precomputed bounds.
-    #[inline]
     #[must_use]
     pub fn step_with_bounds(
         &mut self,
         config: &TrailConfigV1,
-        input: &BoundedAllocatorInput,
+        input: &BoundedAllocatorInput<'_>,
     ) -> AllocatorOutput {
         let i_min_fb = input.bounds.i_min_motor_a;
         let i_max_fb = input.bounds.i_max_motor_a;
@@ -517,11 +527,10 @@ impl TrailCurrentAllocator {
         }
     }
 
-    #[inline]
     fn allocate_feedforward(
         &mut self,
         config: &TrailConfigV1,
-        input: &BoundedAllocatorInput,
+        input: &BoundedAllocatorInput<'_>,
         ff_clear: bool,
         (i_fb_req_motor, i_fb_granted_motor, ema_fb): (f32, f32, f32),
         i_load_ff_req: f32,
@@ -594,31 +603,24 @@ impl TrailCurrentAllocator {
         let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
             || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
         let stale_dir_blocked =
-            ff_direction_blocked(&input.bounds, self.prev_ff_motor_a, elec_dir_sign);
+            ff_direction_blocked(input.bounds, self.prev_ff_motor_a, elec_dir_sign);
 
         let ff_granted = if ff_invalidated || stale_opposes || stale_dir_blocked {
             self.prev_ff_motor_a = 0.0;
             0.0
         } else {
-            let max_step = (config.ff_slew_a_per_s * input.dt_s).max(0.0);
-            let delta = ff_fit - self.prev_ff_motor_a;
-            let slewed = if delta.abs() > max_step {
-                self.prev_ff_motor_a + max_step.copysign(delta)
-            } else {
-                ff_fit
-            };
-            let ema_rem_pos = (i_max_ff - ema_fb).max(0.0);
-            let ema_rem_neg = (i_min_ff - ema_fb).min(0.0);
-            let core_rem_pos = (i_max_ff - i_fb_granted_motor).max(0.0);
-            let core_rem_neg = (i_min_ff - i_fb_granted_motor).min(0.0);
-            let clamped = clamp_finite(
-                slewed,
-                ema_rem_neg.max(core_rem_neg),
-                ema_rem_pos.min(core_rem_pos),
+            let slewed = crate::trail::slew_towards_rate(
+                self.prev_ff_motor_a,
+                ff_fit,
+                config.ff_slew_a_per_s,
+                input.dt_s,
             );
+            let (rem_neg, rem_pos) =
+                remaining_ff_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
+            let clamped = clamp_finite(slewed, rem_neg, rem_pos);
             let emitted_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * clamped < 0.0)
                 || (ema_fb != 0.0 && ema_fb * clamped < 0.0)
-                || ff_direction_blocked(&input.bounds, clamped, elec_dir_sign);
+                || ff_direction_blocked(input.bounds, clamped, elec_dir_sign);
             let emitted = if emitted_opposes { 0.0 } else { clamped };
             self.prev_ff_motor_a = emitted;
             emitted
@@ -628,7 +630,12 @@ impl TrailCurrentAllocator {
     }
 }
 
-#[inline]
+fn remaining_ff_window(i_min_ff: f32, i_max_ff: f32, i_fb_a: f32, ema_fb_a: f32) -> (f32, f32) {
+    let rem_pos = (i_max_ff - i_fb_a).min(i_max_ff - ema_fb_a).max(0.0);
+    let rem_neg = (i_min_ff - i_fb_a).max(i_min_ff - ema_fb_a).min(0.0);
+    (rem_neg, rem_pos)
+}
+
 fn fit_feedforward_budget(
     (load_scaled, hit_scaled): (f32, f32),
     i_fb_granted_motor: f32,
@@ -636,24 +643,18 @@ fn fit_feedforward_budget(
     i_min_ff: f32,
     i_max_ff: f32,
 ) -> f32 {
-    let rem_pos = (i_max_ff - i_fb_granted_motor)
-        .min(i_max_ff - ema_fb)
-        .max(0.0);
-    let rem_neg = (i_min_ff - i_fb_granted_motor)
-        .max(i_min_ff - ema_fb)
-        .min(0.0);
+    let (rem_neg, rem_pos) = remaining_ff_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
     let load_fit = clamp_finite(load_scaled, rem_neg, rem_pos);
-    let rem_pos_after_load = (i_max_ff - (i_fb_granted_motor + load_fit))
-        .min(i_max_ff - (ema_fb + load_fit))
-        .max(0.0);
-    let rem_neg_after_load = (i_min_ff - (i_fb_granted_motor + load_fit))
-        .max(i_min_ff - (ema_fb + load_fit))
-        .min(0.0);
+    let (rem_neg_after_load, rem_pos_after_load) = remaining_ff_window(
+        i_min_ff,
+        i_max_ff,
+        i_fb_granted_motor + load_fit,
+        ema_fb + load_fit,
+    );
     let hit_fit = clamp_finite(hit_scaled, rem_neg_after_load, rem_pos_after_load);
     load_fit + hit_fit
 }
 
-#[inline]
 fn ff_direction_blocked(bounds: &PrecomputedMotorBounds, ff_a: f32, elec_dir_sign: f32) -> bool {
     if ff_a == 0.0 {
         return false;
@@ -671,7 +672,6 @@ pub fn clamp_post_ema_motor_current(current_a: f32, bounds: &AllocatorOutput) ->
     clamp_finite(current_a, bounds.i_min_motor_a, bounds.i_max_motor_a)
 }
 
-#[inline]
 fn clamp_finite(val: f32, lo: f32, hi: f32) -> f32 {
     if val.is_finite() && lo.is_finite() && hi.is_finite() && lo <= hi {
         val.clamp(lo, hi)
@@ -684,14 +684,9 @@ fn clamp_finite(val: f32, lo: f32, hi: f32) -> f32 {
 
 #[inline]
 fn smooth_alpha_window(x: f32, low: f32, high: f32) -> f32 {
-    if !x.is_finite() || !low.is_finite() || !high.is_finite() || high <= low {
-        return 1.0;
-    }
-    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::trail::smoothstep_window(x, low, high)
 }
 
-#[inline]
 fn directional_headroom(used_pos: f32, limit_pos: f32) -> f32 {
     if !limit_pos.is_finite() || limit_pos <= 1.0e-3 {
         return 0.0;
@@ -758,11 +753,10 @@ fn compute_advisory_hv_ff_headroom(
     } else {
         config.r_pack_default_ohm
     };
-    let v_oc = if hw.v_oc_est_v.is_finite() && hw.v_oc_est_v > 1.0 {
-        hw.v_oc_est_v
-    } else {
-        v_bus
-    };
+    let v_oc = hw
+        .v_oc_est_v
+        .filter(|&v| v.is_finite() && v > 1.0)
+        .unwrap_or(v_bus);
     let hv_ceil = hw.v_hv_start_v - config.hv_margin_v.max(0.0);
     let margin_v = hv_ceil - v_oc;
     let hv_amps = if margin_v <= 0.0 {
@@ -778,18 +772,7 @@ fn compute_advisory_hv_ff_headroom(
     (hv_amps, norm_h)
 }
 
-fn compute_signed_motor_bounds(
-    config: &TrailConfigV1,
-    hw: &HardwareHeadroomInput,
-    v_board_m_s: f32,
-    mode: FloatOutBoyMode,
-) -> PrecomputedMotorBounds {
-    let mode_cap = match mode {
-        FloatOutBoyMode::HandTest => HANDTEST_CAP_A,
-        FloatOutBoyMode::Flywheel => FLYWHEEL_CAP_A,
-        FloatOutBoyMode::Normal => f32::INFINITY,
-    };
-
+fn thermal_motor_current_caps(hw: &HardwareHeadroomInput) -> (f32, f32, f32) {
     let t_fet = thermal_scale(
         hw.mosfet_temp_c,
         hw.mosfet_temp_start_c,
@@ -826,6 +809,23 @@ fn compute_signed_motor_bounds(
         .min(l_max * t_fet_accel)
         .min(l_max * t_mot_accel);
     let l_min_th = l_min.min(maxc);
+    (h_temp, l_max_th, l_min_th)
+}
+
+fn compute_signed_motor_bounds(
+    config: &TrailConfigV1,
+    hw: &HardwareHeadroomInput,
+    v_board_m_s: f32,
+    mode: FloatOutBoyMode,
+) -> PrecomputedMotorBounds {
+    let mode_cap = match mode {
+        FloatOutBoyMode::HandTest => HANDTEST_CAP_A,
+        FloatOutBoyMode::Flywheel => FLYWHEEL_CAP_A,
+        FloatOutBoyMode::Normal => f32::INFINITY,
+    };
+
+    let (h_temp, l_max_th, l_min_th) = thermal_motor_current_caps(hw);
+    let l_max = hw.motor_current_max_a.abs();
 
     let v_bus = if hw.v_bus_v.is_finite() && hw.v_bus_v > 1.0 {
         hw.v_bus_v
@@ -852,7 +852,13 @@ fn compute_signed_motor_bounds(
     );
     let fwd_blend = v_blend.max(elec_blend);
     let req_brake_mag = l_max_th + fwd_blend * (l_min_th - l_max_th);
-    let drive_core_cap = l_max_th.min(i_motor_batt_drive).min(mode_cap);
+    let extra_drive_cap = hw
+        .drive_cap_limit
+        .map_or(f32::INFINITY, crate::trail::DriveCapLimit::as_amps);
+    let drive_core_cap = l_max_th
+        .min(i_motor_batt_drive)
+        .min(mode_cap)
+        .min(extra_drive_cap);
     let brake_core_cap = req_brake_mag.min(i_motor_batt_regen).min(mode_cap);
 
     // Advisory HV regen headroom gates optional FF only, using matched-lag `v_oc_est`.
@@ -919,12 +925,7 @@ fn compute_batt_to_motor_caps(
     let motor_drive = if p_drive_net <= 0.0 {
         0.0
     } else {
-        let denom = b_mag + vescpkg_rs::sqrt(disc_drive);
-        if denom > 1.0e-5 {
-            2.0 * p_drive_net / denom
-        } else {
-            f32::INFINITY
-        }
+        solve_quad_power_cap(b_mag, disc_drive, p_drive_net)
     };
 
     // Match stock VESC `lo_in_current_min / mod_q` (`mcpwm_foc.c:3644-3649`): do not credit I_d copper loss on regen.
@@ -936,12 +937,7 @@ fn compute_batt_to_motor_caps(
         // Copper loss exceeds back-EMF regen below motor limit; battery regen cap is not binding.
         f32::INFINITY
     } else {
-        let denom = b_mag + vescpkg_rs::sqrt(disc_regen);
-        if denom > 1.0e-5 {
-            2.0 * p_regen_allow / denom
-        } else {
-            f32::INFINITY
-        }
+        solve_quad_power_cap(b_mag, disc_regen, p_regen_allow)
     };
     // At standstill and micro-creep where back-EMF crossover current `b_mag / a_quad` is tiny,
     // stator copper losses exceed back-EMF generation across balancing torques; fade smoothly to
@@ -963,6 +959,15 @@ fn compute_batt_to_motor_caps(
     let motor_regen = motor_regen_blended.min(i_brake_discharge_cap);
 
     (motor_drive, motor_regen)
+}
+
+fn solve_quad_power_cap(b_mag: f32, disc: f32, power_w: f32) -> f32 {
+    let denom = b_mag + vescpkg_rs::sqrt(disc);
+    if denom > 1.0e-5 {
+        2.0 * power_w / denom
+    } else {
+        f32::INFINITY
+    }
 }
 
 fn accel_thermal_scale(temp_c: f32, start_c: f32, end_c: f32, accel_dec: f32) -> f32 {
@@ -1250,7 +1255,7 @@ mod tests {
                     confidence: 1.0,
                     k_a_m_s2_per_a: 0.1,
                     ff_derate: 0.0,
-                    bounds: PrecomputedMotorBounds {
+                    bounds: &PrecomputedMotorBounds {
                         i_min_motor_a: -20.0,
                         i_max_motor_a: 20.0,
                         i_min_ff_a: -20.0,
@@ -1281,7 +1286,7 @@ mod tests {
                 confidence: 1.0,
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                bounds: PrecomputedMotorBounds {
+                bounds: &PrecomputedMotorBounds {
                     i_min_motor_a: -20.0,
                     i_max_motor_a: 20.0,
                     i_min_ff_a: -10.0,
@@ -1310,7 +1315,7 @@ mod tests {
                 confidence: 1.0,
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                bounds: PrecomputedMotorBounds::default(),
+                bounds: &PrecomputedMotorBounds::default(),
             },
         );
         assert_f32_eq!(reversed.i_ff_granted_a, 0.0);
@@ -1631,7 +1636,7 @@ mod tests {
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
                     v_bus_v: 72.0,
-                    v_oc_est_v: 0.0,
+                    v_oc_est_v: None,
                     v_hv_start_v: 84.0,
                     ..HardwareHeadroomInput::default()
                 },
@@ -1652,7 +1657,7 @@ mod tests {
                     ff_derate: 0.0,
                     hw: HardwareHeadroomInput {
                         v_bus_v: 85.0,
-                        v_oc_est_v: 72.0,
+                        v_oc_est_v: Some(72.0),
                         v_hv_start_v: 84.0,
                         ..HardwareHeadroomInput::default()
                     },
@@ -1672,7 +1677,7 @@ mod tests {
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
                     v_bus_v: 85.0,
-                    v_oc_est_v: 0.0,
+                    v_oc_est_v: None,
                     v_hv_start_v: 84.0,
                     ..HardwareHeadroomInput::default()
                 },
@@ -1760,7 +1765,7 @@ mod tests {
                 confidence: 1.0,
                 k_a_m_s2_per_a: 0.1,
                 ff_derate: 0.0,
-                bounds: PrecomputedMotorBounds {
+                bounds: &PrecomputedMotorBounds {
                     forward_electrical_polarity: true,
                     i_min_motor_a: -10.0,
                     i_max_motor_a: 10.0,
@@ -1802,5 +1807,46 @@ mod tests {
             FloatOutBoyMode::Normal,
         );
         assert_f32_eq!(rock_spin.i_min_motor_a, -25.0);
+    }
+
+    #[test]
+    fn drive_cap_limit_constrains_drive_without_clipping_braking_torque() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let fwd_capped = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                omega_e_rad_s: 150.0,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                battery_drive_max_a: 45.0,
+                battery_regen_max_a: 35.0,
+                drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
+                ..HardwareHeadroomInput::default()
+            },
+            3.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(fwd_capped.i_max_motor_a, 15.0);
+        assert_f32_eq!(fwd_capped.i_min_motor_a, -60.0);
+        assert!(fwd_capped.i_max_ff_a <= 15.0);
+
+        let rev_capped = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput {
+                v_bus_v: 72.0,
+                omega_e_rad_s: -150.0,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 60.0,
+                battery_drive_max_a: 45.0,
+                battery_regen_max_a: 35.0,
+                drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
+                ..HardwareHeadroomInput::default()
+            },
+            -3.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(rev_capped.i_min_motor_a, -15.0);
+        assert_f32_eq!(rev_capped.i_max_motor_a, 60.0);
     }
 }

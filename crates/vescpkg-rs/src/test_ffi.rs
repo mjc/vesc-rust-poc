@@ -185,6 +185,7 @@ static CONFIG_FLOAT_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CONFIG_STORE_OK: AtomicBool = AtomicBool::new(true);
 static CONFIG_STORE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static INPUT_CURRENT: AtomicU32 = AtomicU32::new(0);
+static INPUT_CURRENT_UNFILTERED: AtomicU32 = AtomicU32::new(0);
 static DUTY_CYCLE: AtomicU32 = AtomicU32::new(0);
 static FOC_ID_CURRENT: AtomicU32 = AtomicU32::new(0);
 static HAS_FOC_ID_CURRENT: AtomicBool = AtomicBool::new(false);
@@ -241,6 +242,7 @@ static IMU_ROLL: AtomicU32 = AtomicU32::new(0);
 static IMU_PITCH: AtomicU32 = AtomicU32::new(0);
 static IMU_YAW: AtomicU32 = AtomicU32::new(0);
 static IMU_GYRO: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static IMU_ACCEL: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static IMU_QUATERNION: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static IMU_CALIBRATION_VALID: AtomicBool = AtomicBool::new(true);
 static FLAT_BUFFER: [u8; 256] = [0; 256];
@@ -445,6 +447,7 @@ fn reset_motor_state() {
     CONFIG_STORE_OK.store(true, Ordering::Relaxed);
     CONFIG_STORE_COUNT.store(0, Ordering::Relaxed);
     INPUT_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
+    INPUT_CURRENT_UNFILTERED.store(8.0_f32.to_bits(), Ordering::Relaxed);
     DUTY_CYCLE.store(0.0_f32.to_bits(), Ordering::Relaxed);
     FOC_ID_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
     HAS_FOC_ID_CURRENT.store(false, Ordering::Relaxed);
@@ -505,6 +508,9 @@ fn reset_imu_and_threads() {
     store(&IMU_YAW, 0.0);
     for axis in &IMU_GYRO {
         store(axis, 0.0);
+    }
+    for (value, axis) in [1.0, 2.0, 3.0].into_iter().zip(&IMU_ACCEL) {
+        store(axis, value);
     }
     for (value, component) in [1.0, 0.0, 0.0, 0.0].into_iter().zip(&IMU_QUATERNION) {
         store(component, value);
@@ -1306,6 +1312,10 @@ pub(crate) fn set_directional_motor_current(current: DirectionalMotorCurrent) {
     store(&DIRECTIONAL_MOTOR_CURRENT, current.current().as_amps());
 }
 
+pub(crate) fn set_battery_current_unfiltered(current: InputCurrent) {
+    store(&INPUT_CURRENT_UNFILTERED, current.current().as_amps());
+}
+
 pub(crate) fn set_distance_abs(distance: TripDistance) {
     store(&DISTANCE_ABS, distance.distance().as_meters());
 }
@@ -1620,6 +1630,20 @@ pub(crate) fn set_imu_angular_rate(rate: ImuAngularRate) {
         .for_each(|(axis, slot)| store(slot, axis.as_degrees_per_second()));
 }
 
+pub(crate) fn set_imu_acceleration(accel: crate::ImuAcceleration) {
+    let values = accel.map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    values
+        .into_iter()
+        .zip(&IMU_ACCEL)
+        .for_each(|(axis, slot)| store(slot, axis));
+}
+
 pub(crate) fn set_imu_orientation(orientation: ImuOrientation) {
     let quaternion = orientation.quaternion();
     [
@@ -1821,7 +1845,7 @@ pub unsafe fn mc_get_tot_current_directional() -> f32 {
 }
 
 pub unsafe fn mc_get_tot_current_in() -> f32 {
-    8.0
+    load(&INPUT_CURRENT_UNFILTERED)
 }
 
 pub unsafe fn mc_stat_power_avg() -> f32 {
@@ -2468,7 +2492,10 @@ pub unsafe fn imu_set_yaw(yaw_degrees: f32) {
 pub unsafe fn imu_get_accel(values: *mut f32) {
     // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
-        *values = [1.0, 2.0, 3.0];
+        values
+            .iter_mut()
+            .zip(&IMU_ACCEL)
+            .for_each(|(value, axis)| *value = load(axis));
     }
 }
 

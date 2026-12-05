@@ -602,7 +602,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
             vescpkg_rs::Angle::ZERO,
         ),
     );
-    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+    state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         theta_load_active_deg: -1.8,
         setpoint_active_deg: -1.5,
         setpoint_shadow_deg: 0.3,
@@ -731,7 +731,7 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     cfg.mode = crate::trail::TrailMode::TrailFeel;
     state.trail_config = cfg;
     state.trail_active_config = cfg;
-    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+    state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         i_cmd_active_a: 5.0,
         setpoint_active_deg: 0.25,
         ..crate::trail::TrailControlCompensationSnapshot::default()

@@ -125,12 +125,14 @@ impl TrailBrakeState {
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: BrakeInput) -> BrakeOutput {
         if !input.mode_enabled
-            || !input.dt_s.is_finite()
             || input.dt_s <= 0.0
-            || !input.held_dir.is_finite()
-            || !input.balance_pitch_deg.is_finite()
-            || !input.setpoint_brake_free_deg.is_finite()
-            || !input.i_fb_filtered_a.is_finite()
+            || !crate::trail::all_finite(&[
+                input.dt_s,
+                input.held_dir,
+                input.balance_pitch_deg,
+                input.setpoint_brake_free_deg,
+                input.i_fb_filtered_a,
+            ])
         {
             self.reset();
             return BrakeOutput::default();
@@ -163,7 +165,7 @@ impl TrailBrakeState {
         } else {
             BRAKE_TAU_EXIT_S
         };
-        let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / tau);
+        let alpha = crate::trail::lpf_alpha(input.dt_s, tau);
         self.b_filt = (self.b_filt + alpha * (b_target - self.b_filt)).clamp(0.0, 1.0);
 
         let descent = (-dir * input.r_slow_m_s2).max(0.0);
@@ -186,7 +188,7 @@ impl TrailBrakeState {
             dir * input.s_v.clamp(0.0, 1.0)
                 * input.confidence.clamp(0.0, 1.0)
                 * theta_max
-                * smoothstep(self.b_filt)
+                * crate::trail::smoothstep_unit(self.b_filt)
                 * descent_modifier
         };
 
@@ -196,8 +198,9 @@ impl TrailBrakeState {
         } else {
             BRAKE_RATE_ENTER_DEG_PER_S
         };
-        self.theta_brake_deg = slew_step(self.theta_brake_deg, raw_target, max_rate, input.dt_s)
-            .clamp(-loop_cap_deg, loop_cap_deg);
+        self.theta_brake_deg =
+            crate::trail::slew_towards_rate(self.theta_brake_deg, raw_target, max_rate, input.dt_s)
+                .clamp(-loop_cap_deg, loop_cap_deg);
 
         BrakeOutput {
             brake_demand: self.b_filt,
@@ -242,23 +245,6 @@ impl TrailBrakeState {
                 }
             }
         }
-    }
-}
-
-#[inline]
-fn smoothstep(t: f32) -> f32 {
-    let u = t.clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
-}
-
-#[inline]
-fn slew_step(current: f32, target: f32, rate_deg_per_s: f32, dt_s: f32) -> f32 {
-    let delta = target - current;
-    let max_step = (rate_deg_per_s * dt_s).max(0.0);
-    if delta.abs() <= max_step {
-        target
-    } else {
-        current + max_step.copysign(delta)
     }
 }
 

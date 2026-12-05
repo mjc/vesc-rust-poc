@@ -37,6 +37,7 @@ pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) temp_accel_dec: f32,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,
+    pub(super) wheel_radius: Option<crate::trail::WheelRadius>,
     pub(super) foc_motor_r_ohm: f32,
     pub(super) foc_motor_l_h: f32,
     pub(super) foc_motor_flux_linkage_wb: f32,
@@ -50,6 +51,12 @@ pub(super) fn current_filter_frequency(configured: Frequency) -> Frequency {
     } else {
         configured
     }
+}
+
+pub(in crate::package) fn wheel_radius_from_firmware_diameter(
+    wheel_diameter: vescpkg_rs::prelude::Distance,
+) -> Option<crate::trail::WheelRadius> {
+    crate::trail::WheelRadius::try_new(wheel_diameter.as_meters() * 0.5)
 }
 
 pub(in crate::package) fn snapshot_motor_config(
@@ -80,6 +87,7 @@ pub(in crate::package) fn snapshot_motor_config(
                 settings.motor_pole_count().ok(),
             ),
         ),
+        wheel_radius: wheel_radius_from_firmware_diameter(settings.wheel_diameter()),
         foc_motor_r_ohm: settings.foc_motor_resistance().as_ohms(),
         foc_motor_l_h: settings.foc_motor_inductance().as_henries(),
         foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().as_webers(),

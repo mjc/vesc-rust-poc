@@ -115,30 +115,20 @@ impl TrailShadowAhrs {
             self.reset();
             return ShadowAhrsOutput::default();
         }
-        let accel_finite = input.sample.acceleration().map_axes(|x, y, z| {
-            x.acceleration().as_g().is_finite()
-                && y.acceleration().as_g().is_finite()
-                && z.acceleration().as_g().is_finite()
+        let accel_ok = input.sample.acceleration().map_axes(|x, y, z| {
+            crate::trail::all_finite(&[
+                x.acceleration().as_g(),
+                y.acceleration().as_g(),
+                z.acceleration().as_g(),
+            ])
         });
-        let gyro_finite = input
-            .sample
-            .angular_rate()
-            .roll()
-            .as_radians_per_second()
-            .is_finite()
-            && input
-                .sample
-                .angular_rate()
-                .pitch()
-                .as_radians_per_second()
-                .is_finite()
-            && input
-                .sample
-                .angular_rate()
-                .yaw()
-                .as_radians_per_second()
-                .is_finite();
-        if !accel_finite || !gyro_finite {
+        let rate = input.sample.angular_rate();
+        let gyro_ok = crate::trail::all_finite(&[
+            rate.roll().as_radians_per_second(),
+            rate.pitch().as_radians_per_second(),
+            rate.yaw().as_radians_per_second(),
+        ]);
+        if !accel_ok || !gyro_ok {
             return ShadowAhrsOutput::default();
         }
         let (unaided, aided) = match &mut self.state {
@@ -205,14 +195,13 @@ fn prepare_aided_sample(aided: &AxisMahony, input: &ShadowAhrsInput) -> (bool, I
         input.sample.angular_rate().pitch().as_radians_per_second(),
         input.sample.angular_rate().yaw().as_radians_per_second(),
     ];
-    let omega_finite = omega_b.iter().all(|value| value.is_finite());
+    let omega_finite = crate::trail::all_finite(&omega_b)
+        && crate::trail::all_finite(&[input.v_board_m_s, input.a_meas_board_m_s2]);
 
     let aid_applied = input.observer_valid
         && !input.wheelslip
         && omega_finite
-        && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g)
-        && input.v_board_m_s.is_finite()
-        && input.a_meas_board_m_s2.is_finite();
+        && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g);
 
     if !aid_applied {
         return (false, input.sample);

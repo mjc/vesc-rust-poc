@@ -788,6 +788,11 @@ macro_rules! firmware_stateful_app_data_callback {
             unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
                 fn image_address() -> usize {
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_app_data_callback);
+                    $crate::__vescpkg_stack_audit_record!(
+                        $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                        0_u32,
+                        __vescpkg_app_data_callback
+                    );
                     __vescpkg_app_data_callback as *const () as usize
                 }
 
@@ -835,6 +840,11 @@ macro_rules! firmware_stateful_app_data_callback {
         // inside this package image.
         unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
             fn image_address() -> usize {
+                $crate::__vescpkg_stack_audit_record!(
+                    $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                    0_u32,
+                    $name
+                );
                 $name as *const () as usize
             }
 
@@ -1251,6 +1261,21 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_custom_config_get);
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_custom_config_set);
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_custom_config_xml);
+                    $crate::__vescpkg_stack_audit_record!(
+                        $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                        0_u32,
+                        __vescpkg_custom_config_get
+                    );
+                    $crate::__vescpkg_stack_audit_record!(
+                        $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                        0_u32,
+                        __vescpkg_custom_config_set
+                    );
+                    $crate::__vescpkg_stack_audit_record!(
+                        $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                        0_u32,
+                        __vescpkg_custom_config_xml
+                    );
                     (
                         __vescpkg_custom_config_get as *const () as usize,
                         __vescpkg_custom_config_set as *const () as usize,
@@ -1339,6 +1364,21 @@ macro_rules! firmware_stateful_custom_config_callbacks {
             }
 
             fn image_addresses() -> (usize, usize, usize) {
+                $crate::__vescpkg_stack_audit_record!(
+                    $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                    0_u32,
+                    $get_name
+                );
+                $crate::__vescpkg_stack_audit_record!(
+                    $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                    0_u32,
+                    $set_name
+                );
+                $crate::__vescpkg_stack_audit_record!(
+                    $crate::__macro_support::__STACK_AUDIT_PACKET_CALLBACK,
+                    0_u32,
+                    $xml_name
+                );
                 (
                     $get_name as *const () as usize,
                     $set_name as *const () as usize,
