@@ -95,8 +95,22 @@ pub fn store_persisted_trail_config(effects: &FirmwareEffects, config: &TrailCon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FloatOutBoyConfigImage;
     use crate::trail::TrailMode;
+    use vesc_protocol::trail::LegacyTrailMigrationInput;
     use vescpkg_rs::{CustomEepromAddress, EepromWord, PersistedLoadOutcome};
+
+    fn migrate_trail_config_from_legacy_image(image: &FloatOutBoyConfigImage) -> TrailConfigV1 {
+        let balance = image.balance();
+        TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
+            atr_strength_up: balance.atr_strength_up().value(),
+            atr_strength_down: balance.atr_strength_down().value(),
+            atr_angle_limit_deg: balance.atr_angle_limit().as_degrees(),
+            torque_tilt_angle_limit_deg: balance.torque_tilt_angle_limit().as_degrees(),
+            brake_tilt_strength: balance.brake_tilt_strength().value(),
+            turn_tilt_strength: balance.turn_tilt_strength().value(),
+        })
+    }
 
     const LEGACY_EEPROM_LEN: usize = 320;
 
@@ -214,5 +228,14 @@ mod tests {
             trail_control_eligibility(reverse_stop),
             TrailControlEligibility::IneligibleReverseStop
         );
+    }
+
+    #[test]
+    fn migrate_from_legacy_image_produces_valid_fail_closed_defaults() {
+        let image = FloatOutBoyConfigImage::default();
+        let migrated = migrate_trail_config_from_legacy_image(&image);
+        assert_eq!(migrated.mode, TrailMode::Disabled);
+        assert!(!migrated.shadow_eval);
+        assert!(migrated.validate().is_ok());
     }
 }

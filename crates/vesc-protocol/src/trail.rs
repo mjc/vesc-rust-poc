@@ -488,6 +488,74 @@ impl TrailConfigV1 {
         config.validate()?;
         Ok(config)
     }
+
+    /// Conservatively map legacy ATR/TorqueTilt/BrakeTilt/TurnTilt settings onto a fail-closed
+    /// `TrailConfigV1` (`TrailMode::Disabled`, `shadow_eval = false`).
+    ///
+    /// All derived parameters are clamped strictly inside [`TrailConfigV1::validate`] bounds.
+    #[must_use]
+    pub fn migrate_from_legacy(legacy: LegacyTrailMigrationInput) -> Self {
+        let safe = |value: f32| if value.is_finite() { value } else { 0.0 };
+        let atr_up = safe(legacy.atr_strength_up).max(0.0);
+        let atr_down = safe(legacy.atr_strength_down).max(0.0);
+        let avg_atr = 0.5 * (atr_up + atr_down);
+        let load_gain_deg_per_m_s2 = if avg_atr > 0.0 {
+            (avg_atr * 0.85).clamp(0.2, 6.0)
+        } else {
+            Self::DEFAULT.load_gain_deg_per_m_s2
+        };
+
+        let atr_limit = safe(legacy.atr_angle_limit_deg).max(0.0);
+        let tq_limit = safe(legacy.torque_tilt_angle_limit_deg).max(0.0);
+        let max_legacy_limit = atr_limit.max(tq_limit);
+        let theta_load_max_deg = if max_legacy_limit > 0.0 {
+            max_legacy_limit.clamp(1.0, 12.0)
+        } else {
+            Self::DEFAULT.theta_load_max_deg
+        };
+
+        let brake_strength = safe(legacy.brake_tilt_strength).max(0.0);
+        let theta_brake_max_deg = if brake_strength > 0.0 {
+            (brake_strength * 0.6).clamp(0.0, 5.0)
+        } else {
+            Self::DEFAULT.theta_brake_max_deg
+        };
+
+        let turn_strength = safe(legacy.turn_tilt_strength).max(0.0);
+        let turn_k_deg_per_g = if turn_strength > 0.0 {
+            (turn_strength * 0.8).clamp(0.5, 10.0)
+        } else {
+            Self::DEFAULT.turn_k_deg_per_g
+        };
+
+        Self {
+            mode: TrailMode::Disabled,
+            shadow_eval: false,
+            gains_enable: false,
+            load_gain_deg_per_m_s2,
+            theta_load_max_deg,
+            theta_brake_max_deg,
+            turn_k_deg_per_g,
+            ..Self::DEFAULT
+        }
+    }
+}
+
+/// Scalar subset of legacy Float Out Boy balance config mapped by [`TrailConfigV1::migrate_from_legacy`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LegacyTrailMigrationInput {
+    /// Legacy ATR uphill strength (`PidScale`).
+    pub atr_strength_up: f32,
+    /// Legacy ATR downhill strength (`PidScale`).
+    pub atr_strength_down: f32,
+    /// Legacy ATR maximum tilt angle in degrees.
+    pub atr_angle_limit_deg: f32,
+    /// Legacy Torque Tilt maximum tilt angle in degrees.
+    pub torque_tilt_angle_limit_deg: f32,
+    /// Legacy Brake Tilt strength (`PidScale`).
+    pub brake_tilt_strength: f32,
+    /// Legacy Turn Tilt strength (`PidScale`).
+    pub turn_tilt_strength: f32,
 }
 
 impl Default for TrailConfigV1 {
@@ -761,5 +829,39 @@ mod tests {
             decode_set_trail_config_response(&set_resp),
             Ok((TrailConfigAckStatus::AppliedAndPersisted, cfg))
         );
+    }
+
+    #[test]
+    fn migrate_from_legacy_maps_bounds_and_keeps_fail_closed_mode() {
+        let migrated = TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
+            atr_strength_up: 1.4,
+            atr_strength_down: 1.0,
+            atr_angle_limit_deg: 6.5,
+            torque_tilt_angle_limit_deg: 4.0,
+            brake_tilt_strength: 2.0,
+            turn_tilt_strength: 5.0,
+        });
+        assert_eq!(migrated.mode, TrailMode::Disabled);
+        assert!(!migrated.shadow_eval);
+        assert!(!migrated.gains_enable);
+        assert!(migrated.validate().is_ok());
+        assert!((migrated.load_gain_deg_per_m_s2 - 1.02).abs() < 1e-4);
+        assert!((migrated.theta_load_max_deg - 6.5).abs() < 1e-4);
+        assert!((migrated.theta_brake_max_deg - 1.2).abs() < 1e-4);
+        assert!((migrated.turn_k_deg_per_g - 4.0).abs() < 1e-4);
+
+        // Extreme or non-finite legacy inputs clamp cleanly to validated bounds.
+        let extreme = TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
+            atr_strength_up: 100.0,
+            atr_strength_down: f32::NAN,
+            atr_angle_limit_deg: 45.0,
+            torque_tilt_angle_limit_deg: 0.0,
+            brake_tilt_strength: 50.0,
+            turn_tilt_strength: f32::INFINITY,
+        });
+        assert_eq!(extreme.mode, TrailMode::Disabled);
+        assert!(extreme.validate().is_ok());
+        assert!((extreme.theta_load_max_deg - 12.0).abs() < 1e-4);
+        assert!((extreme.theta_brake_max_deg - 5.0).abs() < 1e-4);
     }
 }
