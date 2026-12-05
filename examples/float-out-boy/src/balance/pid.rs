@@ -4,8 +4,15 @@ use crate::trail::GainScheduleOutput;
 use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{
     AngleRadians, AngularVelocity, ElectricalSpeed, MotorCurrent, MotorCurrentLimit, PidScale,
-    VescSeconds,
+    SampleRate, VescSeconds,
 };
+
+const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
+
+#[inline]
+fn compat_integral_tick_scale(elapsed: VescSeconds) -> PidScale {
+    PidScale::new(COMPAT_INTEGRAL_RATE.as_hertz() * elapsed.as_seconds())
+}
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
 /// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
@@ -119,7 +126,7 @@ impl LoopState {
         );
         let rate_damping = rate_damping.scaled_by(rate_scale.value());
 
-        let increment = (error * config.ki).scaled_by(PidScale::new(720.0 * elapsed.as_seconds()));
+        let increment = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
         let integral = self
             .pid
             .integral_torque
@@ -211,8 +218,7 @@ impl LoopState {
             if config.ki.as_amps_per_degree_per_tick() <= 0.0 {
                 (MotorTorque::ZERO, MotorTorque::ZERO, MotorTorque::ZERO)
             } else {
-                let inc_curr =
-                    (error * config.ki).scaled_by(PidScale::new(720.0 * elapsed.as_seconds()));
+                let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
                 let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT
                     .torque_from_motor_current(inc_curr)
                     .scaled_by(m_i);

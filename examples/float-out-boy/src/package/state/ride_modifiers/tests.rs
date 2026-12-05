@@ -15,11 +15,11 @@ fn input() -> RideModifierInput {
 }
 
 fn nominal_elapsed() -> VescSeconds {
-    VescSeconds::from_seconds(1.0 / LOOP_HERTZ_COMPAT)
+    LOOP_COMPAT_PERIOD
 }
 
 fn nominal_rate() -> SampleRate {
-    SampleRate::from_hertz(LOOP_HERTZ_COMPAT)
+    LOOP_COMPAT_RATE
 }
 
 fn compat_torque(current_amps: f32) -> MotorTorque {
