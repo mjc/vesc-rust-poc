@@ -1,3 +1,4 @@
+use crate::balance::REFLOAT_COMPAT_LOOP_RATE;
 use crate::config::FloatOutBoyConfigImage;
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
@@ -10,16 +11,6 @@ use vescpkg_rs::{
     SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
 };
 
-const LOOP_COMPAT_RATE: SampleRate = SampleRate::from_hertz(720.0);
-const LOOP_COMPAT_PERIOD: VescSeconds = VescSeconds::from_seconds(1.0 / 720.0);
-const MOTOR_DIR_ERPM_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(250.0);
-const MOTOR_DIR_TORQUE_THRESHOLD: MotorTorque = MotorTorque::from_newton_meters(18.0);
-const TURN_TILT_DAMPER_ERPM_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(2_000.0);
-const ATR_HIGH_SPEED_ERPM_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(3_000.0);
-const ATR_TORQUE_SLOPE_THRESHOLD: MotorTorque = MotorTorque::from_newton_meters(15.0);
-const ATR_BASE_CURRENT: Current = Current::from_amps(8.0);
-const BRAKE_MIN_ERPM: Rpm = Rpm::from_revolutions_per_minute(2_000.0);
-const BRAKE_DOWNHILL_ERPM: Rpm = Rpm::from_revolutions_per_minute(1_000.0);
 const TURN_TILT_YAW_CUTOFF: Frequency = Frequency::from_hertz(25.0);
 const TURN_TILT_YAW_RATE_LIMIT: AngularVelocity = AngularVelocity::from_degrees_per_second(72.0);
 const TURN_TILT_YAW_RATE_THRESHOLD: AngularVelocity =
@@ -28,7 +19,7 @@ const TURN_TILT_YAW_RATE_THRESHOLD: AngularVelocity =
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct AtrState {
     angle: SmoothSetpoint,
-    accel_diff: f32,
+    accel_diff: Rpm,
     speed_boost: f32,
     transition_target: AngleDegrees,
     transition_boost: SmoothSetpointMultiplier,
@@ -53,13 +44,11 @@ fn atr_transition_multiplier(
     transition_target: AngleDegrees,
     configured: PidScale,
 ) -> SmoothSetpointMultiplier {
-    let degrees_diff =
-        ((setpoint - transition_target).abs() - AngleDegrees::from_degrees(1.0)).as_degrees();
-    let opposite_sign = !setpoint.is_zero()
-        && !transition_target.is_zero()
-        && !setpoint.has_same_sign(transition_target);
-    let factor = if opposite_sign && degrees_diff > 0.0 {
-        1.0 + degrees_diff.min(1.0) * (configured.value() - 1.0)
+    let opposite_signs = (setpoint.is_positive() && transition_target.is_negative())
+        || (setpoint.is_negative() && transition_target.is_positive());
+    let excess = (setpoint - transition_target).abs() - AngleDegrees::from_degrees(1.0);
+    let factor = if opposite_signs && excess.is_positive() {
+        1.0 + excess.min(AngleDegrees::from_degrees(1.0)).as_degrees() * (configured.value() - 1.0)
     } else {
         1.0
     };
@@ -67,15 +56,23 @@ fn atr_transition_multiplier(
 }
 
 fn motor_direction(erpm: Rpm, torque: MotorTorque) -> SmoothSetpointDirection {
-    if erpm.abs() > MOTOR_DIR_ERPM_THRESHOLD || torque < MOTOR_DIR_TORQUE_THRESHOLD {
+    if erpm.abs() > Rpm::from_revolutions_per_minute(250.0)
+        || torque < MotorTorque::from_newton_meters(18.0)
+    {
         SmoothSetpointDirection::from_erpm(erpm)
     } else {
         SmoothSetpointDirection::from_forward(!torque.is_negative())
     }
 }
 
-fn clamp_angle(value: AngleDegrees, min: AngleDegrees, max: AngleDegrees) -> AngleDegrees {
-    value.max(min).min(max)
+fn clamp<T: PartialOrd>(value: T, min: T, max: T) -> T {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
 }
 
 fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> AngleDegrees {
@@ -87,9 +84,11 @@ fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> AngleDegrees {
     } else {
         Rpm::from_revolutions_per_minute((variable_max.as_degrees() / variable_rate).abs())
     };
-    let variable_erpm = (abs_erpm - config.tiltback_variable_erpm().rpm())
-        .max(Rpm::ZERO)
-        .min(variable_max_erpm);
+    let variable_erpm = clamp(
+        abs_erpm - config.tiltback_variable_erpm().rpm(),
+        Rpm::ZERO,
+        variable_max_erpm,
+    );
     let mut target =
         AngleDegrees::from_degrees(variable_rate * variable_erpm.as_revolutions_per_minute())
             * erpm.signum();
@@ -105,49 +104,46 @@ fn torque_target(
     braking: bool,
 ) -> AngleDegrees {
     let configured_strength = if braking {
-        config.torque_tilt_regen_strength().value()
+        config.torque_tilt_regen_strength()
     } else {
-        config.torque_tilt_strength().value()
+        config.torque_tilt_strength()
     };
-    let strength = configured_strength / REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
+    let strength =
+        configured_strength.value() / REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
     let start_torque = REFLOAT_COMPAT_TORQUE_CONSTANT
-        .torque_from_current(config.torque_tilt_start_current().current());
-    let diff = torque.abs().minus(start_torque);
-    let excess = if diff.is_positive() {
-        diff
-    } else {
-        MotorTorque::ZERO
-    };
-    AngleDegrees::from_degrees(excess.as_newton_meters() * strength)
-        .min(config.torque_tilt_angle_limit())
+        .torque_from_motor_current(config.torque_tilt_start_current());
+    let excess_torque_nm = torque.abs().minus(start_torque).as_newton_meters().max(0.0);
+    AngleDegrees::from_degrees(excess_torque_nm * strength).min(config.torque_tilt_angle_limit())
         * torque.signum()
 }
 
-fn atr_expected_acceleration(torque: MotorTorque, erpm: Rpm, configured_ratio: PidScale) -> f32 {
+fn atr_expected_acceleration(torque: MotorTorque, erpm: Rpm, configured_ratio: PidScale) -> Rpm {
+    let torque_knee = MotorTorque::from_newton_meters(15.0);
     let abs_torque = torque.abs();
     let compatibility_constant = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
-    let torque_offset = REFLOAT_COMPAT_TORQUE_CONSTANT
-        .torque_from_current(ATR_BASE_CURRENT)
-        .scaled_by(erpm.signum());
+    let torque_offset = REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_current(Current::from_amps(8.0));
     let factor = configured_ratio.value() * compatibility_constant;
-    if abs_torque < ATR_TORQUE_SLOPE_THRESHOLD {
-        torque.minus(torque_offset).as_newton_meters() / factor
+    let delta = if abs_torque < torque_knee {
+        torque
+            .minus(torque_offset.scaled_by(erpm.signum()))
+            .as_newton_meters()
+            / factor
     } else {
         let sign = torque.signum();
-        let knee = ATR_TORQUE_SLOPE_THRESHOLD.scaled_by(sign);
-        knee.minus(torque_offset).as_newton_meters() / factor
-            + sign
-                * abs_torque
-                    .minus(ATR_TORQUE_SLOPE_THRESHOLD)
-                    .as_newton_meters()
-                / (factor * 1.3)
-    }
+        torque_knee
+            .scaled_by(sign)
+            .minus(torque_offset.scaled_by(erpm.signum()))
+            .as_newton_meters()
+            / factor
+            + sign * abs_torque.minus(torque_knee).as_newton_meters() / (factor * 1.3)
+    };
+    Rpm::from_revolutions_per_minute(delta)
 }
 
 fn turn_target(
     state: &TurnTiltState,
     config: crate::config::FloatOutBoyBalanceConfig<'_>,
-    strength: f32,
+    strength: PidScale,
     erpm: Rpm,
 ) -> AngleDegrees {
     let abs_erpm = erpm.abs();
@@ -157,25 +153,27 @@ fn turn_target(
     {
         return AngleDegrees::ZERO;
     }
-    let mut target = vescpkg_rs::angle_step(state.yaw.rate().abs(), LOOP_COMPAT_PERIOD) * strength;
+    let mut target = AngleDegrees::from_degrees(
+        state.yaw.rate().abs().as_degrees_per_second() / REFLOAT_COMPAT_LOOP_RATE.as_hertz()
+            * strength.value(),
+    );
     let boost_pct = f32::from(config.turn_tilt_erpm_boost()) / 100.0;
     let boost_end = config.turn_tilt_erpm_boost_end();
     let boost = if abs_erpm < boost_end {
-        1.0 + (abs_erpm / boost_end) * boost_pct
+        1.0 + (abs_erpm * boost_pct / boost_end)
     } else {
         1.0 + boost_pct
     };
     target = target * boost;
-    let damper = if abs_erpm < TURN_TILT_DAMPER_ERPM_THRESHOLD {
+    let damper = if abs_erpm < Rpm::from_revolutions_per_minute(2_000.0) {
         0.5
     } else {
         1.0
     };
     target = target
-        * (1.0 + damper * (state.yaw.aggregate().abs() / config.turn_tilt_yaw_aggregate()))
-            .min(2.0);
+        * (1.0 + state.yaw.aggregate().abs() * damper / config.turn_tilt_yaw_aggregate()).min(2.0);
     let limit = config.turn_tilt_angle_limit().abs();
-    clamp_angle(target, -limit, limit) * erpm.signum()
+    clamp(target, -limit, limit) * erpm.signum()
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -213,6 +211,10 @@ impl ModifierMotorState {
             direction: motor_direction(input.motor_erpm, input.filtered_torque),
             braking: input.motor_current.is_negative(),
         }
+    }
+
+    fn abs_erpm(self) -> Rpm {
+        self.erpm.abs()
     }
 }
 
@@ -401,43 +403,42 @@ impl RideModifierState {
         };
         let expected = atr_expected_acceleration(input.filtered_torque, motor.erpm, ratio);
         let forward = motor.direction.is_forward();
-        let measured = (input.acceleration.as_revolutions_per_minute()
-            / LOOP_COMPAT_RATE.as_hertz())
-        .clamp(-5.0, 5.0);
+        let measured = clamp(
+            input.acceleration / REFLOAT_COMPAT_LOOP_RATE.as_hertz(),
+            Rpm::from_revolutions_per_minute(-5.0),
+            Rpm::from_revolutions_per_minute(5.0),
+        );
         let new_diff = expected - measured;
-        let abs_erpm = motor.erpm.abs();
-        let cutoff_hertz = if abs_erpm > TURN_TILT_DAMPER_ERPM_THRESHOLD {
-            1.0
-        } else if abs_erpm > BRAKE_DOWNHILL_ERPM {
-            6.0
-        } else if abs_erpm > MOTOR_DIR_ERPM_THRESHOLD {
-            10.0
+        let abs_erpm = motor.abs_erpm();
+        let cutoff = if abs_erpm > Rpm::from_revolutions_per_minute(2_000.0) {
+            Frequency::from_hertz(1.0)
+        } else if abs_erpm > Rpm::from_revolutions_per_minute(1_000.0) {
+            Frequency::from_hertz(6.0)
+        } else if abs_erpm > Rpm::from_revolutions_per_minute(250.0) {
+            Frequency::from_hertz(10.0)
         } else {
-            0.0
+            Frequency::ZERO
         };
-        let accept = vescpkg_rs::ema_alpha(Frequency::from_hertz(cutoff_hertz), update_rate);
+        let accept = vescpkg_rs::ema_alpha(cutoff, update_rate);
         self.atr.accel_diff = if accept == 0.0 {
-            0.0
+            Rpm::ZERO
         } else {
             self.atr.accel_diff * (1.0 - accept) + new_diff * accept
         };
-        let mut strength = if forward == (self.atr.accel_diff > 0.0) {
+        let mut strength = if forward == self.atr.accel_diff.is_positive() {
             config.atr_strength_up().value()
         } else {
             config.atr_strength_down().value()
         };
-        if abs_erpm > ATR_HIGH_SPEED_ERPM_THRESHOLD && !motor.braking {
+        let boost_start_erpm = Rpm::from_revolutions_per_minute(3_000.0);
+        if abs_erpm > boost_start_erpm && !motor.braking {
             let configured = config.atr_speed_boost().value();
             let divisor = if configured.abs() > 0.4 {
-                (configured.abs() - 0.4) * 5_000.0
-                    + ATR_HIGH_SPEED_ERPM_THRESHOLD.as_revolutions_per_minute()
+                Rpm::from_revolutions_per_minute((configured.abs() - 0.4) * 5_000.0 + 3_000.0)
             } else {
-                ATR_HIGH_SPEED_ERPM_THRESHOLD.as_revolutions_per_minute()
+                boost_start_erpm
             };
-            self.atr.speed_boost =
-                ((abs_erpm - ATR_HIGH_SPEED_ERPM_THRESHOLD).as_revolutions_per_minute() / divisor)
-                    .min(1.0)
-                    * configured;
+            self.atr.speed_boost = ((abs_erpm - boost_start_erpm) / divisor).min(1.0) * configured;
             strength += strength * self.atr.speed_boost;
         } else {
             self.atr.speed_boost = 0.0;
@@ -447,14 +448,15 @@ impl RideModifierState {
         } else {
             config.atr_threshold_up()
         };
-        let raw_target = AngleDegrees::from_degrees(strength * self.atr.accel_diff);
-        let target = if raw_target.abs() < threshold {
+        let target =
+            AngleDegrees::from_degrees(strength * self.atr.accel_diff.as_revolutions_per_minute());
+        let target = if target.abs() < threshold {
             AngleDegrees::ZERO
         } else {
-            raw_target - threshold * raw_target.signum()
+            target - threshold * target.signum()
         };
         let limit = config.atr_angle_limit().abs();
-        let target = clamp_angle(target, -limit, limit);
+        let target = clamp(target, -limit, limit);
         let transition_alpha = vescpkg_rs::ema_alpha(Frequency::from_hertz(6.0), update_rate);
         self.atr.transition_target = self.atr.transition_target.lerp(target, transition_alpha);
         self.atr.transition_boost = atr_transition_multiplier(
@@ -487,14 +489,17 @@ impl RideModifierState {
         let mut target = AngleDegrees::ZERO;
         if factor < 0.0
             && motor.braking
-            && motor.erpm.abs() > BRAKE_MIN_ERPM
-            && balance_offset.is_negative() != motor.erpm.is_negative()
+            && motor.abs_erpm() > Rpm::from_revolutions_per_minute(2_000.0)
+            && balance_offset.as_degrees().is_sign_negative() != motor.erpm.is_negative()
         {
             let mut downhill = 1.0;
-            if (input.motor_erpm > BRAKE_DOWNHILL_ERPM && self.atr.accel_diff < -1.0)
-                || (input.motor_erpm < -BRAKE_DOWNHILL_ERPM && self.atr.accel_diff > 1.0)
+            let min_downhill_accel_diff = Rpm::from_revolutions_per_minute(1.0);
+            if (input.motor_erpm > Rpm::from_revolutions_per_minute(1_000.0)
+                && self.atr.accel_diff < -min_downhill_accel_diff)
+                || (input.motor_erpm < Rpm::from_revolutions_per_minute(-1_000.0)
+                    && self.atr.accel_diff > min_downhill_accel_diff)
             {
-                downhill += self.atr.accel_diff.abs() / 2.0;
+                downhill += self.atr.accel_diff.abs().as_revolutions_per_minute() / 2.0;
             }
             if downhill <= 2.0 {
                 target = balance_offset / (factor * downhill);
@@ -514,8 +519,8 @@ impl RideModifierState {
         motor: ModifierMotorState,
         elapsed: VescSeconds,
     ) {
-        let strength = config.turn_tilt_strength().value();
-        if strength == 0.0 {
+        let strength = config.turn_tilt_strength();
+        if strength.value() == 0.0 {
             return;
         }
         // C map: turn target gates, boosts, direction, and ramp mirror
@@ -537,7 +542,7 @@ impl RideModifierState {
     ) {
         let winddown_time_constant = VescSeconds::from_seconds(0.2);
         let time_constant = config.turn_tilt_filter_time_constant();
-        let speed_time_constant = VescSeconds::from_seconds(time_constant.as_seconds() * 0.5);
+        let speed_time_constant = time_constant * 0.5;
         let turn_speed = AngularVelocity::from_degrees_per_second(20.0);
         self.turn.angle.configure(
             SmoothSetpointConfig::symmetric(
@@ -554,16 +559,13 @@ impl RideModifierState {
             .configure(config.torque_tilt_filter(winddown_time_constant), frequency);
         let filter = config.atr_filter(winddown_time_constant);
         self.atr.angle.configure(filter, frequency);
-        let off_speed = AngularVelocity::from_degrees_per_second(
-            filter.off_speed_up.as_degrees_per_second()
-                / config.brake_tilt_lingering().value().max(1.0),
-        );
+        let off_speed = filter.off_speed_up / config.brake_tilt_lingering().value().max(1.0);
         self.brake
             .configure(filter.with_off_speed(off_speed), frequency);
     }
 
     pub(super) const fn atr_accel_diff(self) -> f32 {
-        self.atr.accel_diff
+        self.atr.accel_diff.as_revolutions_per_minute()
     }
 
     pub(super) const fn atr_speed_boost(self) -> f32 {

@@ -773,6 +773,11 @@ impl FobLogSample {
     pub fn response(&self) -> &[u8] {
         &self.response
     }
+
+    #[cfg(test)]
+    pub(crate) const fn new_for_test(elapsed: Duration, response: Vec<u8>) -> Self {
+        Self { elapsed, response }
+    }
 }
 
 /// Bounded host-side Float Out Boy realtime capture.

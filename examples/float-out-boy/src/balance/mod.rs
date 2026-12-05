@@ -18,6 +18,10 @@ pub(crate) use step::TrailBalanceStepInput;
 /// Reusable axis-weighted Mahony state; Float Out Boy owns its gains and confidence policy.
 pub(crate) use vescpkg_rs::AxisMahony as BalanceFilter;
 
+/// Refloat compatibility loop rate used to translate per-second increments and rates.
+pub(crate) const REFLOAT_COMPAT_LOOP_RATE: vescpkg_rs::prelude::SampleRate =
+    vescpkg_rs::prelude::SampleRate::from_hertz(720.0);
+
 pub(crate) fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
     vescpkg_rs::ema_alpha_elapsed(
         vescpkg_rs::prelude::Frequency::from_hertz(cutoff_hertz),
