@@ -12,24 +12,18 @@ set -euo pipefail
 
 resolve_target_dir() {
   if [ -n "${CARGO_TARGET_DIR-}" ]; then
-    printf '%s\n' "$CARGO_TARGET_DIR"
+    RESOLVED_TARGET_DIR="$CARGO_TARGET_DIR"
     return
   fi
 
-  local -a cargo_cmd=()
-  read -r -a cargo_cmd <<< "${CARGO:-cargo}"
-  if [ "${#cargo_cmd[@]}" -eq 0 ]; then
-    printf 'fob-elf-audit: empty CARGO command\n' >&2
-    return 1
-  fi
-
-  local meta target_dir
-  if ! meta=$("${cargo_cmd[@]}" metadata --no-deps --format-version 1); then
+  local meta raw_target_dir
+  # Match cargo-vescpkg (Command::new("cargo")) so outer CARGO flags cannot diverge.
+  if ! meta=$(cargo metadata --no-deps --format-version 1); then
     printf 'fob-elf-audit: cargo metadata failed\n' >&2
     return 1
   fi
 
-  target_dir=$(printf '%s\n' "$meta" | LC_ALL=C awk '
+  raw_target_dir=$(printf '%s\n' "$meta" | LC_ALL=C awk '
     function hex4(s,    i, ch, idx, val) {
       val = 0
       for (i = 1; i <= 4; i++) {
@@ -47,7 +41,7 @@ resolve_target_dir() {
       if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
       return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
     }
-    function read_json_string(src, pos,    n, out, c, esc, cp, lo, ch_u) {
+    function read_json_string(src, pos, decode,    n, out, c, esc, cp, lo, ch_u) {
       n = length(src)
       out = ""
       pos++
@@ -62,33 +56,36 @@ resolve_target_dir() {
           pos++
           if (pos > n) return 0
           esc = substr(src, pos, 1)
-          if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
-          else if (esc == "t") out = out "\t"
-          else if (esc == "n") out = out "\n"
-          else if (esc == "r") out = out "\r"
-          else if (esc == "b") out = out "\b"
-          else if (esc == "f") out = out "\f"
+          if (esc == "\"" || esc == "\\" || esc == "/") { if (decode) out = out esc }
+          else if (esc == "t") { if (decode) out = out "\t" }
+          else if (esc == "n") { if (decode) out = out "\n" }
+          else if (esc == "r") { if (decode) out = out "\r" }
+          else if (esc == "b") { if (decode) out = out "\b" }
+          else if (esc == "f") { if (decode) out = out "\f" }
           else if (esc == "u") {
             if (pos + 4 > n) return 0
             cp = hex4(substr(src, pos + 1, 4))
-            if (cp <= 0) return 0
+            if (cp < 0) return 0
             pos += 4
-            if (cp >= 55296 && cp <= 56319) {
-              if (pos + 6 > n || substr(src, pos + 1, 2) != "\\u") return 0
-              lo = hex4(substr(src, pos + 3, 4))
-              if (lo < 56320 || lo > 57343) return 0
-              pos += 6
-              cp = 65536 + ((cp - 55296) * 1024) + (lo - 56320)
-            } else if (cp >= 56320 && cp <= 57343) {
-              return 0
+            if (decode) {
+              if (cp == 0) return 0
+              if (cp >= 55296 && cp <= 56319) {
+                if (pos + 6 > n || substr(src, pos + 1, 2) != "\\u") return 0
+                lo = hex4(substr(src, pos + 3, 4))
+                if (lo < 56320 || lo > 57343) return 0
+                pos += 6
+                cp = 65536 + ((cp - 55296) * 1024) + (lo - 56320)
+              } else if (cp >= 56320 && cp <= 57343) {
+                return 0
+              }
+              ch_u = utf8_cp(cp)
+              if (ch_u == "") return 0
+              out = out ch_u
             }
-            ch_u = utf8_cp(cp)
-            if (ch_u == "") return 0
-            out = out ch_u
           } else {
             return 0
           }
-        } else {
+        } else if (decode) {
           out = out c
         }
         pos++
@@ -105,13 +102,13 @@ resolve_target_dir() {
         c = substr(doc, i, 1)
         if (c ~ /[[:space:]]/) continue
         if (c == "\"") {
-          if (!read_json_string(doc, i)) exit 1
+          if (!read_json_string(doc, i, depth == 1 && (expect_key || pending_target))) exit 1
           i = NEXT_POS
           if (depth == 1 && expect_key) {
             last_key = STR_VAL
             expect_key = 0
           } else if (depth == 1 && pending_target) {
-            print STR_VAL
+            printf "%s.", STR_VAL
             found = 1
             exit 0
           } else if (depth == 1) {
@@ -141,18 +138,18 @@ resolve_target_dir() {
     return 1
   }
 
-  if [ -z "$target_dir" ]; then
+  RESOLVED_TARGET_DIR="${raw_target_dir%.}"
+  if [ -z "$RESOLVED_TARGET_DIR" ]; then
     printf 'fob-elf-audit: empty cargo metadata target_directory\n' >&2
     return 1
   fi
-  printf '%s\n' "$target_dir"
 }
 
 if [ -n "${1-}" ]; then
   bin="$1"
 else
-  target_dir=$(resolve_target_dir)
-  bin="${target_dir}/thumbv7em-none-eabihf/release/vesc-example-float-out-boy"
+  resolve_target_dir
+  bin="${RESOLVED_TARGET_DIR}/thumbv7em-none-eabihf/release/vesc-example-float-out-boy"
 fi
 
 if [ ! -f "$bin" ]; then
