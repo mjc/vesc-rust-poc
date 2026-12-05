@@ -1468,7 +1468,9 @@ mod tests {
         assert!(meta.starts_with("# schema_version=1 firmware=6.5 "));
         let header = lines.next().expect("header line");
         assert_eq!(header, super::TRAIL_LOG_CSV_HEADER);
+        assert_eq!(header.split(',').count(), 32);
         let row = lines.next().expect("row line");
+        assert_eq!(row.split(',').count(), 32);
         assert!(row.starts_with(
             "20,20000,40,10,1,10,1,1,513,0x8000005f,0x80000001,0x8000007f,0x80000101,"
         ));

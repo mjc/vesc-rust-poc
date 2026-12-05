@@ -2,6 +2,8 @@
 
 pub mod config;
 pub mod observer;
+pub mod setpoint;
+pub mod shadow;
 pub mod telemetry;
 
 pub use config::{
@@ -9,6 +11,9 @@ pub use config::{
     trail_control_eligibility,
 };
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
+pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
+pub(crate) use shadow::ShadowEvalInput;
+pub use shadow::{ShadowEvalOutput, ShadowEvalState};
 pub use telemetry::{
     TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailTelemetryAccumulator,
 };

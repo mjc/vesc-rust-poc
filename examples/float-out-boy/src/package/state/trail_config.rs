@@ -310,7 +310,9 @@ mod tests {
                 )
                 .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
                     30.0,
-                )));
+                )))
+                .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+                .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
             firmware.set_imu_ready(true);
             firmware.set_imu_attitude(
                 if inverted {
@@ -463,5 +465,93 @@ mod tests {
         let second = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
         assert_eq!(second.interval_sample_count, 0);
         assert_eq!(second.latched_gate_mask, 0);
+    }
+
+    #[test]
+    fn s2_shadow_eval_is_strictly_isolated_in_observer_only_and_trail_feel_updates_setpoint() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::FloatOutBoyMode;
+        use vesc_protocol::trail_telemetry::TrailTelemetryV1;
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+
+        let run_scenario = |mode: TrailMode, shadow_eval: bool| {
+            let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+                .with_runtime_motor(
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                    VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                    TotalMotorCurrent::new(Current::from_amps(30.0)),
+                    InputCurrent::new(Current::from_amps(10.0)),
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+                )
+                .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                    30.0,
+                )))
+                .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+                .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+            firmware.set_imu_ready(true);
+            let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+            let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
+            state.refresh_motor_config_runtime_state(firmware.telemetry());
+            state.trail_config = TrailConfigV1 {
+                mode,
+                shadow_eval,
+                torque_constant_nm_per_a: 0.4,
+                load_gain_deg_per_m_s2: 1.5,
+                theta_load_max_deg: 4.0,
+                ..TrailConfigV1::DEFAULT
+            };
+            let mut ticks = 20_000_u32;
+            for _ in 0..150 {
+                ticks += 20;
+                let _ = tick_float_out_boy_main_thread_with(
+                    &mut state,
+                    firmware.telemetry(),
+                    firmware.imu(),
+                    firmware.motor(),
+                    adc,
+                    adc,
+                    TimestampTicks::from_ticks(ticks),
+                );
+            }
+            let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(ticks));
+            (
+                telemetry,
+                state.all_data_payloads().setpoints(),
+                state.balance_loop,
+            )
+        };
+
+        let (disabled_tel, disabled_sp, disabled_loop) = run_scenario(TrailMode::Disabled, false);
+        let (shadow_tel, shadow_sp, shadow_loop) = run_scenario(TrailMode::ObserverOnly, true);
+
+        // Active setpoints and balance_loop must remain bit-for-bit identical in ObserverOnly + Shadow!
+        assert_eq!(shadow_sp, disabled_sp);
+        assert_eq!(shadow_loop, disabled_loop);
+        assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
+        assert_f32_eq!(
+            shadow_tel.setpoint_active_deg,
+            disabled_tel.setpoint_active_deg
+        );
+        // Meanwhile shadow branch evaluated a positive uphill theta_load and nonzero shadow current delta!
+        assert!(shadow_tel.theta_load_shadow_deg > 0.5);
+        assert!(shadow_tel.setpoint_shadow_deg > shadow_tel.setpoint_active_deg + 0.5);
+        assert_f32_ne!(shadow_tel.i_cmd_shadow_a, shadow_tel.i_cmd_active_a);
+
+        // In active TrailFeel + Shadow, active setpoint rises by positive theta_load while shadow tracks baseline.
+        let (active_tel, active_sp, _) = run_scenario(TrailMode::TrailFeel, true);
+        assert!(active_tel.theta_load_active_deg > 0.5);
+        assert!(active_sp.board() > disabled_sp.board() + AngleDegrees::from_degrees(0.5));
+        assert_f32_eq!(active_tel.theta_load_shadow_deg, 0.0);
+        assert_f32_eq!(
+            active_tel.setpoint_shadow_deg,
+            disabled_tel.setpoint_active_deg
+        );
+        let _ = TrailTelemetryV1::RESPONSE_BYTES;
     }
 }
