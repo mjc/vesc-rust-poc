@@ -174,11 +174,11 @@ pub(in crate::package) fn prepare_all_data_query(
     // three-byte COMMAND_GET_ALLDATA packets at `third_party/float-out-boy/src/main.c:2212-2218`.
     let request = FloatOutBoyAllDataRequest::parse_payload(payload);
     match (request, telemetry.firmware_fault()) {
-        (None, _) | (Some(_), FirmwareFault::Unknown) => AllDataQueryPlan::Invalid,
-        (Some(_), FirmwareFault::Active(fault)) => AllDataQueryPlan::Fault(fault.wire_code()),
         // Preserve the fail-closed behavior for an ABI value this SDK
         // cannot safely represent in Float Out Boy's wire format.
-        (Some(request), _) => {
+        (None, _) | (Some(_), FirmwareFault::Unknown) => AllDataQueryPlan::Invalid,
+        (Some(_), FirmwareFault::Active(fault)) => AllDataQueryPlan::Fault(fault.wire_code()),
+        (Some(request), FirmwareFault::None) => {
             let mode = request.mode();
             AllDataQueryPlan::State(
                 request,
