@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Audit the release ARM Float Out Boy ELF for forbidden writable/unwind
-# sections and builtin, soft-float, 64-bit divmod, memmove, replaced libm
-# math, vtable, core::fmt, or unexpected panic/unwind symbols.
+# Audit the release ARM Float Out Boy ELF as an elf32-littlearm executable
+# with required loader sections, zero writable/unwind sections, and no
+# forbidden builtin, soft-float, 64-bit divmod, memmove, replaced libm math,
+# vtable, core::fmt, or unexpected panic/unwind symbols.
 #
 # core::panicking::panic_fmt is the single accepted abort sink; any other
 # panicking, unwind, or core::fmt symbol fails the check.
@@ -15,11 +16,53 @@ resolve_target_dir() {
     return
   fi
 
-  local meta target_dir=""
-  if meta=$("${CARGO:-cargo}" metadata --no-deps --format-version 1 2>/dev/null); then
-    target_dir=$(printf '%s' "$meta" | sed -nE 's/.*"target_directory":"([^"]+)".*/\1/p')
+  local meta target_dir
+  if ! meta=$("${CARGO:-cargo}" metadata --no-deps --format-version 1); then
+    printf 'fob-elf-audit: cargo metadata failed\n' >&2
+    return 1
   fi
-  printf '%s\n' "${target_dir:-target}"
+
+  target_dir=$(printf '%s\n' "$meta" | awk '
+    {
+      if (!match($0, /"target_directory"[[:space:]]*:[[:space:]]*"/)) next
+      s = substr($0, RSTART + RLENGTH)
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+          print out
+          found = 1
+          exit 0
+        }
+        if (c == "\\") {
+          i++
+          if (i > n) exit 1
+          esc = substr(s, i, 1)
+          if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
+          else if (esc == "t") out = out "\t"
+          else if (esc == "n") out = out "\n"
+          else if (esc == "r") out = out "\r"
+          else if (esc == "b") out = out "\b"
+          else if (esc == "f") out = out "\f"
+          else exit 1
+        } else {
+          out = out c
+        }
+      }
+      exit 1
+    }
+    END { if (!found) exit 1 }
+  ') || {
+    printf 'fob-elf-audit: failed to parse cargo metadata target_directory\n' >&2
+    return 1
+  }
+
+  if [ -z "$target_dir" ]; then
+    printf 'fob-elf-audit: empty cargo metadata target_directory\n' >&2
+    return 1
+  fi
+  printf '%s\n' "$target_dir"
 }
 
 if [ -n "${1-}" ]; then
@@ -40,25 +83,44 @@ if [ -z "$rust_host" ]; then
   exit 1
 fi
 llvm_dir="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin"
+llvm_readobj="${llvm_dir}/llvm-readobj"
 llvm_size="${llvm_dir}/llvm-size"
 llvm_nm="${llvm_dir}/llvm-nm"
-for tool in "$llvm_size" "$llvm_nm"; do
+for tool in "$llvm_readobj" "$llvm_size" "$llvm_nm"; do
   if [ ! -x "$tool" ]; then
     printf 'fob-elf-audit: missing LLVM tool %s (install llvm-tools-preview)\n' "$tool" >&2
     exit 1
   fi
 done
 
+file_headers=$("$llvm_readobj" --file-headers "$bin")
+if ! printf '%s\n' "$file_headers" | grep -qF 'Format: elf32-littlearm' \
+  || ! printf '%s\n' "$file_headers" | grep -qF 'Type: Executable (0x2)' \
+  || ! printf '%s\n' "$file_headers" | grep -qF 'Machine: EM_ARM (0x28)'; then
+  printf 'fob-elf-audit: %s is not an elf32-littlearm EM_ARM executable\n' "$bin" >&2
+  exit 1
+fi
+
 section_sizes=$("$llvm_size" -A -d "$bin")
-bad_sections=$(printf '%s\n' "$section_sizes" | awk '
+section_errors=$(printf '%s\n' "$section_sizes" | awk '
+  $1 == ".program_ptr" { seen_program_ptr += 1; if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
+  $1 == ".init_fun"    { seen_init_fun += 1;    if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
+  $1 == ".text"        { seen_text += 1;        if ($2 !~ /^[0-9]+$/ || ($2 + 0) <= 0) bad = bad "\n" $1 "=" $2 }
   $1 == ".data" || $1 == ".bss" || $1 == ".got" || $1 == ".data.rel.ro" || $1 == ".ARM.exidx" || $1 == ".ARM.extab" || $1 == ".eh_frame" {
     if ($2 !~ /^[0-9]+$/ || ($2 + 0) > 0) {
-      printf "%s=%s\n", $1, $2
+      bad = bad "\n" $1 "=" $2
     }
   }
+  END {
+    if (seen_program_ptr != 1) bad = bad "\nmissing .program_ptr"
+    if (seen_init_fun != 1) bad = bad "\nmissing .init_fun"
+    if (seen_text != 1) bad = bad "\nmissing .text"
+    sub(/^\n/, "", bad)
+    if (length(bad) > 0) print bad
+  }
 ')
-if [ -n "$bad_sections" ]; then
-  printf 'fob-elf-audit: %s has forbidden non-zero or unparseable sections:\n%s\n' "$bin" "$bad_sections" >&2
+if [ -n "$section_errors" ]; then
+  printf 'fob-elf-audit: %s failed section checks:\n%s\n' "$bin" "$section_errors" >&2
   exit 1
 fi
 
@@ -66,9 +128,9 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/fob-elf-audit.XXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
 
 "$llvm_nm" --defined-only --format=just-symbols "$bin" \
-  | sed -E 's/::h[0-9a-f]{16}$//' > "$work_dir/raw.all"
+  | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/raw.all"
 "$llvm_nm" --defined-only --demangle --format=just-symbols "$bin" \
-  | sed -E 's/::h[0-9a-f]{16}$//' > "$work_dir/demangled.all"
+  | sed -E 's/\.llvm\.[[:alnum:]_]+$//; s/::h[0-9a-f]{16}$//' > "$work_dir/demangled.all"
 
 if [ ! -s "$work_dir/raw.all" ]; then
   printf 'fob-elf-audit: %s has no defined symbols (stripped ELF?)\n' "$bin" >&2
