@@ -1,12 +1,17 @@
 use std::cell::RefCell;
 use std::convert::TryInto;
-use std::sync::mpsc::{self, Receiver};
+use std::io::IsTerminal;
+use std::pin::{Pin, pin};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use btleplug::api::{Central, Characteristic, Manager as _, Peripheral as _, WriteType};
-use btleplug::platform::{Manager, Peripheral};
-use futures_util::StreamExt;
+use btleplug::api::{
+    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, WriteType,
+};
+use btleplug::platform::{Manager, Peripheral, PeripheralId};
+use futures_util::future::{Either, select};
+use futures_util::{Stream, StreamExt};
 use indicatif::{ProgressBar, ProgressStyle};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time;
@@ -40,10 +45,19 @@ const ERASE_ATTEMPTS: usize = 2;
 // Source: third_party/vesc_tool/codeloader.cpp:402-408 and 759-765
 // lispUpload()/qmlUpload() wait 1000 ms per chunk write acknowledgement.
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
-const CHUNK_SIZE: usize = 384;
+// Per-chunk CoreBluetooth/BLE UART write timeout plus an overall packet ceiling
+// so advancing low-MTU writes succeed while stalled queues or idle power-offs
+// fail fast instead of hanging indefinitely.
+const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(8);
+// Largest 16-byte-aligned chunk that keeps a 1-byte command + 4-byte offset +
+// chunk payload (501 B) safely inside VESC's PACKET_MAX_PL_LEN (512 B).
+const CHUNK_SIZE: usize = 496;
 // Source: third_party/vesc_tool/bleuart.cpp:134-147 splits BLE writes into
-// 20-byte WriteWithoutResponse chunks.
+// 20-byte WriteWithoutResponse chunks when only the default 23-byte ATT MTU is available.
+const ATT_WRITE_HEADER_LEN: u16 = 3;
 const BLE_WRITE_CHUNK_SIZE: usize = 20;
+const MAX_BLE_WRITE_CHUNK_SIZE: usize = 512;
 // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
 // writeChunk() retries chunk writes with int tries = 5.
 const WRITE_RETRIES: usize = 5;
@@ -232,11 +246,12 @@ struct FwVersionInfo {
 
 #[derive(Debug)]
 pub(crate) struct VescSession {
-    pub(crate) peripheral: Peripheral,
-    pub(crate) rx_char: Characteristic,
+    peripheral: Peripheral,
+    rx_char: Characteristic,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
     fw_info: FwVersionInfo,
+    session_unusable: bool,
 }
 
 impl VescSession {
@@ -262,9 +277,15 @@ impl VescSession {
         attempts: usize,
         retry_delay: Duration,
     ) -> Result<FwVersionInfo, PackageInstallError> {
-        retry(attempts, retry_delay, || {
+        retry_unless_fatal(attempts, retry_delay, || {
             self.clear_packet_state();
-            self.query_fw_info(runtime)
+            self.query_fw_info(runtime).map_err(|error| {
+                if self.session_unusable {
+                    RetryOutcome::Fatal(error)
+                } else {
+                    RetryOutcome::Retryable(error)
+                }
+            })
         })
     }
 
@@ -280,17 +301,35 @@ impl VescSession {
         Ok(packet[1..].to_vec())
     }
 
+    pub(crate) fn send_packet_bytes(
+        &mut self,
+        runtime: &Runtime,
+        packet: &[u8],
+    ) -> Result<(), PackageInstallError> {
+        if self.session_unusable {
+            return Err(PackageInstallError::Device(
+                "BLE session is unusable after a write failure or disconnect and cannot safely retry"
+                    .to_owned(),
+            ));
+        }
+        let result = runtime.block_on(write_ble_uart_packet(
+            &self.peripheral,
+            &self.rx_char,
+            packet,
+        ));
+        if result.is_err() {
+            self.session_unusable = true;
+        }
+        result
+    }
+
     fn query_fw_info_with_timeout(
         &mut self,
         runtime: &Runtime,
         timeout: Duration,
     ) -> Result<FwVersionInfo, PackageInstallError> {
         let request = encode_packet(&[COMM_FW_VERSION]);
-        runtime.block_on(write_ble_uart_packet(
-            &self.peripheral,
-            &self.rx_char,
-            &request,
-        ))?;
+        self.send_packet_bytes(runtime, &request)?;
 
         let response = self.recv_packet(COMM_FW_VERSION, timeout)?;
         parse_fw_version_info(&response)
@@ -307,6 +346,13 @@ impl VescSession {
             expected_command,
             Instant::now() + timeout,
         )
+        .map_err(|outcome| match outcome {
+            RetryOutcome::Fatal(error) => {
+                self.session_unusable = true;
+                error
+            }
+            RetryOutcome::Retryable(error) => error,
+        })
     }
 }
 
@@ -315,9 +361,12 @@ fn recv_packet_until(
     decoder: &mut PacketDecoder,
     expected_command: u8,
     deadline: Instant,
-) -> Result<Vec<u8>, PackageInstallError> {
-    let timeout_error =
-        || PackageInstallError::Device("timed out waiting for a BLE reply".to_owned());
+) -> Result<Vec<u8>, RetryOutcome<PackageInstallError>> {
+    let timeout_error = || {
+        RetryOutcome::Retryable(PackageInstallError::Device(
+            "timed out waiting for a BLE reply".to_owned(),
+        ))
+    };
 
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -325,12 +374,21 @@ fn recv_packet_until(
             return Err(timeout_error());
         }
 
-        let bytes = responses
-            .recv_timeout(remaining)
-            .map_err(|_| timeout_error())?;
-        let packets = decoder
-            .push(&bytes)
-            .map_err(|_| PackageInstallError::Device("failed to decode a BLE reply".to_owned()))?;
+        let bytes = match responses.recv_timeout(remaining) {
+            Ok(bytes) => bytes,
+            Err(RecvTimeoutError::Timeout) => return Err(timeout_error()),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(RetryOutcome::Fatal(PackageInstallError::Device(
+                    "BLE device disconnected or notification stream closed while waiting for a reply"
+                        .to_owned(),
+                )));
+            }
+        };
+        let packets = decoder.push(&bytes).map_err(|_| {
+            RetryOutcome::Retryable(PackageInstallError::Device(
+                "failed to decode a BLE reply".to_owned(),
+            ))
+        })?;
         for packet in packets {
             if packet.first().copied() == Some(expected_command) {
                 return Ok(packet);
@@ -353,21 +411,33 @@ fn bar_style() -> ProgressStyle {
     .progress_chars("=>-")
 }
 
-fn retry<T, E>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryOutcome<E> {
+    Retryable(E),
+    Fatal(E),
+}
+
+fn retry_unless_fatal<T, E>(
     attempts: usize,
     retry_delay: Duration,
-    mut operation: impl FnMut() -> Result<T, E>,
+    mut operation: impl FnMut() -> Result<T, RetryOutcome<E>>,
 ) -> Result<T, E> {
     debug_assert!(attempts > 0);
-    let mut result = operation();
-    for _ in 1..attempts {
-        if result.is_ok() {
-            return result;
+    for attempt in 0..attempts {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(RetryOutcome::Fatal(error)) => return Err(error),
+            Err(RetryOutcome::Retryable(error)) => {
+                if attempt + 1 == attempts {
+                    return Err(error);
+                }
+                if !retry_delay.is_zero() {
+                    thread::sleep(retry_delay);
+                }
+            }
         }
-        thread::sleep(retry_delay);
-        result = operation();
     }
-    result
+    unreachable!("attempts > 0 guaranteed by debug_assert")
 }
 
 fn drain_response_channel(responses: &Receiver<Vec<u8>>) {
@@ -379,12 +449,68 @@ fn clear_response_state(decoder: &mut PacketDecoder, responses: &Receiver<Vec<u8
     drain_response_channel(responses);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressMode {
+    Hidden,
+    Tty,
+    PlainLog,
+}
+
+impl ProgressMode {
+    fn resolve(show_progress: bool, stderr_is_tty: bool) -> Self {
+        if !show_progress {
+            Self::Hidden
+        } else if stderr_is_tty {
+            Self::Tty
+        } else {
+            Self::PlainLog
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlainUploadProgress {
+    total_bytes: usize,
+    written_bytes: usize,
+    next_percent_step: usize,
+}
+
+impl PlainUploadProgress {
+    const STEP_PERCENT: usize = 10;
+
+    fn new(total_bytes: usize) -> Self {
+        Self {
+            total_bytes,
+            written_bytes: 0,
+            next_percent_step: Self::STEP_PERCENT,
+        }
+    }
+
+    fn advance(&mut self, bytes: usize) -> Option<(usize, usize)> {
+        self.written_bytes = self
+            .written_bytes
+            .saturating_add(bytes)
+            .min(self.total_bytes);
+        if self.total_bytes == 0 {
+            return None;
+        }
+        let percent = self.written_bytes.saturating_mul(100) / self.total_bytes;
+        if percent < self.next_percent_step || percent >= 100 {
+            return None;
+        }
+        while self.next_percent_step <= percent {
+            self.next_percent_step += Self::STEP_PERCENT;
+        }
+        Some((self.written_bytes, percent))
+    }
+}
+
 /// BLE UART transport used by package install and erase flows.
 #[derive(Debug)]
 pub struct BtlePackageInstallTransport {
     runtime: Runtime,
     session: RefCell<Option<VescSession>>,
-    show_progress: bool,
+    progress: ProgressMode,
 }
 
 impl BtlePackageInstallTransport {
@@ -413,15 +539,14 @@ impl BtlePackageInstallTransport {
         Ok(Self {
             runtime,
             session: RefCell::new(None),
-            show_progress,
+            progress: ProgressMode::resolve(show_progress, std::io::stderr().is_terminal()),
         })
     }
 
     fn spinner(&self, message: &str) -> ProgressBar {
-        let progress = if self.show_progress {
-            ProgressBar::new_spinner()
-        } else {
-            ProgressBar::hidden()
+        let progress = match self.progress {
+            ProgressMode::Tty => ProgressBar::new_spinner(),
+            ProgressMode::Hidden | ProgressMode::PlainLog => ProgressBar::hidden(),
         };
         progress.set_style(spinner_style());
         progress.set_message(message.to_owned());
@@ -430,10 +555,9 @@ impl BtlePackageInstallTransport {
     }
 
     fn progress_bar(&self, bytes: usize, message: &str) -> ProgressBar {
-        let progress = if self.show_progress {
-            ProgressBar::new(bytes as u64)
-        } else {
-            ProgressBar::hidden()
+        let progress = match self.progress {
+            ProgressMode::Tty => ProgressBar::new(bytes as u64),
+            ProgressMode::Hidden | ProgressMode::PlainLog => ProgressBar::hidden(),
         };
         progress.set_style(bar_style());
         progress.set_message(message.to_owned());
@@ -445,11 +569,24 @@ impl BtlePackageInstallTransport {
         message: &str,
         operation: impl FnOnce() -> Result<T, PackageInstallError>,
     ) -> Result<T, PackageInstallError> {
+        if self.progress == ProgressMode::PlainLog {
+            eprintln!("{message}...");
+        }
         let progress = self.spinner(message);
         let result = operation();
         match &result {
-            Ok(_) => progress.finish_with_message(format!("{message} done")),
-            Err(_) => progress.abandon_with_message(format!("{message} failed")),
+            Ok(_) => {
+                progress.finish_with_message(format!("{message} done"));
+                if self.progress == ProgressMode::PlainLog {
+                    eprintln!("{message} done");
+                }
+            }
+            Err(_) => {
+                progress.abandon_with_message(format!("{message} failed"));
+                if self.progress == ProgressMode::PlainLog {
+                    eprintln!("{message} failed");
+                }
+            }
         }
         result
     }
@@ -694,6 +831,25 @@ impl BtlePackageInstallTransport {
         f(session)
     }
 
+    fn classify_retry_error(
+        &self,
+        error: PackageInstallError,
+    ) -> RetryOutcome<PackageInstallError> {
+        // Once an outbound BLE packet write fails/times out or the link disconnects,
+        // CoreBluetooth's TX queue and peer UART decoder can hold partial frames,
+        // and any retry would either corrupt framing or mask the disconnect diagnostic.
+        if self
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.session_unusable)
+        {
+            RetryOutcome::Fatal(error)
+        } else {
+            RetryOutcome::Retryable(error)
+        }
+    }
+
     fn write_command(
         &self,
         command: u8,
@@ -708,15 +864,7 @@ impl BtlePackageInstallTransport {
         let packet = build_command_packet(command, payload);
         self.with_session(|session| {
             session.clear_packet_state();
-            self.runtime
-                .block_on(write_ble_uart_packet(
-                    &session.peripheral,
-                    &session.rx_char,
-                    &packet,
-                ))
-                .map_err(|_| {
-                    PackageInstallError::Device("failed to write a BLE command".to_owned())
-                })
+            session.send_packet_bytes(&self.runtime, &packet)
         })
     }
 
@@ -738,9 +886,7 @@ impl BtlePackageInstallTransport {
         attempts: usize,
         mut response_is_ok: impl FnMut(&[u8]) -> Result<bool, PackageInstallError>,
     ) -> Result<(), PackageInstallError> {
-        debug_assert!(attempts > 0);
-        let mut last_error = None;
-        for attempt in 0..attempts {
+        retry_unless_fatal(attempts, Duration::ZERO, || {
             let result = self
                 .write_command(command, payload, timeout)
                 .and_then(|response| {
@@ -752,18 +898,8 @@ impl BtlePackageInstallTransport {
                         ))
                     }
                 });
-            match result {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    last_error = Some(error);
-                    if attempt + 1 == attempts {
-                        break;
-                    }
-                }
-            }
-        }
-        Err(last_error
-            .unwrap_or_else(|| PackageInstallError::Device("package write did not run".to_owned())))
+            result.map_err(|error| self.classify_retry_error(error))
+        })
     }
 
     fn expect_erase_ok(
@@ -772,8 +908,9 @@ impl BtlePackageInstallTransport {
         payload: &[u8],
         timeout: Duration,
     ) -> Result<(), PackageInstallError> {
-        let response = retry(ERASE_ATTEMPTS, Duration::ZERO, || {
+        let response = retry_unless_fatal(ERASE_ATTEMPTS, Duration::ZERO, || {
             self.write_command(command, payload, timeout)
+                .map_err(|error| self.classify_retry_error(error))
         })?;
         if parse_simple_ack(&response, command)? {
             Ok(())
@@ -802,6 +939,16 @@ impl BtlePackageInstallTransport {
         label: &str,
     ) -> Result<(), PackageInstallError> {
         let progress = self.progress_bar(payload.len(), label);
+        let mut plain_progress = (self.progress == ProgressMode::PlainLog).then(|| {
+            let chunk_size = self
+                .with_session(|session| Ok(ble_write_chunk_size(session.peripheral.mtu())))
+                .unwrap_or(BLE_WRITE_CHUNK_SIZE);
+            eprintln!(
+                "{label} ({total} bytes, {chunk_size}-byte BLE chunks)...",
+                total = payload.len()
+            );
+            PlainUploadProgress::new(payload.len())
+        });
         for (offset, chunk) in payload.chunks(CHUNK_SIZE).enumerate() {
             let mut command_payload = Vec::with_capacity(4 + chunk.len());
             command_payload.extend_from_slice(
@@ -814,12 +961,30 @@ impl BtlePackageInstallTransport {
                 self.expect_write_ok(command, &command_payload, WRITE_RESPONSE_TIMEOUT)
             {
                 progress.abandon_with_message(format!("{label} failed"));
+                if let Some(plain) = plain_progress.as_ref() {
+                    eprintln!(
+                        "{label} failed ({written}/{total} bytes)",
+                        written = plain.written_bytes,
+                        total = plain.total_bytes
+                    );
+                }
                 return Err(error);
             }
             progress.inc(chunk.len() as u64);
+            if let Some(plain) = plain_progress.as_mut()
+                && let Some((written, percent)) = plain.advance(chunk.len())
+            {
+                eprintln!(
+                    "{label}: {written}/{total} bytes ({percent}%)",
+                    total = plain.total_bytes
+                );
+            }
         }
 
         progress.finish_with_message(format!("{label} done"));
+        if let Some(plain) = plain_progress {
+            eprintln!("{label} done ({total} bytes)", total = plain.total_bytes);
+        }
         Ok(())
     }
 
@@ -956,6 +1121,8 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
 
     let (responses_tx, responses_rx) = mpsc::channel();
     let notification_uuid = tx_char.uuid;
+    let peripheral_id = peripheral.id();
+    let mut adapter_events = adapter.events().await.ok();
     let mut notifications = peripheral
         .notifications()
         .await
@@ -967,11 +1134,22 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
         .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
     tokio::spawn(async move {
-        while let Some(notification) = notifications.next().await {
-            if notification.uuid == notification_uuid
-                && responses_tx.send(notification.value).is_err()
-            {
-                break;
+        // Keep the adapter alive while its event stream is polled (required by WinRT).
+        let _adapter = adapter;
+        loop {
+            let next_notification = notifications.next();
+            let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
+            let next_notification = pin!(next_notification);
+            let next_disconnect = pin!(next_disconnect);
+            match select(next_notification, next_disconnect).await {
+                Either::Left((Some(notification), _)) => {
+                    if notification.uuid == notification_uuid
+                        && responses_tx.send(notification.value).is_err()
+                    {
+                        break;
+                    }
+                }
+                Either::Left((None, _)) | Either::Right(((), _)) => break,
             }
         }
     });
@@ -986,25 +1164,65 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
             hw_type: HwType::Vesc,
             has_qml_app: false,
         },
+        session_unusable: false,
     })
 }
 
-pub(crate) async fn write_ble_uart_packet(
+async fn wait_for_disconnect(
+    events: &mut Option<Pin<Box<dyn Stream<Item = CentralEvent> + Send>>>,
+    peripheral_id: &PeripheralId,
+) {
+    let Some(stream) = events.as_mut() else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        match stream.next().await {
+            Some(CentralEvent::DeviceDisconnected(id)) if id == *peripheral_id => return,
+            Some(_) => {}
+            None => {
+                *events = None;
+                std::future::pending::<()>().await;
+                return;
+            }
+        }
+    }
+}
+
+async fn write_ble_uart_packet(
     peripheral: &Peripheral,
     rx_char: &Characteristic,
     packet: &[u8],
 ) -> Result<(), PackageInstallError> {
-    for chunk in ble_write_chunks(packet) {
-        peripheral
-            .write(rx_char, chunk, WriteType::WithoutResponse)
+    let chunk_size = ble_write_chunk_size(peripheral.mtu());
+    time::timeout(WRITE_PACKET_TIMEOUT, async {
+        for chunk in ble_write_chunks_for_size(packet, chunk_size) {
+            time::timeout(
+                WRITE_CHUNK_TIMEOUT,
+                peripheral.write(rx_char, chunk, WriteType::WithoutResponse),
+            )
             .await
+            .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
             .map_err(|_| PackageInstallError::Device("failed to write a BLE command".to_owned()))?;
-    }
-    Ok(())
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
 }
 
+fn ble_write_chunk_size(att_mtu: u16) -> usize {
+    usize::from(att_mtu.saturating_sub(ATT_WRITE_HEADER_LEN))
+        .clamp(BLE_WRITE_CHUNK_SIZE, MAX_BLE_WRITE_CHUNK_SIZE)
+}
+
+fn ble_write_chunks_for_size(packet: &[u8], chunk_size: usize) -> impl Iterator<Item = &[u8]> {
+    packet.chunks(chunk_size.max(BLE_WRITE_CHUNK_SIZE))
+}
+
+#[cfg(test)]
 fn ble_write_chunks(packet: &[u8]) -> impl Iterator<Item = &[u8]> {
-    packet.chunks(BLE_WRITE_CHUNK_SIZE)
+    ble_write_chunks_for_size(packet, BLE_WRITE_CHUNK_SIZE)
 }
 
 pub(crate) fn build_command_packet(command: u8, payload: &[u8]) -> Vec<u8> {
@@ -1250,14 +1468,15 @@ fn build_qml_upload_payload(qml: &[u8], fullscreen: bool) -> Result<Vec<u8>, Pac
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_CONFIG_IMU_AHRS_OFFSET_6_06, APP_CONFIG_IMU_AHRS_OFFSET_7_0, COMM_FW_VERSION,
-        COMM_GET_APPCONF, COMM_LISP_ERASE_CODE, COMM_LISP_GET_STATS, COMM_LISP_SET_RUNNING,
-        COMM_LISP_WRITE_CODE, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
-        FwVersionInfo, HwType, app_config_imu_ahrs_offset, ble_write_chunks, build_command_packet,
-        build_lisp_upload_payload, clear_response_state, drain_response_channel,
-        parse_firmware_imu_settings, parse_firmware_setup_values, parse_fw_version_info,
-        parse_lisp_stats, parse_simple_ack, parse_write_ack, patch_firmware_imu_settings,
-        recv_packet_until, retry,
+        APP_CONFIG_IMU_AHRS_OFFSET_6_06, APP_CONFIG_IMU_AHRS_OFFSET_7_0, CHUNK_SIZE,
+        COMM_FW_VERSION, COMM_GET_APPCONF, COMM_LISP_ERASE_CODE, COMM_LISP_GET_STATS,
+        COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, FirmwareImuSettings, FirmwareSetupValues,
+        FirmwareVersion, FwVersionInfo, HwType, PlainUploadProgress, ProgressMode, RetryOutcome,
+        WRITE_RETRIES, app_config_imu_ahrs_offset, ble_write_chunk_size, ble_write_chunks,
+        ble_write_chunks_for_size, build_command_packet, build_lisp_upload_payload,
+        clear_response_state, drain_response_channel, parse_firmware_imu_settings,
+        parse_firmware_setup_values, parse_fw_version_info, parse_lisp_stats, parse_simple_ack,
+        parse_write_ack, patch_firmware_imu_settings, recv_packet_until, retry_unless_fatal,
     };
     use crate::vesc_uart::{PacketDecoder, encode_packet};
     use std::sync::mpsc;
@@ -1397,15 +1616,26 @@ mod tests {
     }
 
     #[test]
-    fn firmware_preflight_retries_a_transient_failure() {
+    fn firmware_preflight_retries_a_transient_failure_and_stops_on_fatal() {
         let mut attempts = 0;
-        let result = retry(3, std::time::Duration::ZERO, || {
+        let result = retry_unless_fatal(3, Duration::ZERO, || {
             attempts += 1;
-            (attempts == 2).then_some(()).ok_or("transient timeout")
+            if attempts == 2 {
+                Ok(())
+            } else {
+                Err(RetryOutcome::Retryable("transient timeout"))
+            }
         });
-
         assert_eq!(result, Ok(()));
         assert_eq!(attempts, 2);
+
+        let mut fatal_attempts = 0;
+        let fatal: Result<(), &str> = retry_unless_fatal(5, Duration::ZERO, || {
+            fatal_attempts += 1;
+            Err(RetryOutcome::Fatal("poisoned session"))
+        });
+        assert_eq!(fatal, Err("poisoned session"));
+        assert_eq!(fatal_attempts, 1);
     }
 
     #[test]
@@ -1531,8 +1761,81 @@ mod tests {
             .collect::<Vec<_>>();
 
         // Source: third_party/vesc_tool/bleuart.cpp:134-147
-        // BleUart::writeData() sends repeated 20-byte chunks then the remainder.
+        // BleUart::writeData() sends repeated 20-byte chunks when ATT MTU is 23,
+        // or larger writes up to the negotiated CoreBluetooth/ATT MTU payload.
         assert_eq!(chunks, vec![20, 20, 1]);
+        assert_eq!(ble_write_chunk_size(0), 20);
+        assert_eq!(ble_write_chunk_size(23), 20);
+        assert_eq!(ble_write_chunk_size(247), 244);
+        assert_eq!(ble_write_chunk_size(1_024), 512);
+
+        let mtu_chunks = ble_write_chunks_for_size(&[0_u8; 395], ble_write_chunk_size(247))
+            .map(<[u8]>::len)
+            .collect::<Vec<_>>();
+        assert_eq!(mtu_chunks, vec![244, 151]);
+    }
+
+    #[test]
+    fn progress_mode_and_plain_upload_milestones_handle_tty_and_non_tty() {
+        assert_eq!(ProgressMode::resolve(false, true), ProgressMode::Hidden);
+        assert_eq!(ProgressMode::resolve(false, false), ProgressMode::Hidden);
+        assert_eq!(ProgressMode::resolve(true, true), ProgressMode::Tty);
+        assert_eq!(ProgressMode::resolve(true, false), ProgressMode::PlainLog);
+
+        // 1 command byte + 4 offset bytes + upload chunk stays inside VESC PACKET_MAX_PL_LEN (512).
+        const { assert!(1 + 4 + CHUNK_SIZE <= 512) };
+
+        let mut empty = PlainUploadProgress::new(0);
+        assert_eq!(empty.advance(0), None);
+
+        let mut single_chunk = PlainUploadProgress::new(100);
+        assert_eq!(single_chunk.advance(100), None);
+
+        let mut progress = PlainUploadProgress::new(1_000);
+        assert_eq!(progress.advance(50), None);
+        assert_eq!(progress.advance(50), Some((100, 10)));
+        assert_eq!(progress.advance(150), Some((250, 25)));
+        assert_eq!(progress.advance(700), Some((950, 95)));
+        assert_eq!(progress.advance(100), None);
+    }
+
+    #[test]
+    fn recv_packet_until_reports_disconnect_distinctly_from_timeout() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+
+        let outcome = recv_packet_until(
+            &rx,
+            &mut PacketDecoder::default(),
+            COMM_FW_VERSION,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .expect_err("closed notification channel should return disconnect error");
+        let RetryOutcome::Fatal(error) = outcome else {
+            panic!("disconnect must be fatal, got {outcome:?}");
+        };
+        assert!(error.to_string().contains("disconnected"), "{error}");
+    }
+
+    #[test]
+    fn disconnect_aborts_retries_on_first_attempt() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut attempts = 0;
+
+        let error = retry_unless_fatal(WRITE_RETRIES, Duration::ZERO, || {
+            attempts += 1;
+            recv_packet_until(
+                &rx,
+                &mut PacketDecoder::default(),
+                COMM_FW_VERSION,
+                Instant::now() + Duration::from_secs(1),
+            )
+        })
+        .expect_err("disconnect must abort retries without attempting a second write");
+
+        assert_eq!(attempts, 1);
+        assert!(error.to_string().contains("disconnected"), "{error}");
     }
 
     #[test]
@@ -1585,7 +1888,7 @@ mod tests {
         });
         let started = Instant::now();
 
-        let error = recv_packet_until(
+        let outcome = recv_packet_until(
             &rx,
             &mut PacketDecoder::default(),
             COMM_LISP_ERASE_CODE,
@@ -1596,6 +1899,9 @@ mod tests {
         drop(rx);
         sender.join().expect("notification sender");
 
+        let RetryOutcome::Retryable(error) = outcome else {
+            panic!("timeout must remain retryable, got {outcome:?}");
+        };
         assert!(error.to_string().contains("timed out"));
         assert!(elapsed < Duration::from_millis(250), "elapsed {elapsed:?}");
     }
