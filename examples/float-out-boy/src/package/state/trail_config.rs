@@ -2,7 +2,9 @@
 
 use super::FloatOutBoyPackageState;
 use crate::trail::{
-    TrailConfigAckStatus, TrailConfigV1, load_persisted_trail_config, store_persisted_trail_config,
+    TrailConfigAckStatus, TrailConfigV1, TrailControlCompensationSnapshot,
+    TrailControlTickSnapshot, TrailSessionInfoV1, TrailTelemetryV1, load_persisted_trail_config,
+    store_persisted_trail_config,
 };
 use vescpkg_rs::{DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks};
 
@@ -16,6 +18,56 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(in crate::package) const fn trail_observer_output(&self) -> crate::trail::ObserverOutput {
         self.trail_observer_output
+    }
+
+    pub(in crate::package) fn record_trail_clock_tick(&mut self, now: TimestampTicks) -> u64 {
+        if let Some(prev) = self.trail_device_clock_anchor {
+            let dt_ticks = now.wrapping_duration_since(prev).as_ticks();
+            self.trail_device_time_us = self
+                .trail_device_time_us
+                .saturating_add(u64::from(dt_ticks).saturating_mul(100));
+        }
+        self.trail_device_clock_anchor = Some(now);
+        self.trail_device_time_us
+    }
+
+    pub(in crate::package) fn trail_session_info(&self) -> TrailSessionInfoV1 {
+        TrailSessionInfoV1::from_config(&self.trail_config)
+    }
+
+    pub(in crate::package) fn record_trail_tick_telemetry(
+        &mut self,
+        compensation: TrailControlCompensationSnapshot,
+    ) {
+        let tick = TrailControlTickSnapshot {
+            config: self.trail_config,
+            ride_state: self.all_data_payloads.ride_state(),
+            i_q_meas_a: self
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            observer: self.trail_observer_output,
+            compensation,
+        };
+        self.trail_telemetry.record_tick(&tick);
+    }
+
+    pub(in crate::package) fn take_trail_telemetry_snapshot(
+        &mut self,
+        now: TimestampTicks,
+    ) -> TrailTelemetryV1 {
+        let device_time_us = self.record_trail_clock_tick(now);
+        let motor_age_ms = self.trail_motor_sample_ticks.map_or(0, |sample_at| {
+            let age_ms = now.wrapping_duration_since(sample_at).as_millis();
+            u16::try_from(age_ms).unwrap_or(u16::MAX)
+        });
+        self.trail_telemetry.take_snapshot(
+            device_time_us,
+            self.trail_imu_seq,
+            self.trail_main_seq,
+            motor_age_ms,
+        )
     }
 
     pub(in crate::package) fn apply_persisted_trail_config(
@@ -316,5 +368,100 @@ mod tests {
         let (inverted_out, _) = run_ticks(true, true);
         assert!(!inverted_out.valid);
         assert_f32_eq!(inverted_out.a_load_m_s2, 0.0);
+    }
+
+    #[test]
+    fn trail_session_info_and_telemetry_protocol_track_dual_clocks_and_reset_latches() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::FloatOutBoyMode;
+        use vesc_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                TotalMotorCurrent::new(Current::from_amps(30.0)),
+                InputCurrent::new(Current::from_amps(10.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+            )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)));
+        firmware.set_imu_ready(true);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let mut state = FloatOutBoyPackageState::new(base_payloads);
+        state.trail_config = TrailConfigV1 {
+            mode: TrailMode::ObserverOnly,
+            calibration_id: 91,
+            torque_constant_nm_per_a: 0.4,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        let mut ticks = 10_000_u32;
+        for _ in 0..12 {
+            ticks += 20;
+            let _ = tick_float_out_boy_main_thread_with(
+                &mut state,
+                firmware.telemetry(),
+                firmware.imu(),
+                firmware.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(ticks),
+            );
+        }
+
+        let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailSessionInfo,
+            &[],
+        ));
+        let info = TrailSessionInfoV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(info.calibration_id, 91);
+        assert_eq!(info.mode, TrailMode::ObserverOnly);
+
+        replies.clear();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks + 10),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailTelemetry,
+            &[],
+        ));
+        let first = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(first.interval_sample_count, 12);
+        assert_eq!(first.main_seq, 12);
+        assert_eq!(first.motor_sample_age_ms, 1);
+        assert!(first.device_time_us > 0);
+        assert!(first.observer_valid);
+        assert!(first.a_load_m_s2 > 0.0);
+
+        replies.clear();
+        assert!(state.handle_command_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(ticks + 20),
+            &mut |bytes| {
+                replies.push(bytes.to_vec());
+                true
+            },
+            FloatOutBoyAppDataCommand::TrailTelemetry,
+            &[],
+        ));
+        let second = TrailTelemetryV1::decode_response(&replies[0]).unwrap();
+        assert_eq!(second.interval_sample_count, 0);
+        assert_eq!(second.latched_gate_mask, 0);
     }
 }

@@ -266,6 +266,12 @@ pub struct FloatOutBoyPackageState {
     trail_config_persistence: DeferredTrailConfigPersistence,
     trail_observer: crate::trail::LongitudinalLoadObserver,
     trail_observer_output: crate::trail::ObserverOutput,
+    trail_telemetry: crate::trail::TrailTelemetryAccumulator,
+    trail_device_clock_anchor: Option<TimestampTicks>,
+    trail_device_time_us: u64,
+    trail_imu_seq: u32,
+    trail_main_seq: u32,
+    trail_motor_sample_ticks: Option<TimestampTicks>,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
@@ -334,6 +340,12 @@ impl FloatOutBoyPackageState {
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
             trail_observer: crate::trail::LongitudinalLoadObserver::new(),
             trail_observer_output: crate::trail::ObserverOutput::default(),
+            trail_telemetry: crate::trail::TrailTelemetryAccumulator::new(),
+            trail_device_clock_anchor: Option::default(),
+            trail_device_time_us: 0,
+            trail_imu_seq: 0,
+            trail_main_seq: 0,
+            trail_motor_sample_ticks: Option::default(),
             config_eeprom_read_state: ConfigEepromReadState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
@@ -693,6 +705,7 @@ impl FloatOutBoyPackageState {
         motor: &impl MotorOutput,
         now: TimestampTicks,
     ) {
+        self.trail_imu_seq = self.trail_imu_seq.wrapping_add(1);
         self.imu_timeout.record_sample(now);
         self.update_balance_filter(sample);
 
@@ -1072,10 +1085,13 @@ impl FloatOutBoyPackageState {
         elapsed: vescpkg_rs::prelude::VescSeconds,
     ) -> (bool, Option<HapticAudioCommand>) {
         self.frequency_trackers.main.update(elapsed);
+        self.trail_main_seq = self.trail_main_seq.wrapping_add(1);
+        self.record_trail_clock_tick(system_time_ticks);
         // Keep the ARM refresh phases in separate frames so LTO cannot merge
         // their independent stack use inside VESC's fixed thread working area.
         self.refresh_config_runtime_state();
         self.refresh_motor_runtime_state_elapsed(telemetry, elapsed);
+        self.trail_motor_sample_ticks = Some(system_time_ticks);
         let foc_audio = self.refresh_haptic_runtime_state(system_time_ticks);
         self.alert_tracker.update(
             telemetry.firmware_fault,
@@ -1262,6 +1278,14 @@ impl FloatOutBoyPackageState {
             }
             FloatOutBoyAppDataCommand::GetTrailConfig => {
                 let encoded = crate::trail::encode_get_trail_config_response(&self.trail_config());
+                reply(&encoded)
+            }
+            FloatOutBoyAppDataCommand::TrailSessionInfo => {
+                let encoded = self.trail_session_info().encode_response();
+                reply(&encoded)
+            }
+            FloatOutBoyAppDataCommand::TrailTelemetry => {
+                let encoded = self.take_trail_telemetry_snapshot(now()).encode_response();
                 reply(&encoded)
             }
             _ => false,

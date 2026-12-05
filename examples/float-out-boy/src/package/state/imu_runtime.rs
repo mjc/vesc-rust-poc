@@ -362,6 +362,7 @@ pub(in crate::package) struct ImuRuntimeSnapshot {
     pub(super) pitch: AngleRadians,
     pub(super) roll: AngleRadians,
     pub(super) yaw: AngleRadians,
+    pub(super) angular_rate: vescpkg_rs::ImuAngularRate,
 }
 
 impl ImuRuntimeSnapshot {
@@ -371,6 +372,7 @@ impl ImuRuntimeSnapshot {
             pitch: imu.pitch(),
             roll: imu.roll(),
             yaw: imu.yaw(),
+            angular_rate: imu.angular_rate(),
         }
     }
 }
@@ -1167,13 +1169,29 @@ pub(super) fn refresh(
         phase.ride_state,
         beep_reason,
     );
+    record_trail_telemetry_tick(state);
     phase.ready_flywheel_stop
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
+    let active_setpoint = state.all_data_payloads.setpoints().board().as_degrees();
+    let active_current = state.balance_loop.balance_current.current().as_amps();
+    state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+        theta_load_active_deg: 0.0,
+        theta_load_shadow_deg: 0.0,
+        setpoint_active_deg: active_setpoint,
+        setpoint_shadow_deg: active_setpoint,
+        i_cmd_active_a: active_current,
+        i_cmd_shadow_a: active_current,
+        limit_flags: 0,
+    });
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn update_trail_observer(
     state: &mut FloatOutBoyPackageState,
-    imu: &impl Imu,
+    imu: &ImuRuntimeSnapshot,
     phase: &TransitionPhase,
     elapsed: VescSeconds,
 ) {
@@ -1188,7 +1206,7 @@ fn update_trail_observer(
     } else {
         state.motor_torque_constant().as_newton_meters_per_amp()
     };
-    let angular_rate = imu.angular_rate();
+    let angular_rate = imu.angular_rate;
     let gyro_axle =
         crate::balance::pitch_rate(phase.imu_roll, angular_rate.pitch(), angular_rate.yaw());
     let output = state.trail_observer.step(

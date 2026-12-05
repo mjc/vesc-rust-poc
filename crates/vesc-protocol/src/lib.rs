@@ -53,6 +53,8 @@ pub mod control_loop;
 mod declaration_macros;
 /// Trail Feel configuration and telemetry wire codecs.
 pub mod trail;
+/// Trail Feel session header and interval-latched telemetry wire codecs.
+pub mod trail_telemetry;
 
 /// Version tag carried by the shared loopback wire frame.
 ///

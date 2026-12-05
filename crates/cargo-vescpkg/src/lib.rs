@@ -42,6 +42,8 @@ enum Command {
     FobLog(FobLogArgs),
     #[command(name = "fob-trail-config")]
     FobTrailConfig(FobTrailConfigArgs),
+    #[command(name = "fob-trail-log")]
+    FobTrailLog(FobTrailLogArgs),
     LispStats(DeviceArgs),
     #[command(name = "control-loop")]
     ControlLoopProbe(DeviceArgs),
@@ -99,6 +101,17 @@ struct FobLogArgs {
     #[arg(long, default_value = "100")]
     samples: NonZeroU16,
     #[arg(long, default_value = "100")]
+    interval_ms: NonZeroU16,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct FobTrailLogArgs {
+    output: PathBuf,
+    #[arg(long, default_value = "200")]
+    samples: NonZeroU16,
+    #[arg(long, default_value = "20")]
     interval_ms: NonZeroU16,
     #[command(flatten)]
     device: DeviceArgs,
@@ -251,6 +264,7 @@ where
         Ok(Command::FirmwareImu(command)) => run_firmware_imu(command),
         Ok(Command::FobLog(command)) => run_fob_log(command),
         Ok(Command::FobTrailConfig(command)) => run_fob_trail_config(command),
+        Ok(Command::FobTrailLog(command)) => run_fob_trail_log(command),
         Ok(Command::LispStats(command)) => run_lisp_stats(command),
         Ok(Command::ControlLoopProbe(command)) => run_control_loop_probe(command),
         Ok(Command::ControlLoopDeploy(command)) => run_control_loop_deploy(command),
@@ -482,6 +496,117 @@ fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
         cfg.theta_load_release_rate_deg_per_s,
         cfg.min_speed_m_s,
     );
+}
+
+fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
+    let report = match deploy::run_fob_trail_log_probe(
+        command.device.into_target(),
+        usize::from(command.samples.get()),
+        Duration::from_millis(u64::from(command.interval_ms.get())),
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("trail log failed: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let file = match std::fs::File::create(&command.output) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!(
+                "trail log failed to create {}: {error}",
+                command.output.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let mut output = std::io::BufWriter::new(file);
+    if let Err(error) = write_fob_trail_log_csv(&mut output, &report) {
+        eprintln!(
+            "trail log failed to write {}: {error}",
+            command.output.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let version = report.firmware_version();
+    println!(
+        "trail log: firmware={}.{} samples={} output={}",
+        version.major(),
+        version.minor(),
+        report.samples().len(),
+        command.output.display(),
+    );
+    ExitCode::SUCCESS
+}
+
+const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,theta_load_shadow_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg";
+
+fn write_fob_trail_log_csv(
+    output: &mut impl std::io::Write,
+    report: &deploy::FobTrailLogReport,
+) -> std::io::Result<()> {
+    let fw = report.firmware_version();
+    let info = report.session_info();
+    writeln!(
+        output,
+        "# schema_version={} firmware={}.{} mode={:?} shadow_eval={} calibration_id={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} observer_tau_s={} k_a={} theta_max_deg={}",
+        info.schema_version,
+        fw.major(),
+        fw.minor(),
+        info.mode,
+        info.shadow_eval,
+        info.calibration_id,
+        info.config_crc32,
+        info.wheel_radius_m,
+        info.mass_kg,
+        info.torque_constant_nm_per_a,
+        info.observer_tau_s,
+        info.load_gain_deg_per_m_s2,
+        info.theta_load_max_deg,
+    )?;
+    writeln!(output, "{TRAIL_LOG_CSV_HEADER}")?;
+    for sample in report.samples() {
+        let t = sample.telemetry();
+        writeln!(
+            output,
+            "{},{},{},{},{},{},{},{},{},0x{:08x},0x{:08x},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+            sample.elapsed().as_millis(),
+            t.device_time_us,
+            t.imu_seq,
+            t.main_seq,
+            t.motor_sample_age_ms,
+            t.interval_sample_count,
+            u8::from(t.mode),
+            u8::from(t.observer_valid),
+            t.ride_state_raw,
+            t.gate_mask,
+            t.limit_mask,
+            t.latched_gate_mask,
+            t.latched_limit_mask,
+            t.v_vesc_m_s,
+            t.gyro_axle_rad_s,
+            t.v_board_m_s,
+            t.i_q_meas_a,
+            t.a_meas_board_m_s2,
+            t.a_free_board_m_s2,
+            t.a_load_m_s2,
+            t.s_v,
+            t.theta_load_active_deg,
+            t.theta_load_shadow_deg,
+            t.setpoint_active_deg,
+            t.setpoint_shadow_deg,
+            t.i_cmd_active_a,
+            t.i_cmd_shadow_a,
+            t.a_load_min_m_s2,
+            t.a_load_max_m_s2,
+            t.i_q_meas_min_a,
+            t.i_q_meas_max_a,
+            t.theta_load_peak_abs_deg,
+        )?;
+    }
+    output.flush()
 }
 
 fn run_fob_trail_config(command: FobTrailConfigArgs) -> ExitCode {
@@ -1270,5 +1395,83 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
+        let Command::FobTrailLog(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-log",
+            "trail.csv",
+            "--samples",
+            "50",
+            "--interval-ms",
+            "20",
+        ])
+        .expect("fob-trail-log args") else {
+            panic!("expected FobTrailLog command");
+        };
+        assert_eq!(args.output, std::path::PathBuf::from("trail.csv"));
+        assert_eq!(args.samples.get(), 50);
+        assert_eq!(args.interval_ms.get(), 20);
+
+        let info = vesc_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
+            &vesc_protocol::trail::TrailConfigV1::DEFAULT,
+        );
+        let sample = vesc_protocol::trail_telemetry::TrailTelemetryV1 {
+            schema_version: 1,
+            device_time_us: 20_000,
+            imu_seq: 40,
+            main_seq: 10,
+            motor_sample_age_ms: 1,
+            interval_sample_count: 10,
+            mode: vesc_protocol::trail::TrailMode::ObserverOnly,
+            observer_valid: true,
+            ride_state_raw: 0x0201,
+            gate_mask: 0x8000_005F,
+            limit_mask: 0x8000_0001,
+            latched_gate_mask: 0x8000_007F,
+            latched_limit_mask: 0x8000_0101,
+            v_vesc_m_s: 3.5,
+            gyro_axle_rad_s: 0.25,
+            v_board_m_s: 3.46675,
+            i_q_meas_a: 18.0,
+            a_meas_board_m_s2: 0.1,
+            a_free_board_m_s2: 1.5,
+            a_load_m_s2: 1.4,
+            s_v: 1.0,
+            theta_load_active_deg: 0.0,
+            theta_load_shadow_deg: -1.12,
+            setpoint_active_deg: 0.5,
+            setpoint_shadow_deg: -0.62,
+            i_cmd_active_a: 12.0,
+            i_cmd_shadow_a: 9.5,
+            a_load_min_m_s2: -0.2,
+            a_load_max_m_s2: 2.0,
+            i_q_meas_min_a: 2.0,
+            i_q_meas_max_a: 25.0,
+            theta_load_peak_abs_deg: 1.12,
+        };
+        let report = super::deploy::FobTrailLogReport::new(
+            crate::package_transport::FirmwareVersion::new(6, 5),
+            info,
+            vec![super::deploy::FobTrailLogSample::new(
+                std::time::Duration::from_millis(20),
+                sample,
+            )],
+        );
+        let mut buf = Vec::new();
+        super::write_fob_trail_log_csv(&mut buf, &report).expect("write CSV");
+        let text = String::from_utf8(buf).expect("UTF-8 CSV");
+        let mut lines = text.lines();
+        let meta = lines.next().expect("metadata line");
+        assert!(meta.starts_with("# schema_version=1 firmware=6.5 "));
+        let header = lines.next().expect("header line");
+        assert_eq!(header, super::TRAIL_LOG_CSV_HEADER);
+        let row = lines.next().expect("row line");
+        assert!(row.starts_with(
+            "20,20000,40,10,1,10,1,1,513,0x8000005f,0x80000001,0x8000007f,0x80000101,"
+        ));
+        assert!(!row.contains("-2147"));
     }
 }

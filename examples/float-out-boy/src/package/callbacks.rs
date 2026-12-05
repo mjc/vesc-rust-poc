@@ -263,6 +263,34 @@ fn handle_phased_get_trail_config_packet(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_trail_session_info_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+) -> bool {
+    let info = context.with_state(|state| state.trail_session_info());
+    reply
+        .write_with_scratch::<{ crate::trail::TrailSessionInfoV1::RESPONSE_BYTES }>(|scratch| {
+            info.encode_response_into(scratch)
+        })
+        .is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_trail_telemetry_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let poll_time = now();
+    let telemetry = context.with_state(|state| state.take_trail_telemetry_snapshot(poll_time));
+    reply
+        .write_with_scratch::<{ crate::trail::TrailTelemetryV1::RESPONSE_BYTES }>(|scratch| {
+            telemetry.encode_response_into(scratch)
+        })
+        .is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_effectful_float_out_boy_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
@@ -427,6 +455,12 @@ fn handle_phased_query_packet(
         )),
         FloatOutBoyAppDataCommand::GetTrailConfig => {
             Some(handle_phased_get_trail_config_packet(context, reply))
+        }
+        FloatOutBoyAppDataCommand::TrailSessionInfo => {
+            Some(handle_phased_trail_session_info_packet(context, reply))
+        }
+        FloatOutBoyAppDataCommand::TrailTelemetry => {
+            Some(handle_phased_trail_telemetry_packet(context, reply, now))
         }
         _ => None,
     }

@@ -101,6 +101,13 @@ pub struct FirmwareVersion {
 }
 
 impl FirmwareVersion {
+    /// Construct a firmware version from its major and minor components.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn new(major: i8, minor: i8) -> Self {
+        Self { major, minor }
+    }
+
     /// Return the firmware major version.
     #[must_use]
     pub const fn major(self) -> i8 {

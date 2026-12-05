@@ -382,7 +382,7 @@ fn check_range(name: &'static str, value: f32, min: f32, max: f32) -> Result<(),
     }
 }
 
-fn write_bytes(dest: &mut [u8], cursor: &mut usize, src: &[u8]) {
+pub(crate) fn write_bytes(dest: &mut [u8], cursor: &mut usize, src: &[u8]) {
     let end = cursor.saturating_add(src.len());
     if let Some(slot) = dest.get_mut(*cursor..end) {
         slot.copy_from_slice(src);
@@ -390,7 +390,10 @@ fn write_bytes(dest: &mut [u8], cursor: &mut usize, src: &[u8]) {
     *cursor = end;
 }
 
-fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], TrailConfigError> {
+pub(crate) fn read_array<const N: usize>(
+    bytes: &[u8],
+    offset: usize,
+) -> Result<[u8; N], TrailConfigError> {
     let end = offset.saturating_add(N);
     let slice = bytes
         .get(offset..end)
@@ -404,7 +407,7 @@ fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], Tr
         })
 }
 
-fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfigError> {
+pub(crate) fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfigError> {
     Ok(f32::from_le_bytes(read_array::<4>(bytes, offset)?))
 }
 
