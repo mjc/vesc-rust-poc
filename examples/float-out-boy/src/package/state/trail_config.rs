@@ -13,6 +13,11 @@ impl FloatOutBoyPackageState {
         self.trail_config
     }
 
+    #[cfg(test)]
+    pub(in crate::package) const fn trail_observer_output(&self) -> crate::trail::ObserverOutput {
+        self.trail_observer_output
+    }
+
     pub(in crate::package) fn apply_persisted_trail_config(
         &mut self,
         loaded: &PersistedValue<TrailConfigV1>,
@@ -228,5 +233,88 @@ mod tests {
             &[],
         ));
         assert_eq!(decode_get_trail_config_response(&replies[0]), Ok(updated));
+    }
+
+    #[test]
+    fn observer_only_tracks_uphill_load_without_altering_setpoint_and_resets_when_inverted() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+
+        let run_ticks = |observer_only: bool, inverted: bool| {
+            let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+                .with_runtime_motor(
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                    VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                    TotalMotorCurrent::new(Current::from_amps(30.0)),
+                    InputCurrent::new(Current::from_amps(10.0)),
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+                )
+                .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                    30.0,
+                )));
+            firmware.set_imu_ready(true);
+            firmware.set_imu_attitude(
+                if inverted {
+                    AngleRadians::from_degrees(170.0)
+                } else {
+                    AngleRadians::ZERO
+                },
+                AngleRadians::ZERO,
+                AngleRadians::ZERO,
+            );
+            let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+            let mut state = FloatOutBoyPackageState::new(base_payloads);
+            if observer_only {
+                state.trail_config = TrailConfigV1 {
+                    mode: TrailMode::ObserverOnly,
+                    torque_constant_nm_per_a: 0.4,
+                    ..TrailConfigV1::DEFAULT
+                };
+            }
+            if inverted {
+                let dark = state
+                    .all_data_payloads()
+                    .ride_state()
+                    .with_darkride(FloatOutBoyDarkRideState::Active);
+                state.all_data_payloads.set_ride_state(dark);
+            }
+            let mut ticks = 50_000_u32;
+            for _ in 0..60 {
+                ticks += 20; // 2 ms = 20 ticks at 10 kHz
+                let _ = tick_float_out_boy_main_thread_with(
+                    &mut state,
+                    firmware.telemetry(),
+                    firmware.imu(),
+                    firmware.motor(),
+                    adc,
+                    adc,
+                    TimestampTicks::from_ticks(ticks),
+                );
+            }
+            (
+                state.trail_observer_output(),
+                state.all_data_payloads().setpoints().board(),
+            )
+        };
+
+        let (disabled_out, disabled_sp) = run_ticks(false, false);
+        assert!(!disabled_out.valid);
+        assert_f32_eq!(disabled_out.a_load_m_s2, 0.0);
+
+        let (obs_out, obs_sp) = run_ticks(true, false);
+        assert!(obs_out.valid);
+        assert!(obs_out.a_load_m_s2 > 0.5);
+        assert_eq!(obs_sp, disabled_sp);
+
+        let (inverted_out, _) = run_ticks(true, true);
+        assert!(!inverted_out.valid);
+        assert_f32_eq!(inverted_out.a_load_m_s2, 0.0);
     }
 }

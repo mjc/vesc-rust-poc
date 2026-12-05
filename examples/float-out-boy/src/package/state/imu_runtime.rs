@@ -1116,6 +1116,8 @@ pub(super) fn refresh(
             state.serialized_config.balance(),
             state.frequency_trackers.main.filter_frequency(),
         );
+        state.trail_observer.reset();
+        state.trail_observer_output = crate::trail::ObserverOutput::default();
         let balance_pitch = AngleDegrees::from(phase.balance_pitch);
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
@@ -1125,15 +1127,20 @@ pub(super) fn refresh(
         && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
     {
         advance_running_control(state, system_time_ticks, &mut phase, elapsed);
-    } else if phase.run_state == FloatOutBoyRunState::Ready
-        && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
-        && let Some(current) = state.remote_control.request_ready_current(
-            state.all_data_payloads.vehicle_speed().speed(),
-            elapsed,
-            state.motor_torque_constant(),
-        )
-    {
-        state.request_motor_current(current);
+        update_trail_observer(state, imu, &phase, elapsed);
+    } else {
+        state.trail_observer.reset();
+        state.trail_observer_output = crate::trail::ObserverOutput::default();
+        if phase.run_state == FloatOutBoyRunState::Ready
+            && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
+            && let Some(current) = state.remote_control.request_ready_current(
+                state.all_data_payloads.vehicle_speed().speed(),
+                elapsed,
+                state.motor_torque_constant(),
+            )
+        {
+            state.request_motor_current(current);
+        }
     }
 
     if let Some((reason, alert)) = refresh_ready_alert(
@@ -1161,6 +1168,50 @@ pub(super) fn refresh(
         beep_reason,
     );
     phase.ready_flywheel_stop
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn update_trail_observer(
+    state: &mut FloatOutBoyPackageState,
+    imu: &impl Imu,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+) {
+    let mode_enabled = match state.trail_config.mode {
+        crate::trail::TrailMode::Disabled => false,
+        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+    };
+    let eligible =
+        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let torque_constant = if state.trail_config.torque_constant_nm_per_a > 0.0 {
+        state.trail_config.torque_constant_nm_per_a
+    } else {
+        state.motor_torque_constant().as_newton_meters_per_amp()
+    };
+    let angular_rate = imu.angular_rate();
+    let gyro_axle =
+        crate::balance::pitch_rate(phase.imu_roll, angular_rate.pitch(), angular_rate.yaw());
+    let output = state.trail_observer.step(
+        &state.trail_config,
+        crate::trail::ObserverInput {
+            dt_s: elapsed.as_seconds(),
+            eligible,
+            wheelslip: phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
+            v_vesc_m_s: state
+                .all_data_payloads
+                .vehicle_speed()
+                .speed()
+                .as_meters_per_second(),
+            gyro_axle_rad_s: gyro_axle.as_radians_per_second(),
+            i_q_meas_a: state
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            motor_torque_constant_nm_per_a: torque_constant,
+        },
+    );
+    state.trail_observer_output = output;
 }
 
 #[cfg(test)]
