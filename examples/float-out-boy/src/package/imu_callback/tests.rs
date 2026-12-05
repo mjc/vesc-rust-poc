@@ -132,8 +132,8 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
     let clock = firmware.clock();
     let inputs = super::ImuCallbackInputs::sample(firmware.imu(), clock);
 
-    // Simulate stalling across the 100 ms IMU timeout before acquiring the state lock.
-    firmware.set_timer_ticks(1_400_000);
+    // Simulate stalling to the exact 100 ms IMU timeout (1 MHz host test timer).
+    firmware.set_timer_ticks(100_000);
     firmware.set_clock_ticks(1_000);
     let entered_at = clock.timer_now();
     let now = clock.now();
@@ -168,5 +168,82 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
     assert_eq!(
         state.all_data_payloads().ride_state().stop_condition(),
         crate::protocol::FloatOutBoyStopCondition::ImuTimeout
+    );
+}
+
+#[test]
+fn imu_callback_sample_age_boundary_accepts_sub_100ms_and_handles_timer_wrap() {
+    assert!(FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(0.0)
+    ));
+    assert!(FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(0.099_999)
+    ));
+    assert!(!FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(0.1)
+    ));
+    assert!(!FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(-0.001)
+    ));
+    assert!(!FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(f32::NAN)
+    ));
+    assert!(!FloatOutBoyPackageState::accept_imu_callback_sample(
+        VescSeconds::from_seconds(f32::INFINITY)
+    ));
+
+    let firmware = FirmwareTest::new().with_motor_current_limits(
+        MotorCurrentLimit::new(Current::from_amps(40.0)),
+        MotorCurrentLimit::new(Current::from_amps(40.0)),
+    );
+    firmware.set_imu_ready(true);
+    let wrap_start = u32::MAX - 49_999;
+    firmware.set_timer_ticks(wrap_start);
+    firmware.set_clock_ticks(0);
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            AngleCurrentGain::new(10.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP2_FIELD,
+            RateCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            IntegralCurrentGain::new(0.0)
+        ));
+    });
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+
+    let clock = firmware.clock();
+    let inputs = super::ImuCallbackInputs::sample(firmware.imu(), clock);
+
+    // Advance across u32::MAX by 99_999 ticks (99.999 ms at 1 MHz) -> strictly < 100 ms.
+    firmware.set_timer_ticks(49_999);
+    firmware.set_clock_ticks(999);
+    let entered_at = clock.timer_now();
+    let now = clock.now();
+    let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
+    super::commit_imu_callback_sample(
+        &mut state,
+        &inputs,
+        pitch_rate_imu_sample(),
+        entered_at,
+        now,
+        sample_age,
+        firmware.motor(),
+    );
+
+    assert_eq!(firmware.current_command_count(), 1);
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Running
     );
 }
