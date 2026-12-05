@@ -153,7 +153,7 @@ else
 fi
 
 case "$bin" in
-  -*) bin="./$bin" ;;
+  -*|@*) bin="./$bin" ;;
 esac
 
 if [ ! -f "$bin" ]; then
@@ -187,7 +187,7 @@ fi
 sections_report=$("$llvm_readobj" --sections "$bin")
 section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
   function reset_sec() {
-    in_sec = 0; name = ""; has_name = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
+    in_sec = 0; name = ""; sec_type = ""; has_name = 0; size = ""; in_flags = 0; has_alloc = 0; has_write = 0
   }
   function check_sec() {
     if (!has_name || size !~ /^[0-9]+$/) {
@@ -203,7 +203,7 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
       }
     } else if (has_write && (size + 0) > 0) {
       bad = bad "\nwritable section " name "=" size
-    } else if ((name == ".ARM.exidx" || name == ".ARM.extab" || name == ".eh_frame") && (size + 0) > 0) {
+    } else if ((sec_type == "SHT_ARM_EXIDX" || name ~ /^\.(ARM\.exidx|ARM\.extab|eh_frame)(\.|$)/) && (size + 0) > 0) {
       bad = bad "\nunwind section " name "=" size
     }
   }
@@ -216,6 +216,7 @@ section_errors=$(printf '%s\n' "$sections_report" | LC_ALL=C awk '
     else name = $2
     next
   }
+  /^[[:space:]]*Type:/ { sec_type = $2; next }
   /^[[:space:]]*Flags[[:space:]]*\[/ { in_flags = 1; next }
   in_flags && /^[[:space:]]*\]/ { in_flags = 0; next }
   in_flags {
