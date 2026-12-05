@@ -288,6 +288,7 @@ fn prepare_main_thread_state_tick(
     );
     if !prepared.restore_flywheel_config
         && !state.deferred_config_persistence_ready(system_time_ticks)
+        && !state.deferred_trail_config_persistence_ready(system_time_ticks)
     {
         MainThreadTickOutcome::Finished(
             finish_float_out_boy_main_thread_tick(state, prepared),
@@ -335,6 +336,15 @@ fn finish_pending_main_thread_tick(
         let _ = migration;
     }
 
+    if let Some(config) = ctx
+        .with_state_mut(|state| state.begin_deferred_trail_config_persistence(system_time_ticks))
+        .flatten()
+    {
+        let stored = ctx
+            .with_effects(|effects| super::state::store_companion_trail_config(effects, &config));
+        let _ = ctx.with_state_mut(|state| state.finish_trail_config_persistence(&config, stored));
+    }
+
     ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
 }
 
@@ -347,10 +357,12 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
         // C map: Float Out Boy v1.2.1 `float_out_boy_thd` starts at
         // `third_party/float-out-boy/src/main.c:767`.
         let loaded = ctx.with_effects(super::state::load_persisted_config);
+        let trail_loaded = ctx.with_effects(super::state::load_companion_trail_config);
         let startup_time = ctx.firmware().clock().now();
         let configure_beeper = ctx
             .with_state_mut(|state| {
                 state.begin_startup_configure(&loaded, startup_time);
+                state.apply_persisted_trail_config(&trail_loaded);
                 state.initialize_imu_timeout(startup_time);
                 state.take_beeper_configuration_request()
             })

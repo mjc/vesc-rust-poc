@@ -183,6 +183,14 @@ impl FloatOutBoyPackageState {
         }
     }
 
+    pub(super) fn can_persist_config_immediately(&self, now: TimestampTicks) -> bool {
+        let read_idle = match self.config_eeprom_read_state {
+            ConfigEepromReadState::Idle => true,
+            ConfigEepromReadState::Reading => false,
+        };
+        self.config_can_persist_now(now) && read_idle
+    }
+
     pub(in crate::package) fn begin_active_config_persistence(
         &mut self,
         now: TimestampTicks,
@@ -371,6 +379,9 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn load_persisted_config_on_main_thread(&mut self, now: TimestampTicks) {
         let loaded = vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
         self.apply_persisted_config(&loaded);
+        let trail_loaded =
+            vescpkg_rs::test_support::with_firmware_effects(super::load_companion_trail_config);
+        self.apply_persisted_trail_config(&trail_loaded);
         self.initialize_time_epochs(now);
     }
 

@@ -51,6 +51,8 @@ pub mod buffer;
 /// No-actuation control-loop probe and package wire helpers.
 pub mod control_loop;
 mod declaration_macros;
+/// Trail Feel configuration and telemetry wire codecs.
+pub mod trail;
 
 /// Version tag carried by the shared loopback wire frame.
 ///

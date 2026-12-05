@@ -223,8 +223,49 @@ fn handle_flywheel_packet(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_set_trail_config_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let request_time = now();
+    let (active, should_store, mut status) =
+        context.with_state(|state| state.prepare_trail_config_update(payload, request_time));
+    if should_store {
+        let stored = context
+            .with_effects(|effects| super::state::store_companion_trail_config(effects, &active));
+        context.with_state(|state| state.finish_trail_config_persistence(&active, stored));
+        status = if stored {
+            crate::trail::TrailConfigAckStatus::AppliedAndPersisted
+        } else {
+            crate::trail::TrailConfigAckStatus::AppliedPersistenceFailed
+        };
+    }
+    reply
+        .write_with_scratch::<{ crate::trail::TrailConfigV1::SET_RESPONSE_BYTES }>(|scratch| {
+            crate::trail::encode_set_trail_config_response_into(status, &active, scratch)
+        })
+        .is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_get_trail_config_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+) -> bool {
+    let config = context.with_state(|state| state.trail_config());
+    reply
+        .write_with_scratch::<{ crate::trail::TrailConfigV1::GET_RESPONSE_BYTES }>(|scratch| {
+            crate::trail::encode_get_trail_config_response_into(&config, scratch)
+        })
+        .is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_effectful_float_out_boy_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
@@ -237,6 +278,9 @@ fn handle_effectful_float_out_boy_packet(
         FloatOutBoyAppDataCommand::Lock => Some(handle_lock_packet(context, payload, now)),
         FloatOutBoyAppDataCommand::HandTest => Some(handle_handtest_packet(context, payload, now)),
         FloatOutBoyAppDataCommand::Flywheel => Some(handle_flywheel_packet(context, payload, now)),
+        FloatOutBoyAppDataCommand::SetTrailConfig => {
+            Some(handle_set_trail_config_packet(context, reply, payload, now))
+        }
         _ => None,
     }
 }
@@ -381,6 +425,9 @@ fn handle_phased_query_packet(
         FloatOutBoyAppDataCommand::AlertsList => Some(handle_phased_alerts_list_packet(
             context, telemetry, reply, payload,
         )),
+        FloatOutBoyAppDataCommand::GetTrailConfig => {
+            Some(handle_phased_get_trail_config_packet(context, reply))
+        }
         _ => None,
     }
 }
@@ -506,7 +553,9 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
                 return;
             }
         };
-        if handle_effectful_float_out_boy_packet(context, command, payload, &mut now).is_some() {
+        if handle_effectful_float_out_boy_packet(context, reply, command, payload, &mut now)
+            .is_some()
+        {
             return;
         }
         if handle_phased_tune_packet(context, reply, command, payload, &mut now).is_some() {

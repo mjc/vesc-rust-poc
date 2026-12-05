@@ -1,0 +1,637 @@
+//! Shared `no_std` wire and EEPROM serialization for Trail Feel configuration.
+
+/// Float Out Boy app-data package ID (`101`).
+pub const FLOAT_OUT_BOY_PACKAGE_ID: u8 = 101;
+/// Command ID for reading the active Trail Feel companion config.
+pub const GET_TRAIL_CONFIG_COMMAND: u8 = 44;
+/// Command ID for updating the active Trail Feel companion config.
+pub const SET_TRAIL_CONFIG_COMMAND: u8 = 45;
+/// Command ID for reading Trail Feel session metadata and schema version.
+pub const TRAIL_SESSION_INFO_COMMAND: u8 = 46;
+/// Command ID for reading one interval-latched Trail Feel telemetry snapshot.
+pub const TRAIL_TELEMETRY_COMMAND: u8 = 47;
+
+/// First companion EEPROM word offset reserved after the 320-byte legacy config.
+pub const TRAIL_EEPROM_START_WORD: usize = 80;
+/// Maximum companion EEPROM budget in bytes (`words 80..128`).
+pub const TRAIL_CONFIG_MAX_BYTES: usize = 192;
+
+/// Trail Feel operating mode.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TrailMode {
+    /// Fail-closed default: observer, setpoint, and shadow remain inactive.
+    #[default]
+    Disabled = 0,
+    /// Run the longitudinal load observer and telemetry without setpoint offset.
+    ObserverOnly = 1,
+    /// Compute active longitudinal load compensation (bounded Phase 1 path).
+    TrailFeel = 2,
+}
+
+impl From<TrailMode> for u8 {
+    fn from(mode: TrailMode) -> Self {
+        match mode {
+            TrailMode::Disabled => 0,
+            TrailMode::ObserverOnly => 1,
+            TrailMode::TrailFeel => 2,
+        }
+    }
+}
+
+impl TryFrom<u8> for TrailMode {
+    type Error = TrailConfigError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Disabled),
+            1 => Ok(Self::ObserverOnly),
+            2 => Ok(Self::TrailFeel),
+            other => Err(TrailConfigError::InvalidMode(other)),
+        }
+    }
+}
+
+/// Status byte returned in `SetTrailConfig` replies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TrailConfigAckStatus {
+    /// Applied in RAM while riding; companion EEPROM persistence deferred until safe stop.
+    AppliedInMemoryOnly = 1,
+    /// Applied in RAM and written immediately to companion EEPROM while stopped.
+    AppliedAndPersisted = 2,
+    /// Applied in RAM, but the companion EEPROM write failed.
+    AppliedPersistenceFailed = 3,
+    /// Rejected because the request bytes, magic, version, CRC, or field bounds were invalid.
+    RejectedInvalidPayload = 4,
+}
+
+impl From<TrailConfigAckStatus> for u8 {
+    fn from(status: TrailConfigAckStatus) -> Self {
+        match status {
+            TrailConfigAckStatus::AppliedInMemoryOnly => 1,
+            TrailConfigAckStatus::AppliedAndPersisted => 2,
+            TrailConfigAckStatus::AppliedPersistenceFailed => 3,
+            TrailConfigAckStatus::RejectedInvalidPayload => 4,
+        }
+    }
+}
+
+impl TryFrom<u8> for TrailConfigAckStatus {
+    type Error = TrailConfigError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::AppliedInMemoryOnly),
+            2 => Ok(Self::AppliedAndPersisted),
+            3 => Ok(Self::AppliedPersistenceFailed),
+            4 => Ok(Self::RejectedInvalidPayload),
+            other => Err(TrailConfigError::InvalidAckStatus(other)),
+        }
+    }
+}
+
+/// Validation or framing failure while decoding a Trail Feel config or response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailConfigError {
+    /// Byte slice length did not match the expected frame or config image size.
+    InvalidLength {
+        /// Actual byte count received.
+        actual: usize,
+    },
+    /// Package ID or command ID did not match the expected Trail Feel message.
+    UnexpectedHeader,
+    /// Magic word did not equal `"TRL1"`.
+    InvalidMagic(u32),
+    /// Image schema version is unsupported.
+    UnsupportedVersion(u16),
+    /// Unknown `TrailMode` discriminant.
+    InvalidMode(u8),
+    /// Reserved flag bits were non-zero.
+    InvalidFlags(u8),
+    /// Unknown `SetTrailConfig` acknowledgement status byte.
+    InvalidAckStatus(u8),
+    /// A floating-point parameter was NaN, infinite, or outside its allowed physical bounds.
+    OutOfRangeParameter(&'static str),
+    /// CRC-32 mismatch across the serialized image body.
+    CrcMismatch {
+        /// Expected CRC-32 computed over the body.
+        expected: u32,
+        /// Stored CRC-32 read from the tail word.
+        actual: u32,
+    },
+}
+
+/// Minimal companion configuration stored in EEPROM words `80..128`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailConfigV1 {
+    /// Active operating mode (`Disabled` default).
+    pub mode: TrailMode,
+    /// Enable shadow-branch evaluation for offline active-vs-shadow comparison.
+    pub shadow_eval: bool,
+    /// Opaque rider/board calibration profile ID recorded into telemetry & CSV.
+    pub calibration_id: u32,
+    /// Effective loaded tire radius in meters (`0.05..=0.50`).
+    pub wheel_radius_m: f32,
+    /// Rider + board total mass in kilograms (`20.0..=250.0`).
+    pub mass_kg: f32,
+    /// Effective motor torque constant override in N*m/A (`0.0` = derive from firmware FOC params, or `0.05..=5.0`).
+    pub torque_constant_nm_per_a: f32,
+    /// Rolling resistance baseline acceleration in m/s^2 (`0.0..=2.0`).
+    pub rolling_resistance_accel_m_s2: f32,
+    /// Aerodynamic drag coefficient `(N / (m/s)^2)` (`0.0..=5.0`).
+    pub aero_drag_coeff_n_per_mps2: f32,
+    /// Observer low-pass filter time constant `tau_d` in seconds (`0.01..=2.0`).
+    pub observer_tau_s: f32,
+    /// Symmetric longitudinal load gain `k_a` in deg / (m/s^2) (`0.0..=10.0`).
+    pub load_gain_deg_per_m_s2: f32,
+    /// Speed-proportional load damping `k_v` in deg / (m/s) (`0.0..=5.0`).
+    pub load_velocity_damping_deg_per_m_s: f32,
+    /// Load acceleration deadband in m/s^2 (`0.0..=5.0`).
+    pub load_deadband_m_s2: f32,
+    /// Symmetric magnitude bound `theta_load_max` in degrees (`0.0..=15.0`).
+    pub theta_load_max_deg: f32,
+    /// Maximum slew rate for applying `theta_load` in deg/s (`0.1..=100.0`).
+    pub theta_load_rate_deg_per_s: f32,
+    /// Decay/release rate when exiting/clearing `theta_load` in deg/s (`0.1..=100.0`).
+    pub theta_load_release_rate_deg_per_s: f32,
+    /// Minimum wheel speed in m/s below which longitudinal load compensation fades out (`0.0..=5.0`).
+    pub min_speed_m_s: f32,
+}
+
+impl TrailConfigV1 {
+    /// Companion image magic tag (`"TRL1"` little-endian `u32`).
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"TRL1");
+    /// Image schema version handled by this codec.
+    pub const VERSION: u16 = 1;
+    /// Fixed serialized length in bytes (`68` bytes = `17` 32-bit EEPROM words).
+    pub const BYTES: usize = 68;
+    /// Serialized request payload length (`2 + BYTES`).
+    pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
+    /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
+    pub const GET_RESPONSE_BYTES: usize = 2 + Self::BYTES;
+    /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
+    pub const SET_RESPONSE_BYTES: usize = 3 + Self::BYTES;
+
+    /// Conservative fail-closed defaults (`TrailMode::Disabled`, `shadow_eval = false`).
+    pub const DEFAULT: Self = Self {
+        mode: TrailMode::Disabled,
+        shadow_eval: false,
+        calibration_id: 0,
+        wheel_radius_m: 0.133,
+        mass_kg: 85.0,
+        torque_constant_nm_per_a: 0.0,
+        rolling_resistance_accel_m_s2: 0.18,
+        aero_drag_coeff_n_per_mps2: 0.0,
+        observer_tau_s: 0.12,
+        load_gain_deg_per_m_s2: 0.8,
+        load_velocity_damping_deg_per_m_s: 0.0,
+        load_deadband_m_s2: 0.35,
+        theta_load_max_deg: 3.0,
+        theta_load_rate_deg_per_s: 12.0,
+        theta_load_release_rate_deg_per_s: 15.0,
+        min_speed_m_s: 0.8,
+    };
+
+    /// Validate physical bounds on every parameter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError::OutOfRangeParameter`] on any non-finite or out-of-range value.
+    pub fn validate(&self) -> Result<(), TrailConfigError> {
+        check_range("wheel_radius_m", self.wheel_radius_m, 0.05, 0.50)?;
+        check_range("mass_kg", self.mass_kg, 20.0, 250.0)?;
+        if !self.torque_constant_nm_per_a.is_finite()
+            || (self.torque_constant_nm_per_a != 0.0
+                && !(0.05..=5.0).contains(&self.torque_constant_nm_per_a))
+        {
+            return Err(TrailConfigError::OutOfRangeParameter(
+                "torque_constant_nm_per_a",
+            ));
+        }
+        check_range(
+            "rolling_resistance_accel_m_s2",
+            self.rolling_resistance_accel_m_s2,
+            0.0,
+            2.0,
+        )?;
+        check_range(
+            "aero_drag_coeff_n_per_mps2",
+            self.aero_drag_coeff_n_per_mps2,
+            0.0,
+            5.0,
+        )?;
+        check_range("observer_tau_s", self.observer_tau_s, 0.01, 2.0)?;
+        check_range(
+            "load_gain_deg_per_m_s2",
+            self.load_gain_deg_per_m_s2,
+            0.0,
+            10.0,
+        )?;
+        check_range(
+            "load_velocity_damping_deg_per_m_s",
+            self.load_velocity_damping_deg_per_m_s,
+            0.0,
+            5.0,
+        )?;
+        check_range("load_deadband_m_s2", self.load_deadband_m_s2, 0.0, 5.0)?;
+        check_range("theta_load_max_deg", self.theta_load_max_deg, 0.0, 15.0)?;
+        check_range(
+            "theta_load_rate_deg_per_s",
+            self.theta_load_rate_deg_per_s,
+            0.1,
+            100.0,
+        )?;
+        check_range(
+            "theta_load_release_rate_deg_per_s",
+            self.theta_load_release_rate_deg_per_s,
+            0.1,
+            100.0,
+        )?;
+        check_range("min_speed_m_s", self.min_speed_m_s, 0.0, 5.0)?;
+        Ok(())
+    }
+
+    /// Encode this configuration into `out` (must be at least `Self::BYTES` bytes).
+    ///
+    /// Returns `Some(Self::BYTES)` on success or `None` if `out` is too short.
+    pub fn encode_into(&self, out: &mut [u8]) -> Option<usize> {
+        if out.len() < Self::BYTES {
+            return None;
+        }
+        let mut cursor = 0_usize;
+        write_bytes(out, &mut cursor, &Self::MAGIC.to_le_bytes());
+        write_bytes(out, &mut cursor, &Self::VERSION.to_le_bytes());
+        write_bytes(
+            out,
+            &mut cursor,
+            &[u8::from(self.mode), u8::from(self.shadow_eval)],
+        );
+        write_bytes(out, &mut cursor, &self.calibration_id.to_le_bytes());
+        let floats = [
+            self.wheel_radius_m,
+            self.mass_kg,
+            self.torque_constant_nm_per_a,
+            self.rolling_resistance_accel_m_s2,
+            self.aero_drag_coeff_n_per_mps2,
+            self.observer_tau_s,
+            self.load_gain_deg_per_m_s2,
+            self.load_velocity_damping_deg_per_m_s,
+            self.load_deadband_m_s2,
+            self.theta_load_max_deg,
+            self.theta_load_rate_deg_per_s,
+            self.theta_load_release_rate_deg_per_s,
+            self.min_speed_m_s,
+        ];
+        for value in floats {
+            write_bytes(out, &mut cursor, &value.to_le_bytes());
+        }
+        let crc = out.get(..cursor).map_or(0, crc32_ieee);
+        write_bytes(out, &mut cursor, &crc.to_le_bytes());
+        Some(cursor)
+    }
+
+    /// Encode this configuration into its fixed 68-byte little-endian EEPROM/wire image.
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::BYTES] {
+        let mut out = [0_u8; Self::BYTES];
+        let _ = self.encode_into(&mut out);
+        out
+    }
+
+    /// Decode and validate a 68-byte Trail Feel companion image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] when length, magic, version, CRC, mode, flags, or field bounds fail.
+    pub fn decode(bytes: &[u8]) -> Result<Self, TrailConfigError> {
+        let image: &[u8; Self::BYTES] =
+            bytes
+                .try_into()
+                .map_err(|_| TrailConfigError::InvalidLength {
+                    actual: bytes.len(),
+                })?;
+        let body =
+            image
+                .get(..Self::BYTES.saturating_sub(4))
+                .ok_or(TrailConfigError::InvalidLength {
+                    actual: bytes.len(),
+                })?;
+        let crc_bytes = read_array::<4>(image, Self::BYTES.saturating_sub(4))?;
+        let expected_crc = crc32_ieee(body);
+        let actual_crc = u32::from_le_bytes(crc_bytes);
+        let magic = u32::from_le_bytes(read_array::<4>(image, 0)?);
+        if magic != Self::MAGIC {
+            return Err(TrailConfigError::InvalidMagic(magic));
+        }
+        if expected_crc != actual_crc {
+            return Err(TrailConfigError::CrcMismatch {
+                expected: expected_crc,
+                actual: actual_crc,
+            });
+        }
+        let version = u16::from_le_bytes(read_array::<2>(image, 4)?);
+        if version != Self::VERSION {
+            return Err(TrailConfigError::UnsupportedVersion(version));
+        }
+        let mode_byte = *image.get(6).ok_or(TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        })?;
+        let flags_byte = *image.get(7).ok_or(TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        })?;
+        if flags_byte & !0x01 != 0 {
+            return Err(TrailConfigError::InvalidFlags(flags_byte));
+        }
+        let config = Self {
+            mode: TrailMode::try_from(mode_byte)?,
+            shadow_eval: (flags_byte & 0x01) != 0,
+            calibration_id: u32::from_le_bytes(read_array::<4>(image, 8)?),
+            wheel_radius_m: read_f32_le(image, 12)?,
+            mass_kg: read_f32_le(image, 16)?,
+            torque_constant_nm_per_a: read_f32_le(image, 20)?,
+            rolling_resistance_accel_m_s2: read_f32_le(image, 24)?,
+            aero_drag_coeff_n_per_mps2: read_f32_le(image, 28)?,
+            observer_tau_s: read_f32_le(image, 32)?,
+            load_gain_deg_per_m_s2: read_f32_le(image, 36)?,
+            load_velocity_damping_deg_per_m_s: read_f32_le(image, 40)?,
+            load_deadband_m_s2: read_f32_le(image, 44)?,
+            theta_load_max_deg: read_f32_le(image, 48)?,
+            theta_load_rate_deg_per_s: read_f32_le(image, 52)?,
+            theta_load_release_rate_deg_per_s: read_f32_le(image, 56)?,
+            min_speed_m_s: read_f32_le(image, 60)?,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+impl Default for TrailConfigV1 {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+const _: () = assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES);
+
+fn check_range(name: &'static str, value: f32, min: f32, max: f32) -> Result<(), TrailConfigError> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(TrailConfigError::OutOfRangeParameter(name))
+    }
+}
+
+fn write_bytes(dest: &mut [u8], cursor: &mut usize, src: &[u8]) {
+    let end = cursor.saturating_add(src.len());
+    if let Some(slot) = dest.get_mut(*cursor..end) {
+        slot.copy_from_slice(src);
+    }
+    *cursor = end;
+}
+
+fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], TrailConfigError> {
+    let end = offset.saturating_add(N);
+    let slice = bytes
+        .get(offset..end)
+        .ok_or(TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        })?;
+    slice
+        .try_into()
+        .map_err(|_| TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        })
+}
+
+fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfigError> {
+    Ok(f32::from_le_bytes(read_array::<4>(bytes, offset)?))
+}
+
+/// Standard IEEE 802.3 CRC-32 (`0xEDB8_8320`), allocation-free for `no_std`.
+#[must_use]
+pub fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8_u8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Build the raw `GetTrailConfig` custom-app-data packet `[101, 44]`.
+#[must_use]
+pub const fn encode_get_trail_config_request() -> [u8; 2] {
+    [FLOAT_OUT_BOY_PACKAGE_ID, GET_TRAIL_CONFIG_COMMAND]
+}
+
+/// Build a `SetTrailConfig` custom-app-data packet `[101, 45, ...image]`.
+#[must_use]
+pub fn encode_set_trail_config_request(
+    config: &TrailConfigV1,
+) -> [u8; TrailConfigV1::SET_REQUEST_BYTES] {
+    let mut out = [0_u8; TrailConfigV1::SET_REQUEST_BYTES];
+    if let Some(header) = out.get_mut(..2) {
+        header.copy_from_slice(&[FLOAT_OUT_BOY_PACKAGE_ID, SET_TRAIL_CONFIG_COMMAND]);
+    }
+    if let Some(body) = out.get_mut(2..) {
+        body.copy_from_slice(&config.encode());
+    }
+    out
+}
+
+/// Encode a `GetTrailConfig` response into `out` (`GET_RESPONSE_BYTES`), returning written bytes.
+pub fn encode_get_trail_config_response_into(
+    config: &TrailConfigV1,
+    out: &mut [u8],
+) -> Option<usize> {
+    let header = out.get_mut(..2)?;
+    header.copy_from_slice(&[FLOAT_OUT_BOY_PACKAGE_ID, GET_TRAIL_CONFIG_COMMAND]);
+    let body = out.get_mut(2..)?;
+    config
+        .encode_into(body)
+        .map(|written| written.saturating_add(2))
+}
+
+/// Encode a `GetTrailConfig` response `[101, 44, ...image]`.
+#[must_use]
+pub fn encode_get_trail_config_response(
+    config: &TrailConfigV1,
+) -> [u8; TrailConfigV1::GET_RESPONSE_BYTES] {
+    let mut out = [0_u8; TrailConfigV1::GET_RESPONSE_BYTES];
+    let _ = encode_get_trail_config_response_into(config, &mut out);
+    out
+}
+
+/// Decode a `GetTrailConfig` response `[101, 44, ...image]`.
+///
+/// # Errors
+///
+/// Returns [`TrailConfigError`] if length, header, CRC, or fields are invalid.
+pub fn decode_get_trail_config_response(
+    response: &[u8],
+) -> Result<TrailConfigV1, TrailConfigError> {
+    let payload = crate::app_data::parse_fixed_app_data_request::<{ TrailConfigV1::BYTES }>(
+        response,
+        FLOAT_OUT_BOY_PACKAGE_ID,
+        GET_TRAIL_CONFIG_COMMAND,
+    )
+    .map_err(|error| match error {
+        crate::app_data::FixedAppDataRequestError::Length { actual } => {
+            TrailConfigError::InvalidLength { actual }
+        }
+        crate::app_data::FixedAppDataRequestError::PackageId { .. }
+        | crate::app_data::FixedAppDataRequestError::Command { .. } => {
+            TrailConfigError::UnexpectedHeader
+        }
+    })?;
+    TrailConfigV1::decode(payload)
+}
+
+/// Encode a `SetTrailConfig` acknowledgement response into `out`, returning written bytes.
+pub fn encode_set_trail_config_response_into(
+    status: TrailConfigAckStatus,
+    config: &TrailConfigV1,
+    out: &mut [u8],
+) -> Option<usize> {
+    let header = out.get_mut(..3)?;
+    header.copy_from_slice(&[
+        FLOAT_OUT_BOY_PACKAGE_ID,
+        SET_TRAIL_CONFIG_COMMAND,
+        u8::from(status),
+    ]);
+    let body = out.get_mut(3..)?;
+    config
+        .encode_into(body)
+        .map(|written| written.saturating_add(3))
+}
+
+/// Encode a `SetTrailConfig` acknowledgement response `[101, 45, status, ...image]`.
+#[must_use]
+pub fn encode_set_trail_config_response(
+    status: TrailConfigAckStatus,
+    config: &TrailConfigV1,
+) -> [u8; TrailConfigV1::SET_RESPONSE_BYTES] {
+    let mut out = [0_u8; TrailConfigV1::SET_RESPONSE_BYTES];
+    let _ = encode_set_trail_config_response_into(status, config, &mut out);
+    out
+}
+
+/// Decode a `SetTrailConfig` acknowledgement response `[101, 45, status, ...image]`.
+///
+/// # Errors
+///
+/// Returns [`TrailConfigError`] if length, header, status byte, CRC, or fields are invalid.
+pub fn decode_set_trail_config_response(
+    response: &[u8],
+) -> Result<(TrailConfigAckStatus, TrailConfigV1), TrailConfigError> {
+    let raw: &[u8; TrailConfigV1::SET_RESPONSE_BYTES] =
+        response
+            .try_into()
+            .map_err(|_| TrailConfigError::InvalidLength {
+                actual: response.len(),
+            })?;
+    let pkg = *raw.first().ok_or(TrailConfigError::UnexpectedHeader)?;
+    let cmd = *raw.get(1).ok_or(TrailConfigError::UnexpectedHeader)?;
+    if pkg != FLOAT_OUT_BOY_PACKAGE_ID || cmd != SET_TRAIL_CONFIG_COMMAND {
+        return Err(TrailConfigError::UnexpectedHeader);
+    }
+    let status_byte = *raw.get(2).ok_or(TrailConfigError::UnexpectedHeader)?;
+    let status = TrailConfigAckStatus::try_from(status_byte)?;
+    let payload = raw
+        .get(3..)
+        .ok_or(TrailConfigError::InvalidLength { actual: raw.len() })?;
+    let config = TrailConfigV1::decode(payload)?;
+    Ok((status, config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trail_config_v1_round_trips_and_fits_eeprom_budget() {
+        const { assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES) };
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            calibration_id: 42,
+            wheel_radius_m: 0.135,
+            mass_kg: 92.5,
+            torque_constant_nm_per_a: 0.42,
+            rolling_resistance_accel_m_s2: 0.22,
+            aero_drag_coeff_n_per_mps2: 0.15,
+            observer_tau_s: 0.14,
+            load_gain_deg_per_m_s2: 1.1,
+            load_velocity_damping_deg_per_m_s: 0.25,
+            load_deadband_m_s2: 0.3,
+            theta_load_max_deg: 4.5,
+            theta_load_rate_deg_per_s: 15.0,
+            theta_load_release_rate_deg_per_s: 20.0,
+            min_speed_m_s: 0.6,
+        };
+        let encoded = cfg.encode();
+        assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
+    }
+
+    #[test]
+    fn corrupt_crc_bad_magic_and_out_of_range_floats_are_rejected() {
+        let mut encoded = TrailConfigV1::DEFAULT.encode();
+        encoded[TrailConfigV1::BYTES - 1] ^= 0xff;
+        assert!(matches!(
+            TrailConfigV1::decode(&encoded),
+            Err(TrailConfigError::CrcMismatch { .. })
+        ));
+
+        let mut bad_magic = TrailConfigV1::DEFAULT.encode();
+        bad_magic[0] ^= 0x01;
+        assert!(matches!(
+            TrailConfigV1::decode(&bad_magic),
+            Err(TrailConfigError::InvalidMagic(_))
+        ));
+
+        let invalid_nan = TrailConfigV1 {
+            load_gain_deg_per_m_s2: f32::NAN,
+            ..TrailConfigV1::DEFAULT
+        };
+        assert_eq!(
+            invalid_nan.validate(),
+            Err(TrailConfigError::OutOfRangeParameter(
+                "load_gain_deg_per_m_s2"
+            ))
+        );
+
+        let invalid_kt = TrailConfigV1 {
+            torque_constant_nm_per_a: 0.01,
+            ..TrailConfigV1::DEFAULT
+        };
+        assert_eq!(
+            invalid_kt.validate(),
+            Err(TrailConfigError::OutOfRangeParameter(
+                "torque_constant_nm_per_a"
+            ))
+        );
+    }
+
+    #[test]
+    fn request_and_response_frames_round_trip() {
+        assert_eq!(encode_get_trail_config_request(), [101, 44]);
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::ObserverOnly,
+            calibration_id: 7,
+            ..TrailConfigV1::DEFAULT
+        };
+        let get_resp = encode_get_trail_config_response(&cfg);
+        assert_eq!(decode_get_trail_config_response(&get_resp), Ok(cfg));
+
+        let set_resp =
+            encode_set_trail_config_response(TrailConfigAckStatus::AppliedAndPersisted, &cfg);
+        assert_eq!(
+            decode_set_trail_config_response(&set_resp),
+            Ok((TrailConfigAckStatus::AppliedAndPersisted, cfg))
+        );
+    }
+}

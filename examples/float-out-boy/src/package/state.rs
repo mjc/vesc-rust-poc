@@ -58,6 +58,7 @@ mod reverse_stop_tests;
 mod ride_modifiers;
 #[cfg(test)]
 mod runtime_tests;
+mod trail_config;
 mod transition;
 #[cfg(test)]
 mod transition_tests;
@@ -103,6 +104,10 @@ pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
+use trail_config::DeferredTrailConfigPersistence;
+pub(in crate::package) use trail_config::{
+    load_companion_trail_config, store_companion_trail_config,
+};
 use transition::{
     FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput,
     float_out_boy_state_transition,
@@ -257,6 +262,8 @@ pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
+    trail_config: crate::trail::TrailConfigV1,
+    trail_config_persistence: DeferredTrailConfigPersistence,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
@@ -321,6 +328,8 @@ impl FloatOutBoyPackageState {
             all_data_payloads: FloatOutBoyAllDataPayloads::default(),
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
+            trail_config: crate::trail::TrailConfigV1::default(),
+            trail_config_persistence: DeferredTrailConfigPersistence::default(),
             config_eeprom_read_state: ConfigEepromReadState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
@@ -888,6 +897,7 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
         self.deferred_config_persistence.retry_failed();
+        self.trail_config_persistence.retry_failed();
         self.disengage_ticks.restart(now);
         self.refresh_idle_epoch(now);
     }
@@ -1194,7 +1204,7 @@ impl FloatOutBoyPackageState {
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
     ) -> bool {
-        if let Some(handled) = self.handle_effectful_packet_for_test(now, command, payload) {
+        if let Some(handled) = self.handle_effectful_packet_for_test(now, reply, command, payload) {
             return handled;
         }
         if self.handle_tuning_command(now, command, payload) {
@@ -1246,6 +1256,10 @@ impl FloatOutBoyPackageState {
             FloatOutBoyAppDataCommand::GetAllData => {
                 self.reply_to_all_data_command(telemetry, reply, payload)
             }
+            FloatOutBoyAppDataCommand::GetTrailConfig => {
+                let encoded = crate::trail::encode_get_trail_config_response(&self.trail_config());
+                reply(&encoded)
+            }
             _ => false,
         }
     }
@@ -1272,10 +1286,14 @@ impl FloatOutBoyPackageState {
     fn handle_effectful_packet_for_test(
         &mut self,
         now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
     ) -> Option<bool> {
         match command {
+            FloatOutBoyAppDataCommand::SetTrailConfig => {
+                Some(self.handle_set_trail_config_for_test(now(), reply, payload))
+            }
             FloatOutBoyAppDataCommand::ConfigSave => {
                 let requested_at = now();
                 if let Some(config) = self.begin_active_config_persistence(requested_at) {

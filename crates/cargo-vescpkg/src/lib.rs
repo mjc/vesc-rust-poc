@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod build;
 mod elf_audit;
@@ -40,6 +40,8 @@ enum Command {
     FirmwareValues(DeviceArgs),
     FirmwareImu(FirmwareImuArgs),
     FobLog(FobLogArgs),
+    #[command(name = "fob-trail-config")]
+    FobTrailConfig(FobTrailConfigArgs),
     LispStats(DeviceArgs),
     #[command(name = "control-loop")]
     ControlLoopProbe(DeviceArgs),
@@ -100,6 +102,85 @@ struct FobLogArgs {
     interval_ms: NonZeroU16,
     #[command(flatten)]
     device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliTrailMode {
+    Disabled,
+    ObserverOnly,
+    TrailFeel,
+}
+
+impl From<CliTrailMode> for vesc_protocol::trail::TrailMode {
+    fn from(mode: CliTrailMode) -> Self {
+        match mode {
+            CliTrailMode::Disabled => Self::Disabled,
+            CliTrailMode::ObserverOnly => Self::ObserverOnly,
+            CliTrailMode::TrailFeel => Self::TrailFeel,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct FobTrailConfigArgs {
+    #[arg(long, value_enum)]
+    mode: Option<CliTrailMode>,
+    #[arg(long)]
+    shadow_eval: Option<bool>,
+    #[arg(long)]
+    calibration_id: Option<u32>,
+    #[arg(long)]
+    wheel_radius_m: Option<f32>,
+    #[arg(long)]
+    mass_kg: Option<f32>,
+    #[arg(long)]
+    torque_constant: Option<f32>,
+    #[arg(long)]
+    a_rr: Option<f32>,
+    #[arg(long)]
+    aero_drag: Option<f32>,
+    #[arg(long)]
+    tau_s: Option<f32>,
+    #[arg(long)]
+    k_a: Option<f32>,
+    #[arg(long)]
+    k_v: Option<f32>,
+    #[arg(long)]
+    deadband: Option<f32>,
+    #[arg(long)]
+    theta_max_deg: Option<f32>,
+    #[arg(long)]
+    rate_deg_s: Option<f32>,
+    #[arg(long)]
+    release_rate_deg_s: Option<f32>,
+    #[arg(long)]
+    min_speed_m_s: Option<f32>,
+    #[arg(long)]
+    reset_defaults: bool,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+impl FobTrailConfigArgs {
+    const fn has_mutations(&self) -> bool {
+        self.reset_defaults
+            || self.mode.is_some()
+            || self.shadow_eval.is_some()
+            || self.calibration_id.is_some()
+            || self.wheel_radius_m.is_some()
+            || self.mass_kg.is_some()
+            || self.torque_constant.is_some()
+            || self.a_rr.is_some()
+            || self.aero_drag.is_some()
+            || self.tau_s.is_some()
+            || self.k_a.is_some()
+            || self.k_v.is_some()
+            || self.deadband.is_some()
+            || self.theta_max_deg.is_some()
+            || self.rate_deg_s.is_some()
+            || self.release_rate_deg_s.is_some()
+            || self.min_speed_m_s.is_some()
+    }
 }
 
 impl DeviceArgs {
@@ -169,6 +250,7 @@ where
         Ok(Command::FirmwareValues(command)) => run_firmware_values(command),
         Ok(Command::FirmwareImu(command)) => run_firmware_imu(command),
         Ok(Command::FobLog(command)) => run_fob_log(command),
+        Ok(Command::FobTrailConfig(command)) => run_fob_trail_config(command),
         Ok(Command::LispStats(command)) => run_lisp_stats(command),
         Ok(Command::ControlLoopProbe(command)) => run_control_loop_probe(command),
         Ok(Command::ControlLoopDeploy(command)) => run_control_loop_deploy(command),
@@ -301,6 +383,126 @@ fn write_fob_log_csv(
         )?;
     }
     Ok(())
+}
+
+fn apply_trail_config_patch(
+    current: vesc_protocol::trail::TrailConfigV1,
+    args: &FobTrailConfigArgs,
+) -> Result<vesc_protocol::trail::TrailConfigV1, String> {
+    let mut next = if args.reset_defaults {
+        vesc_protocol::trail::TrailConfigV1::DEFAULT
+    } else {
+        current
+    };
+    if let Some(mode) = args.mode {
+        next.mode = mode.into();
+    }
+    if let Some(shadow_eval) = args.shadow_eval {
+        next.shadow_eval = shadow_eval;
+    }
+    if let Some(calibration_id) = args.calibration_id {
+        next.calibration_id = calibration_id;
+    }
+    if let Some(v) = args.wheel_radius_m {
+        next.wheel_radius_m = v;
+    }
+    if let Some(v) = args.mass_kg {
+        next.mass_kg = v;
+    }
+    if let Some(v) = args.torque_constant {
+        next.torque_constant_nm_per_a = v;
+    }
+    if let Some(v) = args.a_rr {
+        next.rolling_resistance_accel_m_s2 = v;
+    }
+    if let Some(v) = args.aero_drag {
+        next.aero_drag_coeff_n_per_mps2 = v;
+    }
+    if let Some(v) = args.tau_s {
+        next.observer_tau_s = v;
+    }
+    if let Some(v) = args.k_a {
+        next.load_gain_deg_per_m_s2 = v;
+    }
+    if let Some(v) = args.k_v {
+        next.load_velocity_damping_deg_per_m_s = v;
+    }
+    if let Some(v) = args.deadband {
+        next.load_deadband_m_s2 = v;
+    }
+    if let Some(v) = args.theta_max_deg {
+        next.theta_load_max_deg = v;
+    }
+    if let Some(v) = args.rate_deg_s {
+        next.theta_load_rate_deg_per_s = v;
+    }
+    if let Some(v) = args.release_rate_deg_s {
+        next.theta_load_release_rate_deg_per_s = v;
+    }
+    if let Some(v) = args.min_speed_m_s {
+        next.min_speed_m_s = v;
+    }
+    next.validate()
+        .map_err(|error| format!("invalid Trail Feel config parameter: {error:?}"))?;
+    Ok(next)
+}
+
+fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
+    let version = report.firmware_version();
+    let cfg = report.config();
+    if let Some(ack) = report.ack_status() {
+        println!(
+            "trail config updated firmware={}.{} status={ack:?}",
+            version.major(),
+            version.minor()
+        );
+    } else {
+        println!(
+            "trail config firmware={}.{}",
+            version.major(),
+            version.minor()
+        );
+    }
+    println!(
+        "mode={:?} shadow_eval={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        cfg.mode,
+        cfg.shadow_eval,
+        cfg.calibration_id,
+        cfg.wheel_radius_m,
+        cfg.mass_kg,
+        cfg.torque_constant_nm_per_a,
+        cfg.rolling_resistance_accel_m_s2,
+        cfg.aero_drag_coeff_n_per_mps2,
+        cfg.observer_tau_s,
+        cfg.load_gain_deg_per_m_s2,
+        cfg.load_velocity_damping_deg_per_m_s,
+        cfg.load_deadband_m_s2,
+        cfg.theta_load_max_deg,
+        cfg.theta_load_rate_deg_per_s,
+        cfg.theta_load_release_rate_deg_per_s,
+        cfg.min_speed_m_s,
+    );
+}
+
+fn run_fob_trail_config(command: FobTrailConfigArgs) -> ExitCode {
+    let target = command.device.clone().into_target();
+    let result = if command.has_mutations() {
+        deploy::run_fob_trail_config_update(target, |current| {
+            apply_trail_config_patch(current, &command)
+        })
+    } else {
+        deploy::run_fob_trail_config_get(target)
+    };
+    match result {
+        Ok(report) => {
+            print_trail_config_report(&report);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("trail config failed: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
@@ -1023,6 +1225,50 @@ mod tests {
                 .expect_err("missing package")
                 .kind(),
             clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn parse_args_and_patch_map_fob_trail_config_flags() {
+        let Command::FobTrailConfig(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--mode",
+            "observer-only",
+            "--shadow-eval",
+            "true",
+            "--calibration-id",
+            "12",
+            "--k-a",
+            "1.25",
+            "--a-rr",
+            "0.2",
+        ])
+        .expect("fob-trail-config args") else {
+            panic!("expected FobTrailConfig command");
+        };
+        assert!(args.has_mutations());
+        let patched =
+            super::apply_trail_config_patch(vesc_protocol::trail::TrailConfigV1::DEFAULT, &args)
+                .expect("valid patch");
+        assert_eq!(patched.mode, vesc_protocol::trail::TrailMode::ObserverOnly);
+        assert!(patched.shadow_eval);
+        assert_eq!(patched.calibration_id, 12);
+        assert_eq!(patched.load_gain_deg_per_m_s2, 1.25);
+        assert_eq!(patched.rolling_resistance_accel_m_s2, 0.2);
+
+        let Command::FobTrailConfig(bad_args) =
+            parse_args(["cargo-vescpkg", "fob-trail-config", "--mass-kg", "1000"])
+                .expect("parsed bad mass arg")
+        else {
+            panic!("expected FobTrailConfig command");
+        };
+        assert!(
+            super::apply_trail_config_patch(
+                vesc_protocol::trail::TrailConfigV1::DEFAULT,
+                &bad_args
+            )
+            .is_err()
         );
     }
 }
