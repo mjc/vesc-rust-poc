@@ -1,6 +1,7 @@
 //! Trail Feel Control runtime subsystem (config, observer, telemetry, setpoint, shadow eval).
 
 pub mod allocator;
+pub mod brake;
 pub mod config;
 pub mod experiments_ahrs;
 pub mod experiments_imu;
@@ -9,11 +10,14 @@ pub mod observer;
 pub mod setpoint;
 pub mod shadow;
 pub mod telemetry;
+pub mod turn;
 
 pub use allocator::{
     AllocatorInput, AllocatorOutput, HardwareHeadroomInput, TrailCurrentAllocator,
     clamp_post_ema_motor_current,
 };
+pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
+pub use turn::{TrailTurnState, TurnInput, TurnOutput};
 
 pub use config::{
     TrailControlEligibility, load_persisted_trail_config, store_persisted_trail_config,
