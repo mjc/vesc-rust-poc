@@ -15,11 +15,11 @@ fn input() -> RideModifierInput {
 }
 
 fn nominal_elapsed() -> VescSeconds {
-    VescSeconds::from_seconds(1.0 / LOOP_HERTZ_COMPAT)
+    VescSeconds::from_seconds(1.0 / REFLOAT_COMPAT_LOOP_RATE.as_hertz())
 }
 
 fn nominal_rate() -> SampleRate {
-    SampleRate::from_hertz(LOOP_HERTZ_COMPAT)
+    REFLOAT_COMPAT_LOOP_RATE
 }
 
 fn compat_torque(current_amps: f32) -> MotorTorque {
@@ -780,7 +780,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     };
     configure_modifiers(&mut state, &config, VescSeconds::from_seconds(0.01));
 
-    let strength = balance.turn_tilt_strength().value();
+    let strength = balance.turn_tilt_strength();
     assert_eq!(
         turn_target(
             &state.turn,
