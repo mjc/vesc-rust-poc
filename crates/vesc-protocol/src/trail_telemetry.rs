@@ -52,6 +52,23 @@ pub const TRAIL_LIMIT_PROTECTION_RELEASE: u32 = 1 << 10;
 /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
 pub const TRAIL_LIMIT_HIGH_BIT_DIAG: u32 = 1 << 31;
 
+/// `experiments_valid_mask` bit 0: 620 Hz IMU experiments active with finite vectors.
+pub const TRAIL_EXP_IMU_VALID: u32 = 1 << 0;
+/// `experiments_valid_mask` bit 1: speed and steady-accel gates pass for `curvature_grad_rate`.
+pub const TRAIL_EXP_CURVATURE_VALID: u32 = 1 << 1;
+/// `experiments_valid_mask` bit 2: shadow AHRS comparators are primed.
+pub const TRAIL_EXP_AHRS_VALID: u32 = 1 << 2;
+/// `experiments_valid_mask` bit 3: shadow aided AHRS applied kinematic subtraction on tick.
+pub const TRAIL_EXP_AHRS_AIDED: u32 = 1 << 3;
+/// `experiments_valid_mask` bit 4: observability-gated 3-param RLS has converged/updated.
+pub const TRAIL_EXP_RLS_VALID: u32 = 1 << 4;
+/// `experiments_valid_mask` bit 5: `r_pack_ohm` step estimator has a valid resistance estimate.
+pub const TRAIL_EXP_RPACK_VALID: u32 = 1 << 5;
+/// `experiments_valid_mask` bit 6: low-speed steady `r_s_est_ohm` estimator has a valid estimate.
+pub const TRAIL_EXP_RS_VALID: u32 = 1 << 6;
+/// `experiments_valid_mask` bit 31: diagnostic high-bit mask marker.
+pub const TRAIL_EXP_HIGH_BIT_DIAG: u32 = 1 << 31;
+
 /// Session-level Trail Feel configuration summary returned by `TrailSessionInfo`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailSessionInfoV1 {
@@ -185,7 +202,7 @@ impl TrailSessionInfoV1 {
     }
 }
 
-/// Instantaneous + interval-latched Trail Feel telemetry packet (`120` bytes total).
+/// Instantaneous + interval-latched Trail Feel telemetry packet (`188` bytes total).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailTelemetryV1 {
     /// Telemetry schema version (`1`).
@@ -252,13 +269,47 @@ pub struct TrailTelemetryV1 {
     pub i_q_meas_max_a: f32,
     /// Interval peak absolute `theta_load_active_deg` in degrees.
     pub theta_load_peak_abs_deg: f32,
+    /// Bitwise OR validity/gate mask for shadow Phase-1 experiments (`TRAIL_EXP_*`).
+    pub experiments_valid_mask: u32,
+    /// Latest specific force magnitude `||f_b||` in `g`.
+    pub accel_norm_g: f32,
+    /// Interval minimum specific force magnitude in `g` (retains transient free-falls).
+    pub accel_norm_min_g: f32,
+    /// Latest world vertical specific force `f_z_world` in m/s^2.
+    pub f_z_world_mps2: f32,
+    /// Interval maximum world vertical specific force in m/s^2 (retains landing spikes).
+    pub f_z_world_max_mps2: f32,
+    /// Matched-filtered IMU vs wheel slip discrepancy in m/s^2.
+    pub slip_imu_mps2: f32,
+    /// Grade-rate / vertical curvature proxy `(f_z_world - g) / max(|v|, v_min)` in rad/s.
+    pub curvature_grad_rate: f32,
+    /// Kinematics-aided shadow `AxisMahony` pitch in degrees.
+    pub pitch_aided_deg: f32,
+    /// Kinematics-aided shadow `AxisMahony` roll in degrees.
+    pub roll_aided_deg: f32,
+    /// Unaided shadow `AxisMahony` pitch in degrees.
+    pub pitch_unaided_deg: f32,
+    /// Unaided shadow `AxisMahony` roll in degrees.
+    pub roll_unaided_deg: f32,
+    /// Online RLS estimated propulsion gain `k_a` in `m / (s^2 * A)`.
+    pub rls_k_a_est: f32,
+    /// Online RLS estimated rolling resistance deceleration in `m/s^2`.
+    pub rls_a_rr_est: f32,
+    /// Online RLS estimated aerodynamic factor `c_aero / m` in `1/m`.
+    pub rls_k_v_est: f32,
+    /// Online step-estimated battery pack resistance in Ohm.
+    pub r_pack_ohm: f32,
+    /// Online low-speed steady stator resistance estimate in Ohm.
+    pub r_s_est_ohm: f32,
+    /// Predicted FOC SVPWM modulation duty magnitude in `[0.0, 1.0]`.
+    pub foc_duty_pred: f32,
 }
 
 impl TrailTelemetryV1 {
-    /// Fixed wire size of a complete `[101, 47, ...]` telemetry reply (`120` bytes).
-    pub const RESPONSE_BYTES: usize = 120;
+    /// Fixed wire size of a complete `[101, 47, ...]` telemetry reply (`188` bytes).
+    pub const RESPONSE_BYTES: usize = 188;
 
-    /// Encode `[101, 47, ...]` into `out`, returning `Some(RESPONSE_BYTES)` (`120`).
+    /// Encode `[101, 47, ...]` into `out`, returning `Some(RESPONSE_BYTES)` (`188`).
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -308,10 +359,31 @@ impl TrailTelemetryV1 {
         ] {
             write_bytes(out, &mut cursor, &value.to_le_bytes());
         }
+        write_bytes(out, &mut cursor, &self.experiments_valid_mask.to_le_bytes());
+        for value in [
+            self.accel_norm_g,
+            self.accel_norm_min_g,
+            self.f_z_world_mps2,
+            self.f_z_world_max_mps2,
+            self.slip_imu_mps2,
+            self.curvature_grad_rate,
+            self.pitch_aided_deg,
+            self.roll_aided_deg,
+            self.pitch_unaided_deg,
+            self.roll_unaided_deg,
+            self.rls_k_a_est,
+            self.rls_a_rr_est,
+            self.rls_k_v_est,
+            self.r_pack_ohm,
+            self.r_s_est_ohm,
+            self.foc_duty_pred,
+        ] {
+            write_bytes(out, &mut cursor, &value.to_le_bytes());
+        }
         Some(cursor)
     }
 
-    /// Encode the full 120-byte telemetry response packet.
+    /// Encode the full 188-byte telemetry response packet.
     #[must_use]
     pub fn encode_response(&self) -> [u8; Self::RESPONSE_BYTES] {
         let mut out = [0_u8; Self::RESPONSE_BYTES];
@@ -319,7 +391,7 @@ impl TrailTelemetryV1 {
         out
     }
 
-    /// Decode a 120-byte `[101, 47, ...]` telemetry response packet.
+    /// Decode a 188-byte `[101, 47, ...]` telemetry response packet.
     ///
     /// # Errors
     ///
@@ -379,6 +451,23 @@ impl TrailTelemetryV1 {
             i_q_meas_min_a: read_f32_le(raw, 108)?,
             i_q_meas_max_a: read_f32_le(raw, 112)?,
             theta_load_peak_abs_deg: read_f32_le(raw, 116)?,
+            experiments_valid_mask: u32::from_le_bytes(read_array::<4>(raw, 120)?),
+            accel_norm_g: read_f32_le(raw, 124)?,
+            accel_norm_min_g: read_f32_le(raw, 128)?,
+            f_z_world_mps2: read_f32_le(raw, 132)?,
+            f_z_world_max_mps2: read_f32_le(raw, 136)?,
+            slip_imu_mps2: read_f32_le(raw, 140)?,
+            curvature_grad_rate: read_f32_le(raw, 144)?,
+            pitch_aided_deg: read_f32_le(raw, 148)?,
+            roll_aided_deg: read_f32_le(raw, 152)?,
+            pitch_unaided_deg: read_f32_le(raw, 156)?,
+            roll_unaided_deg: read_f32_le(raw, 160)?,
+            rls_k_a_est: read_f32_le(raw, 164)?,
+            rls_a_rr_est: read_f32_le(raw, 168)?,
+            rls_k_v_est: read_f32_le(raw, 172)?,
+            r_pack_ohm: read_f32_le(raw, 176)?,
+            r_s_est_ohm: read_f32_le(raw, 180)?,
+            foc_duty_pred: read_f32_le(raw, 184)?,
         })
     }
 }
@@ -454,6 +543,25 @@ mod tests {
             i_q_meas_min_a: -5.0,
             i_q_meas_max_a: 35.0,
             theta_load_peak_abs_deg: 2.1,
+            experiments_valid_mask: TRAIL_EXP_HIGH_BIT_DIAG
+                | TRAIL_EXP_IMU_VALID
+                | TRAIL_EXP_RLS_VALID,
+            accel_norm_g: 1.02,
+            accel_norm_min_g: 0.35,
+            f_z_world_mps2: 10.0,
+            f_z_world_max_mps2: 19.2,
+            slip_imu_mps2: -0.15,
+            curvature_grad_rate: 0.42,
+            pitch_aided_deg: 2.1,
+            roll_aided_deg: -14.5,
+            pitch_unaided_deg: 6.4,
+            roll_unaided_deg: -8.0,
+            rls_k_a_est: 0.088,
+            rls_a_rr_est: 0.16,
+            rls_k_v_est: 0.0045,
+            r_pack_ohm: 0.24,
+            r_s_est_ohm: 0.055,
+            foc_duty_pred: 0.41,
         };
         let wire = sample.encode_response();
         assert_eq!(wire.len(), TrailTelemetryV1::RESPONSE_BYTES);
@@ -463,5 +571,9 @@ mod tests {
         assert_eq!(decoded.limit_mask, 0x8000_0101_u32);
         assert_eq!(decoded.latched_gate_mask, 0x8000_00FF_u32);
         assert_eq!(decoded.latched_limit_mask, 0x8000_03FF_u32);
+        assert_eq!(
+            decoded.experiments_valid_mask,
+            TRAIL_EXP_HIGH_BIT_DIAG | TRAIL_EXP_IMU_VALID | TRAIL_EXP_RLS_VALID
+        );
     }
 }

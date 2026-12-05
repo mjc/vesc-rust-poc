@@ -1,0 +1,575 @@
+//! Read-only 620 Hz IMU experiments: free-fall/landing shock, model-free slip, and curvature proxy.
+//!
+//! All computations here are strictly observational and never influence
+//! balance filtering, setpoints, motor current targets, or fault limits.
+
+use vescpkg_rs::{ImuOrientation, ImuQuaternion, ImuReadSample};
+
+/// Standard gravity in `m/s^2` matching SI kinematics throughout the trail suite.
+pub const GRAVITY_M_S2: f32 = 9.806_65;
+
+/// Minimum board speed (`m/s`) required before [`TrailImuExperiments`] marks curvature valid.
+const CURVATURE_MIN_SPEED_M_S: f32 = 1.5;
+/// Maximum longitudinal acceleration magnitude (`m/s^2`) for quasi-steady curvature validity.
+const CURVATURE_MAX_LON_ACCEL_M_S2: f32 = 1.0;
+
+#[inline]
+#[must_use]
+pub(crate) fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+#[must_use]
+pub(crate) fn normalize_quaternion(quat: ImuQuaternion) -> Option<[f32; 4]> {
+    let qw = f32::from(quat.w());
+    let qx = f32::from(quat.x());
+    let qy = f32::from(quat.y());
+    let qz = f32::from(quat.z());
+    if !qw.is_finite() || !qx.is_finite() || !qy.is_finite() || !qz.is_finite() {
+        return None;
+    }
+    let norm_sq = qw * qw + qx * qx + qy * qy + qz * qz;
+    if !norm_sq.is_finite() || norm_sq <= 1.0e-12 {
+        return None;
+    }
+    let inv_norm = 1.0 / vescpkg_rs::sqrt(norm_sq);
+    if !inv_norm.is_finite() {
+        return None;
+    }
+    Some([qw * inv_norm, qx * inv_norm, qy * inv_norm, qz * inv_norm])
+}
+
+/// Rotate a body-frame vector into world coordinates (`+z` up) via normalized `quat`.
+#[must_use]
+pub(crate) fn rotate_body_to_world(quat: ImuQuaternion, v_b: [f32; 3]) -> [f32; 3] {
+    let Some([qw, qx, qy, qz]) = normalize_quaternion(quat) else {
+        return v_b;
+    };
+    let [vx, vy, vz] = v_b;
+    let r00 = 1.0 - 2.0 * (qy * qy + qz * qz);
+    let r01 = 2.0 * (qx * qy - qw * qz);
+    let r02 = 2.0 * (qx * qz + qw * qy);
+    let r10 = 2.0 * (qx * qy + qw * qz);
+    let r11 = 1.0 - 2.0 * (qx * qx + qz * qz);
+    let r12 = 2.0 * (qy * qz - qw * qx);
+    let r20 = 2.0 * (qx * qz - qw * qy);
+    let r21 = 2.0 * (qy * qz + qw * qx);
+    let r22 = 1.0 - 2.0 * (qx * qx + qy * qy);
+    [
+        r00 * vx + r01 * vy + r02 * vz,
+        r10 * vx + r11 * vy + r12 * vz,
+        r20 * vx + r21 * vy + r22 * vz,
+    ]
+}
+
+/// Rotate a world-frame vector into IMU body coordinates (`R_bw^T = R(q*)`).
+#[must_use]
+pub(crate) fn rotate_world_to_body(quat: ImuQuaternion, v_w: [f32; 3]) -> [f32; 3] {
+    let conj = ImuQuaternion::from_components(
+        quat.w(),
+        vescpkg_rs::ImuQuaternionX::new(-f32::from(quat.x())),
+        vescpkg_rs::ImuQuaternionY::new(-f32::from(quat.y())),
+        vescpkg_rs::ImuQuaternionZ::new(-f32::from(quat.z())),
+    );
+    rotate_body_to_world(conj, v_w)
+}
+
+/// Forward rolling unit tangent in world coordinates (`forward_b = [-1, 0, 0]`).
+///
+/// In VESC's balance AHRS convention, positive pitch lifts the nose (`+pitch > 0`)
+/// with static `ax = -g * sin(pitch)`, and forward acceleration reads `ax = -a`.
+#[must_use]
+pub(crate) fn forward_tangent_world(quat: ImuQuaternion) -> [f32; 3] {
+    rotate_body_to_world(quat, [-1.0, 0.0, 0.0])
+}
+
+/// Compute Euler roll in radians (`atan2(2*(w*x + y*z), 1 - 2*(x*x + y*y))`).
+#[must_use]
+pub(crate) fn quat_roll_radians(quat: ImuQuaternion) -> f32 {
+    let Some([qw, qx, qy, qz]) = normalize_quaternion(quat) else {
+        return 0.0;
+    };
+    vescpkg_rs::atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+}
+
+/// Compute `||f_b||` (g) and world vertical specific force `f_z_world` (`m/s^2`).
+#[inline]
+#[must_use]
+pub(crate) fn accel_norm_and_fz_world(
+    accel_g: [f32; 3],
+    orientation: ImuOrientation,
+) -> Option<(f32, f32)> {
+    let [comp_x, comp_y, comp_z] = accel_g;
+    if !comp_x.is_finite() || !comp_y.is_finite() || !comp_z.is_finite() {
+        return None;
+    }
+    let norm_sq_g = comp_x * comp_x + comp_y * comp_y + comp_z * comp_z;
+    if !norm_sq_g.is_finite() {
+        return None;
+    }
+    let accel_norm_g = vescpkg_rs::sqrt(norm_sq_g);
+    let f_w = rotate_body_to_world(
+        orientation.quaternion(),
+        [
+            comp_x * GRAVITY_M_S2,
+            comp_y * GRAVITY_M_S2,
+            comp_z * GRAVITY_M_S2,
+        ],
+    );
+    if !accel_norm_g.is_finite() || !f_w[2].is_finite() {
+        return None;
+    }
+    Some((accel_norm_g, f_w[2]))
+}
+
+/// Lightweight 620 Hz interval latch capturing minimum `accel_norm_g` and peak `f_z_world_mps2`.
+///
+/// Updated directly in the IMU callback (arithmetic only, minimal stack) so short
+/// free-falls or landing shocks between 500 Hz main ticks / 20 Hz telemetry polls are retained.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailImuFastLatch {
+    has_samples: bool,
+    accel_norm_min_g: f32,
+    f_z_world_max_mps2: f32,
+}
+
+impl TrailImuFastLatch {
+    /// Construct an empty latch.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            has_samples: false,
+            accel_norm_min_g: 0.0,
+            f_z_world_max_mps2: 0.0,
+        }
+    }
+
+    /// Record one 620 Hz IMU sample into the interval extrema latch.
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub fn record_sample(&mut self, sample: ImuReadSample, orientation: ImuOrientation) {
+        let accel_g = sample.acceleration().map_axes(|x, y, z| {
+            [
+                x.acceleration().as_g(),
+                y.acceleration().as_g(),
+                z.acceleration().as_g(),
+            ]
+        });
+        let Some((norm_g, f_z_w)) = accel_norm_and_fz_world(accel_g, orientation) else {
+            return;
+        };
+        if self.has_samples {
+            self.accel_norm_min_g = self.accel_norm_min_g.min(norm_g);
+            self.f_z_world_max_mps2 = self.f_z_world_max_mps2.max(f_z_w);
+        } else {
+            self.has_samples = true;
+            self.accel_norm_min_g = norm_g;
+            self.f_z_world_max_mps2 = f_z_w;
+        }
+    }
+
+    /// Take latched `(accel_norm_min_g, f_z_world_max_mps2)` and reset for the next interval.
+    pub fn take(&mut self) -> Option<(f32, f32)> {
+        if !self.has_samples {
+            return None;
+        }
+        let out = (self.accel_norm_min_g, self.f_z_world_max_mps2);
+        *self = Self::new();
+        Some(out)
+    }
+
+    /// Clear latched extrema without emitting them.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+/// Per-tick inputs supplied to [`TrailImuExperiments::step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImuExperimentsInput {
+    /// Measured tick period in seconds (`> 0.0`).
+    pub dt_s: f32,
+    /// True when shadow IMU experiments should track active riding kinematics.
+    pub eligible: bool,
+    /// Active AHRS attitude quaternion (typically `balance_filter.orientation()`).
+    pub orientation: ImuOrientation,
+    /// Raw accelerometer axes `[ax, ay, az]` in `g`.
+    pub accel_g: [f32; 3],
+    /// Gyroscope angular rates `[gx, gy, gz]` in `rad/s`.
+    pub gyro_rad_s: [f32; 3],
+    /// Gyro-compensated board speed `v_board` (`m/s`, `+` forward).
+    pub v_board_m_s: f32,
+    /// Observer-filtered longitudinal wheel acceleration `a_meas_board` (`m/s^2`).
+    pub a_meas_board_m_s2: f32,
+    /// True when [`crate::trail::LongitudinalLoadObserver`] emitted a valid `a_meas_board`.
+    pub observer_valid: bool,
+    /// True while wheelslip protection is active.
+    pub wheelslip: bool,
+    /// Observer filter time constant (`s`) used to match-filter rolling tangent acceleration.
+    pub observer_tau_s: f32,
+    /// Configured minimum speed threshold (`m/s`).
+    pub min_speed_m_s: f32,
+    /// IMU-to-axle lever arm vector in body frame (`m`). Defaults to `[0.0; 3]`.
+    pub rho_body_m: [f32; 3],
+}
+
+/// Observational signals emitted by [`TrailImuExperiments::step`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ImuExperimentsOutput {
+    /// True when `accel_norm_g` and `f_z_world_mps2` are finite and valid.
+    pub valid: bool,
+    /// True when speed and quasi-steady longitudinal accel gates hold for `curvature_grad_rate`.
+    pub curvature_valid: bool,
+    /// Specific force magnitude `||f_b|| / g` (`g`, `0.0` in free fall, `~1.0` at rest).
+    pub accel_norm_g: f32,
+    /// World vertical specific force component `(R_bw * f_b)_z` (`m/s^2`, `~9.80665` at level).
+    pub f_z_world_mps2: f32,
+    /// Matched-filtered IMU rolling tangent linear acceleration (`m/s^2`).
+    pub a_tangent_filt_m_s2: f32,
+    /// Model-free slip discrepancy `a_tangent_filt_m_s2 - a_meas_board_m_s2` (`m/s^2`).
+    pub slip_imu_mps2: f32,
+    /// Curvature / grade-rate proxy `(f_z_world - g) / max(|v|, v_min)` (`rad/s`).
+    pub curvature_grad_rate: f32,
+}
+
+/// Stateful matched-filter tracker for read-only 620 Hz IMU experiments.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailImuExperiments {
+    primed: bool,
+    a_tangent_filt_m_s2: f32,
+    prev_gyro_rad_s: [f32; 3],
+}
+
+impl TrailImuExperiments {
+    /// Construct a fresh unprimed tracker.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            primed: false,
+            a_tangent_filt_m_s2: 0.0,
+            prev_gyro_rad_s: [0.0; 3],
+        }
+    }
+
+    /// Clear filter history.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Advance the shadow IMU experiment signals by one tick without side effects.
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    #[must_use]
+    pub fn step(&mut self, input: ImuExperimentsInput) -> ImuExperimentsOutput {
+        let gyro_finite = input.gyro_rad_s.iter().all(|value| value.is_finite());
+        let rho_finite = input.rho_body_m.iter().all(|value| value.is_finite());
+        let inputs_ok = input.dt_s.is_finite()
+            && input.dt_s > 0.0
+            && input.observer_tau_s.is_finite()
+            && input.observer_tau_s > 0.0
+            && input.v_board_m_s.is_finite()
+            && input.a_meas_board_m_s2.is_finite()
+            && gyro_finite
+            && rho_finite;
+
+        let Some((accel_norm_g, f_z_world_mps2)) =
+            accel_norm_and_fz_world(input.accel_g, input.orientation)
+        else {
+            self.reset();
+            return ImuExperimentsOutput::default();
+        };
+
+        if !inputs_ok || !input.eligible {
+            self.reset();
+            return ImuExperimentsOutput {
+                valid: true,
+                curvature_valid: false,
+                accel_norm_g,
+                f_z_world_mps2,
+                a_tangent_filt_m_s2: 0.0,
+                slip_imu_mps2: 0.0,
+                curvature_grad_rate: 0.0,
+            };
+        }
+
+        // Body linear acceleration at the IMU: `a_b = f_b - R_bw^T * [0, 0, g]`.
+        let q = input.orientation.quaternion();
+        let f_b_mps2 = [
+            input.accel_g[0] * GRAVITY_M_S2,
+            input.accel_g[1] * GRAVITY_M_S2,
+            input.accel_g[2] * GRAVITY_M_S2,
+        ];
+        let g_b = rotate_world_to_body(q, [0.0, 0.0, GRAVITY_M_S2]);
+        let mut a_b = [
+            f_b_mps2[0] - g_b[0],
+            f_b_mps2[1] - g_b[1],
+            f_b_mps2[2] - g_b[2],
+        ];
+
+        // Subtract `alpha x rho + omega x (omega x rho)` when IMU offset `rho` is non-zero.
+        let has_rho = input.rho_body_m.iter().any(|value| *value != 0.0);
+        if has_rho {
+            let omega = input.gyro_rad_s;
+            let omega_x_omega_x_rho = cross3(omega, cross3(omega, input.rho_body_m));
+            let alpha_x_rho = if self.primed {
+                let alpha = [
+                    (omega[0] - self.prev_gyro_rad_s[0]) / input.dt_s,
+                    (omega[1] - self.prev_gyro_rad_s[1]) / input.dt_s,
+                    (omega[2] - self.prev_gyro_rad_s[2]) / input.dt_s,
+                ];
+                cross3(alpha, input.rho_body_m)
+            } else {
+                [0.0; 3]
+            };
+            a_b[0] -= alpha_x_rho[0] + omega_x_omega_x_rho[0];
+            a_b[1] -= alpha_x_rho[1] + omega_x_omega_x_rho[1];
+            a_b[2] -= alpha_x_rho[2] + omega_x_omega_x_rho[2];
+        }
+        self.prev_gyro_rad_s = input.gyro_rad_s;
+
+        // Rolling forward tangent in body coordinates is `[-1, 0, 0]`.
+        let a_tangent_raw = -a_b[0];
+        if self.primed {
+            let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
+            self.a_tangent_filt_m_s2 += alpha * (a_tangent_raw - self.a_tangent_filt_m_s2);
+        } else {
+            self.primed = true;
+            self.a_tangent_filt_m_s2 = a_tangent_raw;
+        }
+
+        let slip_imu_mps2 = if input.observer_valid {
+            self.a_tangent_filt_m_s2 - input.a_meas_board_m_s2
+        } else {
+            0.0
+        };
+
+        let curvature_speed_floor = input.min_speed_m_s.max(CURVATURE_MIN_SPEED_M_S);
+        let speed_abs = input.v_board_m_s.abs();
+        let curvature_valid = !input.wheelslip
+            && input.observer_valid
+            && speed_abs >= curvature_speed_floor
+            && input.a_meas_board_m_s2.abs() <= CURVATURE_MAX_LON_ACCEL_M_S2;
+        let curvature_grad_rate =
+            (f_z_world_mps2 - GRAVITY_M_S2) / speed_abs.max(curvature_speed_floor);
+
+        ImuExperimentsOutput {
+            valid: true,
+            curvature_valid,
+            accel_norm_g,
+            f_z_world_mps2,
+            a_tangent_filt_m_s2: self.a_tangent_filt_m_s2,
+            slip_imu_mps2,
+            curvature_grad_rate,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trail::{LongitudinalLoadObserver, ObserverInput, TrailConfigV1};
+    use vescpkg_rs::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
+
+    fn pitch_up_orientation(pitch_rad: f32) -> ImuOrientation {
+        let half = 0.5 * pitch_rad;
+        ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(half.cos()),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(half.sin()),
+            ImuQuaternionZ::new(0.0),
+        ))
+    }
+
+    #[test]
+    fn free_fall_reports_zero_g_and_latch_retains_transient_drop() {
+        let mut tracker = TrailImuExperiments::new();
+        let mut latch = TrailImuFastLatch::new();
+        let orientation = ImuOrientation::identity();
+
+        let drop_sample = ImuReadSample::from_parts(
+            vescpkg_rs::ImuAcceleration::from_axes(
+                vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+                vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+                vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+            ),
+            vescpkg_rs::ImuAngularRate::from_axes(
+                vescpkg_rs::ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
+                vescpkg_rs::ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+                vescpkg_rs::ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
+            ),
+            vescpkg_rs::ImuMagneticField::from_axes(
+                vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+                vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+                vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            ),
+            vescpkg_rs::ImuSamplePeriod::new(vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0)),
+        );
+        let impact_sample = ImuReadSample::from_parts(
+            vescpkg_rs::ImuAcceleration::from_axes(
+                vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+                vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+                vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(2.4)),
+            ),
+            vescpkg_rs::ImuAngularRate::from_axes(
+                vescpkg_rs::ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
+                vescpkg_rs::ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+                vescpkg_rs::ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
+            ),
+            vescpkg_rs::ImuMagneticField::from_axes(
+                vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+                vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+                vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            ),
+            vescpkg_rs::ImuSamplePeriod::new(vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0)),
+        );
+
+        latch.record_sample(drop_sample, orientation);
+        latch.record_sample(impact_sample, orientation);
+        let (norm_min_g, f_z_max_mps2) = latch.take().expect("latched extrema");
+        assert_f32_eq!(norm_min_g, 0.0);
+        assert!((f_z_max_mps2 - 2.4 * GRAVITY_M_S2).abs() < 1.0e-3);
+
+        let free_fall = tracker.step(ImuExperimentsInput {
+            dt_s: 0.002,
+            eligible: true,
+            orientation,
+            accel_g: [0.0, 0.0, 0.0],
+            gyro_rad_s: [0.0; 3],
+            v_board_m_s: 4.0,
+            a_meas_board_m_s2: 0.0,
+            observer_valid: true,
+            wheelslip: false,
+            observer_tau_s: TrailConfigV1::DEFAULT.observer_tau_s,
+            min_speed_m_s: TrailConfigV1::DEFAULT.min_speed_m_s,
+            rho_body_m: [0.0; 3],
+        });
+        assert!(free_fall.valid);
+        assert_f32_eq!(free_fall.accel_norm_g, 0.0);
+        assert_f32_eq!(free_fall.f_z_world_mps2, 0.0);
+    }
+
+    #[test]
+    fn steady_flat_and_concave_ramp_match_si_units_and_curvature_proxy() {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailImuExperiments::new();
+        let cfg = TrailConfigV1::DEFAULT;
+
+        // 1) Steady flat cruise at 4.0 m/s, 15 deg nose-up pitch (static rotated gravity).
+        let pitch_rad = 15.0_f32.to_radians();
+        let orientation = pitch_up_orientation(pitch_rad);
+        let steady_accel_g = [-pitch_rad.sin(), 0.0, pitch_rad.cos()];
+        let mut out = ImuExperimentsOutput::default();
+        for _ in 0..80 {
+            let obs = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: 4.0,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: 3.0,
+                    motor_torque_constant_nm_per_a: 0.4,
+                },
+            );
+            out = tracker.step(ImuExperimentsInput {
+                dt_s: 0.002,
+                eligible: true,
+                orientation,
+                accel_g: steady_accel_g,
+                gyro_rad_s: [0.0; 3],
+                v_board_m_s: obs.v_board_m_s,
+                a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                observer_valid: obs.valid,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [0.0; 3],
+            });
+        }
+        assert!((out.accel_norm_g - 1.0).abs() < 1.0e-5);
+        assert!((out.f_z_world_mps2 - GRAVITY_M_S2).abs() < 1.0e-4);
+        assert!(out.slip_imu_mps2.abs() < 1.0e-4);
+        assert!(out.curvature_valid);
+        assert!(out.curvature_grad_rate.abs() < 1.0e-4);
+
+        // 2) Concave transition at steady v = 4.0 m/s, gamma_dot = 0.6 rad/s => a_z = 2.4 m/s^2.
+        let flat = ImuOrientation::identity();
+        let mut ramp_out = out;
+        for _ in 0..40 {
+            let obs_s = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: 4.0,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: 3.0,
+                    motor_torque_constant_nm_per_a: 0.4,
+                },
+            );
+            ramp_out = tracker.step(ImuExperimentsInput {
+                dt_s: 0.002,
+                eligible: true,
+                orientation: flat,
+                accel_g: [0.0, 0.0, 1.0 + 2.4 / GRAVITY_M_S2],
+                gyro_rad_s: [0.0; 3],
+                v_board_m_s: obs_s.v_board_m_s,
+                a_meas_board_m_s2: obs_s.a_meas_board_m_s2,
+                observer_valid: obs_s.valid,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [0.0; 3],
+            });
+        }
+        assert!(ramp_out.curvature_valid);
+        assert!((ramp_out.curvature_grad_rate - 0.6).abs() < 0.02);
+    }
+
+    #[test]
+    fn mud_spin_under_2_mps_triggers_model_free_imu_slip_discrepancy() {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailImuExperiments::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let flat = ImuOrientation::identity();
+        let mut slip_out = ImuExperimentsOutput::default();
+        let mut v_mud = 0.4_f32;
+        for step in 0..160 {
+            if step >= 5 {
+                v_mud += 6.0 * 0.002;
+            }
+            let obs_s = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: v_mud,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: 15.0,
+                    motor_torque_constant_nm_per_a: 0.4,
+                },
+            );
+            slip_out = tracker.step(ImuExperimentsInput {
+                dt_s: 0.002,
+                eligible: true,
+                orientation: flat,
+                accel_g: [0.0, 0.0, 1.0],
+                gyro_rad_s: [0.0; 3],
+                v_board_m_s: obs_s.v_board_m_s,
+                a_meas_board_m_s2: obs_s.a_meas_board_m_s2,
+                observer_valid: obs_s.valid,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [0.0; 3],
+            });
+        }
+        assert!(slip_out.slip_imu_mps2 < -5.5);
+    }
+}

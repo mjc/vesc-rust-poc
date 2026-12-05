@@ -362,6 +362,7 @@ pub(in crate::package) struct ImuRuntimeSnapshot {
     pub(super) pitch: AngleRadians,
     pub(super) roll: AngleRadians,
     pub(super) yaw: AngleRadians,
+    pub(super) acceleration: vescpkg_rs::ImuAcceleration,
     pub(super) angular_rate: vescpkg_rs::ImuAngularRate,
 }
 
@@ -372,6 +373,7 @@ impl ImuRuntimeSnapshot {
             pitch: imu.pitch(),
             roll: imu.roll(),
             yaw: imu.yaw(),
+            acceleration: imu.acceleration(),
             angular_rate: imu.angular_rate(),
         }
     }
@@ -1125,6 +1127,7 @@ pub(super) fn refresh(
         state.trail_setpoint_output = crate::trail::SetpointOutput::default();
         state.trail_shadow.reset();
         state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
+        reset_trail_experiments(state);
         let balance_pitch = AngleDegrees::from(phase.balance_pitch);
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
@@ -1143,6 +1146,7 @@ pub(super) fn refresh(
         state.trail_setpoint_output = crate::trail::SetpointOutput::default();
         state.trail_shadow.reset();
         state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
+        reset_trail_experiments(state);
         if phase.run_state == FloatOutBoyRunState::Ready
             && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
             && let Some(current) = state.remote_control.request_ready_current(
@@ -1302,6 +1306,130 @@ fn update_trail_control(
         loop_config,
     });
     state.trail_shadow_output = shadow_out;
+    update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
+    state.trail_imu_exp.reset();
+    state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
+    state.trail_shadow_ahrs.reset();
+    state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
+    state.trail_online_id.reset();
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn update_trail_shadow_experiments(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    wheelslip: bool,
+    observer: crate::trail::ObserverOutput,
+) {
+    let active_experiments = state.trail_config.shadow_eval
+        && match state.trail_config.mode {
+            crate::trail::TrailMode::Disabled => false,
+            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+        }
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+
+    let accel = imu.acceleration;
+    let accel_g = accel.map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let angular_rate = imu.angular_rate;
+    let gyro_rad_s = [
+        angular_rate.roll().as_radians_per_second(),
+        angular_rate.pitch().as_radians_per_second(),
+        angular_rate.yaw().as_radians_per_second(),
+    ];
+    let balance_orientation = state.balance_filter.orientation();
+    let torque_constant = if state.trail_config.torque_constant_nm_per_a > 0.0 {
+        state.trail_config.torque_constant_nm_per_a
+    } else {
+        state.motor_torque_constant().as_newton_meters_per_amp()
+    };
+
+    state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
+        dt_s: elapsed.as_seconds(),
+        eligible: active_experiments,
+        orientation: balance_orientation,
+        accel_g,
+        gyro_rad_s,
+        v_board_m_s: observer.v_board_m_s,
+        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        observer_valid: observer.valid,
+        wheelslip,
+        observer_tau_s: state.trail_config.observer_tau_s,
+        min_speed_m_s: state.trail_config.min_speed_m_s,
+        rho_body_m: [0.0; 3],
+    });
+
+    let zero_mag = vescpkg_rs::prelude::ImuMagneticField::from_axes(
+        vescpkg_rs::prelude::ImuMagneticFieldX::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+    );
+    let ahrs_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
+        accel,
+        angular_rate,
+        zero_mag,
+        vescpkg_rs::prelude::ImuSamplePeriod::new(elapsed),
+    );
+    state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
+        eligible: active_experiments,
+        active_orientation: balance_orientation,
+        gains: state.balance_filter.configured_gains(),
+        accel_smoothing: state.balance_filter_accel_smoothing,
+        sample: ahrs_sample,
+        observer_valid: observer.valid,
+        wheelslip,
+        v_board_m_s: observer.v_board_m_s,
+        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+    });
+
+    if !active_experiments {
+        state.trail_online_id.reset();
+        return;
+    }
+
+    let motor = state.trail_motor_id_sample;
+    let roll_deg = vescpkg_rs::prelude::AngleDegrees::from(phase.imu_roll).as_degrees();
+    state.trail_online_id_output = state.trail_online_id.step(
+        &state.trail_config,
+        crate::trail::OnlineIdInput {
+            dt_s: elapsed.as_seconds(),
+            eligible: active_experiments,
+            observer_valid: observer.valid,
+            wheelslip,
+            v_board_m_s: observer.v_board_m_s,
+            a_meas_board_m_s2: observer.a_meas_board_m_s2,
+            held_dir: observer.held_dir,
+            i_q_meas_a: state
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
+            torque_constant_nm_per_a: torque_constant,
+            yaw_rate_rad_s: gyro_rad_s[2],
+            roll_deg,
+            v_bus_v: motor.v_bus_v,
+            i_batt_unfiltered_a: motor.i_batt_unfiltered_a,
+            foc_i_d_a: motor.foc_i_d_a,
+            foc_i_q_a: motor.foc_i_q_a,
+            foc_v_d_v: motor.foc_v_d_v,
+            foc_v_q_v: motor.foc_v_q_v,
+            erpm: phase.motor_erpm.as_revolutions_per_minute(),
+            foc_motor_l_h: state.motor_config.foc_motor_l_h,
+            foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
+            foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
+        },
+    );
 }
 
 #[cfg(test)]

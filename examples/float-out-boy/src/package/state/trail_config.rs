@@ -3,8 +3,8 @@
 use super::FloatOutBoyPackageState;
 use crate::trail::{
     TrailConfigAckStatus, TrailConfigV1, TrailControlCompensationSnapshot,
-    TrailControlTickSnapshot, TrailSessionInfoV1, TrailTelemetryV1, load_persisted_trail_config,
-    store_persisted_trail_config,
+    TrailControlTickSnapshot, TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1,
+    load_persisted_trail_config, store_persisted_trail_config,
 };
 use vescpkg_rs::{DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks};
 
@@ -39,6 +39,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         compensation: TrailControlCompensationSnapshot,
     ) {
+        let imu_latched = self.trail_imu_fast_latch.take();
         let tick = TrailControlTickSnapshot {
             config: self.trail_config,
             ride_state: self.all_data_payloads.ride_state(),
@@ -49,8 +50,37 @@ impl FloatOutBoyPackageState {
                 .as_amps(),
             observer: self.trail_observer_output,
             compensation,
+            experiments: TrailExperimentsSnapshot {
+                imu: self.trail_imu_exp_output,
+                imu_latched,
+                ahrs: self.trail_shadow_ahrs_output,
+                online_id: self.trail_online_id_output,
+            },
         };
         self.trail_telemetry.record_tick(&tick);
+    }
+
+    pub(in crate::package) fn take_trail_firmware_log_due(
+        &mut self,
+        now: TimestampTicks,
+    ) -> Option<TrailTelemetryV1> {
+        let mode_active = match self.trail_config.mode {
+            crate::trail::TrailMode::Disabled => false,
+            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+        };
+        if !mode_active
+            || !self.trail_config.shadow_eval
+            || self.all_data_payloads.ride_state().run_state()
+                != crate::protocol::FloatOutBoyRunState::Running
+        {
+            self.trail_firmware_log_ticks.restart(now);
+            return None;
+        }
+        if !self.trail_firmware_log_ticks.older_than_secs(now, 1) {
+            return None;
+        }
+        self.trail_firmware_log_ticks.restart(now);
+        Some(self.trail_telemetry.latest_snapshot())
     }
 
     pub(in crate::package) fn take_trail_telemetry_snapshot(
@@ -520,19 +550,40 @@ mod tests {
                 );
             }
             let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(ticks));
+            let fw_log_emitted = state
+                .take_trail_firmware_log_due(TimestampTicks::from_ticks(ticks + 15_000))
+                .map(|snap| {
+                    firmware.with_effects(|effects| {
+                        crate::trail::emit_trail_firmware_log(&snap, effects);
+                    });
+                })
+                .is_some();
             (
                 telemetry,
                 state.all_data_payloads().setpoints(),
                 state.balance_loop,
+                state.balance_filter,
+                fw_log_emitted,
             )
         };
 
-        let (disabled_tel, disabled_sp, disabled_loop) = run_scenario(TrailMode::Disabled, false);
-        let (shadow_tel, shadow_sp, shadow_loop) = run_scenario(TrailMode::ObserverOnly, true);
+        let (disabled_tel, disabled_sp, disabled_loop, disabled_filter, disabled_log) =
+            run_scenario(TrailMode::Disabled, false);
+        let (shadow_tel, shadow_sp, shadow_loop, shadow_filter, shadow_log) =
+            run_scenario(TrailMode::ObserverOnly, true);
 
-        // Active setpoints and balance_loop must remain bit-for-bit identical in ObserverOnly + Shadow!
+        // Active setpoints, balance_filter, and balance_loop must remain bit-for-bit identical in ObserverOnly + Shadow!
         assert_eq!(shadow_sp, disabled_sp);
         assert_eq!(shadow_loop, disabled_loop);
+        assert_eq!(shadow_filter, disabled_filter);
+        assert!(!disabled_log);
+        assert!(shadow_log);
+        assert_ne!(
+            shadow_tel.experiments_valid_mask
+                & (vesc_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
+                    | vesc_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID),
+            0
+        );
         assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
         assert_f32_eq!(
             shadow_tel.setpoint_active_deg,
@@ -544,7 +595,7 @@ mod tests {
         assert_f32_ne!(shadow_tel.i_cmd_shadow_a, shadow_tel.i_cmd_active_a);
 
         // In active TrailFeel + Shadow, active setpoint rises by positive theta_load while shadow tracks baseline.
-        let (active_tel, active_sp, _) = run_scenario(TrailMode::TrailFeel, true);
+        let (active_tel, active_sp, _, _, _) = run_scenario(TrailMode::TrailFeel, true);
         assert!(active_tel.theta_load_active_deg > 0.5);
         assert!(active_sp.board() > disabled_sp.board() + AngleDegrees::from_degrees(0.5));
         assert_f32_eq!(active_tel.theta_load_shadow_deg, 0.0);

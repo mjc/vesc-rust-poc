@@ -1,6 +1,9 @@
 //! Trail Feel Control runtime subsystem (config, observer, telemetry, setpoint, shadow eval).
 
 pub mod config;
+pub mod experiments_ahrs;
+pub mod experiments_imu;
+pub mod experiments_online_id;
 pub mod observer;
 pub mod setpoint;
 pub mod shadow;
@@ -10,12 +13,18 @@ pub use config::{
     TrailControlEligibility, load_persisted_trail_config, store_persisted_trail_config,
     trail_control_eligibility,
 };
+pub use experiments_ahrs::{ShadowAhrsInput, ShadowAhrsOutput, TrailShadowAhrs};
+pub use experiments_imu::{
+    ImuExperimentsInput, ImuExperimentsOutput, TrailImuExperiments, TrailImuFastLatch,
+};
+pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
 pub(crate) use shadow::ShadowEvalInput;
 pub use shadow::{ShadowEvalOutput, ShadowEvalState};
 pub use telemetry::{
-    TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailTelemetryAccumulator,
+    TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailExperimentsSnapshot,
+    TrailTelemetryAccumulator, emit_trail_firmware_log,
 };
 pub use vesc_protocol::trail::{
     TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TrailConfigAckStatus, TrailConfigError,

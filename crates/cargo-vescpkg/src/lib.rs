@@ -541,7 +541,7 @@ fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,theta_load_shadow_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg";
+const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,theta_load_shadow_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg,experiments_valid_mask,accel_norm_g,accel_norm_min_g,f_z_world_mps2,f_z_world_max_mps2,slip_imu_mps2,curvature_grad_rate,pitch_aided_deg,roll_aided_deg,pitch_unaided_deg,roll_unaided_deg,rls_k_a_est,rls_a_rr_est,rls_k_v_est,r_pack_ohm,r_s_est_ohm,foc_duty_pred";
 
 fn write_fob_trail_log_csv(
     output: &mut impl std::io::Write,
@@ -571,7 +571,7 @@ fn write_fob_trail_log_csv(
         let t = sample.telemetry();
         writeln!(
             output,
-            "{},{},{},{},{},{},{},{},{},0x{:08x},0x{:08x},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+            "{},{},{},{},{},{},{},{},{},0x{:08x},0x{:08x},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
             sample.elapsed().as_millis(),
             t.device_time_us,
             t.imu_seq,
@@ -604,6 +604,23 @@ fn write_fob_trail_log_csv(
             t.i_q_meas_min_a,
             t.i_q_meas_max_a,
             t.theta_load_peak_abs_deg,
+            t.experiments_valid_mask,
+            t.accel_norm_g,
+            t.accel_norm_min_g,
+            t.f_z_world_mps2,
+            t.f_z_world_max_mps2,
+            t.slip_imu_mps2,
+            t.curvature_grad_rate,
+            t.pitch_aided_deg,
+            t.roll_aided_deg,
+            t.pitch_unaided_deg,
+            t.roll_unaided_deg,
+            t.rls_k_a_est,
+            t.rls_a_rr_est,
+            t.rls_k_v_est,
+            t.r_pack_ohm,
+            t.r_s_est_ohm,
+            t.foc_duty_pred,
         )?;
     }
     output.flush()
@@ -1451,6 +1468,23 @@ mod tests {
             i_q_meas_min_a: 2.0,
             i_q_meas_max_a: 25.0,
             theta_load_peak_abs_deg: 1.12,
+            experiments_valid_mask: 0x0000_005F,
+            accel_norm_g: 1.0,
+            accel_norm_min_g: 0.92,
+            f_z_world_mps2: 9.81,
+            f_z_world_max_mps2: 11.4,
+            slip_imu_mps2: 0.05,
+            curvature_grad_rate: 0.12,
+            pitch_aided_deg: 1.2,
+            roll_aided_deg: -6.0,
+            pitch_unaided_deg: 2.8,
+            roll_unaided_deg: -3.2,
+            rls_k_a_est: 0.095,
+            rls_a_rr_est: 0.14,
+            rls_k_v_est: 0.004,
+            r_pack_ohm: 0.21,
+            r_s_est_ohm: 0.045,
+            foc_duty_pred: 0.22,
         };
         let report = super::deploy::FobTrailLogReport::new(
             crate::package_transport::FirmwareVersion::new(6, 5),
@@ -1468,12 +1502,13 @@ mod tests {
         assert!(meta.starts_with("# schema_version=1 firmware=6.5 "));
         let header = lines.next().expect("header line");
         assert_eq!(header, super::TRAIL_LOG_CSV_HEADER);
-        assert_eq!(header.split(',').count(), 32);
+        assert_eq!(header.split(',').count(), 49);
         let row = lines.next().expect("row line");
-        assert_eq!(row.split(',').count(), 32);
+        assert_eq!(row.split(',').count(), 49);
         assert!(row.starts_with(
             "20,20000,40,10,1,10,1,1,513,0x8000005f,0x80000001,0x8000007f,0x80000101,"
         ));
+        assert!(row.contains(",0x0000005f,"));
         assert!(!row.contains("-2147"));
     }
 }

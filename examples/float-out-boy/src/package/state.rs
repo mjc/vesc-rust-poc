@@ -270,6 +270,15 @@ pub struct FloatOutBoyPackageState {
     trail_setpoint_output: crate::trail::SetpointOutput,
     trail_shadow: crate::trail::ShadowEvalState,
     trail_shadow_output: crate::trail::ShadowEvalOutput,
+    trail_imu_fast_latch: crate::trail::TrailImuFastLatch,
+    trail_imu_exp: crate::trail::TrailImuExperiments,
+    trail_imu_exp_output: crate::trail::ImuExperimentsOutput,
+    trail_shadow_ahrs: crate::trail::TrailShadowAhrs,
+    trail_shadow_ahrs_output: crate::trail::ShadowAhrsOutput,
+    trail_online_id: crate::trail::TrailOnlineIdTracker,
+    trail_online_id_output: crate::trail::OnlineIdOutput,
+    trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample,
+    trail_firmware_log_ticks: WrappingTimer,
     trail_telemetry: crate::trail::TrailTelemetryAccumulator,
     trail_device_clock_anchor: Option<TimestampTicks>,
     trail_device_time_us: u64,
@@ -348,6 +357,15 @@ impl FloatOutBoyPackageState {
             trail_setpoint_output: crate::trail::SetpointOutput::default(),
             trail_shadow: crate::trail::ShadowEvalState::new(),
             trail_shadow_output: crate::trail::ShadowEvalOutput::default(),
+            trail_imu_fast_latch: crate::trail::TrailImuFastLatch::new(),
+            trail_imu_exp: crate::trail::TrailImuExperiments::new(),
+            trail_imu_exp_output: crate::trail::ImuExperimentsOutput::default(),
+            trail_shadow_ahrs: crate::trail::TrailShadowAhrs::new(),
+            trail_shadow_ahrs_output: crate::trail::ShadowAhrsOutput::default(),
+            trail_online_id: crate::trail::TrailOnlineIdTracker::new(),
+            trail_online_id_output: crate::trail::OnlineIdOutput::default(),
+            trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample::default(),
+            trail_firmware_log_ticks: WrappingTimer::default(),
             trail_telemetry: crate::trail::TrailTelemetryAccumulator::new(),
             trail_device_clock_anchor: Option::default(),
             trail_device_time_us: 0,
@@ -716,6 +734,8 @@ impl FloatOutBoyPackageState {
         self.trail_imu_seq = self.trail_imu_seq.wrapping_add(1);
         self.imu_timeout.record_sample(now);
         self.update_balance_filter(sample);
+        self.trail_imu_fast_latch
+            .record_sample(sample, self.balance_filter.orientation());
 
         let ride_state = self.all_data_payloads.ride_state();
         let (pitch, roll) = self.flywheel_attitude(
