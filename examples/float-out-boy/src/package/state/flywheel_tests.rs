@@ -116,7 +116,11 @@ fn flywheel_start_calibrates_upright_attitude_and_applies_payload_overrides() {
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.mode(), FloatOutBoyMode::Flywheel);
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         9.0
     );
     assert_f32_eq!(
@@ -399,7 +403,11 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         FloatOutBoyMode::Flywheel,
     );
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         9.0
     );
 
@@ -415,7 +423,11 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         FloatOutBoyMode::Normal,
     );
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         12.0
     );
 }
@@ -626,7 +638,11 @@ fn flywheel_defaults_optional_speed_and_relaxed_roll_match_float_out_boy() {
     ));
 
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         8.0
     );
     assert_f32_eq!(
@@ -987,7 +1003,11 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
         );
         assert_eq!(ride_state.mode(), FloatOutBoyMode::Flywheel);
         assert_f32_eq!(
-            state.serialized_config.balance().kp().as_amps_per_degree(),
+            state
+                .serialized_config
+                .balance()
+                .kp()
+                .effective_amps_per_degree(),
             9.0
         );
 

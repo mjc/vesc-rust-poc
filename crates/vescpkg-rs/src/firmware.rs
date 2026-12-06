@@ -1663,7 +1663,7 @@ mod tests {
         }
 
         let state = Box::leak(Box::new(State {
-            config: CustomConfigImage::new([1, 2, 3, 4, 9]),
+            config: CustomConfigImage::from_raw_bytes([1, 2, 3, 4, 9]),
             effect_reentered: false,
             committed_after_effect: false,
         }));
@@ -1775,7 +1775,7 @@ mod tests {
         // `third_party/vesc/lispBM/lispif_c_lib.c:151-158`. The Rust runtime
         // slot and loader ARG must identify the same firmware-owned state.
         let runtime_state = Box::leak(Box::new(State {
-            config: CustomConfigImage::new([1, 2, 3, 4, 9]),
+            config: CustomConfigImage::from_raw_bytes([1, 2, 3, 4, 9]),
         }));
         assert!(unsafe { RUNTIME.install(runtime_state) });
         FALLBACK.store(core::ptr::from_mut(runtime_state), Ordering::Release);

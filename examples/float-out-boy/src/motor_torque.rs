@@ -2,8 +2,15 @@ use vescpkg_rs::prelude::{FocMotorFluxLinkage, MotorPoleCount};
 pub(crate) use vescpkg_rs::prelude::{MotorTorque, MotorTorqueConstant};
 
 const REFLOAT_COMPAT_NEWTON_METERS_PER_AMP: f32 = 1.5 * 15.0 * 0.027;
-pub(crate) const REFLOAT_COMPAT_TORQUE_CONSTANT: MotorTorqueConstant =
-    MotorTorqueConstant::from_newton_meters_per_amp(REFLOAT_COMPAT_NEWTON_METERS_PER_AMP);
+pub(crate) const REFLOAT_COMPAT_TORQUE_CONSTANT: MotorTorqueConstant = {
+    const CANDIDATE: Option<MotorTorqueConstant> =
+        MotorTorqueConstant::try_from_newton_meters_per_amp(REFLOAT_COMPAT_NEWTON_METERS_PER_AMP);
+    const _: () = assert!(CANDIDATE.is_some());
+    match CANDIDATE {
+        Some(constant) => constant,
+        None => MotorTorqueConstant::UNITY,
+    }
+};
 
 pub(crate) fn motor_torque_constant_from_firmware_config(
     flux_linkage: FocMotorFluxLinkage,

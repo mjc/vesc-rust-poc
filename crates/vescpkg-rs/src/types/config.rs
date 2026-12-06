@@ -400,9 +400,9 @@ impl<'a> CustomConfigCursor<'a> {
 
     /// Read one byte and advance the cursor.
     pub fn byte(&mut self) -> Option<u8> {
-        let value = self.bytes.get(self.offset).copied();
+        let value = self.bytes.get(self.offset).copied()?;
         self.offset = self.offset.saturating_add(1);
-        value
+        Some(value)
     }
 
     /// Read one generated boolean byte.
@@ -432,9 +432,11 @@ impl<'a> CustomConfigCursor<'a> {
 pub struct CustomConfigImage<const LEN: usize>([u8; LEN]);
 
 impl<const LEN: usize> CustomConfigImage<LEN> {
-    /// Wrap already validated custom-config bytes.
+    /// Wrap raw custom-config bytes without checking a config signature.
+    ///
+    /// Use [`Self::from_serialized`] when parsing untrusted or persisted bytes.
     #[must_use]
-    pub const fn new(bytes: [u8; LEN]) -> Self {
+    pub const fn from_raw_bytes(bytes: [u8; LEN]) -> Self {
         Self(bytes)
     }
 
@@ -451,9 +453,42 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         &self.0
     }
 
-    /// Mutably borrow the serialized config bytes.
-    pub fn as_mut_bytes(&mut self) -> &mut [u8; LEN] {
-        &mut self.0
+    /// Overwrite this image in place after validating length and signature.
+    #[must_use]
+    pub fn copy_from_serialized(&mut self, bytes: &[u8], signature: [u8; 4]) -> bool {
+        let Ok(bytes) = <&[u8; LEN]>::try_from(bytes) else {
+            return false;
+        };
+        if !bytes.starts_with(&signature) {
+            return false;
+        }
+        self.0.copy_from_slice(bytes);
+        true
+    }
+
+    /// Overwrite this image in place from raw bytes without checking a signature.
+    ///
+    /// Intended for compile-time defaults or pre-validated images when stack
+    /// budgets prevent building a temporary copy by value.
+    pub fn copy_from_raw_bytes(&mut self, bytes: &[u8; LEN]) {
+        self.0.copy_from_slice(bytes);
+    }
+
+    /// Copy payload bytes starting at `offset`, refusing writes inside the
+    /// leading 4-byte signature prefix (`0..4`) or past `LEN`.
+    #[must_use]
+    pub fn write_payload_bytes(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        if offset < 4 {
+            return false;
+        }
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        let Some(dst) = self.0.get_mut(offset..end) else {
+            return false;
+        };
+        dst.copy_from_slice(bytes);
+        true
     }
 
     /// Read one big-endian `u16`, returning `None` for out-of-range generated offsets.
@@ -1124,7 +1159,7 @@ fn truncated_f32_magnitude(value: f32) -> Option<u32> {
 ///     offset: 1
 /// );
 ///
-/// let image = CustomConfigImage::new([0]);
+/// let image = CustomConfigImage::from_raw_bytes([0]);
 /// assert_eq!(OUT_OF_RANGE.read(&image), None);
 /// ```
 #[macro_export]
@@ -1280,7 +1315,10 @@ impl_scaled_config_value! {
     crate::Frequency => (|value| Some(Self::from_hertz(value)), Self::as_hertz);
     crate::MahonyPitchGain => (|value| Some(Self::new(value)), Self::value);
     crate::MahonyRollGain => (|value| Some(Self::new(value)), Self::value);
-    crate::AngleCurrentGain => (|value| Some(Self::new(value)), Self::as_amps_per_degree);
+    crate::AngleCurrentGain => (
+        |value| Some(Self::new(value)),
+        Self::effective_amps_per_degree
+    );
     crate::RateCurrentGain => (
         |value| Some(Self::new(value)),
         Self::as_amps_per_degree_per_second
@@ -1466,7 +1504,7 @@ mod tests {
 
     #[test]
     fn generated_config_view_owns_typed_fields_and_default_fallbacks() {
-        let image = CustomConfigImage::new([1, 0, 25]);
+        let image = CustomConfigImage::from_raw_bytes([1, 0, 25]);
         let view = TestConfigView(&image);
 
         assert!(view.enabled());
@@ -1475,7 +1513,7 @@ mod tests {
 
     #[test]
     fn generated_config_image_fields_read_through_typed_wrapper() {
-        let image = TestConfigImage(CustomConfigImage::new([1, 0, 25]));
+        let image = TestConfigImage(CustomConfigImage::from_raw_bytes([1, 0, 25]));
 
         assert!(image.enabled());
         assert_eq!(image.angle(), crate::AngleDegrees::from_degrees(2.5));
@@ -1508,6 +1546,62 @@ mod tests {
         assert_eq!(cursor.enum_value(), Some(Mode::Active));
         assert_eq!(cursor.offset(), 7);
         assert_eq!(cursor.byte(), None);
+        assert_eq!(cursor.offset(), 7);
+        assert_eq!(cursor.byte(), None);
+        assert_eq!(cursor.offset(), 7);
+    }
+
+    #[test]
+    fn config_cursor_does_not_advance_past_eof_on_empty_or_short_reads() {
+        let mut empty = CustomConfigCursor::new(&[], 0);
+        assert_eq!(empty.byte(), None);
+        assert_eq!(empty.offset(), 0);
+        assert_eq!(empty.be_u16(), None);
+        assert_eq!(empty.offset(), 0);
+
+        let mut single = CustomConfigCursor::new(&[0xab], 0);
+        assert_eq!(single.be_u16(), None);
+        assert_eq!(single.offset(), 1);
+        assert_eq!(single.byte(), None);
+        assert_eq!(single.offset(), 1);
+    }
+
+    #[test]
+    fn custom_config_image_protects_signature_during_checked_copy_and_payload_writes() {
+        let mut image = CustomConfigImage::<6>::from_serialized(
+            &[0x90, 0xb7, 0xa9, 0xba, 0x00, 0x01],
+            SIGNATURE,
+        )
+        .expect("valid signature");
+
+        assert!(!image.copy_from_serialized(&[0x00, 0xb7, 0xa9, 0xba, 0x02, 0x03], SIGNATURE));
+        assert!(!image.copy_from_serialized(&SIGNATURE, SIGNATURE));
+        assert_eq!(image.as_bytes(), &[0x90, 0xb7, 0xa9, 0xba, 0x00, 0x01]);
+
+        assert!(image.copy_from_serialized(&[0x90, 0xb7, 0xa9, 0xba, 0x02, 0x03], SIGNATURE));
+        assert_eq!(image.as_bytes(), &[0x90, 0xb7, 0xa9, 0xba, 0x02, 0x03]);
+
+        assert!(!image.write_payload_bytes(0, &[0x11, 0x22]));
+        assert!(!image.write_payload_bytes(3, &[0x11]));
+        assert!(!image.write_payload_bytes(5, &[0x11, 0x22]));
+        assert!(image.write_payload_bytes(4, &[0xaa, 0xbb]));
+        assert_eq!(image.as_bytes(), &[0x90, 0xb7, 0xa9, 0xba, 0xaa, 0xbb]);
+    }
+
+    #[test]
+    fn scaled_angle_current_gain_encodes_effective_gain() {
+        let field = crate::generated_custom_config_field!(
+            CustomConfigScaledField<crate::AngleCurrentGain>,
+            len: 2,
+            offset: 0,
+            scale: 10.0
+        );
+        let mut image = CustomConfigImage::from_raw_bytes([0; 2]);
+        let gain = crate::AngleCurrentGain::new(12.0).scaled_by(crate::PidScale::new(0.5));
+
+        assert_eq!(field.write(&mut image.editor(), gain), Some(()));
+        assert_eq!(image.as_bytes(), &60_i16.to_be_bytes());
+        assert_eq!(field.read(&image), Some(crate::AngleCurrentGain::new(6.0)));
     }
 
     #[test]
@@ -1517,7 +1611,7 @@ mod tests {
             len: 1,
             offset: 0
         );
-        let mut image = CustomConfigImage::new([7]);
+        let mut image = CustomConfigImage::from_raw_bytes([7]);
 
         assert_eq!(WireByte::from(7), WireByte::new(7));
         assert_eq!(field.read(&image), Some(WireByte::new(7)));
@@ -1546,7 +1640,7 @@ mod tests {
             len: 2,
             offset: 0
         );
-        let mut image = CustomConfigImage::new([0x00, 0xc8]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x00, 0xc8]);
 
         assert_eq!(field.read(&image), Some(SampleRate::from_hertz(200.0)));
         assert_eq!(
@@ -1564,7 +1658,7 @@ mod tests {
             offset: 0,
             scale: 100.0
         );
-        let mut image = CustomConfigImage::new([0x01, 0xf4]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x01, 0xf4]);
 
         assert_eq!(field.read(&image), Some(Frequency::from_hertz(5.0)));
         assert_eq!(
@@ -1581,7 +1675,7 @@ mod tests {
             len: 2,
             offset: 0
         );
-        let mut image = CustomConfigImage::new([0x30, 0x39]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x30, 0x39]);
 
         assert_eq!(
             field.read(&image),
@@ -1601,7 +1695,7 @@ mod tests {
             len: 2,
             offset: 0
         );
-        let mut image = CustomConfigImage::new([0x0c, 0xe4]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x0c, 0xe4]);
 
         assert_eq!(field.read(&image), Some(Voltage::from_volts(3.3)));
         assert_eq!(
@@ -1618,7 +1712,7 @@ mod tests {
             len: 2,
             offset: 0
         );
-        let mut image = CustomConfigImage::new([0x04, 0xe2]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x04, 0xe2]);
 
         assert_eq!(field.read(&image), Some(VescSeconds::from_seconds(1.25)));
         assert_eq!(
@@ -1630,7 +1724,7 @@ mod tests {
 
     #[test]
     fn flag_field_reads_and_writes_boolean_values() {
-        let mut image = CustomConfigImage::new([0, 1]);
+        let mut image = CustomConfigImage::from_raw_bytes([0, 1]);
         let flag = crate::generated_custom_config_field!(
             CustomConfigFlagField,
             len: 2,
@@ -1654,7 +1748,7 @@ mod tests {
             len: 3,
             offset: 1
         );
-        let mut image = CustomConfigImage::new([0; 3]);
+        let mut image = CustomConfigImage::from_raw_bytes([0; 3]);
         let mut editor = image.editor();
 
         assert!(editor.set(flag, true));
@@ -1678,7 +1772,7 @@ mod tests {
             };
         }
 
-        let mut image = CustomConfigImage::new([0x00, 0x7b]);
+        let mut image = CustomConfigImage::from_raw_bytes([0x00, 0x7b]);
 
         assert_eq!(
             field!(crate::MotorCurrent).read(&image),
@@ -1725,7 +1819,7 @@ mod tests {
             Some(crate::PidScale::new(12.3))
         );
 
-        image = CustomConfigImage::new([0x00, 0x08]);
+        image = CustomConfigImage::from_raw_bytes([0x00, 0x08]);
         assert_eq!(
             field!(crate::Ratio).read(&image),
             Some(crate::Ratio::from_ratio_const(0.8))
@@ -1744,11 +1838,11 @@ mod tests {
 
     #[test]
     fn config_fields_reject_incomplete_or_unrepresentable_values() {
-        let image = CustomConfigImage::new([0x12]);
+        let image = CustomConfigImage::from_raw_bytes([0x12]);
         assert_eq!(image.be_u16_at(0), None);
         assert_eq!(image.be_u16_at(usize::MAX), None);
 
-        let mut image = CustomConfigImage::new([0_u8; 2]);
+        let mut image = CustomConfigImage::from_raw_bytes([0_u8; 2]);
         assert!(
             crate::generated_custom_config_field!(
                 CustomConfigDurationField,
@@ -1807,7 +1901,7 @@ mod tests {
             len: 2,
             offset: 2
         );
-        let mut image = CustomConfigImage::new([0; 2]);
+        let mut image = CustomConfigImage::from_raw_bytes([0; 2]);
         let mut editor = image.editor();
 
         assert!(crate::set_custom_config_fields!(editor;
@@ -1929,7 +2023,7 @@ mod tests {
             }
         }
 
-        let mut image = CustomConfigImage::new([7, 0x12, 0x34]);
+        let mut image = CustomConfigImage::from_raw_bytes([7, 0x12, 0x34]);
         crate::generated_custom_config_field!(
             CustomConfigEnumField<Mode>,
             len: 3,
@@ -1964,7 +2058,7 @@ mod tests {
     fn large_offsets_fall_back_from_packed_pow10_reader() {
         let mut bytes = [0_u8; 8_194];
         bytes[8_191..8_193].copy_from_slice(&1_250_u16.to_be_bytes());
-        let image = CustomConfigImage::new(bytes);
+        let image = CustomConfigImage::from_raw_bytes(bytes);
 
         let duration_8191 = crate::generated_custom_config_field!(
             CustomConfigDurationField,
@@ -2016,7 +2110,7 @@ mod tests {
 
         let mut bytes_8192 = [0_u8; 8_194];
         bytes_8192[8_192..8_194].copy_from_slice(&2_500_u16.to_be_bytes());
-        let image_8192 = CustomConfigImage::new(bytes_8192);
+        let image_8192 = CustomConfigImage::from_raw_bytes(bytes_8192);
         let duration_8192 = crate::generated_custom_config_field!(
             CustomConfigDurationField,
             len: 8_194,
@@ -2047,7 +2141,7 @@ mod tests {
             out_of_bounds.__read_or_default(&image_8192),
             crate::VescSeconds::default()
         );
-        let small_image = CustomConfigImage::new([0xff_u8; 4]);
+        let small_image = CustomConfigImage::from_raw_bytes([0xff_u8; 4]);
         assert_eq!(duration_8192.read(&small_image), None);
         assert_eq!(
             duration_8192.__read_or_default(&small_image),
@@ -2061,7 +2155,7 @@ mod tests {
         reason = "host test exercises u16::MAX sentinel on a 65538-byte config image"
     )]
     fn invalid_offset_sentinel_stays_inert_on_large_images() {
-        let mut image = CustomConfigImage::new([0xff_u8; 65_538]);
+        let mut image = CustomConfigImage::from_raw_bytes([0xff_u8; 65_538]);
         let sentinel_flag = crate::generated_custom_config_field!(
             CustomConfigFlagField,
             len: 4,

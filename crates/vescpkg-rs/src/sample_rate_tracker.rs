@@ -89,11 +89,21 @@ impl SampleRateTracker {
 
     /// Incorporate one observed sample period weighted by the elapsed time it covers.
     pub fn update(&mut self, elapsed: VescSeconds) {
-        self.elapsed = elapsed;
         let dt = elapsed.as_seconds();
-        let next = self.frequency.as_hertz()
-            + (1.0 - self.frequency.as_hertz() * dt) / dt.max(self.time_constant);
-        self.frequency = SampleRate::from_hertz(next);
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        self.elapsed = elapsed;
+        let current = self.frequency.as_hertz();
+        let current = if current.is_finite() && current >= 0.0 {
+            current
+        } else {
+            0.0
+        };
+        let next = current + (1.0 - current * dt) / dt.max(self.time_constant);
+        if next.is_finite() && next >= 0.0 {
+            self.frequency = SampleRate::from_hertz(next);
+        }
     }
 
     /// Adopt a stable, sufficiently changed rate after two consistent readings.
@@ -120,16 +130,20 @@ impl SampleRateTracker {
         self.last_reading_ticks = now;
 
         let frequency = self.frequency.as_hertz();
+        if !frequency.is_finite() || frequency <= 0.0 {
+            return None;
+        }
         let stable = (frequency - self.last_reading).abs() < STABLE_TOLERANCE * frequency;
         self.last_reading = frequency;
         if !stable {
             return None;
         }
 
-        let reconfigured = if (running || self.calibrating)
-            && (1.0 - frequency / self.filter_frequency.as_hertz()).abs()
-                > policy.minimum_relative_change.as_ratio()
-        {
+        let current_filter = self.filter_frequency.as_hertz();
+        let changed = !current_filter.is_finite()
+            || current_filter <= 0.0
+            || (1.0 - frequency / current_filter).abs() > policy.minimum_relative_change.as_ratio();
+        let reconfigured = if (running || self.calibrating) && changed {
             self.filter_frequency = self.frequency;
             Some(self.filter_frequency)
         } else {
@@ -273,11 +287,10 @@ mod tests {
         );
 
         let before = tracker.frequency().as_hertz();
-        tracker.update(VescSeconds::ZERO);
-        assert!(
-            (tracker.frequency().as_hertz() - (before + 2.0 * core::f32::consts::PI)).abs()
-                < 1.0e-4
-        );
+        for bad_elapsed in [0.0, -0.002, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            tracker.update(VescSeconds::from_seconds(bad_elapsed));
+            assert_eq!(tracker.frequency().as_hertz(), before);
+        }
     }
 
     #[test]
@@ -294,9 +307,9 @@ mod tests {
         );
 
         let before = tracker.frequency().as_hertz();
-        tracker.update(VescSeconds::ZERO);
+        tracker.update(VescSeconds::from_seconds(0.001));
         assert!(
-            (tracker.frequency().as_hertz() - (before + 4.0 * core::f32::consts::PI)).abs()
+            (tracker.frequency().as_hertz() - (before + 2.0 * core::f32::consts::PI)).abs()
                 < 1.0e-4
         );
 
@@ -326,5 +339,35 @@ mod tests {
                 .check(true, TimestampTicks::from_ticks(50_003), slow_policy)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn zero_or_negative_nominal_rate_does_not_divide_by_zero_in_check() {
+        for seed in [0.0, -100.0, f32::NAN] {
+            let mut tracker = SampleRateTracker::new(
+                SampleRate::from_hertz(seed),
+                TimestampTicks::from_ticks(0),
+                POLICY,
+            );
+            // Before any valid sample is observed, check() stays inert.
+            assert_eq!(
+                tracker.check(true, TimestampTicks::from_ticks(5_001), POLICY),
+                None,
+            );
+
+            for _ in 0..500 {
+                tracker.update(VescSeconds::from_seconds(0.002));
+            }
+            assert!(tracker.frequency().as_hertz().is_finite());
+            assert_eq!(
+                tracker.check(true, TimestampTicks::from_ticks(10_002), POLICY),
+                None,
+            );
+            let adopted = tracker
+                .check(true, TimestampTicks::from_ticks(15_003), POLICY)
+                .expect("stable observed rate replaces invalid nominal seed");
+            assert!(adopted.as_hertz().is_finite());
+            assert!((adopted.as_hertz() - 500.0).abs() < 5.0);
+        }
     }
 }

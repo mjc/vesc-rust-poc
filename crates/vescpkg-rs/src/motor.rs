@@ -1011,7 +1011,10 @@ pub trait MotorOutput: private::MotorOutput {
     /// Release the motor output.
     fn release_motor(&self);
     /// Wait up to `timeout` for the motor output to be released.
-    fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome;
+    fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError>;
 }
 
 /// High-level motor-control API built on a binding implementation.
@@ -1747,8 +1750,14 @@ impl<B: MotorControlBindings> MotorControlApi<B> {
     }
 
     /// Wait until the motor output has been released.
-    pub fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome {
-        motor_release_outcome(self.bindings.wait_for_motor_release(timeout))
+    pub fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        ensure_finite(timeout.as_seconds())?;
+        Ok(motor_release_outcome(
+            self.bindings.wait_for_motor_release(timeout),
+        ))
     }
 }
 
@@ -1848,7 +1857,10 @@ impl<B: MotorControlBindings> MotorOutput for MotorControlApi<B> {
         MotorControlApi::release_motor(self);
     }
 
-    fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome {
+    fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
         MotorControlApi::wait_for_motor_release(self, timeout)
     }
 }

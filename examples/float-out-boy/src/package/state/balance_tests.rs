@@ -434,7 +434,7 @@ fn expected_smoothed_current(state: &FloatOutBoyPackageState, setpoint_error: f3
         .positive()
         .current()
         .as_amps();
-    let new_current = ((setpoint_error * balance.kp().as_amps_per_degree() + expected_i)
+    let new_current = ((setpoint_error * balance.kp().effective_amps_per_degree() + expected_i)
         * torque_output_scale(state))
     .clamp(-current_limit, current_limit);
     new_current * output_alpha()

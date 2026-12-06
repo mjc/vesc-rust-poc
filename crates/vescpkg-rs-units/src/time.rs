@@ -23,6 +23,16 @@ impl TimestampTicks {
         SystemTicks::from_ticks(self.as_ticks().wrapping_sub(earlier.as_ticks()))
     }
 
+    /// Return whether `self` is strictly later than `earlier` in 32-bit
+    /// wrapping tick space using signed half-range comparison.
+    #[must_use]
+    pub const fn is_after(self, earlier: Self) -> bool {
+        self.as_ticks()
+            .wrapping_sub(earlier.as_ticks())
+            .cast_signed()
+            > 0
+    }
+
     /// Return this timestamp truncated to whole milliseconds since boot.
     #[must_use]
     pub const fn as_millis(self) -> u32 {

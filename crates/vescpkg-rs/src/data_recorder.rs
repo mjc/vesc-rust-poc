@@ -505,10 +505,12 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
             return false;
         }
         let timestamp = u32::from_be_bytes(timestamp_bytes);
-        let timestamp = if timestamp <= self.last_timestamp.as_ticks() {
-            self.last_timestamp.as_ticks().wrapping_add(1)
-        } else {
+        let timestamp = if self.records.is_empty() {
+            if timestamp == 0 { 1 } else { timestamp }
+        } else if TimestampTicks::from_ticks(timestamp).is_after(self.last_timestamp) {
             timestamp
+        } else {
+            self.last_timestamp.as_ticks().wrapping_add(1)
         };
         self.last_timestamp = TimestampTicks::from_ticks(timestamp);
         let Some(target) = sample.get_mut(..4) else {
@@ -1161,5 +1163,29 @@ mod tests {
         });
 
         assert_eq!(replies, [[101, 41, 0, 0b110, 1, 0, 1]]);
+    }
+
+    #[test]
+    fn package_data_recorder_handles_32_bit_timestamp_rollover() {
+        let mut recorder = DataRecorder::<[u8; 24], 4>::new([0; 24], 100);
+        recorder.start();
+
+        assert!(recorder.sample((u32::MAX - 2).to_be_bytes()));
+        assert!(recorder.sample(u32::MAX.to_be_bytes()));
+        assert!(recorder.sample(0_u32.to_be_bytes()));
+        assert!(recorder.sample(5_u32.to_be_bytes()));
+        // Duplicate or slightly older timestamps after wrap advance by one tick.
+        assert!(recorder.sample(5_u32.to_be_bytes()));
+        assert!(recorder.sample(u32::MAX.to_be_bytes()));
+
+        assert_eq!(
+            recorder.records().get(0),
+            Some((u32::MAX - 2).to_be_bytes())
+        );
+        assert_eq!(recorder.records().get(1), Some(u32::MAX.to_be_bytes()));
+        assert_eq!(recorder.records().get(2), Some(0_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(3), Some(5_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(4), Some(6_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(5), Some(7_u32.to_be_bytes()));
     }
 }

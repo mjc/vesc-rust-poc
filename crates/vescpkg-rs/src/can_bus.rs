@@ -100,6 +100,8 @@ pub enum CanError {
     PingFailed,
     /// A receiver callback of this kind is already registered.
     ReceiverBusy,
+    /// A floating-point command value is NaN or infinite.
+    NonFinite,
 }
 
 impl core::fmt::Display for CanError {
@@ -109,8 +111,13 @@ impl core::fmt::Display for CanError {
             Self::PayloadTooLong => "CAN payload exceeds eight bytes",
             Self::PingFailed => "remote CAN controller did not answer",
             Self::ReceiverBusy => "a CAN receiver callback is already registered",
+            Self::NonFinite => "CAN command must be finite",
         })
     }
+}
+
+fn ensure_finite(value: f32) -> Result<(), CanError> {
+    value.is_finite().then_some(()).ok_or(CanError::NonFinite)
 }
 
 /// Hardware family reported by a remote VESC controller.
@@ -743,7 +750,9 @@ impl CanBus {
         controller: CanControllerId,
         current: MotorCurrent,
     ) -> Result<(), CanError> {
-        unsafe { crate::ffi::can_set_current(controller.as_u8(), current.current().as_amps()) }
+        let amps = current.current().as_amps();
+        ensure_finite(amps)?;
+        unsafe { crate::ffi::can_set_current(controller.as_u8(), amps) }
             .ok_or(CanError::Unsupported)
     }
 
@@ -753,14 +762,17 @@ impl CanBus {
         controller: CanControllerId,
         current: CurrentRelative,
     ) -> Result<(), CanError> {
-        unsafe { crate::ffi::can_set_current_rel(controller.as_u8(), current.ratio().as_ratio()) }
+        let ratio = current.ratio().as_ratio();
+        ensure_finite(ratio)?;
+        unsafe { crate::ffi::can_set_current_rel(controller.as_u8(), ratio) }
             .ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor duty command.
     pub fn set_duty(&self, controller: CanControllerId, duty: DutyCycle) -> Result<(), CanError> {
-        unsafe { crate::ffi::can_set_duty(controller.as_u8(), duty.ratio().as_ratio()) }
-            .ok_or(CanError::Unsupported)
+        let ratio = duty.ratio().as_ratio();
+        ensure_finite(ratio)?;
+        unsafe { crate::ffi::can_set_duty(controller.as_u8(), ratio) }.ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor electrical-speed command.
@@ -769,10 +781,9 @@ impl CanBus {
         controller: CanControllerId,
         rpm: ElectricalSpeed,
     ) -> Result<(), CanError> {
-        unsafe {
-            crate::ffi::can_set_rpm(controller.as_u8(), rpm.rpm().as_revolutions_per_minute())
-        }
-        .ok_or(CanError::Unsupported)
+        let erpm = rpm.rpm().as_revolutions_per_minute();
+        ensure_finite(erpm)?;
+        unsafe { crate::ffi::can_set_rpm(controller.as_u8(), erpm) }.ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor relative-current command with an off-delay.
@@ -782,12 +793,12 @@ impl CanBus {
         current: CurrentRelative,
         delay: CurrentOffDelay,
     ) -> Result<(), CanError> {
+        let ratio = current.ratio().as_ratio();
+        let delay_seconds = delay.duration().as_seconds();
+        ensure_finite(ratio)?;
+        ensure_finite(delay_seconds)?;
         unsafe {
-            crate::ffi::can_set_current_rel_off_delay(
-                controller.as_u8(),
-                current.ratio().as_ratio(),
-                delay.duration().as_seconds(),
-            )
+            crate::ffi::can_set_current_rel_off_delay(controller.as_u8(), ratio, delay_seconds)
         }
         .ok_or(CanError::Unsupported)
     }
@@ -798,10 +809,10 @@ impl CanBus {
         controller: CanControllerId,
         current: BrakeCurrent,
     ) -> Result<(), CanError> {
-        unsafe {
-            crate::ffi::can_set_current_brake(controller.as_u8(), current.current().as_amps())
-        }
-        .ok_or(CanError::Unsupported)
+        let amps = current.current().as_amps();
+        ensure_finite(amps)?;
+        unsafe { crate::ffi::can_set_current_brake(controller.as_u8(), amps) }
+            .ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor relative brake-current command.
@@ -810,10 +821,10 @@ impl CanBus {
         controller: CanControllerId,
         current: BrakeCurrentRelative,
     ) -> Result<(), CanError> {
-        unsafe {
-            crate::ffi::can_set_current_brake_rel(controller.as_u8(), current.ratio().as_ratio())
-        }
-        .ok_or(CanError::Unsupported)
+        let ratio = current.ratio().as_ratio();
+        ensure_finite(ratio)?;
+        unsafe { crate::ffi::can_set_current_brake_rel(controller.as_u8(), ratio) }
+            .ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor current command with an off-delay.
@@ -823,14 +834,12 @@ impl CanBus {
         current: MotorCurrent,
         delay: CurrentOffDelay,
     ) -> Result<(), CanError> {
-        unsafe {
-            crate::ffi::can_set_current_off_delay(
-                controller.as_u8(),
-                current.current().as_amps(),
-                delay.duration().as_seconds(),
-            )
-        }
-        .ok_or(CanError::Unsupported)
+        let amps = current.current().as_amps();
+        let delay_seconds = delay.duration().as_seconds();
+        ensure_finite(amps)?;
+        ensure_finite(delay_seconds)?;
+        unsafe { crate::ffi::can_set_current_off_delay(controller.as_u8(), amps, delay_seconds) }
+            .ok_or(CanError::Unsupported)
     }
 
     /// Send a remote motor position command.
@@ -839,8 +848,9 @@ impl CanBus {
         controller: CanControllerId,
         position: PidPosition,
     ) -> Result<(), CanError> {
-        unsafe { crate::ffi::can_set_pos(controller.as_u8(), position.angle().as_degrees()) }
-            .ok_or(CanError::Unsupported)
+        let degrees = position.angle().as_degrees();
+        ensure_finite(degrees)?;
+        unsafe { crate::ffi::can_set_pos(controller.as_u8(), degrees) }.ok_or(CanError::Unsupported)
     }
 
     /// Copy the primary status record for one remote controller.

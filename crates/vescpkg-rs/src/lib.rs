@@ -260,8 +260,8 @@ pub use vescpkg_rs_units::{
     BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
     Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio, Resistance,
-    Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
-    TimestampTicks, VescSeconds, Voltage,
+    Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
+    Temperature, TimestampTicks, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -395,8 +395,9 @@ pub mod prelude {
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BoundedUnitError, Charge,
         Current, DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance,
         FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity,
-        OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
-        SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
+        OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ,
+        SampleRate, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds,
+        Voltage,
     };
     pub use crate::{
         AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,

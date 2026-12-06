@@ -193,3 +193,42 @@ fn shared_motor_control_preserves_long_tone_half_periods_above_255_ticks() {
 
     assert_eq!(control.tone_counter_for_test(), 500);
 }
+
+#[test]
+fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
+    let firmware = FirmwareTest::new();
+    let mut control = MotorControl::default();
+
+    for (freq, intensity, rate) in [
+        (0.0, 2.0, 500.0),
+        (-100.0, 2.0, 500.0),
+        (f32::NAN, 2.0, 500.0),
+        (f32::INFINITY, 2.0, 500.0),
+        (200.0, 2.0, 0.0),
+        (200.0, 2.0, -500.0),
+        (200.0, 2.0, f32::NAN),
+        (200.0, f32::NAN, 500.0),
+        (200.0, f32::INFINITY, 500.0),
+    ] {
+        control.play_tone(
+            AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(350.0)),
+            MotorCurrent::new(Current::from_amps(2.0)),
+            SampleRate::from_hertz(500.0),
+        );
+        control.play_tone(
+            AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(freq)),
+            MotorCurrent::new(Current::from_amps(intensity)),
+            SampleRate::from_hertz(rate),
+        );
+        control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
+        assert!(control.apply(
+            firmware.motor(),
+            MotorControlRunState::Running,
+            Rpm::ZERO,
+            TimestampTicks::from_ticks(0),
+            ParkingBrakeMode::NEVER,
+            MotorCurrent::new(Current::ZERO),
+        ));
+        assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
+    }
+}

@@ -965,7 +965,8 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
 #[test]
 fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
     let mut legacy = crate::config::FloatOutBoyConfigImage::defaults();
-    legacy.as_mut_bytes()[5] = legacy.as_bytes()[5].wrapping_add(11);
+    let updated_byte = legacy.as_bytes()[5].wrapping_add(11);
+    assert!(legacy.write_payload_bytes(5, &[updated_byte]));
     assert!(
         crate::config::FloatOutBoyConfigImage::from_serialized(legacy.as_bytes()).is_some(),
         "modified legacy config must remain valid"
@@ -1717,10 +1718,10 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     assert!(!bms_state.bms.is_hv_alert_active());
 
     let mut bad_speed = crate::config::FloatOutBoyConfigImage::defaults();
-    bad_speed.as_mut_bytes()[73..75].copy_from_slice(&(-100_i16).to_be_bytes());
+    assert!(bad_speed.write_payload_bytes(73, &(-100_i16).to_be_bytes()));
     assert!(crate::config::FloatOutBoyConfigImage::from_serialized(bad_speed.as_bytes()).is_none());
     let mut bad_lv_speed = crate::config::FloatOutBoyConfigImage::defaults();
-    bad_lv_speed.as_mut_bytes()[79..81].copy_from_slice(&(3100_i16).to_be_bytes());
+    assert!(bad_lv_speed.write_payload_bytes(79, &(3100_i16).to_be_bytes()));
     assert!(
         crate::config::FloatOutBoyConfigImage::from_serialized(bad_lv_speed.as_bytes()).is_none()
     );
@@ -1741,8 +1742,16 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    pb_state.serialized_config.as_mut_bytes()[73..75].copy_from_slice(&0_i16.to_be_bytes());
-    pb_state.serialized_config.as_mut_bytes()[84..86].copy_from_slice(&0_i16.to_be_bytes());
+    assert!(
+        pb_state
+            .serialized_config
+            .write_payload_bytes(73, &0_i16.to_be_bytes())
+    );
+    assert!(
+        pb_state
+            .serialized_config
+            .write_payload_bytes(84, &0_i16.to_be_bytes())
+    );
     pb_state.refresh_motor_config_runtime_state(slip_fw.telemetry(), slip_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let _ = tick_float_out_boy_main_thread_with(
@@ -1845,8 +1854,9 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    brk_state.serialized_config.as_mut_bytes()[4..6].copy_from_slice(&(100_i16).to_be_bytes());
-    brk_state.serialized_config.as_mut_bytes()[14..16].copy_from_slice(&(200_i16).to_be_bytes());
+    let cfg = &mut brk_state.serialized_config;
+    assert!(cfg.write_payload_bytes(4, &(100_i16).to_be_bytes()));
+    assert!(cfg.write_payload_bytes(14, &(200_i16).to_be_bytes()));
     brk_state.trail_config = TrailConfigV1 {
         mode: TrailMode::TrailFeel,
         gains_enable: false,

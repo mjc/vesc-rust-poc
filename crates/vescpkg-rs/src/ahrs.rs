@@ -191,7 +191,7 @@ impl AxisMahony {
             let norm = crate::sqrt(
                 measured[0] * measured[0] + measured[1] * measured[1] + measured[2] * measured[2],
             );
-            (norm > 0.01).then(|| {
+            (norm.is_finite() && norm > 0.01).then(|| {
                 let reciprocal = 1.0 / norm;
                 (
                     AccelerationG::from_g(norm),
@@ -237,8 +237,12 @@ impl AxisMahony {
 
     fn normalize_quaternion(&mut self) {
         let norm = crate::sqrt(self.orientation.iter().map(|value| value * value).sum());
-        for value in &mut self.orientation {
-            *value /= norm;
+        if norm.is_finite() && norm > f32::EPSILON {
+            for value in &mut self.orientation {
+                *value /= norm;
+            }
+        } else {
+            self.orientation = [1.0, 0.0, 0.0, 0.0];
         }
     }
 

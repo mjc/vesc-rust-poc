@@ -9,7 +9,7 @@ fn input() -> RideModifierInput {
         motor_erpm: Rpm::from_revolutions_per_minute(3_000.0),
         filtered_torque: MotorTorque::ZERO,
         motor_current: MotorCurrent::new(Current::ZERO),
-        acceleration: Rpm::ZERO,
+        acceleration: RpmPerSecond::ZERO,
         wheelslip: FloatOutBoyWheelSlipState::None,
     }
 }

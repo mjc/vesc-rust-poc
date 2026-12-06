@@ -408,7 +408,10 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     assert_eq!(state.balance_loop.pid.kp2_brake_scale, PidScale::new(1.0));
     assert_eq!(state.balance_loop.pid.kp_accel_scale, PidScale::new(1.0));
     assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
-    assert_eq!(state.motor_kinematics.0.average(), Rpm::ZERO);
+    assert_eq!(
+        state.motor_kinematics.0.average(),
+        vescpkg_rs::RpmPerSecond::ZERO
+    );
     assert_eq!(
         payloads.duty_cycle(),
         DutyCycle::new(SignedRatio::from_ratio_const(0.0))
@@ -2781,7 +2784,7 @@ fn running_config_write_preserves_motor_kinematics_acceleration_history() {
         VescSeconds::from_seconds(0.002),
     );
     let before = state.motor_kinematics.0.average();
-    assert_ne!(before, Rpm::ZERO);
+    assert_ne!(before, vescpkg_rs::RpmPerSecond::ZERO);
 
     edit_config(&mut state, |config| {
         assert!(config.set(crate::config::FloatOutBoyConfigImage::LEDS_ON_FIELD, false));

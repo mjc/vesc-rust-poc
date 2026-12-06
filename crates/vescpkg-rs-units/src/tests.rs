@@ -1,8 +1,8 @@
 use super::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount, Charge, Current,
     DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude,
-    Longitude, Percent, Power, Ratio, Rpm, SampleRate, Speed, SystemTicks, Temperature,
-    TimestampTicks, VescSeconds, Voltage,
+    Longitude, Percent, Power, Ratio, Rpm, RpmPerSecond, SampleRate, Speed, SystemTicks,
+    Temperature, TimestampTicks, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -428,6 +428,22 @@ fn timestamp_delta_preserves_vesc_unsigned_wraparound() {
     let now = TimestampTicks::from_ticks(5);
 
     assert_eq!(now.wrapping_duration_since(then).as_ticks(), 10);
+    assert!(now.is_after(then));
+    assert!(!then.is_after(now));
+    assert!(!now.is_after(now));
+    assert!(TimestampTicks::from_ticks(0).is_after(TimestampTicks::from_ticks(u32::MAX)));
+    assert!(!TimestampTicks::from_ticks(u32::MAX).is_after(TimestampTicks::from_ticks(0)));
+}
+
+#[test]
+fn rpm_per_second_preserves_acceleration_units_across_time_and_sample_rate() {
+    let accel = Rpm::from_revolutions_per_minute(100.0) / VescSeconds::from_seconds(0.02);
+    assert_f32_eq!(accel.as_rpm_per_second(), 5_000.0);
+    assert_eq!(accel, RpmPerSecond::from_rpm_per_second(5_000.0));
+    assert_f32_eq!(
+        (accel / SampleRate::from_hertz(1_000.0)).as_revolutions_per_minute(),
+        5.0
+    );
 }
 
 #[test]

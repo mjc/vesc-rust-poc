@@ -385,3 +385,67 @@ fn can_identifier_errors_are_public_and_preserve_rejected_values() {
         .expect_err("out-of-range extended identifier");
     assert_eq!(extended.value(), CanExtendedId::MAX + 1);
 }
+
+#[test]
+fn can_bus_rejects_non_finite_commands_before_ffi() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let bus = firmware.can();
+    let controller = CanControllerId::new(7);
+    let remote = bus.remote_motor(controller);
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            bus.set_current(controller, MotorCurrent::new(Current::from_amps(bad))),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            remote.set_current(MotorCurrent::new(Current::from_amps(bad))),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_rpm(
+                controller,
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(bad))
+            ),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_brake_current(
+                controller,
+                vescpkg_rs::BrakeCurrent::new(Current::from_amps(bad))
+            ),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_current_off_delay(
+                controller,
+                MotorCurrent::new(Current::from_amps(bad)),
+                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(0.1)),
+            ),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_current_off_delay(
+                controller,
+                MotorCurrent::new(Current::from_amps(2.0)),
+                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(bad)),
+            ),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_current_relative_off_delay(
+                controller,
+                CurrentRelative::new(SignedRatio::from_ratio_const(0.25)),
+                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(bad)),
+            ),
+            Err(CanError::NonFinite)
+        );
+        assert_eq!(
+            bus.set_position(
+                controller,
+                PidPosition::new(AngleDegrees::from_degrees(bad))
+            ),
+            Err(CanError::NonFinite)
+        );
+    }
+}

@@ -14,7 +14,9 @@ use super::{
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{AngleDegrees, BatteryCellCount, Temperature, VescSeconds, Voltage};
+use vescpkg_rs::prelude::{
+    AngleDegrees, BatteryCellCount, RpmPerSecond, Temperature, VescSeconds, Voltage,
+};
 
 pub(super) fn pack_voltage_threshold(
     configured: Voltage,
@@ -78,7 +80,7 @@ struct TransitionPhase {
     imu_pitch: AngleRadians,
     imu_roll: AngleRadians,
     motor_erpm: Rpm,
-    motor_acceleration: Rpm,
+    motor_acceleration: RpmPerSecond,
 }
 
 impl TransitionPhase {
@@ -1463,7 +1465,11 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState, held_dir: f32) -> f32 {
     } else {
         1.0
     };
-    state.serialized_config.balance().kp().as_amps_per_degree()
+    state
+        .serialized_config
+        .balance()
+        .kp()
+        .effective_amps_per_degree()
         * (crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
             / torque_k)
         * m_p

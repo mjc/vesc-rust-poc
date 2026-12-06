@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{AngleDegrees, Rpm, SignedRatio, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Rpm, RpmPerSecond, SignedRatio, VescSeconds};
 
 // These are named modules rather than one-instance structs: each value remains
 // domain typed, while the namespace preserves which FOB behavior owns it.
@@ -26,15 +26,15 @@ pub(super) mod push_start {
 }
 
 pub(super) mod traction_loss {
-    use super::{Rpm, SignedRatio, VescSeconds};
+    use super::{Rpm, RpmPerSecond, SignedRatio, VescSeconds};
     use vescpkg_rs::prelude::Ratio;
 
     // C map: wheelslip detection and traction-control clear thresholds at
     // `third_party/float-out-boy/src/main.c:551-575`.
-    pub(in crate::package::state) const ACCELERATION_DETECT: Rpm =
-        Rpm::from_revolutions_per_minute(10_000.0);
-    pub(in crate::package::state) const ACCELERATION_CLEAR: Rpm =
-        Rpm::from_revolutions_per_minute(7_000.0);
+    pub(in crate::package::state) const ACCELERATION_DETECT: RpmPerSecond =
+        RpmPerSecond::from_rpm_per_second(10_000.0);
+    pub(in crate::package::state) const ACCELERATION_CLEAR: RpmPerSecond =
+        RpmPerSecond::from_rpm_per_second(7_000.0);
     pub(in crate::package::state) const DUTY: SignedRatio = SignedRatio::from_ratio_const(0.3);
     pub(in crate::package::state) const DUTY_MARGIN: Ratio = Ratio::from_ratio_const(0.05);
     pub(in crate::package::state) const CLEAR_DELAY: VescSeconds = VescSeconds::from_seconds(0.2);

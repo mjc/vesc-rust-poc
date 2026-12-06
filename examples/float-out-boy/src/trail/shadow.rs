@@ -223,7 +223,8 @@ mod tests {
                 MotorCurrentLimit::new(Current::from_amps(60.0)),
             ),
             ride_mode: FloatOutBoyMode::Normal,
-            motor_torque_constant: MotorTorqueConstant::from_newton_meters_per_amp(0.1),
+            motor_torque_constant: MotorTorqueConstant::try_from_newton_meters_per_amp(0.1)
+                .expect("positive torque constant"),
             loop_config: LoopConfig {
                 kp: AngleCurrentGain::new(10.0),
                 kp2: RateCurrentGain::new(0.5),
