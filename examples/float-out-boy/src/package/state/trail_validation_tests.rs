@@ -3640,3 +3640,202 @@ fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_mot
     state.finish_aux_motor_config_refresh(edited, TimestampTicks::from_ticks(7_000));
     assert_eq!(state.recorded_regen_cut_thresholds(), None);
 }
+
+fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_support::FirmwareTest {
+    let fw = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+            TotalMotorCurrent::new(Current::from_amps(motor_current_a)),
+            InputCurrent::new(Current::from_amps(motor_current_a * 0.3)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+            motor_current_a,
+        )))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    fw.set_imu_ready(true);
+    fw
+}
+
+fn run_observer_shadow_phase(
+    states: [&mut FloatOutBoyPackageState; 2],
+    imu_sample: vescpkg_rs::prelude::ImuReadSample,
+    clock: (&mut u32, &mut u64),
+    steps: u32,
+    motor_current_a: f32,
+) {
+    let [shadow_st, no_shadow_st] = states;
+    let (tick_ms, next_imu_scaled) = clock;
+    let fw = make_observer_shadow_firmware(motor_current_a);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    for _ in 0..steps {
+        *tick_ms += 20;
+        for st in [&mut *shadow_st, &mut *no_shadow_st] {
+            let _ = tick_float_out_boy_main_thread_with(
+                st,
+                &fw.telemetry(),
+                &fw.imu(),
+                &fw.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(*tick_ms),
+            );
+        }
+        while *next_imu_scaled <= u64::from(*tick_ms) * 620 {
+            let imu_tick = u32::try_from(*next_imu_scaled / 620).unwrap_or(*tick_ms);
+            for st in [&mut *shadow_st, &mut *no_shadow_st] {
+                st.handle_imu_control_sample_with_inputs(
+                    imu_sample,
+                    Angle::ZERO,
+                    Angle::ZERO,
+                    &fw.motor(),
+                    TimestampTicks::from_ticks(imu_tick),
+                );
+            }
+            *next_imu_scaled += 10_000;
+        }
+    }
+}
+
+fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
+    let mut base_payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    );
+    base_payloads.set_setpoints(crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::default());
+    let mut s = FloatOutBoyPackageState::from_persisted_config(base_payloads);
+    crate::package::test_support::edit_config(&mut s, |cfg| {
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::prelude::AngleCurrentGain::new(10.0)
+        ));
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            vescpkg_rs::prelude::IntegralCurrentGain::new(0.05)
+        ));
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_LIMIT_FIELD,
+            MotorCurrent::new(Current::from_amps(10.0))
+        ));
+    });
+    s.trail_config = TrailConfigV1 {
+        mode: TrailMode::ObserverOnly,
+        shadow_eval,
+        load_gain_deg_per_m_s2: 1.5,
+        load_velocity_damping_deg_per_m_s: 0.0,
+        load_deadband_m_s2: 0.05,
+        theta_load_max_deg: 4.0,
+        theta_load_rate_deg_per_s: 20.0,
+        theta_load_release_rate_deg_per_s: 20.0,
+        rolling_resistance_accel_m_s2: 0.0,
+        aero_drag_coeff_n_per_mps2: 0.0,
+        ..calibrated_trail_config(TrailMode::ObserverOnly)
+    };
+    s
+}
+
+#[test]
+fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_drift() {
+    let elapsed_imu = VescSeconds::from_seconds(1.0 / 620.0);
+    let imu_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
+        vescpkg_rs::prelude::ImuAcceleration::from_axes(
+            vescpkg_rs::prelude::ImuAccelerationX::new(AccelerationG::ZERO),
+            vescpkg_rs::prelude::ImuAccelerationY::new(AccelerationG::ZERO),
+            vescpkg_rs::prelude::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        vescpkg_rs::prelude::ImuAngularRate::from_axes(
+            vescpkg_rs::prelude::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::prelude::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::prelude::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        vescpkg_rs::prelude::ImuMagneticField::from_axes(
+            vescpkg_rs::prelude::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::prelude::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::prelude::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        elapsed_imu,
+    );
+
+    let mut shadow_state = make_observer_shadow_state(true);
+    let mut no_shadow_state = make_observer_shadow_state(false);
+    {
+        let init_fw = make_observer_shadow_firmware(0.0);
+        shadow_state.refresh_motor_config_runtime_state(&init_fw.telemetry(), init_fw.settings());
+        no_shadow_state
+            .refresh_motor_config_runtime_state(&init_fw.telemetry(), init_fw.settings());
+    }
+
+    let mut tick_ms = 20_000_u32;
+    let mut next_imu_scaled = u64::from(tick_ms) * 620 + 10_000;
+
+    // Flat rolling, then 3 loaded mat-pass pulses, then return to flat rolling.
+    run_observer_shadow_phase(
+        [&mut shadow_state, &mut no_shadow_state],
+        imu_sample,
+        (&mut tick_ms, &mut next_imu_scaled),
+        100,
+        0.0,
+    );
+    let mut peak_theta_load_shadow = 0.0_f32;
+    let mut peak_shadow_delta_a = 0.0_f32;
+    for _ in 0..3 {
+        run_observer_shadow_phase(
+            [&mut shadow_state, &mut no_shadow_state],
+            imu_sample,
+            (&mut tick_ms, &mut next_imu_scaled),
+            150,
+            40.0,
+        );
+        peak_theta_load_shadow =
+            peak_theta_load_shadow.max(shadow_state.trail_shadow_output.theta_load_shadow_deg);
+        peak_shadow_delta_a = peak_shadow_delta_a.max(
+            shadow_state.trail_shadow_output.i_cmd_shadow_a
+                - shadow_state
+                    .balance_loop
+                    .balance_current
+                    .current()
+                    .as_amps(),
+        );
+        run_observer_shadow_phase(
+            [&mut shadow_state, &mut no_shadow_state],
+            imu_sample,
+            (&mut tick_ms, &mut next_imu_scaled),
+            60,
+            0.0,
+        );
+    }
+    run_observer_shadow_phase(
+        [&mut shadow_state, &mut no_shadow_state],
+        imu_sample,
+        (&mut tick_ms, &mut next_imu_scaled),
+        200,
+        0.0,
+    );
+
+    assert!(
+        peak_theta_load_shadow > 0.5,
+        "peak_theta_load_shadow={peak_theta_load_shadow}"
+    );
+    assert!(
+        peak_shadow_delta_a > 1.0,
+        "peak_shadow_delta_a={peak_shadow_delta_a} peak_theta_load_shadow={peak_theta_load_shadow} last_shadow_a={} last_active_a={}",
+        shadow_state.trail_shadow_output.i_cmd_shadow_a,
+        shadow_state
+            .balance_loop
+            .balance_current
+            .current()
+            .as_amps()
+    );
+    assert_eq!(shadow_state.balance_loop, no_shadow_state.balance_loop);
+
+    let tel = shadow_state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(tel.theta_load_shadow_deg.abs() < 1.0e-4);
+    assert!(
+        (tel.i_cmd_shadow_a - tel.i_cmd_active_a).abs() < 0.05,
+        "residual shadow drift after return to zero load: shadow={} active={}",
+        tel.i_cmd_shadow_a,
+        tel.i_cmd_active_a
+    );
+}

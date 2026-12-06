@@ -5,8 +5,8 @@
 //! tilt washout can be quantified in CSV without touching active balance control.
 
 use crate::trail::experiments_imu::{
-    GRAVITY_M_S2, forward_tangent_world, quat_roll_radians, rotate_body_to_world,
-    rotate_world_to_body,
+    GRAVITY_M_S2, forward_tangent_world, normalize_quaternion, quat_roll_radians,
+    rotate_body_to_world, rotate_world_to_body,
 };
 use vescpkg_rs::AxisMahony;
 use vescpkg_rs::prelude::{
@@ -92,6 +92,15 @@ impl TrailShadowAhrs {
         self.state = ShadowAhrsState::Unprimed;
     }
 
+    /// Return the current kinematics-aided orientation when primed, or `None` when unprimed.
+    #[must_use]
+    pub fn aided_orientation(&self) -> Option<ImuOrientation> {
+        match &self.state {
+            ShadowAhrsState::Primed { aided, .. } => Some(aided.orientation()),
+            ShadowAhrsState::Unprimed => None,
+        }
+    }
+
     /// Seed both shadow trackers directly from active `balance_filter` orientation and gains.
     pub fn seed_from(
         &mut self,
@@ -138,6 +147,9 @@ impl TrailShadowAhrs {
                 (unaided, aided)
             }
             ShadowAhrsState::Unprimed => {
+                if normalize_quaternion(input.active_orientation.quaternion()).is_none() {
+                    return ShadowAhrsOutput::default();
+                }
                 self.seed_from(input.active_orientation, input.gains);
                 let ShadowAhrsState::Primed { unaided, aided } = &mut self.state else {
                     return ShadowAhrsOutput::default();
@@ -431,5 +443,30 @@ mod tests {
         assert!(out.valid);
         assert!(out.aid_applied);
         assert!((out.pitch_aided_deg - out.pitch_unaided_deg).abs() < 0.05);
+    }
+
+    #[test]
+    fn aided_orientation_reflects_primed_state_and_reset() {
+        let mut tracker = TrailShadowAhrs::new();
+        assert_eq!(tracker.aided_orientation(), None);
+
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let out = tracker.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: smoothing,
+            sample: make_sample([0.0, 0.0, 1.0], [0.0; 3], 0.002),
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 0.0,
+            a_meas_board_m_s2: 0.0,
+        });
+        assert!(out.valid);
+        assert!(tracker.aided_orientation().is_some());
+
+        tracker.reset();
+        assert_eq!(tracker.aided_orientation(), None);
     }
 }

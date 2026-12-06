@@ -1780,7 +1780,7 @@ fn step_trail_shadow_eval(
         active_theta_load_deg,
         active_theta_brake_deg,
         active_theta_turn_deg,
-        active_cmd_current_a: state.balance_loop.balance_current.current().as_amps(),
+        active_loop_state: &state.balance_loop,
         balance_pitch: phase.balance_pitch,
         raw_pitch: phase.imu_pitch,
         pitch_rate: gyro_axle,
@@ -2053,6 +2053,13 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
 }
 
+const ZERO_MAG: vescpkg_rs::prelude::ImuMagneticField =
+    vescpkg_rs::prelude::ImuMagneticField::from_axes(
+        vescpkg_rs::prelude::ImuMagneticFieldX::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+        vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
+    );
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn update_trail_shadow_experiments(
     state: &mut FloatOutBoyPackageState,
@@ -2075,28 +2082,8 @@ fn update_trail_shadow_experiments(
     let gyro_rad_s = gyro_rad_s_axes(imu);
     let balance_orientation = state.balance_filter.orientation();
 
-    state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
-        dt_s: elapsed.as_seconds(),
-        eligible: active_experiments,
-        orientation: balance_orientation,
-        accel_g,
-        gyro_rad_s,
-        v_board_m_s: observer.v_board_m_s,
-        a_meas_board_m_s2: observer.a_meas_board_m_s2,
-        observer_valid: observer.valid,
-        wheelslip,
-        observer_tau_s: state.trail_config.observer_tau_s,
-        min_speed_m_s: state.trail_config.min_speed_m_s,
-        rho_body_m: [0.0; 3],
-    });
-
-    let zero_mag = vescpkg_rs::prelude::ImuMagneticField::from_axes(
-        vescpkg_rs::prelude::ImuMagneticFieldX::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-        vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-        vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-    );
     let ahrs_sample =
-        vescpkg_rs::prelude::ImuReadSample::from_parts(accel, imu.angular_rate, zero_mag, elapsed);
+        vescpkg_rs::prelude::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
         eligible: active_experiments,
         active_orientation: balance_orientation,
@@ -2107,6 +2094,28 @@ fn update_trail_shadow_experiments(
         wheelslip,
         v_board_m_s: observer.v_board_m_s,
         a_meas_board_m_s2: observer.a_meas_board_m_s2,
+    });
+
+    let imu_orientation = state
+        .trail_shadow_ahrs_output
+        .valid
+        .then(|| state.trail_shadow_ahrs.aided_orientation())
+        .flatten()
+        .unwrap_or(balance_orientation);
+
+    state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
+        dt_s: elapsed.as_seconds(),
+        eligible: active_experiments,
+        orientation: imu_orientation,
+        accel_g,
+        gyro_rad_s,
+        v_board_m_s: observer.v_board_m_s,
+        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        observer_valid: observer.valid,
+        wheelslip,
+        observer_tau_s: state.trail_config.observer_tau_s,
+        min_speed_m_s: state.trail_config.min_speed_m_s,
+        rho_body_m: [0.0; 3],
     });
 
     if !active_experiments {
