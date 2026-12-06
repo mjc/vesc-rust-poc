@@ -2260,6 +2260,11 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("state.trailShadowSampleValid?"));
         assert!(FLOAT_OUT_BOY_QML.contains("onActivated:{trailPage.draftMode=currentIndex;}"));
         assert!(!FLOAT_OUT_BOY_QML.contains("onActivated:(idx)=>"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Dl.FileDialog{id:csvSaveDialog"));
+        assert!(FLOAT_OUT_BOY_QML.contains("nameFilters:[\"CSV (*.csv)\"]"));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Save CSV\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("function buildTrailCsv()"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<38){return;}"));
     }
 
     #[test]
