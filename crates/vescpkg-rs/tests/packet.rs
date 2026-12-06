@@ -34,9 +34,9 @@ fn packet_codec_registers_processes_and_resets_owned_state() {
     let mut codec = PacketCodec::<Handler>::new();
     let mut registration = codec.register().unwrap();
     registration.process_byte(0x42).unwrap();
-    registration.send_packet(&mut [1, 2, 3]).unwrap();
+    registration.send_packet(&[1, 2, 3]).unwrap();
     assert_eq!(
-        registration.send_packet(&mut [0; 513]),
+        registration.send_packet(&[0; 513]),
         Err(vescpkg_rs::PacketError::PacketTooLong)
     );
     drop(registration);
@@ -49,7 +49,7 @@ fn packet_codec_rejects_empty_payloads() {
     let mut registration = codec.register().unwrap();
 
     assert_eq!(
-        registration.send_packet(&mut []),
+        registration.send_packet(&[]),
         Err(vescpkg_rs::PacketError::EmptyPacket)
     );
 }

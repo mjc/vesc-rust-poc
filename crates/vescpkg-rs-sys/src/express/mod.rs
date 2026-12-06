@@ -57,36 +57,68 @@ pub use types::{
 /// symbols are placed in the sections consumed by the Express loader. This
 /// macro only defines the ABI entry seam; target-specific linker scripts and
 /// package generation remain outside this crate.
+///
+/// Passing an `unsafe fn` as the initializer is rejected because the macro
+/// calls `$start` outside `unsafe`:
+///
+/// ```compile_fail,E0133
+/// use vescpkg_rs_sys::express::ExpressLibInfo;
+///
+/// unsafe fn unsafe_start(_info: &mut ExpressLibInfo) -> bool {
+///     true
+/// }
+///
+/// vescpkg_rs_sys::express_native_start!(unsafe_start);
+/// ```
 #[macro_export]
 macro_rules! express_native_start {
     ($start:path) => {
         #[used]
         #[doc(hidden)]
         #[unsafe(no_mangle)]
-        // Express packages are linked as ARM32 firmware images.  Keep the
-        // loader sections on that target, but leave host/test builds as
-        // ordinary symbols: Mach-O (for example, macOS/aarch64) rejects the
-        // ELF-style section names used by the VESC linker script.
+        #[allow(
+            non_upper_case_globals,
+            reason = "Express loader requires the exact `prog_ptr` symbol name"
+        )]
+        // Express native libraries target ESP32 RISC-V (`riscv32`) and Xtensa
+        // (`xtensa`) firmware images. Keep the loader sections on those ELF
+        // targets, but leave host/test builds as ordinary symbols: Mach-O (for
+        // example, macOS/aarch64) rejects the ELF-style section names used by
+        // the Express linker script.
         #[cfg_attr(
-            all(not(test), target_arch = "arm"),
+            all(not(test), any(target_arch = "riscv32", target_arch = "xtensa")),
             unsafe(link_section = ".program_ptr")
         )]
         pub static prog_ptr: u32 = 0;
 
+        /// Express native-library entrypoint invoked by the firmware loader.
+        ///
+        /// # Safety
+        ///
+        /// `info` must be null or point to a valid, exclusively borrowed
+        /// [`ExpressLibInfo`]($crate::express::ExpressLibInfo) for the duration
+        /// of this call.
         #[doc(hidden)]
         #[unsafe(no_mangle)]
         #[cfg_attr(
-            all(not(test), target_arch = "arm"),
+            all(not(test), any(target_arch = "riscv32", target_arch = "xtensa")),
             unsafe(link_section = ".init_fun")
         )]
-        pub extern "C" fn init(info: *mut $crate::express::ExpressLibInfo) -> bool {
+        pub unsafe extern "C" fn init(info: *mut $crate::express::ExpressLibInfo) -> bool {
+            #[inline(always)]
+            fn call_start(info: &mut $crate::express::ExpressLibInfo) -> bool {
+                $start(info)
+            }
             if info.is_null() {
                 return false;
             }
-            if !unsafe { $start(&mut *info) } {
+            // SAFETY: the caller guarantees a non-null `info` points to a
+            // valid, exclusively borrowed `ExpressLibInfo` for this call.
+            let info = unsafe { &mut *info };
+            if !call_start(info) {
                 return false;
             }
-            unsafe { (*info).stop_fun.is_some() }
+            info.stop_fun.is_some()
         }
     };
 }
@@ -194,14 +226,14 @@ mod tests {
 
     #[test]
     fn native_start_checks_info_and_forwards_loader_metadata() {
-        assert!(!init(core::ptr::null_mut()));
+        assert!(!unsafe { init(core::ptr::null_mut()) });
 
         let mut missing_stop = ExpressLibInfo {
             stop_fun: None,
             arg: core::ptr::null_mut(),
             base_addr: 0x1000,
         };
-        assert!(!init(&mut missing_stop));
+        assert!(!unsafe { init(&mut missing_stop) });
         assert!(missing_stop.stop_fun.is_none());
 
         let mut info = ExpressLibInfo {
@@ -209,7 +241,7 @@ mod tests {
             arg: core::ptr::null_mut(),
             base_addr: 0x2000,
         };
-        assert!(init(&mut info));
+        assert!(unsafe { init(&mut info) });
         assert!(info.stop_fun.is_some());
     }
 

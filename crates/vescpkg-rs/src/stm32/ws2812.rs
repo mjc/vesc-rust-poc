@@ -295,8 +295,8 @@ impl PinHardware {
         }
     }
 
-    #[cfg(target_arch = "arm")]
-    #[inline(never)]
+    #[cfg(any(test, target_arch = "arm"))]
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn stream_for(pin: OutputPin) -> super::Stm32F4CircularDmaPwm {
         let hw = Self::for_pin(pin);
         super::Stm32F4CircularDmaPwm::new(super::Stm32F4CircularDmaPwmConfig {
@@ -455,6 +455,38 @@ mod tests {
         assert_eq!(c9.timer_dma_source, 0x1000);
         assert_eq!(c9.dma_channel, 0x0a00_0000);
         assert_eq!(c9.dma_flag_shift, 16);
+    }
+
+    #[test]
+    fn every_output_pin_selects_matching_dma1_isr_ifcr_and_flag_shift() {
+        const DMA1_LISR: usize = DMA1_BASE;
+        const DMA1_HISR: usize = DMA1_BASE + 0x04;
+        const DMA1_LIFCR: usize = DMA1_BASE + 0x08;
+        const DMA1_HIFCR: usize = DMA1_BASE + 0x0c;
+
+        let expected = [
+            // Streams 0–3 use LISR/LIFCR.
+            (OutputPin::B6, DMA1_LISR, DMA1_LIFCR, 0),
+            (OutputPin::B7, DMA1_LISR, DMA1_LIFCR, 22),
+            (OutputPin::C9, DMA1_LISR, DMA1_LIFCR, 16),
+            // Streams 4–5 use HISR/HIFCR.
+            (OutputPin::C6, DMA1_HISR, DMA1_HIFCR, 0),
+            (OutputPin::C7, DMA1_HISR, DMA1_HIFCR, 6),
+        ];
+
+        for (pin, isr, ifcr, flag_shift) in expected {
+            let stream = PinHardware::stream_for(pin);
+            assert_eq!(
+                stream.dma_interrupt_registers(),
+                Some((isr, ifcr)),
+                "wrong DMA1 ISR/IFCR registers for {pin:?}"
+            );
+            assert_eq!(
+                stream.config().dma_flag_shift,
+                flag_shift,
+                "wrong DMA1 flag shift for {pin:?}"
+            );
+        }
     }
 
     #[test]

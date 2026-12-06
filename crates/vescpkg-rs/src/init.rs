@@ -66,8 +66,9 @@ unsafe fn quiesce_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
     #[cfg(target_arch = "arm")]
     unsafe {
         crate::runtime::reset_firmware_runtime_gpio_leases(state);
+        crate::runtime::disable_firmware_runtime_callback_dispatch(state);
     };
-    #[cfg(any(feature = "test-support", target_arch = "arm"))]
+    #[cfg(all(not(target_arch = "arm"), feature = "test-support"))]
     crate::runtime::disable_callback_dispatch();
     #[cfg(all(not(test), any(feature = "test-support", target_arch = "arm")))]
     {

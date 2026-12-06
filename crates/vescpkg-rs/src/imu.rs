@@ -14,15 +14,31 @@ use crate::types::{
 use crate::units::{AccelerationG, AngularVelocity, MagneticFluxDensity, VescSeconds};
 use crate::units::{AngleDegrees, AngleRadians};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "arm"))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 use vescpkg_rs_sys::raw::AttitudeInfo;
 
+#[cfg(not(target_arch = "arm"))]
 static IMU_READ_CALLBACK_REGISTERED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_arch = "arm"))]
 static IMU_LEASE_CALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(target_arch = "arm"))]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn disable_callback_dispatch() {
     IMU_LEASE_CALLBACK_ACTIVE.store(false, Ordering::Release);
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn is_imu_lease_callback_active() -> bool {
+    IMU_LEASE_CALLBACK_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(target_arch = "arm")]
+fn is_imu_lease_callback_active() -> bool {
+    crate::runtime::current_callback_flags()
+        .is_some_and(|flags| flags.imu_lease_active.load(Ordering::Acquire))
 }
 
 /// Copied state from one firmware `ATTITUDE_INFO` value.
@@ -672,6 +688,8 @@ impl core::error::Error for ImuReadCallbackError {}
 
 /// Exclusive ownership of the retained firmware IMU read callback.
 pub struct ImuReadCallbackLease<T: ImuReadCallback + 'static> {
+    #[cfg(target_arch = "arm")]
+    flags: &'static crate::runtime::CallbackFlags,
     _handler: PhantomData<fn() -> T>,
 }
 
@@ -683,24 +701,42 @@ pub struct ImuReadCallbackLease<T: ImuReadCallback + 'static> {
 /// restrictions. The callback type must remain valid for the lease lifetime.
 pub unsafe fn register_imu_read_callback<T: ImuReadCallback + 'static>()
 -> Result<ImuReadCallbackLease<T>, ImuReadCallbackError> {
-    if IMU_READ_CALLBACK_REGISTERED
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+    #[cfg(target_arch = "arm")]
+    let flags =
+        crate::runtime::current_callback_flags().ok_or(ImuReadCallbackError::AlreadyRegistered)?;
+    #[cfg(target_arch = "arm")]
+    let (registered, active) = (&flags.imu_lease_registered, &flags.imu_lease_active);
+    #[cfg(not(target_arch = "arm"))]
+    let (registered, active) = (&IMU_READ_CALLBACK_REGISTERED, &IMU_LEASE_CALLBACK_ACTIVE);
+
+    if registered
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return Err(ImuReadCallbackError::AlreadyRegistered);
     }
+    active.store(true, Ordering::Release);
     unsafe { crate::ffi::imu_set_read_callback(Some(leased_imu_read_callback::<T>)) };
-    IMU_LEASE_CALLBACK_ACTIVE.store(true, Ordering::Release);
     Ok(ImuReadCallbackLease {
+        #[cfg(target_arch = "arm")]
+        flags,
         _handler: PhantomData,
     })
 }
 
 impl<T: ImuReadCallback + 'static> Drop for ImuReadCallbackLease<T> {
     fn drop(&mut self) {
-        IMU_LEASE_CALLBACK_ACTIVE.store(false, Ordering::Release);
+        #[cfg(target_arch = "arm")]
+        let (registered, active) = (
+            &self.flags.imu_lease_registered,
+            &self.flags.imu_lease_active,
+        );
+        #[cfg(not(target_arch = "arm"))]
+        let (registered, active) = (&IMU_READ_CALLBACK_REGISTERED, &IMU_LEASE_CALLBACK_ACTIVE);
+
+        active.store(false, Ordering::Release);
         unsafe { crate::ffi::imu_set_read_callback(None) };
-        IMU_READ_CALLBACK_REGISTERED.store(false, Ordering::Release);
+        registered.store(false, Ordering::Release);
     }
 }
 
@@ -710,7 +746,7 @@ unsafe extern "C" fn leased_imu_read_callback<T: ImuReadCallback>(
     mag: *mut f32,
     dt: f32,
 ) {
-    if IMU_LEASE_CALLBACK_ACTIVE.load(Ordering::Acquire) {
+    if is_imu_lease_callback_active() {
         unsafe { imu_read_callback::<T>(acc, gyro, mag, dt) };
     }
 }

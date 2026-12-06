@@ -64,6 +64,7 @@ impl CallbackRegistrations {
 /// Disable every typed callback trampoline owned by the SDK before package
 /// state is torn down. Raw callback registration remains an explicit unsafe
 /// escape hatch and is not touched by this fail-closed gate.
+#[cfg(not(target_arch = "arm"))]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn disable_callback_dispatch() {
     crate::can_bus::disable_callback_dispatch();
@@ -344,6 +345,61 @@ const _: [(); 0] = [(); core::mem::size_of::<PackageStateStore<()>>()];
 const RUNTIME_MAGIC: u32 = 0x5652_5354;
 
 #[cfg(any(test, target_arch = "arm"))]
+pub(crate) struct CallbackFlags {
+    pub(crate) can_sid_registered: AtomicBool,
+    pub(crate) can_eid_registered: AtomicBool,
+    pub(crate) can_sid_active: AtomicBool,
+    pub(crate) can_eid_active: AtomicBool,
+    pub(crate) command_reply_owned: AtomicBool,
+    pub(crate) command_reply_active: AtomicBool,
+    pub(crate) encoder_owned: AtomicBool,
+    pub(crate) encoder_active: AtomicBool,
+    pub(crate) imu_lease_registered: AtomicBool,
+    pub(crate) imu_lease_active: AtomicBool,
+    pub(crate) packet_codec_registered: AtomicBool,
+    pub(crate) packet_codec_active: AtomicBool,
+    pub(crate) pwm_callback_registered: AtomicBool,
+    pub(crate) pwm_callback_active: AtomicBool,
+    pub(crate) terminal_owned: AtomicBool,
+    pub(crate) terminal_active: AtomicBool,
+}
+
+#[cfg(any(test, target_arch = "arm"))]
+impl CallbackFlags {
+    pub(crate) const fn new() -> Self {
+        Self {
+            can_sid_registered: AtomicBool::new(false),
+            can_eid_registered: AtomicBool::new(false),
+            can_sid_active: AtomicBool::new(false),
+            can_eid_active: AtomicBool::new(false),
+            command_reply_owned: AtomicBool::new(false),
+            command_reply_active: AtomicBool::new(false),
+            encoder_owned: AtomicBool::new(false),
+            encoder_active: AtomicBool::new(false),
+            imu_lease_registered: AtomicBool::new(false),
+            imu_lease_active: AtomicBool::new(false),
+            packet_codec_registered: AtomicBool::new(false),
+            packet_codec_active: AtomicBool::new(false),
+            pwm_callback_registered: AtomicBool::new(false),
+            pwm_callback_active: AtomicBool::new(false),
+            terminal_owned: AtomicBool::new(false),
+            terminal_active: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn disable_all(&self) {
+        self.can_sid_active.store(false, Ordering::Release);
+        self.can_eid_active.store(false, Ordering::Release);
+        self.command_reply_active.store(false, Ordering::Release);
+        self.encoder_active.store(false, Ordering::Release);
+        self.imu_lease_active.store(false, Ordering::Release);
+        self.packet_codec_active.store(false, Ordering::Release);
+        self.pwm_callback_active.store(false, Ordering::Release);
+        self.terminal_active.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(any(test, target_arch = "arm"))]
 #[repr(C)]
 struct FirmwareRuntime {
     magic: u32,
@@ -356,6 +412,7 @@ struct FirmwareRuntime {
     active: AtomicUsize,
     gpio_leases: AtomicU32,
     data_recorder_claimed: AtomicBool,
+    callback_flags: CallbackFlags,
     threads: UnsafeCell<Option<crate::thread::ThreadGroup>>,
     callbacks: UnsafeCell<CallbackRegistrations>,
 }
@@ -391,6 +448,46 @@ pub(crate) unsafe fn reset_firmware_runtime_gpio_leases<T: 'static>(state: NonNu
     if let Some(leases) = unsafe { firmware_runtime_gpio_leases(state) } {
         leases.store(0, Ordering::Release);
     }
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn disable_firmware_runtime_callback_dispatch<T: 'static>(state: NonNull<T>) {
+    // SAFETY: the caller supplies the live package state allocated with a
+    // `FirmwareRuntime` backlink immediately before `T`.
+    if let Some(runtime) = unsafe { firmware_runtime_from_state(state) } {
+        runtime.callback_flags.disable_all();
+    }
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
+pub(crate) fn current_native_image() -> vescpkg_rs_sys::NativeImage {
+    unsafe extern "C" {
+        fn __vescpkg_program_address() -> u32;
+    }
+    // SAFETY: `package_start!` emits `__vescpkg_program_address` in every ARM
+    // native package image to return `&prog_ptr` without relocations.
+    vescpkg_rs_sys::NativeImage::new(unsafe { __vescpkg_program_address() })
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
+pub(crate) fn current_callback_flags() -> Option<&'static CallbackFlags> {
+    unsafe extern "C" {
+        fn __vescpkg_program_address() -> u32;
+    }
+    // SAFETY: `package_start!` emits `__vescpkg_program_address` in every ARM
+    // native package image.
+    let prog_addr = unsafe { __vescpkg_program_address() };
+    let slot = call_vesc_ffi!(vesc_get_arg(prog_addr));
+    // SAFETY: a non-null slot is loader-owned storage for one pointer; reading
+    // copies the pointer value without taking ownership of the slot.
+    let arg = unsafe { NonNull::new(slot)?.as_ptr().read() };
+    let state = NonNull::new(arg)?;
+    // SAFETY: `state` comes from this package's ARG slot; the lookup validates
+    // `RUNTIME_MAGIC` and `runtime.state == state`, and the runtime tombstone
+    // stays allocated for the firmware process lifetime.
+    let runtime = unsafe { firmware_runtime_from_untyped_state(state) }?;
+    matches!(runtime.phase.load(Ordering::Acquire), INSTALLING | RUNNING)
+        .then_some(&runtime.callback_flags)
 }
 
 #[cfg(any(test, target_arch = "arm"))]
@@ -995,6 +1092,7 @@ impl<T: Send + 'static> PackageStateStore<T> {
                 active: AtomicUsize::new(1),
                 gpio_leases: AtomicU32::new(0),
                 data_recorder_claimed: AtomicBool::new(false),
+                callback_flags: CallbackFlags::new(),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(CallbackRegistrations::default()),
             });
@@ -1444,6 +1542,7 @@ mod tests {
             active: AtomicUsize::new(0),
             gpio_leases: AtomicU32::new(0),
             data_recorder_claimed: AtomicBool::new(false),
+            callback_flags: super::CallbackFlags::new(),
             threads: UnsafeCell::new(None),
             callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
         };
@@ -1462,6 +1561,58 @@ mod tests {
 
         drop(reply_buffer_borrow);
         assert!(!runtime.app_data_reply_buffer_lock.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn callback_flags_disable_all_clears_every_active_flag_without_dropping_ownership() {
+        let flags = super::CallbackFlags::new();
+        for flag in [
+            &flags.can_sid_registered,
+            &flags.can_eid_registered,
+            &flags.can_sid_active,
+            &flags.can_eid_active,
+            &flags.command_reply_owned,
+            &flags.command_reply_active,
+            &flags.encoder_owned,
+            &flags.encoder_active,
+            &flags.imu_lease_registered,
+            &flags.imu_lease_active,
+            &flags.packet_codec_registered,
+            &flags.packet_codec_active,
+            &flags.pwm_callback_registered,
+            &flags.pwm_callback_active,
+            &flags.terminal_owned,
+            &flags.terminal_active,
+        ] {
+            flag.store(true, Ordering::Release);
+        }
+
+        flags.disable_all();
+
+        for active in [
+            &flags.can_sid_active,
+            &flags.can_eid_active,
+            &flags.command_reply_active,
+            &flags.encoder_active,
+            &flags.imu_lease_active,
+            &flags.packet_codec_active,
+            &flags.pwm_callback_active,
+            &flags.terminal_active,
+        ] {
+            assert!(!active.load(Ordering::Acquire));
+        }
+        for owned in [
+            &flags.can_sid_registered,
+            &flags.can_eid_registered,
+            &flags.command_reply_owned,
+            &flags.encoder_owned,
+            &flags.imu_lease_registered,
+            &flags.packet_codec_registered,
+            &flags.pwm_callback_registered,
+            &flags.terminal_owned,
+        ] {
+            assert!(owned.load(Ordering::Acquire));
+        }
     }
 
     #[test]
@@ -1484,6 +1635,7 @@ mod tests {
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
                 data_recorder_claimed: AtomicBool::new(false),
+                callback_flags: super::CallbackFlags::new(),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
@@ -1512,6 +1664,7 @@ mod tests {
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
                 data_recorder_claimed: AtomicBool::new(false),
+                callback_flags: super::CallbackFlags::new(),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
@@ -1547,6 +1700,7 @@ mod tests {
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
                 data_recorder_claimed: AtomicBool::new(false),
+                callback_flags: super::CallbackFlags::new(),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
