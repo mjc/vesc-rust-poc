@@ -127,6 +127,7 @@ pub(crate) struct ElfLoadedSymbol {
     pub(crate) addr: u32,
     pub(crate) size: u32,
     pub(crate) is_func: bool,
+    pub(crate) has_double_soft_float_alias: bool,
 }
 
 /// Parsed section and symbol size inventory extracted from an ARM ELF32 image.
@@ -136,6 +137,7 @@ pub(crate) struct ElfSizeInspection {
     pub(crate) total_alloc_bytes: u64,
     pub(crate) symbols: Vec<ElfLoadedSymbol>,
     pub(crate) has_unwind_sections: bool,
+    pub(crate) has_symbol_table: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1881,11 +1883,13 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
             .then_with(|| left.name.cmp(&right.name))
     });
 
+    let mut has_symbol_table = false;
     let mut deduped: HashMap<(u16, u32, u32), ElfLoadedSymbol> = HashMap::new();
     for section in &sections {
         if section.sh_type != SHT_SYMTAB {
             continue;
         }
+        has_symbol_table = true;
         for sym in symtab_entries(&sections, section)? {
             if sym.st_shndx == SHN_UNDEF
                 || sym.st_shndx >= SHN_LORESERVE
@@ -1911,24 +1915,35 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
                 sym.st_value
             };
             let demangled = demangle_rust_symbol(sym.name).unwrap_or_else(|| sym.name.to_owned());
-            let entry = ElfLoadedSymbol {
+            let has_double_soft_float_alias =
+                crate::size_report::is_double_soft_float_symbol(sym.name, &demangled);
+            let mut entry = ElfLoadedSymbol {
                 raw_name: sym.name.to_owned(),
                 demangled_name: demangled,
                 section: target_sec.name.to_owned(),
                 addr,
                 size: sym.st_size,
                 is_func: sym.sym_type == STT_FUNC,
+                has_double_soft_float_alias,
             };
             let key = (sym.st_shndx, addr, sym.st_size);
-            match deduped.get(&key) {
-                Some(existing)
-                    if !prefer_symbol_alias(
+            match deduped.get_mut(&key) {
+                Some(existing) => {
+                    let combined_double_alias =
+                        existing.has_double_soft_float_alias || entry.has_double_soft_float_alias;
+                    if prefer_symbol_alias(
                         &entry.raw_name,
                         entry.is_func,
                         &existing.raw_name,
                         existing.is_func,
-                    ) => {}
-                _ => {
+                    ) {
+                        entry.has_double_soft_float_alias = combined_double_alias;
+                        *existing = entry;
+                    } else {
+                        existing.has_double_soft_float_alias = combined_double_alias;
+                    }
+                }
+                None => {
                     deduped.insert(key, entry);
                 }
             }
@@ -1949,6 +1964,7 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
         total_alloc_bytes,
         symbols,
         has_unwind_sections,
+        has_symbol_table,
     })
 }
 

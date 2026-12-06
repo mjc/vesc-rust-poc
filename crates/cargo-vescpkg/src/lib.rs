@@ -1219,15 +1219,22 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let vescpkg = if args.compare.is_some() {
-            size_report::VescpkgInput::Required(paths.vescpkg_path)
-        } else {
-            size_report::VescpkgInput::Optional(paths.vescpkg_path)
+        let vescpkg = match (paths.vescpkg_path, args.compare.is_some()) {
+            (Some(path), true) => size_report::VescpkgInput::Required(path),
+            (Some(path), false) => size_report::VescpkgInput::Optional(path),
+            (None, true) => {
+                eprintln!(
+                    "size-report failed: no up-to-date staged `.vescpkg` matches the current build \
+                     (re-run with `--build` or pass `--vescpkg` explicitly for `--compare`)"
+                );
+                return ExitCode::from(1);
+            }
+            (None, false) => size_report::VescpkgInput::None,
         };
         size_report::SizeReportRequest {
             label: format!("{} ({})", paths.display_name, paths.package_name),
             elf_path: Some(paths.elf_path),
-            flat_bin_path: Some(paths.flat_bin_path),
+            flat_bin_path: paths.flat_bin_path,
             vescpkg,
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,

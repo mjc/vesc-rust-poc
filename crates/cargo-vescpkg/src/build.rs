@@ -96,8 +96,12 @@ struct DisassembledFunction {
     callees: Vec<(Option<u64>, String)>,
 }
 
+const BUILD_STAMP_FILENAME: &str = ".vescpkg-build-stamp.json";
+
 pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathBuf, BuildError> {
-    Ok(build_package_artifacts(root, options)?.vescpkg_path)
+    build_package_artifacts(root, options)?
+        .vescpkg_path
+        .ok_or_else(|| BuildError("package build did not produce a .vescpkg artifact".to_owned()))
 }
 
 fn build_package_artifacts(
@@ -139,13 +143,14 @@ fn build_package_artifacts(
     let bytes = build_package_bytes(&package, &artifact_name, &output_dir)?;
     let output = output_dir.join(format!("{artifact_name}.vescpkg"));
     fs::write(&output, bytes)?;
+    write_build_stamp(&output_dir, &package.name, options, &artifacts.elf)?;
 
     Ok(PackageArtifactPaths {
         package_name: package.name,
         display_name: package.display_name,
         elf_path: artifacts.elf,
-        flat_bin_path,
-        vescpkg_path: output,
+        flat_bin_path: Some(flat_bin_path),
+        vescpkg_path: Some(output),
     })
 }
 
@@ -472,8 +477,71 @@ pub(crate) struct PackageArtifactPaths {
     pub(crate) package_name: String,
     pub(crate) display_name: String,
     pub(crate) elf_path: PathBuf,
-    pub(crate) flat_bin_path: PathBuf,
-    pub(crate) vescpkg_path: PathBuf,
+    pub(crate) flat_bin_path: Option<PathBuf>,
+    pub(crate) vescpkg_path: Option<PathBuf>,
+}
+
+fn normalized_features(features: Option<&str>) -> Vec<String> {
+    let mut normalized: Vec<String> = features
+        .into_iter()
+        .flat_map(|item| item.split(|ch: char| ch == ',' || ch.is_ascii_whitespace()))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
+fn write_build_stamp(
+    output_dir: &Path,
+    package_name: &str,
+    options: &BuildOptions,
+    elf_path: &Path,
+) -> Result<(), BuildError> {
+    let elf_bytes = fs::read(elf_path)?;
+    let stamp = serde_json::json!({
+        "package_name": package_name,
+        "target": options.target,
+        "profile": options.profile,
+        "features": normalized_features(options.features.as_deref()),
+        "elf_sha256": crate::size_report::sha256_hex(&elf_bytes),
+    });
+    let encoded = serde_json::to_vec_pretty(&stamp)
+        .map_err(|error| BuildError(format!("failed to serialize build stamp: {error}")))?;
+    fs::write(output_dir.join(BUILD_STAMP_FILENAME), encoded)?;
+    Ok(())
+}
+
+fn staged_artifacts_match_stamp(
+    output_dir: &Path,
+    package_name: &str,
+    options: &BuildOptions,
+    elf_path: &Path,
+) -> bool {
+    let Ok(stamp_bytes) = fs::read(output_dir.join(BUILD_STAMP_FILENAME)) else {
+        return false;
+    };
+    let Ok(stamp) = serde_json::from_slice::<Value>(&stamp_bytes) else {
+        return false;
+    };
+    let Ok(elf_bytes) = fs::read(elf_path) else {
+        return false;
+    };
+    let elf_sha256 = crate::size_report::sha256_hex(&elf_bytes);
+    let expected_features = normalized_features(options.features.as_deref());
+    let stamp_features = stamp["features"].as_array().and_then(|items| {
+        items
+            .iter()
+            .map(|item| item.as_str().map(ToOwned::to_owned))
+            .collect::<Option<Vec<String>>>()
+    });
+    stamp["package_name"].as_str() == Some(package_name)
+        && stamp["target"].as_str() == Some(options.target.as_str())
+        && stamp["profile"].as_str() == Some(options.profile.as_str())
+        && stamp_features.as_deref() == Some(expected_features.as_slice())
+        && stamp["elf_sha256"].as_str() == Some(elf_sha256.as_str())
 }
 
 pub(crate) fn resolve_package_artifacts(
@@ -510,12 +578,16 @@ pub(crate) fn resolve_package_artifacts(
             "package artifact escaped its output root".to_owned(),
         ));
     }
+    let staged_matches =
+        staged_artifacts_match_stamp(&output_dir, &package.name, options, &elf_path);
+    let flat_bin_path = staged_matches.then(|| output_dir.join("src/package_lib.bin"));
+    let vescpkg_path = staged_matches.then(|| output_dir.join(format!("{artifact_name}.vescpkg")));
     Ok(PackageArtifactPaths {
         package_name: package.name,
         display_name: package.display_name,
         elf_path,
-        flat_bin_path: output_dir.join("src/package_lib.bin"),
-        vescpkg_path: output_dir.join(format!("{artifact_name}.vescpkg")),
+        flat_bin_path,
+        vescpkg_path,
     })
 }
 
@@ -918,14 +990,16 @@ mod tests {
         APP_DATA_CALLBACK_STACK_BUDGET, BuildOptions, PackageMetadata, PayloadKind,
         VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES, VESC_PACKET_THREAD_STACK_BYTES, VESC_TARGET,
         build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
-        package_slug, select_package, stage_generated_assets,
+        package_slug, select_package, stage_generated_assets, staged_artifacts_match_stamp,
         validate_app_data_callback_stack_report, validate_descriptor_fullscreen,
         validate_imu_callback_stack_report, validate_loader_init_stack_report, validate_target,
+        write_build_stamp,
     };
     use crate::package::Package;
     use crate::package_wire::parse_vescpkg;
     use flate2::read::ZlibDecoder;
     use serde_json::json;
+    use std::fs;
     use std::io::Read;
     use std::path::Path;
 
@@ -1897,5 +1971,77 @@ mod tests {
         let err = validate_imu_callback_stack_report(hashed_imu)
             .expect_err("legacy hashed IMU callback exceeds budget");
         assert!(err.to_string().contains("imu_read_callback"));
+    }
+
+    #[test]
+    fn staged_artifacts_stamp_requires_matching_elf_and_options() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let output_dir = dir.path().join("pkg-0.1.0");
+        fs::create_dir_all(&output_dir).expect("output dir");
+        let elf_path = dir.path().join("pkg.elf");
+        fs::write(&elf_path, b"elf-v1").expect("write elf");
+
+        let options = BuildOptions {
+            package: "pkg".to_owned(),
+            manifest_path: None,
+            target: "thumbv7em-none-eabihf".to_owned(),
+            profile: "release".to_owned(),
+            features: Some("beta, alpha".to_owned()),
+        };
+        assert!(!staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &options,
+            &elf_path,
+        ));
+
+        write_build_stamp(&output_dir, "pkg", &options, &elf_path).expect("write stamp");
+        assert!(staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &options,
+            &elf_path,
+        ));
+
+        let reordered_features = BuildOptions {
+            features: Some("alpha beta".to_owned()),
+            ..options.clone()
+        };
+        assert!(staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &reordered_features,
+            &elf_path,
+        ));
+
+        let different_features = BuildOptions {
+            features: Some("gamma".to_owned()),
+            ..options.clone()
+        };
+        assert!(!staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &different_features,
+            &elf_path,
+        ));
+
+        let different_profile = BuildOptions {
+            profile: "dev".to_owned(),
+            ..options.clone()
+        };
+        assert!(!staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &different_profile,
+            &elf_path,
+        ));
+
+        fs::write(&elf_path, b"elf-v2").expect("overwrite elf");
+        assert!(!staged_artifacts_match_stamp(
+            &output_dir,
+            "pkg",
+            &options,
+            &elf_path,
+        ));
     }
 }

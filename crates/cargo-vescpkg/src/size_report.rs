@@ -26,6 +26,8 @@ pub struct LispImportSize {
     pub payload_bytes: usize,
     /// Whether the imported payload contains non-UTF-8 binary bytes (such as a native library).
     pub is_binary: bool,
+    /// Whether the embedded Lisp source loads this import via `(load-native-lib <tag>)`.
+    pub is_native_lib: bool,
 }
 
 /// Size summary decoded directly from a `.vescpkg` archive without rebuilding its source.
@@ -202,6 +204,32 @@ pub struct UpstreamComparison {
     pub qml_compressed_delta_bytes: isize,
 }
 
+/// Outcome of attempting to disassemble the ELF with `arm-none-eabi-objdump`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisassemblyStatus {
+    /// No ELF was supplied for disassembly.
+    NotApplicable,
+    /// `arm-none-eabi-objdump` succeeded and produced disassembly output.
+    Available,
+    /// `arm-none-eabi-objdump` could not be launched (for example, not installed on `PATH`).
+    ToolUnavailable,
+    /// `arm-none-eabi-objdump` exited with a non-zero status.
+    CommandFailed,
+}
+
+impl DisassemblyStatus {
+    /// Stable machine-readable identifier for JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Available => "available",
+            Self::ToolUnavailable => "tool_unavailable",
+            Self::CommandFailed => "command_failed",
+        }
+    }
+}
+
 /// Complete native ELF and `.vescpkg` size report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizeReport {
@@ -227,6 +255,10 @@ pub struct SizeReport {
     pub unattributed_bytes: u64,
     /// Whether any non-empty unwind section was present in the ELF.
     pub has_unwind_sections: bool,
+    /// Whether the inspected ELF contained a `.symtab` section (`None` when no ELF was inspected).
+    pub has_symbol_table: Option<bool>,
+    /// Status of `arm-none-eabi-objdump` disassembly for call-path attribution.
+    pub disassembly_status: DisassemblyStatus,
     /// Number of loaded symbols classified as config XML blobs (expected 1 for single-copy XML).
     pub config_xml_symbol_count: usize,
     /// Total bytes across all double soft-float helper symbols.
@@ -432,6 +464,10 @@ pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>)
         return (lisp_data.len(), Vec::new());
     };
     let source_bytes = nul_rel;
+    let native_lib_tags = std::str::from_utf8(&lisp_data[2..2 + source_bytes])
+        .ok()
+        .map(extract_native_lib_tags)
+        .unwrap_or_default();
     let mut cursor = 2 + nul_rel + 1;
     let Some(count_bytes) = lisp_data.get(cursor..cursor + 2) else {
         return (source_bytes, Vec::new());
@@ -501,15 +537,84 @@ pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>)
             stored_bytes,
             payload_bytes,
             is_binary: std::str::from_utf8(payload_slice).is_err(),
+            is_native_lib: native_lib_tags.contains(tag),
         });
     }
     (source_bytes, imports)
 }
 
+const fn is_lisp_delimiter(byte: u8) -> bool {
+    byte == b'('
+        || byte == b')'
+        || byte == b'\''
+        || byte == b'`'
+        || byte == b','
+        || byte == b';'
+        || byte == b'"'
+}
+
+fn extract_native_lib_tags(lisp_source: &str) -> HashSet<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let bytes = lisp_source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte.is_ascii_whitespace() || byte == b'\'' || byte == b'`' || byte == b',' {
+            i += 1;
+            continue;
+        }
+        if byte == b';' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            tokens.push(lisp_source[start..i].to_owned());
+            continue;
+        }
+        if byte == b'(' || byte == b')' {
+            tokens.push((byte as char).to_string());
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !is_lisp_delimiter(bytes[i]) {
+            i += 1;
+        }
+        tokens.push(lisp_source[start..i].to_owned());
+    }
+
+    let mut tags = HashSet::new();
+    for window in tokens.windows(3) {
+        if window[0] == "("
+            && window[1] == "load-native-lib"
+            && window[2] != "("
+            && window[2] != ")"
+            && !window[2].starts_with('"')
+        {
+            tags.insert(window[2].clone());
+        }
+    }
+    tags
+}
+
 fn select_native_import_bytes(imports: &[LispImportSize]) -> Option<usize> {
     imports
         .iter()
-        .filter(|import| import.is_binary)
+        .filter(|import| import.is_native_lib)
         .map(|import| import.payload_bytes)
         .max()
 }
@@ -590,7 +695,7 @@ fn is_double_soft_float_leaf(token: &str, allow_bare: bool) -> bool {
         && bare.contains("df")
 }
 
-fn is_double_soft_float_symbol(raw: &str, demangled: &str) -> bool {
+pub(crate) fn is_double_soft_float_symbol(raw: &str, demangled: &str) -> bool {
     let raw_stem = raw.split('.').next().unwrap_or(raw);
     if is_double_soft_float_leaf(raw_stem, false) {
         return true;
@@ -738,7 +843,7 @@ pub(crate) fn classify_symbol(symbol: &ElfLoadedSymbol) -> SymbolCategory {
     if is_config_xml_symbol(symbol) || is_default_config_symbol(symbol) {
         return SymbolCategory::ConfigXmlAndDefault;
     }
-    if is_double_soft_float_symbol(raw, demangled) {
+    if symbol.has_double_soft_float_alias || is_double_soft_float_symbol(raw, demangled) {
         return SymbolCategory::DoubleSoftFloat;
     }
     if is_math_or_builtin_symbol(raw, demangled) {
@@ -854,29 +959,40 @@ fn strip_rust_hash(name: &str) -> &str {
     }
 }
 
-fn run_arm_objdump(elf_path: &Path) -> Option<String> {
-    let output = Command::new("arm-none-eabi-objdump")
+fn run_arm_objdump(elf_path: &Path) -> (DisassemblyStatus, Option<String>) {
+    let Ok(output) = Command::new("arm-none-eabi-objdump")
         .args(["--disassemble", "--demangle=rust"])
         .arg(elf_path)
         .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    else {
+        return (DisassemblyStatus::ToolUnavailable, None);
+    };
+    if output.status.success() {
+        (
+            DisassemblyStatus::Available,
+            Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+        )
+    } else {
+        (DisassemblyStatus::CommandFailed, None)
+    }
 }
 
 struct ReverseCallGraph<'a> {
     nodes: &'a [DisasmNode],
+    known_node_addrs: HashSet<u32>,
     by_addr: HashMap<u32, Vec<usize>>,
     by_name: HashMap<&'a str, Vec<usize>>,
 }
 
 impl<'a> ReverseCallGraph<'a> {
     fn build(nodes: &'a [DisasmNode]) -> Self {
+        let mut known_node_addrs: HashSet<u32> = HashSet::new();
         let mut by_addr: HashMap<u32, Vec<usize>> = HashMap::new();
         let mut by_name: HashMap<&'a str, Vec<usize>> = HashMap::new();
         for (caller_idx, node) in nodes.iter().enumerate() {
+            if let Some(addr) = node.address {
+                known_node_addrs.insert(addr);
+            }
             for (callee_addr, callee_name) in &node.callees {
                 if let Some(addr) = *callee_addr {
                     let entry = by_addr.entry(addr).or_default();
@@ -892,6 +1008,7 @@ impl<'a> ReverseCallGraph<'a> {
         }
         Self {
             nodes,
+            known_node_addrs,
             by_addr,
             by_name,
         }
@@ -908,11 +1025,15 @@ impl<'a> ReverseCallGraph<'a> {
                 }
             }
         }
-        for &name in names {
-            if let Some(found) = self.by_name.get(name) {
-                for &idx in found {
-                    if !parents.contains(&idx) {
-                        parents.push(idx);
+        let use_name_fallback =
+            !addr.is_some_and(|address| self.known_node_addrs.contains(&address));
+        if use_name_fallback {
+            for &name in names {
+                if let Some(found) = self.by_name.get(name) {
+                    for &idx in found {
+                        if !parents.contains(&idx) {
+                            parents.push(idx);
+                        }
                     }
                 }
             }
@@ -1049,11 +1170,11 @@ fn collect_thread_entry_breakdowns(
             .find(|node| node.address == Some(sym.addr))
             .or_else(|| disasm_nodes.iter().find(|node| node.name == sym_stem));
 
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<(Option<u32>, String)> = HashSet::new();
         let mut children = Vec::new();
         if let Some(node) = matching_node {
             for (addr, callee) in &node.callees {
-                if !seen.insert(callee.clone()) {
+                if !seen.insert((*addr, callee.clone())) {
                     continue;
                 }
                 let size = addr
@@ -1096,6 +1217,7 @@ pub(crate) struct SizeReportParts<'a> {
     pub(crate) package: Option<PackageSizeSummary>,
     pub(crate) elf: Option<ElfSizeInspection>,
     pub(crate) disassembly: Option<&'a str>,
+    pub(crate) disassembly_status: DisassemblyStatus,
     pub(crate) compare: Option<PackageSizeSummary>,
     pub(crate) top_symbols_limit: usize,
 }
@@ -1111,6 +1233,7 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
         package,
         elf,
         disassembly,
+        disassembly_status,
         compare,
         top_symbols_limit,
     } = parts;
@@ -1118,6 +1241,7 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
     let mut total_alloc_bytes = 0_u64;
     let mut attributed_symbol_bytes = 0_u64;
     let mut has_unwind_sections = false;
+    let mut has_symbol_table = None;
     let mut config_xml_symbol_count = 0_usize;
     let mut categorized = Vec::new();
     let mut raw_symbols = Vec::new();
@@ -1126,6 +1250,7 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
         sections = inspection.alloc_sections;
         total_alloc_bytes = inspection.total_alloc_bytes;
         has_unwind_sections = inspection.has_unwind_sections;
+        has_symbol_table = Some(inspection.has_symbol_table);
         raw_symbols = inspection.symbols;
 
         for sym in &raw_symbols {
@@ -1222,6 +1347,8 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
         attributed_symbol_bytes,
         unattributed_bytes,
         has_unwind_sections,
+        has_symbol_table,
+        disassembly_status,
         config_xml_symbol_count,
         double_soft_float_bytes,
         categories,
@@ -1246,7 +1373,10 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
         }
         None => None,
     };
-    let disassembly = request.elf_path.as_deref().and_then(run_arm_objdump);
+    let (disassembly_status, disassembly) = match request.elf_path.as_deref() {
+        Some(path) => run_arm_objdump(path),
+        None => (DisassemblyStatus::NotApplicable, None),
+    };
     let flat_bin = match request.flat_bin_path.as_ref() {
         Some(path) if path.is_file() => {
             let bytes = fs::read(path).map_err(|error| {
@@ -1293,6 +1423,7 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
         package,
         elf: elf_inspection,
         disassembly: disassembly.as_deref(),
+        disassembly_status,
         compare,
         top_symbols_limit: request.top_symbols_limit,
     }))
@@ -1397,11 +1528,33 @@ pub fn format_text_report(report: &SizeReport) -> String {
                 row.symbol_count
             );
         }
-        let _ = writeln!(
-            out,
-            "  Config XML copies: {} | Double soft-float total: {} B",
-            report.config_xml_symbol_count, report.double_soft_float_bytes
-        );
+        if report.has_symbol_table == Some(false) {
+            let _ = writeln!(
+                out,
+                "  Symbol table: STRIPPED (no .symtab; symbol attribution and double soft-float counts unavailable)"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  Config XML copies: {} | Double soft-float total: {} B",
+                report.config_xml_symbol_count, report.double_soft_float_bytes
+            );
+        }
+        match report.disassembly_status {
+            DisassemblyStatus::ToolUnavailable => {
+                let _ = writeln!(
+                    out,
+                    "  Disassembly: unavailable (`arm-none-eabi-objdump` not found)"
+                );
+            }
+            DisassemblyStatus::CommandFailed => {
+                let _ = writeln!(
+                    out,
+                    "  Disassembly: failed (`arm-none-eabi-objdump` exited with an error)"
+                );
+            }
+            DisassemblyStatus::NotApplicable | DisassemblyStatus::Available => {}
+        }
     }
 
     if !report.double_float_call_paths.is_empty() {
@@ -1415,8 +1568,10 @@ pub fn format_text_report(report: &SizeReport) -> String {
                         "    direct callers: {}",
                         entry.direct_callers.join(", ")
                     );
-                } else {
+                } else if report.disassembly_status == DisassemblyStatus::Available {
                     let _ = writeln!(out, "    callers: <none observed in disassembly>");
+                } else {
+                    let _ = writeln!(out, "    callers: <disassembly unavailable>");
                 }
             } else {
                 for chain in &entry.call_chains {
@@ -1530,6 +1685,7 @@ fn package_summary_json(pkg: &PackageSizeSummary) -> Value {
             "stored_bytes": imp.stored_bytes,
             "payload_bytes": imp.payload_bytes,
             "is_binary": imp.is_binary,
+            "is_native_lib": imp.is_native_lib,
         })).collect::<Vec<_>>(),
         "qml_bytes": pkg.qml_bytes,
         "qml_compressed_bytes": pkg.qml_compressed_bytes,
@@ -1552,6 +1708,8 @@ pub fn report_to_json(report: &SizeReport) -> Value {
         "attributed_symbol_bytes": report.attributed_symbol_bytes,
         "unattributed_bytes": report.unattributed_bytes,
         "has_unwind_sections": report.has_unwind_sections,
+        "has_symbol_table": report.has_symbol_table,
+        "disassembly_status": report.disassembly_status.as_str(),
         "config_xml_symbol_count": report.config_xml_symbol_count,
         "double_soft_float_bytes": report.double_soft_float_bytes,
         "sections": report.sections.iter().map(|sec| json!({
@@ -1641,6 +1799,7 @@ mod tests {
             ],
             total_alloc_bytes: 31000,
             has_unwind_sections: false,
+            has_symbol_table: true,
             symbols: vec![
                 ElfLoadedSymbol {
                     raw_name: "FLOAT_OUT_BOY_CONFIG_XML".to_owned(),
@@ -1650,6 +1809,7 @@ mod tests {
                     addr: 0x1400,
                     size: 25000,
                     is_func: false,
+                    has_double_soft_float_alias: false,
                 },
                 ElfLoadedSymbol {
                     raw_name: "firmware_thread_entry".to_owned(),
@@ -1658,6 +1818,7 @@ mod tests {
                     addr: 0x100,
                     size: 2000,
                     is_func: true,
+                    has_double_soft_float_alias: false,
                 },
                 ElfLoadedSymbol {
                     raw_name: "balance_step".to_owned(),
@@ -1666,6 +1827,7 @@ mod tests {
                     addr: 0x900,
                     size: 800,
                     is_func: true,
+                    has_double_soft_float_alias: false,
                 },
                 ElfLoadedSymbol {
                     raw_name: "__adddf3".to_owned(),
@@ -1674,6 +1836,7 @@ mod tests {
                     addr: 0xd00,
                     size: 864,
                     is_func: true,
+                    has_double_soft_float_alias: true,
                 },
                 ElfLoadedSymbol {
                     raw_name: "REALTIME_DATA_IDS".to_owned(),
@@ -1683,6 +1846,7 @@ mod tests {
                     addr: 0x7600,
                     size: 300,
                     is_func: false,
+                    has_double_soft_float_alias: false,
                 },
             ],
         };
@@ -1701,6 +1865,7 @@ mod tests {
             package: None,
             elf: Some(elf),
             disassembly: Some(disasm),
+            disassembly_status: DisassemblyStatus::Available,
             compare: None,
             top_symbols_limit: 10,
         });
@@ -1782,6 +1947,7 @@ mod tests {
             package: Some(current),
             elf: None,
             disassembly: None,
+            disassembly_status: DisassemblyStatus::NotApplicable,
             compare: Some(upstream),
             top_symbols_limit: 10,
         });
@@ -1958,6 +2124,7 @@ mod tests {
                 addr: 0x100,
                 size: 64,
                 is_func: true,
+                has_double_soft_float_alias: false,
             };
             assert_eq!(
                 classify_symbol(&sym),
@@ -1976,6 +2143,7 @@ mod tests {
             }],
             total_alloc_bytes: 1024,
             has_unwind_sections: false,
+            has_symbol_table: true,
             symbols: vec![
                 ElfLoadedSymbol {
                     raw_name: "firmware_thread_entry_const".to_owned(),
@@ -1984,6 +2152,7 @@ mod tests {
                     addr: 0x800,
                     size: 128,
                     is_func: false,
+                    has_double_soft_float_alias: false,
                 },
                 ElfLoadedSymbol {
                     raw_name: "__adddf3".to_owned(),
@@ -1992,6 +2161,7 @@ mod tests {
                     addr: 0xd00,
                     size: 400,
                     is_func: true,
+                    has_double_soft_float_alias: true,
                 },
                 ElfLoadedSymbol {
                     raw_name: "scalbn_v0".to_owned(),
@@ -2000,6 +2170,7 @@ mod tests {
                     addr: 0xe00,
                     size: 200,
                     is_func: true,
+                    has_double_soft_float_alias: true,
                 },
             ],
         };
@@ -2022,6 +2193,7 @@ mod tests {
             package: None,
             elf: Some(elf),
             disassembly: Some(disasm),
+            disassembly_status: DisassemblyStatus::Available,
             compare: None,
             top_symbols_limit: 10,
         });
@@ -2042,5 +2214,337 @@ mod tests {
                 ]]
             );
         }
+    }
+
+    fn arm_elf32_with_empty_or_aliased_symtab(
+        include_symtab: bool,
+        aliases: Option<(&str, &str)>,
+    ) -> Vec<u8> {
+        // Sections: 0 NULL, 1 .shstrtab, 2 .text (PROGBITS|ALLOC|EXECINSTR),
+        // optional 3 .strtab, optional 4 .symtab.
+        let shstrtab = b"\0.shstrtab\0.text\0.strtab\0.symtab\0";
+        let sh_text_name = 11_u32;
+        let sh_strtab_name = 17_u32;
+        let sh_symtab_name = 25_u32;
+
+        let mut strtab = vec![0_u8];
+        let mut sym_entries = Vec::new();
+        if include_symtab {
+            sym_entries.push([0_u8; 16]); // STN_UNDEF
+            if let Some((first_name, second_name)) = aliases {
+                for name in [first_name, second_name] {
+                    let name_off = u32::try_from(strtab.len()).expect("strtab offset fits u32");
+                    strtab.extend_from_slice(name.as_bytes());
+                    strtab.push(0);
+                    let mut entry = [0_u8; 16];
+                    entry[0..4].copy_from_slice(&name_off.to_le_bytes());
+                    entry[4..8].copy_from_slice(&0x101_u32.to_le_bytes()); // Thumb bit set in .text at 0x100
+                    entry[8..12].copy_from_slice(&32_u32.to_le_bytes());
+                    entry[12] = (1 << 4) | 2; // STB_GLOBAL | STT_FUNC
+                    entry[14..16].copy_from_slice(&2_u16.to_le_bytes()); // .text (section 2)
+                    sym_entries.push(entry);
+                }
+            }
+        }
+
+        let shstrtab_off = 52_u32;
+        let text_off = shstrtab_off + u32::try_from(shstrtab.len()).expect("len");
+        let text_len = 64_u32;
+        let strtab_off = (text_off + text_len + 3) & !3;
+        let symtab_off = (strtab_off + u32::try_from(strtab.len()).expect("len") + 3) & !3;
+        let symtab_len = u32::try_from(sym_entries.len() * 16).expect("len");
+        let shoff = if include_symtab {
+            (symtab_off + symtab_len + 3) & !3
+        } else {
+            (text_off + text_len + 3) & !3
+        };
+        let shnum = if include_symtab { 5_u16 } else { 3_u16 };
+        let total = usize::try_from(shoff).expect("fits") + usize::from(shnum) * 40;
+        let mut elf = vec![0_u8; total];
+
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 1;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&2_u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&40_u16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        elf[32..36].copy_from_slice(&shoff.to_le_bytes());
+        elf[40..42].copy_from_slice(&52_u16.to_le_bytes());
+        elf[46..48].copy_from_slice(&40_u16.to_le_bytes());
+        elf[48..50].copy_from_slice(&shnum.to_le_bytes());
+        elf[50..52].copy_from_slice(&1_u16.to_le_bytes());
+
+        let s = usize::try_from(shstrtab_off).expect("fits");
+        elf[s..s + shstrtab.len()].copy_from_slice(shstrtab);
+
+        let write_shdr = |buf: &mut [u8],
+                          idx: usize,
+                          name: u32,
+                          kind: u32,
+                          flags: u32,
+                          addr: u32,
+                          off: u32,
+                          size: u32,
+                          link: u32,
+                          entsize: u32| {
+            let base = usize::try_from(shoff).expect("fits") + idx * 40;
+            buf[base..base + 4].copy_from_slice(&name.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&kind.to_le_bytes());
+            buf[base + 8..base + 12].copy_from_slice(&flags.to_le_bytes());
+            buf[base + 12..base + 16].copy_from_slice(&addr.to_le_bytes());
+            buf[base + 16..base + 20].copy_from_slice(&off.to_le_bytes());
+            buf[base + 20..base + 24].copy_from_slice(&size.to_le_bytes());
+            buf[base + 24..base + 28].copy_from_slice(&link.to_le_bytes());
+            buf[base + 36..base + 40].copy_from_slice(&entsize.to_le_bytes());
+        };
+        write_shdr(
+            &mut elf,
+            1,
+            1,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            u32::try_from(shstrtab.len()).expect("len"),
+            0,
+            0,
+        );
+        write_shdr(
+            &mut elf,
+            2,
+            sh_text_name,
+            1,
+            6,
+            0x100,
+            text_off,
+            text_len,
+            0,
+            0,
+        );
+
+        if include_symtab {
+            let st = usize::try_from(strtab_off).expect("fits");
+            elf[st..st + strtab.len()].copy_from_slice(&strtab);
+            let mut sym = usize::try_from(symtab_off).expect("fits");
+            for entry in &sym_entries {
+                elf[sym..sym + 16].copy_from_slice(entry);
+                sym += 16;
+            }
+            write_shdr(
+                &mut elf,
+                3,
+                sh_strtab_name,
+                3,
+                0,
+                0,
+                strtab_off,
+                u32::try_from(strtab.len()).expect("len"),
+                0,
+                0,
+            );
+            write_shdr(
+                &mut elf,
+                4,
+                sh_symtab_name,
+                2,
+                0,
+                0,
+                symtab_off,
+                symtab_len,
+                3,
+                16,
+            );
+        }
+        elf
+    }
+
+    #[test]
+    fn distinguishes_stripped_elf_and_preserves_double_soft_float_alias_on_dedup() {
+        let stripped = inspect_elf_sizes(&arm_elf32_with_empty_or_aliased_symtab(false, None))
+            .expect("inspect stripped elf");
+        assert!(!stripped.has_symbol_table);
+        let stripped_report = build_size_report_from_parts(SizeReportParts {
+            label: "Stripped".to_owned(),
+            elf_path: None,
+            flat_bin: None,
+            package: None,
+            elf: Some(stripped),
+            disassembly: None,
+            disassembly_status: DisassemblyStatus::ToolUnavailable,
+            compare: None,
+            top_symbols_limit: 10,
+        });
+        assert_eq!(stripped_report.has_symbol_table, Some(false));
+        assert_eq!(
+            stripped_report.disassembly_status,
+            DisassemblyStatus::ToolUnavailable
+        );
+        let stripped_text = format_text_report(&stripped_report);
+        assert!(stripped_text.contains("STRIPPED"));
+        assert!(stripped_text.contains("arm-none-eabi-objdump"));
+        let stripped_json = report_to_json(&stripped_report);
+        assert_eq!(stripped_json["has_symbol_table"], false);
+        assert_eq!(stripped_json["disassembly_status"], "tool_unavailable");
+
+        let with_symtab = inspect_elf_sizes(&arm_elf32_with_empty_or_aliased_symtab(
+            true,
+            Some(("__adddf3", "__aeabi_dadd")),
+        ))
+        .expect("inspect unstripped aliased elf");
+        assert!(with_symtab.has_symbol_table);
+        assert_eq!(with_symtab.symbols.len(), 1);
+        assert_eq!(with_symtab.symbols[0].raw_name, "__adddf3");
+        assert!(with_symtab.symbols[0].has_double_soft_float_alias);
+
+        // Even when a shorter non-helper alias wins deduplication at the same address,
+        // `has_double_soft_float_alias` still routes it into DoubleSoftFloat.
+        let short_alias_wins = inspect_elf_sizes(&arm_elf32_with_empty_or_aliased_symtab(
+            true,
+            Some(("fn0", "__aeabi_dadd")),
+        ))
+        .expect("inspect aliased elf with shorter alias");
+        assert_eq!(short_alias_wins.symbols.len(), 1);
+        assert_eq!(short_alias_wins.symbols[0].raw_name, "fn0");
+        assert!(short_alias_wins.symbols[0].has_double_soft_float_alias);
+        assert_eq!(
+            classify_symbol(&short_alias_wins.symbols[0]),
+            SymbolCategory::DoubleSoftFloat
+        );
+    }
+
+    #[test]
+    fn select_native_import_uses_load_native_lib_not_largest_binary() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("asset.bin"), vec![0xCC; 4096]).expect("write large asset");
+        fs::write(dir.path().join("pkg.bin"), vec![0xAA; 512]).expect("write native lib");
+        let pkg_bytes = build_vesc_package(&VescPackageInput {
+            name: "Asset Plus Native",
+            description_md: "# Test\n",
+            lisp_source: "; (load-native-lib big-asset)\n(import \"asset.bin\" 'big-asset)\n(import \"pkg.bin\" 'pkg-native)\n(load-native-lib 'pkg-native)\n",
+            lisp_editor_path: dir.path(),
+            qml_file: "",
+            pkg_desc_qml: "import QtQuick 2.15\nItem {}\n",
+            qml_is_fullscreen: false,
+        })
+        .expect("build vescpkg");
+
+        let summary = inspect_vescpkg_bytes(&pkg_bytes, None).expect("inspect vescpkg");
+        assert_eq!(summary.native_import_bytes, Some(512));
+        let native = summary
+            .imports
+            .iter()
+            .find(|imp| imp.tag == "pkg-native")
+            .expect("native import");
+        assert!(native.is_native_lib);
+        let asset = summary
+            .imports
+            .iter()
+            .find(|imp| imp.tag == "big-asset")
+            .expect("asset import");
+        assert!(asset.is_binary);
+        assert!(!asset.is_native_lib);
+    }
+
+    #[test]
+    fn call_graph_and_thread_children_respect_addresses_when_names_collide() {
+        let elf = ElfSizeInspection {
+            alloc_sections: vec![ElfSectionSize {
+                name: ".text".to_owned(),
+                addr: 0x100,
+                size: 2048,
+                writable: false,
+                executable: true,
+            }],
+            total_alloc_bytes: 2048,
+            has_unwind_sections: false,
+            has_symbol_table: true,
+            symbols: vec![
+                ElfLoadedSymbol {
+                    raw_name: "firmware_thread_entry".to_owned(),
+                    demangled_name: "vescpkg_rs::thread::firmware_thread_entry".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0x100,
+                    size: 500,
+                    is_func: true,
+                    has_double_soft_float_alias: false,
+                },
+                ElfLoadedSymbol {
+                    raw_name: "helper_a".to_owned(),
+                    demangled_name: "pkg::helper".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0x300,
+                    size: 120,
+                    is_func: true,
+                    has_double_soft_float_alias: false,
+                },
+                ElfLoadedSymbol {
+                    raw_name: "helper_b".to_owned(),
+                    demangled_name: "pkg::helper".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0x400,
+                    size: 240,
+                    is_func: true,
+                    has_double_soft_float_alias: false,
+                },
+                ElfLoadedSymbol {
+                    raw_name: "__adddf3".to_owned(),
+                    demangled_name: "__adddf3".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0xd00,
+                    size: 400,
+                    is_func: true,
+                    has_double_soft_float_alias: true,
+                },
+            ],
+        };
+        let disasm = "\
+00000100 <vescpkg_rs::thread::firmware_thread_entry>:\n\
+    100: f000 f801 bl 300 <pkg::helper>\n\
+    104: f000 f801 bl 400 <pkg::helper>\n\
+00000200 <pkg::other_root>:\n\
+    200: f000 f801 bl 400 <pkg::helper>\n\
+00000300 <pkg::helper>:\n\
+    300: f000 f801 bl d00 <__adddf3>\n\
+00000400 <pkg::helper>:\n\
+    400: 4770 bx lr\n\
+00000d00 <__adddf3>:\n\
+    d00: 4770 bx lr\n";
+
+        let report = build_size_report_from_parts(SizeReportParts {
+            label: "Address Collision".to_owned(),
+            elf_path: None,
+            flat_bin: None,
+            package: None,
+            elf: Some(elf),
+            disassembly: Some(disasm),
+            disassembly_status: DisassemblyStatus::Available,
+            compare: None,
+            top_symbols_limit: 10,
+        });
+
+        assert_eq!(report.thread_entries.len(), 1);
+        assert_eq!(
+            report.thread_entries[0].top_children,
+            vec![
+                CalleeSize {
+                    name: "pkg::helper".to_owned(),
+                    size: Some(240),
+                },
+                CalleeSize {
+                    name: "pkg::helper".to_owned(),
+                    size: Some(120),
+                },
+            ]
+        );
+        assert_eq!(report.double_float_call_paths.len(), 1);
+        assert_eq!(
+            report.double_float_call_paths[0].call_chains,
+            vec![vec![
+                "vescpkg_rs::thread::firmware_thread_entry".to_owned(),
+                "pkg::helper".to_owned(),
+                "__adddf3".to_owned(),
+            ]]
+        );
     }
 }
