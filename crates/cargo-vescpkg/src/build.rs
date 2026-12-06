@@ -1195,6 +1195,33 @@ mod tests {
     }
 
     #[test]
+    fn float_out_boy_qml_has_trail_tab_shadow_compare_and_length_guards() {
+        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Tunes\"}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Control\"}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Data\"}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Trail\"}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_GET_TRAIL_CONFIG:44"));
+        assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_SET_TRAIL_CONFIG:45"));
+        assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_SESSION_INFO:46"));
+        assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_TELEMETRY:47"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<150){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<151){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<188){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Shadow Compare\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryAgeMs<=1500"));
+        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x100)!==0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x200)!==0"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("state.trailConfigLoaded=false;state.trailConfigRaw=null")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("enabled:state.trailConfigLoaded&&!state.trailConfigPending")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("state.trailShadowSampleValid?"));
+    }
+
+    #[test]
     fn rejects_non_vesc_build_targets() {
         let error = validate_target("aarch64-apple-darwin").expect_err("host target");
 

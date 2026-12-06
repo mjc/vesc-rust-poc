@@ -408,6 +408,33 @@ fn enabling_the_beeper_after_startup_acquires_ppm_instead_of_reproducing_refloat
 }
 
 #[test]
+fn disabled_beeper_release_leaves_ppm_pin_untouched_with_ppm_remote() {
+    let firmware = FirmwareTest::new();
+    firmware.set_imu_ready(true);
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    ));
+    let mut config = default_float_out_boy_config_bytes();
+    config[99] = 2;
+    config[248] = 0;
+    assert!(state.store_serialized_config(&config));
+    assert!(!state.take_beeper_configuration_request());
+
+    state.release_beeper();
+    let tick = super::tick_float_out_boy_main_thread_with(
+        &mut state,
+        firmware.telemetry(),
+        firmware.imu(),
+        firmware.motor(),
+        AdcVoltage::new(Voltage::ZERO),
+        AdcVoltage::new(Voltage::ZERO),
+        TimestampTicks::from_ticks(1),
+    );
+    assert_eq!(tick.beeper_pin_level, None);
+}
+
+#[test]
 fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_boy() {
     let firmware = FirmwareTest::new().with_motor_erpm(3_000.0);
     firmware.set_imu_ready(true);

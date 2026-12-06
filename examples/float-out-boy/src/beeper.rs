@@ -78,7 +78,7 @@ impl FloatOutBoyBeeper {
     }
 
     pub(crate) fn off(&mut self, force: bool) {
-        if force || self.transitions == 0 {
+        if self.enabled && (force || self.transitions == 0) {
             self.pending_level = Some(FloatOutBoyBeeperLevel::Low);
         }
     }

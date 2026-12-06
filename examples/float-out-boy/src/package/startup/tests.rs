@@ -65,3 +65,37 @@ fn package_start_installs_float_out_boy_state_before_callbacks_like_float_out_bo
     assert!(info.argument().is_some());
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 }
+
+#[test]
+fn seed_startup_config_from_eeprom_exposes_persisted_bms_before_extension_init() {
+    let _runtime_state = lock_float_out_boy_runtime_state();
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let mut info = vescpkg_rs::test_support::LoaderInfo::new();
+    let mut start = vescpkg_rs::test_support::package_start(&mut info);
+
+    let mut persisted = crate::config::FloatOutBoyConfigImage::defaults();
+    assert!(
+        persisted
+            .editor()
+            .set(crate::config::FloatOutBoyBmsConfig::ENABLED_FIELD, true)
+    );
+    let mut image = [0_u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN];
+    image.copy_from_slice(persisted.as_bytes());
+    firmware
+        .with_effects(|effects| firmware.eeprom().write_bytes(effects, &image))
+        .expect("write eeprom");
+
+    assert_eq!(
+        super::install_float_out_boy_package_state(&mut start),
+        Ok(())
+    );
+    super::seed_startup_config_from_eeprom(&mut start);
+    assert_eq!(
+        start.with_runtime_state::<FloatOutBoyPackageState, _>(|state| {
+            state.serialized_config.bms().enabled()
+        }),
+        Some(true)
+    );
+    assert!(start.finish_start(true));
+    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+}

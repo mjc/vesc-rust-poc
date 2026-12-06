@@ -49,6 +49,9 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
 | `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
+| `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
+| `fob-trail-log` | read-only, package-specific | Poll `TrailSessionInfo` and bounded `TrailTelemetry` frames into a decoded host CSV file |
+| `fob-trail-dump` | package-specific | Select `TrailTuning` (`--arm`) or `Compact` (`--compact`) CCM recorder profile, or download retained `TrailTuning` samples to CSV |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |

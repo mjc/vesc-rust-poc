@@ -3,10 +3,11 @@ use super::limits::traction_loss;
 use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
 use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
 use vescpkg_rs::prelude::{
-    BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DirectionalMotorCurrent,
-    DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault, Frequency, InputCurrent,
-    InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit, MotorTemperature, SampleRate,
-    SignedRatio, SignedTripDistance, TemperatureLimitStart, TotalMotorCurrent, VehicleSpeed,
+    BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DVoltage,
+    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault, Frequency,
+    InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit,
+    MotorTemperature, QCurrent, QVoltage, SampleRate, SignedRatio, SignedTripDistance,
+    TemperatureLimitStart, TotalMotorCurrent, VehicleSpeed,
 };
 use vescpkg_rs::{DirectionalCurrentLimits, MotorTelemetry};
 
@@ -15,14 +16,30 @@ const DEFAULT_CURRENT_FILTER_FREQUENCY: Frequency = Frequency::from_hertz(20.0);
 const MOTOR_DATA_EMA_CUTOFF: Frequency = Frequency::from_hertz(1.0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(in crate::package) struct TrailOnlineIdMotorSample {
+    pub(in crate::package) v_bus_v: f32,
+    pub(in crate::package) i_batt_unfiltered_a: f32,
+    pub(in crate::package) foc_i_d_a: Option<f32>,
+    pub(in crate::package) foc_i_q_a: Option<f32>,
+    pub(in crate::package) foc_v_d_v: Option<f32>,
+    pub(in crate::package) foc_v_q_v: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) duty_max_with_margin: DutyCycleLimit,
     pub(super) motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
     pub(super) battery_current_limits: DirectionalCurrentLimits<InputCurrent>,
     pub(super) mosfet_temperature_limit_start: TemperatureLimitStart,
+    pub(super) mosfet_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
     pub(super) motor_temperature_limit_start: TemperatureLimitStart,
+    pub(super) motor_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
+    pub(super) temp_accel_dec: f32,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,
+    pub(super) foc_motor_r_ohm: f32,
+    pub(super) foc_motor_l_h: f32,
+    pub(super) foc_motor_flux_linkage_wb: f32,
     #[cfg(test)]
     pub(super) initialized: bool,
 }
@@ -52,7 +69,12 @@ pub(in crate::package) fn snapshot_motor_config(
             settings.input_current_min(),
         ),
         mosfet_temperature_limit_start: telemetry.mosfet_temperature_limit_start(),
+        mosfet_temperature_limit_end: settings.mosfet_temperature_end(),
         motor_temperature_limit_start: telemetry.motor_temperature_limit_start(),
+        motor_temperature_limit_end: settings.motor_temperature_end(),
+        temp_accel_dec: settings
+            .get_float(vescpkg_rs::FirmwareFloatSetting::TemperatureAccelerationDecrease)
+            .clamp(0.0, 1.0),
         battery_cell_count: telemetry.battery_cell_count(),
         motor_torque_constant: Some(
             crate::motor_torque::motor_torque_constant_from_firmware_config(
@@ -60,6 +82,9 @@ pub(in crate::package) fn snapshot_motor_config(
                 settings.motor_pole_count().ok(),
             ),
         ),
+        foc_motor_r_ohm: settings.foc_motor_resistance().resistance().as_ohms(),
+        foc_motor_l_h: settings.foc_motor_inductance().inductance().as_henries(),
+        foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().flux_linkage().as_webers(),
         #[cfg(test)]
         initialized: true,
     }
@@ -68,6 +93,7 @@ pub(in crate::package) fn snapshot_motor_config(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct MotorRuntimeSnapshot {
     pub(super) battery_current: InputCurrent,
+    pub(super) battery_current_unfiltered: InputCurrent,
     pub(super) duty_cycle: DutyCycle,
     pub(super) signed_trip_distance: SignedTripDistance,
     pub(super) mosfet_temperature: MosfetTemperature,
@@ -78,6 +104,9 @@ pub(in crate::package) struct MotorRuntimeSnapshot {
     pub(super) vehicle_speed: VehicleSpeed,
     pub(super) motor_current: TotalMotorCurrent,
     pub(super) d_axis_current: Option<DCurrent>,
+    pub(super) q_axis_current: Option<QCurrent>,
+    pub(super) d_axis_voltage: Option<DVoltage>,
+    pub(super) q_axis_voltage: Option<QVoltage>,
     pub(super) firmware_fault: FirmwareFault,
 }
 
@@ -86,6 +115,7 @@ pub(in crate::package) fn snapshot_motor_runtime(
 ) -> MotorRuntimeSnapshot {
     MotorRuntimeSnapshot {
         battery_current: telemetry.battery_current(),
+        battery_current_unfiltered: telemetry.battery_current_unfiltered(),
         duty_cycle: telemetry.duty_cycle(),
         signed_trip_distance: telemetry.signed_trip_distance(),
         mosfet_temperature: telemetry.mosfet_temperature(),
@@ -96,6 +126,9 @@ pub(in crate::package) fn snapshot_motor_runtime(
         vehicle_speed: telemetry.vehicle_speed(),
         motor_current: telemetry.motor_current(),
         d_axis_current: telemetry.d_axis_current(),
+        q_axis_current: telemetry.q_axis_current(),
+        d_axis_voltage: telemetry.d_axis_voltage(),
+        q_axis_voltage: telemetry.q_axis_voltage(),
         firmware_fault: telemetry.firmware_fault(),
     }
 }
@@ -136,6 +169,14 @@ pub(super) fn refresh(
     // Upstream averages acceleration over `ACCEL_ARRAY_SIZE == 40` samples
     // in `third_party/float-out-boy/src/motor_data.c:128-133`.
     state.motor_kinematics.0.record(motor_erpm, elapsed);
+    state.trail_motor_id_sample = TrailOnlineIdMotorSample {
+        v_bus_v: telemetry.input_voltage.voltage().as_volts(),
+        i_batt_unfiltered_a: telemetry.battery_current_unfiltered.current().as_amps(),
+        foc_i_d_a: telemetry.d_axis_current.map(|c| c.current().as_amps()),
+        foc_i_q_a: telemetry.q_axis_current.map(|c| c.current().as_amps()),
+        foc_v_d_v: telemetry.d_axis_voltage.map(|v| v.voltage().as_volts()),
+        foc_v_q_v: telemetry.q_axis_voltage.map(|v| v.voltage().as_volts()),
+    };
     state.all_data_payloads.update_motor_fields(
         BatteryVoltage::new(telemetry.input_voltage.voltage()),
         electrical_speed,

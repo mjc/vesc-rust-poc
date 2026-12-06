@@ -123,8 +123,10 @@ impl FloatOutBoyConfigImage {
         NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 97, scale: 100.0;
         INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => input_tilt_angle_limit -> AngleDegrees, offset: 100, scale: 100.0;
         HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => high_voltage_pushback_angle -> AngleDegrees, offset: 71, scale: 100.0;
+        HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => high_voltage_pushback_speed -> AngularVelocity, offset: 73, scale: 100.0;
         HIGH_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => high_voltage_threshold -> Voltage, offset: 75, scale: 100.0;
         LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => low_voltage_pushback_angle -> AngleDegrees, offset: 77, scale: 100.0;
+        LOW_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => low_voltage_pushback_speed -> AngularVelocity, offset: 79, scale: 100.0;
         LOW_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => low_voltage_threshold -> Voltage, offset: 81, scale: 100.0;
         BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 248;
         LEDS_ON_FIELD: CustomConfigFlagField => leds_enabled -> bool, offset: 180;
@@ -178,7 +180,9 @@ impl FloatOutBoyConfigImage {
     fn has_valid_semantics(&self) -> bool {
         let balance = self.balance();
         let haptic = self.haptic();
-        (0.05..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+        (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+            && (0.0..=30.0).contains(&self.high_voltage_pushback_speed().as_degrees_per_second())
+            && (0.0..=30.0).contains(&self.low_voltage_pushback_speed().as_degrees_per_second())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(&self.0)
                 .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
@@ -201,6 +205,21 @@ impl FloatOutBoyConfigImage {
 
     pub(crate) fn copy_from_bytes(&mut self, bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
         self.0.as_mut_bytes().copy_from_slice(bytes);
+    }
+
+    pub(crate) fn reset_to_defaults_in_place(&mut self) {
+        self.0
+            .as_mut_bytes()
+            .copy_from_slice(&FLOAT_OUT_BOY_DEFAULT_CONFIG);
+    }
+
+    pub(crate) fn has_valid_startup_signature_and_semantics(&self) -> bool {
+        self.0.as_bytes().get(..4) == Some(FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES.as_slice())
+            && self.has_valid_semantics()
+    }
+
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
+        self.0.as_mut_bytes()
     }
 
     pub(crate) fn led_configs(

@@ -92,7 +92,7 @@ const INFO_V2_PREFIX: [u8; 55] = build_info_v2_prefix();
 pub fn encode_float_out_boy_info_response(
     request_payload: &[u8],
     hardware_led_mode: u8,
-    internal_leds_operational: bool,
+    gnss_active: bool,
     data_recorder_capable: bool,
 ) -> FloatOutBoyInfoResponse {
     let version = request_payload.first().copied().unwrap_or(1);
@@ -121,12 +121,13 @@ pub fn encode_float_out_boy_info_response(
     };
     packet.extend(&INFO_V2_PREFIX);
     let _ = packet.set(3, flags);
-    // Upstream derives capabilities from data-recorder and LED config at
-    // `third_party/float-out-boy/src/main.c:2121-2132`. Bit 0 is the LED
-    // surface and bit 1 is the external LCM surface.
+    // Upstream derives capabilities from data-recorder, LED config, and GNSS activity at
+    // `src/main.c:2422-2439`: bit 0 = leds != OFF, bit 1 = external LCM, bit 2 = GNSS.
+    let leds_enabled = hardware_led_mode != 0;
     let external_leds_operational = hardware_led_mode & 0x2 != 0;
-    let mut capabilities = u32::from(internal_leds_operational || external_leds_operational)
-        | (u32::from(external_leds_operational) << 1);
+    let mut capabilities = u32::from(leds_enabled)
+        | (u32::from(external_leds_operational) << 1)
+        | (u32::from(gnss_active) << 2);
     capabilities |= u32::from(data_recorder_capable) << 31;
     packet.extend(&capabilities.to_be_bytes());
     // Upstream currently sends zero `extra_flags` at `third_party/float-out-boy/src/main.c:2134-2135`.

@@ -108,11 +108,16 @@ impl FloatOutBoyAllDataPayloads {
     #[must_use]
     pub fn encode_base_response(&self, mode: u8) -> [u8; 34] {
         let mut packet = FloatOutBoyPacket::new();
-        self.append_base_response(&mut packet, mode);
+        self.append_base_response(&mut packet, mode, self.duty_cycle().ratio().as_ratio());
         packet.into_bytes()
     }
 
-    fn append_base_response<const N: usize>(&self, packet: &mut FloatOutBoyPacket<N>, mode: u8) {
+    fn append_base_response<const N: usize>(
+        &self,
+        packet: &mut FloatOutBoyPacket<N>,
+        mode: u8,
+        duty_raw: f32,
+    ) {
         packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
         packet.push(FloatOutBoyAppDataCommand::GetAllData.id());
         packet.push(mode);
@@ -141,10 +146,14 @@ impl FloatOutBoyAllDataPayloads {
             1.0,
             128.0,
         ));
-        self.append_motor_response(packet);
+        self.append_motor_response(packet, duty_raw);
     }
 
-    fn append_motor_response<const N: usize>(&self, packet: &mut FloatOutBoyPacket<N>) {
+    fn append_motor_response<const N: usize>(
+        &self,
+        packet: &mut FloatOutBoyPacket<N>,
+        duty_raw: f32,
+    ) {
         packet.push_scaled_i16(self.motor_battery_voltage().voltage().as_volts(), 10.0);
         packet.push_i16(saturating_trunc_f32_to_i16(
             self.electrical_speed().rpm().as_revolutions_per_minute(),
@@ -152,11 +161,7 @@ impl FloatOutBoyAllDataPayloads {
         packet.push_scaled_i16(self.vehicle_speed().speed().as_meters_per_second(), 10.0);
         packet.push_scaled_i16(self.motor_current().current().as_amps(), 10.0);
         packet.push_scaled_i16(self.battery_current().current().as_amps(), 10.0);
-        packet.push(offset_scaled_u8(
-            self.duty_cycle().ratio().as_ratio(),
-            100.0,
-            128.0,
-        ));
+        packet.push(offset_scaled_u8(duty_raw, 100.0, 128.0));
         packet.push(self.foc_id_current().map_or(222, |current| {
             scaled_u8(current.current().as_amps().abs(), 3.0)
         }));
@@ -344,9 +349,21 @@ impl FloatOutBoyAllDataPayloads {
         &self,
         request: FloatOutBoyAllDataRequest,
     ) -> FloatOutBoyAllDataResponse {
+        self.encode_response_with_duty_raw(request, self.duty_cycle().ratio())
+    }
+
+    /// Encode the source-compatible response using live raw duty (`motor.duty_raw`)
+    /// like upstream `cmd_send_all_data` at `src/main.c:1417`.
+    #[inline(never)]
+    #[must_use]
+    pub fn encode_response_with_duty_raw(
+        &self,
+        request: FloatOutBoyAllDataRequest,
+        duty_raw: vescpkg_rs::prelude::SignedRatio,
+    ) -> FloatOutBoyAllDataResponse {
         let mode = request.mode();
         let mut response = FloatOutBoyAllDataResponse::new();
-        self.append_base_response(&mut response, mode.source_id());
+        self.append_base_response(&mut response, mode.source_id(), duty_raw.as_ratio());
         if mode.includes_mode2() {
             self.append_mode2(&mut response);
         }

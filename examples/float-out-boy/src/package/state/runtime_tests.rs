@@ -1468,7 +1468,10 @@ fn running_enters_pack_low_voltage_pushback_below_sag_allowance_like_float_out_b
     );
     assert_eq!(
         payloads.setpoints().board(),
-        AngleDegrees::from_degrees(10.0)
+        vescpkg_rs::angle_step(
+            state.serialized_config.low_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
     assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::LowVoltage);
 }
@@ -1551,7 +1554,10 @@ fn running_pack_sag_clears_existing_low_voltage_pushback_like_float_out_boy() {
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None
     );
-    assert_eq!(payloads.setpoints().board(), AngleDegrees::ZERO);
+    assert_eq!(
+        payloads.setpoints().board(),
+        AngleDegrees::from_degrees(8.0) - state.runtime_tiltback_return_step(),
+    );
 }
 
 #[test]
@@ -1819,7 +1825,7 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
     );
     assert_eq!(
         state.all_data_payloads().setpoints().board(),
-        AngleDegrees::ZERO
+        AngleDegrees::from_degrees(5.0) - state.runtime_tiltback_return_step(),
     );
 }
 
@@ -2184,7 +2190,10 @@ fn running_enters_high_voltage_pushback_one_volt_above_threshold_like_float_out_
     );
     assert_eq!(
         payloads.setpoints().board(),
-        AngleDegrees::from_degrees(8.0)
+        vescpkg_rs::angle_step(
+            state.serialized_config.high_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
 }
 
@@ -2220,7 +2229,10 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
     );
     assert_eq!(
         payloads.setpoints().board(),
-        AngleDegrees::from_degrees(8.0)
+        vescpkg_rs::angle_step(
+            state.serialized_config.high_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
     assert_eq!(
         payloads.beep_reason(),
@@ -2266,7 +2278,10 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
     );
     assert_eq!(
         payloads.setpoints().board(),
-        AngleDegrees::from_degrees(8.0)
+        vescpkg_rs::angle_step(
+            state.serialized_config.high_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
     assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::BmsConnection);
     assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
@@ -2326,7 +2341,10 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
         );
         assert_eq!(
             payloads.setpoints().board(),
-            AngleDegrees::from_degrees(10.0),
+            vescpkg_rs::angle_step(
+                state.serialized_config.high_voltage_pushback_speed(),
+                crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+            ),
         );
         assert_eq!(payloads.beep_reason(), expected_reason);
         assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
@@ -2365,7 +2383,10 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
     );
     assert_eq!(
         payloads.setpoints().board(),
-        AngleDegrees::from_degrees(10.0),
+        vescpkg_rs::angle_step(
+            state.serialized_config.low_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
     assert_eq!(
         payloads.beep_reason(),
@@ -2591,7 +2612,10 @@ fn running_high_voltage_pushback_uses_negative_target_for_reverse_erpm_like_floa
 
     assert_eq!(
         state.all_data_payloads().setpoints().board(),
-        AngleDegrees::from_degrees(-8.0),
+        -vescpkg_rs::angle_step(
+            state.serialized_config.high_voltage_pushback_speed(),
+            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        ),
     );
 }
 
@@ -2764,4 +2788,46 @@ fn running_config_write_preserves_motor_kinematics_acceleration_history() {
     });
 
     assert_eq!(state.motor_kinematics.0.average(), before);
+}
+
+#[test]
+fn startup_to_ready_preserves_low_battery_beep_over_cell_balance() {
+    let telemetry = FirmwareTest::new()
+        .with_battery_cell_count(
+            vescpkg_rs::BatteryCellCount::try_new(15).expect("valid cell count"),
+        )
+        .with_input_voltage(vescpkg_rs::InputVoltage::new(Voltage::from_volts(45.0)));
+    telemetry.set_imu_ready(true);
+    let mut state = FloatOutBoyPackageState::new(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Startup,
+            FloatOutBoyMode::Normal,
+        )
+        .with_motor_battery_voltage(vescpkg_rs::BatteryVoltage::new(Voltage::from_volts(45.0))),
+    );
+    enable_bms(&mut state);
+    enable_beeper(&mut state);
+    state.refresh_motor_config_runtime_state(telemetry.telemetry());
+    record_bms_sample(
+        &mut state,
+        Voltage::from_volts(3.7),
+        Voltage::from_volts(4.1),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(20),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(30),
+        vescpkg_rs::BmsTemperature::from_degrees_celsius(35),
+        VescSeconds::ZERO,
+    );
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    state
+        .disengage_ticks
+        .restart(TimestampTicks::from_ticks(100_000));
+
+    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
+
+    let payloads = state.all_data_payloads();
+    assert_eq!(
+        payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+    assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::LowBattery);
 }

@@ -1,0 +1,446 @@
+//! Read-only kinematics-aided shadow `AxisMahony` AHRS experiment.
+//!
+//! Runs two completely isolated `AxisMahony` trackers (unaided raw vs. kinematics-aided)
+//! seeded from active `balance_filter` state so real-world longitudinal and centripetal
+//! tilt washout can be quantified in CSV without touching active balance control.
+
+use crate::trail::experiments_imu::{
+    GRAVITY_M_S2, forward_tangent_world, quat_roll_radians, rotate_body_to_world,
+    rotate_world_to_body,
+};
+use vescpkg_rs::AxisMahony;
+use vescpkg_rs::prelude::{
+    AccelerationG, AngleDegrees, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
+    ImuAccelerationZ, ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
+};
+
+/// Minimum specific force magnitude (`g`) for kinematic subtraction (avoids inventing tilt in air).
+const AID_ACCEL_NORM_MIN_G: f32 = 0.55;
+/// Maximum specific force magnitude (`g`) for kinematic subtraction (avoids landing spikes).
+const AID_ACCEL_NORM_MAX_G: f32 = 1.80;
+/// Same acceleration confidence falloff used by Float Out Boy's active `balance_filter`.
+const SHADOW_AHRS_CONFIDENCE_FALLOFF: f32 = 0.02;
+const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
+
+/// Inputs supplied to [`TrailShadowAhrs::step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowAhrsInput {
+    /// True when shadow AHRS comparison is active (`Running` & mode enabled).
+    pub eligible: bool,
+    /// Active `balance_filter.orientation()` used on initial seeding.
+    pub active_orientation: ImuOrientation,
+    /// Active `(mahony_kp, mahony_kp_roll)` feedback gains.
+    pub gains: (MahonyPitchGain, MahonyRollGain),
+    /// Active accelerometer low-pass smoothing ratio matching IMU cadence.
+    pub accel_smoothing: Ratio,
+    /// IMU read sample with `period` matched to call cadence.
+    pub sample: ImuReadSample,
+    /// True when observer `v_board` and `a_meas_board` are primed and valid.
+    pub observer_valid: bool,
+    /// True while wheelslip protection is active.
+    pub wheelslip: bool,
+    /// Gyro-compensated longitudinal board speed (`m/s`).
+    pub v_board_m_s: f32,
+    /// Observer-filtered longitudinal acceleration (`m/s^2`).
+    pub a_meas_board_m_s2: f32,
+}
+
+/// Comparison snapshot emitted by [`TrailShadowAhrs::step`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ShadowAhrsOutput {
+    /// True after seeding from active `balance_filter` orientation.
+    pub valid: bool,
+    /// True when kinematics subtraction gate was open on this tick.
+    pub aid_applied: bool,
+    /// Aided Mahony pitch in degrees.
+    pub pitch_aided_deg: f32,
+    /// Aided Mahony roll in degrees.
+    pub roll_aided_deg: f32,
+    /// Unaided shadow Mahony pitch in degrees.
+    pub pitch_unaided_deg: f32,
+    /// Unaided shadow Mahony roll in degrees.
+    pub roll_unaided_deg: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ShadowAhrsState {
+    #[default]
+    Unprimed,
+    Primed {
+        unaided: AxisMahony,
+        aided: AxisMahony,
+    },
+}
+
+/// Paired unaided vs. kinematics-aided shadow `AxisMahony` filters.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TrailShadowAhrs {
+    state: ShadowAhrsState,
+}
+
+impl TrailShadowAhrs {
+    /// Construct an unprimed dual AHRS comparator.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: ShadowAhrsState::Unprimed,
+        }
+    }
+
+    /// Clear priming state so the next active tick re-seeds from `balance_filter`.
+    pub fn reset(&mut self) {
+        self.state = ShadowAhrsState::Unprimed;
+    }
+
+    /// Seed both shadow trackers directly from active `balance_filter` orientation and gains.
+    pub fn seed_from(
+        &mut self,
+        orientation: ImuOrientation,
+        gains: (MahonyPitchGain, MahonyRollGain),
+    ) {
+        let mut filter = AxisMahony::from_orientation(orientation);
+        filter.configure(gains.0, gains.1);
+        self.state = ShadowAhrsState::Primed {
+            unaided: filter,
+            aided: filter,
+        };
+    }
+
+    /// Advance both shadow `AxisMahony` filters by one tick without affecting active control.
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    #[must_use]
+    pub fn step(&mut self, input: ShadowAhrsInput) -> ShadowAhrsOutput {
+        let dt_s = input.sample.period().duration().as_seconds();
+        if !input.eligible || !dt_s.is_finite() || dt_s <= 0.0 {
+            self.reset();
+            return ShadowAhrsOutput::default();
+        }
+        let accel_finite = input.sample.acceleration().map_axes(|x, y, z| {
+            x.acceleration().as_g().is_finite()
+                && y.acceleration().as_g().is_finite()
+                && z.acceleration().as_g().is_finite()
+        });
+        let gyro_finite = input
+            .sample
+            .angular_rate()
+            .roll()
+            .as_radians_per_second()
+            .is_finite()
+            && input
+                .sample
+                .angular_rate()
+                .pitch()
+                .as_radians_per_second()
+                .is_finite()
+            && input
+                .sample
+                .angular_rate()
+                .yaw()
+                .as_radians_per_second()
+                .is_finite();
+        if !accel_finite || !gyro_finite {
+            return ShadowAhrsOutput::default();
+        }
+        let (unaided, aided) = match &mut self.state {
+            ShadowAhrsState::Primed { unaided, aided } => {
+                unaided.configure(input.gains.0, input.gains.1);
+                aided.configure(input.gains.0, input.gains.1);
+                (unaided, aided)
+            }
+            ShadowAhrsState::Unprimed => {
+                self.seed_from(input.active_orientation, input.gains);
+                let ShadowAhrsState::Primed { unaided, aided } = &mut self.state else {
+                    return ShadowAhrsOutput::default();
+                };
+                (unaided, aided)
+            }
+        };
+
+        unaided.update(
+            input.sample,
+            input.accel_smoothing,
+            SHADOW_AHRS_CONFIDENCE_FALLOFF,
+        );
+
+        let (aid_applied, aided_sample) = prepare_aided_sample(aided, &input);
+
+        aided.update(
+            aided_sample,
+            input.accel_smoothing,
+            SHADOW_AHRS_CONFIDENCE_FALLOFF,
+        );
+
+        let pitch_aided_deg = AngleDegrees::from(aided.pitch()).as_degrees();
+        let roll_aided_deg = quat_roll_radians(aided.orientation().quaternion()) * RAD_TO_DEG;
+        let pitch_unaided_deg = AngleDegrees::from(unaided.pitch()).as_degrees();
+        let roll_unaided_deg = quat_roll_radians(unaided.orientation().quaternion()) * RAD_TO_DEG;
+
+        ShadowAhrsOutput {
+            valid: true,
+            aid_applied,
+            pitch_aided_deg,
+            roll_aided_deg,
+            pitch_unaided_deg,
+            roll_unaided_deg,
+        }
+    }
+}
+
+fn prepare_aided_sample(aided: &AxisMahony, input: &ShadowAhrsInput) -> (bool, ImuReadSample) {
+    let accel_g = input.sample.acceleration().map_axes(|x, y, z| {
+        [
+            x.acceleration().as_g(),
+            y.acceleration().as_g(),
+            z.acceleration().as_g(),
+        ]
+    });
+    let norm_sq_g = accel_g[0] * accel_g[0] + accel_g[1] * accel_g[1] + accel_g[2] * accel_g[2];
+    let norm_g = if norm_sq_g.is_finite() {
+        vescpkg_rs::sqrt(norm_sq_g)
+    } else {
+        0.0
+    };
+    let omega_b = [
+        input.sample.angular_rate().roll().as_radians_per_second(),
+        input.sample.angular_rate().pitch().as_radians_per_second(),
+        input.sample.angular_rate().yaw().as_radians_per_second(),
+    ];
+    let omega_finite = omega_b.iter().all(|value| value.is_finite());
+
+    let aid_applied = input.observer_valid
+        && !input.wheelslip
+        && omega_finite
+        && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g)
+        && input.v_board_m_s.is_finite()
+        && input.a_meas_board_m_s2.is_finite();
+
+    if !aid_applied {
+        return (false, input.sample);
+    }
+
+    let q_aided = aided.orientation().quaternion();
+    let forward_w = forward_tangent_world(q_aided);
+    let omega_w = rotate_body_to_world(q_aided, omega_b);
+    let v_vec_w = [
+        input.v_board_m_s * forward_w[0],
+        input.v_board_m_s * forward_w[1],
+        input.v_board_m_s * forward_w[2],
+    ];
+    // Lateral carve centripetal acceleration depends only on world yaw turning horizontal velocity;
+    // balance pitch motion about the axle is excluded (`cross3(omega_w, v_vec_w)` would otherwise inject
+    // a fictitious vertical acceleration proportional to pitch rate * speed).
+    let a_cent_w = [-omega_w[2] * v_vec_w[1], omega_w[2] * v_vec_w[0], 0.0];
+    let a_kin_w = [
+        input.a_meas_board_m_s2 * forward_w[0] + a_cent_w[0],
+        input.a_meas_board_m_s2 * forward_w[1] + a_cent_w[1],
+        input.a_meas_board_m_s2 * forward_w[2] + a_cent_w[2],
+    ];
+    let a_kin_b_mps2 = rotate_world_to_body(q_aided, a_kin_w);
+    let corr_accel = ImuAcceleration::from_axes(
+        ImuAccelerationX::new(AccelerationG::from_g(
+            accel_g[0] - a_kin_b_mps2[0] / GRAVITY_M_S2,
+        )),
+        ImuAccelerationY::new(AccelerationG::from_g(
+            accel_g[1] - a_kin_b_mps2[1] / GRAVITY_M_S2,
+        )),
+        ImuAccelerationZ::new(AccelerationG::from_g(
+            accel_g[2] - a_kin_b_mps2[2] / GRAVITY_M_S2,
+        )),
+    );
+    (
+        true,
+        ImuReadSample::from_parts(
+            corr_accel,
+            input.sample.angular_rate(),
+            input.sample.magnetic_field(),
+            input.sample.period(),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vescpkg_rs::prelude::{
+        AngularVelocity, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
+        ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
+        ImuMagneticFieldZ, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
+        ImuQuaternionZ, ImuSamplePeriod, MagneticFluxDensity, VescSeconds,
+    };
+
+    fn make_sample(accel_g: [f32; 3], gyro_rad_s: [f32; 3], dt_s: f32) -> ImuReadSample {
+        ImuReadSample::from_parts(
+            ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::from_g(accel_g[0])),
+                ImuAccelerationY::new(AccelerationG::from_g(accel_g[1])),
+                ImuAccelerationZ::new(AccelerationG::from_g(accel_g[2])),
+            ),
+            ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(AngularVelocity::from_radians_per_second(gyro_rad_s[0])),
+                ImuAngularRatePitch::new(AngularVelocity::from_radians_per_second(gyro_rad_s[1])),
+                ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(gyro_rad_s[2])),
+            ),
+            ImuMagneticField::from_axes(
+                ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+            ),
+            ImuSamplePeriod::new(VescSeconds::from_seconds(dt_s)),
+        )
+    }
+
+    #[test]
+    fn aided_ahrs_holds_level_pitch_under_0_3g_longitudinal_accel_while_unaided_drifts() {
+        let mut tracker = TrailShadowAhrs::new();
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let dt_s = 0.002;
+        let a_meas = 0.3 * GRAVITY_M_S2;
+
+        // Board stays truly at 0 deg pitch while accelerating forward at +0.3 g.
+        // Forward acceleration produces ax = -0.3 g in body coordinates.
+        let mut out = ShadowAhrsOutput::default();
+        for step in 0_u16..750 {
+            let v = f32::from(step) * dt_s * a_meas;
+            out = tracker.step(ShadowAhrsInput {
+                eligible: true,
+                active_orientation: ImuOrientation::identity(),
+                gains,
+                accel_smoothing: smoothing,
+                sample: make_sample([-0.3, 0.0, 1.0], [0.0; 3], dt_s),
+                observer_valid: true,
+                wheelslip: false,
+                v_board_m_s: v,
+                a_meas_board_m_s2: a_meas,
+            });
+        }
+        assert!(out.valid);
+        assert!(out.aid_applied);
+        assert!(out.pitch_aided_deg.abs() < 1.0);
+        assert!(out.pitch_unaided_deg > 3.0);
+    }
+
+    #[test]
+    fn aided_ahrs_holds_banked_roll_under_0_5g_steady_carve_while_unaided_washes_out() {
+        let mut tracker = TrailShadowAhrs::new();
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let dt_s = 0.002;
+        let bank_rad = 0.5_f32.atan();
+        let bank_deg = bank_rad.to_degrees();
+        let half = 0.5 * bank_rad;
+        let banked_orientation = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(half.cos()),
+            ImuQuaternionX::new(half.sin()),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        ));
+
+        // Coordinated steady left turn at 5 m/s, 0.5 g lateral centripetal accel:
+        // omega_w = [0, 0, 0.5*g/v] rotated into banked body frame.
+        let v_m_s = 5.0;
+        let omega_z_w = (0.5 * GRAVITY_M_S2) / v_m_s;
+        let omega_b = rotate_world_to_body(banked_orientation.quaternion(), [0.0, 0.0, omega_z_w]);
+        // Coordinated turn yields zero lateral body force and 1/cos(bank) = 1.118 g along +z_b.
+        let f_z_g = 1.0 / bank_rad.cos();
+
+        let mut out = ShadowAhrsOutput::default();
+        for _ in 0..750 {
+            out = tracker.step(ShadowAhrsInput {
+                eligible: true,
+                active_orientation: banked_orientation,
+                gains,
+                accel_smoothing: smoothing,
+                sample: make_sample([0.0, 0.0, f_z_g], omega_b, dt_s),
+                observer_valid: true,
+                wheelslip: false,
+                v_board_m_s: v_m_s,
+                a_meas_board_m_s2: 0.0,
+            });
+        }
+        assert!(out.valid);
+        assert!(out.aid_applied);
+        assert!((out.roll_aided_deg - bank_deg).abs() < 1.0);
+        assert!(out.roll_unaided_deg < bank_deg - 4.0);
+    }
+
+    #[test]
+    fn nonfinite_gyro_sample_skips_updates_without_poisoning_filters() {
+        let mut tracker = TrailShadowAhrs::new();
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let dt_s = 0.002;
+
+        let valid = tracker.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: smoothing,
+            sample: make_sample([0.0, 0.0, 1.0], [0.0; 3], dt_s),
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 0.0,
+            a_meas_board_m_s2: 0.0,
+        });
+        assert!(valid.valid);
+
+        let poisoned = tracker.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: smoothing,
+            sample: make_sample([0.0, 0.0, 1.0], [0.0, f32::NAN, 0.0], dt_s),
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 0.0,
+            a_meas_board_m_s2: 0.0,
+        });
+        assert!(!poisoned.valid);
+
+        let recovered = tracker.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: smoothing,
+            sample: make_sample([0.0, 0.0, 1.0], [0.0; 3], dt_s),
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 0.0,
+            a_meas_board_m_s2: 0.0,
+        });
+        assert!(recovered.valid);
+        assert!(recovered.pitch_aided_deg.is_finite());
+        assert!(recovered.pitch_unaided_deg.is_finite());
+    }
+
+    #[test]
+    fn straight_travel_with_nonzero_pitch_rate_does_not_inject_centripetal_bias() {
+        let mut tracker = TrailShadowAhrs::new();
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let dt_s = 0.002;
+        let pitch_rad = 0.1_f32;
+        let half = 0.5 * pitch_rad;
+        let initial_orientation = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(half.cos()),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(half.sin()),
+            ImuQuaternionZ::new(0.0),
+        ));
+        let accel_g = [-pitch_rad.sin(), 0.0, pitch_rad.cos()];
+        let out = tracker.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: initial_orientation,
+            gains,
+            accel_smoothing: smoothing,
+            sample: make_sample(accel_g, [0.0, 2.0, 0.0], dt_s),
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 4.0,
+            a_meas_board_m_s2: 0.0,
+        });
+        assert!(out.valid);
+        assert!(out.aid_applied);
+        assert!((out.pitch_aided_deg - out.pitch_unaided_deg).abs() < 0.05);
+    }
+}

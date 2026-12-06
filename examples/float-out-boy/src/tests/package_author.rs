@@ -331,9 +331,9 @@ fn package_author_reads_realtime_data_item_ids_as_typed_contract() {
 
 #[test]
 fn package_author_builds_realtime_tail_without_raw_values() {
-    let tail = FloatOutBoyRealtimeTail::new(true, FirmwareFaultWireCode::from_wire_code(12));
+    let tail = FloatOutBoyRealtimeTail::new(0x1, FirmwareFaultWireCode::from_wire_code(12));
 
-    assert!(tail.firmware_fault_active());
+    assert_eq!(tail.active_alert_mask(), 0x1);
     assert_eq!(tail.firmware_fault_code().wire_code(), 12);
 }
 

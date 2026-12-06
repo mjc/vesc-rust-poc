@@ -195,6 +195,7 @@ pub struct BmsMonitor {
     faults: BmsFaults,
     start_ticks: Option<TimestampTicks>,
     last_push_ticks: Option<TimestampTicks>,
+    sample_stale: bool,
 }
 
 impl Default for BmsMonitor {
@@ -204,6 +205,7 @@ impl Default for BmsMonitor {
             faults: BmsFaults::empty(),
             start_ticks: None,
             last_push_ticks: None,
+            sample_stale: false,
         }
     }
 }
@@ -227,6 +229,7 @@ impl BmsMonitor {
             + TimestampTicks::from_ticks(now.wrapping_duration_since(last_push_ticks).as_ticks())
                 .as_vesc_seconds();
         let sample = self.sample.with_message_age(message_age);
+        self.sample_stale = enabled && sample.message_age() > VescSeconds::from_seconds(5.0);
         let start_ticks = *self.start_ticks.get_or_insert(now);
         let startup_timeout_elapsed = timer_older(now, start_ticks, VescSeconds::from_seconds(5.0));
         self.faults = BmsFaults::evaluate(
@@ -235,6 +238,12 @@ impl BmsMonitor {
             thresholds,
             BmsStartupGrace::from_elapsed(startup_timeout_elapsed),
         );
+    }
+
+    /// Return whether the latest evaluated sample exceeded the 5-second timeout window.
+    #[must_use]
+    pub const fn is_sample_stale(self) -> bool {
+        self.sample_stale
     }
 
     /// Return the latest complete BMS sample.

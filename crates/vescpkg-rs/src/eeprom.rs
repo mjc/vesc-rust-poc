@@ -392,14 +392,24 @@ impl CustomEeprom {
         Ok(image)
     }
 
-    /// Read and validate a fixed-size image, selecting `T::default()` on either failure class.
+    /// Read and validate a fixed-size image at offset zero, selecting `T::default()` on either failure class.
     pub fn read_validated_or_default<T: Default, const N: usize>(
         self,
         effects: &crate::FirmwareEffects,
         decode: impl FnOnce(&[u8; N]) -> Option<T>,
     ) -> PersistedValue<T> {
+        self.read_validated_at_or_default(effects, EepromWordOffset::from_index(0), decode)
+    }
+
+    /// Read and validate a fixed-size image at `start`, selecting `T::default()` on either failure class.
+    pub fn read_validated_at_or_default<T: Default, const N: usize>(
+        self,
+        effects: &crate::FirmwareEffects,
+        start: EepromWordOffset,
+        decode: impl FnOnce(&[u8; N]) -> Option<T>,
+    ) -> PersistedValue<T> {
         let mut image = [0; N];
-        match self.read_bytes(effects, &mut image) {
+        match self.read_bytes_at_offset(effects, start, &mut image) {
             Ok(()) => decode(&image).map_or_else(
                 || PersistedValue {
                     value: T::default(),
@@ -475,13 +485,26 @@ impl CustomEeprom {
         self.write_image_at(effects, EepromWordOffset::from_index(0), image)
     }
 
-    /// Store an image whose first word is its validity signature.
+    /// Store an image at offset zero whose first word is its validity signature.
     ///
     /// The signature is cleared before writing the payload and restored only
     /// after every payload word succeeds, so interrupted writes remain invalid.
     pub fn write_signature_committed_image<const N: usize>(
         self,
         effects: &crate::FirmwareEffects,
+        image: &[u8; N],
+    ) -> Result<(), EepromError> {
+        self.write_signature_committed_image_at(effects, EepromWordOffset::from_index(0), image)
+    }
+
+    /// Store an image at `start` whose first word is its validity signature.
+    ///
+    /// The signature at `start` is cleared before writing the payload and restored only
+    /// after every payload word succeeds, so interrupted writes remain invalid.
+    pub fn write_signature_committed_image_at<const N: usize>(
+        self,
+        effects: &crate::FirmwareEffects,
+        start: EepromWordOffset,
         image: &[u8; N],
     ) -> Result<(), EepromError> {
         let signature = <[u8; EepromWord::BYTE_LEN]>::try_from(
@@ -493,14 +516,10 @@ impl CustomEeprom {
         let payload = image
             .get(EepromWord::BYTE_LEN..)
             .ok_or(EepromError::ImageTooShort)?;
-        let signature_offset = EepromWordOffset::from_index(0);
-        self.write_at(effects, signature_offset, EepromWord::from_u32(0))?;
-        self.write_bytes_at_offset(effects, EepromWordOffset::from_index(1), payload)?;
-        self.write_at(
-            effects,
-            signature_offset,
-            EepromWord::from_ne_bytes(signature),
-        )
+        let payload_start = start.checked_add(1)?;
+        self.write_at(effects, start, EepromWord::from_u32(0))?;
+        self.write_bytes_at_offset(effects, payload_start, payload)?;
+        self.write_at(effects, start, EepromWord::from_ne_bytes(signature))
     }
 
     /// Zero-pad a byte prefix and store it as one signature-committed fixed-size image.

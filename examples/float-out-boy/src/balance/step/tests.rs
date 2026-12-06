@@ -414,7 +414,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         actual.map(|sample| sample.map(f32::to_bits)),
         [
             [
-                1_056_857_588,
+                1_057_393_222,
                 1_069_421_691,
                 1_065_761_627,
                 1_064_995_857,
@@ -422,7 +422,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_065_353_216,
             ],
             [
-                995_960_576,
+                993_932_288,
                 0,
                 1_065_736_772,
                 1_065_017_605,
@@ -430,7 +430,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_064_995_857,
             ],
             [
-                1_033_286_027,
+                1_032_880_664,
                 1_059_900_620,
                 1_065_713_430,
                 1_065_038_030,
@@ -859,4 +859,40 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
         base_elapsed(),
     );
     assert!(nan_output.target_current.current().as_amps().is_nan());
+}
+
+#[test]
+fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_emas() {
+    let mut state = base_state();
+    state.balance_current = motor_current(Current::from_amps(12.0));
+    state.booster_torque = MotorTorque::from_newton_meters(4.0);
+    state.reset_pid();
+    assert_current(state.balance_current, motor_current(Current::ZERO));
+    assert_eq!(state.booster_torque, MotorTorque::ZERO);
+
+    let config = LoopConfig {
+        kp: AngleCurrentGain::new(2.0),
+        kp_brake: PidScale::new(2.0),
+        kp2_brake: PidScale::new(3.0),
+        ..base_config()
+    };
+    let at_500 = state.with_updated_pid_state(
+        &config,
+        electrical_speed(Rpm::from_revolutions_per_minute(500.0)),
+        MotorTorque::ZERO,
+        alpha(1.0),
+    );
+    assert_scale(at_500.pid.kp_brake_scale, PidScale::new(1.0));
+    let above_500 = state.advance_balance_loop_elapsed(
+        config,
+        LoopInput {
+            balance_pitch: AngleDegrees::from_degrees(1.0),
+            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_000.0)),
+            ..base_input()
+        },
+        base_elapsed(),
+    );
+    // Error is -1 deg while erpm > 500 -> brake scale updates first and scales p immediately.
+    let expected_scale = 1.0 + alpha(1.0);
+    assert!((above_500.target_current.current().as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
 }
