@@ -72,6 +72,8 @@ pub struct PackageInstallOptions {
     pub skip_qml: bool,
     /// Compression strategy used for the QML App UI `qCompress` upload payload.
     pub compression: PackageCompression,
+    /// Emit newline-delimited plain-text progress instead of terminal spinners and bars.
+    pub plain_progress: bool,
 }
 
 /// Summary of the package operations issued to the target.
@@ -325,9 +327,12 @@ pub fn install_over_ble_with_options(
     options: PackageInstallOptions,
 ) -> Result<PackageInstallReport, PackageInstallError> {
     let package = read_package_from_path(package_path)?;
-    with_open_transport(target, OpenMode::Preflight, |transport| {
-        install_package_with_options(&package, transport, options)
-    })
+    with_open_transport(
+        target,
+        OpenMode::Preflight,
+        options.plain_progress,
+        |transport| install_package_with_options(&package, transport, options),
+    )
 }
 
 /// Opens BLE, erases the installed package, and closes the transport.
@@ -339,13 +344,26 @@ pub fn erase_over_ble(
     target: LoopbackTarget,
     no_preflight: bool,
 ) -> Result<PackageInstallReport, PackageInstallError> {
+    erase_over_ble_with_options(target, no_preflight, false)
+}
+
+/// Opens BLE, erases the installed package with explicit progress options, and closes the transport.
+///
+/// # Errors
+///
+/// Returns an error when BLE setup or package erasure fails.
+pub fn erase_over_ble_with_options(
+    target: LoopbackTarget,
+    no_preflight: bool,
+    plain_progress: bool,
+) -> Result<PackageInstallReport, PackageInstallError> {
     let open_mode = if no_preflight {
         OpenMode::NoPreflightRecovery
     } else {
         OpenMode::Preflight
     };
 
-    with_open_transport(target, open_mode, |transport| {
+    with_open_transport(target, open_mode, plain_progress, |transport| {
         if no_preflight {
             eprintln!("package erase recovery: best-effort stop before erase");
             if let Err(error) = transport.stop_running_recovery() {
@@ -543,9 +561,10 @@ enum OpenMode {
 fn with_open_transport<R>(
     target: LoopbackTarget,
     open_mode: OpenMode,
+    plain_progress: bool,
     run: impl FnOnce(&BtlePackageInstallTransport) -> Result<R, PackageInstallError>,
 ) -> Result<R, PackageInstallError> {
-    let transport = BtlePackageInstallTransport::new_with_progress()?;
+    let transport = BtlePackageInstallTransport::new_with_progress_mode(plain_progress)?;
     match open_mode {
         OpenMode::Preflight => transport.open(target)?,
         OpenMode::NoPreflightRecovery => transport.open_without_preflight(target)?,

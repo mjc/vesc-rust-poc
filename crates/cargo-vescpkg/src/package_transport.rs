@@ -57,6 +57,7 @@ const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(15);
 const BLE_IS_CONNECTED_TIMEOUT: Duration = Duration::from_millis(250);
 const BLE_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const BLE_SETUP_TIMEOUT: Duration = Duration::from_secs(2);
 const BLE_SMALL_CHUNK_COUNT_THRESHOLD: usize = 4;
 const BLE_APPLE_INTER_CHUNK_DELAY: Duration = Duration::from_millis(3);
 const BLE_WITHOUT_RESPONSE_BARRIER_INTERVAL: usize = 6;
@@ -364,12 +365,21 @@ impl std::fmt::Debug for SerialLink {
 }
 
 #[derive(Debug)]
+struct AbortOnDropTask(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDropTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Debug)]
 enum SessionLink {
     Ble {
         runtime: Handle,
         peripheral: Peripheral,
         rx_char: Characteristic,
-        notification_task: tokio::task::JoinHandle<()>,
+        notification_task: AbortOnDropTask,
     },
     Serial(SerialLink),
 }
@@ -410,7 +420,7 @@ impl VescSession {
                 notification_task,
                 ..
             } => {
-                notification_task.abort();
+                drop(notification_task);
                 runtime.block_on(async move {
                     let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
                 });
@@ -420,8 +430,12 @@ impl VescSession {
     }
 
     pub(crate) fn confirm_fw_version(&mut self) -> Result<(), PackageInstallError> {
-        self.query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)
-            .map(|_| ())
+        self.query_fw_info_with_retries(
+            FW_VERSION_OPEN_ATTEMPTS,
+            FW_VERSION_OPEN_RETRY_DELAY,
+            |_, _| {},
+        )
+        .map(|_| ())
     }
 
     fn query_fw_info(&mut self) -> Result<FwVersionInfo, PackageInstallError> {
@@ -432,8 +446,14 @@ impl VescSession {
         &mut self,
         attempts: usize,
         retry_delay: Duration,
+        mut on_retry: impl FnMut(usize, usize),
     ) -> Result<FwVersionInfo, PackageInstallError> {
+        let mut attempt = 0_usize;
         retry_unless_fatal(attempts, retry_delay, || {
+            attempt += 1;
+            if attempt > 1 {
+                on_retry(attempt, attempts);
+            }
             self.clear_packet_state();
             self.query_fw_info().map_err(|error| {
                 if self.session_unusable {
@@ -616,15 +636,154 @@ enum ProgressMode {
     PlainLog,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ProgressEnv<'a> {
+    stderr_is_tty: bool,
+    force_plain: bool,
+    term: Option<&'a str>,
+    unset_term_is_dumb: bool,
+    ci: Option<&'a str>,
+    no_color: Option<&'a str>,
+}
+
+fn is_truthy_env(value: Option<&str>) -> bool {
+    let Some(trimmed) = value.map(str::trim) else {
+        return false;
+    };
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("0")
+        && !trimmed.eq_ignore_ascii_case("false")
+        && !trimmed.eq_ignore_ascii_case("no")
+}
+
+fn is_dumb_term(term: Option<&str>, unset_term_is_dumb: bool) -> bool {
+    let Some(trimmed) = term.map(str::trim) else {
+        return unset_term_is_dumb;
+    };
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("dumb")
+        || trimmed.eq_ignore_ascii_case("unknown")
+}
+
 impl ProgressMode {
-    fn resolve(show_progress: bool, stderr_is_tty: bool) -> Self {
+    fn resolve(show_progress: bool, env: ProgressEnv<'_>) -> Self {
         if !show_progress {
             Self::Hidden
-        } else if stderr_is_tty {
-            Self::Tty
-        } else {
+        } else if env.force_plain
+            || !env.stderr_is_tty
+            || is_dumb_term(env.term, env.unset_term_is_dumb)
+            || is_truthy_env(env.ci)
+            || env.no_color.is_some_and(|value| !value.is_empty())
+        {
             Self::PlainLog
+        } else {
+            Self::Tty
         }
+    }
+
+    fn from_process_env(show_progress: bool, force_plain: bool) -> Self {
+        let term = std::env::var("TERM").ok();
+        let ci = std::env::var("CI").ok();
+        let no_color = std::env::var("NO_COLOR").ok();
+        let env_plain = ["CARGO_VESCPKG_PLAIN_PROGRESS", "VESCPKG_PLAIN_PROGRESS"]
+            .into_iter()
+            .any(|name| {
+                std::env::var(name)
+                    .ok()
+                    .is_some_and(|value| is_truthy_env(Some(value.as_str())))
+            });
+        let resolved = Self::resolve(
+            show_progress,
+            ProgressEnv {
+                stderr_is_tty: std::io::stderr().is_terminal(),
+                force_plain: force_plain || env_plain,
+                term: term.as_deref(),
+                unset_term_is_dumb: cfg!(not(windows)),
+                ci: ci.as_deref(),
+                no_color: no_color.as_deref(),
+            },
+        );
+        if resolved == Self::Tty && indicatif::ProgressDrawTarget::stderr().is_hidden() {
+            Self::PlainLog
+        } else {
+            resolved
+        }
+    }
+}
+
+struct StageReporter<'a> {
+    mode: ProgressMode,
+    bar: &'a ProgressBar,
+    prefix: Option<&'a str>,
+}
+
+impl<'a> StageReporter<'a> {
+    const fn new(mode: ProgressMode, bar: &'a ProgressBar, prefix: Option<&'a str>) -> Self {
+        Self { mode, bar, prefix }
+    }
+
+    fn report(&self, stage: &str) {
+        self.report_to(stage, &mut std::io::stderr());
+    }
+
+    fn info(&self, message: &str) {
+        self.info_to(message, &mut std::io::stderr());
+    }
+
+    fn report_to(&self, stage: &str, writer: &mut dyn Write) {
+        match self.mode {
+            ProgressMode::Hidden => {}
+            ProgressMode::Tty => {
+                let message = match self.prefix {
+                    Some(prefix) => format!("{prefix}: {stage}"),
+                    None => stage.to_owned(),
+                };
+                self.bar.set_message(message);
+            }
+            ProgressMode::PlainLog => match self.prefix {
+                Some(prefix) => {
+                    let _ = writeln!(writer, "{prefix}: {stage}...");
+                }
+                None => {
+                    let _ = writeln!(writer, "{stage}...");
+                }
+            },
+        }
+    }
+
+    fn info_to(&self, message: &str, writer: &mut dyn Write) {
+        match self.mode {
+            ProgressMode::Hidden => {}
+            ProgressMode::Tty => {
+                let formatted = match self.prefix {
+                    Some(prefix) => format!("{prefix}: {message}"),
+                    None => message.to_owned(),
+                };
+                self.bar.set_message(formatted);
+            }
+            ProgressMode::PlainLog => match self.prefix {
+                Some(prefix) => {
+                    let _ = writeln!(writer, "{prefix}: {message}");
+                }
+                None => {
+                    let _ = writeln!(writer, "{message}");
+                }
+            },
+        }
+    }
+}
+
+fn target_progress_label(target: &LoopbackTarget) -> String {
+    if let Some(port) = target.serial_port_path() {
+        port.to_owned()
+    } else if target.is_usb_auto() {
+        "USB VESC".to_owned()
+    } else if let Some(address) = target.address() {
+        address.to_owned()
+    } else if target.requires_explicit_match() {
+        target.device_name_hint().to_owned()
+    } else {
+        "VESC BLE UART".to_owned()
     }
 }
 
@@ -682,14 +841,16 @@ impl BtlePackageInstallTransport {
     ///
     /// Returns an error when the BLE runtime cannot be initialized.
     pub fn new() -> Result<Self, PackageInstallError> {
-        Self::create(false)
+        Self::create(false, false)
     }
 
-    pub(crate) fn new_with_progress() -> Result<Self, PackageInstallError> {
-        Self::create(true)
+    pub(crate) fn new_with_progress_mode(
+        plain_progress: bool,
+    ) -> Result<Self, PackageInstallError> {
+        Self::create(true, plain_progress)
     }
 
-    fn create(show_progress: bool) -> Result<Self, PackageInstallError> {
+    fn create(show_progress: bool, plain_progress: bool) -> Result<Self, PackageInstallError> {
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .worker_threads(1)
@@ -703,29 +864,33 @@ impl BtlePackageInstallTransport {
             session: RefCell::new(None),
             target: RefCell::new(None),
             connected_peripheral_id: RefCell::new(None),
-            progress: ProgressMode::resolve(show_progress, std::io::stderr().is_terminal()),
+            progress: ProgressMode::from_process_env(show_progress, plain_progress),
         })
     }
 
     fn spinner(&self, message: &str) -> ProgressBar {
-        let progress = match self.progress {
-            ProgressMode::Tty => ProgressBar::new_spinner(),
+        match self.progress {
+            ProgressMode::Tty => {
+                let progress = ProgressBar::new_spinner();
+                progress.set_style(spinner_style());
+                progress.set_message(message.to_owned());
+                progress.enable_steady_tick(Duration::from_millis(80));
+                progress
+            }
             ProgressMode::Hidden | ProgressMode::PlainLog => ProgressBar::hidden(),
-        };
-        progress.set_style(spinner_style());
-        progress.set_message(message.to_owned());
-        progress.enable_steady_tick(Duration::from_millis(80));
-        progress
+        }
     }
 
     fn progress_bar(&self, bytes: usize, message: &str) -> ProgressBar {
-        let progress = match self.progress {
-            ProgressMode::Tty => ProgressBar::new(bytes as u64),
+        match self.progress {
+            ProgressMode::Tty => {
+                let progress = ProgressBar::new(bytes as u64);
+                progress.set_style(bar_style());
+                progress.set_message(message.to_owned());
+                progress
+            }
             ProgressMode::Hidden | ProgressMode::PlainLog => ProgressBar::hidden(),
-        };
-        progress.set_style(bar_style());
-        progress.set_message(message.to_owned());
-        progress
+        }
     }
 
     fn with_spinner<T>(
@@ -733,11 +898,20 @@ impl BtlePackageInstallTransport {
         message: &str,
         operation: impl FnOnce() -> Result<T, PackageInstallError>,
     ) -> Result<T, PackageInstallError> {
+        self.with_spinner_stages(message, |_| operation())
+    }
+
+    fn with_spinner_stages<T>(
+        &self,
+        message: &str,
+        operation: impl FnOnce(&StageReporter<'_>) -> Result<T, PackageInstallError>,
+    ) -> Result<T, PackageInstallError> {
         if self.progress == ProgressMode::PlainLog {
             eprintln!("{message}...");
         }
         let progress = self.spinner(message);
-        let result = operation();
+        let reporter = StageReporter::new(self.progress, &progress, None);
+        let result = operation(&reporter);
         match &result {
             Ok(_) => {
                 progress.finish_with_message(format!("{message} done"));
@@ -761,7 +935,9 @@ impl BtlePackageInstallTransport {
     ///
     /// Returns an error when BLE discovery, connection, or firmware preflight fails.
     pub fn open(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
-        self.with_spinner("Connecting to VESC", || self.open_session(target))
+        self.with_spinner_stages("Connecting to VESC", |reporter| {
+            self.open_session_with_reporter(target, None, reporter)
+        })
     }
 
     /// Opens a transport session without querying firmware metadata.
@@ -773,8 +949,8 @@ impl BtlePackageInstallTransport {
         &self,
         target: LoopbackTarget,
     ) -> Result<(), PackageInstallError> {
-        self.with_spinner("Connecting to VESC", || {
-            let session = self.open_raw_session(target, None)?;
+        self.with_spinner_stages("Connecting to VESC", |reporter| {
+            let session = self.open_raw_session(target, None, reporter)?;
             *self.session.borrow_mut() = Some(session);
             *self.target.borrow_mut() = None;
             *self.connected_peripheral_id.borrow_mut() = None;
@@ -1051,40 +1227,53 @@ impl BtlePackageInstallTransport {
         &self,
         target: LoopbackTarget,
         expected_peripheral_id: Option<PeripheralId>,
+        reporter: &StageReporter<'_>,
     ) -> Result<VescSession, PackageInstallError> {
         if target.is_serial() {
+            reporter.report(&format!(
+                "Opening serial port ({})",
+                target_progress_label(&target)
+            ));
             return open_serial_port_session(&target);
         }
         let runtime = self.runtime.handle().clone();
         self.runtime.block_on(async move {
-            open_ble_session(target, expected_peripheral_id, runtime).await
+            open_ble_session(target, expected_peripheral_id, runtime, reporter).await
         })
     }
 
-    fn open_session(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
-        self.open_session_with_expected_id(target, None)
-    }
-
-    fn open_session_with_expected_id(
+    fn open_session_with_reporter(
         &self,
         target: LoopbackTarget,
         expected_peripheral_id: Option<PeripheralId>,
+        reporter: &StageReporter<'_>,
     ) -> Result<(), PackageInstallError> {
-        let session = self.open_raw_session(target.clone(), expected_peripheral_id)?;
+        let session = self.open_raw_session(target.clone(), expected_peripheral_id, reporter)?;
         let peripheral_id = match &session.link {
             SessionLink::Ble { peripheral, .. } => Some(peripheral.id()),
             SessionLink::Serial(_) => None,
         };
-        self.finalize_open_session(session)?;
+        self.finalize_open_session(session, reporter)?;
         *self.target.borrow_mut() = Some(target);
         *self.connected_peripheral_id.borrow_mut() = peripheral_id;
         Ok(())
     }
 
-    fn finalize_open_session(&self, mut session: VescSession) -> Result<(), PackageInstallError> {
-        let fw_info = match session
-            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)
-        {
+    fn finalize_open_session(
+        &self,
+        mut session: VescSession,
+        reporter: &StageReporter<'_>,
+    ) -> Result<(), PackageInstallError> {
+        reporter.report("Querying VESC firmware info");
+        let fw_info = match session.query_fw_info_with_retries(
+            FW_VERSION_OPEN_ATTEMPTS,
+            FW_VERSION_OPEN_RETRY_DELAY,
+            |attempt, attempts| {
+                reporter.report(&format!(
+                    "Retrying VESC firmware info ({attempt}/{attempts})"
+                ));
+            },
+        ) {
             Ok(info) => info,
             Err(error) => {
                 session.close();
@@ -1095,6 +1284,12 @@ impl BtlePackageInstallTransport {
         if let SessionLink::Ble { peripheral, .. } = &session.link {
             self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
         }
+        reporter.info(&format!(
+            "Connected (firmware {}.{}, {})",
+            fw_info.version.major(),
+            fw_info.version.minor(),
+            session.transport_chunk_summary(),
+        ));
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
@@ -1108,7 +1303,9 @@ impl BtlePackageInstallTransport {
     ) -> Result<(), PackageInstallError> {
         let session = open_serial_stream_session(reader, writer);
         if run_preflight {
-            self.finalize_open_session(session)
+            let hidden_bar = ProgressBar::hidden();
+            let reporter = StageReporter::new(self.progress, &hidden_bar, None);
+            self.finalize_open_session(session, &reporter)
         } else {
             *self.session.borrow_mut() = Some(session);
             Ok(())
@@ -1303,8 +1500,17 @@ impl BtlePackageInstallTransport {
                 // and any stalled write_without_response_queue before rescanning.
                 self.transport.close_session();
                 thread::sleep(BLE_RECONNECT_SETTLE_DELAY);
-                self.transport
-                    .open_session_with_expected_id(target, Some(expected_peripheral_id))?;
+                let reconnect_prefix = format!("{} (reconnect)", self.label);
+                let reporter = StageReporter::new(
+                    self.transport.progress,
+                    self.progress,
+                    Some(&reconnect_prefix),
+                );
+                self.transport.open_session_with_reporter(
+                    target,
+                    Some(expected_peripheral_id),
+                    &reporter,
+                )?;
                 self.progress.set_message(self.label.to_owned());
                 Ok(())
             }
@@ -1572,16 +1778,31 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
     }
 
     fn reload_firmware(&self) -> Result<(), PackageInstallError> {
-        self.with_spinner("Reloading package state", || {
+        self.with_spinner_stages("Reloading package state", |reporter| {
             thread::sleep(POST_PACKAGE_INSTALL_SETTLE);
             self.with_session(|session| {
                 session.fw_info = session.query_fw_info_with_retries(
                     FW_VERSION_OPEN_ATTEMPTS,
                     FW_VERSION_OPEN_RETRY_DELAY,
+                    |attempt, attempts| {
+                        reporter.report(&format!(
+                            "Retrying VESC firmware info ({attempt}/{attempts})"
+                        ));
+                    },
                 )?;
                 Ok(())
             })
         })
+    }
+}
+
+impl Drop for BtlePackageInstallTransport {
+    fn drop(&mut self) {
+        if Handle::try_current().is_ok() {
+            drop(self.session.borrow_mut().take());
+        } else {
+            self.close();
+        }
     }
 }
 
@@ -1922,115 +2143,193 @@ fn open_serial_stream_session(
     }
 }
 
+async fn await_ble_step<F, T, E>(
+    timeout: Duration,
+    timeout_message: &str,
+    error_message: &str,
+    future: F,
+) -> Result<T, PackageInstallError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    match time::timeout(timeout, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Err(PackageInstallError::Device(error_message.to_owned())),
+        Err(_) => Err(PackageInstallError::Device(timeout_message.to_owned())),
+    }
+}
+
+async fn run_connect_with_cleanup<ConnectFut, SetupFut, DisconnectFut, T, E>(
+    connect_timeout: Duration,
+    disconnect_timeout: Duration,
+    connect: ConnectFut,
+    setup: impl FnOnce() -> SetupFut,
+    disconnect: impl FnOnce() -> DisconnectFut,
+) -> Result<T, PackageInstallError>
+where
+    ConnectFut: std::future::Future<Output = Result<(), E>>,
+    SetupFut: std::future::Future<Output = Result<T, PackageInstallError>>,
+    DisconnectFut: std::future::Future<Output = Result<(), E>>,
+{
+    let connect_result = time::timeout(connect_timeout, connect).await;
+    match connect_result {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            let _ = time::timeout(disconnect_timeout, disconnect()).await;
+            return Err(PackageInstallError::Device(
+                "failed to connect to the BLE device".to_owned(),
+            ));
+        }
+        Err(_) => {
+            let _ = time::timeout(disconnect_timeout, disconnect()).await;
+            return Err(PackageInstallError::Device(
+                "timed out connecting to the BLE device".to_owned(),
+            ));
+        }
+    }
+
+    match setup().await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let _ = time::timeout(disconnect_timeout, disconnect()).await;
+            Err(error)
+        }
+    }
+}
+
 async fn open_ble_session(
     target: LoopbackTarget,
     expected_peripheral_id: Option<PeripheralId>,
     runtime: Handle,
+    reporter: &StageReporter<'_>,
 ) -> Result<VescSession, PackageInstallError> {
-    let manager = Manager::new()
-        .await
-        .map_err(|_| PackageInstallError::Device("failed to initialize Bluetooth".to_owned()))?;
-    let adapters = manager.adapters().await.map_err(|_| {
-        PackageInstallError::Device("failed to enumerate Bluetooth adapters".to_owned())
-    })?;
+    reporter.report("Initializing Bluetooth");
+    let manager = await_ble_step(
+        CONNECT_TIMEOUT,
+        "timed out initializing Bluetooth",
+        "failed to initialize Bluetooth",
+        Manager::new(),
+    )
+    .await?;
+    let adapters = await_ble_step(
+        CONNECT_TIMEOUT,
+        "timed out enumerating Bluetooth adapters",
+        "failed to enumerate Bluetooth adapters",
+        manager.adapters(),
+    )
+    .await?;
     let adapter = adapters
         .into_iter()
         .next()
         .ok_or_else(|| PackageInstallError::Device("no Bluetooth adapter found".to_owned()))?;
 
-    adapter
-        .start_scan(vesc_tool_scan_filter())
-        .await
-        .map_err(|_| PackageInstallError::Device("failed to start BLE scan".to_owned()))?;
+    reporter.report(&format!(
+        "Scanning for BLE device ({})",
+        target_progress_label(&target)
+    ));
+    await_ble_step(
+        SCAN_TIMEOUT,
+        "timed out starting BLE scan",
+        "failed to start BLE scan",
+        adapter.start_scan(vesc_tool_scan_filter()),
+    )
+    .await?;
 
     let discovery = time::timeout(
         SCAN_TIMEOUT,
         find_matching_peripheral(&adapter, &target, expected_peripheral_id.as_ref()),
     )
     .await;
-    let _ = adapter.stop_scan().await;
+    let _ = time::timeout(BLE_SETUP_TIMEOUT, adapter.stop_scan()).await;
     let peripheral = discovery
         .map_err(|_| {
             PackageInstallError::Device("scan timed out while opening the BLE transport".to_owned())
         })?
         .map_err(|error| map_discovery_error(&error))?;
 
-    time::timeout(CONNECT_TIMEOUT, peripheral.connect())
-        .await
-        .map_err(|_| PackageInstallError::Device("failed to connect to the BLE device".to_owned()))?
-        .map_err(|_| {
-            PackageInstallError::Device("failed to connect to the BLE device".to_owned())
-        })?;
-    let setup = async {
-        time::timeout(CONNECT_TIMEOUT, peripheral.discover_services())
-            .await
-            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?
-            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?;
+    reporter.report("Connecting to BLE device");
+    let (rx_char, responses_rx, notification_task) = run_connect_with_cleanup(
+        CONNECT_TIMEOUT,
+        BLE_DISCONNECT_TIMEOUT,
+        peripheral.connect(),
+        || async {
+            reporter.report("Discovering BLE services");
+            await_ble_step(
+                CONNECT_TIMEOUT,
+                "timed out discovering BLE services",
+                "missing BLE package service",
+                peripheral.discover_services(),
+            )
+            .await?;
 
-        let characteristics = peripheral.characteristics();
-        let rx_char = characteristics
-            .iter()
-            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
-            .cloned()
-            .ok_or_else(|| {
-                PackageInstallError::Device("missing BLE RX characteristic".to_owned())
-            })?;
-        let tx_char = characteristics
-            .iter()
-            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
-            .cloned()
-            .ok_or_else(|| {
-                PackageInstallError::Device("missing BLE TX characteristic".to_owned())
-            })?;
+            let characteristics = peripheral.characteristics();
+            let rx_char = characteristics
+                .iter()
+                .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
+                .cloned()
+                .ok_or_else(|| {
+                    PackageInstallError::Device("missing BLE RX characteristic".to_owned())
+                })?;
+            let tx_char = characteristics
+                .iter()
+                .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
+                .cloned()
+                .ok_or_else(|| {
+                    PackageInstallError::Device("missing BLE TX characteristic".to_owned())
+                })?;
 
-        let (responses_tx, responses_rx) = mpsc::channel();
-        let notification_uuid = tx_char.uuid;
-        let peripheral_id = peripheral.id();
-        let mut adapter_events = adapter.events().await.ok();
-        let mut notifications = peripheral
-            .notifications()
-            .await
-            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+            reporter.report("Subscribing to BLE UART notifications");
+            let (responses_tx, responses_rx) = mpsc::channel();
+            let notification_uuid = tx_char.uuid;
+            let peripheral_id = peripheral.id();
+            let mut adapter_events = time::timeout(BLE_SETUP_TIMEOUT, adapter.events())
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let mut notifications = await_ble_step(
+                CONNECT_TIMEOUT,
+                "timed out opening BLE TX notification stream",
+                "missing BLE TX characteristic",
+                peripheral.notifications(),
+            )
+            .await?;
 
-        peripheral
-            .subscribe(&tx_char)
-            .await
-            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+            await_ble_step(
+                CONNECT_TIMEOUT,
+                "timed out subscribing to BLE TX notifications",
+                "failed to subscribe to BLE TX notifications",
+                peripheral.subscribe(&tx_char),
+            )
+            .await?;
 
-        refresh_ble_mtu_if_needed(&peripheral).await;
+            refresh_ble_mtu_if_needed(&peripheral).await;
 
-        let notification_task = tokio::spawn(async move {
-            // Keep the adapter alive while its event stream is polled (required by WinRT).
-            let _adapter = adapter;
-            loop {
-                let next_notification = notifications.next();
-                let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
-                let next_notification = pin!(next_notification);
-                let next_disconnect = pin!(next_disconnect);
-                match select(next_notification, next_disconnect).await {
-                    Either::Left((Some(notification), _)) => {
-                        if notification.uuid == notification_uuid
-                            && responses_tx.send(notification.value).is_err()
-                        {
-                            break;
+            let notification_task = AbortOnDropTask(tokio::spawn(async move {
+                // Keep the adapter alive while its event stream is polled (required by WinRT).
+                let _adapter = adapter;
+                loop {
+                    let next_notification = notifications.next();
+                    let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
+                    let next_notification = pin!(next_notification);
+                    let next_disconnect = pin!(next_disconnect);
+                    match select(next_notification, next_disconnect).await {
+                        Either::Left((Some(notification), _)) => {
+                            if notification.uuid == notification_uuid
+                                && responses_tx.send(notification.value).is_err()
+                            {
+                                break;
+                            }
                         }
+                        Either::Left((None, _)) | Either::Right(((), _)) => break,
                     }
-                    Either::Left((None, _)) | Either::Right(((), _)) => break,
                 }
-            }
-        });
+            }));
 
-        Ok((rx_char, responses_rx, notification_task))
-    }
-    .await;
-
-    let (rx_char, responses_rx, notification_task) = match setup {
-        Ok(parts) => parts,
-        Err(error) => {
-            let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
-            return Err(error);
-        }
-    };
+            Ok((rx_char, responses_rx, notification_task))
+        },
+        || peripheral.disconnect(),
+    )
+    .await?;
 
     Ok(VescSession {
         link: SessionLink::Ble {
@@ -2954,10 +3253,146 @@ mod tests {
 
     #[test]
     fn progress_mode_and_plain_upload_milestones_handle_tty_and_non_tty() {
-        assert_eq!(ProgressMode::resolve(false, true), ProgressMode::Hidden);
-        assert_eq!(ProgressMode::resolve(false, false), ProgressMode::Hidden);
-        assert_eq!(ProgressMode::resolve(true, true), ProgressMode::Tty);
-        assert_eq!(ProgressMode::resolve(true, false), ProgressMode::PlainLog);
+        let interactive_tty = super::ProgressEnv {
+            stderr_is_tty: true,
+            force_plain: false,
+            term: Some("xterm-256color"),
+            unset_term_is_dumb: true,
+            ci: None,
+            no_color: None,
+        };
+        assert_eq!(
+            ProgressMode::resolve(false, interactive_tty),
+            ProgressMode::Hidden
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                false,
+                super::ProgressEnv {
+                    stderr_is_tty: false,
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::Hidden
+        );
+        assert_eq!(
+            ProgressMode::resolve(true, interactive_tty),
+            ProgressMode::Tty
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    stderr_is_tty: false,
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        // Agent/CI PTYs commonly allocate a real TTY with TERM=dumb or unset TERM,
+        // where indicatif hides its own draw target.
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    term: Some("dumb"),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    term: Some("unknown"),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    term: Some(""),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    term: None,
+                    unset_term_is_dumb: true,
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    term: None,
+                    unset_term_is_dumb: false,
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::Tty
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    ci: Some("true"),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    ci: Some("false"),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::Tty
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    no_color: Some("1"),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    no_color: Some(""),
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::Tty
+        );
+        assert_eq!(
+            ProgressMode::resolve(
+                true,
+                super::ProgressEnv {
+                    force_plain: true,
+                    ..interactive_tty
+                }
+            ),
+            ProgressMode::PlainLog
+        );
 
         // 1 command byte + 4 offset bytes + upload chunk stays inside VESC PACKET_MAX_PL_LEN (512).
         const { assert!(1 + 4 + CHUNK_SIZE <= 512) };
@@ -2974,6 +3409,60 @@ mod tests {
         assert_eq!(progress.advance(150), Some((250, 25)));
         assert_eq!(progress.advance(700), Some((950, 95)));
         assert_eq!(progress.advance(100), None);
+    }
+
+    #[test]
+    fn stage_reporter_emits_plain_log_lines_for_open_and_reconnect_phases() {
+        let hidden_bar = indicatif::ProgressBar::hidden();
+        let mut plain_buf = Vec::new();
+        let open_reporter = super::StageReporter::new(ProgressMode::PlainLog, &hidden_bar, None);
+        open_reporter.report_to("Scanning for BLE device (VESC BLE UART)", &mut plain_buf);
+        open_reporter.report_to("Subscribing to BLE UART notifications", &mut plain_buf);
+        open_reporter.info_to(
+            "Connected (firmware 6.6, 244-byte BLE chunks)",
+            &mut plain_buf,
+        );
+
+        let reconnect_reporter = super::StageReporter::new(
+            ProgressMode::PlainLog,
+            &hidden_bar,
+            Some("Uploading QML (reconnect)"),
+        );
+        reconnect_reporter.report_to("Connecting to BLE device", &mut plain_buf);
+        reconnect_reporter.info_to(
+            "Connected (firmware 6.6, 244-byte BLE chunks)",
+            &mut plain_buf,
+        );
+
+        let hidden_reporter = super::StageReporter::new(ProgressMode::Hidden, &hidden_bar, None);
+        hidden_reporter.report_to("Should not appear", &mut plain_buf);
+
+        let output = String::from_utf8(plain_buf).expect("valid utf-8");
+        assert_eq!(
+            output,
+            "\
+Scanning for BLE device (VESC BLE UART)...
+Subscribing to BLE UART notifications...
+Connected (firmware 6.6, 244-byte BLE chunks)
+Uploading QML (reconnect): Connecting to BLE device...
+Uploading QML (reconnect): Connected (firmware 6.6, 244-byte BLE chunks)
+"
+        );
+
+        assert_eq!(
+            super::target_progress_label(&crate::loopback::LoopbackTarget::named("VESC BLE UART")),
+            "VESC BLE UART"
+        );
+        assert_eq!(
+            super::target_progress_label(&crate::loopback::LoopbackTarget::usb()),
+            "USB VESC"
+        );
+        assert_eq!(
+            super::target_progress_label(&crate::loopback::LoopbackTarget::serial_port(
+                "/dev/cu.usbmodem303"
+            )),
+            "/dev/cu.usbmodem303"
+        );
     }
 
     #[test]
@@ -4138,5 +4627,103 @@ mod tests {
             "{preflight_err}"
         );
         transport.close();
+    }
+
+    #[test]
+    fn ble_step_timeouts_prevent_unbounded_open_hangs_and_clean_up_connections() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("create runtime");
+
+        runtime.block_on(async {
+            let err = super::await_ble_step(
+                Duration::from_millis(15),
+                "timed out subscribing to BLE TX notifications",
+                "failed to subscribe to BLE TX notifications",
+                std::future::pending::<Result<(), ()>>(),
+            )
+            .await
+            .expect_err("pending step must time out");
+            assert!(
+                err.to_string()
+                    .contains("timed out subscribing to BLE TX notifications"),
+                "{err}"
+            );
+
+            // Timed-out connect invokes disconnect cleanup without hanging.
+            let disconnect_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let disconnect_calls_ref = std::sync::Arc::clone(&disconnect_calls);
+            let connect_err = super::run_connect_with_cleanup(
+                Duration::from_millis(15),
+                Duration::from_millis(15),
+                std::future::pending::<Result<(), ()>>(),
+                || async { Ok::<_, super::PackageInstallError>(()) },
+                || {
+                    let calls = std::sync::Arc::clone(&disconnect_calls_ref);
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok::<(), ()>(())
+                    }
+                },
+            )
+            .await
+            .expect_err("stalled connect must fail on timeout");
+            assert!(
+                connect_err
+                    .to_string()
+                    .contains("timed out connecting to the BLE device"),
+                "{connect_err}"
+            );
+            assert_eq!(
+                disconnect_calls.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+
+            // Timed-out subscribe inside setup also triggers bounded disconnect cleanup,
+            // even if disconnect itself stalls.
+            let setup_disconnect_calls =
+                std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let setup_disconnect_ref = std::sync::Arc::clone(&setup_disconnect_calls);
+            let started = Instant::now();
+            let setup_err = super::run_connect_with_cleanup(
+                Duration::from_millis(20),
+                Duration::from_millis(15),
+                async { Ok::<(), ()>(()) },
+                || async {
+                    super::await_ble_step(
+                        Duration::from_millis(15),
+                        "timed out subscribing to BLE TX notifications",
+                        "failed to subscribe to BLE TX notifications",
+                        std::future::pending::<Result<(), ()>>(),
+                    )
+                    .await
+                },
+                || {
+                    let calls = std::sync::Arc::clone(&setup_disconnect_ref);
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::future::pending::<Result<(), ()>>().await
+                    }
+                },
+            )
+            .await
+            .expect_err("stalled subscribe must fail on timeout");
+            assert!(
+                setup_err
+                    .to_string()
+                    .contains("timed out subscribing to BLE TX notifications"),
+                "{setup_err}"
+            );
+            assert_eq!(
+                setup_disconnect_calls.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "stalled subscribe + disconnect exceeded bound: {:?}",
+                started.elapsed()
+            );
+        });
     }
 }

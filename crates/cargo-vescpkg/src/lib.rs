@@ -342,6 +342,8 @@ struct PackageInstallArgs {
     /// Compression strategy for the QML App UI `qCompress` upload payload.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
+    #[arg(long)]
+    plain_progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -352,6 +354,8 @@ struct DeployArgs {
     device: DeviceArgs,
     #[arg(long)]
     skip_qml: bool,
+    #[arg(long)]
+    plain_progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -370,6 +374,8 @@ struct PackageEraseArgs {
     device: DeviceArgs,
     #[arg(long)]
     no_preflight: bool,
+    #[arg(long)]
+    plain_progress: bool,
 }
 
 /// Run a parsed CLI invocation and return the process exit code.
@@ -1366,6 +1372,7 @@ fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
     let options = package_install::PackageInstallOptions {
         skip_qml: command.skip_qml,
         compression,
+        plain_progress: command.plain_progress,
     };
     match package_install::install_over_ble_with_options(&package_path, target.clone(), options) {
         Ok(report) => println!("Installed {}", report.package_name),
@@ -1399,6 +1406,7 @@ fn run_deploy(command: DeployArgs) -> ExitCode {
             device: command.device,
             skip_qml: command.skip_qml,
             compression,
+            plain_progress: command.plain_progress,
         }),
         Err(error) => {
             eprintln!("deploy failed: {error}");
@@ -1603,6 +1611,7 @@ fn run_package_install(command: PackageInstallArgs) -> ExitCode {
     let options = package_install::PackageInstallOptions {
         skip_qml: command.skip_qml,
         compression: command.compression,
+        plain_progress: command.plain_progress,
     };
     match package_install::install_over_ble_with_options(command.package_path, target, options) {
         Ok(report) => {
@@ -1618,7 +1627,11 @@ fn run_package_install(command: PackageInstallArgs) -> ExitCode {
 
 fn run_package_erase(command: PackageEraseArgs) -> ExitCode {
     let target = command.device.into_target();
-    match package_install::erase_over_ble(target, command.no_preflight) {
+    match package_install::erase_over_ble_with_options(
+        target,
+        command.no_preflight,
+        command.plain_progress,
+    ) {
         Ok(_) => {
             println!("Package erased");
             ExitCode::SUCCESS
@@ -2010,6 +2023,7 @@ mod tests {
                     usb: false,
                 },
                 skip_qml: false,
+                plain_progress: false,
             })
         );
         assert_eq!(
@@ -2037,6 +2051,7 @@ mod tests {
                     usb: false,
                 },
                 skip_qml: true,
+                plain_progress: false,
             })
         );
     }
@@ -2122,6 +2137,7 @@ mod tests {
                 },
                 skip_qml: true,
                 compression: PackageCompression::Fast,
+                plain_progress: false,
             })
         );
         assert_eq!(
@@ -2141,6 +2157,7 @@ mod tests {
                     usb: false,
                 },
                 no_preflight: true,
+                plain_progress: false,
             })
         );
     }
@@ -2173,6 +2190,7 @@ mod tests {
                     usb: false,
                 },
                 skip_qml: false,
+                plain_progress: false,
             })
         );
         assert_eq!(
@@ -2184,6 +2202,7 @@ mod tests {
                 "--skip-qml",
                 "--compression",
                 "fast",
+                "--plain-progress",
             ])
             .expect("deploy skip-qml"),
             Command::Deploy(DeployArgs {
@@ -2202,8 +2221,26 @@ mod tests {
                     usb: false,
                 },
                 skip_qml: true,
+                plain_progress: true,
             })
         );
+        let Command::PackageInstall(install_plain) = parse_args([
+            "cargo-vescpkg",
+            "package-install",
+            "foo.vescpkg",
+            "--plain-progress",
+        ])
+        .expect("package-install --plain-progress") else {
+            panic!("expected PackageInstall");
+        };
+        assert!(install_plain.plain_progress);
+        let Command::ErasePackage(erase_plain) =
+            parse_args(["cargo-vescpkg", "erase-package", "--plain-progress"])
+                .expect("erase-package --plain-progress")
+        else {
+            panic!("expected ErasePackage");
+        };
+        assert!(erase_plain.plain_progress);
     }
 
     #[test]
