@@ -1106,46 +1106,46 @@ fn reverse_stop_no_footpads_refreshes_dirty_landing_window_and_ready_ticks_do_no
     let ride_state = payloads
         .ride_state()
         .with_setpoint_adjustment(crate::protocol::FloatOutBoySetpointAdjustment::ReverseStop);
-    let mut state = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
-    edit_config(&mut state, |config| {
-        assert!(config.set(
-            crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-            AngleDegrees::from_degrees(4.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
-            true
-        ));
-    });
-    // Pitch fault is pending (started 100 ms before stop, below pitch delay), while
-    // switch timers were refreshed so ReverseStopNoFootpads owns the SwitchFull stop.
-    state
-        .faults
-        .switch
-        .restart(TimestampTicks::from_ticks(99_900));
-    state
-        .faults
-        .angle_pitch
-        .restart(TimestampTicks::from_ticks(99_000));
+    let build_stopped_state = || {
+        let mut s = FloatOutBoyPackageState::new(payloads.with_ride_state(ride_state));
+        edit_config(&mut s, |config| {
+            assert!(config.set(
+                crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
+                AngleDegrees::from_degrees(4.0)
+            ));
+            assert!(config.set(
+                crate::config::FloatOutBoyStartupConfig::DIRTY_LANDINGS_FIELD,
+                true
+            ));
+        });
+        // Pitch fault is pending (started 100 ms before stop, below pitch delay), while
+        // switch timers were refreshed so ReverseStopNoFootpads owns the SwitchFull stop.
+        s.faults.switch.restart(TimestampTicks::from_ticks(99_900));
+        s.faults
+            .angle_pitch
+            .restart(TimestampTicks::from_ticks(99_000));
 
-    assert!(tick_float_out_boy_state_and_handle_packet(
-        &mut state,
-        stop_ticks,
-        telemetry.telemetry(),
-        telemetry.imu(),
-        &[
-            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
-        ],
-    ));
-    assert_eq!(
-        state.all_data_payloads().ride_state().stop_condition(),
-        FloatOutBoyStopCondition::SwitchFull
-    );
+        assert!(tick_float_out_boy_state_and_handle_packet(
+            &mut s,
+            stop_ticks,
+            telemetry.telemetry(),
+            telemetry.imu(),
+            &[
+                crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
+            ],
+        ));
+        assert_eq!(
+            s.all_data_payloads().ride_state().stop_condition(),
+            FloatOutBoyStopCondition::SwitchFull
+        );
+        s
+    };
+    let mut state = build_stopped_state();
+    let mut expiring_state = build_stopped_state();
 
     // An intermediate Ready tick with no footpads must not extend the 1 s dirty-landing window.
     telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
-    let mut expiring_state = state;
     assert_eq!(
         tick_ready_engagement(&mut state, &telemetry, TimestampTicks::from_ticks(105_000),),
         FloatOutBoyRunState::Ready

@@ -98,6 +98,7 @@ impl FirmwareTest {
     pub fn new() -> Self {
         let lock = crate::test_ffi::lock_firmware();
         crate::gpio::reset_leases();
+        crate::stm32::ws2812::reset_host_state();
         crate::can_bus::reset_receiver_registrations();
         crate::inputs::reset_shutdown_inhibit();
         crate::audio::reset_sample_table_lease();
@@ -333,6 +334,68 @@ impl FirmwareTest {
     /// Make the fake firmware time out semaphore waits.
     pub fn fail_semaphore_timeout(&self) {
         crate::test_ffi::fail_semaphore_timeout(true);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware setup.
+    pub fn set_ws2812_fail_setup(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_setup(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware quiesce.
+    pub fn set_ws2812_fail_quiesce(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_quiesce(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware restart.
+    pub fn set_ws2812_fail_restart(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_restart(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware teardown.
+    pub fn set_ws2812_fail_teardown(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_teardown(fail);
+    }
+
+    /// Return the number of host WS2812 setup calls.
+    #[must_use]
+    pub fn ws2812_setup_count(&self) -> usize {
+        crate::stm32::ws2812::host_setup_count()
+    }
+
+    /// Return the number of host WS2812 quiesce calls.
+    #[must_use]
+    pub fn ws2812_quiesce_count(&self) -> usize {
+        crate::stm32::ws2812::host_quiesce_count()
+    }
+
+    /// Return the number of host WS2812 restart calls.
+    #[must_use]
+    pub fn ws2812_restart_count(&self) -> usize {
+        crate::stm32::ws2812::host_restart_count()
+    }
+
+    /// Return the number of host WS2812 teardown calls.
+    #[must_use]
+    pub fn ws2812_teardown_count(&self) -> usize {
+        crate::stm32::ws2812::host_teardown_count()
+    }
+
+    /// Return the number of WS2812 DMA buffers retained after failed teardown on drop.
+    #[must_use]
+    pub fn ws2812_retained_buffer_count(&self) -> usize {
+        crate::stm32::ws2812::host_retained_buffer_count()
+    }
+
+    /// Return the last host WS2812 setup parameters `(pin, drive, pulse_count)`.
+    #[must_use]
+    pub fn ws2812_last_setup(
+        &self,
+    ) -> Option<(
+        crate::stm32::ws2812::OutputPin,
+        crate::stm32::ws2812::OutputDrive,
+        usize,
+    )> {
+        crate::stm32::ws2812::host_last_setup()
     }
 
     /// Configure whether the fake firmware exposes shutdown inhibition.

@@ -346,7 +346,7 @@ pub use runtime::{
     PackageRuntimeState, PackageStateAccess, PackageStateStore, PackageStopDisposition,
 };
 pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
-pub use sync::{FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore, SemaphoreWaitOutcome};
+pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
 pub use thread::{
     Firmware, FirmwareClock, FirmwareThread, FirmwareThreads, StatelessFirmwareThread,
@@ -421,14 +421,14 @@ pub mod prelude {
         FirmwareDataRecorderDescriptor, FirmwareDataRecorderDescriptorError,
         FirmwareDataRecorderVersion, FirmwareEffects, FirmwareFaultHistory, FirmwareFaultRecord,
         FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMutex,
-        FirmwareMutexGuard, FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread,
-        FirmwareThreads, FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex,
-        FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError,
-        GnssSnapshot, Gpio, GpioError, GpioMode, HapticBeatDuration, HapticPlayback,
-        HapticPulsePattern, HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError,
-        ImuReadCallback, ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError,
-        LbmExtension, LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError,
-        LispList, LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
+        FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads,
+        FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio,
+        FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio,
+        GpioError, GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern,
+        HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback,
+        ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension,
+        LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError, LispList,
+        LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
         MAX_APP_DATA_PAYLOAD_LEN, MotorCommandError, MotorControl, MotorControlRunState,
         MotorKinematics, MotorOutput, MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity,
         NvmError, NvmOffset, PackageRuntimeState, PackageStart, PackageStartError,

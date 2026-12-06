@@ -690,11 +690,9 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
 
     let firmware = FirmwareTest::new();
     for packet in malformed {
-        let mut state = FloatOutBoyPackageState::new(ready_at(
-            AngleDegrees::from_degrees(80.0),
-            AngleDegrees::ZERO,
-        ));
-        let before = state;
+        let payloads = ready_at(AngleDegrees::from_degrees(80.0), AngleDegrees::ZERO);
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let before = FloatOutBoyPackageState::new(payloads);
 
         assert!(
             !send_flywheel(&mut state, firmware.telemetry(), &packet),
@@ -708,21 +706,20 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
         FloatOutBoyRunState::Startup,
         FloatOutBoyRunState::Running,
     ] {
-        let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-            run_state,
-            FloatOutBoyMode::Normal,
-        ));
-        let before = state;
+        let payloads = sample_all_data_payloads_with_ride_state(run_state, FloatOutBoyMode::Normal);
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let before = FloatOutBoyPackageState::new(payloads);
 
         assert!(send_flywheel(&mut state, firmware.telemetry(), &valid));
         assert_eq!(state, before, "run_state={run_state:?}");
     }
 
-    let mut handtest = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+    let handtest_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::HandTest,
-    ));
-    let before = handtest;
+    );
+    let mut handtest = FloatOutBoyPackageState::new(handtest_payloads);
+    let before = FloatOutBoyPackageState::new(handtest_payloads);
 
     assert!(send_flywheel(&mut handtest, firmware.telemetry(), &valid));
     assert_eq!(handtest, before);

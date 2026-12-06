@@ -189,6 +189,16 @@ impl<T> DerefMut for FallibleBox<T> {
 }
 
 #[cfg(feature = "alloc")]
+impl<T: PartialEq> PartialEq for FallibleBox<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T: Eq> Eq for FallibleBox<T> {}
+
+#[cfg(feature = "alloc")]
 impl<T> Drop for FallibleBox<T> {
     fn drop(&mut self) {
         // SAFETY: this owner initialized the value exactly once and has not

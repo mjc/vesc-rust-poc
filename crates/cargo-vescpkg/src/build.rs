@@ -1127,16 +1127,18 @@ mod tests {
 
     #[test]
     fn float_out_boy_runtime_allocation_retains_pointer_provenance() {
-        let source = include_str!(
-            "../../../examples/float-out-boy/src/package/state/internal_leds/hardware.rs"
-        );
-        let runtime_owner = source
-            .split("pub(super) struct PulseAllocation")
-            .next()
-            .expect("runtime allocation source");
+        let float_out_boy_main = include_str!("../../../examples/float-out-boy/src/main.rs");
+        assert!(float_out_boy_main.contains("#![forbid(unsafe_code)]"));
 
-        assert!(!runtime_owner.contains("address: usize"));
-        assert!(!runtime_owner.contains("without_provenance"));
+        let dma_source = include_str!("../../vescpkg-rs/src/stm32/circular_dma_pwm.rs");
+        let dma_buffer_owner = dma_source
+            .split("pub struct Stm32F4CircularDmaPwmConfig")
+            .next()
+            .expect("DMA buffer owner source");
+
+        assert!(dma_buffer_owner.contains("pub struct DmaHalfWordBuffer"));
+        assert!(!dma_buffer_owner.contains("address: usize"));
+        assert!(!dma_buffer_owner.contains("without_provenance"));
     }
 
     #[test]

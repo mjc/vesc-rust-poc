@@ -55,8 +55,10 @@ fn package_start_installs_float_out_boy_state_before_callbacks_like_float_out_bo
         Ok(())
     );
     assert_eq!(
-        start.with_runtime_state::<FloatOutBoyPackageState, _>(|state| *state),
-        Some(FloatOutBoyPackageState::default())
+        start.with_runtime_state::<FloatOutBoyPackageState, _>(|state| {
+            *state == FloatOutBoyPackageState::default()
+        }),
+        Some(true)
     );
     // Upstream sets `info->stop_fun` and `info->arg` at `third_party/float-out-boy/src/main.c:2431-2432`,
     // before registering custom config/app-data/extensions at `third_party/float-out-boy/src/main.c:2455-2459`.

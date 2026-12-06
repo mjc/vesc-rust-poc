@@ -437,11 +437,12 @@ fn tune_application_uses_one_state_phase() {
             0xF2,
         ],
     ];
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+    let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
-    ));
-    let mut expected = state;
+    );
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    let mut expected = FloatOutBoyPackageState::new(payloads);
     let mut sent = Vec::new();
     for packet in packets {
         assert!(handle_packet(
@@ -475,13 +476,17 @@ fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
         FirmwareTest::new().with_firmware_fault(vescpkg_rs::prelude::FirmwareFault::Active(
             vescpkg_rs::prelude::FirmwareFaultId::OverTemperatureFet,
         ));
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.refresh_runtime_state(
-        firmware.telemetry(),
-        firmware.imu(),
-        TimestampTicks::from_ticks(42),
-    );
-    let mut expected_state = state;
+    let build_state = || {
+        let mut s = FloatOutBoyPackageState::new(sample_all_data_payloads());
+        s.refresh_runtime_state(
+            firmware.telemetry(),
+            firmware.imu(),
+            TimestampTicks::from_ticks(42),
+        );
+        s
+    };
+    let mut state = build_state();
+    let mut expected_state = build_state();
     let mut expected_sent = Vec::new();
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -562,7 +567,7 @@ fn query_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
     let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
     let firmware = phased_query_test_firmware();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    let mut expected = state;
+    let mut expected = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());
@@ -632,23 +637,27 @@ fn query_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
 fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
     let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
     let firmware = phased_query_test_firmware();
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.set_lcm_hardware_mode_for_test(crate::leds::FloatOutBoyLedMode::External);
-    assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
-        &mut |_| true,
-        &[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::LcmLightControl.id(),
-            50,
-            25,
-            10,
-            0xaa,
-            0xbb,
-        ],
-    ));
-    let mut expected = state;
+    let build_state = || {
+        let mut s = FloatOutBoyPackageState::new(sample_all_data_payloads());
+        s.set_lcm_hardware_mode_for_test(crate::leds::FloatOutBoyLedMode::External);
+        assert!(s.handle_packet_with_telemetry(
+            firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(0),
+            &mut |_| true,
+            &[
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                FloatOutBoyAppDataCommand::LcmLightControl.id(),
+                50,
+                25,
+                10,
+                0xaa,
+                0xbb,
+            ],
+        ));
+        s
+    };
+    let mut state = build_state();
+    let mut expected = build_state();
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
     assert!(installed.is_some());

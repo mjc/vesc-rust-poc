@@ -7,10 +7,16 @@
 //! without board-level verification. Each pin resolves to its complete GPIO,
 //! timer-channel, and DMA-stream tuple.
 //!
-//! The low-level entrypoints are unsafe because the SDK cannot lease these raw
-//! STM32 peripherals from the firmware. A safe owner must keep the DMA source
-//! buffer live, serialize CPU mutation behind quiescence, and retain state when
-//! teardown cannot stop DMA.
+//! Package authors should use the safe, target-agnostic `Ws2812Strip` RAII
+//! wrapper, which enforces exclusive peripheral leasing (preventing pin or
+//! shared-timer aliasing), manages pinned DMA half-word storage, and retains
+//! the DMA buffer and peripheral lease if hardware teardown cannot stop DMA.
+//! The low-level `unsafe` functions remain available for custom adapters.
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+use core::sync::atomic::{AtomicBool, AtomicUsize};
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// Supported STM32F4 WS2812 output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +48,43 @@ pub enum OutputDrive {
     PushPull,
 }
 
+/// Failure returned by safe `Ws2812Strip` operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ws2812Error {
+    /// Pulse count is below 2 (data + trailing reset), exceeds `MAX_PULSES`, or
+    /// exceeds the STM32 DMA 16-bit transfer-count limit.
+    InvalidPulseCount,
+    /// Another live or retained strip already owns this pin or its shared STM32 timer.
+    PeripheralBusy,
+    /// No active firmware package runtime is installed to track peripheral leases.
+    RuntimeUnavailable,
+    /// Firmware heap allocation for the pinned DMA pulse buffer failed.
+    AllocationFailed,
+    /// STM32 timer/DMA setup failed during strip open.
+    HardwareSetupFailed,
+    /// Strip is faulted or closed and cannot accept updates or restarts.
+    NotOperational,
+    /// STM32 DMA quiesce failed or reported a DMA error flag.
+    QuiesceFailed,
+    /// The caller's pulse encoder closure reported failure.
+    EncodeFailed,
+    /// STM32 DMA restart failed after updating pulses.
+    RestartFailed,
+}
+
+impl_error!(Ws2812Error {
+    InvalidPulseCount => "WS2812 pulse count must be between 2 and MAX_PULSES within u16::MAX",
+    PeripheralBusy => "WS2812 output pin or shared STM32 timer is already owned",
+    RuntimeUnavailable => "package runtime is unavailable for WS2812 peripheral leasing",
+    AllocationFailed => "failed to allocate pinned WS2812 DMA pulse buffer",
+    HardwareSetupFailed => "STM32 WS2812 timer/DMA setup failed",
+    NotOperational => "WS2812 strip is not operational",
+    QuiesceFailed => "STM32 WS2812 DMA quiesce failed",
+    EncodeFailed => "WS2812 pulse encoder rejected the frame",
+    RestartFailed => "STM32 WS2812 DMA restart failed",
+});
+
 /// WS2812 timer compare value encoding a `0` bit at 84 MHz / 105-cycle PWM.
 pub const ZERO_PULSE: u16 = 31;
 /// WS2812 timer compare value encoding a `1` bit at 84 MHz / 105-cycle PWM.
@@ -65,6 +108,579 @@ pub fn encode_byte(pulses: &mut [u16], index: &mut usize, byte: u8) -> bool {
     }
     *index = index.saturating_add(written);
     written == 8
+}
+
+#[cfg(not(target_arch = "arm"))]
+static WS2812_LEASES: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+mod host_mock {
+    use super::{AtomicBool, AtomicU8, AtomicUsize, Ordering, OutputDrive, OutputPin};
+
+    const NONE_TAG: u8 = u8::MAX;
+
+    pub(super) static FAIL_SETUP: AtomicBool = AtomicBool::new(false);
+    pub(super) static FAIL_QUIESCE: AtomicBool = AtomicBool::new(false);
+    pub(super) static FAIL_RESTART: AtomicBool = AtomicBool::new(false);
+    pub(super) static FAIL_TEARDOWN: AtomicBool = AtomicBool::new(false);
+    pub(super) static SETUP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static QUIESCE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static RESTART_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static TEARDOWN_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static RETAINED_BUFFER_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static LAST_PIN: AtomicU8 = AtomicU8::new(NONE_TAG);
+    pub(super) static LAST_DRIVE: AtomicU8 = AtomicU8::new(NONE_TAG);
+    pub(super) static LAST_PULSE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    const fn encode_pin(pin: OutputPin) -> u8 {
+        match pin {
+            OutputPin::B6 => 0,
+            OutputPin::B7 => 1,
+            OutputPin::C6 => 2,
+            OutputPin::C7 => 3,
+            OutputPin::C9 => 4,
+        }
+    }
+
+    const fn decode_pin(tag: u8) -> Option<OutputPin> {
+        match tag {
+            0 => Some(OutputPin::B6),
+            1 => Some(OutputPin::B7),
+            2 => Some(OutputPin::C6),
+            3 => Some(OutputPin::C7),
+            4 => Some(OutputPin::C9),
+            _ => None,
+        }
+    }
+
+    const fn encode_drive(drive: OutputDrive) -> u8 {
+        match drive {
+            OutputDrive::OpenDrain => 0,
+            OutputDrive::PushPull => 1,
+        }
+    }
+
+    const fn decode_drive(tag: u8) -> Option<OutputDrive> {
+        match tag {
+            0 => Some(OutputDrive::OpenDrain),
+            1 => Some(OutputDrive::PushPull),
+            _ => None,
+        }
+    }
+
+    pub(super) fn reset() {
+        super::WS2812_LEASES.store(0, Ordering::Release);
+        FAIL_SETUP.store(false, Ordering::Release);
+        FAIL_QUIESCE.store(false, Ordering::Release);
+        FAIL_RESTART.store(false, Ordering::Release);
+        FAIL_TEARDOWN.store(false, Ordering::Release);
+        SETUP_COUNT.store(0, Ordering::Release);
+        QUIESCE_COUNT.store(0, Ordering::Release);
+        RESTART_COUNT.store(0, Ordering::Release);
+        TEARDOWN_COUNT.store(0, Ordering::Release);
+        RETAINED_BUFFER_COUNT.store(0, Ordering::Release);
+        LAST_PIN.store(NONE_TAG, Ordering::Release);
+        LAST_DRIVE.store(NONE_TAG, Ordering::Release);
+        LAST_PULSE_COUNT.store(0, Ordering::Release);
+    }
+
+    pub(super) fn record_setup(pin: OutputPin, drive: OutputDrive, pulse_count: usize) -> bool {
+        SETUP_COUNT.fetch_add(1, Ordering::AcqRel);
+        LAST_PIN.store(encode_pin(pin), Ordering::Release);
+        LAST_DRIVE.store(encode_drive(drive), Ordering::Release);
+        LAST_PULSE_COUNT.store(pulse_count, Ordering::Release);
+        !FAIL_SETUP.load(Ordering::Acquire)
+    }
+
+    pub(super) fn record_quiesce() -> bool {
+        QUIESCE_COUNT.fetch_add(1, Ordering::AcqRel);
+        !FAIL_QUIESCE.load(Ordering::Acquire)
+    }
+
+    pub(super) fn record_restart() -> bool {
+        RESTART_COUNT.fetch_add(1, Ordering::AcqRel);
+        !FAIL_RESTART.load(Ordering::Acquire)
+    }
+
+    pub(super) fn record_teardown() -> bool {
+        TEARDOWN_COUNT.fetch_add(1, Ordering::AcqRel);
+        !FAIL_TEARDOWN.load(Ordering::Acquire)
+    }
+
+    pub(super) fn record_retained_buffer() {
+        RETAINED_BUFFER_COUNT.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn last_setup() -> Option<(OutputPin, OutputDrive, usize)> {
+        let pin = decode_pin(LAST_PIN.load(Ordering::Acquire))?;
+        let drive = decode_drive(LAST_DRIVE.load(Ordering::Acquire))?;
+        let pulses = LAST_PULSE_COUNT.load(Ordering::Acquire);
+        Some((pin, drive, pulses))
+    }
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn reset_host_state() {
+    host_mock::reset();
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn set_host_fail_setup(fail: bool) {
+    host_mock::FAIL_SETUP.store(fail, Ordering::Release);
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn set_host_fail_quiesce(fail: bool) {
+    host_mock::FAIL_QUIESCE.store(fail, Ordering::Release);
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn set_host_fail_restart(fail: bool) {
+    host_mock::FAIL_RESTART.store(fail, Ordering::Release);
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn set_host_fail_teardown(fail: bool) {
+    host_mock::FAIL_TEARDOWN.store(fail, Ordering::Release);
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_setup_count() -> usize {
+    host_mock::SETUP_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_quiesce_count() -> usize {
+    host_mock::QUIESCE_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_restart_count() -> usize {
+    host_mock::RESTART_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_teardown_count() -> usize {
+    host_mock::TEARDOWN_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_retained_buffer_count() -> usize {
+    host_mock::RETAINED_BUFFER_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_last_setup() -> Option<(OutputPin, OutputDrive, usize)> {
+    host_mock::last_setup()
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+const fn peripheral_lease_mask(pin: OutputPin) -> u8 {
+    match pin {
+        // B6 and B7 share TIM4; setup/teardown pulses TIM4's RCC reset bit.
+        OutputPin::B6 | OutputPin::B7 => 1 << 0,
+        // C6, C7, and C9 share TIM3; setup/teardown pulses TIM3's RCC reset bit.
+        OutputPin::C6 | OutputPin::C7 | OutputPin::C9 => 1 << 1,
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+#[cfg_attr(
+    not(all(not(test), target_arch = "arm")),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "ARM firmware returns Err(RuntimeUnavailable) when no runtime header is installed"
+    )
+)]
+fn lease_bitmap() -> Result<&'static AtomicU8, Ws2812Error> {
+    #[cfg(all(not(test), target_arch = "arm"))]
+    {
+        crate::runtime::current_ws2812_leases().ok_or(Ws2812Error::RuntimeUnavailable)
+    }
+    #[cfg(not(all(not(test), target_arch = "arm")))]
+    {
+        Ok(&WS2812_LEASES)
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+fn claim_peripheral_lease(leases: &AtomicU8, pin: OutputPin) -> Result<u8, Ws2812Error> {
+    let mask = peripheral_lease_mask(pin);
+    let mut current = leases.load(Ordering::Acquire);
+    loop {
+        if current & mask != 0 {
+            return Err(Ws2812Error::PeripheralBusy);
+        }
+        match leases.compare_exchange_weak(
+            current,
+            current | mask,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(mask),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+fn release_peripheral_lease(leases: &AtomicU8, mask: u8) {
+    leases.fetch_and(!mask, Ordering::Release);
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+unsafe fn hw_setup(pin: OutputPin, drive: OutputDrive, pulses: &mut [u16]) -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        // SAFETY: the caller (`Ws2812Strip`) holds the exclusive peripheral lease
+        // and keeps the pinned DMA half-word buffer live until quiesce or teardown.
+        unsafe { setup(pin, drive, pulses) }
+    }
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    {
+        host_mock::record_setup(pin, drive, pulses.len())
+    }
+    #[cfg(all(not(target_arch = "arm"), not(any(test, feature = "test-support"))))]
+    {
+        let _ = (pin, drive, pulses);
+        true
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+unsafe fn hw_quiesce(pin: OutputPin) -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        // SAFETY: the caller (`Ws2812Strip`) exclusively owns the live stream and
+        // retains its pinned DMA buffer even if quiesce fails.
+        unsafe { quiesce(pin) }
+    }
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    {
+        let _ = pin;
+        host_mock::record_quiesce()
+    }
+    #[cfg(all(not(target_arch = "arm"), not(any(test, feature = "test-support"))))]
+    {
+        let _ = pin;
+        true
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+unsafe fn hw_restart(pin: OutputPin, pulses: &[u16]) -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        // SAFETY: the caller (`Ws2812Strip`) exclusively owns the quiesced stream
+        // and keeps its pinned DMA buffer live and immutable until quiesce/teardown.
+        unsafe { restart(pin, pulses) }
+    }
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    {
+        let _ = (pin, pulses);
+        host_mock::record_restart()
+    }
+    #[cfg(all(not(target_arch = "arm"), not(any(test, feature = "test-support"))))]
+    {
+        let _ = (pin, pulses);
+        true
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+unsafe fn hw_teardown(pin: OutputPin) -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        // SAFETY: the caller (`Ws2812Strip`) exclusively owns the stream and
+        // retains the DMA source buffer and lease when teardown returns `false`.
+        unsafe { teardown(pin) }
+    }
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    {
+        let _ = pin;
+        host_mock::record_teardown()
+    }
+    #[cfg(all(not(target_arch = "arm"), not(any(test, feature = "test-support"))))]
+    {
+        let _ = pin;
+        true
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripState {
+    Running,
+    Quiesced,
+    Faulted,
+    Closed,
+}
+
+/// Safe, target-agnostic RAII owner for one STM32F4 WS2812 circular-DMA strip.
+///
+/// `Ws2812Strip` encapsulates:
+/// - Exclusive leasing of the STM32 output pin and its shared timer/DMA tuple
+///   (`TIM4` for `B6`/`B7`, `TIM3` for `C6`/`C7`/`C9`), stored in the live
+///   package runtime on ARM (zero `.bss` statics) and a process atomic on host.
+/// - Pinned DMA half-word buffer storage (`DmaHalfWordBuffer` on ARM so moving
+///   `Ws2812Strip` never relocates the DMA source address; inline storage with
+///   host test observability on non-ARM targets).
+/// - Fail-safe RAII teardown: [`Self::close`] lets callers retry a failed
+///   hardware teardown, while [`Drop`] tears down automatically and internally
+///   retains both the pinned DMA buffer and peripheral lease if hardware
+///   refuses to stop DMA.
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+pub struct Ws2812Strip<const MAX_PULSES: usize> {
+    pin: OutputPin,
+    drive: OutputDrive,
+    storage: super::DmaHalfWordStorage<MAX_PULSES>,
+    state: StripState,
+    lease_mask: u8,
+    leases: &'static AtomicU8,
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+impl<const MAX_PULSES: usize> core::fmt::Debug for Ws2812Strip<MAX_PULSES> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ws2812Strip")
+            .field("pin", &self.pin)
+            .field("drive", &self.drive)
+            .field("state", &self.state)
+            .field("pulse_count", &self.storage.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+impl<const MAX_PULSES: usize> PartialEq for Ws2812Strip<MAX_PULSES> {
+    fn eq(&self, other: &Self) -> bool {
+        self.pin == other.pin
+            && self.drive == other.drive
+            && self.state == other.state
+            && self.storage == other.storage
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
+    /// Exclusively lease `pin`'s STM32 timer/DMA tuple, allocate a pinned pulse
+    /// buffer of `pulse_count` half-words (pixel bits plus one trailing reset
+    /// pulse), initialize all pixels to off (`ZERO_PULSE`), and start circular DMA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Ws2812Error`] when `pulse_count` is invalid, the pin or its
+    /// shared timer is already leased, the package runtime is unavailable on
+    /// ARM, buffer allocation fails, or STM32 hardware setup fails.
+    pub fn try_open(
+        pin: OutputPin,
+        drive: OutputDrive,
+        pulse_count: usize,
+    ) -> Result<Self, Ws2812Error> {
+        if pulse_count < 2 || pulse_count > MAX_PULSES || pulse_count > usize::from(u16::MAX) {
+            return Err(Ws2812Error::InvalidPulseCount);
+        }
+        let leases = lease_bitmap()?;
+        let lease_mask = claim_peripheral_lease(leases, pin)?;
+        let mut storage = super::DmaHalfWordStorage::<MAX_PULSES>::new();
+        if !storage.prepare(pulse_count) {
+            release_peripheral_lease(leases, lease_mask);
+            return Err(Ws2812Error::AllocationFailed);
+        }
+        let Some(pulses) = storage.as_mut_slice() else {
+            storage.release();
+            release_peripheral_lease(leases, lease_mask);
+            return Err(Ws2812Error::AllocationFailed);
+        };
+        if let Some((reset, data)) = pulses.split_last_mut() {
+            data.fill(ZERO_PULSE);
+            *reset = RESET_PULSE;
+        }
+        // SAFETY: `lease_mask` grants exclusive ownership of `pin`'s timer/DMA
+        // tuple, and `storage` holds a pinned DMA buffer that remains allocated
+        // until teardown succeeds.
+        let started = unsafe { hw_setup(pin, drive, pulses) };
+        if !started {
+            // SAFETY: rolling back the exclusively leased peripheral after failed setup.
+            let rolled_back = unsafe { hw_teardown(pin) };
+            if rolled_back {
+                storage.release();
+                release_peripheral_lease(leases, lease_mask);
+            } else {
+                #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+                host_mock::record_retained_buffer();
+            }
+            return Err(Ws2812Error::HardwareSetupFailed);
+        }
+        Ok(Self {
+            pin,
+            drive,
+            storage,
+            state: StripState::Running,
+            lease_mask,
+            leases,
+        })
+    }
+
+    /// Return the leased STM32 output pin.
+    #[must_use]
+    pub const fn pin(&self) -> OutputPin {
+        self.pin
+    }
+
+    /// Return the configured output-driver electrical mode.
+    #[must_use]
+    pub const fn drive(&self) -> OutputDrive {
+        self.drive
+    }
+
+    /// Return the prepared pulse count including the trailing reset pulse.
+    #[must_use]
+    pub const fn pulse_count(&self) -> usize {
+        self.storage.len()
+    }
+
+    /// Return whether circular DMA is currently running and ready for updates.
+    #[must_use]
+    pub const fn is_operational(&self) -> bool {
+        matches!(self.state, StripState::Running)
+    }
+
+    /// Return whether DMA is currently stopped in a clean quiesced state.
+    #[must_use]
+    pub const fn is_quiesced(&self) -> bool {
+        matches!(self.state, StripState::Quiesced)
+    }
+
+    /// Stop DMA cleanly without tearing down the peripheral or releasing storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Ws2812Error::NotOperational`] if the strip is faulted/closed,
+    /// or [`Ws2812Error::QuiesceFailed`] if hardware cannot stop DMA cleanly.
+    pub fn quiesce(&mut self) -> Result<(), Ws2812Error> {
+        match self.state {
+            StripState::Quiesced => return Ok(()),
+            StripState::Running => {}
+            StripState::Faulted | StripState::Closed => return Err(Ws2812Error::NotOperational),
+        }
+        // SAFETY: `self` exclusively owns this live stream and retains `self.storage`
+        // even when `hw_quiesce` fails.
+        if unsafe { hw_quiesce(self.pin) } {
+            self.state = StripState::Quiesced;
+            Ok(())
+        } else {
+            self.state = StripState::Faulted;
+            Err(Ws2812Error::QuiesceFailed)
+        }
+    }
+
+    /// Restart circular DMA on a previously quiesced strip using its current buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Ws2812Error::NotOperational`] if the strip is not quiesced, or
+    /// [`Ws2812Error::RestartFailed`] if hardware restart fails.
+    pub fn restart(&mut self) -> Result<(), Ws2812Error> {
+        if !matches!(self.state, StripState::Quiesced) {
+            return Err(Ws2812Error::NotOperational);
+        }
+        let Some(pulses) = self.storage.as_slice() else {
+            self.state = StripState::Faulted;
+            return Err(Ws2812Error::RestartFailed);
+        };
+        // SAFETY: `self` exclusively owns the quiesced stream and keeps `self.storage`
+        // live and immutable until the next successful quiesce or teardown.
+        if unsafe { hw_restart(self.pin, pulses) } {
+            self.state = StripState::Running;
+            Ok(())
+        } else {
+            self.state = StripState::Faulted;
+            Err(Ws2812Error::RestartFailed)
+        }
+    }
+
+    /// Quiesce DMA (if running), invoke `encode` on the pixel-data pulse slice
+    /// (excluding the trailing `RESET_PULSE`), and restart DMA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Ws2812Error`] if the strip is not operational, DMA quiesce fails,
+    /// `encode` returns `false`, or DMA restart fails.
+    pub fn paint(&mut self, encode: impl FnOnce(&mut [u16]) -> bool) -> Result<(), Ws2812Error> {
+        match self.state {
+            StripState::Running => self.quiesce()?,
+            StripState::Quiesced => {}
+            StripState::Faulted | StripState::Closed => return Err(Ws2812Error::NotOperational),
+        }
+        let encoded = self
+            .storage
+            .as_mut_slice()
+            .and_then(<[_]>::split_last_mut)
+            .is_some_and(|(reset, data)| {
+                let ok = encode(data);
+                *reset = RESET_PULSE;
+                ok
+            });
+        if !encoded {
+            return Err(Ws2812Error::EncodeFailed);
+        }
+        self.restart()
+    }
+
+    /// Tear down the WS2812 peripheral, releasing the DMA buffer and peripheral
+    /// lease on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` when hardware teardown cannot confirm that DMA stopped.
+    /// The strip transitions to a non-operational state while retaining its pinned
+    /// DMA buffer and peripheral lease so callers may retry [`Self::close`] later
+    /// or drop the strip (which retains the buffer safely).
+    pub fn close(mut self) -> Result<(), Self> {
+        if self.try_teardown_inner() {
+            Ok(())
+        } else {
+            Err(self)
+        }
+    }
+
+    fn try_teardown_inner(&mut self) -> bool {
+        if matches!(self.state, StripState::Closed) {
+            return true;
+        }
+        self.state = StripState::Faulted;
+        // SAFETY: `self` exclusively owns the leased stream; storage and lease are
+        // released only after `hw_teardown` confirms DMA has stopped.
+        if !unsafe { hw_teardown(self.pin) } {
+            return false;
+        }
+        self.state = StripState::Closed;
+        self.storage.release();
+        release_peripheral_lease(self.leases, self.lease_mask);
+        true
+    }
+
+    /// Borrow host fixture pulses for package-driver characterization.
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    #[must_use]
+    pub fn pulses_for_test(&self) -> &[u16] {
+        self.storage.as_slice().unwrap_or_default()
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+impl<const MAX_PULSES: usize> Drop for Ws2812Strip<MAX_PULSES> {
+    fn drop(&mut self) {
+        if !matches!(self.state, StripState::Closed) && !self.try_teardown_inner() {
+            // Hardware did not confirm DMA shutdown: intentionally retain
+            // `self.storage` (on ARM `DmaHalfWordBuffer` has no `Drop`, so its
+            // pinned firmware allocation is never freed) and keep `self.lease_mask`
+            // claimed so no subsequent strip can alias the stuck peripheral.
+            #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+            host_mock::record_retained_buffer();
+        }
+    }
 }
 
 /// DMA-backed WS2812 pulse buffer with explicit quiesce and teardown ownership.
@@ -387,8 +1003,12 @@ mod tests {
     use core::cell::Cell;
 
     use super::{
-        DMA1_BASE, OutputDrive, OutputPin, PAL_MODE_ALTERNATE_2_MID_SPEED, PAL_OPEN_DRAIN,
-        PinHardware, TIM_CCR1, TIM_CCR2, TIM_CCR4, Ws2812DmaBuffer, encode_byte, output_mode,
+        DMA1_BASE, ONE_PULSE, OutputDrive, OutputPin, PAL_MODE_ALTERNATE_2_MID_SPEED,
+        PAL_OPEN_DRAIN, PinHardware, RESET_PULSE, TIM_CCR1, TIM_CCR2, TIM_CCR4, Ws2812DmaBuffer,
+        Ws2812Error, Ws2812Strip, ZERO_PULSE, encode_byte, host_last_setup, host_quiesce_count,
+        host_restart_count, host_retained_buffer_count, host_setup_count, host_teardown_count,
+        output_mode, reset_host_state, set_host_fail_quiesce, set_host_fail_restart,
+        set_host_fail_setup, set_host_fail_teardown,
     };
 
     #[test]
@@ -553,5 +1173,214 @@ mod tests {
         assert!(!buffer.storage.is_empty());
         assert!(buffer.teardown(|| true));
         assert!(buffer.storage.is_empty());
+    }
+
+    #[test]
+    fn ws2812_strip_enforces_exclusive_pin_and_shared_timer_leasing() {
+        reset_host_state();
+
+        // Rejects invalid pulse counts without consuming a lease.
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::PushPull, 0),
+            Err(Ws2812Error::InvalidPulseCount)
+        );
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::PushPull, 1),
+            Err(Ws2812Error::InvalidPulseCount)
+        );
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::PushPull, 17),
+            Err(Ws2812Error::InvalidPulseCount)
+        );
+        assert_eq!(host_setup_count(), 0);
+
+        let b6 = Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9)
+            .expect("B6 open succeeds");
+        assert_eq!(b6.pin(), OutputPin::B6);
+        assert_eq!(b6.drive(), OutputDrive::OpenDrain);
+        assert_eq!(b6.pulse_count(), 9);
+        assert!(b6.is_operational());
+        assert_eq!(
+            host_last_setup(),
+            Some((OutputPin::B6, OutputDrive::OpenDrain, 9))
+        );
+
+        // Same pin and same TIM4 partner B7 both conflict while B6 is open.
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B7, OutputDrive::PushPull, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+
+        // Disjoint TIM3 pin C9 can open simultaneously, while C6/C7 conflict with C9.
+        let c9 = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
+            .expect("disjoint TIM3 strip opens");
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::C6, OutputDrive::PushPull, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::C7, OutputDrive::PushPull, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+
+        // Dropping releases each timer lease and tears down once.
+        drop(b6);
+        assert_eq!(host_teardown_count(), 1);
+        let b7 = Ws2812Strip::<16>::try_open(OutputPin::B7, OutputDrive::PushPull, 9)
+            .expect("B7 opens after B6 drops");
+        drop(b7);
+        drop(c9);
+        assert_eq!(host_teardown_count(), 3);
+    }
+
+    #[test]
+    fn ws2812_strip_paint_quiesce_and_restart_manage_pulse_buffer_safely() {
+        reset_host_state();
+
+        let mut strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
+            .expect("strip opens");
+        assert_eq!(
+            strip.pulses_for_test(),
+            &[
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                ZERO_PULSE,
+                RESET_PULSE
+            ]
+        );
+
+        strip
+            .paint(|data| {
+                assert_eq!(data.len(), 8);
+                let mut index = 0;
+                encode_byte(data, &mut index, 0xff)
+            })
+            .expect("paint succeeds");
+        assert_eq!(host_quiesce_count(), 1);
+        assert_eq!(host_restart_count(), 1);
+        assert!(strip.is_operational());
+        assert_eq!(
+            strip.pulses_for_test(),
+            &[
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                ONE_PULSE,
+                RESET_PULSE
+            ]
+        );
+
+        // Explicit quiesce/restart pair.
+        strip.quiesce().expect("quiesce succeeds");
+        assert!(strip.is_quiesced());
+        assert!(!strip.is_operational());
+        // Quiescing an already-quiesced strip is idempotent without touching hardware.
+        strip.quiesce().expect("idempotent quiesce");
+        assert_eq!(host_quiesce_count(), 2);
+
+        // Encoding failure leaves the strip quiesced without restarting DMA.
+        assert_eq!(strip.paint(|_| false), Err(Ws2812Error::EncodeFailed));
+        assert!(strip.is_quiesced());
+        assert_eq!(host_restart_count(), 1);
+
+        strip.restart().expect("restart after quiesce succeeds");
+        assert!(strip.is_operational());
+        assert_eq!(host_restart_count(), 2);
+
+        // Hardware quiesce failure faults the strip.
+        set_host_fail_quiesce(true);
+        assert_eq!(strip.paint(|_| true), Err(Ws2812Error::QuiesceFailed));
+        assert!(!strip.is_operational());
+        assert!(!strip.is_quiesced());
+        assert_eq!(strip.restart(), Err(Ws2812Error::NotOperational));
+        assert_eq!(strip.paint(|_| true), Err(Ws2812Error::NotOperational));
+
+        // Explicit close still tears down cleanly and releases the lease.
+        strip.close().expect("close succeeds");
+        assert_eq!(host_teardown_count(), 1);
+    }
+
+    #[test]
+    fn ws2812_strip_failed_setup_rolls_back_and_failed_close_allows_retry() {
+        reset_host_state();
+
+        set_host_fail_setup(true);
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9),
+            Err(Ws2812Error::HardwareSetupFailed)
+        );
+        assert_eq!(host_setup_count(), 1);
+        assert_eq!(host_teardown_count(), 1);
+        assert_eq!(host_retained_buffer_count(), 0);
+
+        // Lease was released by rollback, so opening succeeds once setup works again.
+        set_host_fail_setup(false);
+        let strip = Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9)
+            .expect("open after rollback");
+
+        set_host_fail_teardown(true);
+        let strip = strip.close().expect_err("failed close returns Err(self)");
+        assert!(!strip.is_operational());
+        assert_eq!(strip.pulses_for_test().len(), 9);
+        assert_eq!(host_teardown_count(), 2);
+        // Lease remains held while strip is retained.
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+
+        // Subsequent retry succeeds and releases lease + buffer.
+        set_host_fail_teardown(false);
+        strip.close().expect("retry close succeeds");
+        assert_eq!(host_teardown_count(), 3);
+        assert_eq!(host_retained_buffer_count(), 0);
+        let reopened = Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::OpenDrain, 9)
+            .expect("reopen after retry close");
+        drop(reopened);
+    }
+
+    #[test]
+    fn ws2812_strip_drop_retains_buffer_and_lease_when_teardown_fails() {
+        reset_host_state();
+
+        let strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
+            .expect("strip opens");
+        set_host_fail_teardown(true);
+        drop(strip);
+
+        assert_eq!(host_teardown_count(), 1);
+        assert_eq!(host_retained_buffer_count(), 1);
+        // Lease stays claimed so no new strip can alias the stuck DMA stream.
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+        assert_eq!(
+            Ws2812Strip::<16>::try_open(OutputPin::C6, OutputDrive::PushPull, 9),
+            Err(Ws2812Error::PeripheralBusy)
+        );
+
+        // Restart failure faults strip cleanly too.
+        reset_host_state();
+        let mut strip = Ws2812Strip::<16>::try_open(OutputPin::B6, OutputDrive::PushPull, 9)
+            .expect("strip opens after reset");
+        set_host_fail_restart(true);
+        assert_eq!(strip.paint(|_| true), Err(Ws2812Error::RestartFailed));
+        assert!(!strip.is_operational());
+        drop(strip);
+        assert_eq!(host_retained_buffer_count(), 0);
     }
 }

@@ -259,7 +259,7 @@ impl TestDiagnostics {
 /// Float Out Boy package state.
 #[pin_init::pin_init]
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone, Copy, PartialEq))]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     pub(in crate::package) serialized_config: FloatOutBoyConfigImage,
@@ -363,7 +363,9 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     fn default_test_value() -> Self {
         use pin_init::PtrPinWith;
-        *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
+        *core::pin::Pin::into_inner(
+            Box::pin_with(Self::default_in_place()).expect("infallible initializer"),
+        )
     }
     pub(crate) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
         pin_init::init_pin!(FloatOutBoyPackageState {

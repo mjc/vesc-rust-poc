@@ -4,9 +4,8 @@ use vescpkg_rs::prelude::*;
 
 /// Run a package operation while holding a firmware-owned mutex.
 pub fn with_probe_lock<R>(operation: impl FnOnce() -> R) -> Option<R> {
-    let mutex = FirmwareMutex::new()?;
-    let _guard = mutex.lock();
-    Some(operation())
+    let mutex = FirmwareMutex::try_new(())?;
+    Some(mutex.with_lock(|()| operation()))
 }
 
 /// Run a package operation after a bounded firmware-semaphore wait.

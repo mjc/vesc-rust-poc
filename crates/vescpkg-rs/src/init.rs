@@ -13,11 +13,6 @@ fn state_allocation_size<T>() -> Option<usize> {
         .checked_add(core::mem::align_of::<T>() - 1)
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
-fn state_allocation_size<T>() -> Option<usize> {
-    crate::runtime::firmware_runtime_allocation_size::<T>()
-}
-
 #[cfg(test)]
 fn align_state_pointer<T>(
     allocation: core::ptr::NonNull<core::ffi::c_void>,
@@ -31,29 +26,10 @@ fn align_state_pointer<T>(
     unsafe { core::ptr::NonNull::new_unchecked(aligned) }
 }
 
-#[cfg(all(not(test), target_arch = "arm"))]
-fn align_state_pointer<T>(
-    allocation: core::ptr::NonNull<core::ffi::c_void>,
-) -> core::ptr::NonNull<T> {
-    // SAFETY: startup passes the allocation sized by `state_allocation_size::<T>`.
-    unsafe { crate::runtime::firmware_runtime_state_pointer(allocation) }
-}
-
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 unsafe fn destroy_owned_package_state<T>(state: core::ptr::NonNull<T>) {
-    #[cfg(all(not(test), target_arch = "arm"))]
-    {
-        // SAFETY: the caller exclusively owns the initialized state.
-        unsafe { state.as_ptr().drop_in_place() };
-        // VESC cannot unregister LispBM extensions or quiesce callbacks that
-        // already loaded this ARG. Keep the allocation as a STOPPED admission
-        // tombstone; late callbacks inspect it without touching dropped `T`.
-    }
-    #[cfg(not(target_arch = "arm"))]
-    {
-        // SAFETY: host startup allocated this state with `Box::into_raw`.
-        drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(state.as_ptr()) });
-    }
+    // SAFETY: host startup allocated this state with `Box::into_raw`.
+    drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(state.as_ptr()) });
 }
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -103,30 +79,48 @@ unsafe fn quiesce_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
 unsafe extern "C" fn stop_owned_package_state<T: crate::PackageRuntimeState>(
     arg: *mut core::ffi::c_void,
 ) {
-    let Some(mut state) = core::ptr::NonNull::new(arg.cast::<T>()) else {
-        return;
-    };
     #[cfg(not(target_arch = "arm"))]
-    let runtime = T::runtime_store();
-    #[cfg(not(target_arch = "arm"))]
-    if !runtime.begin_stop(state) {
-        return;
+    {
+        let Some(mut state) = core::ptr::NonNull::new(arg.cast::<T>()) else {
+            return;
+        };
+        let runtime = T::runtime_store();
+        if !runtime.begin_stop(state) {
+            return;
+        }
+        // SAFETY: begin-stop admission exclusively owns this live state.
+        unsafe { quiesce_package_callbacks_and_threads(state) };
+        runtime.finish_stop(state);
+        // SAFETY: stop owns the live state exclusively after callback and thread draining.
+        let disposition = unsafe { state.as_mut() }.stop();
+        if matches!(disposition, crate::PackageStopDisposition::Drop) {
+            // SAFETY: stop owns the state exclusively and reported it safe to destroy.
+            unsafe { destroy_owned_package_state(state) };
+        }
     }
     #[cfg(target_arch = "arm")]
-    if !crate::PackageStateStore::<T>::begin_stop(state) {
-        return;
-    }
-    // SAFETY: begin-stop admission exclusively owns this live state.
-    unsafe { quiesce_package_callbacks_and_threads(state) };
-    #[cfg(not(target_arch = "arm"))]
-    runtime.finish_stop(state);
-    #[cfg(target_arch = "arm")]
-    crate::PackageStateStore::<T>::finish_stop(state);
-    // SAFETY: stop owns the live state exclusively after callback and thread draining.
-    let disposition = unsafe { state.as_mut() }.stop();
-    if matches!(disposition, crate::PackageStopDisposition::Drop) {
-        // SAFETY: stop owns the state exclusively and reported it safe to destroy.
-        unsafe { destroy_owned_package_state(state) };
+    {
+        let Some(handle) = core::ptr::NonNull::new(arg.cast::<T>()) else {
+            return;
+        };
+        if !crate::PackageStateStore::<T>::begin_stop(handle) {
+            return;
+        }
+        // SAFETY: begin-stop admission exclusively owns this live runtime handle.
+        unsafe { quiesce_package_callbacks_and_threads(handle) };
+        let Some(mut payload) = crate::PackageStateStore::<T>::finish_stop_and_take_payload(handle)
+        else {
+            return;
+        };
+        // SAFETY: stop drained every active guard and took exclusive ownership
+        // of the heap-allocated payload (`T`, reply buffer, thread group, locks).
+        let disposition = unsafe { payload.as_mut().state_mut() }.stop();
+        if matches!(disposition, crate::PackageStopDisposition::Drop) {
+            // SAFETY: stop owns `payload` exclusively and reported it safe to
+            // drop and free back to the VESC heap, leaving only the tiny
+            // `STOPPED` admission header as a reload tombstone.
+            unsafe { crate::runtime::drop_and_free_firmware_payload(payload) };
+        }
     }
 }
 
@@ -383,28 +377,9 @@ impl<'info> PackageStart<'info> {
         &mut self,
         state_value: T,
     ) -> Result<(), PackageStartError> {
-        self.install_runtime_state_using(
-            |state| {
-                state.write(state_value);
-            },
-            |state, allocation| {
-                #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-                {
-                    // SAFETY: this allocation owns `state` until package stop.
-                    unsafe { T::runtime_store().install_owned(state, allocation) }
-                }
-                #[cfg(target_arch = "arm")]
-                {
-                    // SAFETY: this allocation owns `state` until package stop.
-                    unsafe { crate::PackageStateStore::<T>::install_owned(state, allocation) }
-                }
-                #[cfg(not(any(test, feature = "test-support", target_arch = "arm")))]
-                {
-                    let _ = (state, allocation);
-                    false
-                }
-            },
-        )
+        self.install_runtime_state_using(|state| {
+            state.write(state_value);
+        })
     }
 
     /// Allocate and initialize package state directly in its final storage.
@@ -422,35 +397,16 @@ impl<'info> PackageStart<'info> {
         T: crate::PackageRuntimeState + Unpin,
         I: pin_init::Init<T, core::convert::Infallible>,
     {
-        self.install_runtime_state_using(
-            |state| {
-                // SAFETY: both allocation paths keep this slot stable until
-                // initialization completes, and `T: Unpin` ends the temporary
-                // pin before the state is exposed through the runtime store.
-                let state = unsafe { pin_init::PinUninit::new(state) };
-                let Ok(ready) = state.init(init) else {
-                    unreachable!("infallible initializer failed")
-                };
-                let _ = core::pin::Pin::into_inner(ready.into_inner());
-            },
-            |state, allocation| {
-                #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-                {
-                    // SAFETY: this allocation owns `state` until package stop.
-                    unsafe { T::runtime_store().install_owned(state, allocation) }
-                }
-                #[cfg(target_arch = "arm")]
-                {
-                    // SAFETY: this allocation owns `state` until package stop.
-                    unsafe { crate::PackageStateStore::<T>::install_owned(state, allocation) }
-                }
-                #[cfg(not(any(test, feature = "test-support", target_arch = "arm")))]
-                {
-                    let _ = (state, allocation);
-                    false
-                }
-            },
-        )
+        self.install_runtime_state_using(|state| {
+            // SAFETY: both allocation paths keep this slot stable until
+            // initialization completes, and `T: Unpin` ends the temporary
+            // pin before the state is exposed through the runtime store.
+            let state = unsafe { pin_init::PinUninit::new(state) };
+            let Ok(ready) = state.init(init) else {
+                unreachable!("infallible initializer failed")
+            };
+            let _ = core::pin::Pin::into_inner(ready.into_inner());
+        })
     }
 
     /// Allocate loader-owned package state, publish it, then initialize it in place.
@@ -471,7 +427,6 @@ impl<'info> PackageStart<'info> {
     fn install_runtime_state_using<T: crate::PackageRuntimeState>(
         &mut self,
         initialize: impl FnOnce(&mut core::mem::MaybeUninit<T>),
-        install: impl FnOnce(&mut T, core::ptr::NonNull<core::ffi::c_void>) -> bool,
     ) -> Result<(), PackageStartError> {
         let info = self
             .raw_info_mut()
@@ -484,31 +439,27 @@ impl<'info> PackageStart<'info> {
 
         #[cfg(not(any(test, feature = "test-support", target_arch = "arm")))]
         {
-            let _ = (initialize, install);
+            let _ = initialize;
             Err(PackageStartError::LoaderUnavailable)
         }
 
-        #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
+        #[cfg(target_arch = "arm")]
         {
-            #[cfg(target_arch = "arm")]
-            let (mut state_ptr, allocation) = {
-                let bytes =
-                    state_allocation_size::<T>().ok_or(PackageStartError::AllocationFailed)?;
-                // SAFETY: `VESC_IF` is live during package startup; `vesc_malloc`
-                // returns null or an owned block of `bytes` bytes.
-                let allocation = core::ptr::NonNull::new(unsafe { crate::ffi::vesc_malloc(bytes) })
-                    .ok_or(PackageStartError::AllocationFailed)?;
-                let state = align_state_pointer::<T>(allocation);
-                // SAFETY: the aligned allocation has space for one uninitialized `T`.
-                let slot = unsafe { state.cast::<core::mem::MaybeUninit<T>>().as_mut() };
-                initialize(slot);
-                (state, allocation)
-            };
-            #[cfg(target_arch = "arm")]
-            // SAFETY: the state was initialized immediately above and is exclusively owned.
-            let state = unsafe { state_ptr.as_mut() };
+            let handle = crate::runtime::allocate_and_install_firmware_runtime::<T>(initialize)
+                .ok_or(PackageStartError::AllocationFailed)?;
+            info.arg = handle.as_ptr().cast();
+            info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
+                info,
+                stop_owned_package_state::<T>,
+            ));
+            let callback_recorder = CallbackRecorder::new(handle);
+            self.state_type = Some(TypeId::of::<T>());
+            self.callback_recorder = Some(callback_recorder);
+            Ok(())
+        }
 
-            #[cfg(not(target_arch = "arm"))]
+        #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+        {
             let mut owned_state = {
                 // A user-provided in-place initializer may panic after initializing
                 // pinned fields. Leak the allocation during unwinding so their drop
@@ -522,30 +473,18 @@ impl<'info> PackageStart<'info> {
                 // SAFETY: every internal initializer writes one complete `T`.
                 unsafe { state.assume_init() }
             };
-            #[cfg(not(target_arch = "arm"))]
             let state = owned_state.as_mut();
-            #[cfg(not(target_arch = "arm"))]
-            let allocation = core::ptr::NonNull::from(&mut *state).cast();
-
-            let state_ptr = core::ptr::from_mut(state);
-            if !install(state, allocation) {
-                #[cfg(target_arch = "arm")]
-                {
-                    // SAFETY: installation failed before publishing the initialized state.
-                    unsafe { state_ptr.drop_in_place() };
-                    // SAFETY: `allocation` was returned by `vesc_malloc` above
-                    // and was not published to any firmware callback.
-                    unsafe { crate::ffi::vesc_free(allocation.as_ptr()) };
-                }
+            // SAFETY: this allocation owns `state` until package stop.
+            if !unsafe { T::runtime_store().install_owned(state) } {
                 return Err(PackageStartError::StateAlreadyInstalled);
             }
-            info.arg = state_ptr.cast();
+            let handle = core::ptr::NonNull::from(&mut *state);
+            info.arg = handle.as_ptr().cast();
             info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
                 info,
                 stop_owned_package_state::<T>,
             ));
-            let callback_recorder = CallbackRecorder::new(core::ptr::NonNull::from(&mut *state));
-            #[cfg(not(target_arch = "arm"))]
+            let callback_recorder = CallbackRecorder::new(handle);
             let _ = crate::rust_alloc::boxed::Box::into_raw(owned_state);
             self.state_type = Some(TypeId::of::<T>());
             self.callback_recorder = Some(callback_recorder);
@@ -1608,6 +1547,10 @@ mod tests {
     #[test]
     fn runtime_install_failure_drops_state_before_publishing_loader_metadata() {
         FAILED_STATE_DROPS.store(0, Ordering::Relaxed);
+        let mut existing = core::mem::ManuallyDrop::new(FailedState);
+        // SAFETY: `existing` stays live until `FAILED_STATE.clear()` below.
+        assert!(unsafe { FAILED_STATE.install(&mut existing) });
+
         let mut info = ffi::LibInfo {
             stop_fun: None,
             arg: core::ptr::null_mut(),
@@ -1615,17 +1558,14 @@ mod tests {
         };
         let mut start = super::PackageStart::from_lib_info(&mut info);
 
-        let result = start.install_runtime_state_using(
-            |state| {
-                state.write(FailedState);
-            },
-            |_, _| false,
-        );
+        let result = start.install_runtime_state(FailedState);
 
         assert_eq!(result, Err(PackageStartError::StateAlreadyInstalled));
         assert_eq!(FAILED_STATE_DROPS.load(Ordering::Relaxed), 1);
         assert!(info.arg.is_null());
         assert!(info.stop_fun.is_none());
+
+        FAILED_STATE.clear();
         assert!(!FAILED_STATE.is_installed());
     }
 

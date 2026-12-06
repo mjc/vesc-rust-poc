@@ -67,11 +67,29 @@ pub(crate) struct AppDataReplyBuffer {
 }
 
 impl AppDataReplyBuffer {
+    #[cfg(not(target_arch = "arm"))]
     #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
             bytes: [0; MAX_APP_DATA_PAYLOAD_LEN],
             len: None,
+        }
+    }
+
+    /// Initialize an `AppDataReplyBuffer` directly in heap storage without
+    /// staging 511 zero bytes on the package loader's stack.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must point to valid, aligned, writable storage for one
+    /// `AppDataReplyBuffer`.
+    #[cfg(any(test, target_arch = "arm"))]
+    pub(crate) unsafe fn init_in_place(slot: *mut Self) {
+        // SAFETY: the caller guarantees `slot` points to valid, aligned,
+        // writable storage for `AppDataReplyBuffer`.
+        unsafe {
+            (&raw mut (*slot).bytes).write_bytes(0, 1);
+            (&raw mut (*slot).len).write(None);
         }
     }
 
@@ -354,7 +372,7 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
     pub fn firmware(&self) -> crate::Firmware {
         #[cfg(target_arch = "arm")]
         {
-            crate::Firmware::from_gpio_leases(self.state.gpio_leases())
+            crate::Firmware::from_gpio_leases(Some(self.state.gpio_leases()))
         }
         #[cfg(not(target_arch = "arm"))]
         {
@@ -398,7 +416,7 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
     ) -> R {
         #[cfg(all(not(test), target_arch = "arm"))]
         {
-            FirmwareEffects::with_gpio_leases(self.state.gpio_leases(), operation)
+            FirmwareEffects::with_gpio_leases(Some(self.state.gpio_leases()), operation)
         }
         #[cfg(not(all(not(test), target_arch = "arm")))]
         {

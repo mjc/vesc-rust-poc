@@ -779,3 +779,44 @@ fn detach(start: &mut vescpkg_rs::PackageStart<'_>) {
     let _ = start.app_data_callback();
 }
 ```
+
+`FirmwareMutex<T>` and `FirmwareSemaphore` are `Send + Sync` when `T: Send`, while `!Send` values remain rejected and locked borrows cannot escape `with_lock`:
+
+```rust
+use vescpkg_rs::{FirmwareMutex, FirmwareSemaphore};
+
+fn requires_send_sync<T: Send + Sync>() {}
+
+requires_send_sync::<FirmwareMutex<u32>>();
+requires_send_sync::<FirmwareSemaphore>();
+```
+
+```compile_fail
+use std::rc::Rc;
+use vescpkg_rs::FirmwareMutex;
+
+fn requires_send<T: Send>() {}
+
+requires_send::<FirmwareMutex<Rc<u32>>>();
+```
+
+```compile_fail
+use std::rc::Rc;
+use vescpkg_rs::FirmwareMutex;
+
+fn requires_sync<T: Sync>() {}
+
+requires_sync::<FirmwareMutex<Rc<u32>>>();
+```
+
+```compile_fail
+use vescpkg_rs::FirmwareMutex;
+
+fn escape_inner<'a>(mutex: &'a FirmwareMutex<u32>) -> &'a mut u32 {
+    mutex.with_lock(|value| value)
+}
+```
+
+```compile_fail
+use vescpkg_rs::FirmwareMutexGuard;
+```

@@ -539,15 +539,10 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
                 let trail_log_snapshot = state.take_trail_firmware_log_due(system_time_ticks);
                 (backup_due, refresh_motor_config, trail_log_snapshot)
             });
-            if finish.is_none()
-                && let Some(tick) = led_tick.take()
-            {
-                // Stop changes the runtime phase before joining this thread, so
-                // the completion lock can fail during a normal package shutdown.
-                // Tear down the detached DMA owner before dropping it, and leak
-                // only when hardware refuses teardown.
-                tick.teardown_or_retain_dma_owner();
-            }
+            // If shutdown prevented returning `led_tick` to shared state, dropping
+            // `led_tick` tears down its `Ws2812Strip` via RAII and automatically
+            // retains the pinned DMA buffer and peripheral lease if teardown fails.
+            drop(led_tick);
             let (backup_due, mut refresh_motor_config, trail_log_snapshot) =
                 finish.unwrap_or((false, false, None));
             if let Some(snapshot) = trail_log_snapshot {
