@@ -266,7 +266,9 @@ pub struct FloatOutBoyPackageState {
     deferred_config_persistence: DeferredConfigPersistence,
     trail_config: crate::trail::TrailConfigV1,
     trail_active_config: crate::trail::TrailConfigV1,
+    trail_config_revision: u32,
     trail_config_persistence: DeferredTrailConfigPersistence,
+    trail_config_persist_retry: crate::package::state::trail_config::TrailPersistRetry,
     trail_observer: crate::trail::LongitudinalLoadObserver,
     trail_observer_output: crate::trail::ObserverOutput,
     trail_setpoint: crate::trail::TrailLoadSetpointState,
@@ -370,7 +372,10 @@ impl FloatOutBoyPackageState {
             deferred_config_persistence: DeferredConfigPersistence::default(),
             trail_config: crate::trail::TrailConfigV1::default(),
             trail_active_config: crate::trail::TrailConfigV1::default(),
+            trail_config_revision: 0,
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
+            trail_config_persist_retry:
+                crate::package::state::trail_config::TrailPersistRetry::default(),
             trail_observer: crate::trail::LongitudinalLoadObserver::new(),
             trail_observer_output: crate::trail::ObserverOutput::default(),
             trail_setpoint: crate::trail::TrailLoadSetpointState::new(),
@@ -1180,7 +1185,7 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
         self.deferred_config_persistence.retry_failed();
-        self.trail_config_persistence.retry_failed();
+        self.retry_failed_trail_config_persistence();
         self.disengage_ticks.restart(now);
         self.refresh_idle_epoch(now);
     }

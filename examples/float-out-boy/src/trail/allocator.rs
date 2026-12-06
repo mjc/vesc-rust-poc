@@ -394,21 +394,19 @@ impl TrailCurrentAllocator {
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, mut input: AllocatorInput) -> AllocatorOutput {
+        let r_pack = if input.hw.r_pack_ohm.is_finite() && input.hw.r_pack_ohm > 0.01 {
+            input.hw.r_pack_ohm
+        } else {
+            config.r_pack_default_ohm
+        };
+        let local_voc = self.voc_estimator.update(
+            input.dt_s,
+            input.hw.v_bus_v,
+            input.hw.i_batt_unfiltered_a,
+            r_pack,
+        );
         if !input.hw.v_oc_est_v.is_finite() || input.hw.v_oc_est_v <= 1.0 {
-            let r_pack = if input.hw.r_pack_ohm.is_finite() && input.hw.r_pack_ohm > 0.01 {
-                input.hw.r_pack_ohm
-            } else {
-                config.r_pack_default_ohm
-            };
-            input.hw.v_oc_est_v = self
-                .voc_estimator
-                .update(
-                    input.dt_s,
-                    input.hw.v_bus_v,
-                    input.hw.i_batt_unfiltered_a,
-                    r_pack,
-                )
-                .unwrap_or(0.0);
+            input.hw.v_oc_est_v = local_voc.unwrap_or(0.0);
         }
         let bounds =
             precompute_motor_bounds(config, &input.hw, input.observer.v_board_m_s, input.mode);
@@ -581,23 +579,13 @@ impl TrailCurrentAllocator {
             (0.0, 0.0)
         };
 
-        // Remaining advisory FF room bounded by both granted core feedback and filtered core EMA.
-        let rem_pos = (i_max_ff - i_fb_granted_motor)
-            .min(i_max_ff - ema_fb)
-            .max(0.0);
-        let rem_neg = (i_min_ff - i_fb_granted_motor)
-            .max(i_min_ff - ema_fb)
-            .min(0.0);
-        let load_fit = clamp_finite(load_scaled, rem_neg, rem_pos);
-        let rem_pos_after_load = (i_max_ff - (i_fb_granted_motor + load_fit))
-            .min(i_max_ff - (ema_fb + load_fit))
-            .max(0.0);
-        let rem_neg_after_load = (i_min_ff - (i_fb_granted_motor + load_fit))
-            .max(i_min_ff - (ema_fb + load_fit))
-            .min(0.0);
-        let hit_fit = clamp_finite(hit_scaled, rem_neg_after_load, rem_pos_after_load);
-        let ff_fit = load_fit + hit_fit;
-
+        let ff_fit = fit_feedforward_budget(
+            (load_scaled, hit_scaled),
+            i_fb_granted_motor,
+            ema_fb,
+            i_min_ff,
+            i_max_ff,
+        );
         let ff_invalidated = !ff_clear
             || !input.dt_s.is_finite()
             || input.dt_s <= 0.0
@@ -605,10 +593,10 @@ impl TrailCurrentAllocator {
             || input.bounds.h_temp <= 0.0;
         let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
             || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
-        let stale_regen_blocked = self.prev_ff_motor_a * elec_dir_sign < 0.0
-            && (input.bounds.h_regen <= 0.0 || input.bounds.h_batt_regen <= 0.0);
+        let stale_dir_blocked =
+            ff_direction_blocked(&input.bounds, self.prev_ff_motor_a, elec_dir_sign);
 
-        let ff_granted = if ff_invalidated || stale_opposes || stale_regen_blocked {
+        let ff_granted = if ff_invalidated || stale_opposes || stale_dir_blocked {
             self.prev_ff_motor_a = 0.0;
             0.0
         } else {
@@ -621,17 +609,59 @@ impl TrailCurrentAllocator {
             };
             let ema_rem_pos = (i_max_ff - ema_fb).max(0.0);
             let ema_rem_neg = (i_min_ff - ema_fb).min(0.0);
-            let clamped = clamp_finite(slewed, ema_rem_neg, ema_rem_pos);
+            let core_rem_pos = (i_max_ff - i_fb_granted_motor).max(0.0);
+            let core_rem_neg = (i_min_ff - i_fb_granted_motor).min(0.0);
+            let clamped = clamp_finite(
+                slewed,
+                ema_rem_neg.max(core_rem_neg),
+                ema_rem_pos.min(core_rem_pos),
+            );
             let emitted_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * clamped < 0.0)
                 || (ema_fb != 0.0 && ema_fb * clamped < 0.0)
-                || (clamped * elec_dir_sign < 0.0
-                    && (input.bounds.h_regen <= 0.0 || input.bounds.h_batt_regen <= 0.0));
+                || ff_direction_blocked(&input.bounds, clamped, elec_dir_sign);
             let emitted = if emitted_opposes { 0.0 } else { clamped };
             self.prev_ff_motor_a = emitted;
             emitted
         };
 
         (ff_granted, h_motor, h_batt)
+    }
+}
+
+#[inline]
+fn fit_feedforward_budget(
+    (load_scaled, hit_scaled): (f32, f32),
+    i_fb_granted_motor: f32,
+    ema_fb: f32,
+    i_min_ff: f32,
+    i_max_ff: f32,
+) -> f32 {
+    let rem_pos = (i_max_ff - i_fb_granted_motor)
+        .min(i_max_ff - ema_fb)
+        .max(0.0);
+    let rem_neg = (i_min_ff - i_fb_granted_motor)
+        .max(i_min_ff - ema_fb)
+        .min(0.0);
+    let load_fit = clamp_finite(load_scaled, rem_neg, rem_pos);
+    let rem_pos_after_load = (i_max_ff - (i_fb_granted_motor + load_fit))
+        .min(i_max_ff - (ema_fb + load_fit))
+        .max(0.0);
+    let rem_neg_after_load = (i_min_ff - (i_fb_granted_motor + load_fit))
+        .max(i_min_ff - (ema_fb + load_fit))
+        .min(0.0);
+    let hit_fit = clamp_finite(hit_scaled, rem_neg_after_load, rem_pos_after_load);
+    load_fit + hit_fit
+}
+
+#[inline]
+fn ff_direction_blocked(bounds: &PrecomputedMotorBounds, ff_a: f32, elec_dir_sign: f32) -> bool {
+    if ff_a == 0.0 {
+        return false;
+    }
+    if ff_a * elec_dir_sign < 0.0 {
+        bounds.h_regen <= 0.0 || bounds.h_batt_regen <= 0.0
+    } else {
+        bounds.h_batt_drive <= 0.0
     }
 }
 
@@ -779,15 +809,17 @@ fn compute_signed_motor_bounds(
     } else {
         0.0
     };
-    let t_fet_accel = thermal_scale(
+    let t_fet_accel = accel_thermal_scale(
         hw.mosfet_temp_c,
-        hw.mosfet_temp_start_c + accel_dec * (25.0 - hw.mosfet_temp_start_c),
-        hw.mosfet_temp_end_c + accel_dec * (25.0 - hw.mosfet_temp_end_c),
+        hw.mosfet_temp_start_c,
+        hw.mosfet_temp_end_c,
+        accel_dec,
     );
-    let t_mot_accel = thermal_scale(
+    let t_mot_accel = accel_thermal_scale(
         hw.motor_temp_c,
-        hw.motor_temp_start_c + accel_dec * (25.0 - hw.motor_temp_start_c),
-        hw.motor_temp_end_c + accel_dec * (25.0 - hw.motor_temp_end_c),
+        hw.motor_temp_start_c,
+        hw.motor_temp_end_c,
+        accel_dec,
     );
     let l_max_th = l_max
         .min(maxc)
@@ -806,13 +838,19 @@ fn compute_signed_motor_bounds(
     let (i_motor_batt_drive, i_motor_batt_regen) =
         compute_batt_to_motor_caps(hw, mode, v_bus, i_batt_drive_allow, i_batt_regen_allow);
 
-    // Blend requested motor envelope near standstill BEFORE intersecting enforceable limits,
-    // so symmetric pushoff cannot reopen an enforceable zero-charge bound.
-    let fwd_blend = smooth_alpha_window(
+    // Blend requested motor envelope near electrical + board standstill BEFORE intersecting
+    // enforceable limits so gyro-canceled rock cases with real wheel spin keep `l_min_th`.
+    let elec_blend = if hw.omega_e_rad_s.is_finite() {
+        smooth_alpha_window(hw.omega_e_rad_s.abs(), 1.0, 3.0)
+    } else {
+        1.0
+    };
+    let v_blend = smooth_alpha_window(
         v_board_m_s.abs(),
         0.5 * STANDSTILL_SPEED_MIN_M_S,
         1.5 * STANDSTILL_SPEED_MIN_M_S,
     );
+    let fwd_blend = v_blend.max(elec_blend);
     let req_brake_mag = l_max_th + fwd_blend * (l_min_th - l_max_th);
     let drive_core_cap = l_max_th.min(i_motor_batt_drive).min(mode_cap);
     let brake_core_cap = req_brake_mag.min(i_motor_batt_regen).min(mode_cap);
@@ -925,6 +963,18 @@ fn compute_batt_to_motor_caps(
     let motor_regen = motor_regen_blended.min(i_brake_discharge_cap);
 
     (motor_drive, motor_regen)
+}
+
+fn accel_thermal_scale(temp_c: f32, start_c: f32, end_c: f32, accel_dec: f32) -> f32 {
+    if !temp_c.is_finite() || !start_c.is_finite() || !end_c.is_finite() || end_c <= start_c {
+        return 1.0;
+    }
+    let adj_start = start_c + accel_dec * (25.0 - start_c);
+    let adj_end = end_c + accel_dec * (25.0 - end_c);
+    if adj_end <= adj_start {
+        return if temp_c >= adj_end { 0.0 } else { 1.0 };
+    }
+    thermal_scale(temp_c, adj_start, adj_end)
 }
 
 #[cfg(test)]
@@ -1556,5 +1606,201 @@ mod tests {
         );
         assert_f32_eq!(ff_cross.i_ff_granted_a, 0.0);
         assert_f32_eq!(ff_cross.h_batt, 0.0);
+    }
+
+    #[test]
+    fn allocator_voc_override_and_drive_headroom() {
+        let cfg = TrailConfigV1 {
+            ff_load_gain: 0.5,
+            ff_hit_gain: 0.0,
+            ff_slew_a_per_s: 250.0,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        let mut alloc = TrailCurrentAllocator::new();
+        let out1 = alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.02,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: -10.0,
+                observer: running_observer(4.0, -2.0, 0.0),
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput {
+                    v_bus_v: 72.0,
+                    v_oc_est_v: 0.0,
+                    v_hv_start_v: 84.0,
+                    ..HardwareHeadroomInput::default()
+                },
+            },
+        );
+        assert!(out1.h_regen > 0.0);
+        for _ in 0..50 {
+            let _ = alloc.step(
+                &cfg,
+                AllocatorInput {
+                    dt_s: 0.02,
+                    mode: FloatOutBoyMode::Normal,
+                    darkride: FloatOutBoyDarkRideState::Upright,
+                    ff_permitted: FeedforwardPermission::Allowed,
+                    i_fb_req_a: -10.0,
+                    observer: running_observer(4.0, -2.0, 0.0),
+                    k_a_m_s2_per_a: 0.1,
+                    ff_derate: 0.0,
+                    hw: HardwareHeadroomInput {
+                        v_bus_v: 85.0,
+                        v_oc_est_v: 72.0,
+                        v_hv_start_v: 84.0,
+                        ..HardwareHeadroomInput::default()
+                    },
+                },
+            );
+        }
+        let fallback = alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.02,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: -10.0,
+                observer: running_observer(4.0, -2.0, 0.0),
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput {
+                    v_bus_v: 85.0,
+                    v_oc_est_v: 0.0,
+                    v_hv_start_v: 84.0,
+                    ..HardwareHeadroomInput::default()
+                },
+            },
+        );
+        assert_f32_eq!(fallback.h_regen, 0.0);
+    }
+
+    #[test]
+    fn allocator_clears_drive_ff_on_zero_headroom() {
+        let cfg = TrailConfigV1 {
+            ff_load_gain: 0.5,
+            ff_hit_gain: 0.0,
+            ff_slew_a_per_s: 250.0,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        let mut drive_alloc = TrailCurrentAllocator::new();
+        let granted = drive_alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.1,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: 5.0,
+                observer: running_observer(4.0, 1.0, 0.0),
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput {
+                    i_batt_unfiltered_a: 5.0,
+                    battery_drive_max_a: 45.0,
+                    omega_e_rad_s: 60.0,
+                    ..HardwareHeadroomInput::default()
+                },
+            },
+        );
+        assert!(granted.i_ff_granted_a > 0.0);
+        let depleted = drive_alloc.step(
+            &cfg,
+            AllocatorInput {
+                dt_s: 0.002,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: 5.0,
+                observer: running_observer(4.0, 1.0, 0.0),
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                hw: HardwareHeadroomInput {
+                    i_batt_unfiltered_a: 45.0,
+                    battery_drive_max_a: 45.0,
+                    omega_e_rad_s: 60.0,
+                    ..HardwareHeadroomInput::default()
+                },
+            },
+        );
+        assert_f32_eq!(depleted.i_ff_granted_a, 0.0);
+    }
+
+    #[test]
+    fn allocator_post_slew_core_bound_accel_dec_one_and_rock_spin() {
+        let cfg = TrailConfigV1 {
+            ff_load_gain: 0.5,
+            ff_hit_gain: 0.0,
+            ff_slew_a_per_s: 250.0,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        let mut slew_alloc = TrailCurrentAllocator::new();
+        slew_alloc.prev_ff_motor_a = 5.0;
+        let bounded = slew_alloc.step_with_bounds(
+            &cfg,
+            &BoundedAllocatorInput {
+                dt_s: 0.002,
+                mode: FloatOutBoyMode::Normal,
+                darkride: FloatOutBoyDarkRideState::Upright,
+                ff_permitted: FeedforwardPermission::Allowed,
+                i_fb_req_a: 9.0,
+                observer_valid: true,
+                v_board_m_s: 4.0,
+                r_slow_m_s2: 0.2,
+                r_transient_m_s2: 0.0,
+                s_v: 1.0,
+                confidence: 1.0,
+                k_a_m_s2_per_a: 0.1,
+                ff_derate: 0.0,
+                bounds: PrecomputedMotorBounds {
+                    forward_electrical_polarity: true,
+                    i_min_motor_a: -10.0,
+                    i_max_motor_a: 10.0,
+                    i_min_ff_a: -10.0,
+                    i_max_ff_a: 10.0,
+                    h_temp: 1.0,
+                    h_regen: 1.0,
+                    h_duty: 1.0,
+                    h_batt_drive: 1.0,
+                    h_batt_regen: 1.0,
+                },
+            },
+        );
+        assert!(bounded.i_fb_granted_motor_a + bounded.i_ff_granted_a <= 10.0001);
+
+        let dec1 = precompute_motor_bounds(
+            &TrailConfigV1::DEFAULT,
+            &HardwareHeadroomInput {
+                mosfet_temp_c: 80.0,
+                mosfet_temp_start_c: 85.0,
+                mosfet_temp_end_c: 100.0,
+                temp_accel_dec: 1.0,
+                ..HardwareHeadroomInput::default()
+            },
+            4.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(dec1.i_max_motor_a, 0.0);
+
+        let rock_spin = precompute_motor_bounds(
+            &TrailConfigV1::DEFAULT,
+            &HardwareHeadroomInput {
+                omega_e_rad_s: 22.5,
+                motor_current_max_a: 60.0,
+                motor_current_min_a: 25.0,
+                ..HardwareHeadroomInput::default()
+            },
+            0.0,
+            FloatOutBoyMode::Normal,
+        );
+        assert_f32_eq!(rock_spin.i_min_motor_a, -25.0);
     }
 }

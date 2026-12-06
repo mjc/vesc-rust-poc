@@ -234,7 +234,10 @@ fn handle_set_trail_config_packet(
     if should_store {
         let stored = context
             .with_effects(|effects| super::state::store_companion_trail_config(effects, &active));
-        context.with_state(|state| state.finish_trail_config_persistence(&active, stored));
+        let finished_at = now();
+        context.with_state(|state| {
+            state.finish_trail_config_persistence(&active, stored, finished_at);
+        });
         status = if stored {
             crate::trail::TrailConfigAckStatus::AppliedAndPersisted
         } else {

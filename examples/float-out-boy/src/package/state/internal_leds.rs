@@ -124,9 +124,9 @@ impl FloatOutBoyPackageState {
     ) -> bool {
         self.internal_led_tick.is_none()
             && !self.internal_led_refresh_pending
-            && self
-                .internal_leds_ref()
-                .is_some_and(|runtime| runtime.hardware == hardware)
+            && self.internal_leds_ref().is_some_and(|runtime| {
+                runtime.driver.is_operational() && runtime.hardware == hardware
+            })
     }
 
     pub(super) fn request_internal_led_refresh(&mut self) {
@@ -274,6 +274,7 @@ impl FloatOutBoyPackageState {
             && let Some(runtime) = self.internal_leds_mut()
         {
             runtime.config = config;
+            runtime.renderer.sync_bar_configs(&config);
         }
         self.internal_led_refresh_pending |= tick.retry_refresh;
         if tick.retry_refresh
@@ -298,6 +299,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn update_internal_led_config(&mut self, config: FloatOutBoyLedsConfig) {
         if let Some(runtime) = self.internal_leds_mut() {
             runtime.config = config;
+            runtime.renderer.sync_bar_configs(&config);
         } else if self.internal_led_tick.is_some() {
             self.internal_led_config_pending = Some(config);
         }

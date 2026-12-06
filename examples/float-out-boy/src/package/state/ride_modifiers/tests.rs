@@ -1074,8 +1074,9 @@ fn brake_tilt_release_rate_uses_atr_off_speed_limit() {
         );
     }
     assert!(
-        state.brake.value() >= AngleDegrees::from_degrees(0.9),
-        "brake released too fast using on_speed_limit: {:?}",
+        state.brake.value() >= AngleDegrees::from_degrees(0.9)
+            && state.brake.value() < AngleDegrees::from_degrees(3.0),
+        "expected partial brake release using off_speed_limit (< 3.0 deg and >= 0.9 deg): {:?}",
         state.brake.value()
     );
 }

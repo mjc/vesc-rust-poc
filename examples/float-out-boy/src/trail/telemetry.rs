@@ -11,9 +11,10 @@ use crate::trail::{
 };
 use vesc_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CURVATURE_VALID, TRAIL_EXP_IMU_VALID,
-    TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID, TRAIL_GATE_MODE_ELIGIBLE,
-    TRAIL_GATE_MODE_ENABLED, TRAIL_GATE_NOT_REVERSE_STOP, TRAIL_GATE_OBSERVER_VALID,
-    TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT, TRAIL_GATE_RUNNING, TRAIL_GATE_SHADOW_ENABLED,
+    TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID,
+    TRAIL_GATE_CONFIG_PERSIST_FAILED, TRAIL_GATE_MODE_ELIGIBLE, TRAIL_GATE_MODE_ENABLED,
+    TRAIL_GATE_NOT_REVERSE_STOP, TRAIL_GATE_OBSERVER_VALID, TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT,
+    TRAIL_GATE_RUNNING, TRAIL_GATE_SHADOW_ACTIVE, TRAIL_GATE_SHADOW_ENABLED,
     TRAIL_GATE_TRAIL_FEEL_ACTIVE, TRAIL_GATE_UPRIGHT, TRAIL_LIMIT_CENTERING,
     TRAIL_LIMIT_PUSHBACK_DUTY, TRAIL_LIMIT_PUSHBACK_ERROR, TRAIL_LIMIT_PUSHBACK_SPEED,
     TRAIL_LIMIT_PUSHBACK_TEMP, TRAIL_LIMIT_PUSHBACK_VOLTAGE, TRAIL_LIMIT_WHEELSLIP,
@@ -58,6 +59,10 @@ pub struct TrailControlCompensationSnapshot {
     pub m_i: f32,
     /// Latest feedback-first allocator output and directional headrooms.
     pub allocator: AllocatorOutput,
+    /// True when the latest tick actually evaluated the shadow control branch.
+    pub shadow_active: bool,
+    /// True when deferred companion config persistence reached terminal failure while parked.
+    pub config_persist_failed: bool,
 }
 
 impl Default for TrailControlCompensationSnapshot {
@@ -80,6 +85,8 @@ impl Default for TrailControlCompensationSnapshot {
             m_r: 1.0,
             m_i: 1.0,
             allocator: AllocatorOutput::default(),
+            shadow_active: false,
+            config_persist_failed: false,
         }
     }
 }
@@ -270,8 +277,7 @@ struct IntervalMetrics {
     i_q_meas_min_a: f32,
     i_q_meas_max_a: f32,
     theta_load_peak_abs_deg: f32,
-    accel_norm_min_g: f32,
-    f_z_world_max_mps2: f32,
+    imu_extrema: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -292,10 +298,14 @@ impl IntervalExtrema {
         let a_load = tick.observer.a_load_m_s2;
         let i_q = tick.i_q_meas_a;
         let theta_abs = tick.compensation.theta_load_active_deg.abs();
-        let (tick_norm_min_g, tick_fz_max) = tick.experiments.imu_latched.unwrap_or((
-            tick.experiments.imu.accel_norm_g,
-            tick.experiments.imu.f_z_world_mps2,
-        ));
+        let imu_sample = if tick.experiments.imu.valid || tick.experiments.imu_latched.is_some() {
+            Some(tick.experiments.imu_latched.unwrap_or((
+                tick.experiments.imu.accel_norm_g,
+                tick.experiments.imu.f_z_world_mps2,
+            )))
+        } else {
+            None
+        };
         match self {
             Self::Active(metrics) => {
                 metrics.sample_count = metrics.sample_count.saturating_add(1);
@@ -307,9 +317,13 @@ impl IntervalExtrema {
                 metrics.i_q_meas_min_a = metrics.i_q_meas_min_a.min(i_q);
                 metrics.i_q_meas_max_a = metrics.i_q_meas_max_a.max(i_q);
                 metrics.theta_load_peak_abs_deg = metrics.theta_load_peak_abs_deg.max(theta_abs);
-                if tick.experiments.imu.valid || tick.experiments.imu_latched.is_some() {
-                    metrics.accel_norm_min_g = metrics.accel_norm_min_g.min(tick_norm_min_g);
-                    metrics.f_z_world_max_mps2 = metrics.f_z_world_max_mps2.max(tick_fz_max);
+                if let Some((tick_norm_min_g, tick_fz_max)) = imu_sample {
+                    metrics.imu_extrema = Some(match metrics.imu_extrema {
+                        Some((min_g, max_fz)) => {
+                            (min_g.min(tick_norm_min_g), max_fz.max(tick_fz_max))
+                        }
+                        None => (tick_norm_min_g, tick_fz_max),
+                    });
                 }
                 *metrics
             }
@@ -324,8 +338,7 @@ impl IntervalExtrema {
                     i_q_meas_min_a: i_q,
                     i_q_meas_max_a: i_q,
                     theta_load_peak_abs_deg: theta_abs,
-                    accel_norm_min_g: tick_norm_min_g,
-                    f_z_world_max_mps2: tick_fz_max,
+                    imu_extrema: imu_sample,
                 };
                 *self = Self::Active(metrics);
                 metrics
@@ -403,12 +416,22 @@ impl TrailTelemetryAccumulator {
 
     /// Record one control tick and fold interval peaks/latches.
     pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot) {
-        let gate_mask = build_gate_mask(&tick.config, tick.ride_state, tick.observer.valid);
+        let mut gate_mask = build_gate_mask(&tick.config, tick.ride_state, tick.observer.valid);
+        if tick.compensation.shadow_active {
+            gate_mask.insert(TRAIL_GATE_SHADOW_ACTIVE);
+        }
+        if tick.compensation.config_persist_failed {
+            gate_mask.insert(TRAIL_GATE_CONFIG_PERSIST_FAILED);
+        }
         let limit_mask = build_limit_mask(tick.ride_state, &tick.compensation);
         let exp_mask = build_experiments_valid_mask(&tick.experiments);
         let ride_state_raw = u16::from(tick.ride_state.float_state_compat())
             | (u16::from(tick.ride_state.setpoint_adjustment_compat()) << 8);
         let metrics = self.interval.fold(gate_mask, limit_mask, exp_mask, tick);
+        let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((
+            tick.experiments.imu.accel_norm_g,
+            tick.experiments.imu.f_z_world_mps2,
+        ));
 
         self.latest = TrailTelemetryV1 {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
@@ -445,9 +468,9 @@ impl TrailTelemetryAccumulator {
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
             experiments_valid_mask: metrics.latched_experiments_mask,
             accel_norm_g: tick.experiments.imu.accel_norm_g,
-            accel_norm_min_g: metrics.accel_norm_min_g,
+            accel_norm_min_g,
             f_z_world_mps2: tick.experiments.imu.f_z_world_mps2,
-            f_z_world_max_mps2: metrics.f_z_world_max_mps2,
+            f_z_world_max_mps2,
             slip_imu_mps2: tick.experiments.imu.slip_imu_mps2,
             curvature_grad_rate: tick.experiments.imu.curvature_grad_rate,
             pitch_aided_deg: tick.experiments.ahrs.pitch_aided_deg,
@@ -475,6 +498,7 @@ impl TrailTelemetryAccumulator {
             IntervalExtrema::Empty => IntervalMetrics::default(),
             IntervalExtrema::Active(metrics) => metrics,
         };
+        let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((0.0, 0.0));
         let out = TrailTelemetryV1 {
             device_time_us,
             imu_seq,
@@ -489,8 +513,8 @@ impl TrailTelemetryAccumulator {
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
             experiments_valid_mask: metrics.latched_experiments_mask,
-            accel_norm_min_g: metrics.accel_norm_min_g,
-            f_z_world_max_mps2: metrics.f_z_world_max_mps2,
+            accel_norm_min_g,
+            f_z_world_max_mps2,
             ..self.latest
         };
         self.interval = IntervalExtrema::Empty;
@@ -672,5 +696,63 @@ mod tests {
         assert_f32_eq!(empty_next.a_load_max_m_s2, 0.0);
         assert_f32_eq!(empty_next.accel_norm_min_g, 0.0);
         assert_f32_eq!(empty_next.f_z_world_max_mps2, 0.0);
+    }
+
+    #[test]
+    fn imu_extrema_seed_from_first_valid_observation_ignoring_prior_invalid_ticks() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            ..TrailConfigV1::DEFAULT
+        };
+        let clean_ride = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+
+        // Tick 0: IMU experiment invalid (0 g default), shadow bypassed -> must not seed extrema.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 0.0,
+            observer: ObserverOutput::default(),
+            compensation: TrailControlCompensationSnapshot {
+                shadow_active: false,
+                ..TrailControlCompensationSnapshot::default()
+            },
+            experiments: TrailExperimentsSnapshot::default(),
+        });
+        // Tick 1: first valid 1.0 g sample must become the interval minimum rather than 0.0.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 5.0,
+            observer: ObserverOutput::default(),
+            compensation: TrailControlCompensationSnapshot {
+                shadow_active: true,
+                config_persist_failed: true,
+                ..TrailControlCompensationSnapshot::default()
+            },
+            experiments: TrailExperimentsSnapshot {
+                imu: ImuExperimentsOutput {
+                    valid: true,
+                    accel_norm_g: 1.0,
+                    f_z_world_mps2: 9.81,
+                    ..ImuExperimentsOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+
+        let snap = acc.take_snapshot(20_000, 2, 1, 0);
+        assert_eq!(snap.interval_sample_count, 2);
+        assert_f32_eq!(snap.accel_norm_min_g, 1.0);
+        assert_f32_eq!(snap.f_z_world_max_mps2, 9.81);
+        assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED));
+        assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ACTIVE));
+        assert!(snap.gate_mask.contains(TRAIL_GATE_CONFIG_PERSIST_FAILED));
     }
 }

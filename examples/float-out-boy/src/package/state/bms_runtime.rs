@@ -40,7 +40,7 @@ impl BmsRuntimeState {
             self.hv_alert_latched = false;
         } else if faults.contains(BmsFaults::CELL_OVER_VOLTAGE) {
             self.hv_alert_latched = true;
-        } else if !faults.contains(BmsFaults::CONNECTION) {
+        } else if !self.monitor.is_sample_stale() && !faults.contains(BmsFaults::CONNECTION) {
             self.hv_alert_latched = false;
         }
     }

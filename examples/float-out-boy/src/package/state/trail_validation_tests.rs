@@ -118,6 +118,8 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
         let mut elapsed = 0.0_f32;
         let mut tick = 0_usize;
         let mut settled_last = 0.0_f32;
+        let mut settled_valid = false;
+        let mut valid_post_step_samples = 0_u32;
         let mut peak_transient_post_pll = 0.0_f32;
 
         while elapsed < 2.0 {
@@ -140,10 +142,16 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
                 },
             );
             if elapsed > 0.45 && out.valid {
+                valid_post_step_samples += 1;
                 peak_transient_post_pll = peak_transient_post_pll.max(out.r_transient_m_s2.abs());
             }
             settled_last = out.r_slow_m_s2;
+            settled_valid = out.valid;
         }
+        assert!(
+            valid_post_step_samples > 0 && settled_valid,
+            "observer never became valid: valid_post_step_samples={valid_post_step_samples} settled_valid={settled_valid}"
+        );
         assert!(
             peak_transient_post_pll < 0.15,
             "peak_transient={peak_transient_post_pll}"
@@ -641,9 +649,12 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
         gains_enable: true,
         ..calibrated_trail_config(mode)
     };
-    let mut ticks = 20_000_u32;
+    let start_ticks = 20_000_u32;
+    let mut main_count = 0_u32;
+    let mut imu_count = 0_u32;
+    let mut next_imu_scaled = u64::from(start_ticks) * 620 + 10_000;
     for step_idx in 0_u32..300 {
-        ticks = ticks.saturating_add(20);
+        let step_ticks = start_ticks + (step_idx + 1) * 20;
         let _ = tick_float_out_boy_main_thread_with(
             &mut state,
             firmware.telemetry(),
@@ -651,23 +662,23 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
             firmware.motor(),
             adc,
             adc,
-            TimestampTicks::from_ticks(ticks),
+            TimestampTicks::from_ticks(step_ticks),
         );
-        state.handle_imu_control_sample(
-            sample,
-            firmware.imu(),
-            firmware.motor(),
-            TimestampTicks::from_ticks(ticks.saturating_add(step_idx % 2 + 8)),
-        );
-        if step_idx % 4 != 0 {
+        main_count += 1;
+        while next_imu_scaled <= u64::from(step_ticks) * 620 {
+            let imu_tick = u32::try_from(next_imu_scaled / 620).unwrap_or(step_ticks);
             state.handle_imu_control_sample(
                 sample,
                 firmware.imu(),
                 firmware.motor(),
-                TimestampTicks::from_ticks(ticks.saturating_add(16)),
+                TimestampTicks::from_ticks(imu_tick),
             );
+            imu_count += 1;
+            next_imu_scaled += 10_000;
         }
     }
+    assert_eq!(main_count, 300);
+    assert_eq!(imu_count, 372);
     TwoRateSnapshot {
         setpoints: state.all_data_payloads().setpoints(),
         balance_loop: state.balance_loop,
@@ -953,10 +964,21 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
 
 #[test]
 fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
+    let mut legacy = crate::config::FloatOutBoyConfigImage::defaults();
+    legacy.as_mut_bytes()[5] = legacy.as_bytes()[5].wrapping_add(11);
+    assert!(
+        crate::config::FloatOutBoyConfigImage::from_serialized(legacy.as_bytes()).is_some(),
+        "modified legacy config must remain valid"
+    );
     let cfg = calibrated_trail_config(TrailMode::TrailFeel);
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     firmware.with_effects(|effects| {
+        assert!(crate::package::state::store_persisted_config(
+            effects, &legacy
+        ));
         assert!(store_persisted_trail_config(effects, &cfg));
+        let loaded_legacy = crate::package::state::load_persisted_config(effects);
+        assert_eq!(loaded_legacy.value().as_bytes(), legacy.as_bytes());
         let loaded = load_persisted_trail_config(effects);
         assert_eq!(loaded.value(), &cfg);
     });
@@ -1318,7 +1340,7 @@ fn deferred_trail_config_write_in_flight_blocks_ready_engagement() {
         FloatOutBoyRunState::Ready
     );
 
-    state.finish_trail_config_persistence(&pending, true);
+    state.finish_trail_config_persistence(&pending, true, TimestampTicks::from_ticks(7_020));
     assert!(!state.config_persistence_blocks_engagement());
     let _ = tick_float_out_boy_main_thread_with(
         &mut state,
@@ -1494,8 +1516,9 @@ fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
     let handoff_cmd = firmware.commanded_current().current().as_amps();
     assert!(state.trail_allocator_output.emitted_motor_a.abs() > 0.0);
     assert!(
-        handoff_cmd.abs() > legacy_cmd.abs() * 0.85,
-        "expected bumpless handoff from {legacy_cmd} A, got {handoff_cmd} A"
+        handoff_cmd * legacy_cmd > 0.0
+            && (handoff_cmd - legacy_cmd).abs() <= legacy_cmd.abs() * 0.25,
+        "expected signed bumpless handoff from {legacy_cmd} A, got {handoff_cmd} A"
     );
 }
 
@@ -1594,4 +1617,265 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
         TimestampTicks::from_ticks(1_040),
     );
     assert_eq!(state.trail_active_config, tuned);
+}
+
+#[test]
+fn regression_session_info_startup_race_and_parked_retry_backoff() {
+    use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+    use crate::protocol::FloatOutBoyMode;
+    use vesc_protocol::trail_telemetry::TRAIL_GATE_CONFIG_PERSIST_FAILED;
+
+    let mut state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    let mut next_cfg = TrailConfigV1::DEFAULT;
+    next_cfg.mode = TrailMode::TrailFeel;
+    next_cfg.calibration_id = 777;
+    let _ =
+        state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
+    assert_eq!(state.trail_session_info().mode, TrailMode::Disabled);
+    assert_eq!(state.trail_session_info().calibration_id, 0);
+
+    let mut race_state = FloatOutBoyPackageState::default();
+    let stale_loaded = vescpkg_rs::test_support::with_firmware_effects(load_companion_trail_config);
+    let startup_rev = race_state.trail_config_revision();
+    let mut command_cfg = TrailConfigV1::DEFAULT;
+    command_cfg.calibration_id = 4242;
+    let _ = race_state
+        .prepare_trail_config_update(&command_cfg.encode(), TimestampTicks::from_ticks(100));
+    assert!(!race_state.apply_persisted_trail_config_if_current(&stale_loaded, startup_rev));
+    assert_eq!(race_state.trail_config().calibration_id, 4242);
+
+    let mut retry_state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    let _ = retry_state
+        .prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(10_000));
+    retry_state.all_data_payloads.set_ride_state(
+        retry_state
+            .all_data_payloads
+            .ride_state()
+            .with_run_state(FloatOutBoyRunState::Ready),
+    );
+    retry_state
+        .disengage_ticks
+        .restart(TimestampTicks::from_ticks(10_000));
+    let t0 = TimestampTicks::from_ticks(30_000);
+    let initial = retry_state
+        .begin_deferred_trail_config_persistence(t0)
+        .expect("initial deferred attempt");
+    retry_state.finish_trail_config_persistence(&initial, false, t0);
+    assert!(!retry_state.is_trail_config_persist_failed());
+    assert!(
+        !retry_state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(40_000))
+    );
+    for attempt in 0..3_u32 {
+        let t_retry = TimestampTicks::from_ticks(55_000 + attempt * 25_000);
+        assert!(retry_state.deferred_trail_config_persistence_ready(t_retry));
+        let retry_cfg = retry_state
+            .begin_deferred_trail_config_persistence(t_retry)
+            .expect("retry attempt");
+        retry_state.finish_trail_config_persistence(&retry_cfg, false, t_retry);
+    }
+    assert!(retry_state.is_trail_config_persist_failed());
+    assert!(
+        !retry_state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(200_000))
+    );
+    retry_state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+        config_persist_failed: retry_state.is_trail_config_persist_failed(),
+        ..crate::trail::TrailControlCompensationSnapshot::default()
+    });
+    let snap = retry_state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(200_000));
+    assert!(snap.gate_mask.contains(TRAIL_GATE_CONFIG_PERSIST_FAILED));
+}
+
+#[test]
+fn regression_bms_stale_hv_and_pushback_zero_slew() {
+    use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+    use crate::protocol::{
+        FloatOutBoyMode, FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
+    };
+    use vescpkg_rs::prelude::*;
+
+    let mut bms_state = FloatOutBoyPackageState::default();
+    let mut bms_cfg = *crate::config::FloatOutBoyConfigImage::defaults().as_bytes();
+    bms_cfg[271] = 1;
+    assert!(bms_state.store_serialized_config(&bms_cfg));
+    let hv_sample = vescpkg_rs::BmsSample::try_from_telemetry(4.0, 4.4, 4, 25, 30, 4.0).unwrap();
+    bms_state.bms.record_sample(hv_sample);
+    bms_state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    assert!(bms_state.bms.is_hv_alert_active());
+    bms_state.refresh_bms_runtime_state(TimestampTicks::from_ticks(15_000));
+    assert!(bms_state.bms.is_hv_alert_active());
+    let ok_sample = vescpkg_rs::BmsSample::try_from_telemetry(4.0, 4.1, 4, 25, 30, 0.0).unwrap();
+    bms_state.bms.record_sample(ok_sample);
+    bms_state.refresh_bms_runtime_state(TimestampTicks::from_ticks(16_000));
+    assert!(!bms_state.bms.is_hv_alert_active());
+
+    let mut bad_speed = crate::config::FloatOutBoyConfigImage::defaults();
+    bad_speed.as_mut_bytes()[73..75].copy_from_slice(&(-100_i16).to_be_bytes());
+    assert!(crate::config::FloatOutBoyConfigImage::from_serialized(bad_speed.as_bytes()).is_none());
+    let mut bad_lv_speed = crate::config::FloatOutBoyConfigImage::defaults();
+    bad_lv_speed.as_mut_bytes()[79..81].copy_from_slice(&(3100_i16).to_be_bytes());
+    assert!(
+        crate::config::FloatOutBoyConfigImage::from_serialized(bad_lv_speed.as_bytes()).is_none()
+    );
+
+    let slip_fw = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.5)),
+            TotalMotorCurrent::new(Current::from_amps(12.0)),
+            InputCurrent::new(Current::from_amps(6.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.96)),
+        )
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(85.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    slip_fw.set_imu_ready(true);
+    let mut pb_state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    pb_state.serialized_config.as_mut_bytes()[73..75].copy_from_slice(&0_i16.to_be_bytes());
+    pb_state.serialized_config.as_mut_bytes()[84..86].copy_from_slice(&0_i16.to_be_bytes());
+    pb_state.refresh_motor_config_runtime_state(slip_fw.telemetry());
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut pb_state,
+        slip_fw.telemetry(),
+        slip_fw.imu(),
+        slip_fw.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_020),
+    );
+    assert!(pb_state.runtime_board_setpoint.as_degrees() > 0.0);
+    pb_state.motor_config.duty_max_with_margin =
+        DutyCycleLimit::new(Ratio::from_ratio_const(0.001));
+    pb_state
+        .wheelslip_ticks
+        .restart(TimestampTicks::from_ticks(1_039));
+    pb_state.all_data_payloads.set_ride_state(
+        pb_state
+            .all_data_payloads
+            .ride_state()
+            .with_wheelslip(FloatOutBoyWheelSlipState::Detected)
+            .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty),
+    );
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut pb_state,
+        slip_fw.telemetry(),
+        slip_fw.imu(),
+        slip_fw.motor(),
+        adc,
+        adc,
+        TimestampTicks::from_ticks(1_040),
+    );
+    assert_eq!(pb_state.runtime_board_setpoint, AngleDegrees::ZERO);
+}
+
+#[test]
+fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
+    use crate::leds::{
+        FloatOutBoyHardwareLedsConfig, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
+        FloatOutBoyLedMode, FloatOutBoyLedStripOrder, FloatOutBoyLedsConfig,
+    };
+    use crate::package::test_support::{sample_all_data_payloads_with_ride_state, strip_of};
+    use crate::protocol::FloatOutBoyMode;
+    use vescpkg_rs::prelude::*;
+
+    let mut fw_state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Flywheel,
+    ));
+    fw_state.trigger_data_recorder(true);
+    fw_state.prepare_flywheel_restore();
+    assert!(
+        !fw_state
+            .data_recorder
+            .flags()
+            .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
+    );
+
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    let mut led_cfg = FloatOutBoyLedsConfig {
+        on: true,
+        headlights_on: false,
+        front: FloatOutBoyLedBarConfig {
+            primary_color: FloatOutBoyLedColor::Red,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut renderer = crate::leds::FloatOutBoyLedRenderer::new(hardware, led_cfg, 0.0);
+    led_cfg.front.primary_color = FloatOutBoyLedColor::Blue;
+    renderer.sync_bar_configs(&led_cfg);
+    assert!(renderer.update(
+        led_cfg,
+        crate::leds::FloatOutBoyLedUpdate {
+            run_state: FloatOutBoyRunState::Ready,
+            ..Default::default()
+        },
+        0.5,
+    ));
+
+    let brake_fw = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.5)),
+            TotalMotorCurrent::new(Current::from_amps(-25.0)),
+            InputCurrent::new(Current::from_amps(-10.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-25.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    brake_fw.set_imu_ready(true);
+    let mut brk_state =
+        FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+    brk_state.serialized_config.as_mut_bytes()[4..6].copy_from_slice(&(100_i16).to_be_bytes());
+    brk_state.serialized_config.as_mut_bytes()[14..16].copy_from_slice(&(200_i16).to_be_bytes());
+    brk_state.trail_config = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        gains_enable: false,
+        theta_brake_max_deg: 6.0,
+        ..calibrated_trail_config(TrailMode::TrailFeel)
+    };
+    brk_state.balance_loop.pid.kp_brake_scale = PidScale::new(2.0);
+    brk_state.trail_observer_output = crate::trail::ObserverOutput {
+        valid: true,
+        held_dir: 1.0,
+        s_v: 1.0,
+        confidence: 1.0,
+        ..Default::default()
+    };
+    brk_state.trail_i_fb_filtered_a = -25.0;
+    brk_state.refresh_motor_config_runtime_state(brake_fw.telemetry());
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let mut dt_ticks = 2_000_u32;
+    for _ in 0..80 {
+        dt_ticks += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut brk_state,
+            brake_fw.telemetry(),
+            brake_fw.imu(),
+            brake_fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(dt_ticks),
+        );
+    }
+    assert!(brk_state.trail_brake_output.theta_brake_deg <= 0.501);
 }

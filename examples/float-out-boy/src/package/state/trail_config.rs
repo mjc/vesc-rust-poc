@@ -6,9 +6,25 @@ use crate::trail::{
     TrailControlTickSnapshot, TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1,
     load_persisted_trail_config, store_persisted_trail_config,
 };
-use vescpkg_rs::{DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks};
+use vescpkg_rs::{
+    DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks, prelude::VescSeconds,
+};
 
 pub(super) type DeferredTrailConfigPersistence = DeferredPersistence<TrailConfigV1>;
+
+const MAX_TRAIL_DEFERRED_PERSIST_RETRIES: u8 = 3;
+const TRAIL_DEFERRED_PERSIST_BACKOFF_SECS: f32 = 2.0;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum TrailPersistRetry {
+    #[default]
+    Idle,
+    Backoff {
+        retries: u8,
+        timer: vescpkg_rs::WrappingTimer,
+    },
+    TerminalFailure,
+}
 
 impl FloatOutBoyPackageState {
     pub(in crate::package) const fn trail_config(&self) -> TrailConfigV1 {
@@ -32,7 +48,23 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) fn trail_session_info(&self) -> TrailSessionInfoV1 {
-        TrailSessionInfoV1::from_config(&self.trail_config)
+        TrailSessionInfoV1::from_config(&self.trail_active_config)
+    }
+
+    pub(in crate::package) const fn trail_config_revision(&self) -> u32 {
+        self.trail_config_revision
+    }
+
+    pub(in crate::package) const fn is_trail_config_persist_failed(&self) -> bool {
+        matches!(
+            self.trail_config_persist_retry,
+            TrailPersistRetry::TerminalFailure
+        )
+    }
+
+    pub(in crate::package) fn retry_failed_trail_config_persistence(&mut self) {
+        self.trail_config_persist_retry = TrailPersistRetry::Idle;
+        self.trail_config_persistence.retry_failed();
     }
 
     pub(in crate::package) fn record_trail_tick_telemetry(
@@ -100,14 +132,20 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(in crate::package) fn apply_persisted_trail_config(
+    pub(in crate::package) fn apply_persisted_trail_config_if_current(
         &mut self,
         loaded: &PersistedValue<TrailConfigV1>,
-    ) {
+        expected_revision: u32,
+    ) -> bool {
+        if self.trail_config_revision != expected_revision {
+            return false;
+        }
         let config = *loaded.value();
         self.trail_config = config;
         self.trail_active_config = config;
         self.trail_config_persistence.supersede(config);
+        self.trail_config_persist_retry = TrailPersistRetry::Idle;
+        true
     }
 
     pub(in crate::package) fn prepare_trail_config_update(
@@ -122,6 +160,8 @@ impl FloatOutBoyPackageState {
                 TrailConfigAckStatus::RejectedInvalidPayload,
             );
         };
+        self.trail_config_revision = self.trail_config_revision.wrapping_add(1);
+        self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config = next;
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
@@ -139,21 +179,61 @@ impl FloatOutBoyPackageState {
         &mut self,
         config: &TrailConfigV1,
         stored: bool,
+        now: TimestampTicks,
     ) {
         self.trail_config_persistence.finish(*config, stored);
+        match self.trail_config_persistence {
+            DeferredPersistence::Clean
+            | DeferredPersistence::Pending(_)
+            | DeferredPersistence::Writing(_) => {
+                self.trail_config_persist_retry = TrailPersistRetry::Idle;
+            }
+            DeferredPersistence::Failed(_) => {
+                let next_retries = match self.trail_config_persist_retry {
+                    TrailPersistRetry::Idle => 0,
+                    TrailPersistRetry::Backoff { retries, .. } => retries,
+                    TrailPersistRetry::TerminalFailure => MAX_TRAIL_DEFERRED_PERSIST_RETRIES,
+                };
+                if next_retries >= MAX_TRAIL_DEFERRED_PERSIST_RETRIES {
+                    self.trail_config_persist_retry = TrailPersistRetry::TerminalFailure;
+                } else {
+                    self.trail_config_persist_retry = TrailPersistRetry::Backoff {
+                        retries: next_retries,
+                        timer: vescpkg_rs::WrappingTimer::started_at(now),
+                    };
+                }
+            }
+        }
+    }
+
+    fn failed_trail_retry_due(&self, now: TimestampTicks) -> Option<u8> {
+        if !matches!(
+            self.trail_config_persistence,
+            DeferredPersistence::Failed(_)
+        ) {
+            return None;
+        }
+        let TrailPersistRetry::Backoff { retries, timer } = self.trail_config_persist_retry else {
+            return None;
+        };
+        (retries < MAX_TRAIL_DEFERRED_PERSIST_RETRIES
+            && timer.older_than(
+                now,
+                VescSeconds::from_seconds(TRAIL_DEFERRED_PERSIST_BACKOFF_SECS),
+            ))
+        .then_some(retries)
     }
 
     pub(in crate::package) fn deferred_trail_config_persistence_ready(
         &self,
         now: TimestampTicks,
     ) -> bool {
-        let is_pending = match self.trail_config_persistence {
+        let ready_state = match self.trail_config_persistence {
             DeferredPersistence::Pending(_) => true,
-            DeferredPersistence::Clean
-            | DeferredPersistence::Writing(_)
-            | DeferredPersistence::Failed(_) => false,
+            DeferredPersistence::Failed(_) => self.failed_trail_retry_due(now).is_some(),
+            DeferredPersistence::Clean | DeferredPersistence::Writing(_) => false,
         };
-        is_pending && self.can_persist_config_immediately(now)
+        ready_state && self.can_persist_config_immediately(now)
     }
 
     pub(in crate::package) fn begin_deferred_trail_config_persistence(
@@ -161,6 +241,16 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) -> Option<TrailConfigV1> {
         let can_begin = self.can_persist_config_immediately(now);
+        if !can_begin {
+            return None;
+        }
+        if let Some(retries) = self.failed_trail_retry_due(now) {
+            self.trail_config_persist_retry = TrailPersistRetry::Backoff {
+                retries: retries.saturating_add(1),
+                timer: vescpkg_rs::WrappingTimer::started_at(now),
+            };
+            self.trail_config_persistence.retry_failed();
+        }
         self.trail_config_persistence.begin_pending(can_begin)
     }
 
@@ -176,7 +266,7 @@ impl FloatOutBoyPackageState {
             let stored = vescpkg_rs::test_support::with_firmware_effects(|effects| {
                 store_companion_trail_config(effects, &active)
             });
-            self.finish_trail_config_persistence(&active, stored);
+            self.finish_trail_config_persistence(&active, stored, now);
             status = if stored {
                 TrailConfigAckStatus::AppliedAndPersisted
             } else {
@@ -303,7 +393,7 @@ mod tests {
             store_companion_trail_config(effects, &pending)
         });
         assert!(stored);
-        state.finish_trail_config_persistence(&pending, stored);
+        state.finish_trail_config_persistence(&pending, stored, TimestampTicks::from_ticks(tick));
 
         // Reload cleanly into a fresh package state and verify GetTrailConfig reports it.
         let reloaded =

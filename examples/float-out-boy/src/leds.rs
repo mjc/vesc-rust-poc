@@ -1040,6 +1040,13 @@ impl FloatOutBoyLedRenderer {
         }
     }
 
+    /// Synchronize cached front and rear bar configs with live lighting roles.
+    pub fn sync_bar_configs(&mut self, config: &FloatOutBoyLedsConfig) {
+        let should_be_on = self.dynamics.headlights_state.is_on() && config.headlights_on;
+        (self.front_bar, self.rear_bar) =
+            select_front_rear_bars_ref(config, should_be_on, self.dynamics.direction_forward);
+    }
+
     pub(crate) fn force_confirmation(&mut self, current_time: f32) {
         self.confirmation_start = current_time;
     }

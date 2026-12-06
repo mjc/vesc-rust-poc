@@ -381,7 +381,8 @@ impl FloatOutBoyPackageState {
         self.apply_persisted_config(&loaded);
         let trail_loaded =
             vescpkg_rs::test_support::with_firmware_effects(super::load_companion_trail_config);
-        self.apply_persisted_trail_config(&trail_loaded);
+        let expected_rev = self.trail_config_revision();
+        let _ = self.apply_persisted_trail_config_if_current(&trail_loaded, expected_rev);
         self.initialize_time_epochs(now);
     }
 

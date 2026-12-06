@@ -13,6 +13,8 @@ use vescpkg_rs::prelude::{
 /// Active + shadow telemetry quantities emitted into CSV side-by-side columns.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ShadowEvalOutput {
+    /// True when the latest tick evaluated the isolated shadow branch instead of mirroring active.
+    pub shadow_active: bool,
     /// Shadow `theta_load` offset in degrees (`0.0` or mirrors active when shadow is disabled).
     pub theta_load_shadow_deg: f32,
     /// Shadow total board setpoint in degrees.
@@ -40,6 +42,10 @@ pub(crate) struct ShadowEvalInput {
     pub(crate) brake_tilt_setpoint: AngleDegrees,
     /// Active `theta_load` actually applied to the real controller (`deg`).
     pub(crate) active_theta_load_deg: f32,
+    /// Active `theta_brake` applied by Trail Feel (`deg`, zero when stock owns braking).
+    pub(crate) active_theta_brake_deg: f32,
+    /// Active `theta_turn` applied by Trail Feel (`deg`, zero when stock owns turning).
+    pub(crate) active_theta_turn_deg: f32,
     /// Active PID current actually commanded by the real balance loop (`A`).
     pub(crate) active_cmd_current_a: f32,
     /// Active darkride-neutral balance pitch (`deg`).
@@ -105,7 +111,10 @@ impl ShadowEvalState {
     /// - When `TrailFeel && shadow_eval`: computes baseline (`0.0` offset) setpoint + current so active-vs-baseline delta stays visible.
     #[must_use]
     pub(crate) fn step(&mut self, input: &ShadowEvalInput) -> ShadowEvalOutput {
-        let active_total = input.stock_setpoint.as_degrees() + input.active_theta_load_deg;
+        let active_total = input.stock_setpoint.as_degrees()
+            + input.active_theta_load_deg
+            + input.active_theta_brake_deg
+            + input.active_theta_turn_deg;
         let run_shadow = input.config.shadow_eval
             && input.eligible
             && match input.config.mode {
@@ -116,6 +125,7 @@ impl ShadowEvalState {
         if !run_shadow {
             self.reset();
             return ShadowEvalOutput {
+                shadow_active: false,
                 theta_load_shadow_deg: input.active_theta_load_deg,
                 setpoint_shadow_deg: active_total,
                 i_cmd_shadow_a: input.active_cmd_current_a,
@@ -167,9 +177,70 @@ impl ShadowEvalState {
             .smooth_current(output.target_current, input.elapsed);
 
         ShadowEvalOutput {
+            shadow_active: true,
             theta_load_shadow_deg,
             setpoint_shadow_deg: setpoint_shadow.as_degrees(),
             i_cmd_shadow_a: i_cmd_shadow.current().as_amps(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vescpkg_rs::DirectionalCurrentLimits;
+    use vescpkg_rs::prelude::{
+        AngleCurrentGain, IntegralCurrentGain, MotorCurrentLimit, PidScale, RateCurrentGain,
+    };
+
+    #[test]
+    fn idle_shadow_includes_active_brake_and_turn_tilt_and_marks_shadow_inactive() {
+        let mut shadow = ShadowEvalState::new();
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: false,
+            ..TrailConfigV1::DEFAULT
+        };
+        let out = shadow.step(&ShadowEvalInput {
+            config: cfg,
+            eligible: true,
+            protection_active: false,
+            elapsed: VescSeconds::from_seconds(0.002),
+            observer: ObserverOutput::default(),
+            stock_setpoint: AngleDegrees::from_degrees(0.5),
+            brake_tilt_setpoint: AngleDegrees::ZERO,
+            active_theta_load_deg: -1.2,
+            active_theta_brake_deg: 2.0,
+            active_theta_turn_deg: 0.75,
+            active_cmd_current_a: 14.0,
+            balance_pitch: AngleDegrees::ZERO,
+            raw_pitch: AngleDegrees::ZERO,
+            pitch_rate: AngularVelocity::ZERO,
+            motor_erpm: ElectricalSpeed::default(),
+            motor_current: MotorCurrent::ZERO,
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::new(Current::from_amps(60.0)),
+                MotorCurrentLimit::new(Current::from_amps(60.0)),
+            ),
+            ride_mode: FloatOutBoyMode::Normal,
+            motor_torque_constant: MotorTorqueConstant::from_newton_meters_per_amp(0.1),
+            loop_config: LoopConfig {
+                kp: AngleCurrentGain::new(10.0),
+                kp2: RateCurrentGain::new(0.5),
+                ki: IntegralCurrentGain::new(0.0),
+                kp_brake: PidScale::new(1.0),
+                kp2_brake: PidScale::new(1.0),
+                ki_limit: MotorCurrentLimit::new(Current::ZERO),
+                booster_angle: AngleDegrees::ZERO,
+                booster_ramp: AngleDegrees::ZERO,
+                booster_current: MotorCurrent::ZERO,
+                brkbooster_angle: AngleDegrees::ZERO,
+                brkbooster_ramp: AngleDegrees::ZERO,
+                brkbooster_current: MotorCurrent::ZERO,
+            },
+        });
+        assert!(!out.shadow_active);
+        assert!((out.setpoint_shadow_deg - 2.05).abs() < 1.0e-5);
+        assert!((out.i_cmd_shadow_a - 14.0).abs() < 1.0e-5);
     }
 }

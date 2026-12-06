@@ -181,6 +181,8 @@ impl FloatOutBoyConfigImage {
         let balance = self.balance();
         let haptic = self.haptic();
         (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+            && (0.0..=30.0).contains(&self.high_voltage_pushback_speed().as_degrees_per_second())
+            && (0.0..=30.0).contains(&self.low_voltage_pushback_speed().as_degrees_per_second())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(&self.0)
                 .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))

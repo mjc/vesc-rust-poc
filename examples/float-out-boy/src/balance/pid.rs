@@ -286,10 +286,13 @@ impl LoopState {
         } else {
             0.0
         };
-        let mut next_nm = prev_nm + eff_inc_nm + aw_nm;
-        if aw_nm != 0.0 && ((prev_nm > 0.0 && next_nm < 0.0) || (prev_nm < 0.0 && next_nm > 0.0)) {
-            next_nm = 0.0;
-        }
+        // Stop only the back-calculation term at zero so an admitted increment can reverse sign.
+        let aw_limited_nm = if (prev_nm + aw_nm) * prev_nm < 0.0 {
+            -prev_nm
+        } else {
+            aw_nm
+        };
+        let next_nm = prev_nm + eff_inc_nm + aw_limited_nm;
         self.pid.integral_torque =
             clamp_ki_torque(MotorTorque::from_newton_meters(next_nm), config.ki_limit);
         self

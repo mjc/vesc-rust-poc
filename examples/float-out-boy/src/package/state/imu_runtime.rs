@@ -746,6 +746,20 @@ fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current)
     voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
 }
 
+fn positive_slew_step(
+    speed: vescpkg_rs::prelude::AngularVelocity,
+    elapsed: VescSeconds,
+) -> AngleDegrees {
+    vescpkg_rs::angle_step(
+        if speed.as_degrees_per_second() > 0.0 {
+            speed
+        } else {
+            vescpkg_rs::prelude::AngularVelocity::from_degrees_per_second(1.0)
+        },
+        elapsed,
+    )
+}
+
 fn select_voltage_or_temp_decision(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
@@ -754,11 +768,11 @@ fn select_voltage_or_temp_decision(
     duty: f32,
     elapsed: VescSeconds,
 ) -> Option<ProtectiveDecision> {
-    let hv_step = vescpkg_rs::angle_step(
+    let hv_step = positive_slew_step(
         state.serialized_config.high_voltage_pushback_speed(),
         elapsed,
     );
-    let lv_step = vescpkg_rs::angle_step(
+    let lv_step = positive_slew_step(
         state.serialized_config.low_voltage_pushback_speed(),
         elapsed,
     );
@@ -1077,7 +1091,11 @@ fn advance_running_control(
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
         let step = state.runtime_tiltback_return_step_elapsed(elapsed);
-        board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
+        board_setpoint = if step.as_degrees() > 0.0 {
+            vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step)
+        } else {
+            AngleDegrees::ZERO
+        };
     }
     state.runtime_board_setpoint = board_setpoint;
     let remote_setpoint = state.remote_control.update_input_tilt_elapsed(
@@ -1242,6 +1260,8 @@ fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
         m_r: state.trail_gains_output.m_r,
         m_i: state.trail_gains_output.m_i,
         allocator: state.trail_allocator_output,
+        shadow_active: state.trail_shadow_output.shadow_active,
+        config_persist_failed: state.is_trail_config_persist_failed(),
     });
 }
 
@@ -1327,9 +1347,38 @@ fn update_trail_control(
         stock_setpoints,
     );
 
+    let shadow_out = step_trail_shadow_eval(
+        state,
+        phase,
+        (eligible, protection_active, trail_feel_permitted),
+        elapsed,
+        (
+            observer,
+            gyro_axle,
+            stock_setpoints,
+            setpoint_out.theta_load_deg,
+        ),
+    );
+    state.trail_shadow_output = shadow_out;
+    update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
+    state.trail_active_config = state.trail_config;
+}
+
+fn step_trail_shadow_eval(
+    state: &mut FloatOutBoyPackageState,
+    phase: &TransitionPhase,
+    (eligible, protection_active, trail_feel_permitted): (bool, bool, bool),
+    elapsed: VescSeconds,
+    (observer, gyro_axle, stock_setpoints, active_theta_load_deg): (
+        crate::trail::ObserverOutput,
+        vescpkg_rs::prelude::AngularVelocity,
+        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
+        f32,
+    ),
+) -> crate::trail::ShadowEvalOutput {
     let loop_config = state.runtime_balance_loop_config();
     let motor_torque_constant = state.motor_torque_constant();
-    let shadow_out = state.trail_shadow.step(&crate::trail::ShadowEvalInput {
+    state.trail_shadow.step(&crate::trail::ShadowEvalInput {
         config: state.trail_config,
         eligible,
         protection_active,
@@ -1337,7 +1386,17 @@ fn update_trail_control(
         observer,
         stock_setpoint: stock_setpoints.board(),
         brake_tilt_setpoint: stock_setpoints.brake_tilt(),
-        active_theta_load_deg: setpoint_out.theta_load_deg,
+        active_theta_load_deg,
+        active_theta_brake_deg: if trail_feel_permitted {
+            state.trail_brake_output.theta_brake_deg
+        } else {
+            0.0
+        },
+        active_theta_turn_deg: if trail_feel_permitted {
+            state.trail_turn_output.theta_turn_deg
+        } else {
+            0.0
+        },
         active_cmd_current_a: state.balance_loop.balance_current.current().as_amps(),
         balance_pitch: AngleDegrees::from(phase.balance_pitch),
         raw_pitch: AngleDegrees::from(phase.imu_pitch),
@@ -1348,10 +1407,7 @@ fn update_trail_control(
         ride_mode: phase.ride_state.mode(),
         motor_torque_constant,
         loop_config,
-    });
-    state.trail_shadow_output = shadow_out;
-    update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer);
-    state.trail_active_config = state.trail_config;
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1392,6 +1448,28 @@ fn apply_trail_active_setpoints(
     }
 }
 
+fn compute_brake_kp_eff(state: &FloatOutBoyPackageState, held_dir: f32) -> f32 {
+    let torque_k = state
+        .motor_torque_constant()
+        .as_newton_meters_per_amp()
+        .max(1.0e-3);
+    let brake_pid_scale = if held_dir >= 0.0 {
+        state.balance_loop.pid.kp_brake_scale.value()
+    } else {
+        state.balance_loop.pid.kp_accel_scale.value()
+    };
+    let m_p = if state.trail_config.gains_enable {
+        state.trail_gains_output.m_p
+    } else {
+        1.0
+    };
+    state.serialized_config.balance().kp().as_amps_per_degree()
+        * (crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
+            / torque_k)
+        * m_p
+        * brake_pid_scale
+}
+
 fn step_trail_phase2_modules(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
@@ -1410,14 +1488,7 @@ fn step_trail_phase2_modules(
     let observer = state.trail_observer_output;
     let dt_s = elapsed.as_seconds();
     let setpoint_brake_free_deg = load_plus_stock_deg + state.trail_turn.current_theta_turn_deg();
-    let torque_k = state
-        .motor_torque_constant()
-        .as_newton_meters_per_amp()
-        .max(1.0e-3);
-    let kp_eff_a_per_deg = state.serialized_config.balance().kp().as_amps_per_degree()
-        * (crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
-            / torque_k)
-        * state.trail_gains_output.m_p;
+    let kp_eff_a_per_deg = compute_brake_kp_eff(state, observer.held_dir);
 
     let brake_out = state.trail_brake.step(
         &state.trail_config,

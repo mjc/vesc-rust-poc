@@ -182,8 +182,8 @@ fn compute_trail_fb_request(
         .motor_current_from_torque(eval.torques.angle_proportional.plus(eval.torques.integral))
         + pitch_based.current;
     let softstart_ramping = input.mode == FloatOutBoyMode::Normal
-        && pitch_based.softstart_pid_limit.current().as_amps()
-            < input.motor_current_limits.positive().current().as_amps() - 1.0e-3;
+        && eval.next_state.softstart_pid_limit.current()
+            < input.motor_current_limits.positive().current();
     (
         fb_req_ride,
         pitch_based.softstart_pid_limit,
@@ -397,5 +397,107 @@ mod trail_anti_windup_tests {
                 "darkride={darkride:?}: before={before_nm} after={after_nm}"
             );
         }
+    }
+
+    #[test]
+    fn softstart_final_ramping_tick_and_anti_windup_zero_crossing_preserve_contracts() {
+        let cfg = test_loop_config(0.10);
+        let trail_cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            ff_load_gain: 0.5,
+            ff_slew_a_per_s: 2_000.0,
+            anti_windup_gain: 5.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let hw = HardwareHeadroomInput {
+            motor_current_max_a: 10.0,
+            motor_current_min_a: 10.0,
+            ..HardwareHeadroomInput::default()
+        };
+        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 4.0, FloatOutBoyMode::Normal);
+        let mut alloc = TrailCurrentAllocator::new();
+        let mut out_alloc = AllocatorOutput::default();
+
+        // When soft-start enters its final ramping tick (`9.9 A < 10.0 A`), rate limiting is
+        // still active for this tick even though the limit advances past `10.0 A` for the next
+        // tick, so feedforward must stay suppressed until the next tick starts at ceiling.
+        let mut st = LoopState {
+            softstart_pid_limit: MotorCurrent::new(Current::from_amps(9.9)),
+            ..LoopState::default()
+        };
+        let step_in = TrailBalanceStepInput {
+            elapsed: VescSeconds::from_seconds(0.002),
+            darkride: FloatOutBoyDarkRideState::Upright,
+            traction_control: false,
+            ff_permitted_gate: FeedforwardPermission::Allowed,
+            trail_config: &trail_cfg,
+            gains: GainScheduleOutput::default(),
+            observer_valid: true,
+            v_board_m_s: 4.0,
+            r_slow_m_s2: 2.0,
+            r_transient_m_s2: 0.0,
+            s_v: 1.0,
+            confidence: 1.0,
+            k_a_m_s2_per_a: 0.1,
+            ff_derate: 0.0,
+            bounds: &bounds,
+        };
+        let input = LoopInput {
+            motor_current_limits: vescpkg_rs::DirectionalCurrentLimits::new(
+                vescpkg_rs::MotorCurrentLimit::new(Current::from_amps(10.0)),
+                vescpkg_rs::MotorCurrentLimit::new(Current::from_amps(10.0)),
+            ),
+            ..test_loop_input(0.0, 0.0)
+        };
+        let _ = st.advance_balance_loop_in_place_with_trail(
+            &cfg,
+            &input,
+            &step_in,
+            &mut alloc,
+            &mut out_alloc,
+        );
+        assert_f32_eq!(out_alloc.i_ff_granted_a, 0.0);
+        let _ = st.advance_balance_loop_in_place_with_trail(
+            &cfg,
+            &input,
+            &step_in,
+            &mut alloc,
+            &mut out_alloc,
+        );
+        assert!(out_alloc.i_ff_granted_a > 0.0);
+
+        // When anti-windup alone would cross zero and an admitted increment matches the new
+        // direction (`clip * inc >= 0`), clamp only the anti-windup term to zero and keep the increment.
+        let small_nm = 0.001_f32;
+        let cross = LoopState {
+            pid: crate::balance::loop_io::PidState {
+                integral_torque: MotorTorque::from_newton_meters(small_nm),
+                ..Default::default()
+            },
+            softstart_pid_limit: MotorCurrent::new(Current::from_amps(100.0)),
+            ..LoopState::default()
+        };
+        let inc_eval = cross.evaluate_pid_trail(
+            &cfg,
+            &test_loop_input(-1.0, 20.0),
+            VescSeconds::from_seconds(0.01),
+            0.01,
+            GainScheduleOutput::default(),
+            false,
+        );
+        assert!(inc_eval.raw_increment.as_newton_meters() < 0.0);
+        let aw_state = cross.commit_trail_anti_windup(
+            &cfg,
+            REFLOAT_COMPAT_TORQUE_CONSTANT,
+            inc_eval,
+            MotorCurrent::new(Current::from_amps(-5.0)),
+            (10.0, false),
+            VescSeconds::from_seconds(0.01),
+        );
+        assert!(
+            aw_state.pid.integral_torque.as_newton_meters() < 0.0,
+            "expected admitted increment to survive anti-windup zero stop: {}",
+            aw_state.pid.integral_torque.as_newton_meters()
+        );
     }
 }
