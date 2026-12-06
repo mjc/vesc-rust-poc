@@ -81,9 +81,10 @@ To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:
 cargo run -p cargo-vescpkg -- package-pack pkgdesc.qml
 ```
 
-Pass `--reduce-lisp` to strip `;` comments and redundant whitespace from `.lisp`
-and `.lbm` sources and imports before packing into the archive (binary imports
-and string/character literals are preserved).
+Pass `--reduce-lisp` to strip `;` comments and redundant whitespace from UTF-8
+`.lisp` and `.lbm` sources and imports before packing into the archive
+(non-UTF-8 payloads and other import extensions such as `.bin` are left
+unchanged, and string/character literals are preserved).
 
 Declare `pkgName` and, unless you pass `--output <path>` (`-o`), `pkgOutput`.
 The optional `pkgDescriptionMd`, `pkgLisp`, and `pkgQml` properties default to

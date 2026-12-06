@@ -810,21 +810,8 @@ impl BtlePackageInstallTransport {
             FW_VERSION_OPEN_ATTEMPTS,
             FW_VERSION_OPEN_RETRY_DELAY,
         )?;
-        // CoreBluetooth and BlueZ can finalize ATT MTU exchange asynchronously after
-        // initial service discovery; re-discovering refreshes peripheral.mtu().
-        // WinRT tracks MTU via MaxPduSizeChanged and does not need rediscovery.
-        if cfg!(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "linux"
-        )) && session.peripheral.mtu() <= BLE_DEFAULT_MTU
-        {
-            let peripheral = &session.peripheral;
-            let _ = self.runtime.block_on(time::timeout(
-                MTU_REFRESH_TIMEOUT,
-                peripheral.discover_services(),
-            ));
-        }
+        self.runtime
+            .block_on(refresh_ble_mtu_if_needed(&session.peripheral));
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
@@ -1143,14 +1130,7 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
         .await
         .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    if cfg!(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "linux"
-    )) && peripheral.mtu() <= BLE_DEFAULT_MTU
-    {
-        let _ = time::timeout(MTU_REFRESH_TIMEOUT, peripheral.discover_services()).await;
-    }
+    refresh_ble_mtu_if_needed(&peripheral).await;
 
     tokio::spawn(async move {
         // Keep the adapter alive while its event stream is polled (required by WinRT).
@@ -1205,6 +1185,20 @@ async fn wait_for_disconnect(
                 return;
             }
         }
+    }
+}
+
+async fn refresh_ble_mtu_if_needed(peripheral: &Peripheral) {
+    // CoreBluetooth and BlueZ can finalize ATT MTU exchange asynchronously after
+    // initial service discovery; re-discovering refreshes peripheral.mtu().
+    // WinRT tracks MTU via MaxPduSizeChanged and does not need rediscovery.
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux"
+    )) && peripheral.mtu() <= BLE_DEFAULT_MTU
+    {
+        let _ = time::timeout(MTU_REFRESH_TIMEOUT, peripheral.discover_services()).await;
     }
 }
 

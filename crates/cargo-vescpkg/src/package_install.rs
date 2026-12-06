@@ -248,7 +248,7 @@ impl<'a, T: PackageInstallTransport> PackageInstallAttempt<'a, T> {
                 Ok(true) => {}
                 Ok(false) => {
                     self.first_error = Some(PackageInstallError::Device(
-                        "uploaded QML App UI is not present after firmware reload".to_owned(),
+                        "QML App UI is not present after firmware reload".to_owned(),
                     ));
                 }
                 Err(error) => self.first_error = Some(step_error("verify QML App UI", error)),
@@ -407,7 +407,7 @@ pub fn install_package_with_options<T: PackageInstallTransport>(
         ),
         None if options.skip_qml => match transport.has_qml_app() {
             Ok(true) => (attempt, [None, None], true),
-            Ok(false) if package.qml_app_ui.is_some() => (
+            Ok(false) => (
                 attempt.fail(PackageInstallError::Device(
                     "cannot --skip-qml: target does not currently have a QML App UI installed"
                         .to_owned(),
@@ -415,11 +415,10 @@ pub fn install_package_with_options<T: PackageInstallTransport>(
                 [None, None],
                 true,
             ),
-            Ok(false) => (attempt, [None, None], false),
             Err(error) => (
                 attempt.fail(step_error("read QML App UI state", error)),
                 [None, None],
-                package.qml_app_ui.is_some(),
+                true,
             ),
         },
         None => match transport.has_qml_app() {
@@ -992,6 +991,33 @@ mod tests {
                 PackageInstallStep::SetRunning { running: true },
                 PackageInstallStep::ReloadFirmware,
             ]
+        );
+    }
+
+    #[test]
+    fn rejects_skip_qml_before_erasing_lisp_for_lisp_only_package_when_target_lacks_qml_app() {
+        let mut data = Vec::new();
+        write_string(&mut data, "VESC Packet");
+        write_field(&mut data, "name", b"Lisp only package");
+        write_field(
+            &mut data,
+            "lispData",
+            b"(load-native-lib \"src/package_lib.bin\")\n",
+        );
+        let package = decode_package(&q_compress(&data)).expect("lisp-only package");
+        let transport = FakePackageInstallTransport::default();
+
+        let error = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect_err("skip_qml without existing QML must fail for lisp-only package too");
+
+        assert!(error.to_string().contains("--skip-qml"), "{error}");
+        assert_eq!(
+            &*transport.steps.borrow(),
+            &[PackageInstallStep::ReloadFirmware]
         );
     }
 
