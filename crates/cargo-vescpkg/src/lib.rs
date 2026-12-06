@@ -259,6 +259,8 @@ struct PackagePackArgs {
     descriptor_path: PathBuf,
     #[arg(short = 'o', long)]
     output: Option<PathBuf>,
+    #[arg(long)]
+    reduce_lisp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -266,6 +268,8 @@ struct PackageInstallArgs {
     package_path: PathBuf,
     #[command(flatten)]
     device: DeviceArgs,
+    #[arg(long)]
+    skip_qml: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -274,6 +278,8 @@ struct DeployArgs {
     build: BuildArgs,
     #[command(flatten)]
     device: DeviceArgs,
+    #[arg(long)]
+    skip_qml: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -1022,7 +1028,10 @@ fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match package_install::install_over_ble(&package_path, target.clone()) {
+    let options = package_install::PackageInstallOptions {
+        skip_qml: command.skip_qml,
+    };
+    match package_install::install_over_ble_with_options(&package_path, target.clone(), options) {
         Ok(report) => println!("Installed {}", report.package_name),
         Err(error) => {
             eprintln!("control-loop-deploy install failed: {error}");
@@ -1051,6 +1060,7 @@ fn run_deploy(command: DeployArgs) -> ExitCode {
         Ok(package_path) => run_package_install(PackageInstallArgs {
             package_path,
             device: command.device,
+            skip_qml: command.skip_qml,
         }),
         Err(error) => {
             eprintln!("deploy failed: {error}");
@@ -1132,9 +1142,12 @@ fn loopback_target(
 }
 
 fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
-    match package_format::pack_vesc_package_from_descriptor(
+    match package_format::pack_vesc_package_from_descriptor_with_options(
         &command.descriptor_path,
         command.output.as_deref(),
+        package_format::VescPackageBuildOptions {
+            reduce_lisp: command.reduce_lisp,
+        },
     ) {
         Ok(report) => {
             println!(
@@ -1155,7 +1168,10 @@ fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
 
 fn run_package_install(command: PackageInstallArgs) -> ExitCode {
     let target = command.device.into_target();
-    match package_install::install_over_ble(command.package_path, target) {
+    let options = package_install::PackageInstallOptions {
+        skip_qml: command.skip_qml,
+    };
+    match package_install::install_over_ble_with_options(command.package_path, target, options) {
         Ok(report) => {
             println!("Installed {}", report.package_name);
             ExitCode::SUCCESS
@@ -1539,6 +1555,31 @@ mod tests {
                     device_name: Some("Floatwheel PintV".to_owned()),
                     address: None,
                 },
+                skip_qml: false,
+            })
+        );
+        assert_eq!(
+            parse_args([
+                "cargo-vescpkg",
+                "control-loop-deploy",
+                "-p",
+                "vesc-example-control-loop-smoke",
+                "--skip-qml",
+            ])
+            .expect("control-loop-deploy skip-qml"),
+            Command::ControlLoopDeploy(DeployArgs {
+                build: BuildArgs {
+                    package: "vesc-example-control-loop-smoke".to_owned(),
+                    manifest_path: None,
+                    target: "thumbv7em-none-eabihf".to_owned(),
+                    profile: "release".to_owned(),
+                    features: None,
+                },
+                device: DeviceArgs {
+                    device_name: None,
+                    address: None,
+                },
+                skip_qml: true,
             })
         );
     }
@@ -1580,9 +1621,24 @@ mod tests {
                 Command::PackagePack(PackagePackArgs {
                     descriptor_path: "pkgdesc.qml".into(),
                     output: Some("out/refloat.vescpkg".into()),
+                    reduce_lisp: false,
                 })
             );
         }
+        assert_eq!(
+            parse_args([
+                "cargo-vescpkg",
+                "package-pack",
+                "pkgdesc.qml",
+                "--reduce-lisp",
+            ])
+            .expect("package pack reduce lisp"),
+            Command::PackagePack(PackagePackArgs {
+                descriptor_path: "pkgdesc.qml".into(),
+                output: None,
+                reduce_lisp: true,
+            })
+        );
         assert_eq!(
             parse_args([
                 "cargo-vescpkg",
@@ -1590,6 +1646,7 @@ mod tests {
                 "foo.vescpkg",
                 "--address",
                 "AA:BB:CC:DD:EE:FF",
+                "--skip-qml",
             ])
             .expect("package install"),
             Command::PackageInstall(PackageInstallArgs {
@@ -1598,6 +1655,7 @@ mod tests {
                     device_name: None,
                     address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
                 },
+                skip_qml: true,
             })
         );
         assert_eq!(
@@ -1643,6 +1701,31 @@ mod tests {
                     device_name: Some("VESC BLE UART".to_owned()),
                     address: None,
                 },
+                skip_qml: false,
+            })
+        );
+        assert_eq!(
+            parse_args([
+                "cargo-vescpkg",
+                "deploy",
+                "-p",
+                "vesc-example-loopback",
+                "--skip-qml",
+            ])
+            .expect("deploy skip-qml"),
+            Command::Deploy(DeployArgs {
+                build: BuildArgs {
+                    package: "vesc-example-loopback".to_owned(),
+                    manifest_path: None,
+                    target: "thumbv7em-none-eabihf".to_owned(),
+                    profile: "release".to_owned(),
+                    features: None,
+                },
+                device: DeviceArgs {
+                    device_name: None,
+                    address: None,
+                },
+                skip_qml: true,
             })
         );
     }

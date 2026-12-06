@@ -34,7 +34,6 @@ const FW_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const FW_VERSION_OPEN_ATTEMPTS: usize = 3;
 const FW_VERSION_OPEN_RETRY_DELAY: Duration = Duration::from_millis(750);
 const RECOVERY_SET_RUNNING_TIMEOUT: Duration = Duration::from_secs(15);
-const POST_LISP_UPLOAD_SETTLE: Duration = Duration::from_secs(2);
 // Source: third_party/vesc_tool/codeloader.cpp:1023-1024 installVescPackage()
 // sleeps 500 ms, then calls VescInterface::reloadFirmware().
 const POST_PACKAGE_INSTALL_SETTLE: Duration = Duration::from_millis(500);
@@ -50,9 +49,11 @@ const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 // fail fast instead of hanging indefinitely.
 const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(2);
 const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(8);
-// Largest 16-byte-aligned chunk that keeps a 1-byte command + 4-byte offset +
-// chunk payload (501 B) safely inside VESC's PACKET_MAX_PL_LEN (512 B).
-const CHUNK_SIZE: usize = 496;
+// Largest chunk that keeps 1 command byte + 4 offset bytes + chunk payload
+// (512 B) inside VESC's PACKET_MAX_PL_LEN (512 B).
+const CHUNK_SIZE: usize = 507;
+const BLE_DEFAULT_MTU: u16 = 23;
+const MTU_REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
 // Source: third_party/vesc_tool/bleuart.cpp:134-147 splits BLE writes into
 // 20-byte WriteWithoutResponse chunks when only the default 23-byte ATT MTU is available.
 const ATT_WRITE_HEADER_LEN: u16 = 3;
@@ -816,6 +817,8 @@ impl BtlePackageInstallTransport {
             FW_VERSION_OPEN_ATTEMPTS,
             FW_VERSION_OPEN_RETRY_DELAY,
         )?;
+        self.runtime
+            .block_on(refresh_ble_mtu_if_needed(&session.peripheral));
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
@@ -1039,7 +1042,8 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
         let payload = build_lisp_upload_payload(lisp, hw_type)?;
         self.upload_code(COMM_LISP_WRITE_CODE, &payload, "Uploading Lisp")?;
 
-        thread::sleep(POST_LISP_UPLOAD_SETTLE);
+        // Source: third_party/vesc_tool/codeloader.cpp:1012-1027 starts Lisp
+        // immediately after upload completes before the 500 ms reload settle.
         self.with_session(|session| {
             session.clear_packet_state();
             Ok(())
@@ -1133,6 +1137,8 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
         .await
         .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
+    refresh_ble_mtu_if_needed(&peripheral).await;
+
     tokio::spawn(async move {
         // Keep the adapter alive while its event stream is polled (required by WinRT).
         let _adapter = adapter;
@@ -1189,12 +1195,29 @@ async fn wait_for_disconnect(
     }
 }
 
+async fn refresh_ble_mtu_if_needed(peripheral: &Peripheral) {
+    // CoreBluetooth and BlueZ can finalize ATT MTU exchange asynchronously after
+    // initial service discovery; re-discovering refreshes peripheral.mtu().
+    // WinRT tracks MTU via MaxPduSizeChanged and does not need rediscovery.
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux"
+    )) && peripheral.mtu() <= BLE_DEFAULT_MTU
+    {
+        let _ = time::timeout(MTU_REFRESH_TIMEOUT, peripheral.discover_services()).await;
+    }
+}
+
 async fn write_ble_uart_packet(
     peripheral: &Peripheral,
     rx_char: &Characteristic,
     packet: &[u8],
 ) -> Result<(), PackageInstallError> {
     let chunk_size = ble_write_chunk_size(peripheral.mtu());
+    // Send chunks sequentially so btleplug backends (CoreBluetooth's
+    // write_without_response_queue vs immediate sends, BlueZ D-Bus, WinRT) cannot
+    // reorder fragments within a VESC UART frame.
     time::timeout(WRITE_PACKET_TIMEOUT, async {
         for chunk in ble_write_chunks_for_size(packet, chunk_size) {
             time::timeout(
