@@ -1209,7 +1209,15 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<188){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Shadow Compare\""));
         assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryAgeMs<=1500"));
-        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x40)!==0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x100)!==0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x200)!==0"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("state.trailConfigLoaded=false;state.trailConfigRaw=null")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("enabled:state.trailConfigLoaded&&!state.trailConfigPending")
+        );
         assert!(FLOAT_OUT_BOY_QML.contains("state.trailShadowSampleValid?"));
     }
 

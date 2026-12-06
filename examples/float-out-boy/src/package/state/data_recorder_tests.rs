@@ -784,3 +784,39 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     assert!((sample.i_cmd_active_a - 31.5).abs() <= 0.02);
     assert!((sample.setpoint_active_deg - (-1.75)).abs() <= 0.01);
 }
+
+#[test]
+fn trail_tuning_recorder_rejects_data_page_while_recording_is_active() {
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    state.sample_data_recorder(TimestampTicks::from_ticks(10));
+
+    let (_, while_recording) = handle(
+        &mut state,
+        &request(
+            FloatOutBoyAppDataCommand::DataRecordRequest,
+            &[2, 2, 0, 0, 0, 0],
+        ),
+    );
+    assert!(while_recording.is_empty());
+
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let (_, after_header) = handle(
+        &mut state,
+        &request(
+            FloatOutBoyAppDataCommand::DataRecordRequest,
+            &[2, 2, 0, 0, 0, 0],
+        ),
+    );
+    assert_eq!(after_header.len(), 1);
+}

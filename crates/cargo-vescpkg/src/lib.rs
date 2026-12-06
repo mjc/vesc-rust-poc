@@ -130,10 +130,10 @@ struct FobTrailDumpArgs {
     #[arg(long, conflicts_with = "arm")]
     compact: bool,
     /// Override recorder subsample decimation (`1` = full 620 Hz).
-    #[arg(long)]
+    #[arg(long, requires = "arm")]
     decimation: Option<NonZeroU8>,
     /// Start recording immediately after arming.
-    #[arg(long)]
+    #[arg(long, requires = "arm")]
     start: bool,
     #[command(flatten)]
     device: DeviceArgs,
@@ -799,7 +799,7 @@ fn write_fob_trail_dump_csv(
     let hdr = report.header();
     writeln!(
         output,
-        "# schema_version={} firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} mode={:?} shadow_eval={} calibration_id={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} observer_tau_s={} k_a={} theta_max_deg={}",
+        "# schema_version={} firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} download_mode={:?} download_shadow_eval={} download_calibration_id={} download_config_crc32=0x{:08x} download_wheel_radius_m={} download_mass_kg={} download_torque_constant_nm_per_a={} download_observer_tau_s={} download_k_a={} download_theta_max_deg={}",
         info.schema_version,
         fw.major(),
         fw.minor(),
@@ -1219,25 +1219,15 @@ mod tests {
     #[test]
     fn command_reference_inventories_every_clap_subcommand() {
         let reference = include_str!("../../../docs/cargo-vescpkg-command.md");
-        for command in [
-            "build",
-            "elf-audit",
-            "package-pack",
-            "audio-beep",
-            "loopback",
-            "custom-app-data",
-            "custom-config",
-            "firmware-values",
-            "firmware-imu",
-            "fob-log",
-            "lisp-stats",
-            "control-loop",
-            "control-loop-deploy",
-            "package-install",
-            "erase-package",
-            "deploy",
-        ] {
-            let row = format!("| `{command}` |");
+        let cmd = <super::Cli as clap::CommandFactory>::command();
+        let subcommands: Vec<_> = cmd
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+            .collect();
+        assert!(!subcommands.is_empty());
+        for sub in subcommands {
+            let name = sub.get_name();
+            let row = format!("| `{name}` |");
             assert!(
                 reference.contains(&row),
                 "command reference is missing `{row}`"
@@ -1869,6 +1859,8 @@ mod tests {
         };
         assert!(compact_args.compact);
         assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--arm", "--compact"]).is_err());
+        assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--start"]).is_err());
+        assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--decimation", "2"]).is_err());
 
         let sample = vesc_protocol::trail_telemetry::TrailTuningSampleV1 {
             timestamp_ticks: 1000,
@@ -1925,6 +1917,8 @@ mod tests {
         let mut lines = text.lines();
         let meta = lines.next().expect("metadata line");
         assert!(meta.contains("profile=TrailTuning sample_rate_hz=620 decimation=1"));
+        assert!(meta.contains("download_calibration_id="));
+        assert!(meta.contains("download_config_crc32=0x"));
         let header = lines.next().expect("header line");
         assert_eq!(header, super::TRAIL_DUMP_CSV_HEADER);
         assert_eq!(header.split(',').count(), 17);

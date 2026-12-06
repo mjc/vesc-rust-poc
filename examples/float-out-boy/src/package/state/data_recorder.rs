@@ -223,6 +223,19 @@ impl FloatOutBoyPackageState {
         }
     }
 
+    fn handle_profile_subcommand(&mut self, rest: &[u8]) -> DataRecorderReplySnapshot {
+        if let [profile_byte] = rest
+            && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
+            && next_profile != self.data_recorder_profile
+        {
+            self.data_recorder.stop();
+            self.data_recorder.records_mut().reset();
+            self.data_recorder_profile = next_profile;
+            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+        }
+        DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile)
+    }
+
     pub(in crate::package) fn prepare_data_recorder_reply(
         &mut self,
         payload: &[u8],
@@ -234,16 +247,7 @@ impl FloatOutBoyPackageState {
         if let [1, subcommand, rest @ ..] = payload
             && *subcommand == DATA_RECORDER_PROFILE_SUBCOMMAND
         {
-            if let [profile_byte] = rest
-                && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
-                && next_profile != self.data_recorder_profile
-            {
-                self.data_recorder.stop();
-                self.data_recorder.records_mut().reset();
-                self.data_recorder_profile = next_profile;
-                self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
-            }
-            return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
+            return self.handle_profile_subcommand(rest);
         }
         #[cfg(test)]
         let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
@@ -305,6 +309,14 @@ impl FloatOutBoyPackageState {
                 }
             }
             vescpkg_rs::DataRecorderReply::Data(offset) => {
+                if self.data_recorder_profile == DataRecorderProfile::TrailTuning
+                    && self
+                        .data_recorder
+                        .flags()
+                        .contains(DataRecorderFlags::RECORDING)
+                {
+                    return DataRecorderReplySnapshot::None;
+                }
                 let mut sample_len = 0_usize;
                 let mut index = usize::try_from(offset).unwrap_or(usize::MAX);
                 for target in data_buffer.as_chunks_mut::<SAMPLE_SIZE>().0 {

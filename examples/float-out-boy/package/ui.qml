@@ -38,7 +38,11 @@ function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
-onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;}}
+onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigWriteStatus="Disconnected";}}
+Timer{running:state.trailConfigWritePending
+repeat:true
+interval:200
+onTriggered:{state.expirePendingTrailWrite();}}
 Timer{running:true
 repeat:true
 interval:100
@@ -186,7 +190,7 @@ function trailCrc32(bytes,len){var crc=0xFFFFFFFF;for(var i=0;i<len;i++){crc^=by
 return(~crc)>>>0;}
 function sendGetTrailConfig(){vescCommands.sendCustomAppData(createData(2,c_GET_TRAIL_CONFIG).buffer);}
 function sendTrailTelemetry(){vescCommands.sendCustomAppData(createData(2,c_TRAIL_TELEMETRY).buffer);}
-function sendSetTrailConfig(modeIdx,shadowEval,gainsEnable,loadGain,thetaMaxDeg,observerTauS){if(!state.trailConfigRaw||state.trailConfigRaw.length!==148){state.trailConfigWriteStatus="Loading config first";sendGetTrailConfig();return;}
+function sendSetTrailConfig(modeIdx,shadowEval,gainsEnable,loadGain,thetaMaxDeg,observerTauS){if(!state.trailConfigLoaded||!state.trailConfigRaw||state.trailConfigRaw.length!==148){state.trailConfigWriteStatus="Loading config first";sendGetTrailConfig();return;}
 var buf=new ArrayBuffer(150);var out=new Uint8Array(buf);out[0]=101;out[1]=c_SET_TRAIL_CONFIG;out.set(state.trailConfigRaw,2);var dv=new DataView(buf,2,148);dv.setUint8(6,clamp(Math.round(modeIdx),0,2));dv.setUint8(7,(shadowEval?0x01:0)|(gainsEnable?0x02:0));dv.setFloat32(32,clamp(observerTauS,0.01,2.0),true);dv.setFloat32(36,clamp(loadGain,0.0,10.0),true);dv.setFloat32(48,clamp(thetaMaxDeg,0.0,15.0),true);var crc=trailCrc32(out.subarray(2,146),144);dv.setUint32(144,crc,true);state.trailConfigPending=true;state.trailConfigWritePending=true;state.trailConfigWriteSentMs=Date.now();state.trailConfigWriteStatus="Applying...";vescCommands.sendCustomAppData(buf);}
 function onValuesSetupReceived(values,mask){batteryBar.value=values.battery_level*100;odometer.value=values.odometer*0.001*vescConfig.imperialFactor;tachometer.value=values.tachometer_abs*0.001*vescConfig.imperialFactor;var speed=Math.abs(values.speed*3.6*vescConfig.imperialFactor);consumption.add(Math.max(Math.min(values.current_in*values.v_in/Math.max(speed,1e-6),60),-60));}
 function onCustomAppDataReceived(data){if(data.byteLength<2){return;}var dv=new DataView(data,0);var ind=0;var packageId=dv.getUint8(ind++);if(packageId!==101){return;}
@@ -501,7 +505,7 @@ property real trailSetpointActive:0
 property real trailSetpointShadow:0
 property real trailICmdActive:0
 property real trailICmdShadow:0
-property bool trailShadowSampleValid:trailTelemetryValid&&trailTelemetryAgeMs<=1500&&trailIntervalSamples>0&&((((trailGateMask>>>0)&0x40)!==0)||(((trailLatchedGateMask>>>0)&0x40)!==0))
+property bool trailShadowSampleValid:trailTelemetryValid&&trailTelemetryAgeMs<=1500&&trailIntervalSamples>0&&(((trailGateMask>>>0)&0x100)!==0)
 function refreshTrailSampleAge(){if(trailLastTelemetryMs>0){trailTelemetryAgeMs=Math.max(0,Math.round(Date.now()-trailLastTelemetryMs));}}
 function expirePendingTrailWrite(){if(trailConfigWritePending&&trailConfigWriteSentMs>0&&(Date.now()-trailConfigWriteSentMs)>=3000){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailConfigWriteStatus="Write timed out";}}
 function receiveTrailConfig(dv,offset,ackStatus){if(dv.byteLength<offset+148){return;}
@@ -511,7 +515,7 @@ var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,148);var copy=new Uint8A
 trailConfigSynced();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
-trailIntervalSamples=dv.getUint16(22,true);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;}
+trailIntervalSamples=dv.getUint16(22,true);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending&&((trailGateMask>>>0)&0x200)!==0){trailConfigWriteStatus="EEPROM save failed (RAM only)";}}
 property bool extraRecording:false
 property bool extraRecAutostart:false
 property bool extraRecAutostop:false
@@ -2871,6 +2875,7 @@ NText{font.pixelSize:fontSizeNormal
 text:"Mode:"}
 ComboBox{id:trailModeCombo
 Layout.fillWidth:true
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 model:["Disabled","ObserverOnly","TrailFeel"]
 currentIndex:clamp(trailPage.draftMode,0,2)
 onActivated:(idx)=>{trailPage.draftMode=idx;}}}
@@ -2879,6 +2884,7 @@ LText{Layout.fillWidth:true
 font.pixelSize:fontSizeNormal
 text:"Shadow Compare"}
 Switch{id:trailShadowSwitch
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 checked:trailPage.draftShadowEval
 onToggled:{trailPage.draftShadowEval=checked;}}}
 RowLayout{width:parent.width-0.4*unit
@@ -2886,12 +2892,14 @@ LText{Layout.fillWidth:true
 font.pixelSize:fontSizeNormal
 text:"Gain Scheduling"}
 Switch{id:trailGainsSwitch
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 checked:trailPage.draftGainsEnable
 onToggled:{trailPage.draftGainsEnable=checked;}}}
 RowLayout{width:parent.width-0.4*unit
 NText{Layout.preferredWidth:2.6*unit
 text:"Load gain: %1".arg(toFixed2Zero(trailPage.draftLoadGain))}
 Slider{Layout.fillWidth:true
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 from:0.0
 to:6.0
 stepSize:0.05
@@ -2901,6 +2909,7 @@ RowLayout{width:parent.width-0.4*unit
 NText{Layout.preferredWidth:2.6*unit
 text:"Max tilt: %1°".arg(toFixed1Zero(trailPage.draftThetaMaxDeg))}
 Slider{Layout.fillWidth:true
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 from:0.0
 to:12.0
 stepSize:0.25
@@ -2910,6 +2919,7 @@ RowLayout{width:parent.width-0.4*unit
 NText{Layout.preferredWidth:2.6*unit
 text:"Tau: %1 s".arg(toFixed2Zero(trailPage.draftObserverTauS))}
 Slider{Layout.fillWidth:true
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 from:0.02
 to:1.0
 stepSize:0.02
@@ -2919,7 +2929,7 @@ RowLayout{width:parent.width-0.4*unit
 Button{text:"Read"
 onClicked:{state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
 Button{text:"Apply"
-enabled:!state.trailConfigPending
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
 onClicked:{commands.sendSetTrailConfig(trailPage.draftMode,trailPage.draftShadowEval,trailPage.draftGainsEnable,trailPage.draftLoadGain,trailPage.draftThetaMaxDeg,trailPage.draftObserverTauS);}}}
 LText{font.pixelSize:fontSizeBig
 text:"Shadow Compare"}

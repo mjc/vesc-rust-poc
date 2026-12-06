@@ -196,6 +196,10 @@ pub const TRAIL_GATE_OBSERVER_VALID: TrailGateMask = TrailGateMask::from_bits(1 
 pub const TRAIL_GATE_SHADOW_ENABLED: TrailGateMask = TrailGateMask::from_bits(1 << 6);
 /// `gate_mask` bit 7: active `TrailFeel` compensation loop permitted.
 pub const TRAIL_GATE_TRAIL_FEEL_ACTIVE: TrailGateMask = TrailGateMask::from_bits(1 << 7);
+/// `gate_mask` bit 8: latest control tick actively evaluated the shadow branch (not bypassed).
+pub const TRAIL_GATE_SHADOW_ACTIVE: TrailGateMask = TrailGateMask::from_bits(1 << 8);
+/// `gate_mask` bit 9: deferred companion config EEPROM write reached terminal failure.
+pub const TRAIL_GATE_CONFIG_PERSIST_FAILED: TrailGateMask = TrailGateMask::from_bits(1 << 9);
 /// `gate_mask` bit 31: fault or active protection condition observed (tests bit-31 `u32` preservation).
 pub const TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT: TrailGateMask = TrailGateMask::from_bits(1 << 31);
 
