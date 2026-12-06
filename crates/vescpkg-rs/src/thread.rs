@@ -15,7 +15,6 @@ use crate::PackageRuntimeState;
 use crate::bindings::AppDataBindings;
 use crate::types::ThreadPriority;
 use crate::units::TimestampTicks;
-#[cfg(not(test))]
 use crate::units::VescSeconds;
 
 mod private {
@@ -47,12 +46,10 @@ impl TimerInstant {
 /// Firmware monotonic clock capability available to package code.
 #[derive(Clone, Copy)]
 pub struct FirmwareClock {
-    #[cfg(not(test))]
     api: ClockApi<crate::bindings::RealBindings>,
 }
 
 impl FirmwareClock {
-    #[cfg(not(test))]
     pub(crate) fn new() -> Self {
         Self {
             api: ClockApi::new(crate::bindings::RealBindings),
@@ -60,35 +57,30 @@ impl FirmwareClock {
     }
 
     /// Return the current firmware system timestamp.
-    #[cfg(not(test))]
     #[must_use]
     pub fn now(&self) -> TimestampTicks {
         self.api.system_timestamp()
     }
 
     /// Return firmware uptime in the native floating-point seconds domain.
-    #[cfg(not(test))]
     #[must_use]
     pub fn uptime(&self) -> VescSeconds {
         self.api.system_uptime()
     }
 
     /// Ask firmware for the age of a timestamp, including its rollover rules.
-    #[cfg(not(test))]
     #[must_use]
     pub fn age(&self, timestamp: TimestampTicks) -> VescSeconds {
         self.api.timestamp_age(timestamp)
     }
 
     /// Return the current high-resolution timer instant.
-    #[cfg(not(test))]
     #[must_use]
     pub fn timer_now(&self) -> TimerInstant {
         self.api.timer_now()
     }
 
     /// Return high-resolution elapsed time since `earlier`.
-    #[cfg(not(test))]
     #[must_use]
     pub fn timer_elapsed_since(&self, earlier: TimerInstant) -> VescSeconds {
         self.api.timer_elapsed_since(earlier)
@@ -101,7 +93,6 @@ pub(crate) struct ClockApi<B> {
     bindings: B,
 }
 
-#[cfg_attr(test, allow(dead_code))]
 impl<B: AppDataBindings> ClockApi<B> {
     /// Construct a new firmware clock API wrapper.
     pub(crate) fn new(bindings: B) -> Self {
@@ -114,25 +105,21 @@ impl<B: AppDataBindings> ClockApi<B> {
     }
 
     /// Return firmware uptime in floating-point seconds.
-    #[cfg(not(test))]
     fn system_uptime(&self) -> VescSeconds {
         VescSeconds::from_seconds(self.bindings.system_time_seconds())
     }
 
     /// Return firmware-computed age for a system timestamp.
-    #[cfg(not(test))]
     fn timestamp_age(&self, timestamp: TimestampTicks) -> VescSeconds {
         VescSeconds::from_seconds(self.bindings.timestamp_age_seconds(timestamp.as_ticks()))
     }
 
     /// Return the current high-resolution timer instant.
-    #[cfg(not(test))]
     fn timer_now(&self) -> TimerInstant {
         TimerInstant::from_raw(self.bindings.timer_time_now())
     }
 
     /// Return high-resolution elapsed time since a timer instant.
-    #[cfg(not(test))]
     fn timer_elapsed_since(&self, earlier: TimerInstant) -> VescSeconds {
         VescSeconds::from_seconds(
             self.bindings
@@ -141,117 +128,127 @@ impl<B: AppDataBindings> ClockApi<B> {
     }
 }
 
+/// Concrete `Copy` handle for live firmware thread scheduling operations.
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareThreadControl {
+    api: ThreadApi<RealThreadBindings>,
+}
+
+impl FirmwareThreadControl {
+    pub(crate) const fn new() -> Self {
+        Self {
+            api: ThreadApi {
+                bindings: RealThreadBindings,
+            },
+        }
+    }
+}
+
+impl private::FirmwareThreads for FirmwareThreadControl {}
+
+impl FirmwareThreads for FirmwareThreadControl {
+    fn should_terminate(&self) -> bool {
+        self.api.should_terminate()
+    }
+
+    fn sleep_for(&self, duration: Duration) {
+        self.api.sleep_for(duration);
+    }
+
+    fn sleep_for_micros(&self, micros: u64) {
+        self.api.sleep_for_micros(micros);
+    }
+
+    fn set_priority(&self, priority: ThreadPriority) -> Result<(), ThreadError> {
+        self.api.set_priority(priority)
+    }
+}
+
 /// Typed access to the firmware capabilities available to package threads.
+#[derive(Clone, Copy)]
 pub struct Firmware {
-    #[cfg(not(test))]
-    can: crate::CanBus,
-    #[cfg(not(test))]
-    threads: ThreadApi<RealThreadBindings>,
-    #[cfg(not(test))]
-    clock: FirmwareClock,
-    #[cfg(not(test))]
-    nvm: crate::Nvm,
-    #[cfg(not(test))]
-    eeprom: crate::CustomEeprom,
-    #[cfg(not(test))]
-    gpio: crate::Gpio,
-    #[cfg(not(test))]
-    input: crate::ControllerInput,
-    #[cfg(not(test))]
-    imu: crate::imu::ImuApi<crate::imu::RealImuBindings>,
-    #[cfg(not(test))]
-    telemetry: crate::motor::MotorTelemetryApi<crate::motor::RealMotorTelemetryBindings>,
-    #[cfg(not(test))]
-    motor: crate::motor::MotorControlApi<crate::motor::RealMotorControlBindings>,
-    #[cfg(not(test))]
-    inputs: crate::FirmwareInputs,
-    #[cfg(not(test))]
-    settings: crate::FirmwareSettings,
+    #[cfg(target_arch = "arm")]
+    gpio_leases: Option<&'static core::sync::atomic::AtomicU32>,
 }
 
 impl Firmware {
     /// Return the firmware CAN transport and status capability.
-    #[cfg(not(test))]
     #[must_use]
     pub fn can(&self) -> crate::CanBus {
-        self.can
+        crate::CanBus::new()
     }
 
-    /// Borrow firmware thread capabilities without exposing the binding type.
-    #[cfg(not(test))]
+    /// Return the firmware thread control capability.
     #[must_use]
-    pub fn threads(&self) -> &impl FirmwareThreads {
-        &self.threads
+    pub fn threads(&self) -> FirmwareThreadControl {
+        FirmwareThreadControl::new()
     }
 
     /// Return the firmware monotonic clock.
-    #[cfg(not(test))]
     #[must_use]
     pub fn clock(&self) -> FirmwareClock {
-        self.clock
+        FirmwareClock::new()
     }
 
     /// Return the firmware byte-addressed NVM capability.
-    #[cfg(not(test))]
     #[must_use]
     pub fn nvm(&self) -> crate::Nvm {
-        self.nvm
+        crate::Nvm::new()
     }
 
     /// Return the package custom-EEPROM capability.
-    #[cfg(not(test))]
     #[must_use]
     pub fn eeprom(&self) -> crate::CustomEeprom {
-        self.eeprom
+        crate::CustomEeprom::new()
     }
 
     /// Return firmware GPIO capabilities without exposing the binding type.
-    #[cfg(not(test))]
     #[must_use]
     pub fn gpio(&self) -> crate::Gpio {
-        self.gpio
+        #[cfg(target_arch = "arm")]
+        {
+            crate::Gpio::from_runtime_leases(self.gpio_leases)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            crate::Gpio::new()
+        }
     }
 
     /// Return typed PPM and UART controller inputs.
-    #[cfg(not(test))]
     #[must_use]
     pub fn input(&self) -> crate::ControllerInput {
-        self.input
+        crate::ControllerInput::new()
     }
 
-    /// Borrow firmware IMU capabilities without exposing the binding type.
-    #[cfg(not(test))]
+    /// Return the firmware IMU capability handle.
     #[must_use]
-    pub fn imu(&self) -> &impl crate::Imu {
-        &self.imu
+    pub fn imu(&self) -> crate::FirmwareImu {
+        crate::FirmwareImu::new()
     }
 
-    /// Borrow firmware motor telemetry capabilities without exposing the binding type.
-    #[cfg(not(test))]
+    /// Return the firmware motor telemetry capability handle.
     #[must_use]
-    pub fn telemetry(&self) -> &impl crate::MotorTelemetry {
-        &self.telemetry
+    pub fn telemetry(&self) -> crate::FirmwareMotorTelemetry {
+        crate::FirmwareMotorTelemetry::new()
     }
 
-    /// Borrow firmware motor-control capabilities without exposing the binding type.
-    #[cfg(not(test))]
+    /// Return the firmware motor-control capability handle.
     #[must_use]
-    pub fn motor(&self) -> &impl crate::MotorOutput {
-        &self.motor
+    pub fn motor(&self) -> crate::FirmwareMotorOutput {
+        crate::FirmwareMotorOutput::new()
     }
 
     /// Return typed controller input and output-safety state.
-    #[cfg(not(test))]
     #[must_use]
     pub fn inputs(&self) -> crate::FirmwareInputs {
-        self.inputs
+        crate::FirmwareInputs::new()
     }
 
     /// Return the typed live firmware settings capability.
-    #[cfg(not(test))]
     #[must_use]
     pub fn settings(&self) -> crate::FirmwareSettings {
-        self.settings
+        crate::FirmwareSettings::new()
     }
 
     /// Inspect observed VESC firmware ABI capabilities.
@@ -261,56 +258,29 @@ impl Firmware {
     }
 
     /// Construct firmware capabilities backed by the live VESC package ABI.
-    #[cfg(all(not(test), not(target_arch = "arm")))]
+    #[cfg(not(target_arch = "arm"))]
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self::with_gpio(crate::Gpio::new())
-    }
-
-    #[cfg(all(not(test), target_arch = "arm"))]
-    pub(crate) fn from_gpio_leases(leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
-        Self::with_gpio(crate::Gpio::from_runtime_leases(leases))
-    }
-
-    #[cfg(not(test))]
-    fn with_gpio(gpio: crate::Gpio) -> Self {
-        Self {
-            can: crate::CanBus::new(),
-            threads: ThreadApi::new(RealThreadBindings),
-            clock: FirmwareClock::new(),
-            nvm: crate::Nvm::new(),
-            eeprom: crate::CustomEeprom::new(),
-            gpio,
-            input: crate::ControllerInput::new(),
-            imu: crate::imu::ImuApi::new(crate::imu::RealImuBindings),
-            telemetry: crate::motor::MotorTelemetryApi::new(
-                crate::motor::RealMotorTelemetryBindings,
-            ),
-            motor: crate::motor::MotorControlApi::from_firmware(
-                crate::motor::RealMotorControlBindings,
-            ),
-            inputs: crate::FirmwareInputs::new(),
-            settings: crate::FirmwareSettings::new(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test() -> Self {
         Self {}
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub(crate) fn from_gpio_leases(
+        gpio_leases: Option<&'static core::sync::atomic::AtomicU32>,
+    ) -> Self {
+        Self { gpio_leases }
     }
 }
 
 /// Runtime context passed to firmware package threads that do not need package state.
 pub struct StatelessThreadContext {
-    #[cfg(not(test))]
-    threads: ThreadApi<RealThreadBindings>,
-    #[cfg(all(not(test), target_arch = "arm"))]
+    threads: FirmwareThreadControl,
+    #[cfg(target_arch = "arm")]
     gpio_leases: Option<&'static core::sync::atomic::AtomicU32>,
 }
 
 impl StatelessThreadContext {
     /// Access firmware capabilities during a stateless thread.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> Firmware {
         #[cfg(target_arch = "arm")]
@@ -323,17 +293,10 @@ impl StatelessThreadContext {
         }
     }
 
-    /// Access firmware capabilities during a stateless thread.
-    #[cfg(test)]
+    /// Return the firmware thread control capability.
     #[must_use]
-    pub fn firmware(&self) -> Firmware {
-        Firmware::test()
-    }
-    /// Borrow firmware thread capabilities without exposing the binding type.
-    #[cfg(not(test))]
-    #[must_use]
-    pub fn threads(&self) -> &impl FirmwareThreads {
-        &self.threads
+    pub fn threads(&self) -> FirmwareThreadControl {
+        self.threads
     }
 
     /// Run one slow or potentially re-entrant firmware-effect phase.
@@ -351,20 +314,14 @@ impl StatelessThreadContext {
         }
     }
 
-    #[cfg(not(test))]
     fn with_gpio_leases(gpio_leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
         #[cfg(not(target_arch = "arm"))]
         let _ = gpio_leases;
         Self {
-            threads: ThreadApi::new(RealThreadBindings),
+            threads: FirmwareThreadControl::new(),
             #[cfg(target_arch = "arm")]
             gpio_leases,
         }
-    }
-
-    #[cfg(test)]
-    fn test() -> Self {
-        Self {}
     }
 }
 
@@ -393,6 +350,23 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
     #[cfg(test)]
     fn test(state: NonNull<S>) -> Self {
         Self { state }
+    }
+
+    /// Run a closure with shared read-only package-state access.
+    #[must_use]
+    pub fn with_state<R>(
+        &mut self,
+        operation: impl for<'state> FnOnce(&'state S) -> R,
+    ) -> Option<R> {
+        let expected = crate::runtime::ExpectedState::Exact(self.state);
+        #[cfg(not(target_arch = "arm"))]
+        {
+            S::runtime_store().with_expected(expected, operation)
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            crate::PackageStateStore::<S>::with_expected(expected, operation)
+        }
     }
 
     /// Run a closure with exclusive package-state access.
@@ -431,7 +405,6 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
     }
 
     /// Return firmware capabilities for this package thread.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> Firmware {
         #[cfg(target_arch = "arm")]
@@ -443,28 +416,37 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
             Firmware::new()
         }
     }
-
-    /// Return firmware capabilities for this package thread.
-    #[cfg(test)]
-    #[must_use]
-    pub fn firmware(&self) -> Firmware {
-        Firmware::test()
-    }
 }
 
 /// Rust implementation for a firmware package thread.
-pub trait FirmwareThread {
+///
+/// Implementors may hold owned thread-local state in `Self` (initialized via
+/// [`Self::init`], which defaults to [`Default::default`]) and access shared
+/// package state through [`ThreadContext`].
+pub trait FirmwareThread: Default {
     /// Package state type passed as the thread argument.
     type State: PackageRuntimeState;
 
+    /// Construct thread-local state before entering [`Self::run`].
+    #[must_use]
+    fn init() -> Self {
+        Self::default()
+    }
+
     /// Run the thread body.
-    fn run(ctx: ThreadContext<Self::State>);
+    fn run(self, ctx: &mut ThreadContext<Self::State>);
 }
 
 /// Rust implementation for a firmware package thread that does not need package state.
-pub trait StatelessFirmwareThread {
+pub trait StatelessFirmwareThread: Default {
+    /// Construct thread-local state before entering [`Self::run`].
+    #[must_use]
+    fn init() -> Self {
+        Self::default()
+    }
+
     /// Run the thread body.
-    fn run(ctx: StatelessThreadContext);
+    fn run(self, ctx: &mut StatelessThreadContext);
 }
 
 const RETURNED_THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -478,18 +460,18 @@ fn wait_for_firmware_termination(threads: &impl FirmwareThreads) {
 }
 
 fn run_firmware_thread_until_terminated<T: FirmwareThread>(
-    context: ThreadContext<T::State>,
+    mut context: ThreadContext<T::State>,
     threads: &impl FirmwareThreads,
 ) {
-    T::run(context);
+    T::init().run(&mut context);
     wait_for_firmware_termination(threads);
 }
 
 fn run_stateless_firmware_thread_until_terminated<T: StatelessFirmwareThread>(
-    context: StatelessThreadContext,
+    mut context: StatelessThreadContext,
     threads: &impl FirmwareThreads,
 ) {
-    T::run(context);
+    T::init().run(&mut context);
     wait_for_firmware_termination(threads);
 }
 
@@ -503,7 +485,10 @@ pub(crate) unsafe extern "C" fn firmware_thread_entry<T: FirmwareThread>(arg: *m
         return;
     };
     #[cfg(test)]
-    T::run(ThreadContext::test(state));
+    {
+        let mut ctx = ThreadContext::test(state);
+        T::init().run(&mut ctx);
+    }
     #[cfg(not(test))]
     run_firmware_thread_until_terminated::<T>(
         ThreadContext::from_entry(state),
@@ -522,7 +507,8 @@ pub(crate) unsafe extern "C" fn stateless_firmware_thread_entry<T: StatelessFirm
     #[cfg(test)]
     {
         let _ = arg;
-        T::run(StatelessThreadContext::test());
+        let mut ctx = StatelessThreadContext::with_gpio_leases(None);
+        T::init().run(&mut ctx);
     }
     #[cfg(not(test))]
     {
@@ -729,7 +715,7 @@ impl TryFrom<usize> for ThreadWorkingAreaSize {
 
 /// Typed firmware thread spawn settings.
 #[derive(Debug)]
-pub struct ThreadSpec<S: 'static> {
+pub struct ThreadSpec<S: 'static = ()> {
     entry: ThreadEntry,
     stack_size: ThreadWorkingAreaSize,
     name: ThreadName,
@@ -815,7 +801,7 @@ impl<S: 'static> ThreadSpec<S> {
     }
 }
 
-const MAX_PACKAGE_THREADS: usize = 20;
+pub(crate) const MAX_PACKAGE_THREADS: usize = 20;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ThreadGroup {
@@ -927,11 +913,10 @@ impl<B: ThreadBindings + ?Sized> ThreadBindings for &B {
     }
 }
 
-#[cfg(not(test))]
 /// Thread binding implementation that forwards to the live firmware ABI.
+#[derive(Debug, Clone, Copy)]
 pub struct RealThreadBindings;
 
-#[cfg(not(test))]
 impl ThreadBindings for RealThreadBindings {
     unsafe fn spawn(
         &self,
@@ -971,6 +956,7 @@ impl ThreadBindings for RealThreadBindings {
 }
 
 /// High-level firmware thread API built on a binding implementation.
+#[derive(Debug, Clone, Copy)]
 pub struct ThreadApi<B> {
     bindings: B,
 }
@@ -1016,8 +1002,11 @@ impl<B: ThreadBindings> ThreadApi<B> {
         specs: [ThreadSpec<S>; N],
         state: NonNull<S>,
     ) -> Option<ThreadGroup> {
-        if N > MAX_PACKAGE_THREADS {
-            return None;
+        const {
+            assert!(
+                N <= MAX_PACKAGE_THREADS,
+                "cannot spawn more than MAX_PACKAGE_THREADS (20) threads in one call"
+            );
         }
         let mut threads = ThreadGroup::new();
         for (slot, spec) in threads.handles.iter_mut().zip(specs) {
@@ -1390,15 +1379,40 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct RecordingThread;
+    #[derive(Default)]
     struct RecordingStatelessThread;
+    #[derive(Default)]
     struct ReturningThread;
+    #[derive(Default)]
     struct ReturningStatelessThread;
+    struct LocalStateThread {
+        increment: u32,
+    }
+
+    impl Default for LocalStateThread {
+        fn default() -> Self {
+            Self { increment: 5 }
+        }
+    }
+
+    impl FirmwareThread for LocalStateThread {
+        type State = ThreadState;
+
+        fn run(mut self, ctx: &mut ThreadContext<Self::State>) {
+            self.increment += 2;
+            let _ = ctx.with_state_mut(|state| {
+                state.0 += self.increment;
+                OBSERVED_STATE.store(state.0, Ordering::SeqCst);
+            });
+        }
+    }
 
     impl FirmwareThread for RecordingThread {
         type State = ThreadState;
 
-        fn run(mut ctx: ThreadContext<Self::State>) {
+        fn run(self, ctx: &mut ThreadContext<Self::State>) {
             RUN_CALLS.fetch_add(1, Ordering::SeqCst);
             let _ = ctx.with_state_mut(|state| {
                 state.0 += 1;
@@ -1408,7 +1422,7 @@ mod tests {
     }
 
     impl StatelessFirmwareThread for RecordingStatelessThread {
-        fn run(_ctx: StatelessThreadContext) {
+        fn run(self, _ctx: &mut StatelessThreadContext) {
             RUN_CALLS.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -1416,13 +1430,13 @@ mod tests {
     impl FirmwareThread for ReturningThread {
         type State = ThreadState;
 
-        fn run(_ctx: ThreadContext<Self::State>) {
+        fn run(self, _ctx: &mut ThreadContext<Self::State>) {
             RETURNED_STATEFUL_RUNS.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     impl StatelessFirmwareThread for ReturningStatelessThread {
-        fn run(_ctx: StatelessThreadContext) {
+        fn run(self, _ctx: &mut StatelessThreadContext) {
             RETURNED_STATELESS_RUNS.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -1452,7 +1466,7 @@ mod tests {
         let threads = ThreadApi::new(&bindings);
 
         super::run_stateless_firmware_thread_until_terminated::<ReturningStatelessThread>(
-            StatelessThreadContext::test(),
+            StatelessThreadContext::with_gpio_leases(None),
             &threads,
         );
 
@@ -1557,6 +1571,24 @@ mod tests {
     }
 
     #[test]
+    fn firmware_thread_supports_owned_thread_local_state() {
+        let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+        OBSERVED_STATE.store(0, Ordering::SeqCst);
+        let state = Box::leak(Box::new(ThreadState(10)));
+        // SAFETY: `state` is leaked and remains live until `THREAD_STATE.clear()`.
+        assert!(unsafe { THREAD_STATE.install(state) });
+
+        // SAFETY: `state` is the installed live `ThreadState` matching `LocalStateThread`.
+        unsafe {
+            firmware_thread_entry::<LocalStateThread>(core::ptr::from_mut(state).cast::<c_void>());
+        }
+
+        THREAD_STATE.clear();
+        assert_eq!(state.0, 17);
+        assert_eq!(OBSERVED_STATE.load(Ordering::SeqCst), 17);
+    }
+
+    #[test]
     fn stateless_firmware_thread_entry_ignores_raw_arg() {
         let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
         RUN_CALLS.store(0, Ordering::SeqCst);
@@ -1593,7 +1625,8 @@ mod tests {
         let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
         RUN_CALLS.store(0, Ordering::SeqCst);
 
-        RecordingStatelessThread::run(StatelessThreadContext::test());
+        let mut ctx = StatelessThreadContext::with_gpio_leases(None);
+        RecordingStatelessThread::init().run(&mut ctx);
 
         assert_eq!(RUN_CALLS.load(Ordering::SeqCst), 1);
     }

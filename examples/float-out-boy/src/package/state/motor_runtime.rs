@@ -72,9 +72,7 @@ pub(in crate::package) fn snapshot_motor_config(
         mosfet_temperature_limit_end: settings.mosfet_temperature_end(),
         motor_temperature_limit_start: telemetry.motor_temperature_limit_start(),
         motor_temperature_limit_end: settings.motor_temperature_end(),
-        temp_accel_dec: settings
-            .get_float(vescpkg_rs::FirmwareFloatSetting::TemperatureAccelerationDecrease)
-            .clamp(0.0, 1.0),
+        temp_accel_dec: settings.temperature_acceleration_decrease().as_ratio(),
         battery_cell_count: telemetry.battery_cell_count(),
         motor_torque_constant: Some(
             crate::motor_torque::motor_torque_constant_from_firmware_config(

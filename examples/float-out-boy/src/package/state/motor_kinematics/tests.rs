@@ -1,5 +1,5 @@
 use super::*;
-use pin_init::PtrPinWith;
+use vescpkg_rs::pin_init::PtrPinWith;
 use vescpkg_rs::prelude::{Rpm, SampleRate, VescSeconds};
 
 fn tracker(sample_rate: SampleRate) -> MotorKinematicsTracker {

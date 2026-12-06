@@ -29,9 +29,6 @@
 
 extern crate alloc;
 
-#[cfg(not(target_arch = "arm"))]
-fn main() {}
-
 use alloc::vec::Vec;
 
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
@@ -39,14 +36,23 @@ use vescpkg_rs::prelude::*;
 
 const ALLOC_SMOKE_CANDIDATES: usize = 5;
 
+struct AllocSmokePackage;
 struct AllocSmokeAppData;
 
-struct AllocSmokeState;
+impl VescPackage for AllocSmokePackage {
+    type State = ();
 
-vescpkg_rs::package_start!(crate::start, AllocSmokeState = AllocSmokeState);
+    fn start(start: PackageStart<'_>) -> Result<StatefulPackageStart<'_, ()>, PackageStartError> {
+        let mut started = start.install_stateless()?;
+        started.register_app_data::<AllocSmokeAppData>()?;
+        Ok(started)
+    }
+}
+
+vescpkg_rs::vesc_package!(AllocSmokePackage, app_data = AllocSmokeAppData);
 
 impl AppDataHandler for AllocSmokeAppData {
-    type State = AllocSmokeState;
+    type State = ();
 
     fn handle(
         context: &mut StatefulCallbackContext<'_, Self::State>,
@@ -60,13 +66,6 @@ impl AppDataHandler for AllocSmokeAppData {
         };
         let _ = reply.write_prefix(&bytes, response_len);
     }
-}
-
-vescpkg_rs::firmware_stateful_app_data_callback!(AllocSmokeAppData);
-
-/// Initialize the alloc smoke package.
-fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
-    start.register_app_data::<AllocSmokeAppData>()
 }
 
 fn alloc_smoke_loopback(
@@ -95,7 +94,7 @@ fn alloc_smoke_loopback(
 
 #[cfg(test)]
 mod tests {
-    use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, stop_package};
+    use vescpkg_rs::test_support::FirmwareTest;
 
     #[test]
     fn alloc_smoke_loopback_allocates_and_preserves_echo() {
@@ -105,12 +104,16 @@ mod tests {
     }
 
     #[test]
-    fn package_lib_init_runs_alloc_smoke_start() {
-        let _firmware = FirmwareTest::new();
-        let mut info = LoaderInfo::new();
+    fn package_start_runs_alloc_smoke_and_handles_app_data() {
+        let firmware = FirmwareTest::new();
+        let package = firmware
+            .start_package::<super::AllocSmokePackage>()
+            .expect("start alloc-smoke");
 
-        assert!(super::package_lib_init(&raw mut info));
-        assert!(info.has_stop_handler());
-        assert!(stop_package(&mut info));
+        let outcome = package
+            .app_data::<super::AllocSmokeAppData>(&[1, 2, 2, 9, 8])
+            .expect("dispatch app data");
+        assert_eq!(outcome.reply(), Some(&[1, 2, 2, 9, 8][..]));
+        assert!(package.stop());
     }
 }

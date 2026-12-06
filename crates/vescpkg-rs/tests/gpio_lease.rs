@@ -120,11 +120,10 @@ fn package_stop_invalidates_retained_gpio_leases() {
         .acquire_analog(vescpkg_rs::AnalogPin::ADC1)
         .expect("retained analog lease");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState)
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let replacement = gpio

@@ -4,8 +4,11 @@
 // and CCM range from the generic recorder ring and protocol before supporting
 // another recorder-firmware layout.
 
+#[cfg(any(target_arch = "arm", test, not(feature = "test-support")))]
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(target_arch = "arm", test, not(feature = "test-support")))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 
 use crate::{SampleRate, TimestampTicks};
 
@@ -764,19 +767,58 @@ impl core::fmt::Display for FirmwareDataRecorderDescriptorError {
 
 impl core::error::Error for FirmwareDataRecorderDescriptorError {}
 
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+const DEFAULT_HOST_DATA_RECORDER_LEN: usize = 32_768;
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+static HOST_DATA_RECORDER_LEN: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(DEFAULT_HOST_DATA_RECORDER_LEN);
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn reset_host_buffer() {
+    HOST_DATA_RECORDER_LEN.store(DEFAULT_HOST_DATA_RECORDER_LEN, Ordering::Release);
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn set_host_buffer_len(len: Option<usize>) {
+    HOST_DATA_RECORDER_LEN.store(len.unwrap_or(0), Ordering::Release);
+}
+
+#[cfg(any(test, target_arch = "arm"))]
 #[cfg(test)]
 static DATA_RECORDER_BUFFER_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// Exclusive package handle to a validated recorder-firmware RAM region.
 pub struct FirmwareDataRecorderBuffer {
+    #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
     address: NonNull<u8>,
+    #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
     len: usize,
+    #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
     claimed: &'static AtomicBool,
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    storage: HostRecorderBufferStorage,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+enum HostRecorderBufferStorage {
+    Owned(crate::rust_alloc::boxed::Box<[u8]>),
+    #[cfg(test)]
+    Raw {
+        address: NonNull<u8>,
+        len: usize,
+        claimed: &'static AtomicBool,
+    },
 }
 
 impl Drop for FirmwareDataRecorderBuffer {
     fn drop(&mut self) {
+        #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
         self.claimed.store(false, Ordering::Release);
+        #[cfg(all(not(target_arch = "arm"), test))]
+        if let HostRecorderBufferStorage::Raw { claimed, .. } = &self.storage {
+            claimed.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -784,18 +826,58 @@ impl core::fmt::Debug for FirmwareDataRecorderBuffer {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("FirmwareDataRecorderBuffer")
-            .field("address", &self.address)
-            .field("len", &self.len)
+            .field("len", &self.len())
             .finish_non_exhaustive()
     }
 }
 
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+impl PartialEq for FirmwareDataRecorderBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        let len = self.len();
+        if len != other.len() {
+            return false;
+        }
+        let mut a = [0_u8; 64];
+        let mut b = [0_u8; 64];
+        let mut offset = 0;
+        while offset < len {
+            let chunk = (len - offset).min(a.len());
+            let (Some(a_chunk), Some(b_chunk)) = (a.get_mut(..chunk), b.get_mut(..chunk)) else {
+                return false;
+            };
+            if !self.read(offset, a_chunk) || !other.read(offset, b_chunk) || a_chunk != b_chunk {
+                return false;
+            }
+            offset += chunk;
+        }
+        true
+    }
+}
+
 // SAFETY: the special recorder firmware dedicates this static CCM region to
-// one recorder package. Moving its unique handle between package threads does
-// not change the region's lifetime or introduce another owner.
+// one recorder package, and host test buffers own their allocation exclusively.
+// Moving its unique handle between package threads does not introduce aliasing.
 unsafe impl Send for FirmwareDataRecorderBuffer {}
 
 impl FirmwareDataRecorderBuffer {
+    /// Construct a host-backed data-recorder buffer with `len` zeroed bytes for tests.
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    #[must_use]
+    pub fn for_test(len: usize) -> Self {
+        Self {
+            storage: HostRecorderBufferStorage::Owned(
+                crate::rust_alloc::vec![0_u8; len].into_boxed_slice(),
+            ),
+        }
+    }
+
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn discover_host() -> Option<Self> {
+        let len = HOST_DATA_RECORDER_LEN.load(Ordering::Acquire);
+        (len > 0).then(|| Self::for_test(len))
+    }
+
     /// Build a handle from a validated descriptor and its live native address.
     ///
     /// # Safety
@@ -814,11 +896,24 @@ impl FirmwareDataRecorderBuffer {
         claimed
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
-        Some(Self {
-            address,
-            len,
-            claimed,
-        })
+        #[cfg(target_arch = "arm")]
+        {
+            Some(Self {
+                address,
+                len,
+                claimed,
+            })
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            Some(Self {
+                storage: HostRecorderBufferStorage::Raw {
+                    address,
+                    len,
+                    claimed,
+                },
+            })
+        }
     }
 
     #[cfg(target_arch = "arm")]
@@ -846,14 +941,23 @@ impl FirmwareDataRecorderBuffer {
 
     /// Return the firmware-reserved byte length.
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len
+    pub fn len(&self) -> usize {
+        #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
+        {
+            self.len
+        }
+        #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+        match &self.storage {
+            HostRecorderBufferStorage::Owned(bytes) => bytes.len(),
+            #[cfg(test)]
+            HostRecorderBufferStorage::Raw { len, .. } => *len,
+        }
     }
 
     /// Return whether the reserved region is empty.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Copy bytes into the reserved region when the complete range is valid.
@@ -862,19 +966,48 @@ impl FirmwareDataRecorderBuffer {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
         };
-        if end > self.len {
-            return false;
+        #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
+        {
+            if end > self.len {
+                return false;
+            }
+            // SAFETY: construction establishes exclusive access to `self.len`
+            // bytes, and the checked range is wholly inside that region.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.address.as_ptr().add(offset),
+                    bytes.len(),
+                );
+            }
+            true
         }
-        // SAFETY: construction establishes exclusive access to `self.len`
-        // bytes, and the checked range is wholly inside that region.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                self.address.as_ptr().add(offset),
-                bytes.len(),
-            );
+        #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+        match &mut self.storage {
+            HostRecorderBufferStorage::Owned(storage) => {
+                let Some(dest) = storage.get_mut(offset..end) else {
+                    return false;
+                };
+                dest.copy_from_slice(bytes);
+                true
+            }
+            #[cfg(test)]
+            HostRecorderBufferStorage::Raw { address, len, .. } => {
+                if end > *len {
+                    return false;
+                }
+                // SAFETY: construction establishes exclusive access to `*len`
+                // bytes, and the checked range is wholly inside that region.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        address.as_ptr().add(offset),
+                        bytes.len(),
+                    );
+                }
+                true
+            }
         }
-        true
     }
 
     /// Copy bytes from the reserved region when the complete range is valid.
@@ -883,19 +1016,48 @@ impl FirmwareDataRecorderBuffer {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
         };
-        if end > self.len {
-            return false;
+        #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
+        {
+            if end > self.len {
+                return false;
+            }
+            // SAFETY: construction establishes readable access to `self.len`
+            // bytes, and the checked range is wholly inside that region.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.address.as_ptr().add(offset),
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                );
+            }
+            true
         }
-        // SAFETY: construction establishes readable access to `self.len`
-        // bytes, and the checked range is wholly inside that region.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                self.address.as_ptr().add(offset),
-                bytes.as_mut_ptr(),
-                bytes.len(),
-            );
+        #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+        match &self.storage {
+            HostRecorderBufferStorage::Owned(storage) => {
+                let Some(src) = storage.get(offset..end) else {
+                    return false;
+                };
+                bytes.copy_from_slice(src);
+                true
+            }
+            #[cfg(test)]
+            HostRecorderBufferStorage::Raw { address, len, .. } => {
+                if end > *len {
+                    return false;
+                }
+                // SAFETY: construction establishes readable access to `*len`
+                // bytes, and the checked range is wholly inside that region.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        address.as_ptr().add(offset),
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                    );
+                }
+                true
+            }
         }
-        true
     }
 }
 
@@ -1198,5 +1360,33 @@ mod tests {
         assert_eq!(recorder.records().get(3), Some(5_u32.to_be_bytes()));
         assert_eq!(recorder.records().get(4), Some(6_u32.to_be_bytes()));
         assert_eq!(recorder.records().get(5), Some(7_u32.to_be_bytes()));
+    }
+
+    #[test]
+    fn host_data_recorder_buffer_discovery_respects_size_overrides_and_reset() {
+        reset_host_buffer();
+        let default_buf = FirmwareDataRecorderBuffer::discover_host().expect("default host buffer");
+        assert_eq!(default_buf.len(), 32_768);
+        let mut first = [0xff; 4];
+        assert!(default_buf.read(0, &mut first));
+        assert_eq!(first, [0; 4]);
+
+        set_host_buffer_len(Some(64));
+        let mut sized = FirmwareDataRecorderBuffer::discover_host().expect("resized host buffer");
+        assert_eq!(sized.len(), 64);
+        assert!(sized.write(0, &[1, 2, 3, 4]));
+        assert!(sized.read(0, &mut first));
+        assert_eq!(first, [1, 2, 3, 4]);
+
+        set_host_buffer_len(None);
+        assert!(FirmwareDataRecorderBuffer::discover_host().is_none());
+
+        reset_host_buffer();
+        assert_eq!(
+            FirmwareDataRecorderBuffer::discover_host()
+                .expect("reset host buffer")
+                .len(),
+            32_768
+        );
     }
 }

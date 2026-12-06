@@ -49,7 +49,6 @@ fn firmware_ratio(value: f32) -> SignedRatio {
 }
 
 impl ControllerInput {
-    #[cfg(not(test))]
     pub(crate) const fn new() -> Self {
         Self
     }

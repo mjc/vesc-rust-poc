@@ -250,6 +250,12 @@ impl FirmwareSettings {
         Self { _private: () }
     }
 
+    /// Bind this settings handle to an active firmware-effect phase for writes and persistence.
+    #[must_use]
+    pub const fn with_effects(self, effects: &crate::FirmwareEffects) -> SettingsMut<'_> {
+        SettingsMut::new(effects)
+    }
+
     /// Read a floating-point setting from live firmware state.
     #[must_use]
     pub fn get_float(self, setting: FirmwareFloatSetting) -> f32 {
@@ -1297,6 +1303,338 @@ impl FirmwareSettings {
     }
 }
 
+/// Lifetime-bound mutable settings handle scoped to an active [`crate::FirmwareEffects`] phase.
+///
+/// Dereferences to [`FirmwareSettings`] for read access while exposing all
+/// mutating and persistence operations without repeating the effect token.
+#[derive(Clone, Copy)]
+pub struct SettingsMut<'effects> {
+    effects: &'effects crate::FirmwareEffects,
+}
+
+impl core::ops::Deref for SettingsMut<'_> {
+    type Target = FirmwareSettings;
+
+    fn deref(&self) -> &Self::Target {
+        const SETTINGS: FirmwareSettings = FirmwareSettings::new();
+        &SETTINGS
+    }
+}
+
+impl<'effects> SettingsMut<'effects> {
+    pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
+        Self { effects }
+    }
+
+    /// Write a floating-point setting to live firmware state.
+    pub fn set_float(self, setting: FirmwareFloatSetting, value: f32) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_float(self.effects, setting, value)
+    }
+
+    /// Update the live motor-current ceiling; persistence still requires [`Self::store`].
+    pub fn set_motor_current_max(self, limit: MotorCurrentLimit) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_current_max(self.effects, limit)
+    }
+
+    /// Update the live motor-current floor magnitude; persistence still requires [`Self::store`].
+    pub fn set_motor_current_min(self, limit: MotorCurrentLimit) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_current_min(self.effects, limit)
+    }
+
+    /// Update the live battery/input current ceiling; persistence still requires [`Self::store`].
+    pub fn set_input_current_max(self, current: InputCurrent) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_input_current_max(self.effects, current)
+    }
+
+    /// Update the live minimum battery/input current; persistence still requires [`Self::store`].
+    pub fn set_input_current_min(self, current: InputCurrent) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_input_current_min(self.effects, current)
+    }
+
+    /// Update the live absolute motor-current ceiling; persistence still requires [`Self::store`].
+    pub fn set_absolute_current_max(self, limit: MotorCurrentLimit) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_absolute_current_max(self.effects, limit)
+    }
+
+    /// Update the live minimum electrical speed; persistence still requires [`Self::store`].
+    pub fn set_minimum_electrical_speed(self, speed: ElectricalSpeed) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_minimum_electrical_speed(self.effects, speed)
+    }
+
+    /// Update the live maximum electrical speed; persistence still requires [`Self::store`].
+    pub fn set_maximum_electrical_speed(self, speed: ElectricalSpeed) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_maximum_electrical_speed(self.effects, speed)
+    }
+
+    /// Update the live electrical-speed ramp-start threshold; persistence still requires [`Self::store`].
+    pub fn set_electrical_speed_ramp_start(
+        self,
+        speed: ElectricalSpeed,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_electrical_speed_ramp_start(self.effects, speed)
+    }
+
+    /// Update the live braking electrical-speed ceiling; persistence still requires [`Self::store`].
+    pub fn set_maximum_electrical_speed_brake(
+        self,
+        speed: ElectricalSpeed,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_maximum_electrical_speed_brake(self.effects, speed)
+    }
+
+    /// Update the live brake-current electrical-speed ceiling; persistence still requires [`Self::store`].
+    pub fn set_maximum_electrical_speed_brake_current(
+        self,
+        speed: ElectricalSpeed,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_maximum_electrical_speed_brake_current(self.effects, speed)
+    }
+
+    /// Update the live firmware IMU sample rate; persistence still requires [`Self::store`].
+    pub fn set_imu_sample_rate(self, rate: ImuSampleRate) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_sample_rate(self.effects, rate)
+    }
+
+    /// Update the live IMU roll mounting rotation; persistence still requires [`Self::store`].
+    pub fn set_imu_rotation_roll(self, angle: AngleDegrees) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_rotation_roll(self.effects, angle)
+    }
+
+    /// Update the live IMU pitch mounting rotation; persistence still requires [`Self::store`].
+    pub fn set_imu_rotation_pitch(self, angle: AngleDegrees) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_rotation_pitch(self.effects, angle)
+    }
+
+    /// Update the live IMU yaw mounting rotation; persistence still requires [`Self::store`].
+    pub fn set_imu_rotation_yaw(self, angle: AngleDegrees) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_rotation_yaw(self.effects, angle)
+    }
+
+    /// Update the live IMU accelerometer-confidence decay ratio; persistence still requires [`Self::store`].
+    pub fn set_imu_acceleration_confidence_decay(self, decay: Ratio) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_acceleration_confidence_decay(self.effects, decay)
+    }
+
+    /// Update the live firmware Mahony proportional gain; persistence still requires [`Self::store`].
+    pub fn set_imu_mahony_proportional_gain(
+        self,
+        gain: ImuMahonyProportionalGain,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_mahony_proportional_gain(self.effects, gain)
+    }
+
+    /// Update the live firmware Mahony integral gain; persistence still requires [`Self::store`].
+    pub fn set_imu_mahony_integral_gain(
+        self,
+        gain: ImuMahonyIntegralGain,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_mahony_integral_gain(self.effects, gain)
+    }
+
+    /// Update the live firmware Madgwick beta gain; persistence still requires [`Self::store`].
+    pub fn set_imu_madgwick_beta(self, beta: ImuMadgwickBeta) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_madgwick_beta(self.effects, beta)
+    }
+
+    /// Update the live firmware IMU accelerometer X offset; persistence still requires [`Self::store`].
+    pub fn set_imu_acceleration_offset_x(
+        self,
+        offset: ImuAccelerationOffset,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_acceleration_offset_x(self.effects, offset)
+    }
+
+    /// Update the live firmware IMU accelerometer Y offset; persistence still requires [`Self::store`].
+    pub fn set_imu_acceleration_offset_y(
+        self,
+        offset: ImuAccelerationOffset,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_acceleration_offset_y(self.effects, offset)
+    }
+
+    /// Update the live firmware IMU accelerometer Z offset; persistence still requires [`Self::store`].
+    pub fn set_imu_acceleration_offset_z(
+        self,
+        offset: ImuAccelerationOffset,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_acceleration_offset_z(self.effects, offset)
+    }
+
+    /// Update the live firmware IMU gyroscope X offset; persistence still requires [`Self::store`].
+    pub fn set_imu_gyro_offset_x(self, offset: ImuAngularRateOffset) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_gyro_offset_x(self.effects, offset)
+    }
+
+    /// Update the live firmware IMU gyroscope Y offset; persistence still requires [`Self::store`].
+    pub fn set_imu_gyro_offset_y(self, offset: ImuAngularRateOffset) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_gyro_offset_y(self.effects, offset)
+    }
+
+    /// Update the live firmware IMU gyroscope Z offset; persistence still requires [`Self::store`].
+    pub fn set_imu_gyro_offset_z(self, offset: ImuAngularRateOffset) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_gyro_offset_z(self.effects, offset)
+    }
+
+    /// Update the live gear ratio; persistence still requires [`Self::store`].
+    pub fn set_gear_ratio(self, ratio: GearRatio) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_gear_ratio(self.effects, ratio)
+    }
+
+    /// Update the live wheel diameter; persistence still requires [`Self::store`].
+    pub fn set_wheel_diameter(self, diameter: WheelDiameter) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_wheel_diameter(self.effects, diameter)
+    }
+
+    /// Update the live FOC motor resistance; persistence still requires [`Self::store`].
+    pub fn set_foc_motor_resistance(
+        self,
+        resistance: FocMotorResistance,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_foc_motor_resistance(self.effects, resistance)
+    }
+
+    /// Update the live FOC motor inductance; persistence still requires [`Self::store`].
+    pub fn set_foc_motor_inductance(
+        self,
+        inductance: FocMotorInductance,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_foc_motor_inductance(self.effects, inductance)
+    }
+
+    /// Update the live FOC motor flux linkage; persistence still requires [`Self::store`].
+    pub fn set_foc_motor_flux_linkage(
+        self,
+        flux_linkage: FocMotorFluxLinkage,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_foc_motor_flux_linkage(self.effects, flux_linkage)
+    }
+
+    /// Update the live battery capacity; persistence still requires [`Self::store`].
+    pub fn set_battery_capacity(self, capacity: Charge) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_battery_capacity(self.effects, capacity)
+    }
+
+    /// Update the live motor no-load current; persistence still requires [`Self::store`].
+    pub fn set_motor_no_load_current(self, current: InputCurrent) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_no_load_current(self.effects, current)
+    }
+
+    /// Update the live minimum input-voltage cut threshold; persistence still requires [`Self::store`].
+    pub fn set_input_voltage_min(self, voltage: InputVoltage) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_input_voltage_min(self.effects, voltage)
+    }
+
+    /// Update the live maximum input-voltage cut threshold; persistence still requires [`Self::store`].
+    pub fn set_input_voltage_max(self, voltage: InputVoltage) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_input_voltage_max(self.effects, voltage)
+    }
+
+    /// Update the live battery cut-start voltage; persistence still requires [`Self::store`].
+    pub fn set_battery_cut_start_voltage(self, voltage: InputVoltage) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_battery_cut_start_voltage(self.effects, voltage)
+    }
+
+    /// Update the live battery cut-end voltage; persistence still requires [`Self::store`].
+    pub fn set_battery_cut_end_voltage(self, voltage: InputVoltage) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_battery_cut_end_voltage(self.effects, voltage)
+    }
+
+    /// Update the live MOSFET temperature limit-start threshold; persistence still requires [`Self::store`].
+    pub fn set_mosfet_temperature_start(
+        self,
+        temperature: TemperatureLimitStart,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_mosfet_temperature_start(self.effects, temperature)
+    }
+
+    /// Update the live MOSFET temperature limit-end threshold; persistence still requires [`Self::store`].
+    pub fn set_mosfet_temperature_end(
+        self,
+        temperature: TemperatureLimitEnd,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_mosfet_temperature_end(self.effects, temperature)
+    }
+
+    /// Update the live motor temperature limit-start threshold; persistence still requires [`Self::store`].
+    pub fn set_motor_temperature_start(
+        self,
+        temperature: TemperatureLimitStart,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_temperature_start(self.effects, temperature)
+    }
+
+    /// Update the live motor temperature limit-end threshold; persistence still requires [`Self::store`].
+    pub fn set_motor_temperature_end(
+        self,
+        temperature: TemperatureLimitEnd,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_temperature_end(self.effects, temperature)
+    }
+
+    /// Update the normalized acceleration/deceleration temperature adjustment; persistence still requires [`Self::store`].
+    pub fn set_temperature_acceleration_decrease(
+        self,
+        decrease: Ratio,
+    ) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_temperature_acceleration_decrease(self.effects, decrease)
+    }
+
+    /// Update the live duty-cycle limit; persistence still requires [`Self::store`].
+    pub fn set_duty_cycle_limit(self, limit: DutyCycleLimit) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_duty_cycle_limit(self.effects, limit)
+    }
+
+    /// Update the live minimum duty-cycle threshold; persistence still requires [`Self::store`].
+    pub fn set_duty_cycle_minimum(self, minimum: DutyCycleMinimum) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_duty_cycle_minimum(self.effects, minimum)
+    }
+
+    /// Write an integer setting to live firmware state.
+    pub fn set_int(self, setting: FirmwareIntSetting, value: i32) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_int(self.effects, setting, value)
+    }
+
+    /// Write a checked battery-cell count to live firmware state.
+    pub fn set_battery_cell_count(self, count: BatteryCellCount) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_battery_cell_count(self.effects, count)
+    }
+
+    /// Write a checked motor pole count; persistence still requires [`Self::store`].
+    pub fn set_motor_pole_count(self, count: MotorPoleCount) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_motor_pole_count(self.effects, count)
+    }
+
+    /// Write a checked battery chemistry; persistence still requires [`Self::store`].
+    pub fn set_battery_chemistry(self, chemistry: BatteryChemistry) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_battery_chemistry(self.effects, chemistry)
+    }
+
+    /// Write a checked CAN bus baud-rate selector; persistence still requires [`Self::store`].
+    pub fn set_can_baud_rate(self, baud_rate: CanBaudRate) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_can_baud_rate(self.effects, baud_rate)
+    }
+
+    /// Write a checked CAN application mode; persistence still requires [`Self::store`].
+    pub fn set_can_application_mode(self, mode: CanApplicationMode) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_can_application_mode(self.effects, mode)
+    }
+
+    /// Write a checked firmware AHRS algorithm; persistence still requires [`Self::store`].
+    pub fn set_imu_ahrs_mode(self, mode: ImuAhrsMode) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_imu_ahrs_mode(self.effects, mode)
+    }
+
+    /// Write a checked automatic shutdown policy; persistence still requires [`Self::store`].
+    pub fn set_shutdown_mode(self, mode: ShutdownMode) -> Result<(), SettingsError> {
+        FirmwareSettings::new().set_shutdown_mode(self.effects, mode)
+    }
+
+    /// Persist all accepted setting writes in firmware storage.
+    pub fn store(self) -> Result<(), SettingsError> {
+        FirmwareSettings::new().store(self.effects)
+    }
+}
+
 impl FirmwareCapabilities {
     /// Inspect the active firmware ABI capabilities for the current execution target.
     ///
@@ -1345,20 +1683,18 @@ impl FirmwareCapabilities {
 
     /// Construct the complete motor telemetry capability after proving that
     /// every required motor read slot is present.
-    #[cfg(not(test))]
-    pub fn motor_telemetry(self) -> Result<impl crate::MotorTelemetry, AbiError> {
+    pub fn motor_telemetry(self) -> Result<crate::FirmwareMotorTelemetry, AbiError> {
         self.inner
             .motor_telemetry()
-            .map(|_| crate::motor::MotorTelemetryApi::new(crate::motor::RealMotorTelemetryBindings))
+            .map(|_| crate::FirmwareMotorTelemetry::new())
     }
 
     /// Construct the complete motor-command capability after proving that
     /// every required motor command slot is present.
-    #[cfg(not(test))]
-    pub fn motor(self) -> Result<impl crate::MotorOutput, AbiError> {
-        self.inner.motor().map(|_| {
-            crate::motor::MotorControlApi::from_firmware(crate::motor::RealMotorControlBindings)
-        })
+    pub fn motor(self) -> Result<crate::FirmwareMotorOutput, AbiError> {
+        self.inner
+            .motor()
+            .map(|_| crate::FirmwareMotorOutput::new())
     }
 
     /// Construct a CAN handle only when its observed transmit entry exists.
@@ -1407,11 +1743,8 @@ impl FirmwareCapabilities {
 
     /// Construct a typed IMU handle only when every operation exposed by [`crate::Imu`] has a
     /// corresponding observed firmware entry.
-    #[cfg(not(test))]
-    pub fn imu(self) -> Result<impl crate::Imu, AbiError> {
-        self.inner
-            .imu()
-            .map(|_| crate::imu::ImuApi::new(crate::imu::RealImuBindings))
+    pub fn imu(self) -> Result<crate::FirmwareImu, AbiError> {
+        self.inner.imu().map(|_| crate::FirmwareImu::new())
     }
 
     /// Construct the explicitly unsafe open-loop FOC handle only when every

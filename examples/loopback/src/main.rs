@@ -33,9 +33,6 @@
     )
 )]
 
-#[cfg(not(target_arch = "arm"))]
-fn main() {}
-
 mod app_data;
 pub mod audio;
 pub mod clock;
@@ -49,11 +46,21 @@ pub mod threads;
 pub use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
 use vescpkg_rs::prelude::*;
 
-pub(crate) struct LoopbackState;
+struct LoopbackPackage;
 
-vescpkg_rs::package_start!(crate::start, LoopbackState = LoopbackState);
+impl VescPackage for LoopbackPackage {
+    type State = ();
 
-pub(crate) fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
+    fn start(start: PackageStart<'_>) -> Result<StatefulPackageStart<'_, ()>, PackageStartError> {
+        let mut started = start.install_stateless()?;
+        crate::start(&mut started)?;
+        Ok(started)
+    }
+}
+
+vescpkg_rs::vesc_package!(LoopbackPackage);
+
+pub(crate) fn start(start: &mut StatefulPackageStart<'_, ()>) -> Result<(), PackageStartError> {
     threads::register(start)?;
     app_data::register(start)?;
     start.register_extensions(extensions::package_extension_descriptors())
@@ -62,7 +69,7 @@ pub(crate) fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
 #[cfg(test)]
 mod tests {
     use super::extensions;
-    use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, package_start, stop_package};
+    use vescpkg_rs::test_support::FirmwareTest;
 
     #[test]
     fn rust_add_stays_a_plain_integer_function() {
@@ -71,24 +78,27 @@ mod tests {
     }
 
     #[test]
-    fn package_lib_init_runs_the_device_loopback_entrypoint_path() {
-        let _firmware = FirmwareTest::new();
-        let mut info = LoaderInfo::new();
+    fn package_start_runs_the_device_loopback_entrypoint_path() {
+        let firmware = FirmwareTest::new();
+        let package = firmware
+            .start_package::<super::LoopbackPackage>()
+            .expect("start loopback package");
 
-        assert!(super::package_lib_init(&raw mut info));
-        assert!(info.has_stop_handler());
-        assert!(stop_package(&mut info));
+        assert!(package.is_state_installed());
+        assert!(package.stop());
     }
 
     #[test]
     fn loopback_start_returns_ok_without_duplicate_app_data_claim() {
-        let _firmware = FirmwareTest::new();
-        let mut info = LoaderInfo::new();
-        let mut start = package_start(&mut info);
-        assert_eq!(start.install_runtime_state(super::LoopbackState), Ok(()));
+        let firmware = FirmwareTest::new();
+        let package = firmware
+            .start_package_with::<super::LoopbackPackage>(|start| {
+                let mut started = start.install_stateless()?;
+                super::start(&mut started)?;
+                Ok(started)
+            })
+            .expect("start loopback");
 
-        assert_eq!(super::start(&mut start), Ok(()));
-        assert!(start.finish_start(true));
-        assert!(stop_package(&mut info));
+        assert!(package.stop());
     }
 }

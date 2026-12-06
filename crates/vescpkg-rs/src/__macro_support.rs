@@ -56,10 +56,83 @@ pub const unsafe fn __package_state_access<T: Send + 'static>(
     unsafe { crate::PackageStateAccess::with_firmware_fallback(runtime, firmware_state) }
 }
 
-#[cfg(not(test))]
 pub use crate::firmware::__firmware_package_state_ptr;
 pub use crate::firmware::app_data_handler;
 pub use crate::firmware::{PackageAppDataCallback, PackageCustomConfigCallback};
 pub use crate::imu::{PackageImuReadCallback, imu_read_callback};
-pub use crate::init::{__PackageStartReturn, __package_start_from_raw};
+pub use crate::init::__package_start_from_raw;
 pub use crate::types::loader::{LoaderInfo, PackageProgramAddress};
+
+/// Drop guard that drops an already-initialized struct field if a later field
+/// fails or unwinds during [`crate::init_in_place!`].
+#[cfg(feature = "in-place-init")]
+#[doc(hidden)]
+pub struct FieldInitGuard<'a, T> {
+    ptr: *mut T,
+    committed: &'a core::cell::Cell<bool>,
+}
+
+#[cfg(feature = "in-place-init")]
+impl<T> Drop for FieldInitGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.committed.get() {
+            // SAFETY: `FieldInitGuard` is only constructed after `self.ptr` was
+            // initialized by `Init::__init`, and `committed` remains `false` only
+            // when a subsequent field failed or unwound before the parent completed.
+            unsafe {
+                core::ptr::drop_in_place(self.ptr);
+            }
+        }
+    }
+}
+
+/// Initialize one struct field in place through [`pin_init::Init`].
+///
+/// # Safety
+///
+/// `dst` must point to valid, properly aligned, exclusively owned uninitialized
+/// storage for `F`.
+#[cfg(feature = "in-place-init")]
+#[doc(hidden)]
+#[inline]
+pub unsafe fn init_field_in_place<F, I, E>(
+    dst: *mut F,
+    init: I,
+    committed: &core::cell::Cell<bool>,
+) -> Result<FieldInitGuard<'_, F>, E>
+where
+    I: pin_init::Init<F, E>,
+{
+    // SAFETY: Caller guarantees `dst` points to valid, aligned, exclusively owned
+    // uninitialized storage for `F`, which has identical layout to `MaybeUninit<F>`.
+    let slot = unsafe { pin_init::PinUninit::new(&mut *dst.cast::<core::mem::MaybeUninit<F>>()) };
+    match init.__init(slot) {
+        Ok(_ok) => Ok(FieldInitGuard {
+            ptr: dst,
+            committed,
+        }),
+        Err(err) => Err(err.into_inner()),
+    }
+}
+
+/// Complete an in-place initialization begun by [`crate::init_in_place!`].
+///
+/// # Safety
+///
+/// If `res` is `Ok(())`, every field of `T` inside `slot` must have been
+/// fully initialized and all field drop guards must have been disarmed.
+#[cfg(feature = "in-place-init")]
+#[doc(hidden)]
+#[inline]
+pub unsafe fn finish_init_in_place<T, E>(
+    slot: pin_init::PinUninit<'_, T>,
+    res: Result<(), E>,
+) -> pin_init::InitResult<'_, T, E> {
+    match res {
+        Ok(()) => {
+            // SAFETY: Caller guarantees every field of `T` is initialized.
+            Ok(unsafe { slot.init_ok() })
+        }
+        Err(err) => Err(slot.init_err(err)),
+    }
+}

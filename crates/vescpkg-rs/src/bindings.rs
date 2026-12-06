@@ -80,19 +80,15 @@ pub(crate) trait AppDataBindings {
     fn system_time_ticks(&self) -> u32;
 
     /// Return firmware uptime in floating-point seconds.
-    #[cfg(not(test))]
     fn system_time_seconds(&self) -> f32;
 
     /// Return the firmware-computed age of a system timestamp in seconds.
-    #[cfg(not(test))]
     fn timestamp_age_seconds(&self, timestamp: u32) -> f32;
 
     /// Return the current high-resolution timer instant.
-    #[cfg(not(test))]
     fn timer_time_now(&self) -> u32;
 
     /// Return high-resolution elapsed time since a timer instant.
-    #[cfg(not(test))]
     fn timer_seconds_elapsed_since(&self, timestamp: u32) -> f32;
 
     /// Return the package `ARG` pointer stored by the firmware loader.
@@ -155,22 +151,18 @@ impl<B: AppDataBindings + ?Sized> AppDataBindings for &B {
         (**self).system_time_ticks()
     }
 
-    #[cfg(not(test))]
     fn system_time_seconds(&self) -> f32 {
         (**self).system_time_seconds()
     }
 
-    #[cfg(not(test))]
     fn timestamp_age_seconds(&self, timestamp: u32) -> f32 {
         (**self).timestamp_age_seconds(timestamp)
     }
 
-    #[cfg(not(test))]
     fn timer_time_now(&self) -> u32 {
         (**self).timer_time_now()
     }
 
-    #[cfg(not(test))]
     fn timer_seconds_elapsed_since(&self, timestamp: u32) -> f32 {
         (**self).timer_seconds_elapsed_since(timestamp)
     }
@@ -294,12 +286,10 @@ impl<B: ImuReadCallbackBindings + ?Sized> ImuReadCallbackBindings for &B {
     }
 }
 
-#[cfg(not(test))]
 /// Concrete bindings that forward calls into the live `vescpkg-rs-sys` ABI.
 #[derive(Clone, Copy)]
 pub struct RealBindings;
 
-#[cfg(not(test))]
 impl LbmBindings for RealBindings {
     unsafe fn add_extension(&self, name: *const c_char, handler: ExtensionHandler) -> bool {
         // SAFETY: the caller guarantees `name` is a valid NUL-terminated string
@@ -337,7 +327,6 @@ impl LbmBindings for RealBindings {
     }
 }
 
-#[cfg(not(test))]
 impl CustomConfigBindings for RealBindings {
     unsafe fn register_custom_config(
         &self,
@@ -357,7 +346,6 @@ impl CustomConfigBindings for RealBindings {
     }
 }
 
-#[cfg(not(test))]
 impl AppDataBindings for RealBindings {
     unsafe fn set_app_data_handler(&self, handler: AppDataHandler) -> bool {
         // SAFETY: the caller guarantees `handler` remains valid until replaced
@@ -419,7 +407,6 @@ impl AppDataBindings for RealBindings {
     }
 }
 
-#[cfg(not(test))]
 impl ImuReadCallbackBindings for RealBindings {
     unsafe fn set_imu_read_callback(&self, callback: ImuReadCallback) {
         // SAFETY: the caller guarantees a live `VESC_IF` table and a callback

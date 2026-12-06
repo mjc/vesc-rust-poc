@@ -54,7 +54,6 @@ impl LispSymbol {
     }
 
     /// Look up a firmware symbol by name without letting the borrowed name escape.
-    #[cfg(not(test))]
     #[must_use]
     pub fn lookup(name: crate::FirmwareStr<'_>) -> Option<Self> {
         let mut symbol = 0;
@@ -137,12 +136,10 @@ impl core::fmt::Display for LispListError {
 impl core::error::Error for LispListError {}
 
 /// Scoped traversal state for a `LispBM` list value.
-#[cfg_attr(test, allow(dead_code))]
 pub struct LispList {
     next: LispValue,
 }
 
-#[cfg(not(test))]
 impl LispList {
     /// Return the next list element, or an explicit error for an improper tail.
     pub fn next_value(&mut self) -> Result<Option<LispValue>, LispListError> {
@@ -158,7 +155,6 @@ impl LispList {
     }
 }
 
-#[cfg(not(test))]
 impl Iterator for LispList {
     type Item = Result<LispValue, LispListError>;
 
@@ -182,14 +178,12 @@ pub struct LispProcess;
 /// The firmware exposes these constructors as optional ABI slots.
 /// The buffer is reclaimed if the value is dropped without being accepted by
 /// a context; a successful unblock transfers ownership to `LispBM`.
-#[cfg_attr(not(test), must_use)]
-#[cfg_attr(test, allow(dead_code))]
+#[must_use]
 pub struct LispFlatValue {
     raw: LbmFlatValue,
     finished: bool,
 }
 
-#[cfg(not(test))]
 impl LispFlatValue {
     /// Start a flattened value with a firmware-allocated buffer.
     #[must_use]
@@ -302,7 +296,6 @@ impl LispFlatValue {
     }
 }
 
-#[cfg(not(test))]
 impl Drop for LispFlatValue {
     fn drop(&mut self) {
         if !self.raw.buf.is_null() {
@@ -316,21 +309,18 @@ impl Drop for LispFlatValue {
 
 impl LispProcess {
     /// Pause `LispBM` evaluation after retaining at least `minimum_free` words.
-    #[cfg(not(test))]
     pub fn pause_evaluation(minimum_free: u32) {
         // SAFETY: `lbm_pause_eval_with_gc` takes a scalar word count with no pointers.
         unsafe { crate::ffi::lbm_pause_eval_with_gc(minimum_free) };
     }
 
     /// Continue `LispBM` evaluation after a prior pause.
-    #[cfg(not(test))]
     pub fn continue_evaluation() {
         // SAFETY: `lbm_continue_eval` takes no pointers and resumes `LispBM` evaluation.
         unsafe { crate::ffi::lbm_continue_eval() };
     }
 
     /// Return whether `LispBM` evaluation is currently paused.
-    #[cfg(not(test))]
     #[must_use]
     pub fn is_evaluation_paused() -> bool {
         // SAFETY: `lbm_eval_is_paused` takes no pointers and reads evaluator state.
@@ -338,7 +328,6 @@ impl LispProcess {
     }
 
     /// Set a static error reason retained by the current `LispBM` evaluation.
-    #[cfg(not(test))]
     #[must_use]
     pub fn set_error_reason(reason: crate::FirmwareStr<'static>) -> i32 {
         // SAFETY: `reason` is a `'static` NUL-terminated C string so firmware
@@ -347,7 +336,6 @@ impl LispProcess {
     }
 
     /// Return the context currently executing the extension callback.
-    #[cfg(not(test))]
     #[must_use]
     pub fn current() -> LispContextId {
         // SAFETY: `lbm_get_current_cid` takes no pointers and reads the current context ID.
@@ -355,14 +343,12 @@ impl LispProcess {
     }
 
     /// Block the current extension context until firmware unblocks it.
-    #[cfg(not(test))]
     pub fn block_current() {
         // SAFETY: `lbm_block_ctx_from_extension` takes no pointers and blocks the current context.
         unsafe { crate::ffi::lbm_block_ctx_from_extension() }
     }
 
     /// Unblock a context with an unboxed `LispBM` value.
-    #[cfg(not(test))]
     pub fn unblock(context: LispContextId, value: LispValue) -> Result<(), LispMessageError> {
         // SAFETY: `context` and `value` are valid firmware `LispBM` scalar handles.
         match unsafe { crate::ffi::lbm_unblock_ctx_unboxed(context.raw(), value.raw()) } {
@@ -372,7 +358,6 @@ impl LispProcess {
     }
 
     /// Unblock a context with a finished flattened value.
-    #[cfg(not(test))]
     pub fn unblock_flat(
         context: LispContextId,
         mut value: LispFlatValue,
@@ -393,7 +378,6 @@ impl LispProcess {
 
 impl LispValue {
     /// Convert any `LispBM` numeric value to an `f32`.
-    #[cfg(not(test))]
     #[must_use]
     pub fn decode_number_as_f32(self) -> Option<f32> {
         crate::lifecycle_core::LbmApi::new(crate::bindings::RealBindings)
@@ -401,13 +385,11 @@ impl LispValue {
     }
 
     /// Widen a firmware numeric value to `f64` without adding a double ABI.
-    #[cfg(not(test))]
     pub fn decode_number_as_f64(self) -> Option<f64> {
         self.decode_number_as_f32().map(f64::from)
     }
 
     /// Decode an `f32` only when the value is a non-integer `LispBM` number.
-    #[cfg(not(test))]
     #[must_use]
     pub fn decode_f32_exact(self) -> Option<f32> {
         (!self.is_integer() && self.is_number()).then(|| {
@@ -417,7 +399,6 @@ impl LispValue {
     }
 
     /// Decode an exact `LispBM` float widened to `f64`.
-    #[cfg(not(test))]
     pub fn decode_f64_exact(self) -> Option<f64> {
         self.decode_f32_exact().map(f64::from)
     }
@@ -449,7 +430,6 @@ impl LispValue {
     }
 
     /// Convert a firmware-classified numeric value to an unsigned integer.
-    #[cfg(not(test))]
     #[must_use]
     pub fn decode_number_as_u32(self) -> Option<u32> {
         self.is_number().then(|| {
@@ -462,13 +442,11 @@ impl LispValue {
     ///
     /// The pinned VESC ABI exposes a 32-bit scalar decoder; wider `LispBM` values
     /// are constructed through [`LispFlatValue`] when needed.
-    #[cfg(not(test))]
     pub fn decode_number_as_u64(self) -> Option<u64> {
         self.decode_number_as_u32().map(u64::from)
     }
 
     /// Encode an unsigned integer through the firmware's `LispBM` representation.
-    #[cfg(not(test))]
     #[must_use]
     pub fn from_u32(value: u32) -> Self {
         // SAFETY: `lbm_enc_u32` takes a scalar integer and encodes a `LispBM` value.
@@ -476,7 +454,6 @@ impl LispValue {
     }
 
     /// Encode a signed integer through the firmware's `LispBM` representation.
-    #[cfg(not(test))]
     #[must_use]
     pub fn from_i32(value: i32) -> Self {
         // SAFETY: `lbm_enc_i` takes a scalar integer and encodes a `LispBM` value.
@@ -484,7 +461,6 @@ impl LispValue {
     }
 
     /// Encode an `f32` through the firmware's `LispBM` representation.
-    #[cfg(not(test))]
     #[must_use]
     pub fn from_f32(value: f32) -> Self {
         // SAFETY: `lbm_enc_float` takes a scalar float and encodes a `LispBM` value.
@@ -493,7 +469,6 @@ impl LispValue {
 
     /// Encode a `f64` only when its value is exactly representable by the
     /// firmware's `f32` `LispBM` encoder.
-    #[cfg(not(test))]
     #[must_use]
     #[allow(
         clippy::cast_possible_truncation,
@@ -506,7 +481,6 @@ impl LispValue {
     }
 
     /// Decode a `LispBM` character value.
-    #[cfg(not(test))]
     #[must_use]
     pub fn decode_char(self) -> Option<u8> {
         self.is_char().then(|| {
@@ -516,7 +490,6 @@ impl LispValue {
     }
 
     /// Encode a byte as a `LispBM` character value.
-    #[cfg(not(test))]
     #[must_use]
     pub fn from_char(value: u8) -> Self {
         // SAFETY: `lbm_enc_char` takes a scalar byte and encodes a `LispBM` value.
@@ -561,7 +534,6 @@ impl LispValue {
     ///
     /// This walks the cons chain because the pinned ABI exposes no separate
     /// list predicate; an improper cons tail therefore returns `false`.
-    #[cfg(not(test))]
     #[must_use]
     pub fn is_list(self) -> bool {
         let mut list = self.list();
@@ -624,7 +596,6 @@ impl LispValue {
     /// a `LispBM` byte array, the caller must ensure its firmware-owned buffer
     /// contains a terminating NUL byte within its valid allocation and remains
     /// live and unmutated for the duration of this call.
-    #[cfg(not(test))]
     pub unsafe fn with_str<R>(self, f: impl FnOnce(&str) -> R) -> Option<R> {
         if !self.is_byte_array() {
             return None;
@@ -641,7 +612,6 @@ impl LispValue {
     }
 
     /// Encode a firmware symbol identifier as a `LispBM` value.
-    #[cfg(not(test))]
     #[must_use]
     pub fn from_symbol(symbol: LispSymbol) -> Self {
         // SAFETY: `symbol.raw()` is a scalar `LispBM` symbol identifier.
@@ -649,7 +619,6 @@ impl LispValue {
     }
 
     /// Decode a `LispBM` symbol identifier when this value is a symbol.
-    #[cfg(not(test))]
     #[must_use]
     pub fn symbol_id(self) -> Option<LispSymbol> {
         self.is_symbol().then(|| {
@@ -659,7 +628,6 @@ impl LispValue {
     }
 
     /// Send this value to a running `LispBM` context.
-    #[cfg(not(test))]
     pub fn send_to(self, context: LispContextId) -> Result<(), LispMessageError> {
         // SAFETY: `context` and `self` are valid firmware `LispBM` scalar handles.
         (unsafe { crate::ffi::lbm_send_message(context.raw(), self.raw()) } == 1)
@@ -668,7 +636,6 @@ impl LispValue {
     }
 
     /// Construct a `LispBM` cons cell from two owned value handles.
-    #[cfg(not(test))]
     #[must_use]
     pub fn cons(car: Self, cdr: Self) -> Self {
         // SAFETY: `car` and `cdr` are valid firmware `LispBM` values.
@@ -676,14 +643,12 @@ impl LispValue {
     }
 
     /// Start checked traversal of this value as a proper `LispBM` list.
-    #[cfg(not(test))]
     #[must_use]
     pub fn list(self) -> LispList {
         LispList { next: self }
     }
 
     /// Read the head of a cons cell while preserving its firmware ownership.
-    #[cfg(not(test))]
     #[must_use]
     pub fn car(self) -> Option<Self> {
         self.is_cons().then(|| {
@@ -693,7 +658,6 @@ impl LispValue {
     }
 
     /// Read the tail of a cons cell while preserving its firmware ownership.
-    #[cfg(not(test))]
     #[must_use]
     pub fn cdr(self) -> Option<Self> {
         self.is_cons().then(|| {
@@ -703,7 +667,6 @@ impl LispValue {
     }
 
     /// Destructively reverse a firmware-owned list while retaining its handle.
-    #[cfg(not(test))]
     #[must_use]
     pub fn reverse_list(self) -> Option<Self> {
         self.is_cons().then(|| {
@@ -713,7 +676,6 @@ impl LispValue {
     }
 
     /// Convert any `LispBM` numeric value to an `i32`.
-    #[cfg(not(test))]
     #[must_use]
     pub fn decode_number_as_i32(self) -> Option<i32> {
         crate::lifecycle_core::LbmApi::new(crate::bindings::RealBindings)
@@ -724,7 +686,6 @@ impl LispValue {
     ///
     /// The pinned VESC ABI exposes a 32-bit scalar decoder; wider `LispBM` values
     /// are constructed through [`LispFlatValue`] when needed.
-    #[cfg(not(test))]
     pub fn decode_number_as_i64(self) -> Option<i64> {
         self.decode_number_as_i32().map(i64::from)
     }
@@ -937,22 +898,34 @@ macro_rules! extension_name {
 }
 
 /// A validated extension registration request.
-#[derive(Clone, Copy)]
-pub struct ExtensionDescriptor {
+pub struct ExtensionDescriptor<S = ()> {
     name: ExtensionName,
     handler: ExtensionHandler,
-    state_type: Option<fn() -> core::any::TypeId>,
+    is_stateful: bool,
+    _state: core::marker::PhantomData<fn(&mut S)>,
 }
 
-impl ExtensionDescriptor {
+impl<S> Copy for ExtensionDescriptor<S> {}
+
+impl<S> Clone for ExtensionDescriptor<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(test)]
+impl ExtensionDescriptor<()> {
     pub(crate) const fn from_handler(name: ExtensionName, handler: ExtensionHandler) -> Self {
         Self {
             name,
             handler,
-            state_type: None,
+            is_stateful: false,
+            _state: core::marker::PhantomData,
         }
     }
+}
 
+impl<S> ExtensionDescriptor<S> {
     /// Build a descriptor for a stateless extension function without a trait wrapper.
     ///
     /// Pass a zero-sized `Send + Sync` function item or non-capturing closure
@@ -967,7 +940,7 @@ impl ExtensionDescriptor {
     /// struct NotSend(PhantomData<*mut ()>);
     ///
     /// let token = NotSend(PhantomData);
-    /// let _ = ExtensionDescriptor::stateless(extension_name!("bad"), move |_args: LispArgs<'_>| {
+    /// let _ = ExtensionDescriptor::<()>::stateless(extension_name!("bad"), move |_args: LispArgs<'_>| {
     ///     let _ = token;
     ///     LispValue::nil()
     /// });
@@ -984,22 +957,33 @@ impl ExtensionDescriptor {
             );
         }
         let _ = func;
-        Self::from_handler(name, stateless_lbm_extension_handler::<F>)
+        Self {
+            name,
+            handler: stateless_lbm_extension_handler::<F>,
+            is_stateful: false,
+            _state: core::marker::PhantomData,
+        }
     }
 
     /// Build a descriptor for a stateless typed extension callback.
     #[must_use]
     pub fn typed<T: LbmExtension>(name: ExtensionName) -> Self {
-        Self::from_handler(name, lbm_extension_handler::<T>)
+        Self {
+            name,
+            handler: lbm_extension_handler::<T>,
+            is_stateful: false,
+            _state: core::marker::PhantomData,
+        }
     }
 
     /// Build a descriptor for a runtime-state-backed typed extension callback.
     #[must_use]
-    pub fn stateful<T: StatefulLbmExtension>(name: ExtensionName) -> Self {
+    pub fn stateful<T: StatefulLbmExtension<State = S>>(name: ExtensionName) -> Self {
         Self {
             name,
             handler: stateful_lbm_extension_handler::<T>,
-            state_type: Some(runtime_state_type::<T::State>),
+            is_stateful: true,
+            _state: core::marker::PhantomData,
         }
     }
 
@@ -1014,13 +998,9 @@ impl ExtensionDescriptor {
         self.handler
     }
 
-    pub(crate) fn state_type(self) -> Option<core::any::TypeId> {
-        self.state_type.map(|state_type| state_type())
+    pub(crate) const fn is_stateful(self) -> bool {
+        self.is_stateful
     }
-}
-
-fn runtime_state_type<T: 'static>() -> core::any::TypeId {
-    core::any::TypeId::of::<T>()
 }
 
 /// Typed `LispBM` extension callback arguments.
@@ -1324,9 +1304,9 @@ mod tests {
                 .unwrap_or_else(LispValue::error_value)
         }
 
-        let fn_desc =
+        let fn_desc: super::ExtensionDescriptor =
             super::ExtensionDescriptor::stateless(crate::extension_name!("ext-fn"), add_one);
-        let closure_desc =
+        let closure_desc: super::ExtensionDescriptor =
             super::ExtensionDescriptor::stateless(crate::extension_name!("ext-closure"), |args| {
                 if args.is_empty() {
                     LispValue::true_value()

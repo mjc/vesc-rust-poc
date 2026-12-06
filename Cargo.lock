@@ -1406,7 +1406,6 @@ name = "vesc-example-float-out-boy"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
- "pin-init",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",

@@ -191,7 +191,9 @@ fn firmware_fault_maps_known_none_and_unknown_raw_values() {
     assert_eq!(FirmwareFault::from_raw_code(256), FirmwareFault::Unknown);
 }
 
+#[derive(Default)]
 struct GroupTestThread;
+#[derive(Default)]
 struct GroupTestStatelessThread;
 struct GroupTestState(u32);
 static GROUP_TEST_STATE: crate::PackageStateStore<GroupTestState> = crate::PackageStateStore::new();
@@ -205,11 +207,11 @@ impl crate::PackageRuntimeState for GroupTestState {
 impl crate::FirmwareThread for GroupTestThread {
     type State = GroupTestState;
 
-    fn run(_ctx: crate::ThreadContext<Self::State>) {}
+    fn run(self, _ctx: &mut crate::ThreadContext<Self::State>) {}
 }
 
 impl crate::StatelessFirmwareThread for GroupTestStatelessThread {
-    fn run(_ctx: crate::StatelessThreadContext) {}
+    fn run(self, _ctx: &mut crate::StatelessThreadContext) {}
 }
 
 #[test]

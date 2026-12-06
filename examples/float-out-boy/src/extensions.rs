@@ -87,7 +87,7 @@ fn record_float_out_boy_firmware_version(
 }
 
 /// Return the native extension descriptors required by upstream `package.lisp`.
-fn package_extension_descriptors() -> [ExtensionDescriptor; 2] {
+fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageState>; 2] {
     [
         ExtensionDescriptor::stateful::<ExtSetFwVersion>(vescpkg_rs::extension_name!(
             "ext-set-fw-version"
@@ -108,7 +108,7 @@ fn package_extension_descriptors() -> [ExtensionDescriptor; 2] {
 /// the package's extension descriptors.
 ///
 pub fn register_float_out_boy_loader_extensions(
-    start: &mut vescpkg_rs::PackageStart,
+    start: &mut vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     // C map: Float Out Boy registers loader extensions from the loaded package image at
     // `third_party/float-out-boy/src/main.c:2458-2459`; VESC stores that image base in loader

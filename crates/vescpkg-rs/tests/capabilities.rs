@@ -112,9 +112,9 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
             let missing_nvm = context.firmware().capabilities().nvm().is_err();
             let eeprom_matches = context.with_effects(|effects| {
                 let address = CustomEepromAddress::from_index(0).expect("valid EEPROM index");
-                effects.eeprom().read(effects, address) == Some(EXPECTED)
+                effects.eeprom().read(address) == Some(EXPECTED)
             });
-            context.with_state(|state| {
+            context.with_state_mut(|state| {
                 state.saw_nvm_missing = missing_nvm;
                 state.saw_expected_eeprom = eeprom_matches;
             });
@@ -154,8 +154,8 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
             effects.firmware().capabilities().nvm().unwrap_err().slot(),
             VescIfAbi::READ_NVM
         );
-        assert!(effects.eeprom().write(effects, address, EXPECTED).is_ok());
-        assert_eq!(effects.eeprom().read(effects, address), Some(EXPECTED));
+        assert!(effects.eeprom().write(address, EXPECTED).is_ok());
+        assert_eq!(effects.eeprom().read(address), Some(EXPECTED));
         assert!(effects.settings().motor_current_max().current().as_amps() > 0.0);
     });
 

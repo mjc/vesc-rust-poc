@@ -204,6 +204,13 @@ impl Gpio {
         Self {}
     }
 
+    #[cfg(all(test, not(target_arch = "arm")))]
+    pub(crate) fn new() -> Self {
+        Self {
+            test: TestGpio::default(),
+        }
+    }
+
     #[cfg(target_arch = "arm")]
     pub(crate) fn from_runtime_leases(leases: Option<&'static AtomicU32>) -> Self {
         Self { leases }

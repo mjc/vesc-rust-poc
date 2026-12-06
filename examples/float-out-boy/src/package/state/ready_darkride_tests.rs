@@ -48,8 +48,8 @@ fn app_data_ready_darkride_first_second_engages_without_roll_gate_like_float_out
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -74,8 +74,8 @@ fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -113,8 +113,8 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut within_grace,
         TimestampTicks::from_ticks(5_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let within_ride_state = within_grace.all_data_payloads().ride_state();
@@ -128,8 +128,8 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut after_grace,
         TimestampTicks::from_ticks(10_001),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let after_ride_state = after_grace.all_data_payloads().ride_state();
@@ -165,8 +165,8 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(ticks),
-            telemetry.telemetry(),
-            imu,
+            &telemetry.telemetry(),
+            &imu,
             &[
                 crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -207,8 +207,8 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(100_001),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),

@@ -2,7 +2,7 @@ use super::FloatOutBoyPackageState;
 use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML, FLOAT_OUT_BOY_DEFAULT_CONFIG,
 };
-use vescpkg_rs::PackageStart;
+use vescpkg_rs::StatefulPackageStart;
 use vescpkg_rs::{ConfigBytes, ConfigXml};
 
 /// Float Out Boy's typed custom-config callback set.
@@ -38,7 +38,7 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
         // VESC 6.06+ releases motor control during flash. Apply in RAM first and
         // defer persistence until the package has remained safely stopped.
         let firmware = context.firmware();
-        let Some(config) = context.with_state(|state| {
+        let Some(config) = context.with_state_mut(|state| {
             let now = firmware.clock().now();
             let config = state.prepare_serialized_config(config.as_bytes())?;
             state.commit_custom_config(&config, now);
@@ -56,7 +56,7 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
         let stored =
             context.with_effects(|effects| super::state::store_persisted_config(effects, &config));
         let migration = context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-        context.with_state(|state| {
+        context.with_state_mut(|state| {
             state.finish_config_persistence(&config, stored, firmware.clock().now());
             state.finish_configure_active(migration);
         });
@@ -79,25 +79,13 @@ vescpkg_rs::firmware_stateful_custom_config_callbacks!(
 /// C map: upstream registers custom config followed by `on_command_received`
 /// at `third_party/float-out-boy/src/main.c:2455-2456`.
 pub(super) fn register_float_out_boy_callbacks(
-    start: &mut PackageStart,
+    start: &mut StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     start.register_callbacks::<
         FloatOutBoyCustomConfig,
         super::callbacks::FloatOutBoyAppData,
         FLOAT_OUT_BOY_CONFIG_LEN,
     >()
-}
-
-#[cfg(test)]
-pub(super) fn lock_test_float_out_boy_config_state() -> impl Drop {
-    super::test_support::lock_float_out_boy_runtime_state()
-}
-
-#[cfg(test)]
-pub(super) fn install_test_float_out_boy_runtime_state(
-    state: &mut FloatOutBoyPackageState,
-) -> Option<impl Drop + '_> {
-    vescpkg_rs::test_support::install_state(&crate::__VESCPKG_PACKAGE_STATE, state)
 }
 
 fn runtime_float_out_boy_config_xml() -> ConfigXml<'static> {

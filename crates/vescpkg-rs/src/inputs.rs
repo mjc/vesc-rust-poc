@@ -137,6 +137,32 @@ pub struct FirmwareInputs {
     _private: (),
 }
 
+/// Lifetime-bound controller-input handle scoped to an active [`crate::FirmwareEffects`] phase.
+#[derive(Clone, Copy)]
+pub struct InputsEffects<'effects> {
+    effects: &'effects crate::FirmwareEffects,
+}
+
+impl<'effects> InputsEffects<'effects> {
+    pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
+        Self { effects }
+    }
+
+    /// Persist firmware backup data explicitly during this effect phase.
+    pub fn store_backup(&self) -> Result<(), InputError> {
+        FirmwareInputs::new().store_backup(self.effects)
+    }
+}
+
+impl core::ops::Deref for InputsEffects<'_> {
+    type Target = FirmwareInputs;
+
+    fn deref(&self) -> &Self::Target {
+        const INPUTS: FirmwareInputs = FirmwareInputs::new();
+        &INPUTS
+    }
+}
+
 /// RAII guard that keeps firmware automatic shutdown inhibited.
 #[must_use = "dropping ShutdownInhibit immediately re-enables firmware automatic shutdown"]
 pub struct ShutdownInhibit {
@@ -196,8 +222,14 @@ impl FirmwareInputs {
         unsafe { crate::ffi::app_is_output_disabled() }.ok_or(InputError::Unsupported)
     }
 
+    /// Bind this inputs handle to an active firmware-effect phase.
+    #[must_use]
+    pub const fn with_effects(self, effects: &crate::FirmwareEffects) -> InputsEffects<'_> {
+        InputsEffects::new(effects)
+    }
+
     /// Persist firmware backup data explicitly.
-    pub fn store_backup(&self) -> Result<(), InputError> {
+    pub fn store_backup(&self, _effects: &crate::FirmwareEffects) -> Result<(), InputError> {
         // SAFETY: `store_backup_data` takes no pointers and triggers firmware persistence.
         unsafe { crate::ffi::store_backup_data() }
             .ok_or(InputError::Unsupported)?

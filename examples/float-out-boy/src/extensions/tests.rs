@@ -2,8 +2,8 @@ use super::{
     FirmwareVersion, package_extension_descriptors, record_float_out_boy_firmware_version,
 };
 use crate::package::FloatOutBoyPackageState;
-use crate::package::test_support::{lock_float_out_boy_runtime_state, sample_all_data_payloads};
-use vescpkg_rs::test_support::{LoaderInfo, TestExtensionRegistry};
+use crate::package::test_support::sample_all_data_payloads;
+use vescpkg_rs::test_support::{TestExtensionRegistry, TestPackage};
 
 #[test]
 fn extension_table_lists_official_float_out_boy_loader_extensions() {
@@ -30,33 +30,30 @@ fn extension_table_lists_official_float_out_boy_loader_extensions() {
 
 #[test]
 fn package_lifecycle_registers_official_float_out_boy_loader_extensions() {
-    let _runtime_state = lock_float_out_boy_runtime_state();
     let registry = TestExtensionRegistry::accepting();
-    let mut info = LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
     let names = [
         vescpkg_rs::extension_name!("ext-set-fw-version"),
         vescpkg_rs::extension_name!("ext-bms"),
     ];
 
-    assert_eq!(
-        start.install_runtime_state(FloatOutBoyPackageState::new(sample_all_data_payloads())),
-        Ok(())
-    );
-
-    for (descriptor, name) in package_extension_descriptors().into_iter().zip(names) {
-        assert_eq!(
-            registry
-                .register(&mut start, [descriptor])
-                .map(|registration| (registration.registered(), registration.is_complete())),
-            Ok((1, true))
-        );
-        assert_eq!(registry.last_registered_name(), Some(name.as_str()));
-    }
+    let package = TestPackage::<crate::FloatOutBoyPackage>::start_with(|start| {
+        let mut started = start
+            .install_runtime_state(FloatOutBoyPackageState::new(sample_all_data_payloads()))?;
+        for (descriptor, name) in package_extension_descriptors().into_iter().zip(names) {
+            assert_eq!(
+                registry
+                    .register_stateful(&mut started, [descriptor])
+                    .map(|registration| (registration.registered(), registration.is_complete())),
+                Ok((1, true))
+            );
+            assert_eq!(registry.last_registered_name(), Some(name.as_str()));
+        }
+        Ok(started)
+    })
+    .expect("register extensions");
 
     assert_eq!(registry.registration_count(), names.len());
-    assert!(start.finish_start(true));
-    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    assert!(package.stop());
 }
 
 #[test]

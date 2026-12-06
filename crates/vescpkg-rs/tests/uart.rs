@@ -58,13 +58,12 @@ fn package_stop_releases_uart_state_before_next_takeover() {
         .take_over(baud, UartDuplexMode::FullDuplex)
         .expect("UART session");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState {
             _session: Some(session),
         })
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let _reacquired = firmware

@@ -91,9 +91,9 @@ impl<B: LbmBindings> PackageLifecycle<B> {
 
     /// Register a validated extension descriptor with firmware.
     #[cfg(test)]
-    pub fn register_extension(
+    pub fn register_extension<S>(
         &self,
-        descriptor: ExtensionDescriptor,
+        descriptor: ExtensionDescriptor<S>,
     ) -> Result<(), ExtensionRegistrationError> {
         self.api
             .register_extension(descriptor.name(), descriptor.handler())
@@ -111,10 +111,10 @@ impl<B: LbmBindings> PackageLifecycle<B> {
     /// `descriptor`. The resolved handler address must be a valid firmware
     /// `LispBM` extension function and remain valid for as long as firmware may
     /// call the registered extension.
-    pub(crate) unsafe fn register_extension_from_image(
+    pub(crate) unsafe fn register_extension_from_image<S>(
         &self,
         image: NativeImage,
-        descriptor: ExtensionDescriptor,
+        descriptor: ExtensionDescriptor<S>,
     ) -> Result<(), ExtensionRegistrationError> {
         let name = descriptor.name().as_cstr().as_ptr();
         let handler_address = extension_handler_address(descriptor.handler());
@@ -138,10 +138,10 @@ impl<B: LbmBindings> PackageLifecycle<B> {
     /// `image` must describe the loaded native package image that owns every
     /// descriptor. Each resolved handler address must be a valid firmware `LispBM`
     /// extension function and remain callable by firmware after registration.
-    pub(crate) unsafe fn register_extensions_from_image(
+    pub(crate) unsafe fn register_extensions_from_image<S>(
         &self,
         image: NativeImage,
-        descriptors: impl IntoIterator<Item = ExtensionDescriptor>,
+        descriptors: impl IntoIterator<Item = ExtensionDescriptor<S>>,
     ) -> ExtensionRegistration {
         let mut requested = 0_usize;
         let mut registered = 0_usize;

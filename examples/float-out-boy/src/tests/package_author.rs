@@ -17,22 +17,20 @@ use crate::protocol::{
     encode_float_out_boy_all_data_fault_response,
 };
 use vescpkg_rs::prelude::*;
-use vescpkg_rs::test_support::LoaderInfo;
 
 #[test]
-fn test_package_lib_init_installs_state_and_runs_startup() {
-    let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
-    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let mut info = LoaderInfo::new();
+fn test_package_start_installs_state_and_runs_startup() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let package = firmware
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start float-out-boy");
 
-    assert!(crate::package_lib_init(&raw mut info));
     // Upstream Float Out Boy v1.2.1 installs `stop`/`Data *` at
     // `third_party/float-out-boy/src/main.c:2431-2432` before the registration tail at
     // `third_party/float-out-boy/src/main.c:2456-2459`; host test builds run
     // the full startup sequence against the `test-support` firmware shims.
-    assert!(info.has_stop_handler());
-    assert!(info.argument().is_some());
-    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    assert!(package.is_state_installed());
+    assert!(package.stop());
 }
 
 #[test]

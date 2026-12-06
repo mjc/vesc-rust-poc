@@ -80,6 +80,61 @@ pub struct Nvm {
     capacity: Option<NvmCapacity>,
 }
 
+/// Lifetime-bound NVM handle scoped to an active [`crate::FirmwareEffects`] phase.
+#[derive(Clone, Copy)]
+pub struct NvmEffects<'effects> {
+    nvm: Nvm,
+    effects: &'effects crate::FirmwareEffects,
+}
+
+impl<'effects> NvmEffects<'effects> {
+    pub(crate) const fn new(nvm: Nvm, effects: &'effects crate::FirmwareEffects) -> Self {
+        Self { nvm, effects }
+    }
+
+    /// Attach a discovered or explicitly configured byte capacity.
+    #[must_use]
+    pub const fn with_capacity(self, capacity: NvmCapacity) -> Self {
+        Self {
+            nvm: Nvm::with_capacity(capacity),
+            effects: self.effects,
+        }
+    }
+
+    /// Return the capacity carried by this handle, when one is known.
+    #[must_use]
+    pub const fn capacity(self) -> Option<NvmCapacity> {
+        self.nvm.capacity()
+    }
+
+    /// Read bytes beginning at `offset` into an owned caller buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
+    pub fn read(self, offset: NvmOffset, bytes: &mut [u8]) -> Result<(), NvmError> {
+        self.nvm.read(self.effects, offset, bytes)
+    }
+
+    /// Write bytes beginning at `offset` from a caller buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
+    pub fn write(self, offset: NvmOffset, bytes: &[u8]) -> Result<(), NvmError> {
+        self.nvm.write(self.effects, offset, bytes)
+    }
+
+    /// Erase the complete firmware NVM region.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when NVM is unsupported or the firmware operation fails.
+    pub fn wipe(self) -> Result<(), NvmError> {
+        self.nvm.wipe(self.effects)
+    }
+}
+
 impl Nvm {
     /// Construct the zero-sized firmware capability.
     #[must_use]
@@ -95,6 +150,12 @@ impl Nvm {
         }
     }
 
+    /// Bind this NVM handle to an active firmware-effect phase.
+    #[must_use]
+    pub const fn with_effects(self, effects: &crate::FirmwareEffects) -> NvmEffects<'_> {
+        NvmEffects::new(self, effects)
+    }
+
     /// Return the capacity carried by this handle, when one is known.
     #[must_use]
     pub const fn capacity(self) -> Option<NvmCapacity> {
@@ -106,7 +167,12 @@ impl Nvm {
     /// # Errors
     ///
     /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
-    pub fn read(self, offset: NvmOffset, bytes: &mut [u8]) -> Result<(), NvmError> {
+    pub fn read(
+        self,
+        _effects: &crate::FirmwareEffects,
+        offset: NvmOffset,
+        bytes: &mut [u8],
+    ) -> Result<(), NvmError> {
         let len = checked_len(offset, bytes.len(), self.capacity)?;
         // SAFETY: `bytes` is a live writable buffer of `len` bytes for the
         // duration of the firmware NVM read call.
@@ -118,7 +184,12 @@ impl Nvm {
     /// # Errors
     ///
     /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
-    pub fn write(self, offset: NvmOffset, bytes: &[u8]) -> Result<(), NvmError> {
+    pub fn write(
+        self,
+        _effects: &crate::FirmwareEffects,
+        offset: NvmOffset,
+        bytes: &[u8],
+    ) -> Result<(), NvmError> {
         let len = checked_len(offset, bytes.len(), self.capacity)?;
         // SAFETY: `bytes` is a live readable buffer of `len` bytes for the
         // duration of the firmware NVM write call; VESC's C signature takes
@@ -133,7 +204,7 @@ impl Nvm {
     /// # Errors
     ///
     /// Returns an error when NVM is unsupported or the firmware operation fails.
-    pub fn wipe(self) -> Result<(), NvmError> {
+    pub fn wipe(self, _effects: &crate::FirmwareEffects) -> Result<(), NvmError> {
         // SAFETY: `wipe_nvm` takes no pointers and erases firmware NVM through `VESC_IF`.
         operation_result(unsafe { crate::ffi::wipe_nvm() })
     }

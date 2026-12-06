@@ -14,7 +14,7 @@ fn handle(state: &mut FloatOutBoyPackageState, request: &[u8]) -> (bool, Vec<Vec
         true
     };
     let handled =
-        state.handle_packet_with_telemetry(firmware.telemetry(), &mut now, &mut reply, request);
+        state.handle_packet_with_telemetry(&firmware.telemetry(), &mut now, &mut reply, request);
     (handled, replies)
 }
 

@@ -71,9 +71,6 @@ macro_rules! assert_f32_ne {
     }};
 }
 
-#[cfg(not(target_arch = "arm"))]
-fn main() {}
-
 mod balance;
 mod beeper;
 mod config;
@@ -85,10 +82,27 @@ pub mod package;
 pub mod protocol;
 pub mod trail;
 
-vescpkg_rs::package_start!(
-    crate::package::start,
-    crate::package::FloatOutBoyPackageState,
-    crate::package::stop
+/// VESC package entrypoint for Float Out Boy.
+pub struct FloatOutBoyPackage;
+
+impl vescpkg_rs::VescPackage for FloatOutBoyPackage {
+    type State = crate::package::FloatOutBoyPackageState;
+
+    fn start(
+        start: vescpkg_rs::PackageStart<'_>,
+    ) -> Result<vescpkg_rs::StatefulPackageStart<'_, Self::State>, vescpkg_rs::PackageStartError>
+    {
+        crate::package::start(start)
+    }
+
+    fn stop(state: &mut Self::State) -> vescpkg_rs::PackageStopDisposition {
+        crate::package::stop(state)
+    }
+}
+
+vescpkg_rs::vesc_package!(
+    FloatOutBoyPackage,
+    state = crate::package::FloatOutBoyPackageState
 );
 
 #[cfg(test)]

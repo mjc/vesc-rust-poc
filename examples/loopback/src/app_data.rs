@@ -4,7 +4,7 @@ use vescpkg_rs::prelude::*;
 struct LoopbackAppData;
 
 impl AppDataHandler for LoopbackAppData {
-    type State = crate::LoopbackState;
+    type State = ();
 
     fn handle(
         context: &mut StatefulCallbackContext<'_, Self::State>,
@@ -36,6 +36,6 @@ vescpkg_rs::firmware_stateful_app_data_callback!(LoopbackAppData);
 
 /// Register the package-local callback that VESC stores in
 /// `third_party/vesc/comm/commands.c:1820-1828`.
-pub(crate) fn register(start: &mut PackageStart) -> Result<(), PackageStartError> {
+pub(crate) fn register(start: &mut StatefulPackageStart<'_, ()>) -> Result<(), PackageStartError> {
     start.register_app_data::<LoopbackAppData>()
 }

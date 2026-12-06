@@ -100,6 +100,18 @@ impl FocAudio {
         })
     }
 
+    /// Silence an active continuous FOC tone on the primary audio channel.
+    ///
+    /// VESC 6.05+ silences continuous tones by commanding zero voltage on
+    /// channel 0 with a nominal positive frequency.
+    pub fn stop_tone(&self) -> Result<(), FocAudioError> {
+        self.play_tone(
+            AudioChannel::FIRST,
+            AudioFrequency::new(crate::Frequency::from_hertz(1.0)),
+            AudioVoltage::new(crate::Voltage::ZERO),
+        )
+    }
+
     /// Stop active FOC audio output with an explicit reset policy.
     pub fn stop(&self, mode: FocAudioStopMode) -> Result<(), FocAudioError> {
         // SAFETY: `foc_stop_audio` takes a boolean scalar with no pointer preconditions.

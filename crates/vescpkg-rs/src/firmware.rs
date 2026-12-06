@@ -93,10 +93,22 @@ impl AppDataReplyBuffer {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn clear(&mut self) {
+        self.len = None;
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
     fn clear(&mut self) {
         self.len = None;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+        self.len.and_then(|len| self.bytes.get(..usize::from(len)))
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
     fn as_bytes(&self) -> Option<&[u8]> {
         self.len.and_then(|len| self.bytes.get(..usize::from(len)))
     }
@@ -111,7 +123,7 @@ pub struct AppDataReply<'a> {
 }
 
 impl AppDataReply<'_> {
-    fn new(buffer: &mut AppDataReplyBuffer) -> AppDataReply<'_> {
+    pub(crate) fn new(buffer: &mut AppDataReplyBuffer) -> AppDataReply<'_> {
         AppDataReply { buffer }
     }
 
@@ -288,42 +300,47 @@ impl FirmwareEffects {
     }
 
     /// Access firmware capabilities during this unlocked effect phase.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> crate::Firmware {
-        #[cfg(target_arch = "arm")]
+        #[cfg(all(not(test), target_arch = "arm"))]
         {
             crate::Firmware::from_gpio_leases(self.gpio_leases)
         }
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(not(all(not(test), target_arch = "arm")))]
         {
-            crate::Firmware::new()
+            #[cfg(target_arch = "arm")]
+            {
+                crate::Firmware::from_gpio_leases(None)
+            }
+            #[cfg(not(target_arch = "arm"))]
+            {
+                crate::Firmware::new()
+            }
         }
     }
 
-    /// Access firmware capabilities during this unlocked effect phase.
-    #[cfg(test)]
+    /// Return a lifetime-bound custom-EEPROM handle for this effect phase.
     #[must_use]
-    pub fn firmware(&self) -> crate::Firmware {
-        crate::Firmware::test()
+    pub const fn eeprom(&self) -> crate::Eeprom<'_> {
+        crate::Eeprom::new(self)
     }
 
-    /// Return the package custom-EEPROM capability.
-    ///
-    /// Operations on the returned handle still require this [`FirmwareEffects`]
-    /// permission token.
+    /// Return a lifetime-bound mutable settings handle for this effect phase.
     #[must_use]
-    pub const fn eeprom(&self) -> crate::CustomEeprom {
-        crate::CustomEeprom::new()
+    pub const fn settings(&self) -> crate::SettingsMut<'_> {
+        crate::SettingsMut::new(self)
     }
 
-    /// Return the live firmware settings capability.
-    ///
-    /// Mutating or persisting settings still requires this [`FirmwareEffects`]
-    /// permission token.
+    /// Return a lifetime-bound NVM handle for this effect phase.
     #[must_use]
-    pub const fn settings(&self) -> crate::FirmwareSettings {
-        crate::FirmwareSettings::new()
+    pub const fn nvm(&self) -> crate::NvmEffects<'_> {
+        crate::NvmEffects::new(crate::Nvm::new(), self)
+    }
+
+    /// Return a lifetime-bound controller-input handle for this effect phase.
+    #[must_use]
+    pub const fn inputs(&self) -> crate::InputsEffects<'_> {
+        crate::InputsEffects::new(self)
     }
 
     /// Send a NUL-terminated C string directly through firmware's constant `%s` path.
@@ -366,8 +383,15 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
         })
     }
 
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn for_test(state: &'a mut T) -> Self {
+        Self {
+            state: crate::runtime::PackageStateSession::direct(state),
+            state_phase_count: 0,
+        }
+    }
+
     /// Access firmware capabilities for this callback.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> crate::Firmware {
         #[cfg(target_arch = "arm")]
@@ -380,24 +404,33 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
         }
     }
 
-    /// Access firmware capabilities for this callback.
-    #[cfg(test)]
-    #[must_use]
-    pub fn firmware(&self) -> crate::Firmware {
-        crate::Firmware::test()
-    }
-
-    /// Run one short, exclusive package-state phase.
+    /// Run one short, shared read-only package-state phase.
     ///
     /// The state lock is released before this method returns while the callback
     /// lifecycle admission remains active. References borrowed from package
     /// state cannot escape the closure.
-    pub fn with_state<R>(&mut self, operation: impl for<'state> FnOnce(&'state mut T) -> R) -> R {
+    pub fn with_state<R>(&mut self, operation: impl for<'state> FnOnce(&'state T) -> R) -> R {
         #[cfg(any(test, feature = "test-support"))]
         {
             self.state_phase_count += 1;
         }
         self.state.with_state(operation)
+    }
+
+    /// Run one short, exclusive mutable package-state phase.
+    ///
+    /// The state lock is released before this method returns while the callback
+    /// lifecycle admission remains active. References borrowed from package
+    /// state cannot escape the closure.
+    pub fn with_state_mut<R>(
+        &mut self,
+        operation: impl for<'state> FnOnce(&'state mut T) -> R,
+    ) -> R {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.state_phase_count += 1;
+        }
+        self.state.with_state_mut(operation)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1180,7 +1213,6 @@ macro_rules! firmware_package_program_address {
 
 /// Macro implementation hook for scoped firmware callback state access.
 #[doc(hidden)]
-#[cfg(not(test))]
 #[must_use]
 pub unsafe fn __firmware_package_state_ptr<T: 'static>(
     program: crate::PackageProgramAddress,
@@ -1256,7 +1288,7 @@ mod tests {
             packet: AppDataPacket<'_>,
             reply: &mut AppDataReply<'_>,
         ) {
-            context.with_state(|state| state.handled = true);
+            context.with_state_mut(|state| state.handled = true);
             let effect_reentered = context.with_effects(|_| {
                 APP_DATA_DISPATCH_STATE
                     .with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
@@ -1264,7 +1296,7 @@ mod tests {
                     })
                     .is_some()
             });
-            context.with_state(|state| state.committed_after_effect = effect_reentered);
+            context.with_state_mut(|state| state.committed_after_effect = effect_reentered);
             if !packet.as_bytes().is_empty() {
                 let _ = reply.write(packet.as_bytes());
             }
@@ -1352,22 +1384,18 @@ mod tests {
                 0
             }
 
-            #[cfg(not(test))]
             fn system_time_seconds(&self) -> f32 {
                 0.0
             }
 
-            #[cfg(not(test))]
             fn timestamp_age_seconds(&self, _timestamp: u32) -> f32 {
                 0.0
             }
 
-            #[cfg(not(test))]
             fn timer_time_now(&self) -> u32 {
                 0
             }
 
-            #[cfg(not(test))]
             fn timer_seconds_elapsed_since(&self, _timestamp: u32) -> f32 {
                 0.0
             }
@@ -1739,14 +1767,14 @@ mod tests {
             ) -> Result<(), Self::Error> {
                 let config =
                     CustomConfigImage::from_serialized(config.as_bytes(), [1, 2, 3, 4]).ok_or(())?;
-                context.with_state(|state| state.config = config);
+                context.with_state_mut(|state| state.config = config);
                 let effect_reentered = context.with_effects(|_| {
                     SLOT.with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
                         state.effect_reentered = true;
                     })
                     .is_some()
                 });
-                context.with_state(|state| state.committed_after_effect = effect_reentered);
+                context.with_state_mut(|state| state.committed_after_effect = effect_reentered);
                 Ok(())
             }
 
@@ -1857,7 +1885,7 @@ mod tests {
             ) -> Result<(), Self::Error> {
                 let config =
                     CustomConfigImage::from_serialized(config.as_bytes(), [1, 2, 3, 4]).ok_or(())?;
-                context.with_state(|state| state.config = config);
+                context.with_state_mut(|state| state.config = config);
                 Ok(())
             }
 
