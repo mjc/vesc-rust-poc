@@ -97,6 +97,13 @@ struct DisassembledFunction {
 }
 
 pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathBuf, BuildError> {
+    Ok(build_package_artifacts(root, options)?.vescpkg_path)
+}
+
+fn build_package_artifacts(
+    root: &Path,
+    options: &BuildOptions,
+) -> Result<PackageArtifactPaths, BuildError> {
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
@@ -123,7 +130,8 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
         fs::remove_dir_all(&output_dir)?;
     }
     fs::create_dir_all(output_dir.join("src"))?;
-    write_flattened_elf(&artifacts.elf, &output_dir.join("src/package_lib.bin"))?;
+    let flat_bin_path = output_dir.join("src/package_lib.bin");
+    write_flattened_elf(&artifacts.elf, &flat_bin_path)?;
     let generated = artifacts.out_dir.as_ref().map(|path| path.join("vescpkg"));
     if let Some(generated) = generated.as_ref() {
         stage_generated_assets(generated, &output_dir)?;
@@ -132,7 +140,13 @@ pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathB
     let output = output_dir.join(format!("{artifact_name}.vescpkg"));
     fs::write(&output, bytes)?;
 
-    Ok(output)
+    Ok(PackageArtifactPaths {
+        package_name: package.name,
+        display_name: package.display_name,
+        elf_path: artifacts.elf,
+        flat_bin_path,
+        vescpkg_path: output,
+    })
 }
 
 fn build_package_bytes(
@@ -467,10 +481,10 @@ pub(crate) fn resolve_package_artifacts(
     options: &BuildOptions,
     build_first: bool,
 ) -> Result<PackageArtifactPaths, BuildError> {
-    validate_target(&options.target)?;
     if build_first {
-        let _ = build_package(root, options)?;
+        return build_package_artifacts(root, options);
     }
+    validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, &options.package)?;
     let target_dir = metadata_target_dir(&metadata)?;
@@ -489,7 +503,13 @@ pub(crate) fn resolve_package_artifacts(
         .join(elf_name);
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
-    let output_dir = target_dir.join("vescpkg").join(&artifact_name);
+    let artifact_root = target_dir.join("vescpkg");
+    let output_dir = artifact_root.join(&artifact_name);
+    if output_dir.parent() != Some(artifact_root.as_path()) {
+        return Err(BuildError(
+            "package artifact escaped its output root".to_owned(),
+        ));
+    }
     Ok(PackageArtifactPaths {
         package_name: package.name,
         display_name: package.display_name,

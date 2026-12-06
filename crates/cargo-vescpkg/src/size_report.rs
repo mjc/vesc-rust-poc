@@ -24,6 +24,8 @@ pub struct LispImportSize {
     pub stored_bytes: usize,
     /// Payload byte length excluding the trailing NUL terminator added by VESC packing.
     pub payload_bytes: usize,
+    /// Whether the imported payload contains non-UTF-8 binary bytes (such as a native library).
+    pub is_binary: bool,
 }
 
 /// Size summary decoded directly from a `.vescpkg` archive without rebuilding its source.
@@ -142,6 +144,8 @@ pub struct CategorizedSymbol {
     pub demangled_name: String,
     /// Containing ELF section name.
     pub section: String,
+    /// Normalized symbol address in the ELF image (Thumb bit cleared for functions).
+    pub addr: u32,
     /// Symbol byte size.
     pub size: u32,
     /// Attribution category.
@@ -250,6 +254,8 @@ pub struct SizeReportRequest {
     pub flat_bin_path: Option<PathBuf>,
     /// Path to the built `.vescpkg` archive, if available.
     pub vescpkg_path: Option<PathBuf>,
+    /// Whether `vescpkg_path` must exist (for example when passed explicitly or with `--compare`).
+    pub vescpkg_required: bool,
     /// Optional path to an upstream `.vescpkg` archive for side-by-side comparison.
     pub compare_vescpkg_path: Option<PathBuf>,
     /// Maximum number of top symbols to include.
@@ -400,13 +406,17 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Unpack the embedded Lisp source length and import table from VESC `lispData`.
+///
+/// Follows `vesc_tool/codeloader.cpp` (`lispUnpackImports`) and `bldc`
+/// `lispif_vesc_extensions.c` (`ext_import`): 2-byte zero flags prefix, NUL-terminated
+/// Lisp source, `u16` import count (`< 500`), then per-import NUL-terminated tag,
+/// `i32` offset (relative to `lisp_data[2..]`), and `i32` stored length.
 #[must_use]
 pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>) {
-    if lisp_data.len() < 4 {
-        return (lisp_data.len(), Vec::new());
-    }
-    let header_flags = i16::from_be_bytes([lisp_data[0], lisp_data[1]]);
-    if header_flags != 0 {
+    const MAX_VESC_LISP_IMPORTS: usize = 500;
+    const MIN_IMPORT_ENTRY_BYTES: usize = 1 + 8;
+
+    if lisp_data.len() < 4 || u16::from_be_bytes([lisp_data[0], lisp_data[1]]) != 0 {
         return (lisp_data.len(), Vec::new());
     }
     let Some(nul_rel) = lisp_data[2..].iter().position(|byte| *byte == 0) else {
@@ -417,13 +427,14 @@ pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>)
     let Some(count_bytes) = lisp_data.get(cursor..cursor + 2) else {
         return (source_bytes, Vec::new());
     };
-    let count = i16::from_be_bytes([count_bytes[0], count_bytes[1]]);
-    let Ok(count) = usize::try_from(count) else {
-        return (source_bytes, Vec::new());
-    };
+    let count = usize::from(u16::from_be_bytes([count_bytes[0], count_bytes[1]]));
     cursor += 2;
+    let max_possible = lisp_data.len().saturating_sub(cursor) / MIN_IMPORT_ENTRY_BYTES;
+    if count == 0 || count >= MAX_VESC_LISP_IMPORTS || count > max_possible {
+        return (source_bytes, Vec::new());
+    }
 
-    let mut imports = Vec::with_capacity(count);
+    let mut raw_entries = Vec::with_capacity(count);
     for _ in 0..count {
         let Some(tag_end_rel) = lisp_data
             .get(cursor..)
@@ -444,52 +455,46 @@ pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>)
         let (Ok(offset), Ok(stored_bytes)) = (usize::try_from(offset), usize::try_from(len)) else {
             return (source_bytes, Vec::new());
         };
-        let payload_end = 2usize.saturating_add(offset).saturating_add(stored_bytes);
-        let payload_bytes =
-            if stored_bytes > 0 && lisp_data.get(payload_end.saturating_sub(1)) == Some(&0) {
-                stored_bytes - 1
-            } else {
-                stored_bytes
-            };
+        let Some(payload_start) = 2usize.checked_add(offset) else {
+            return (source_bytes, Vec::new());
+        };
+        let Some(payload_end) = payload_start.checked_add(stored_bytes) else {
+            return (source_bytes, Vec::new());
+        };
+        if payload_end > lisp_data.len() {
+            return (source_bytes, Vec::new());
+        }
+        raw_entries.push((tag, payload_start, stored_bytes, payload_end));
+    }
+
+    let table_end = cursor;
+    let mut imports = Vec::with_capacity(raw_entries.len());
+    for (tag, payload_start, stored_bytes, payload_end) in raw_entries {
+        if payload_start < table_end {
+            return (source_bytes, Vec::new());
+        }
+        let payload_bytes = if stored_bytes > 0 && lisp_data[payload_end - 1] == 0 {
+            stored_bytes - 1
+        } else {
+            stored_bytes
+        };
+        let payload_slice = &lisp_data[payload_start..payload_start + payload_bytes];
         imports.push(LispImportSize {
             tag: tag.to_owned(),
             stored_bytes,
             payload_bytes,
+            is_binary: std::str::from_utf8(payload_slice).is_err(),
         });
     }
     (source_bytes, imports)
 }
 
-fn looks_like_native_import(
-    import: &LispImportSize,
-    lisp_data: &[u8],
-    offset_hint: Option<&[u8]>,
-) -> bool {
-    let tag_lower = import.tag.to_ascii_lowercase();
-    if tag_lower.contains("lib")
-        || tag_lower.contains("bin")
-        || tag_lower.contains("native")
-        || tag_lower.contains("refloat")
-        || tag_lower.contains("float")
-    {
-        return true;
-    }
-    if let Some(slice) = offset_hint {
-        return std::str::from_utf8(slice).is_err();
-    }
-    !lisp_data.is_empty() && import.payload_bytes >= 1024
-}
-
-fn select_native_import_bytes(imports: &[LispImportSize], lisp_data: &[u8]) -> Option<usize> {
-    if imports.is_empty() {
-        return None;
-    }
+fn select_native_import_bytes(imports: &[LispImportSize]) -> Option<usize> {
     imports
         .iter()
-        .filter(|import| looks_like_native_import(import, lisp_data, None))
+        .filter(|import| import.is_binary)
         .map(|import| import.payload_bytes)
         .max()
-        .or_else(|| imports.iter().map(|import| import.payload_bytes).max())
 }
 
 /// Decode a `.vescpkg` archive from raw bytes into a [`PackageSizeSummary`].
@@ -503,7 +508,7 @@ pub fn inspect_vescpkg_bytes(
 ) -> Result<PackageSizeSummary, String> {
     let package = Package::from_bytes(bytes).map_err(|error| error.to_string())?;
     let (lisp_source_bytes, imports) = parse_lisp_data_imports(&package.lisp_data);
-    let native_import_bytes = select_native_import_bytes(&imports, &package.lisp_data);
+    let native_import_bytes = select_native_import_bytes(&imports);
     let (qml_bytes, qml_compressed_bytes) = match package.qml_app_ui.as_ref() {
         Some(app_ui) => {
             let compressed = qml_compress(&app_ui.source).map_err(|error| error.to_string())?;
@@ -542,37 +547,68 @@ pub fn inspect_vescpkg_path(path: &Path) -> Result<PackageSizeSummary, String> {
     inspect_vescpkg_bytes(&bytes, Some(path.to_path_buf()))
 }
 
-fn is_double_soft_float_symbol(raw: &str, demangled: &str) -> bool {
-    let raw_stem = raw.split('.').next().unwrap_or(raw);
-    if raw_stem.starts_with("__aeabi_d")
-        || matches!(
-            raw_stem,
-            "__aeabi_i2d"
-                | "__aeabi_ui2d"
-                | "__aeabi_l2d"
-                | "__aeabi_ul2d"
-                | "__aeabi_f2d"
-                | "__aeabi_d2f"
-                | "__aeabi_d2iz"
-                | "__aeabi_d2uiz"
-                | "__aeabi_d2lz"
-                | "__aeabi_d2ulz"
+fn is_double_soft_float_leaf(token: &str, allow_bare: bool) -> bool {
+    if let Some(rest) = token.strip_prefix("__aeabi_") {
+        return rest.starts_with('d')
+            || rest.starts_with("cd")
+            || matches!(rest, "f2d" | "h2d" | "i2d" | "ui2d" | "l2d" | "ul2d");
+    }
+    if !allow_bare && !token.starts_with("__") {
+        return false;
+    }
+    let bare = token.trim_start_matches('_');
+    if let Some((op, tail)) = bare.split_once("df")
+        && (tail.starts_with('2') || tail.starts_with('3'))
+        && matches!(
+            op,
+            "add"
+                | "sub"
+                | "mul"
+                | "div"
+                | "neg"
+                | "cmp"
+                | "eq"
+                | "ne"
+                | "lt"
+                | "le"
+                | "gt"
+                | "ge"
+                | "unord"
+                | "powi"
         )
-        || ((raw_stem.starts_with("__") || raw_stem.starts_with("___"))
-            && (raw_stem.ends_with("df3") || raw_stem.ends_with("df2")))
     {
         return true;
     }
+    (bare.starts_with("fix")
+        || bare.starts_with("float")
+        || bare.starts_with("trunc")
+        || bare.starts_with("extend"))
+        && bare.contains("df")
+}
+
+fn is_double_soft_float_symbol(raw: &str, demangled: &str) -> bool {
+    let raw_stem = raw.split('.').next().unwrap_or(raw);
+    if is_double_soft_float_leaf(raw_stem, false) {
+        return true;
+    }
     let lower = demangled.to_ascii_lowercase();
-    lower.contains("compiler_builtins::float::") && lower.contains("f64")
-        || (lower.contains("libm::") && lower.contains("<f64"))
+    let in_compiler_builtins_float = lower.contains("compiler_builtins::float::");
+    if in_compiler_builtins_float && lower.contains("f64") {
+        return true;
+    }
+    if (lower.contains("libm::") && lower.contains("<f64"))
         || lower.contains("::scalbn::<f64")
+        || lower.contains("::scalbn<f64")
         || lower.contains("goldschmidt::<f64")
-        || lower.contains("__aeabi_d")
-        || lower.contains("__adddf3")
-        || lower.contains("__subdf3")
-        || lower.contains("__muldf3")
-        || lower.contains("__divdf3")
+        || lower.contains("goldschmidt<f64")
+    {
+        return true;
+    }
+    lower
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|token| {
+            !token.is_empty() && is_double_soft_float_leaf(token, in_compiler_builtins_float)
+        })
 }
 
 fn is_config_xml_symbol(symbol: &ElfLoadedSymbol) -> bool {
@@ -634,8 +670,12 @@ fn is_math_or_builtin_symbol(raw: &str, demangled: &str) -> bool {
         || demangled.contains("::compiler_builtins::")
 }
 
-fn is_thread_or_callback_symbol(raw: &str, demangled: &str) -> bool {
-    let stem = strip_rust_hash(demangled);
+fn is_thread_or_callback_symbol(symbol: &ElfLoadedSymbol) -> bool {
+    if !symbol.is_func {
+        return false;
+    }
+    let raw = symbol.raw_name.as_str();
+    let stem = strip_rust_hash(&symbol.demangled_name);
     stem.contains("firmware_thread_entry")
         || stem.contains("lbm_extension_handler")
         || stem.ends_with("__vescpkg_imu_read_callback")
@@ -694,7 +734,7 @@ pub(crate) fn classify_symbol(symbol: &ElfLoadedSymbol) -> SymbolCategory {
     if is_math_or_builtin_symbol(raw, demangled) {
         return SymbolCategory::MathAndBuiltins;
     }
-    if is_thread_or_callback_symbol(raw, demangled) {
+    if is_thread_or_callback_symbol(symbol) {
         return SymbolCategory::ThreadAndCallbackEntries;
     }
     if is_loader_or_runtime_shim(raw, demangled, &symbol.section) {
@@ -833,10 +873,86 @@ fn run_arm_objdump(elf_path: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+struct ReverseCallGraph<'a> {
+    nodes: &'a [DisasmNode],
+    by_addr: HashMap<u32, Vec<usize>>,
+    by_name: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> ReverseCallGraph<'a> {
+    fn build(nodes: &'a [DisasmNode]) -> Self {
+        let mut by_addr: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut by_name: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        for (caller_idx, node) in nodes.iter().enumerate() {
+            for (callee_addr, callee_name) in &node.callees {
+                if let Some(addr) = *callee_addr {
+                    let entry = by_addr.entry(addr).or_default();
+                    if !entry.contains(&caller_idx) {
+                        entry.push(caller_idx);
+                    }
+                }
+                let entry = by_name.entry(callee_name.as_str()).or_default();
+                if !entry.contains(&caller_idx) {
+                    entry.push(caller_idx);
+                }
+            }
+        }
+        Self {
+            nodes,
+            by_addr,
+            by_name,
+        }
+    }
+
+    fn parents(&self, addr: Option<u32>, names: &[&str]) -> Vec<usize> {
+        let mut parents = Vec::new();
+        if let Some(address) = addr
+            && let Some(found) = self.by_addr.get(&address)
+        {
+            for &idx in found {
+                if !parents.contains(&idx) {
+                    parents.push(idx);
+                }
+            }
+        }
+        for &name in names {
+            if let Some(found) = self.by_name.get(name) {
+                for &idx in found {
+                    if !parents.contains(&idx) {
+                        parents.push(idx);
+                    }
+                }
+            }
+        }
+        parents.sort_by(|left, right| {
+            self.nodes[*left]
+                .name
+                .cmp(&self.nodes[*right].name)
+                .then_with(|| left.cmp(right))
+        });
+        parents
+    }
+
+    fn format_chain(&self, caller_path: &[usize], leaf_name: &str) -> Vec<String> {
+        let mut forward: Vec<String> = caller_path
+            .iter()
+            .rev()
+            .map(|&idx| self.nodes[idx].name.clone())
+            .collect();
+        forward.push(leaf_name.to_owned());
+        forward.dedup();
+        forward
+    }
+}
+
 fn trace_double_float_call_paths(
     symbols: &[CategorizedSymbol],
     disasm_nodes: &[DisasmNode],
 ) -> Vec<DoubleFloatCallPath> {
+    const MAX_CHAINS: usize = 5;
+    const MAX_CHAIN_LEN: usize = 6;
+    const MAX_BFS_STATES: usize = 2048;
+
     let double_syms: Vec<&CategorizedSymbol> = symbols
         .iter()
         .filter(|sym| sym.category == SymbolCategory::DoubleSoftFloat)
@@ -845,78 +961,57 @@ fn trace_double_float_call_paths(
         return Vec::new();
     }
 
-    let mut callers_by_name: HashMap<&str, Vec<&str>> = HashMap::new();
-    for node in disasm_nodes {
-        for (_, callee) in &node.callees {
-            let entry = callers_by_name.entry(callee.as_str()).or_default();
-            if !entry.contains(&node.name.as_str()) {
-                entry.push(node.name.as_str());
-            }
-        }
-    }
-
+    let graph = ReverseCallGraph::build(disasm_nodes);
     double_syms
         .into_iter()
         .map(|sym| {
-            let lookup_keys = [
-                strip_rust_hash(&sym.demangled_name),
-                strip_rust_hash(&sym.raw_name),
-            ];
-            let mut direct = Vec::new();
-            for key in lookup_keys {
-                if let Some(found) = callers_by_name.get(key) {
-                    for caller in found {
-                        if !direct.iter().any(|existing| existing == caller) {
-                            direct.push((*caller).to_owned());
-                        }
-                    }
-                }
-            }
+            let leaf_name = strip_rust_hash(&sym.demangled_name);
+            let lookup_keys = [leaf_name, strip_rust_hash(&sym.raw_name)];
+            let direct_indices = graph.parents(Some(sym.addr), &lookup_keys);
+            let mut direct: Vec<String> = direct_indices
+                .iter()
+                .map(|&idx| disasm_nodes[idx].name.clone())
+                .collect();
             direct.sort();
+            direct.dedup();
 
-            let mut chains = Vec::new();
-            let mut queue: VecDeque<Vec<&str>> = VecDeque::new();
-            for key in lookup_keys {
-                if callers_by_name.contains_key(key) {
-                    queue.push_back(vec![key]);
-                    break;
-                }
-            }
+            let mut chains: Vec<Vec<String>> = Vec::new();
+            let mut queue: VecDeque<Vec<usize>> =
+                direct_indices.into_iter().map(|idx| vec![idx]).collect();
+            let mut expanded = 0_usize;
+
             while let Some(path) = queue.pop_front() {
-                if chains.len() >= 5 {
+                if chains.len() >= MAX_CHAINS || expanded >= MAX_BFS_STATES {
                     break;
                 }
-                let current = *path.last().expect("non-empty path");
-                let Some(parents) = callers_by_name.get(current) else {
-                    if path.len() > 1 {
-                        let mut forward: Vec<String> =
-                            path.iter().rev().map(|name| (*name).to_owned()).collect();
-                        forward.dedup();
+                expanded += 1;
+                let current_node = &disasm_nodes[*path.last().expect("non-empty caller path")];
+                let parents = graph.parents(current_node.address, &[current_node.name.as_str()]);
+                if parents.is_empty() || path.len() + 1 >= MAX_CHAIN_LEN {
+                    let forward = graph.format_chain(&path, leaf_name);
+                    if !chains.contains(&forward) {
                         chains.push(forward);
                     }
                     continue;
-                };
-                if path.len() >= 6 {
-                    let mut forward: Vec<String> =
-                        path.iter().rev().map(|name| (*name).to_owned()).collect();
-                    forward.dedup();
-                    chains.push(forward);
-                    continue;
                 }
                 let mut pushed = false;
-                for &parent in parents {
-                    if path.contains(&parent) {
+                for parent_idx in parents {
+                    if path.contains(&parent_idx) {
                         continue;
                     }
+                    if expanded + queue.len() >= MAX_BFS_STATES {
+                        break;
+                    }
                     let mut next = path.clone();
-                    next.push(parent);
+                    next.push(parent_idx);
                     queue.push_back(next);
                     pushed = true;
                 }
-                if !pushed && path.len() > 1 {
-                    let forward: Vec<String> =
-                        path.iter().rev().map(|name| (*name).to_owned()).collect();
-                    chains.push(forward);
+                if !pushed {
+                    let forward = graph.format_chain(&path, leaf_name);
+                    if !chains.contains(&forward) {
+                        chains.push(forward);
+                    }
                 }
             }
 
@@ -951,7 +1046,7 @@ fn collect_thread_entry_breakdowns(
     let mut entries = Vec::new();
     for sym in raw_symbols
         .iter()
-        .filter(|sym| is_thread_or_callback_symbol(&sym.raw_name, &sym.demangled_name))
+        .filter(|sym| is_thread_or_callback_symbol(sym))
     {
         let sym_stem = strip_rust_hash(&sym.demangled_name);
         let matching_node = disasm_nodes
@@ -1048,6 +1143,7 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
                 raw_name: sym.raw_name.clone(),
                 demangled_name: sym.demangled_name.clone(),
                 section: sym.section.clone(),
+                addr: sym.addr,
                 size: sym.size,
                 category,
             });
@@ -1167,13 +1263,21 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
     };
     let package = match request.vescpkg_path.as_ref() {
         Some(path) if path.is_file() => Some(inspect_vescpkg_path(path)?),
-        Some(path) if request.elf_path.is_none() => {
+        Some(path) if request.vescpkg_required || request.elf_path.is_none() => {
             return Err(format!("package archive `{}` not found", path.display()));
         }
         _ => None,
     };
     let compare = match request.compare_vescpkg_path.as_ref() {
-        Some(path) => Some(inspect_vescpkg_path(path)?),
+        Some(path) => {
+            if package.is_none() {
+                return Err(
+                    "`--compare` requires a current `.vescpkg` archive (pass `--vescpkg <PATH>` or `--build`)"
+                        .to_owned(),
+                );
+            }
+            Some(inspect_vescpkg_path(path)?)
+        }
         None => None,
     };
 
@@ -1420,6 +1524,7 @@ fn package_summary_json(pkg: &PackageSizeSummary) -> Value {
             "tag": imp.tag,
             "stored_bytes": imp.stored_bytes,
             "payload_bytes": imp.payload_bytes,
+            "is_binary": imp.is_binary,
         })).collect::<Vec<_>>(),
         "qml_bytes": pkg.qml_bytes,
         "qml_compressed_bytes": pkg.qml_compressed_bytes,
@@ -1644,7 +1749,7 @@ mod tests {
         .expect("build rust vescpkg");
 
         let up_dir = tempfile::tempdir().expect("upstream temp dir");
-        fs::write(up_dir.path().join("refloat.bin"), vec![0x55; 1500]).expect("write upstream bin");
+        fs::write(up_dir.path().join("refloat.bin"), vec![0xBB; 1500]).expect("write upstream bin");
         let upstream_bytes = build_vesc_package(&VescPackageInput {
             name: "Refloat",
             description_md: "# Refloat\n",
@@ -1680,5 +1785,260 @@ mod tests {
         let text = format_text_report(&report);
         assert!(text.contains("Upstream Comparison (Refloat)"));
         assert!(text.contains("+548 B"));
+    }
+
+    #[test]
+    fn parse_lisp_data_imports_rejects_malformed_and_oob_tables() {
+        // Huge count exceeding remaining bytes.
+        let mut huge_count = vec![0, 0, b'(', b')', 0];
+        huge_count.extend_from_slice(&400_u16.to_be_bytes());
+        assert_eq!(parse_lisp_data_imports(&huge_count), (2, Vec::new()));
+
+        // Count >= 500 rejected to match bldc ext_import.
+        let mut too_many = vec![0, 0, b'a', 0];
+        too_many.extend_from_slice(&500_u16.to_be_bytes());
+        too_many.resize(6000, 0);
+        assert_eq!(parse_lisp_data_imports(&too_many), (1, Vec::new()));
+
+        // Out-of-bounds payload end (offset + len > lisp_data.len()).
+        let mut oob_payload = vec![0, 0, b'a', 0];
+        oob_payload.extend_from_slice(&1_u16.to_be_bytes());
+        oob_payload.extend_from_slice(b"lib\0");
+        oob_payload.extend_from_slice(&20_i32.to_be_bytes());
+        oob_payload.extend_from_slice(&500_i32.to_be_bytes());
+        assert_eq!(parse_lisp_data_imports(&oob_payload), (1, Vec::new()));
+
+        // Payload overlapping the import header table (payload_start < table_end).
+        let mut overlapping = vec![0, 0, b'a', 0];
+        overlapping.extend_from_slice(&1_u16.to_be_bytes());
+        overlapping.extend_from_slice(b"lib\0");
+        overlapping.extend_from_slice(&0_i32.to_be_bytes());
+        overlapping.extend_from_slice(&4_i32.to_be_bytes());
+        overlapping.extend_from_slice(&[0xAA; 16]);
+        assert_eq!(parse_lisp_data_imports(&overlapping), (1, Vec::new()));
+    }
+
+    #[test]
+    fn pure_lisp_packages_report_no_native_import_bytes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(
+            dir.path().join("helper.lisp"),
+            "(defun helper () 1)\n".repeat(120),
+        )
+        .expect("write lisp helper");
+        let pkg_bytes = build_vesc_package(&VescPackageInput {
+            name: "Pure Lisp",
+            description_md: "# Pure Lisp\n",
+            lisp_source: "(import \"helper.lisp\" 'lib-helper)\n",
+            lisp_editor_path: dir.path(),
+            qml_file: "",
+            pkg_desc_qml: "import QtQuick 2.15\nItem {}\n",
+            qml_is_fullscreen: false,
+        })
+        .expect("build pure-lisp vescpkg");
+
+        let summary = inspect_vescpkg_bytes(&pkg_bytes, None).expect("inspect pure-lisp pkg");
+        assert_eq!(summary.imports.len(), 1);
+        assert!(!summary.imports[0].is_binary);
+        assert_eq!(summary.native_import_bytes, None);
+    }
+
+    fn minimal_arm_elf32() -> Vec<u8> {
+        let shstrtab = b"\0.shstrtab\0";
+        let shstrtab_offset = 52_u32;
+        let shoff = shstrtab_offset + u32::try_from(shstrtab.len()).expect("small shstrtab");
+        let mut elf = vec![0_u8; usize::try_from(shoff).expect("u32 fits") + 2 * 40];
+        // e_ident: ELF32 little-endian v1
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 1;
+        elf[5] = 1;
+        elf[6] = 1;
+        // e_type = ET_EXEC (2), e_machine = EM_ARM (40), e_version = 1
+        elf[16..18].copy_from_slice(&2_u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&40_u16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        // e_shoff, e_ehsize = 52, e_shentsize = 40, e_shnum = 2, e_shstrndx = 1
+        elf[32..36].copy_from_slice(&shoff.to_le_bytes());
+        elf[40..42].copy_from_slice(&52_u16.to_le_bytes());
+        elf[46..48].copy_from_slice(&40_u16.to_le_bytes());
+        elf[48..50].copy_from_slice(&2_u16.to_le_bytes());
+        elf[50..52].copy_from_slice(&1_u16.to_le_bytes());
+        // .shstrtab bytes
+        elf[52..52 + shstrtab.len()].copy_from_slice(shstrtab);
+        // Section header 1: .shstrtab (SHT_STRTAB = 3)
+        let sh1 = usize::try_from(shoff).expect("u32 fits") + 40;
+        elf[sh1..sh1 + 4].copy_from_slice(&1_u32.to_le_bytes());
+        elf[sh1 + 4..sh1 + 8].copy_from_slice(&3_u32.to_le_bytes());
+        elf[sh1 + 16..sh1 + 20].copy_from_slice(&shstrtab_offset.to_le_bytes());
+        elf[sh1 + 20..sh1 + 24]
+            .copy_from_slice(&u32::try_from(shstrtab.len()).expect("len").to_le_bytes());
+        elf
+    }
+
+    #[test]
+    fn generate_size_report_errors_on_missing_required_vescpkg_and_compare_without_package() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let elf_path = dir.path().join("minimal.elf");
+        fs::write(&elf_path, minimal_arm_elf32()).expect("write minimal elf");
+        fs::write(dir.path().join("upstream.bin"), vec![0xBB; 64]).expect("write bin");
+        let upstream_bytes = build_vesc_package(&VescPackageInput {
+            name: "Upstream",
+            description_md: "# Upstream\n",
+            lisp_source: "(import \"upstream.bin\" 'up)\n",
+            lisp_editor_path: dir.path(),
+            qml_file: "",
+            pkg_desc_qml: "import QtQuick 2.15\nItem {}\n",
+            qml_is_fullscreen: false,
+        })
+        .expect("build upstream vescpkg");
+        let upstream_path = dir.path().join("upstream.vescpkg");
+        fs::write(&upstream_path, &upstream_bytes).expect("write upstream vescpkg");
+
+        // `--compare` with `--elf` only (no current `.vescpkg`) must return Err.
+        let compare_err = generate_size_report(&SizeReportRequest {
+            label: "elf-only-compare".to_owned(),
+            elf_path: Some(elf_path.clone()),
+            flat_bin_path: None,
+            vescpkg_path: None,
+            vescpkg_required: true,
+            compare_vescpkg_path: Some(upstream_path.clone()),
+            top_symbols_limit: 10,
+        })
+        .expect_err("compare without current package must fail");
+        assert!(compare_err.contains("--compare"), "{compare_err}");
+
+        // Explicit missing `--vescpkg` must error even when a valid `elf_path` is provided.
+        let missing_pkg_err = generate_size_report(&SizeReportRequest {
+            label: "missing-pkg".to_owned(),
+            elf_path: Some(elf_path.clone()),
+            flat_bin_path: None,
+            vescpkg_path: Some(dir.path().join("missing.vescpkg")),
+            vescpkg_required: true,
+            compare_vescpkg_path: None,
+            top_symbols_limit: 10,
+        })
+        .expect_err("explicit missing vescpkg must fail");
+        assert!(
+            missing_pkg_err.contains("missing.vescpkg"),
+            "{missing_pkg_err}"
+        );
+
+        // Optional `.vescpkg` (Cargo-resolved before `vescpkg build`, no `--compare`) succeeds.
+        let optional_ok = generate_size_report(&SizeReportRequest {
+            label: "optional-pkg".to_owned(),
+            elf_path: Some(elf_path),
+            flat_bin_path: None,
+            vescpkg_path: Some(dir.path().join("missing.vescpkg")),
+            vescpkg_required: false,
+            compare_vescpkg_path: None,
+            top_symbols_limit: 10,
+        })
+        .expect("optional missing vescpkg should succeed with valid ELF");
+        assert!(optional_ok.package.is_none());
+    }
+
+    #[test]
+    fn double_float_classification_alias_address_tracing_and_non_func_filter() {
+        for (raw, demangled) in [
+            ("__aeabi_cdcmpeq", "__aeabi_cdcmpeq"),
+            ("__aeabi_h2d", "__aeabi_h2d"),
+            ("__fixdfsi", "__fixdfsi"),
+            ("__floatsidf", "__floatsidf"),
+            ("__truncdfsf2", "__truncdfsf2"),
+            ("__powidf2", "__powidf2"),
+            ("cb_conv", "compiler_builtins::float::conv::fixdfsi"),
+            ("scalbn_f64", "libm::math::scalbn<f64>"),
+        ] {
+            let sym = ElfLoadedSymbol {
+                raw_name: raw.to_owned(),
+                demangled_name: demangled.to_owned(),
+                section: ".text".to_owned(),
+                addr: 0x100,
+                size: 64,
+                is_func: true,
+            };
+            assert_eq!(
+                classify_symbol(&sym),
+                SymbolCategory::DoubleSoftFloat,
+                "expected DoubleSoftFloat for {raw} / {demangled}"
+            );
+        }
+
+        let elf = ElfSizeInspection {
+            alloc_sections: vec![ElfSectionSize {
+                name: ".text".to_owned(),
+                addr: 0x100,
+                size: 1024,
+                writable: false,
+                executable: true,
+            }],
+            total_alloc_bytes: 1024,
+            has_unwind_sections: false,
+            symbols: vec![
+                ElfLoadedSymbol {
+                    raw_name: "firmware_thread_entry_const".to_owned(),
+                    demangled_name: "pkg::firmware_thread_entry_const".to_owned(),
+                    section: ".rodata".to_owned(),
+                    addr: 0x800,
+                    size: 128,
+                    is_func: false,
+                },
+                ElfLoadedSymbol {
+                    raw_name: "__adddf3".to_owned(),
+                    demangled_name: "__adddf3".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0xd00,
+                    size: 400,
+                    is_func: true,
+                },
+                ElfLoadedSymbol {
+                    raw_name: "scalbn_v0".to_owned(),
+                    demangled_name: "libm::math::scalbn<f64>".to_owned(),
+                    section: ".text".to_owned(),
+                    addr: 0xe00,
+                    size: 200,
+                    is_func: true,
+                },
+            ],
+        };
+        // Disassembly uses alias `__aeabi_dadd` at 0xd00 and `::` turbofish at 0xe00.
+        let disasm = "\
+00000100 <pkg::root_step>:\n\
+    100: f000 f801 bl 200 <pkg::mid_step>\n\
+00000200 <pkg::mid_step>:\n\
+    200: f000 f801 bl d00 <__aeabi_dadd>\n\
+    204: f000 f801 bl e00 <libm::math::scalbn::<f64>>\n\
+00000d00 <__aeabi_dadd>:\n\
+    d00: 4770 bx lr\n\
+00000e00 <libm::math::scalbn::<f64>>:\n\
+    e00: 4770 bx lr\n";
+
+        let report = build_size_report_from_parts(SizeReportParts {
+            label: "Alias Trace".to_owned(),
+            elf_path: None,
+            flat_bin: None,
+            package: None,
+            elf: Some(elf),
+            disassembly: Some(disasm),
+            compare: None,
+            top_symbols_limit: 10,
+        });
+
+        assert!(
+            report.thread_entries.is_empty(),
+            "non-func symbol must not be emitted as a thread entry"
+        );
+        assert_eq!(report.double_float_call_paths.len(), 2);
+        for entry in &report.double_float_call_paths {
+            assert_eq!(entry.direct_callers, vec!["pkg::mid_step"]);
+            assert_eq!(
+                entry.call_chains,
+                vec![vec![
+                    "pkg::root_step".to_owned(),
+                    "pkg::mid_step".to_owned(),
+                    entry.symbol.clone(),
+                ]]
+            );
+        }
     }
 }

@@ -42,6 +42,7 @@ const SHN_UNDEF: u16 = 0;
 const SHN_LORESERVE: u16 = 0xff00;
 const SHN_ABS: u16 = 0xfff1;
 
+const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
@@ -1823,7 +1824,15 @@ fn is_arm_mapping_symbol(name: &str) -> bool {
         || name.starts_with("$d.")
 }
 
-fn prefer_symbol_alias(candidate: &str, existing: &str) -> bool {
+fn prefer_symbol_alias(
+    candidate_raw: &str,
+    candidate_is_func: bool,
+    existing_raw: &str,
+    existing_is_func: bool,
+) -> bool {
+    if candidate_is_func != existing_is_func {
+        return candidate_is_func;
+    }
     let rank = |name: &str| -> u8 {
         if name.starts_with(IMAGE_OFFSET_MARKER_PREFIX) {
             0
@@ -1833,9 +1842,12 @@ fn prefer_symbol_alias(candidate: &str, existing: &str) -> bool {
             2
         }
     };
-    let cand_rank = rank(candidate);
-    let exist_rank = rank(existing);
-    cand_rank > exist_rank || (cand_rank == exist_rank && candidate.len() < existing.len())
+    let cand_rank = rank(candidate_raw);
+    let exist_rank = rank(existing_raw);
+    cand_rank > exist_rank
+        || (cand_rank == exist_rank
+            && (candidate_raw.len() < existing_raw.len()
+                || (candidate_raw.len() == existing_raw.len() && candidate_raw < existing_raw)))
 }
 
 /// Extract allocated section sizes and deduplicated loaded symbol sizes from an ARM ELF32 image.
@@ -1891,7 +1903,9 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
             if (target_sec.sh_flags & SHF_ALLOC) == 0 {
                 continue;
             }
-            let addr = if sym.sym_type == STT_FUNC {
+            let clears_thumb_bit = sym.sym_type == STT_FUNC
+                || (sym.sym_type != STT_OBJECT && (target_sec.sh_flags & SHF_EXECINSTR) != 0);
+            let addr = if clears_thumb_bit {
                 sym.st_value & !1
             } else {
                 sym.st_value
@@ -1907,7 +1921,13 @@ pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, Strin
             };
             let key = (sym.st_shndx, addr, sym.st_size);
             match deduped.get(&key) {
-                Some(existing) if !prefer_symbol_alias(&entry.raw_name, &existing.raw_name) => {}
+                Some(existing)
+                    if !prefer_symbol_alias(
+                        &entry.raw_name,
+                        entry.is_func,
+                        &existing.raw_name,
+                        existing.is_func,
+                    ) => {}
                 _ => {
                     deduped.insert(key, entry);
                 }
@@ -3215,5 +3235,24 @@ mod tests {
         }
         dag.push('E');
         assert!(demangle_rust_symbol(&dag).is_none());
+    }
+
+    #[test]
+    fn prefer_symbol_alias_preserves_func_and_breaks_ties_deterministically() {
+        assert!(
+            super::prefer_symbol_alias("__aeabi_dadd", true, "short", false),
+            "STT_FUNC must beat shorter STT_NOTYPE alias"
+        );
+        assert!(
+            !super::prefer_symbol_alias("short", false, "__aeabi_dadd", true),
+            "STT_NOTYPE must not displace STT_FUNC"
+        );
+        assert!(
+            super::prefer_symbol_alias("__adddf3", true, "__subdf3", true),
+            "equal-length aliases must tie-break lexicographically"
+        );
+        assert!(!super::prefer_symbol_alias(
+            "__subdf3", true, "__adddf3", true
+        ));
     }
 }

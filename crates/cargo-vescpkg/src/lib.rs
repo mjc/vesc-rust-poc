@@ -271,16 +271,16 @@ struct ElfAuditArgs {
 struct SizeReportArgs {
     #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
     package: String,
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["elf", "vescpkg"])]
     manifest_path: Option<PathBuf>,
     #[arg(long, default_value = "thumbv7em-none-eabihf")]
     target: String,
     #[arg(long, default_value = "release")]
     profile: String,
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["elf", "vescpkg"])]
     features: Option<String>,
     /// Build the package before collecting size metrics.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["elf", "vescpkg"])]
     build: bool,
     /// Inspect an explicit ARM ELF32 file directly instead of resolving via Cargo metadata.
     #[arg(long)]
@@ -1190,6 +1190,7 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             elf_path: args.elf.clone(),
             flat_bin_path: None,
             vescpkg_path: args.vescpkg.clone(),
+            vescpkg_required: args.vescpkg.is_some() || args.compare.is_some(),
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
         }
@@ -1220,6 +1221,7 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             elf_path: Some(paths.elf_path),
             flat_bin_path: Some(paths.flat_bin_path),
             vescpkg_path: Some(paths.vescpkg_path),
+            vescpkg_required: args.compare.is_some(),
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
         }
@@ -2306,5 +2308,29 @@ mod tests {
         );
         assert_eq!(args.top, 15);
         assert!(args.json);
+
+        assert!(
+            parse_args([
+                "cargo-vescpkg",
+                "size-report",
+                "--build",
+                "--elf",
+                "foo.elf",
+            ])
+            .is_err(),
+            "--build must conflict with --elf"
+        );
+        assert!(
+            parse_args([
+                "cargo-vescpkg",
+                "size-report",
+                "--features",
+                "foo",
+                "--vescpkg",
+                "bar.vescpkg",
+            ])
+            .is_err(),
+            "--features must conflict with --vescpkg"
+        );
     }
 }
