@@ -42,6 +42,7 @@ pub enum ExpressNativeLoadKind {
 
 impl ExpressTarget {
     /// Parse an ESP-IDF target preprocessor define.
+    #[must_use]
     pub fn from_sdkconfig_define(define: &str) -> Option<Self> {
         match define {
             "CONFIG_IDF_TARGET_ESP32C3" => Some(Self::Esp32C3),
@@ -53,6 +54,7 @@ impl ExpressTarget {
     }
 
     /// Return the ESP-IDF target name used by Express firmware builds.
+    #[must_use]
     pub const fn target_name(self) -> &'static str {
         match self {
             Self::Esp32C3 => "esp32c3",
@@ -63,6 +65,7 @@ impl ExpressTarget {
     }
 
     /// Parse the canonical ESP-IDF target name.
+    #[must_use]
     pub fn from_target_name(name: &str) -> Option<Self> {
         match name {
             "esp32c3" => Some(Self::Esp32C3),
@@ -74,6 +77,7 @@ impl ExpressTarget {
     }
 
     /// Return the `sdkconfig.h` preprocessor define required for this target.
+    #[must_use]
     pub const fn sdkconfig_define(self) -> &'static str {
         match self {
             Self::Esp32C3 => "CONFIG_IDF_TARGET_ESP32C3",
@@ -87,6 +91,7 @@ impl ExpressTarget {
     ///
     /// The pinned Express loader only implements the relocatable container
     /// path for ESP32-S3; other mapped targets accept the XIP image form.
+    #[must_use]
     pub const fn native_load_kind(self) -> ExpressNativeLoadKind {
         match self {
             Self::Esp32S3 => ExpressNativeLoadKind::Relocatable,
@@ -95,6 +100,7 @@ impl ExpressTarget {
     }
 
     /// Return the firmware address of the Express interface table.
+    #[must_use]
     pub const fn interface_address(self) -> u32 {
         match self {
             Self::Esp32C3 => 0x3FCD_BE00,
@@ -112,11 +118,13 @@ pub struct ExpressWord(u32);
 
 impl ExpressWord {
     /// Create a word from the firmware representation.
+    #[must_use]
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
     /// Return the firmware representation.
+    #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
@@ -134,6 +142,7 @@ impl ExpressAddress {
     }
 
     /// Return the target address without treating it as a host pointer.
+    #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
@@ -158,6 +167,7 @@ pub struct ExpressLibInfo {
 
 impl ExpressLibInfo {
     /// Return an empty loader record for host fixtures.
+    #[must_use]
     pub const fn empty() -> Self {
         Self {
             stop_fun: None,
@@ -167,7 +177,7 @@ impl ExpressLibInfo {
     }
 }
 
-/// Firmware-owned flattened LispBM value storage.
+/// Firmware-owned flattened `LispBM` value storage.
 #[derive(Debug)]
 #[repr(C)]
 pub struct ExpressFlatValueRaw {

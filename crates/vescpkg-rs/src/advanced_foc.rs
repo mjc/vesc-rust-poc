@@ -6,26 +6,38 @@
 
 use crate::{Current, DutyCycle, ElectricalSpeed, OpenLoopCurrent, OpenLoopPhase};
 
-/// Failure returned when the loaded firmware does not expose an open-loop slot.
+/// Failure returned when an advanced FOC command cannot be sent to firmware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AdvancedFocError {
     /// The requested FOC capability is absent from the loaded function table.
     Unavailable,
+    /// A floating-point command value is NaN or infinite.
+    NonFinite,
 }
 
 impl_error!(AdvancedFocError {
     Unavailable => "advanced FOC capability is unavailable",
+    NonFinite => "advanced FOC command must be finite",
 });
 
+fn ensure_finite(value: f32) -> Result<(), AdvancedFocError> {
+    value
+        .is_finite()
+        .then_some(())
+        .ok_or(AdvancedFocError::NonFinite)
+}
+
 /// Low-level FOC controls whose physical effects cannot be made safe by Rust.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AdvancedFoc;
+#[derive(Debug, Clone, Copy)]
+pub struct AdvancedFoc {
+    _private: (),
+}
 
 impl AdvancedFoc {
     /// Construct the advanced FOC capability handle.
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Apply an open-loop current command at an electrical speed.
@@ -40,14 +52,15 @@ impl AdvancedFoc {
         current: OpenLoopCurrent,
         speed: ElectricalSpeed,
     ) -> Result<(), AdvancedFocError> {
-        unsafe {
-            crate::ffi::foc_set_openloop_current(
-                current.current().as_amps(),
-                speed.rpm().as_revolutions_per_minute(),
-            )
-        }
-        .then_some(())
-        .ok_or(AdvancedFocError::Unavailable)
+        let amps = current.current().as_amps();
+        let erpm = speed.rpm().as_revolutions_per_minute();
+        ensure_finite(amps)?;
+        ensure_finite(erpm)?;
+        // SAFETY: `amps` and `erpm` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop current control.
+        unsafe { crate::ffi::foc_set_openloop_current(amps, erpm) }
+            .then_some(())
+            .ok_or(AdvancedFocError::Unavailable)
     }
 
     /// Apply an open-loop current command at an electrical phase.
@@ -62,14 +75,15 @@ impl AdvancedFoc {
         current: OpenLoopCurrent,
         phase: OpenLoopPhase,
     ) -> Result<(), AdvancedFocError> {
-        unsafe {
-            crate::ffi::foc_set_openloop_phase(
-                current.current().as_amps(),
-                phase.angle().as_degrees(),
-            )
-        }
-        .then_some(())
-        .ok_or(AdvancedFocError::Unavailable)
+        let amps = current.current().as_amps();
+        let degrees = phase.angle().as_degrees();
+        ensure_finite(amps)?;
+        ensure_finite(degrees)?;
+        // SAFETY: `amps` and `degrees` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop phase control.
+        unsafe { crate::ffi::foc_set_openloop_phase(amps, degrees) }
+            .then_some(())
+            .ok_or(AdvancedFocError::Unavailable)
     }
 
     /// Apply an open-loop duty command at an electrical speed.
@@ -84,14 +98,15 @@ impl AdvancedFoc {
         duty: DutyCycle,
         speed: ElectricalSpeed,
     ) -> Result<(), AdvancedFocError> {
-        unsafe {
-            crate::ffi::foc_set_openloop_duty(
-                duty.ratio().as_ratio(),
-                speed.rpm().as_revolutions_per_minute(),
-            )
-        }
-        .then_some(())
-        .ok_or(AdvancedFocError::Unavailable)
+        let ratio = duty.ratio().as_ratio();
+        let erpm = speed.rpm().as_revolutions_per_minute();
+        ensure_finite(ratio)?;
+        ensure_finite(erpm)?;
+        // SAFETY: `ratio` and `erpm` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop duty control.
+        unsafe { crate::ffi::foc_set_openloop_duty(ratio, erpm) }
+            .then_some(())
+            .ok_or(AdvancedFocError::Unavailable)
     }
 
     /// Apply an open-loop duty command at an electrical phase.
@@ -106,14 +121,15 @@ impl AdvancedFoc {
         duty: DutyCycle,
         phase: OpenLoopPhase,
     ) -> Result<(), AdvancedFocError> {
-        unsafe {
-            crate::ffi::foc_set_openloop_duty_phase(
-                duty.ratio().as_ratio(),
-                phase.angle().as_degrees(),
-            )
-        }
-        .then_some(())
-        .ok_or(AdvancedFocError::Unavailable)
+        let ratio = duty.ratio().as_ratio();
+        let degrees = phase.angle().as_degrees();
+        ensure_finite(ratio)?;
+        ensure_finite(degrees)?;
+        // SAFETY: `ratio` and `degrees` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop duty-phase control.
+        unsafe { crate::ffi::foc_set_openloop_duty_phase(ratio, degrees) }
+            .then_some(())
+            .ok_or(AdvancedFocError::Unavailable)
     }
 
     /// Override field-weakening current through the firmware 7.00 ABI slot.
@@ -126,7 +142,11 @@ impl AdvancedFoc {
         &self,
         current: Current,
     ) -> Result<(), AdvancedFocError> {
-        unsafe { crate::ffi::foc_set_fw_override(current.as_amps()) }
+        let amps = current.as_amps();
+        ensure_finite(amps)?;
+        // SAFETY: `amps` is a finite scalar and the caller accepts the
+        // physical-safety contract of field-weakening override.
+        unsafe { crate::ffi::foc_set_fw_override(amps) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)
     }

@@ -20,6 +20,20 @@ pub enum FixedAppDataRequestError {
     },
 }
 
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for FixedAppDataRequestError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Length { actual } => write!(f, "unexpected app-data length: {actual} bytes"),
+            Self::PackageId { value } => write!(f, "unexpected app-data package ID: {value}"),
+            Self::Command { value } => write!(f, "unexpected app-data command ID: {value}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for FixedAppDataRequestError {}
+
 /// Parse a fixed-size payload after exact package and command bytes.
 ///
 /// # Errors

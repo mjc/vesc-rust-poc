@@ -89,7 +89,22 @@ impl MotorControl {
         intensity: MotorCurrent,
         sample_rate: SampleRate,
     ) {
-        let half_period = sample_rate.as_hertz() / (2.0 * frequency.frequency().as_hertz());
+        let hz = frequency.frequency().as_hertz();
+        let rate = sample_rate.as_hertz();
+        if !hz.is_finite()
+            || hz <= 0.0
+            || !rate.is_finite()
+            || rate <= 0.0
+            || !intensity.is_finite()
+        {
+            self.stop_tone();
+            return;
+        }
+        let half_period = rate / (2.0 * hz);
+        if !half_period.is_finite() {
+            self.stop_tone();
+            return;
+        }
         // Refloat's integer divider clamps a sub-tick half-period to one tick.
         let ticks = u16::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
             half_period,
@@ -127,6 +142,7 @@ impl MotorControl {
     }
 
     /// Apply and consume one queued current request.
+    #[must_use]
     #[inline]
     pub fn apply_requested_current(&mut self, motor: &impl MotorOutput) -> bool {
         self.requested_current.take().is_some_and(|command| {
@@ -137,6 +153,7 @@ impl MotorControl {
     }
 
     /// Apply one shared package motor-control pass.
+    #[must_use]
     #[inline]
     pub fn apply(
         &mut self,

@@ -117,10 +117,17 @@ impl MotorTorqueLimit {
 pub struct MotorTorqueConstant(f32);
 
 impl MotorTorqueConstant {
-    /// Build a motor torque constant from newton-metres per ampere.
+    /// Unity motor torque constant (`1.0 N·m/A`).
+    pub const UNITY: Self = Self(1.0);
+
+    /// Build a checked positive motor torque constant from newton-metres per ampere.
     #[must_use]
-    pub const fn from_newton_meters_per_amp(newton_meters_per_amp: f32) -> Self {
-        Self(newton_meters_per_amp)
+    pub const fn try_from_newton_meters_per_amp(newton_meters_per_amp: f32) -> Option<Self> {
+        if newton_meters_per_amp.is_finite() && newton_meters_per_amp > 0.0 {
+            Some(Self(newton_meters_per_amp))
+        } else {
+            None
+        }
     }
 
     /// Return the torque constant in newton-metres per ampere.
@@ -140,8 +147,10 @@ impl MotorTorqueConstant {
     ) -> Option<Self> {
         let webers = flux_linkage.flux_linkage().as_webers();
         (webers.is_finite() && webers > 0.001).then(|| {
-            Self::from_newton_meters_per_amp(1.5 * 0.5 * f32::from(pole_count.as_u16()) * webers)
-        })
+            Self::try_from_newton_meters_per_amp(
+                1.5 * 0.5 * f32::from(pole_count.as_u16()) * webers,
+            )
+        })?
     }
 
     /// Convert phase current to motor torque.
@@ -151,6 +160,9 @@ impl MotorTorqueConstant {
     }
 
     /// Convert motor torque to phase current.
+    ///
+    /// Every constructible [`MotorTorqueConstant`] is finite and strictly
+    /// positive, so this conversion cannot divide by zero.
     #[must_use]
     pub fn current_from_torque(self, torque: MotorTorque) -> Current {
         Current::from_amps(torque.as_newton_meters() / self.0)
@@ -235,11 +247,13 @@ macro_rules! current_type {
             pub const ZERO: Self = Self(Current::ZERO);
 
             /// Wrap a generic current with VESC-domain meaning.
+            #[must_use]
             pub const fn new(current: Current) -> Self {
                 Self(current)
             }
 
             /// Return the typed current without erasing it to a primitive.
+            #[must_use]
             pub const fn current(self) -> Current {
                 self.0
             }
@@ -251,21 +265,25 @@ macro_rules! current_type {
             }
 
             /// Return true when this current is greater than zero.
+            #[must_use]
             pub const fn is_positive(self) -> bool {
                 self.0.is_positive()
             }
 
             /// Return true when this current is less than zero.
+            #[must_use]
             pub const fn is_negative(self) -> bool {
                 self.0.is_negative()
             }
 
             /// Return true when this current is exactly zero.
+            #[must_use]
             pub const fn is_zero(self) -> bool {
                 self.0.is_zero()
             }
 
             /// Return true when the wrapped current is finite.
+            #[must_use]
             pub const fn is_finite(self) -> bool {
                 self.0.as_amps().is_finite()
             }
@@ -328,11 +346,13 @@ macro_rules! voltage_type {
 
         impl $name {
             /// Wrap a generic voltage with VESC-domain meaning.
+            #[must_use]
             pub const fn new(voltage: Voltage) -> Self {
                 Self(voltage)
             }
 
             /// Return the typed voltage without erasing it to a primitive.
+            #[must_use]
             pub const fn voltage(self) -> Voltage {
                 self.0
             }
@@ -349,11 +369,13 @@ macro_rules! frequency_type {
 
         impl $name {
             /// Wrap a generic frequency with VESC-domain meaning.
+            #[must_use]
             pub const fn new(frequency: Frequency) -> Self {
                 Self(frequency)
             }
 
             /// Return the typed frequency without erasing it to a primitive.
+            #[must_use]
             pub const fn frequency(self) -> Frequency {
                 self.0
             }
@@ -370,11 +392,13 @@ macro_rules! sample_rate_type {
 
         impl $name {
             /// Wrap a generic sample rate with VESC-domain meaning.
+            #[must_use]
             pub const fn new(sample_rate: SampleRate) -> Self {
                 Self(sample_rate)
             }
 
             /// Return the typed sample rate without erasing it to a primitive.
+            #[must_use]
             pub const fn sample_rate(self) -> SampleRate {
                 self.0
             }
@@ -391,11 +415,13 @@ macro_rules! seconds_type {
 
         impl $name {
             /// Wrap VESC float seconds with motor-domain meaning.
+            #[must_use]
             pub const fn new(duration: VescSeconds) -> Self {
                 Self(duration)
             }
 
             /// Return the typed duration without erasing it to a primitive.
+            #[must_use]
             pub const fn duration(self) -> VescSeconds {
                 self.0
             }
@@ -453,7 +479,14 @@ impl AudioChannelError {
 
 impl core::fmt::Display for AudioChannelError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "audio channel {} is outside 0..=3", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "audio channel {} is outside 0..=3", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("audio channel is outside 0..=3")
+        }
     }
 }
 
@@ -731,11 +764,18 @@ pub struct MotorSelectionError(pub i32);
 
 impl core::fmt::Display for MotorSelectionError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            formatter,
-            "motor selection {} is outside the firmware range 0..=2",
-            self.0
-        )
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(
+                formatter,
+                "motor selection {} is outside the firmware range 0..=2",
+                self.0
+            )
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            formatter.write_str("motor selection is outside the firmware range 0..=2")
+        }
     }
 }
 
@@ -837,7 +877,8 @@ mod tests {
 
     #[test]
     fn torque_constant_converts_typed_current_torque_and_limits() {
-        let constant = MotorTorqueConstant::from_newton_meters_per_amp(0.5);
+        let constant = MotorTorqueConstant::try_from_newton_meters_per_amp(0.5)
+            .expect("positive finite torque constant");
         let current = MotorCurrent::new(Current::from_amps(-12.0));
         let torque = constant.torque_from_motor_current(current);
 
@@ -849,6 +890,39 @@ mod tests {
                 .torque_limit_from_current_limit(MotorCurrentLimit::new(Current::from_amps(-4.0)))
                 .torque(),
             MotorTorque::from_newton_meters(2.0)
+        );
+    }
+
+    #[test]
+    fn torque_constant_rejects_invalid_values_at_construction() {
+        for invalid in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                MotorTorqueConstant::try_from_newton_meters_per_amp(invalid),
+                None
+            );
+        }
+
+        let poles = crate::MotorPoleCount::try_new(14).expect("positive pole count");
+        for bad_flux in [0.0, 0.001, -0.01, f32::NAN, f32::INFINITY, f32::MAX] {
+            assert_eq!(
+                MotorTorqueConstant::try_from_foc_params(
+                    crate::FocMotorFluxLinkage::new(crate::FluxLinkage::from_webers(bad_flux)),
+                    poles,
+                ),
+                None
+            );
+        }
+
+        let constant = MotorTorqueConstant::try_from_newton_meters_per_amp(0.5).expect("valid");
+        assert_eq!(
+            constant.current_from_torque(MotorTorque::ZERO),
+            Current::ZERO
+        );
+        assert!(
+            constant
+                .current_from_torque(MotorTorque::from_newton_meters(f32::NAN))
+                .as_amps()
+                .is_nan()
         );
     }
 

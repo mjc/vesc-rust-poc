@@ -17,9 +17,13 @@ vescpkg-rs-sys = { path = "../vescpkg-rs-sys" }
 vescpkg-rs-units = { path = "../vescpkg-rs-units", default-features = false }
 
 [features]
+default = ["panic-halt"]
 alloc = []
+fmt = ["vesc-protocol/fmt", "vescpkg-rs-units/fmt"]
+global-allocator = ["alloc"]
 in-place-init = ["dep:pin-init"]
 math = ["dep:libm"]
+panic-halt = []
 test-support = []
 
 [dev-dependencies]

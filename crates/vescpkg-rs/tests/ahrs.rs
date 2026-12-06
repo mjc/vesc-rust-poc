@@ -246,3 +246,37 @@ fn package_ahrs_initial_orientation_resets_on_invalid_vectors() {
         ImuQuaternionW::new(1.0)
     );
 }
+
+#[test]
+fn axis_mahony_recovers_to_identity_from_zero_or_non_finite_quaternion() {
+    let mut zero = AxisMahony::from_orientation(ImuOrientation::from_quaternion(
+        ImuQuaternion::from_components(
+            ImuQuaternionW::new(0.0),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        ),
+    ));
+    zero.update(
+        axis_sample(0.01, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]),
+        Ratio::from_ratio_const(0.1),
+        0.02,
+    );
+    let q = zero.orientation().quaternion();
+    assert_eq!(q.w(), ImuQuaternionW::new(1.0));
+    assert_eq!(q.x(), ImuQuaternionX::new(0.0));
+    assert_eq!(q.y(), ImuQuaternionY::new(0.0));
+    assert_eq!(q.z(), ImuQuaternionZ::new(0.0));
+
+    let mut poisoned = AxisMahony::default();
+    poisoned.update(
+        axis_sample(f32::NAN, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Ratio::from_ratio_const(0.1),
+        0.02,
+    );
+    let q = poisoned.orientation().quaternion();
+    assert_eq!(q.w(), ImuQuaternionW::new(1.0));
+    assert_eq!(q.x(), ImuQuaternionX::new(0.0));
+    assert_eq!(q.y(), ImuQuaternionY::new(0.0));
+    assert_eq!(q.z(), ImuQuaternionZ::new(0.0));
+}

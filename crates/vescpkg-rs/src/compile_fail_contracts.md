@@ -64,8 +64,9 @@ impl PackageRuntimeState for State {
     }
 }
 
-let access = PackageStateAccess::runtime(&STATE);
-let _ = StatefulCallbackContext::begin(access);
+let mut store = PackageStateStore::<State>::new();
+let access = PackageStateAccess::runtime(&mut store);
+let _ = StatefulCallbackContext::begin(&access);
 ```
 
 Custom EEPROM access requires an SDK-issued firmware-effect phase:
@@ -82,7 +83,9 @@ Firmware-setting mutation requires an SDK-issued firmware-effect phase:
 ```compile_fail
 use vescpkg_rs::{FirmwareFloatSetting, FirmwareSettings};
 
-let _ = FirmwareSettings.set_float(FirmwareFloatSetting::MotorCurrentMax, 1.0);
+fn write_without_effects(settings: FirmwareSettings) {
+    let _ = settings.set_float(FirmwareFloatSetting::MotorCurrentMax, 1.0);
+}
 ```
 
 Firmware log transport requires an SDK-issued firmware-effect phase:
@@ -90,6 +93,19 @@ Firmware log transport requires an SDK-issued firmware-effect phase:
 ```compile_fail
 let log = vescpkg_rs::FirmwareLog::<8>::new();
 let _ = log.flush();
+```
+
+A zero-capacity firmware log is rejected at compile time because it cannot hold a NUL terminator:
+
+```compile_fail
+let _ = vescpkg_rs::FirmwareLog::<0>::new();
+```
+
+Reading a `LispBM` byte array as a C string requires `unsafe`:
+
+```compile_fail
+let value = vescpkg_rs::LispValue::nil();
+let _ = value.with_str(|text| text.len());
 ```
 
 Firmware-effect permission cannot be constructed by package code:
@@ -291,7 +307,9 @@ use vescpkg_rs::AppDataSendError;
 ```
 
 ```compile_fail
-let _ = vescpkg_rs::Firmware::new().app_data();
+fn send_app_data(firmware: &vescpkg_rs::Firmware) {
+    let _ = firmware.app_data();
+}
 ```
 
 App-data reply storage is runtime-owned:
@@ -548,10 +566,257 @@ GPIO reads and writes require an exclusive lease:
 ```compile_fail
 use vescpkg_rs::{AnalogPin, DigitalOutputLevel, DigitalPin, Firmware};
 
-let firmware = Firmware::new();
-let _ = firmware.gpio().read_analog(AnalogPin::ADC1);
-let _ = firmware.gpio().configure_output(DigitalPin::HW_1);
-let _ = firmware
-    .gpio()
-    .write(DigitalPin::HW_1, DigitalOutputLevel::High);
+fn direct_gpio(firmware: &Firmware) {
+    let _ = firmware.gpio().read_analog(AnalogPin::ADC1);
+    let _ = firmware.gpio().configure_output(DigitalPin::HW_1);
+    let _ = firmware
+        .gpio()
+        .write(DigitalPin::HW_1, DigitalOutputLevel::High);
+}
+```
+
+Capability handles and RAII guards cannot be constructed directly outside the SDK:
+
+```compile_fail
+let _ = vescpkg_rs::ShutdownInhibit;
+```
+
+```compile_fail
+let _ = vescpkg_rs::FirmwareInputs;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::FirmwareInputs>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::CanBus;
+```
+
+```compile_fail
+let _ = vescpkg_rs::Uart;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Uart>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::FocAudio;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::FocAudio>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::Gnss;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Gnss>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::Plot;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Plot>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::AdvancedFoc;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::AdvancedFoc>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::FirmwareSettings;
+```
+
+```compile_fail
+let _ = vescpkg_rs::Commands;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Commands>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::Terminal;
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Terminal>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::Firmware::new();
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::Firmware>();
+```
+
+```compile_fail
+let _ = vescpkg_rs::FirmwareCapabilities::new(vescpkg_rs::VescIfPresence::empty());
+```
+
+`StatelessThreadContext` cannot be forged to bypass `FirmwareEffects` non-nesting:
+
+```compile_fail
+let mut ctx = vescpkg_rs::StatelessThreadContext::new();
+ctx.with_effects(|_| ());
+```
+
+```compile_fail
+fn requires_default<T: Default>() {}
+requires_default::<vescpkg_rs::StatelessThreadContext>();
+```
+
+Same-thread package-state access cannot be nested or invoked through a shared `static` store:
+
+```compile_fail
+use vescpkg_rs::{PackageRuntimeState, PackageStateStore, ThreadContext};
+
+struct State;
+static STATE: PackageStateStore<State> = PackageStateStore::new();
+
+impl PackageRuntimeState for State {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &STATE
+    }
+}
+
+fn nested(ctx: &mut ThreadContext<State>) {
+    let _ = ctx.with_state_mut(|_| {
+        let _ = ctx.with_state_mut(|_| ());
+    });
+}
+```
+
+```compile_fail
+static STATE: vescpkg_rs::PackageStateStore<u32> = vescpkg_rs::PackageStateStore::new();
+let _ = STATE.with_mut(|value| *value += 1);
+```
+
+```compile_fail
+let mut store = vescpkg_rs::PackageStateStore::<u32>::new();
+let _ = store.with_mut(|_| {
+    let _ = store.with_mut(|_| ());
+});
+```
+
+```compile_fail
+let mut store = vescpkg_rs::PackageStateStore::<u32>::new();
+let mut access = vescpkg_rs::PackageStateAccess::runtime(&mut store);
+let _ = access.with_mut(|_| {
+    let _ = access.with_mut(|_| ());
+});
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::PackageStateAccess<'static, u32>>();
+```
+
+FOC audio sample buffers and terminal metadata require `'static` storage:
+
+```compile_fail
+use vescpkg_rs::{AudioChannel, FocAudio};
+
+fn local_table(audio: FocAudio, channel: AudioChannel) {
+    let samples = [0.1_f32, 0.2_f32];
+    let _ = audio.set_sample_table(channel, &samples);
+}
+```
+
+```compile_fail
+use vescpkg_rs::{AudioSampleRate, AudioVoltage, FocAudio, SampleRate, Voltage};
+
+fn local_samples(audio: FocAudio) {
+    let samples = [1_i8, -2_i8, 3_i8];
+    let _ = audio.play_samples(
+        &samples,
+        AudioSampleRate::new(SampleRate::from_hertz(22_050.0)),
+        AudioVoltage::new(Voltage::from_volts(0.2)),
+    );
+}
+```
+
+```compile_fail
+use core::ffi::CStr;
+use vescpkg_rs::{Terminal, TerminalArgs, TerminalHandler};
+
+struct Handler;
+impl TerminalHandler for Handler {
+    fn run(_args: TerminalArgs<'_>) {}
+}
+
+fn local_metadata(terminal: Terminal) {
+    let command = *b"cmd\0";
+    let command = CStr::from_bytes_with_nul(&command).unwrap();
+    let _ = terminal.register::<Handler>(command, c"help", c"args");
+}
+```
+
+App-data callbacks cannot be detached from `PackageStart`:
+
+```compile_fail
+fn detach(start: &mut vescpkg_rs::PackageStart<'_>) {
+    let _ = start.app_data_callback();
+}
+```
+
+`FirmwareMutex<T>` and `FirmwareSemaphore` are `Send + Sync` when `T: Send`, while `!Send` values remain rejected and locked borrows cannot escape `with_lock`:
+
+```rust
+use vescpkg_rs::{FirmwareMutex, FirmwareSemaphore};
+
+fn requires_send_sync<T: Send + Sync>() {}
+
+requires_send_sync::<FirmwareMutex<u32>>();
+requires_send_sync::<FirmwareSemaphore>();
+```
+
+```compile_fail
+use std::rc::Rc;
+use vescpkg_rs::FirmwareMutex;
+
+fn requires_send<T: Send>() {}
+
+requires_send::<FirmwareMutex<Rc<u32>>>();
+```
+
+```compile_fail
+use std::rc::Rc;
+use vescpkg_rs::FirmwareMutex;
+
+fn requires_sync<T: Sync>() {}
+
+requires_sync::<FirmwareMutex<Rc<u32>>>();
+```
+
+```compile_fail
+use vescpkg_rs::FirmwareMutex;
+
+fn escape_inner<'a>(mutex: &'a FirmwareMutex<u32>) -> &'a mut u32 {
+    mutex.with_lock(|value| value)
+}
+```
+
+```compile_fail
+use vescpkg_rs::FirmwareMutexGuard;
 ```

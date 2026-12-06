@@ -165,8 +165,9 @@ struct ControlLoopThread;
 impl FirmwareThread for ControlLoopThread {
     type State = ControlLoopState;
 
-    fn run(ctx: ThreadContext<Self::State>) {
-        let threads = ctx.firmware().threads();
+    fn run(mut ctx: ThreadContext<Self::State>) {
+        let firmware = ctx.firmware();
+        let threads = firmware.threads();
         while !threads.should_terminate() {
             let _ = ctx.with_state_mut(ControlLoopState::tick);
             threads.sleep_for(Duration::from_millis(33));

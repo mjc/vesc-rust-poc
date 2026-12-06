@@ -88,6 +88,11 @@ impl<const N: usize> FixedBuffer<N> {
         self.bytes.get(..self.len).unwrap_or(&self.bytes)
     }
 
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        let len = self.len.min(N);
+        self.bytes.get_mut(..len).unwrap_or_default()
+    }
+
     /// Return the logical number of attempted bytes, including overflow writes.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -106,10 +111,10 @@ impl<const N: usize> FixedBuffer<N> {
         N.saturating_sub(self.len)
     }
 
-    /// Replace one physically present byte.
+    /// Replace one physically stored byte within [`Self::as_bytes`].
     #[must_use]
     pub fn set(&mut self, index: usize, value: u8) -> bool {
-        self.bytes.get_mut(index).is_some_and(|slot| {
+        self.as_bytes_mut().get_mut(index).is_some_and(|slot| {
             *slot = value;
             true
         })
@@ -138,7 +143,7 @@ impl<const N: usize> Default for FixedBuffer<N> {
     }
 }
 
-/// Append one byte using VESC's incrementing-index convention.
+/// Append one byte at `*index`, returning `None` without advancing `*index` on overflow.
 #[must_use]
 pub fn append_u8(buffer: &mut [u8], index: &mut usize, value: u8) -> Option<()> {
     append_bytes(buffer, index, value.to_be_bytes())
@@ -348,6 +353,30 @@ mod tests {
 
         assert_eq!(packet.as_bytes(), [0x12, 0x34, 0x56, 0x78, 0x9a]);
         assert_eq!(packet.len(), 7);
+    }
+
+    #[test]
+    fn fixed_buffer_set_rejects_indices_outside_stored_prefix() {
+        let mut empty = FixedBuffer::<4>::new();
+        assert!(!empty.set(0, 0xaa));
+        assert!(!empty.set(3, 0xbb));
+        assert_eq!(empty.as_bytes(), &[]);
+        assert_eq!(empty.into_bytes(), [0; 4]);
+
+        let mut short = FixedBuffer::<4>::new();
+        short.push(0x11);
+        short.push(0x22);
+        assert!(!short.set(2, 0xcc));
+        assert!(!short.set(3, 0xdd));
+        assert!(short.set(1, 0x33));
+        assert_eq!(short.as_bytes(), &[0x11, 0x33]);
+        assert_eq!(short.into_bytes(), [0x11, 0x33, 0, 0]);
+
+        let mut overflowed = FixedBuffer::<2>::new();
+        overflowed.extend(&[0x01, 0x02, 0x03]);
+        assert!(overflowed.set(1, 0x99));
+        assert!(!overflowed.set(2, 0x88));
+        assert_eq!(overflowed.as_bytes(), &[0x01, 0x99]);
     }
 
     #[test]

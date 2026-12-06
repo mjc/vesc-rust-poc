@@ -15,7 +15,7 @@ use core::alloc::{GlobalAlloc, Layout};
 #[cfg(feature = "alloc")]
 use core::ffi::c_void;
 #[cfg(feature = "alloc")]
-use core::mem::size_of;
+use core::mem::{ManuallyDrop, MaybeUninit, size_of};
 #[cfg(feature = "alloc")]
 use core::ops::{Deref, DerefMut};
 #[cfg(feature = "alloc")]
@@ -23,7 +23,7 @@ use core::ptr;
 #[cfg(feature = "alloc")]
 use core::ptr::NonNull;
 #[cfg(feature = "alloc")]
-use rust_alloc::alloc::{alloc, dealloc};
+use rust_alloc::alloc::{alloc, alloc_zeroed, dealloc};
 
 #[cfg(feature = "alloc")]
 const HEADER_BYTES: usize = size_of::<*mut c_void>();
@@ -104,21 +104,68 @@ impl<T> FallibleBox<T> {
     ///
     /// Returns the original value when the global allocator cannot reserve its slot.
     pub fn try_new(value: T) -> Result<Self, T> {
-        let layout = Layout::new::<T>();
-        let pointer: NonNull<T> = if layout.size() == 0 {
+        let Some(mut uninit) = Self::try_new_uninit() else {
+            return Err(value);
+        };
+        uninit.write(value);
+        // SAFETY: `uninit.write(value)` initialized the slot completely.
+        Ok(unsafe { uninit.assume_init() })
+    }
+
+    /// Allocate an uninitialized heap slot without staging `T` on the stack first.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    #[must_use]
+    pub fn try_new_uninit() -> Option<FallibleBox<MaybeUninit<T>>> {
+        let layout = Layout::new::<MaybeUninit<T>>();
+        let pointer: NonNull<MaybeUninit<T>> = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            // SAFETY: `layout` is non-zero and valid for one `T`; null is
-            // converted to allocation failure before the value is moved.
-            let Some(pointer) = NonNull::new(unsafe { alloc(layout) }) else {
-                return Err(value);
-            };
-            pointer.cast()
+            // SAFETY: `layout` is non-zero and valid for one `MaybeUninit<T>`.
+            NonNull::new(unsafe { alloc(layout) })?.cast()
         };
-        // SAFETY: `pointer` names the live, aligned slot exclusively owned by
-        // the returned box and is initialized exactly once here.
-        unsafe { pointer.as_ptr().write(value) };
-        Ok(Self { pointer })
+        Some(FallibleBox { pointer })
+    }
+
+    /// Allocate a zero-initialized heap slot without staging `T` on the stack first.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    #[must_use]
+    pub fn try_new_zeroed() -> Option<FallibleBox<MaybeUninit<T>>> {
+        let layout = Layout::new::<MaybeUninit<T>>();
+        let pointer: NonNull<MaybeUninit<T>> = if layout.size() == 0 {
+            NonNull::dangling()
+        } else {
+            // SAFETY: `layout` is non-zero and valid for one `MaybeUninit<T>`.
+            NonNull::new(unsafe { alloc_zeroed(layout) })?.cast()
+        };
+        Some(FallibleBox { pointer })
+    }
+
+    /// Allocate a heap slot and populate it using `init`.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    pub fn try_init_with(init: impl FnOnce() -> T) -> Option<Self> {
+        let mut uninit = Self::try_new_uninit()?;
+        uninit.write(init());
+        // SAFETY: `uninit.write(...)` initialized the slot completely.
+        Some(unsafe { uninit.assume_init() })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T> FallibleBox<MaybeUninit<T>> {
+    /// Convert an initialized slot into an owned [`FallibleBox<T>`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must have fully initialized the value stored in this box
+    /// before calling `assume_init`.
+    #[must_use]
+    pub unsafe fn assume_init(self) -> FallibleBox<T> {
+        let this = ManuallyDrop::new(self);
+        let pointer: NonNull<T> = this.pointer.cast();
+        FallibleBox { pointer }
     }
 }
 
@@ -140,6 +187,16 @@ impl<T> DerefMut for FallibleBox<T> {
         unsafe { self.pointer.as_mut() }
     }
 }
+
+#[cfg(feature = "alloc")]
+impl<T: PartialEq> PartialEq for FallibleBox<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T: Eq> Eq for FallibleBox<T> {}
 
 #[cfg(feature = "alloc")]
 impl<T> Drop for FallibleBox<T> {
@@ -165,17 +222,49 @@ fn deallocate_value<T>(pointer: NonNull<T>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AllocationSizeOverflow;
 
+#[cfg(all(feature = "alloc", not(test)))]
+unsafe fn firmware_malloc(bytes: usize) -> *mut c_void {
+    // SAFETY: the caller invokes this only while the firmware `VESC_IF` table
+    // is live; `vesc_malloc` returns null or a firmware-heap block of `bytes`.
+    unsafe { crate::ffi::vesc_malloc(bytes) }
+}
+
+#[cfg(all(feature = "alloc", not(test)))]
+unsafe fn firmware_free(ptr: *mut c_void) {
+    // SAFETY: the caller guarantees `ptr` is null or an unfreed block returned
+    // by `firmware_malloc`.
+    unsafe { crate::ffi::vesc_free(ptr) };
+}
+
+#[cfg(all(feature = "alloc", test))]
+unsafe fn firmware_malloc(bytes: usize) -> *mut c_void {
+    // SAFETY: test callers activate the thread-local mock heap before exercising
+    // `VescAllocator` directly.
+    unsafe { test_heap::malloc(bytes) }
+}
+
+#[cfg(all(feature = "alloc", test))]
+unsafe fn firmware_free(ptr: *mut c_void) {
+    // SAFETY: `ptr` came from `firmware_malloc` in the active mock heap or is null.
+    unsafe { test_heap::free(ptr) }
+}
+
 #[cfg(feature = "alloc")]
 // SAFETY: every returned pointer comes from the VESC allocator, satisfies the
 // requested layout, and retains its original firmware pointer for deallocation.
+// `alloc_zeroed` and `realloc` rely on `GlobalAlloc`'s standard defaults.
 unsafe impl GlobalAlloc for VescAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match AllocationHeader::request_bytes(layout) {
             Ok(request) => {
-                let raw = call_vesc_ffi!(vesc_malloc(request)).cast::<u8>();
+                // SAFETY: `request` is the byte count computed for `layout` plus
+                // alignment padding and the stored header pointer.
+                let raw = unsafe { firmware_malloc(request) }.cast::<u8>();
                 let Some(user) = aligned_user_ptr(raw, layout.align()) else {
                     if !raw.is_null() {
-                        call_vesc_ffi!(vesc_free(raw.cast()));
+                        // SAFETY: `raw` is a non-null pointer just returned by
+                        // `firmware_malloc` and has not been exposed to callers.
+                        unsafe { firmware_free(raw.cast()) };
                     }
                     return ptr::null_mut();
                 };
@@ -195,55 +284,9 @@ unsafe impl GlobalAlloc for VescAllocator {
         // SAFETY: `GlobalAlloc::dealloc` requires `ptr` to have been returned by
         // this allocator, which means `aligned_user_ptr` initialized its header.
         let original = unsafe { AllocationHeader::read_before(user) };
-        call_vesc_ffi!(vesc_free(original));
+        // SAFETY: `original` is the firmware pointer stored when `ptr` was allocated.
+        unsafe { firmware_free(original) };
     }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: this method forwards its `GlobalAlloc` layout contract.
-        let ptr = unsafe { self.alloc(layout) };
-        if !ptr.is_null() {
-            // SAFETY: a successful allocation is writable for `layout.size()` bytes.
-            unsafe { zero_allocation_bytes(ptr, layout.size()) };
-        }
-        ptr
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if new_size == 0 {
-            // SAFETY: this method receives the same live allocation and layout
-            // required by `GlobalAlloc::dealloc`.
-            unsafe { self.dealloc(ptr, layout) };
-            return ptr::null_mut();
-        }
-
-        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
-            return ptr::null_mut();
-        };
-        // SAFETY: `new_layout` was validated by `Layout::from_size_align`.
-        let new_ptr = unsafe { self.alloc(new_layout) };
-        if !new_ptr.is_null() {
-            let bytes_to_copy = layout.size().min(new_size);
-            // SAFETY: both allocations are live, non-overlapping, and contain
-            // at least `bytes_to_copy` initialized/writable bytes respectively.
-            unsafe { copy_allocation_bytes(ptr, new_ptr, bytes_to_copy) };
-            // SAFETY: copying is complete and `ptr` still satisfies the original
-            // allocation's deallocation contract.
-            unsafe { self.dealloc(ptr, layout) };
-        }
-        new_ptr
-    }
-}
-
-#[cfg(feature = "alloc")]
-unsafe fn zero_allocation_bytes(dst: *mut u8, len: usize) {
-    // SAFETY: the caller guarantees `dst` is writable for `len` bytes.
-    unsafe { ptr::write_bytes(dst, 0, len) };
-}
-
-#[cfg(feature = "alloc")]
-unsafe fn copy_allocation_bytes(src: *const u8, dst: *mut u8, len: usize) {
-    // SAFETY: the caller guarantees both regions cover `len` bytes and do not overlap.
-    unsafe { ptr::copy_nonoverlapping(src, dst, len) };
 }
 
 #[cfg(feature = "alloc")]
@@ -279,15 +322,140 @@ unsafe fn stored_original_ptr(user: NonNull<u8>) -> *mut c_void {
     unsafe { AllocationHeader::read_before(user) }
 }
 
+#[cfg(all(test, feature = "alloc"))]
+pub(crate) mod test_heap {
+    use core::alloc::Layout;
+    use core::cell::RefCell;
+    use core::ffi::c_void;
+    use core::ptr;
+    use std::collections::BTreeMap;
+
+    struct MockHeapState {
+        live: BTreeMap<usize, Layout>,
+        fail_next_alloc: bool,
+        alloc_calls: usize,
+        free_calls: usize,
+        fill_byte: u8,
+    }
+
+    std::thread_local! {
+        static MOCK_HEAP: RefCell<Option<MockHeapState>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct MockHeapGuard;
+
+    #[expect(
+        clippy::unused_self,
+        reason = "methods require an active MockHeapGuard witness"
+    )]
+    impl MockHeapGuard {
+        pub(crate) fn new(fill_byte: u8) -> Self {
+            MOCK_HEAP.with(|cell| {
+                assert!(
+                    cell.borrow().is_none(),
+                    "nested mock firmware heap is not supported"
+                );
+                *cell.borrow_mut() = Some(MockHeapState {
+                    live: BTreeMap::new(),
+                    fail_next_alloc: false,
+                    alloc_calls: 0,
+                    free_calls: 0,
+                    fill_byte,
+                });
+            });
+            Self
+        }
+
+        pub(crate) fn fail_next_alloc(&self) {
+            MOCK_HEAP.with(|cell| {
+                cell.borrow_mut()
+                    .as_mut()
+                    .expect("mock heap active")
+                    .fail_next_alloc = true;
+            });
+        }
+
+        pub(crate) fn alloc_calls(&self) -> usize {
+            MOCK_HEAP.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .expect("mock heap active")
+                    .alloc_calls
+            })
+        }
+
+        pub(crate) fn live_count(&self) -> usize {
+            MOCK_HEAP.with(|cell| cell.borrow().as_ref().expect("mock heap active").live.len())
+        }
+    }
+
+    impl Drop for MockHeapGuard {
+        fn drop(&mut self) {
+            let state = MOCK_HEAP.with(|cell| cell.borrow_mut().take());
+            if let Some(state) = state {
+                for (addr, layout) in state.live {
+                    let ptr = ptr::with_exposed_provenance_mut::<u8>(addr);
+                    // SAFETY: every address in `live` was allocated with `layout`
+                    // by `std::alloc::alloc` and has not yet been deallocated.
+                    unsafe { std::alloc::dealloc(ptr, layout) };
+                }
+            }
+        }
+    }
+
+    pub(super) unsafe fn malloc(bytes: usize) -> *mut c_void {
+        MOCK_HEAP.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let state = borrow.as_mut().expect("mock firmware heap must be active");
+            state.alloc_calls += 1;
+            if state.fail_next_alloc || bytes == 0 {
+                state.fail_next_alloc = false;
+                return ptr::null_mut();
+            }
+            let Ok(layout) = Layout::from_size_align(bytes, 1) else {
+                return ptr::null_mut();
+            };
+            // SAFETY: `bytes > 0` and `layout` is valid.
+            let raw = unsafe { std::alloc::alloc(layout) };
+            if raw.is_null() {
+                return ptr::null_mut();
+            }
+            // SAFETY: `raw` is a fresh allocation of `bytes` writable bytes.
+            unsafe { ptr::write_bytes(raw, state.fill_byte, bytes) };
+            let addr = raw.expose_provenance();
+            state.live.insert(addr, layout);
+            raw.cast()
+        })
+    }
+
+    pub(super) unsafe fn free(pointer: *mut c_void) {
+        if pointer.is_null() {
+            return;
+        }
+        MOCK_HEAP.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let state = borrow.as_mut().expect("mock firmware heap must be active");
+            state.free_calls += 1;
+            let addr = pointer.addr();
+            let layout = state
+                .live
+                .remove(&addr)
+                .expect("free called on unknown or already-freed pointer");
+            // SAFETY: `pointer` matches the allocation recorded for `layout`.
+            unsafe { std::alloc::dealloc(pointer.cast::<u8>(), layout) };
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "alloc")]
     use super::{
-        AllocationHeader, FallibleBox, HEADER_ALIGN, HEADER_BYTES, aligned_user_ptr,
-        copy_allocation_bytes, stored_original_ptr, zero_allocation_bytes,
+        AllocationHeader, FallibleBox, HEADER_ALIGN, HEADER_BYTES, VescAllocator, aligned_user_ptr,
+        stored_original_ptr, test_heap::MockHeapGuard,
     };
     #[cfg(feature = "alloc")]
-    use core::alloc::Layout;
+    use core::alloc::{GlobalAlloc, Layout};
     #[cfg(feature = "alloc")]
     #[test]
     fn allocation_request_includes_alignment_and_header_space() {
@@ -318,6 +486,7 @@ mod tests {
         let user = aligned_user_ptr(raw, 64).expect("aligned pointer");
 
         assert_eq!(user.as_ptr().addr() % 64, 0);
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -329,6 +498,7 @@ mod tests {
         let user = aligned_user_ptr(raw, 16).expect("aligned pointer");
 
         assert_eq!(user.as_ptr().addr() % 16, 0);
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -339,6 +509,7 @@ mod tests {
         let raw = backing.as_mut_ptr();
         let user = aligned_user_ptr(raw, 1).expect("aligned pointer");
 
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -350,24 +521,78 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn allocation_byte_copy_preserves_dynamic_realloc_contents() {
-        let src = [1_u8, 2, 3, 4, 5];
-        let mut dst = [0_u8; 8];
+    fn vesc_allocator_alloc_zeroed_clears_firmware_bytes_and_preserves_alignment() {
+        let heap = MockHeapGuard::new(0xaa);
+        let layout = Layout::from_size_align(24, 32).expect("valid layout");
 
-        unsafe { copy_allocation_bytes(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
+        // SAFETY: `MockHeapGuard` is active and `layout` has non-zero size.
+        let ptr = unsafe { VescAllocator.alloc_zeroed(layout) };
+        assert!(!ptr.is_null());
+        assert_eq!(ptr.addr() % 32, 0);
+        // SAFETY: `ptr` was allocated and zeroed for `layout.size()` bytes above.
+        let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
+        assert_eq!(bytes, &[0_u8; 24]);
 
-        assert_eq!(&dst[..src.len()], src);
-        assert_eq!(&dst[src.len()..], &[0, 0, 0]);
+        // SAFETY: `ptr` was allocated by `VescAllocator` with `layout`.
+        unsafe { VescAllocator.dealloc(ptr, layout) };
+        assert_eq!(heap.live_count(), 0);
     }
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn allocation_zeroing_clears_dynamic_alloc_zeroed_contents() {
-        let mut dst = [1_u8; 8];
+    fn vesc_allocator_realloc_grows_shrinks_and_preserves_original_on_oom() {
+        let heap = MockHeapGuard::new(0xcc);
+        let initial_layout = Layout::from_size_align(8, 16).expect("valid layout");
 
-        unsafe { zero_allocation_bytes(dst.as_mut_ptr(), dst.len()) };
+        // SAFETY: `MockHeapGuard` is active and `initial_layout` has non-zero size.
+        let ptr = unsafe { VescAllocator.alloc(initial_layout) };
+        assert!(!ptr.is_null());
+        assert_eq!(ptr.addr() % 16, 0);
+        let initial_data = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+        // SAFETY: `ptr` points to 8 exclusively owned writable bytes.
+        unsafe { core::slice::from_raw_parts_mut(ptr, 8).copy_from_slice(&initial_data) };
 
-        assert_eq!(dst, [0; 8]);
+        // Grow
+        // SAFETY: `ptr` was allocated by `VescAllocator` with `initial_layout`.
+        let grown = unsafe { VescAllocator.realloc(ptr, initial_layout, 20) };
+        assert!(!grown.is_null());
+        assert_eq!(grown.addr() % 16, 0);
+        assert_eq!(heap.live_count(), 1);
+        assert_eq!(
+            // SAFETY: `grown` preserves the first 8 initialized bytes after realloc.
+            unsafe { core::slice::from_raw_parts(grown, 8) },
+            initial_data
+        );
+
+        // Shrink
+        let grown_layout = Layout::from_size_align(20, 16).expect("valid layout");
+        // SAFETY: `grown` was returned by `VescAllocator::realloc` with `grown_layout`.
+        let shrunk = unsafe { VescAllocator.realloc(grown, grown_layout, 5) };
+        assert!(!shrunk.is_null());
+        assert_eq!(shrunk.addr() % 16, 0);
+        assert_eq!(heap.live_count(), 1);
+        assert_eq!(
+            // SAFETY: `shrunk` preserves the first 5 initialized bytes after realloc.
+            unsafe { core::slice::from_raw_parts(shrunk, 5) },
+            &initial_data[..5]
+        );
+
+        // OOM during realloc leaves the original allocation live and intact.
+        let shrunk_layout = Layout::from_size_align(5, 16).expect("valid layout");
+        heap.fail_next_alloc();
+        // SAFETY: `shrunk` was returned by `VescAllocator::realloc` with `shrunk_layout`.
+        let failed = unsafe { VescAllocator.realloc(shrunk, shrunk_layout, 64) };
+        assert!(failed.is_null());
+        assert_eq!(heap.live_count(), 1);
+        assert_eq!(
+            // SAFETY: failed realloc leaves `shrunk` live with its 5 initialized bytes.
+            unsafe { core::slice::from_raw_parts(shrunk, 5) },
+            &initial_data[..5]
+        );
+
+        // SAFETY: `shrunk` is still live with `shrunk_layout` and freed once here.
+        unsafe { VescAllocator.dealloc(shrunk, shrunk_layout) };
+        assert_eq!(heap.live_count(), 0);
     }
 
     #[cfg(feature = "alloc")]
@@ -408,5 +633,67 @@ mod tests {
             core::mem::size_of::<Option<super::FallibleBox<u32>>>(),
             core::mem::size_of::<*mut u32>()
         );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fallible_box_uninit_zeroed_and_init_with_manage_lifetime_correctly() {
+        use std::{cell::Cell, rc::Rc};
+
+        #[derive(Debug)]
+        struct DropCounter {
+            drops: Rc<Cell<u8>>,
+            value: u32,
+        }
+
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get().saturating_add(1));
+            }
+        }
+
+        // Uninit box dropped before assume_init must not run inner Drop.
+        let uninit = FallibleBox::<DropCounter>::try_new_uninit().expect("uninit allocation");
+        drop(uninit);
+
+        // Uninit -> write -> assume_init drops the initialized value exactly once.
+        let drops = Rc::new(Cell::new(0));
+        let mut uninit = FallibleBox::<DropCounter>::try_new_uninit().expect("uninit allocation");
+        uninit.write(DropCounter {
+            drops: Rc::clone(&drops),
+            value: 0x1234_5678,
+        });
+        // SAFETY: `uninit.write(...)` initialized `DropCounter` immediately above.
+        let boxed = unsafe { uninit.assume_init() };
+        assert_eq!(boxed.value, 0x1234_5678);
+        assert_eq!(drops.get(), 0);
+        drop(boxed);
+        assert_eq!(drops.get(), 1);
+
+        // Zeroed box provides all-zero bytes before assume_init.
+        let zeroed = FallibleBox::<[u32; 4]>::try_new_zeroed().expect("zeroed allocation");
+        // SAFETY: all-zero bit patterns are valid for `[u32; 4]`.
+        let zeroed = unsafe { zeroed.assume_init() };
+        assert_eq!(*zeroed, [0_u32; 4]);
+
+        // Safe try_init_with initializes and drops once.
+        let init_drops = Rc::new(Cell::new(0));
+        let built = FallibleBox::try_init_with(|| DropCounter {
+            drops: Rc::clone(&init_drops),
+            value: 99,
+        })
+        .expect("init_with allocation");
+        assert_eq!(built.value, 99);
+        drop(built);
+        assert_eq!(init_drops.get(), 1);
+
+        // Zero-sized types work cleanly across all constructors.
+        let zst_uninit = FallibleBox::<()>::try_new_uninit().expect("zst uninit");
+        // SAFETY: `()` is zero-sized and has no uninitialized bytes.
+        let _ = unsafe { zst_uninit.assume_init() };
+        let zst_zeroed = FallibleBox::<()>::try_new_zeroed().expect("zst zeroed");
+        // SAFETY: `()` is zero-sized and has no uninitialized bytes.
+        let _ = unsafe { zst_zeroed.assume_init() };
+        let _ = FallibleBox::try_init_with(|| ()).expect("zst init_with");
     }
 }

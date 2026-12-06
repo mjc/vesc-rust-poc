@@ -172,11 +172,14 @@ impl AxisMahony {
             |(accel_norm, measured_gravity)| {
                 let confidence =
                     self.accel_confidence(accel_norm, acceleration_smoothing, confidence_falloff);
-                let error = self.accel_error(measured_gravity);
-                let gains = self.feedback_gains(confidence);
-                core::array::from_fn(|axis| {
-                    gyro[axis] + AngularVelocity::from_radians_per_second(gains[axis] * error[axis])
-                })
+                let [gx, gy, gz] = gyro;
+                let [ex, ey, ez] = self.accel_error(measured_gravity);
+                let [kx, ky, kz] = self.feedback_gains(confidence);
+                [
+                    gx + AngularVelocity::from_radians_per_second(kx * ex),
+                    gy + AngularVelocity::from_radians_per_second(ky * ey),
+                    gz + AngularVelocity::from_radians_per_second(kz * ez),
+                ]
             },
         )
     }
@@ -191,7 +194,7 @@ impl AxisMahony {
             let norm = crate::sqrt(
                 measured[0] * measured[0] + measured[1] * measured[1] + measured[2] * measured[2],
             );
-            (norm > 0.01).then(|| {
+            (norm.is_finite() && norm > 0.01).then(|| {
                 let reciprocal = 1.0 / norm;
                 (
                     AccelerationG::from_g(norm),
@@ -237,8 +240,12 @@ impl AxisMahony {
 
     fn normalize_quaternion(&mut self) {
         let norm = crate::sqrt(self.orientation.iter().map(|value| value * value).sum());
-        for value in &mut self.orientation {
-            *value /= norm;
+        if norm.is_finite() && norm > f32::EPSILON {
+            for value in &mut self.orientation {
+                *value /= norm;
+            }
+        } else {
+            self.orientation = [1.0, 0.0, 0.0, 0.0];
         }
     }
 

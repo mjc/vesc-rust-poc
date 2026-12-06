@@ -27,6 +27,11 @@ pub struct ExpressInterface<'a> {
 
 impl<'a> ExpressInterface<'a> {
     /// Validate and borrow a table supplied by a host fixture or caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressLoadError::Table`] if `words` is empty or does not match
+    /// the pinned Express interface version.
     pub const fn from_words(words: &'a [u32]) -> Result<Self, ExpressLoadError> {
         match ExpressTable::load(words) {
             Ok(table) => Ok(Self { table }),
@@ -35,31 +40,45 @@ impl<'a> ExpressInterface<'a> {
     }
 
     /// Borrow the validated table.
+    #[must_use]
     pub const fn table(self) -> ExpressTable<'a> {
         self.table
     }
 
     /// Return whether a named slot is present in this firmware table.
+    #[must_use]
     pub const fn has_slot(self, slot: ExpressSlot) -> bool {
         self.table.len() > slot.index()
     }
 
     /// Return a named scalar or raw slot word when present.
+    #[must_use]
     pub fn word(self, slot: ExpressSlot) -> Option<ExpressWord> {
         self.table.word_at(slot)
     }
 
     /// Return a non-null named function address when present.
+    #[must_use]
     pub fn function_address(self, slot: ExpressSlot) -> Option<ExpressAddress> {
         self.table.function_address_at(slot)
     }
 
     /// Return whether a named function slot is present and non-null.
+    #[must_use]
     pub fn has_function(self, slot: ExpressSlot) -> bool {
         self.function_address(slot).is_some()
     }
 
     /// Resolve a raw Express function pointer with its caller-selected C ABI.
+    ///
+    /// Returns [`ExpressCallError`] on non-32-bit targets or when `slot` is
+    /// absent or null. Rejects `F` types whose size or alignment differs from
+    /// `usize` at compile time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressCallError`] on non-32-bit targets or when `slot` is
+    /// absent or null.
     ///
     /// # Safety
     ///
@@ -67,16 +86,35 @@ impl<'a> ExpressInterface<'a> {
     /// `slot` in the pinned Express header. The returned function points into
     /// firmware at a target address and may only be called while that firmware
     /// table remains valid on the matching 32-bit target. This method performs
-    /// no host-pointer, target, or signature validation.
+    /// no target or signature validation.
     pub unsafe fn function<F: Copy>(self, slot: ExpressSlot) -> Result<F, ExpressCallError> {
+        const {
+            assert!(
+                core::mem::size_of::<F>() == core::mem::size_of::<usize>()
+                    && core::mem::align_of::<F>() == core::mem::align_of::<usize>(),
+                "Express function pointer type must match pointer size and alignment"
+            );
+        }
+        if usize::BITS != 32 {
+            return Err(ExpressCallError { slot });
+        }
         let address = self
             .function_address(slot)
             .ok_or(ExpressCallError { slot })?;
-        let raw = address.get() as usize;
+        let raw_addr = usize::try_from(address.get()).map_err(|_| ExpressCallError { slot })?;
+        let raw = core::ptr::with_exposed_provenance::<()>(raw_addr);
+        // SAFETY: the compile-time assertion verified `F` has the same size and
+        // alignment as `*const ()`, `address` is non-null, and the caller
+        // guarantees `F` is the exact C ABI function pointer type for `slot`.
         Ok(unsafe { core::mem::transmute_copy(&raw) })
     }
 
     /// Construct a view over the fixed firmware table for an Express target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressLoadError::UnsupportedPointerWidth`] on non-32-bit
+    /// targets, or [`ExpressLoadError::Table`] if the table fails version validation.
     ///
     /// # Safety
     ///
@@ -88,9 +126,13 @@ impl<'a> ExpressInterface<'a> {
         if usize::BITS != 32 {
             return Err(ExpressLoadError::UnsupportedPointerWidth);
         }
+        let base_addr = usize::try_from(target.interface_address())
+            .map_err(|_| ExpressLoadError::UnsupportedPointerWidth)?;
+        // SAFETY: we checked 32-bit pointer width and the caller guarantees the
+        // target's fixed Express interface table is mapped and readable for `'a`.
         let words = unsafe {
             core::slice::from_raw_parts(
-                target.interface_address() as *const u32,
+                core::ptr::with_exposed_provenance::<u32>(base_addr),
                 EXPRESS_IF_SLOT_COUNT,
             )
         };

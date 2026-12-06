@@ -64,7 +64,8 @@ pub(super) fn float_out_boy_imu_callback_with_state(
     state: &mut FloatOutBoyPackageState,
     sample: ImuReadSample,
 ) {
-    let firmware = vescpkg_rs::Firmware::new();
+    let firmware =
+        vescpkg_rs::test_support::with_firmware_effects(vescpkg_rs::FirmwareEffects::firmware);
     let clock = firmware.clock();
     let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
     commit_imu_callback_sample(

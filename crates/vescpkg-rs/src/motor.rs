@@ -399,210 +399,247 @@ unsafe fn ascii_cstr_from_firmware(ptr: *const core::ffi::c_char) -> Option<&'st
 #[cfg(not(test))]
 impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     fn electrical_speed(&self) -> ElectricalSpeed {
+        // SAFETY: `mc_get_rpm` takes no pointers and reads scalar motor telemetry.
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(unsafe {
             crate::ffi::mc_get_rpm()
         }))
     }
 
     fn vehicle_speed(&self) -> VehicleSpeed {
+        // SAFETY: `mc_get_speed` takes no pointers and reads scalar motor telemetry.
         VehicleSpeed::new(Speed::from_meters_per_second(unsafe {
             crate::ffi::mc_get_speed()
         }))
     }
 
     fn motor_current(&self) -> TotalMotorCurrent {
+        // SAFETY: `mc_get_tot_current_filtered` takes no pointers and reads scalar motor telemetry.
         TotalMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current_filtered()
         }))
     }
 
     fn motor_current_unfiltered(&self) -> TotalMotorCurrent {
+        // SAFETY: `mc_get_tot_current` takes no pointers and reads scalar motor telemetry.
         TotalMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current()
         }))
     }
 
     fn directional_motor_current(&self) -> DirectionalMotorCurrent {
+        // SAFETY: `mc_get_tot_current_directional_filtered` takes no pointers and reads scalar telemetry.
         DirectionalMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current_directional_filtered()
         }))
     }
 
     fn directional_motor_current_unfiltered(&self) -> DirectionalMotorCurrent {
+        // SAFETY: `mc_get_tot_current_directional` takes no pointers and reads scalar telemetry.
         DirectionalMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current_directional()
         }))
     }
 
     fn drive_current_limit(&self) -> MotorCurrentLimit {
+        // SAFETY: `CFG_PARAM_L_CURRENT_MAX` is a valid firmware float parameter ID.
         MotorCurrentLimit::from_positive_current(Current::from_amps(unsafe {
             crate::ffi::get_cfg_float(CFG_PARAM_L_CURRENT_MAX)
         }))
     }
 
     fn brake_current_limit(&self) -> MotorCurrentLimit {
+        // SAFETY: `CFG_PARAM_L_CURRENT_MIN` is a valid firmware float parameter ID.
         MotorCurrentLimit::new(Current::from_amps(unsafe {
             crate::ffi::get_cfg_float(CFG_PARAM_L_CURRENT_MIN)
         }))
     }
 
     fn mosfet_temperature_limit_start(&self) -> TemperatureLimitStart {
+        // SAFETY: `CFG_PARAM_L_TEMP_FET_START` is a valid firmware float parameter ID.
         TemperatureLimitStart::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::get_cfg_float(CFG_PARAM_L_TEMP_FET_START)
         }))
     }
 
     fn motor_temperature_limit_start(&self) -> TemperatureLimitStart {
+        // SAFETY: `CFG_PARAM_L_TEMP_MOTOR_START` is a valid firmware float parameter ID.
         TemperatureLimitStart::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::get_cfg_float(CFG_PARAM_L_TEMP_MOTOR_START)
         }))
     }
 
     fn duty_cycle_limit(&self) -> DutyCycleLimit {
+        // SAFETY: `CFG_PARAM_L_MAX_DUTY` is a valid firmware float parameter ID.
         duty_cycle_limit_from_firmware(unsafe { crate::ffi::get_cfg_float(CFG_PARAM_L_MAX_DUTY) })
     }
 
     fn battery_cell_count(&self) -> Option<BatteryCellCount> {
+        // SAFETY: `CFG_PARAM_SI_BATTERY_CELLS` is a valid firmware integer parameter ID.
         battery_cell_count_from_firmware(unsafe {
             crate::ffi::get_cfg_int(CFG_PARAM_SI_BATTERY_CELLS)
         })
     }
 
     fn battery_current(&self) -> InputCurrent {
+        // SAFETY: `mc_get_tot_current_in_filtered` takes no pointers and reads scalar telemetry.
         InputCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current_in_filtered()
         }))
     }
 
     fn battery_current_unfiltered(&self) -> InputCurrent {
+        // SAFETY: `mc_get_tot_current_in` takes no pointers and reads scalar telemetry.
         InputCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_get_tot_current_in()
         }))
     }
 
     fn average_power(&self) -> AveragePower {
+        // SAFETY: `mc_stat_power_avg` takes no pointers and reads scalar telemetry.
         AveragePower::new(Power::from_watts(unsafe {
             crate::ffi::mc_stat_power_avg()
         }))
     }
 
     fn peak_power(&self) -> PeakPower {
+        // SAFETY: `mc_stat_power_max` takes no pointers and reads scalar telemetry.
         PeakPower::new(Power::from_watts(unsafe {
             crate::ffi::mc_stat_power_max()
         }))
     }
 
     fn average_speed(&self) -> AverageVehicleSpeed {
+        // SAFETY: `mc_stat_speed_avg` takes no pointers and reads scalar telemetry.
         AverageVehicleSpeed::new(Speed::from_meters_per_second(unsafe {
             crate::ffi::mc_stat_speed_avg()
         }))
     }
 
     fn peak_speed(&self) -> PeakVehicleSpeed {
+        // SAFETY: `mc_stat_speed_max` takes no pointers and reads scalar telemetry.
         PeakVehicleSpeed::new(Speed::from_meters_per_second(unsafe {
             crate::ffi::mc_stat_speed_max()
         }))
     }
 
     fn average_motor_current(&self) -> AverageMotorCurrent {
+        // SAFETY: `mc_stat_current_avg` takes no pointers and reads scalar telemetry.
         AverageMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_stat_current_avg()
         }))
     }
 
     fn peak_motor_current(&self) -> PeakMotorCurrent {
+        // SAFETY: `mc_stat_current_max` takes no pointers and reads scalar telemetry.
         PeakMotorCurrent::new(Current::from_amps(unsafe {
             crate::ffi::mc_stat_current_max()
         }))
     }
 
     fn average_mosfet_temperature(&self) -> AverageMosfetTemperature {
+        // SAFETY: `mc_stat_temp_mosfet_avg` takes no pointers and reads scalar telemetry.
         AverageMosfetTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_stat_temp_mosfet_avg()
         }))
     }
 
     fn peak_mosfet_temperature(&self) -> PeakMosfetTemperature {
+        // SAFETY: `mc_stat_temp_mosfet_max` takes no pointers and reads scalar telemetry.
         PeakMosfetTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_stat_temp_mosfet_max()
         }))
     }
 
     fn average_motor_temperature(&self) -> AverageMotorTemperature {
+        // SAFETY: `mc_stat_temp_motor_avg` takes no pointers and reads scalar telemetry.
         AverageMotorTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_stat_temp_motor_avg()
         }))
     }
 
     fn peak_motor_temperature(&self) -> PeakMotorTemperature {
+        // SAFETY: `mc_stat_temp_motor_max` takes no pointers and reads scalar telemetry.
         PeakMotorTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_stat_temp_motor_max()
         }))
     }
 
     fn statistics_count_time(&self) -> MotorStatisticDuration {
+        // SAFETY: `mc_stat_count_time` takes no pointers and reads scalar telemetry.
         MotorStatisticDuration::new(VescSeconds::from_seconds(unsafe {
             crate::ffi::mc_stat_count_time()
         }))
     }
 
     fn duty_cycle(&self) -> DutyCycle {
+        // SAFETY: `mc_get_duty_cycle_now` takes no pointers and reads scalar telemetry.
         duty_cycle_from_firmware(unsafe { crate::ffi::mc_get_duty_cycle_now() })
     }
 
     fn d_axis_current(&self) -> Option<DCurrent> {
+        // SAFETY: `foc_get_id` takes no pointers and reads optional scalar telemetry.
         unsafe { crate::ffi::foc_get_id() }.map(|amps| DCurrent::new(Current::from_amps(amps)))
     }
 
     fn q_axis_current(&self) -> Option<QCurrent> {
+        // SAFETY: `foc_get_iq` takes no pointers and reads optional scalar telemetry.
         unsafe { crate::ffi::foc_get_iq() }.map(|amps| QCurrent::new(Current::from_amps(amps)))
     }
 
     fn d_axis_voltage(&self) -> Option<DVoltage> {
+        // SAFETY: `foc_get_vd` takes no pointers and reads optional scalar telemetry.
         unsafe { crate::ffi::foc_get_vd() }.map(|volts| DVoltage::new(Voltage::from_volts(volts)))
     }
 
     fn q_axis_voltage(&self) -> Option<QVoltage> {
+        // SAFETY: `foc_get_vq` takes no pointers and reads optional scalar telemetry.
         unsafe { crate::ffi::foc_get_vq() }.map(|volts| QVoltage::new(Voltage::from_volts(volts)))
     }
 
     fn trip_distance(&self) -> TripDistance {
+        // SAFETY: `mc_get_distance_abs` takes no pointers and reads scalar telemetry.
         TripDistance::new(Distance::from_meters(unsafe {
             crate::ffi::mc_get_distance_abs()
         }))
     }
 
     fn signed_trip_distance(&self) -> SignedTripDistance {
+        // SAFETY: `mc_get_distance` takes no pointers and reads scalar telemetry.
         SignedTripDistance::new(Distance::from_meters(unsafe {
             crate::ffi::mc_get_distance()
         }))
     }
 
     fn pid_position_setpoint(&self) -> PidPosition {
+        // SAFETY: `mc_get_pid_pos_set` takes no pointers and reads scalar telemetry.
         PidPosition::new(crate::units::AngleDegrees::from_degrees(unsafe {
             crate::ffi::mc_get_pid_pos_set()
         }))
     }
 
     fn pid_position(&self) -> PidPosition {
+        // SAFETY: `mc_get_pid_pos_now` takes no pointers and reads scalar telemetry.
         PidPosition::new(crate::units::AngleDegrees::from_degrees(unsafe {
             crate::ffi::mc_get_pid_pos_now()
         }))
     }
 
     fn mosfet_temperature(&self) -> MosfetTemperature {
+        // SAFETY: `mc_temp_fet_filtered` takes no pointers and reads scalar telemetry.
         MosfetTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_temp_fet_filtered()
         }))
     }
 
     fn motor_temperature(&self) -> MotorTemperature {
+        // SAFETY: `mc_temp_motor_filtered` takes no pointers and reads scalar telemetry.
         MotorTemperature::new(Temperature::from_degrees_celsius(unsafe {
             crate::ffi::mc_temp_motor_filtered()
         }))
     }
 
     fn odometer(&self) -> OdometerMeters {
+        // SAFETY: `mc_get_odometer` takes no pointers and reads scalar telemetry.
         OdometerMeters::from_meters(unsafe { crate::ffi::mc_get_odometer() })
     }
 
@@ -611,6 +648,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn amp_hours_discharged_with(&self, reset: EnergyCounterReset) -> AmpHoursDischarged {
+        // SAFETY: `mc_get_amp_hours` takes a boolean scalar with no pointer preconditions.
         AmpHoursDischarged::new(Charge::from_amp_hours(unsafe {
             crate::ffi::mc_get_amp_hours(reset.resets())
         }))
@@ -621,6 +659,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn amp_hours_charged_with(&self, reset: EnergyCounterReset) -> AmpHoursCharged {
+        // SAFETY: `mc_get_amp_hours_charged` takes a boolean scalar with no pointer preconditions.
         AmpHoursCharged::new(Charge::from_amp_hours(unsafe {
             crate::ffi::mc_get_amp_hours_charged(reset.resets())
         }))
@@ -631,6 +670,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn watt_hours_discharged_with(&self, reset: EnergyCounterReset) -> WattHoursDischarged {
+        // SAFETY: `mc_get_watt_hours` takes a boolean scalar with no pointer preconditions.
         WattHoursDischarged::new(Energy::from_watt_hours(unsafe {
             crate::ffi::mc_get_watt_hours(reset.resets())
         }))
@@ -641,6 +681,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn watt_hours_charged_with(&self, reset: EnergyCounterReset) -> WattHoursCharged {
+        // SAFETY: `mc_get_watt_hours_charged` takes a boolean scalar with no pointer preconditions.
         WattHoursCharged::new(Energy::from_watt_hours(unsafe {
             crate::ffi::mc_get_watt_hours_charged(reset.resets())
         }))
@@ -652,6 +693,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
 
     fn battery_level_snapshot(&self) -> BatteryLevelSnapshot {
         let mut watt_hours_remaining = 0.0;
+        // SAFETY: `&raw mut watt_hours_remaining` points to a valid, aligned writable `f32`.
         let level = unsafe { crate::ffi::mc_get_battery_level(&raw mut watt_hours_remaining) };
         BatteryLevelSnapshot::new(
             BatteryLevel::from_fraction(level),
@@ -664,11 +706,14 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
         // `third_party/vesc_pkg_lib/vesc_c_if.h:84-112` (the function slot is
         // `:434`). Keep the raw integer conversion private to this boundary so
         // unknown firmware values cannot leak into the public SDK API.
+        // SAFETY: `mc_get_fault` takes no pointers and returns a firmware fault code scalar.
         FirmwareFault::from_raw_code(unsafe { crate::ffi::mc_get_fault() }.0)
     }
 
     fn firmware_fault_description(&self) -> Option<&str> {
+        // SAFETY: `mc_get_fault` takes no pointers and returns a firmware fault code scalar.
         let fault = unsafe { crate::ffi::mc_get_fault() };
+        // SAFETY: `mc_fault_to_string` takes a scalar fault code and returns null or a static C string.
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
         // SAFETY: Firmware `mc_fault_to_string` returns null or a static
         // NUL-terminated C string literal from firmware flash.
@@ -677,6 +722,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
 
     fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
         let fault = vescpkg_rs_sys::FaultCode(i32::from(code.wire_code()));
+        // SAFETY: `mc_fault_to_string` takes a scalar fault code and returns null or a static C string.
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
         // SAFETY: Firmware `mc_fault_to_string` returns null or a static
         // NUL-terminated C string literal from firmware flash.
@@ -684,24 +730,28 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn input_voltage(&self) -> InputVoltage {
+        // SAFETY: `mc_get_input_voltage_filtered` takes no pointers and reads scalar telemetry.
         InputVoltage::new(Voltage::from_volts(unsafe {
             crate::ffi::mc_get_input_voltage_filtered()
         }))
     }
 
     fn tachometer(&self, reset: bool) -> TachometerSteps {
+        // SAFETY: `mc_get_tachometer_value` takes a boolean scalar with no pointer preconditions.
         TachometerSteps::new(crate::units::TachometerSteps::from_steps(unsafe {
             crate::ffi::mc_get_tachometer_value(reset)
         }))
     }
 
     fn absolute_tachometer(&self, reset: bool) -> AbsoluteTachometerSteps {
+        // SAFETY: `mc_get_tachometer_abs_value` takes a boolean scalar with no pointer preconditions.
         AbsoluteTachometerSteps::new(crate::units::TachometerSteps::from_steps(unsafe {
             crate::ffi::mc_get_tachometer_abs_value(reset)
         }))
     }
 
     fn sampling_frequency(&self) -> Frequency {
+        // SAFETY: `mc_get_sampling_frequency_now` takes no pointers and reads scalar telemetry.
         Frequency::from_hertz(unsafe { crate::ffi::mc_get_sampling_frequency_now() })
     }
 }
@@ -709,6 +759,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
 #[cfg(not(test))]
 impl MotorControlBindings for RealMotorControlBindings {
     fn dc_calibration_done(&self) -> bool {
+        // SAFETY: `mc_dccal_done` takes no pointers and reads a firmware status flag.
         unsafe { crate::ffi::mc_dccal_done() }
     }
 
@@ -716,88 +767,109 @@ impl MotorControlBindings for RealMotorControlBindings {
         &self,
         callback: PwmCallback,
     ) -> Result<PwmCallbackLease, PwmCallbackError> {
+        // SAFETY: the caller upholds the PWM callback lifetime and ISR-context contract.
         unsafe { PwmCallbackLease::register(callback) }
     }
 
     fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError> {
+        // SAFETY: `mc_get_motor_thread` takes no pointers and returns a motor thread index scalar.
         MotorSelection::try_from(unsafe { crate::ffi::mc_get_motor_thread() })
     }
 
     fn select_motor(&self, motor: MotorSelection) {
+        // SAFETY: `motor.index()` is a validated firmware motor-thread index scalar.
         unsafe { crate::ffi::mc_select_motor_thread(motor.index()) };
     }
 
     fn timeout_reset(&self) {
+        // SAFETY: `timeout_reset` takes no pointers and refreshes firmware's command timeout.
         unsafe { crate::ffi::timeout_reset() };
     }
 
     fn set_current_off_delay(&self, delay: CurrentOffDelay) {
+        // SAFETY: `mc_set_current_off_delay` takes a scalar duration with no pointer preconditions.
         unsafe { crate::ffi::mc_set_current_off_delay(delay.duration().as_seconds()) };
     }
 
     fn set_current(&self, current: MotorCurrent) {
+        // SAFETY: `mc_set_current` takes a scalar current with no pointer preconditions.
         unsafe { crate::ffi::mc_set_current(current.current().as_amps()) };
     }
 
     fn set_current_relative(&self, current: CurrentRelative) {
+        // SAFETY: `mc_set_current_rel` takes a bounded scalar ratio with no pointer preconditions.
         unsafe { crate::ffi::mc_set_current_rel(current.ratio().as_ratio()) };
     }
 
     fn set_brake_current_relative(&self, current: BrakeCurrentRelative) {
+        // SAFETY: `mc_set_brake_current_rel` takes a bounded scalar ratio with no pointer preconditions.
         unsafe { crate::ffi::mc_set_brake_current_rel(current.ratio().as_ratio()) };
     }
 
     fn set_pid_speed(&self, speed: ElectricalSpeed) {
+        // SAFETY: `mc_set_pid_speed` takes a scalar electrical RPM with no pointer preconditions.
         unsafe { crate::ffi::mc_set_pid_speed(speed.rpm().as_revolutions_per_minute()) };
     }
 
     fn set_pid_position(&self, position: PidPosition) {
+        // SAFETY: `mc_set_pid_pos` takes a scalar angle with no pointer preconditions.
         unsafe { crate::ffi::mc_set_pid_pos(position.angle().as_degrees()) };
     }
 
     fn set_duty_cycle(&self, duty: DutyCycle) {
+        // SAFETY: `mc_set_duty` takes a bounded scalar ratio with no pointer preconditions.
         unsafe { crate::ffi::mc_set_duty(duty.ratio().as_ratio()) };
     }
 
     fn set_duty_cycle_without_ramping(&self, duty: DutyCycle) {
+        // SAFETY: `mc_set_duty_noramp` takes a bounded scalar ratio with no pointer preconditions.
         unsafe { crate::ffi::mc_set_duty_noramp(duty.ratio().as_ratio()) };
     }
 
     fn set_brake_current(&self, current: BrakeCurrent) {
+        // SAFETY: `mc_set_brake_current` takes a scalar current with no pointer preconditions.
         unsafe { crate::ffi::mc_set_brake_current(current.current().as_amps()) };
     }
 
     fn set_handbrake(&self, current: HandbrakeCurrent) {
+        // SAFETY: `mc_set_handbrake` takes a scalar current with no pointer preconditions.
         unsafe { crate::ffi::mc_set_handbrake(current.current().as_amps()) };
     }
 
     fn set_handbrake_relative(&self, current: HandbrakeRelative) {
+        // SAFETY: `mc_set_handbrake_rel` takes a bounded scalar ratio with no pointer preconditions.
         unsafe { crate::ffi::mc_set_handbrake_rel(current.ratio().as_ratio()) };
     }
 
     fn reset_statistics(&self) {
+        // SAFETY: `mc_stat_reset` takes no pointers and resets firmware motor statistics.
         unsafe { crate::ffi::mc_stat_reset() };
     }
 
     fn update_pid_position_offset(&self, position: PidPosition, store: bool) {
+        // SAFETY: `mc_update_pid_pos_offset` takes scalar angle and persistence flags.
         unsafe { crate::ffi::mc_update_pid_pos_offset(position.angle().as_degrees(), store) };
     }
 
     fn set_odometer(&self, odometer: OdometerMeters) {
+        // SAFETY: `mc_set_odometer` takes a scalar meter count with no pointer preconditions.
         unsafe { crate::ffi::mc_set_odometer(odometer.as_meters()) };
     }
 
     fn set_tachometer(&self, steps: TachometerSteps) -> TachometerSteps {
+        // SAFETY: `mc_set_tachometer_value` takes a scalar step count with no pointer preconditions.
         TachometerSteps::new(crate::units::TachometerSteps::from_steps(unsafe {
             crate::ffi::mc_set_tachometer_value(steps.steps().as_steps())
         }))
     }
 
     fn release_motor(&self) {
+        // SAFETY: `mc_release_motor` takes no pointers and releases the firmware motor output.
         unsafe { crate::ffi::mc_release_motor() };
     }
 
     fn wait_for_motor_release(&self, timeout: VescSeconds) -> bool {
+        // SAFETY: `mc_wait_for_motor_release` takes a scalar timeout with no pointer preconditions.
         unsafe { crate::ffi::mc_wait_for_motor_release(timeout.as_seconds()) }
     }
 }
@@ -1011,7 +1083,10 @@ pub trait MotorOutput: private::MotorOutput {
     /// Release the motor output.
     fn release_motor(&self);
     /// Wait up to `timeout` for the motor output to be released.
-    fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome;
+    fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError>;
 }
 
 /// High-level motor-control API built on a binding implementation.
@@ -1103,246 +1178,295 @@ mod tests {
 #[cfg(not(test))]
 impl<B: MotorTelemetryBindings> MotorTelemetryApi<B> {
     /// Construct a new motor telemetry API wrapper.
+    #[must_use]
     pub fn new(bindings: B) -> Self {
         Self { bindings }
     }
 
     /// Return the current motor electrical RPM.
+    #[must_use]
     pub fn electrical_speed(&self) -> ElectricalSpeed {
         self.bindings.electrical_speed()
     }
 
     /// Return firmware-calculated vehicle speed.
+    #[must_use]
     pub fn vehicle_speed(&self) -> VehicleSpeed {
         self.bindings.vehicle_speed()
     }
 
     /// Return filtered total motor current.
+    #[must_use]
     pub fn motor_current(&self) -> TotalMotorCurrent {
         self.bindings.motor_current()
     }
 
     /// Return instantaneous total motor current.
+    #[must_use]
     pub fn motor_current_unfiltered(&self) -> TotalMotorCurrent {
         self.bindings.motor_current_unfiltered()
     }
 
     /// Return filtered motor current with the configured motor direction applied.
+    #[must_use]
     pub fn directional_motor_current(&self) -> DirectionalMotorCurrent {
         self.bindings.directional_motor_current()
     }
 
     /// Return instantaneous total motor current with motor direction applied.
+    #[must_use]
     pub fn directional_motor_current_unfiltered(&self) -> DirectionalMotorCurrent {
         self.bindings.directional_motor_current_unfiltered()
     }
 
     /// Return the configured positive motor-current limit.
+    #[must_use]
     pub fn drive_current_limit(&self) -> MotorCurrentLimit {
         self.bindings.drive_current_limit()
     }
 
     /// Return the configured braking-current magnitude.
+    #[must_use]
     pub fn brake_current_limit(&self) -> MotorCurrentLimit {
         self.bindings.brake_current_limit()
     }
 
     /// Return the configured MOSFET temperature limit-start threshold.
+    #[must_use]
     pub fn mosfet_temperature_limit_start(&self) -> TemperatureLimitStart {
         self.bindings.mosfet_temperature_limit_start()
     }
 
     /// Return the configured motor temperature limit-start threshold.
+    #[must_use]
     pub fn motor_temperature_limit_start(&self) -> TemperatureLimitStart {
         self.bindings.motor_temperature_limit_start()
     }
 
     /// Return the configured maximum duty-cycle limit.
+    #[must_use]
     pub fn duty_cycle_limit(&self) -> DutyCycleLimit {
         self.bindings.duty_cycle_limit()
     }
 
     /// Return the configured battery cell count, when available.
+    #[must_use]
     pub fn battery_cell_count(&self) -> Option<BatteryCellCount> {
         self.bindings.battery_cell_count()
     }
 
     /// Return filtered input/battery current.
+    #[must_use]
     pub fn battery_current(&self) -> InputCurrent {
         self.bindings.battery_current()
     }
 
     /// Return instantaneous input/battery current.
+    #[must_use]
     pub fn battery_current_unfiltered(&self) -> InputCurrent {
         self.bindings.battery_current_unfiltered()
     }
 
     /// Return average motor power statistics.
+    #[must_use]
     pub fn average_power(&self) -> AveragePower {
         self.bindings.average_power()
     }
 
     /// Return peak motor power statistics.
+    #[must_use]
     pub fn peak_power(&self) -> PeakPower {
         self.bindings.peak_power()
     }
 
     /// Return average vehicle speed statistics.
+    #[must_use]
     pub fn average_speed(&self) -> AverageVehicleSpeed {
         self.bindings.average_speed()
     }
 
     /// Return peak vehicle speed statistics.
+    #[must_use]
     pub fn peak_speed(&self) -> PeakVehicleSpeed {
         self.bindings.peak_speed()
     }
 
     /// Return average motor current statistics.
+    #[must_use]
     pub fn average_motor_current(&self) -> AverageMotorCurrent {
         self.bindings.average_motor_current()
     }
 
     /// Return peak motor current statistics.
+    #[must_use]
     pub fn peak_motor_current(&self) -> PeakMotorCurrent {
         self.bindings.peak_motor_current()
     }
 
     /// Return average MOSFET temperature statistics.
+    #[must_use]
     pub fn average_mosfet_temperature(&self) -> AverageMosfetTemperature {
         self.bindings.average_mosfet_temperature()
     }
 
     /// Return peak MOSFET temperature statistics.
+    #[must_use]
     pub fn peak_mosfet_temperature(&self) -> PeakMosfetTemperature {
         self.bindings.peak_mosfet_temperature()
     }
 
     /// Return average motor temperature statistics.
+    #[must_use]
     pub fn average_motor_temperature(&self) -> AverageMotorTemperature {
         self.bindings.average_motor_temperature()
     }
 
     /// Return peak motor temperature statistics.
+    #[must_use]
     pub fn peak_motor_temperature(&self) -> PeakMotorTemperature {
         self.bindings.peak_motor_temperature()
     }
 
     /// Return elapsed motor-statistics count time.
+    #[must_use]
     pub fn statistics_count_time(&self) -> MotorStatisticDuration {
         self.bindings.statistics_count_time()
     }
 
     /// Return the current signed duty cycle.
+    #[must_use]
     pub fn duty_cycle(&self) -> DutyCycle {
         self.bindings.duty_cycle()
     }
 
     /// Return optional FOC d-axis Id current.
+    #[must_use]
     pub fn d_axis_current(&self) -> Option<DCurrent> {
         self.bindings.d_axis_current()
     }
 
     /// Return optional FOC q-axis current.
+    #[must_use]
     pub fn q_axis_current(&self) -> Option<QCurrent> {
         self.bindings.q_axis_current()
     }
 
     /// Return optional FOC d-axis voltage.
+    #[must_use]
     pub fn d_axis_voltage(&self) -> Option<DVoltage> {
         self.bindings.d_axis_voltage()
     }
 
     /// Return optional FOC q-axis voltage.
+    #[must_use]
     pub fn q_axis_voltage(&self) -> Option<QVoltage> {
         self.bindings.q_axis_voltage()
     }
 
     /// Return the absolute distance travelled by the motor/vehicle.
+    #[must_use]
     pub fn trip_distance(&self) -> TripDistance {
         self.bindings.trip_distance()
     }
 
     /// Return signed distance travelled by the motor/vehicle.
+    #[must_use]
     pub fn signed_trip_distance(&self) -> SignedTripDistance {
         self.bindings.signed_trip_distance()
     }
 
     /// Return the firmware PID-position setpoint.
+    #[must_use]
     pub fn pid_position_setpoint(&self) -> PidPosition {
         self.bindings.pid_position_setpoint()
     }
 
     /// Return the current firmware PID position.
+    #[must_use]
     pub fn pid_position(&self) -> PidPosition {
         self.bindings.pid_position()
     }
 
     /// Return the filtered MOSFET/FET temperature.
+    #[must_use]
     pub fn mosfet_temperature(&self) -> MosfetTemperature {
         self.bindings.mosfet_temperature()
     }
 
     /// Return the filtered motor temperature.
+    #[must_use]
     pub fn motor_temperature(&self) -> MotorTemperature {
         self.bindings.motor_temperature()
     }
 
     /// Return the stored odometer distance.
+    #[must_use]
     pub fn odometer(&self) -> OdometerMeters {
         self.bindings.odometer()
     }
 
     /// Return discharged amp-hours.
+    #[must_use]
     pub fn amp_hours_discharged(&self) -> AmpHoursDischarged {
         self.bindings.amp_hours_discharged()
     }
 
     /// Return discharged amp-hours with an explicit preserve/reset policy.
+    #[must_use]
     pub fn amp_hours_discharged_with(&self, reset: EnergyCounterReset) -> AmpHoursDischarged {
         self.bindings.amp_hours_discharged_with(reset)
     }
 
     /// Return charged amp-hours.
+    #[must_use]
     pub fn amp_hours_charged(&self) -> AmpHoursCharged {
         self.bindings.amp_hours_charged()
     }
 
     /// Return charged amp-hours with an explicit preserve/reset policy.
+    #[must_use]
     pub fn amp_hours_charged_with(&self, reset: EnergyCounterReset) -> AmpHoursCharged {
         self.bindings.amp_hours_charged_with(reset)
     }
 
     /// Return discharged watt-hours.
+    #[must_use]
     pub fn watt_hours_discharged(&self) -> WattHoursDischarged {
         self.bindings.watt_hours_discharged()
     }
 
     /// Return discharged watt-hours with an explicit preserve/reset policy.
+    #[must_use]
     pub fn watt_hours_discharged_with(&self, reset: EnergyCounterReset) -> WattHoursDischarged {
         self.bindings.watt_hours_discharged_with(reset)
     }
 
     /// Return charged watt-hours.
+    #[must_use]
     pub fn watt_hours_charged(&self) -> WattHoursCharged {
         self.bindings.watt_hours_charged()
     }
 
     /// Return charged watt-hours with an explicit preserve/reset policy.
+    #[must_use]
     pub fn watt_hours_charged_with(&self, reset: EnergyCounterReset) -> WattHoursCharged {
         self.bindings.watt_hours_charged_with(reset)
     }
 
     /// Return estimated battery level.
+    #[must_use]
     pub fn battery_level(&self) -> BatteryLevel {
         self.bindings.battery_level()
     }
 
     /// Return the battery level and firmware-estimated remaining energy.
+    #[must_use]
     pub fn battery_level_snapshot(&self) -> BatteryLevelSnapshot {
         self.bindings.battery_level_snapshot()
     }
 
     /// Return the active firmware motor fault code.
+    #[must_use]
     pub fn firmware_fault(&self) -> FirmwareFault {
         self.bindings.firmware_fault()
     }
@@ -1350,31 +1474,37 @@ impl<B: MotorTelemetryBindings> MotorTelemetryApi<B> {
     /// Borrow the firmware-provided fault description for this telemetry handle.
     ///
     /// The string is owned by firmware and must not outlive the telemetry borrow.
+    #[must_use]
     pub fn firmware_fault_description(&self) -> Option<&str> {
         self.bindings.firmware_fault_description()
     }
 
     /// Borrow the firmware-provided description for one encoded fault code.
+    #[must_use]
     pub fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
         self.bindings.firmware_fault_description_for(code)
     }
 
     /// Return the filtered controller input voltage.
+    #[must_use]
     pub fn input_voltage(&self) -> InputVoltage {
         self.bindings.input_voltage()
     }
 
     /// Return the relative motor tachometer with an explicit read/reset policy.
+    #[must_use]
     pub fn tachometer(&self, reset: TachometerReset) -> TachometerSteps {
         self.bindings.tachometer(reset.resets())
     }
 
     /// Return the absolute motor tachometer with an explicit read/reset policy.
+    #[must_use]
     pub fn absolute_tachometer(&self, reset: TachometerReset) -> AbsoluteTachometerSteps {
         self.bindings.absolute_tachometer(reset.resets())
     }
 
     /// Return the current motor-control sampling frequency.
+    #[must_use]
     pub fn sampling_frequency(&self) -> Frequency {
         self.bindings.sampling_frequency()
     }
@@ -1623,6 +1753,7 @@ impl<B: MotorControlBindings> MotorControlApi<B> {
         &self,
         callback: PwmCallback,
     ) -> Result<PwmCallbackLease, PwmCallbackError> {
+        // SAFETY: the caller upholds the PWM callback lifetime and ISR-context contract.
         unsafe { self.bindings.register_pwm_callback(callback) }
     }
 
@@ -1747,8 +1878,14 @@ impl<B: MotorControlBindings> MotorControlApi<B> {
     }
 
     /// Wait until the motor output has been released.
-    pub fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome {
-        motor_release_outcome(self.bindings.wait_for_motor_release(timeout))
+    pub fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        ensure_finite(timeout.as_seconds())?;
+        Ok(motor_release_outcome(
+            self.bindings.wait_for_motor_release(timeout),
+        ))
     }
 }
 
@@ -1765,6 +1902,7 @@ impl<B: MotorControlBindings> MotorOutput for MotorControlApi<B> {
         &self,
         callback: PwmCallback,
     ) -> Result<PwmCallbackLease, PwmCallbackError> {
+        // SAFETY: the caller upholds the PWM callback lifetime and ISR-context contract.
         unsafe { MotorControlApi::register_pwm_callback(self, callback) }
     }
 
@@ -1848,7 +1986,10 @@ impl<B: MotorControlBindings> MotorOutput for MotorControlApi<B> {
         MotorControlApi::release_motor(self);
     }
 
-    fn wait_for_motor_release(&self, timeout: VescSeconds) -> MotorReleaseOutcome {
+    fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
         MotorControlApi::wait_for_motor_release(self, timeout)
     }
 }

@@ -76,7 +76,16 @@ struct FilterAlpha(f32);
 impl FilterAlpha {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn from_time_constant(time_constant: VescSeconds, frequency: SampleRate) -> Self {
-        let omega = (1.0 / (time_constant.as_seconds() * frequency.as_hertz())).min(0.5);
+        let tc = time_constant.as_seconds();
+        let hz = frequency.as_hertz();
+        if !tc.is_finite() || tc <= 0.0 || !hz.is_finite() || hz <= 0.0 {
+            return Self(0.0);
+        }
+        let product = tc * hz;
+        if !product.is_finite() || product <= 0.0 {
+            return Self(0.0);
+        }
+        let omega = (1.0 / product).min(0.5);
         Self(omega - 0.5 * omega * omega)
     }
 
@@ -219,6 +228,10 @@ impl SmoothSetpoint {
         multiplier: SmoothSetpointMultiplier,
         elapsed: VescSeconds,
     ) {
+        let seconds = elapsed.as_seconds();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return;
+        }
         if self.is_winddown {
             self.is_winddown = false;
             self.filtered_target = self.value;
@@ -595,5 +608,49 @@ mod tests {
             AngleDegrees::from_degrees(0.0),
             AngleDegrees::from_degrees(-0.0)
         ));
+    }
+
+    #[test]
+    fn filter_alpha_guards_non_positive_and_non_finite_time_constants_and_rates() {
+        for tc in [0.0, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                FilterAlpha::from_time_constant(
+                    VescSeconds::from_seconds(tc),
+                    SampleRate::from_hertz(500.0)
+                ),
+                FilterAlpha(0.0),
+            );
+        }
+        for rate in [0.0, -500.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                FilterAlpha::from_time_constant(
+                    VescSeconds::from_seconds(0.2),
+                    SampleRate::from_hertz(rate)
+                ),
+                FilterAlpha(0.0),
+            );
+        }
+    }
+
+    #[test]
+    fn smooth_setpoint_update_ignores_non_positive_and_non_finite_elapsed() {
+        let mut setpoint = configured();
+        setpoint.update(
+            AngleDegrees::from_degrees(10.0),
+            SmoothSetpointDirection::Forward,
+            SmoothSetpointMultiplier::ONE,
+            VescSeconds::from_seconds(0.002),
+        );
+        let snapshot = setpoint;
+
+        for bad_elapsed in [0.0, -0.002, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            setpoint.update(
+                AngleDegrees::from_degrees(10.0),
+                SmoothSetpointDirection::Forward,
+                SmoothSetpointMultiplier::ONE,
+                VescSeconds::from_seconds(bad_elapsed),
+            );
+            assert_eq!(setpoint, snapshot);
+        }
     }
 }

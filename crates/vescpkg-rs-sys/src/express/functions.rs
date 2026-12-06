@@ -4,13 +4,13 @@ use core::ffi::{c_char, c_void};
 
 /// Express system tick value (`systime_t`).
 pub type Systime = u32;
-/// Express LispBM context identifier (`lbm_cid`).
+/// Express `LispBM` context identifier (`lbm_cid`).
 pub type LbmCid = u32;
-/// Express LispBM value (`lbm_value`).
+/// Express `LispBM` value (`lbm_value`).
 pub type LbmValue = u32;
-/// Express LispBM unsigned integer (`lbm_uint`).
+/// Express `LispBM` unsigned integer (`lbm_uint`).
 pub type LbmUint = u32;
-/// Express LispBM signed integer (`lbm_int`).
+/// Express `LispBM` signed integer (`lbm_int`).
 pub type LbmInt = i32;
 /// Firmware-owned thread handle (`lib_thread`).
 pub type LibThread = *mut c_void;
@@ -41,7 +41,7 @@ pub type TimerSleep = unsafe extern "C" fn(f32);
 pub type Malloc = unsafe extern "C" fn(usize) -> *mut c_void;
 /// `free` function-pointer ABI.
 pub type Free = unsafe extern "C" fn(*mut c_void);
-/// LispBM extension handler ABI accepted by `lbm_add_extension`.
+/// `LispBM` extension handler ABI accepted by `lbm_add_extension`.
 pub type ExtensionHandler = unsafe extern "C" fn(*mut LbmValue, LbmValue) -> LbmValue;
 /// `lbm_add_extension` function-pointer ABI.
 pub type AddExtension = unsafe extern "C" fn(*mut c_char, ExtensionHandler) -> bool;

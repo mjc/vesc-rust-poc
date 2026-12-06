@@ -109,6 +109,16 @@ impl From<InvalidWireCommand> for u8 {
     }
 }
 
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for InvalidWireCommand {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "invalid wire command: {}", self.0)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for InvalidWireCommand {}
+
 /// Command codes understood by the shared loopback wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireCommand {

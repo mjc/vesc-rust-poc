@@ -80,14 +80,20 @@ impl MotorCurrent {
 }
 
 /// Board-angle error to motor-current gain.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AngleCurrentGain {
     amps_per_degree: f32,
     scale: PidScale,
 }
 
+impl Default for AngleCurrentGain {
+    fn default() -> Self {
+        Self::new(0.0)
+    }
+}
+
 impl AngleCurrentGain {
-    /// Create a gain in amps per degree.
+    /// Create a gain in amps per degree with unity scale.
     #[must_use]
     pub const fn new(amps_per_degree: f32) -> Self {
         Self {
@@ -96,16 +102,31 @@ impl AngleCurrentGain {
         }
     }
 
-    /// Apply a dimensionless control-gain scale.
+    /// Multiply the current dimensionless scale by `scale`.
     #[must_use]
     pub const fn scaled_by(self, scale: PidScale) -> Self {
-        Self { scale, ..self }
+        Self {
+            scale: self.scale.scaled_by(scale),
+            ..self
+        }
     }
 
-    /// Return the gain in amps per degree.
+    /// Return the unscaled base gain in amps per degree.
     #[must_use]
-    pub const fn as_amps_per_degree(self) -> f32 {
+    pub const fn base_amps_per_degree(self) -> f32 {
         self.amps_per_degree
+    }
+
+    /// Return the effective gain in amps per degree after applying `scale`.
+    #[must_use]
+    pub const fn effective_amps_per_degree(self) -> f32 {
+        self.amps_per_degree * self.scale.value()
+    }
+
+    /// Return the accumulated dimensionless control-gain scale.
+    #[must_use]
+    pub const fn scale(self) -> PidScale {
+        self.scale
     }
 }
 
@@ -116,7 +137,7 @@ impl Mul<AngleCurrentGain> for AngleDegrees {
         // C map: Float Out Boy multiplies degree error by `kp` and side scale at
         // `third_party/float-out-boy/src/pid.c:40-70`.
         MotorCurrent::new(Current::from_amps(
-            self.as_degrees() * rhs.amps_per_degree * rhs.scale.value(),
+            (self.as_degrees() * rhs.amps_per_degree) * rhs.scale.value(),
         ))
     }
 }
@@ -196,8 +217,8 @@ impl Mul<IntegralCurrentGain> for AngleDegrees {
 
 #[cfg(test)]
 mod tests {
-    use super::{MotorCurrent, PidScale, RateCurrentGain};
-    use crate::Current;
+    use super::{AngleCurrentGain, MotorCurrent, PidScale, RateCurrentGain};
+    use crate::{AngleDegrees, Current};
 
     #[test]
     fn typed_control_arithmetic_preserves_domain_values() {
@@ -217,6 +238,45 @@ mod tests {
                 .current()
                 .as_amps(),
             2.0
+        );
+    }
+
+    #[test]
+    fn angle_current_gain_default_uses_unity_scale() {
+        assert_eq!(AngleCurrentGain::default(), AngleCurrentGain::new(0.0));
+        assert_eq!(AngleCurrentGain::default().scale(), PidScale::new(1.0));
+        assert_eq!(AngleCurrentGain::default().base_amps_per_degree(), 0.0);
+        assert_eq!(AngleCurrentGain::default().effective_amps_per_degree(), 0.0);
+    }
+
+    #[test]
+    fn angle_current_gain_chains_scales_and_separates_base_from_effective() {
+        let gain = AngleCurrentGain::new(10.0)
+            .scaled_by(PidScale::new(0.5))
+            .scaled_by(PidScale::new(0.25));
+
+        assert_eq!(gain.base_amps_per_degree(), 10.0);
+        assert_eq!(gain.scale(), PidScale::new(0.125));
+        assert_eq!(gain.effective_amps_per_degree(), 1.25);
+
+        let error = AngleDegrees::from_degrees(2.0);
+        assert_eq!((error * gain).current().as_amps(), 2.5);
+    }
+
+    #[test]
+    fn angle_current_gain_preserves_left_to_right_multiplication_order() {
+        let deg = 0.3_f32;
+        let kp = 0.7_f32;
+        let scale = 0.1_f32;
+        let gain = AngleCurrentGain::new(kp).scaled_by(PidScale::new(scale));
+        let expected = (deg * kp) * scale;
+
+        assert_eq!(
+            (AngleDegrees::from_degrees(deg) * gain)
+                .current()
+                .as_amps()
+                .to_bits(),
+            expected.to_bits(),
         );
     }
 }

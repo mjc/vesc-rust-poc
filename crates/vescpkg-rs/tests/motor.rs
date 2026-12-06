@@ -317,7 +317,7 @@ fn motor_exposes_typed_handbrake_commands() {
         firmware
             .motor()
             .wait_for_motor_release(VescSeconds::from_seconds(0.1)),
-        MotorReleaseOutcome::Released
+        Ok(MotorReleaseOutcome::Released)
     );
     firmware.motor().reset_statistics();
     firmware.motor().update_pid_position_offset(
@@ -449,6 +449,18 @@ fn motor_control_rejects_non_finite_commands_before_ffi() {
         motor.set_pid_position(PidPosition::new(AngleDegrees::from_degrees(f32::NAN))),
         Err(vescpkg_rs::MotorCommandError::NonFinite)
     );
+    assert_eq!(
+        motor.wait_for_motor_release(VescSeconds::from_seconds(f32::NAN)),
+        Err(vescpkg_rs::MotorCommandError::NonFinite)
+    );
+    assert_eq!(
+        motor.wait_for_motor_release(VescSeconds::from_seconds(f32::INFINITY)),
+        Err(vescpkg_rs::MotorCommandError::NonFinite)
+    );
+    assert_eq!(
+        motor.wait_for_motor_release(VescSeconds::from_seconds(f32::NEG_INFINITY)),
+        Err(vescpkg_rs::MotorCommandError::NonFinite)
+    );
 
     assert_eq!(firmware.current_command_count(), 0);
     assert_eq!(firmware.current_off_delay_count(), 0);
@@ -562,4 +574,73 @@ fn field_weakening_override_is_explicitly_unsafe_and_firmware_7_optional() {
         unsafe { advanced.set_field_weakening_override(Current::from_amps(4.25)) },
         Err(vescpkg_rs::AdvancedFocError::Unavailable)
     );
+}
+
+#[test]
+fn advanced_foc_rejects_non_finite_commands_before_ffi() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    firmware.set_open_loop_foc_available(false);
+    firmware.set_field_weakening_override_available(false);
+    let advanced = firmware.advanced_foc();
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_current(
+                    OpenLoopCurrent::new(Current::from_amps(bad)),
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(100.0)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_current(
+                    OpenLoopCurrent::new(Current::from_amps(1.0)),
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(bad)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_phase(
+                    OpenLoopCurrent::new(Current::from_amps(bad)),
+                    OpenLoopPhase::new(AngleDegrees::from_degrees(30.0)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_phase(
+                    OpenLoopCurrent::new(Current::from_amps(1.0)),
+                    OpenLoopPhase::new(AngleDegrees::from_degrees(bad)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_duty(
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
+                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(bad)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe {
+                advanced.set_open_loop_duty_phase(
+                    DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
+                    OpenLoopPhase::new(AngleDegrees::from_degrees(bad)),
+                )
+            },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+        assert_eq!(
+            unsafe { advanced.set_field_weakening_override(Current::from_amps(bad)) },
+            Err(vescpkg_rs::AdvancedFocError::NonFinite)
+        );
+    }
 }

@@ -26,7 +26,7 @@ impl LoopbackConfig {
     pub const fn new(probe: u32) -> Self {
         let [signature_0, signature_1, signature_2, signature_3] = LOOPBACK_CONFIG_SIGNATURE;
         let [probe_0, probe_1, probe_2, probe_3] = probe.to_ne_bytes();
-        Self(CustomConfigImage::new([
+        Self(CustomConfigImage::from_raw_bytes([
             signature_0,
             signature_1,
             signature_2,

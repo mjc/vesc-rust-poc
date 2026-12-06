@@ -199,6 +199,7 @@ pub enum DeferredPersistence<T> {
 
 impl<T> DeferredPersistence<T> {
     /// Request persistence, beginning now when allowed and otherwise retaining the latest value.
+    #[must_use]
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub fn request(&mut self, value: T, can_begin: bool) -> Option<T> {
         if let Self::Writing(pending) = self {
@@ -215,6 +216,7 @@ impl<T> DeferredPersistence<T> {
     }
 
     /// Begin a queued write when package policy permits it.
+    #[must_use]
     pub fn begin_pending(&mut self, can_begin: bool) -> Option<T> {
         if !can_begin {
             return None;
@@ -284,7 +286,9 @@ impl CustomEeprom {
         address: CustomEepromAddress,
     ) -> Option<EepromWord> {
         let mut word = 0_u32;
-        call_vesc_ffi!(read_eeprom_word(&raw mut word, address.get()))
+        // SAFETY: `&raw mut word` points to a valid, aligned writable `u32` for
+        // the duration of the firmware EEPROM read call.
+        unsafe { crate::ffi::read_eeprom_word(&raw mut word, address.get()) }
             .then(|| EepromWord::from_u32(word))
     }
 
@@ -309,7 +313,9 @@ impl CustomEeprom {
         word: EepromWord,
     ) -> Result<(), EepromError> {
         let mut word = word.to_u32();
-        call_vesc_ffi!(store_eeprom_word(&raw mut word, address.get()))
+        // SAFETY: `&raw mut word` points to a valid, aligned `u32` for the
+        // duration of the firmware EEPROM write call.
+        unsafe { crate::ffi::store_eeprom_word(&raw mut word, address.get()) }
             .then_some(())
             .ok_or(EepromError::FirmwareRejected)
     }
@@ -368,7 +374,11 @@ impl CustomEeprom {
                 let word = offset
                     .checked_address()
                     .and_then(|address| self.read(effects, address).ok_or(EepromError::Missing))?;
-                bytes.copy_from_slice(&word.to_ne_bytes()[..bytes.len()]);
+                let word_bytes = word.to_ne_bytes();
+                let source = word_bytes
+                    .get(..bytes.len())
+                    .ok_or(EepromError::AddressOverflow)?;
+                bytes.copy_from_slice(source);
                 Ok(())
             })
     }
@@ -393,6 +403,7 @@ impl CustomEeprom {
     }
 
     /// Read and validate a fixed-size image at offset zero, selecting `T::default()` on either failure class.
+    #[must_use]
     pub fn read_validated_or_default<T: Default, const N: usize>(
         self,
         effects: &crate::FirmwareEffects,
@@ -402,6 +413,7 @@ impl CustomEeprom {
     }
 
     /// Read and validate a fixed-size image at `start`, selecting `T::default()` on either failure class.
+    #[must_use]
     pub fn read_validated_at_or_default<T: Default, const N: usize>(
         self,
         effects: &crate::FirmwareEffects,

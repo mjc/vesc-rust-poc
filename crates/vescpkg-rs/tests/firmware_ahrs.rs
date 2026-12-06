@@ -145,5 +145,6 @@ fn package_stop_releases_imu_read_callback_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    unsafe { register_imu_read_callback::<Callback>() }.expect("stop released IMU callback");
+    let _reacquired =
+        unsafe { register_imu_read_callback::<Callback>() }.expect("stop released IMU callback");
 }

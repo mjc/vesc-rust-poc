@@ -228,7 +228,10 @@ pub enum SettingsError {
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(any(test, feature = "fmt"))]
             Self::Rejected { operation } => write!(formatter, "firmware rejected {operation}"),
+            #[cfg(not(any(test, feature = "fmt")))]
+            Self::Rejected { .. } => formatter.write_str("firmware rejected setting operation"),
             Self::InvalidValue => formatter.write_str("setting value is invalid"),
         }
     }
@@ -238,12 +241,19 @@ impl core::error::Error for SettingsError {}
 
 /// Checked settings capability backed by the live VESC configuration slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FirmwareSettings;
+pub struct FirmwareSettings {
+    _private: (),
+}
 
 impl FirmwareSettings {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+
     /// Read a floating-point setting from live firmware state.
     #[must_use]
     pub fn get_float(self, setting: FirmwareFloatSetting) -> f32 {
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar enum ID.
         unsafe { ffi::get_cfg_float(setting.raw()) }
     }
 
@@ -257,6 +267,7 @@ impl FirmwareSettings {
         if !value.is_finite() {
             return Err(SettingsError::InvalidValue);
         }
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar ID and `value` is finite.
         unsafe { ffi::set_cfg_float(setting.raw(), value) }
             .then_some(())
             .ok_or(SettingsError::Rejected {
@@ -1113,6 +1124,7 @@ impl FirmwareSettings {
     /// Read an integer setting from live firmware state.
     #[must_use]
     pub fn get_int(self, setting: FirmwareIntSetting) -> i32 {
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar enum ID.
         unsafe { ffi::get_cfg_int(setting.raw()) }
     }
 
@@ -1174,6 +1186,8 @@ impl FirmwareSettings {
         if !setting.accepts(value) {
             return Err(SettingsError::InvalidValue);
         }
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar ID and
+        // `value` passed `setting.accepts(value)`.
         unsafe { ffi::set_cfg_int(setting.raw(), value) }
             .then_some(())
             .ok_or(SettingsError::Rejected {
@@ -1274,6 +1288,7 @@ impl FirmwareSettings {
 
     /// Persist all accepted setting writes in firmware storage.
     pub fn store(self, _effects: &crate::FirmwareEffects) -> Result<(), SettingsError> {
+        // SAFETY: `store_cfg` takes no pointers and persists firmware config through `VESC_IF`.
         unsafe { ffi::store_cfg() }
             .then_some(())
             .ok_or(SettingsError::Rejected {
@@ -1310,7 +1325,7 @@ impl FirmwareCapabilities {
 
     /// Construct capabilities from one bounded table-presence snapshot.
     #[must_use]
-    pub const fn new(presence: VescIfPresence) -> Self {
+    pub(crate) const fn new(presence: VescIfPresence) -> Self {
         Self {
             inner: VescIfCapabilities::new(presence),
         }
@@ -1387,7 +1402,7 @@ impl FirmwareCapabilities {
 
     /// Construct a settings marker only when its observed getter exists.
     pub fn settings(self) -> Result<FirmwareSettings, AbiError> {
-        self.inner.settings().map(|_| FirmwareSettings)
+        self.inner.settings().map(|_| FirmwareSettings::new())
     }
 
     /// Construct a typed IMU handle only when every operation exposed by [`crate::Imu`] has a
@@ -1412,7 +1427,9 @@ impl FirmwareCapabilities {
 
     /// Require settings for a constructor that cannot operate without it.
     pub fn require_settings(self) -> Result<FirmwareSettings, AbiError> {
-        self.inner.require_settings().map(|_| FirmwareSettings)
+        self.inner
+            .require_settings()
+            .map(|_| FirmwareSettings::new())
     }
 }
 
@@ -1491,7 +1508,7 @@ mod tests {
 
     #[test]
     fn safe_capability_constructors_follow_observed_presence() {
-        let mut words = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut words = [0_u32; VescIfAbi::FIELD_COUNT];
         words[VescIfAbi::CAN_TRANSMIT_SID.slot_index()] = 1;
         words[VescIfAbi::READ_NVM.slot_index()] = 1;
         words[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
@@ -1503,7 +1520,7 @@ mod tests {
         assert!(capabilities.can_bus().is_ok());
         assert!(capabilities.nvm().is_ok());
         assert!(capabilities.inputs().is_ok());
-        let mut remote_only = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut remote_only = [0_u32; VescIfAbi::FIELD_COUNT];
         remote_only[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
         assert_eq!(
             FirmwareCapabilities::new(VescIfPresence::from_words(&remote_only))
@@ -1527,7 +1544,7 @@ mod tests {
             capabilities.settings().unwrap_err().capability(),
             "settings"
         );
-        let mut advanced_foc_words = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut advanced_foc_words = [0_u32; VescIfAbi::FIELD_COUNT];
         for slot in [
             VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
             VescIfAbi::FOC_SET_OPENLOOP_PHASE,

@@ -82,6 +82,8 @@ impl Stm32Pad {
     pub unsafe fn from_pin(pin: DigitalPin) -> Option<Self> {
         let mut gpio = ptr::null_mut();
         let mut st_pin = 0;
+        // SAFETY: `&raw mut gpio` and `&raw mut st_pin` are valid aligned output
+        // pointers for this call; the caller owns the resolved hardware resource.
         let resolved =
             unsafe { crate::ffi::io_get_st_pin(pin.raw(), &raw mut gpio, &raw mut st_pin) };
         resolved.then(|| NonNull::new(gpio).map(|gpio| Self { gpio, pin: st_pin }))?
@@ -93,6 +95,7 @@ impl Stm32Pad {
     ///
     /// `gpio` must be the correct live GPIO peripheral address for the target,
     /// `pin` must belong to that port, and the caller must exclusively own it.
+    #[must_use]
     pub unsafe fn from_raw_parts(gpio: *mut c_void, pin: u32) -> Option<Self> {
         NonNull::new(gpio).map(|gpio| Self { gpio, pin })
     }
@@ -111,6 +114,8 @@ impl Stm32Pad {
     /// must uphold the ownership and electrical-safety requirements of that
     /// mode.
     pub unsafe fn set_mode(self, mode: u32) {
+        // SAFETY: the caller guarantees `self.gpio`/`self.pin` is an exclusively
+        // owned live STM32 pad and `mode` is electrically valid for that port.
         unsafe { crate::ffi::set_pad_mode(self.gpio.as_ptr(), self.pin, mode) };
     }
 
@@ -121,6 +126,7 @@ impl Stm32Pad {
     /// The caller must own the pad and ensure that driving it high is safe for
     /// the attached hardware.
     pub unsafe fn set(self) {
+        // SAFETY: the caller guarantees exclusive pad ownership and hardware safety.
         unsafe { crate::ffi::set_pad(self.gpio.as_ptr(), self.pin) };
     }
 
@@ -131,6 +137,7 @@ impl Stm32Pad {
     /// The caller must own the pad and ensure that driving it low is safe for
     /// the attached hardware.
     pub unsafe fn clear(self) {
+        // SAFETY: the caller guarantees exclusive pad ownership and hardware safety.
         unsafe { crate::ffi::clear_pad(self.gpio.as_ptr(), self.pin) };
     }
 }

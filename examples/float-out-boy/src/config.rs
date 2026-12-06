@@ -150,7 +150,9 @@ impl FloatOutBoyConfigImage {
     // The generated default image confirms the bytes at 180, 181, and 184 as
     // the default-on LEDs/headlights and lifted-lights flags.
     pub(crate) const fn defaults() -> Self {
-        Self(CustomConfigImage::new(FLOAT_OUT_BOY_DEFAULT_CONFIG))
+        Self(CustomConfigImage::from_raw_bytes(
+            FLOAT_OUT_BOY_DEFAULT_CONFIG,
+        ))
     }
 
     pub(crate) fn default_hardware_led_mode() -> FloatOutBoyLedMode {
@@ -204,13 +206,11 @@ impl FloatOutBoyConfigImage {
     }
 
     pub(crate) fn copy_from_bytes(&mut self, bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
-        self.0.as_mut_bytes().copy_from_slice(bytes);
+        self.0.copy_from_raw_bytes(bytes);
     }
 
     pub(crate) fn reset_to_defaults_in_place(&mut self) {
-        self.0
-            .as_mut_bytes()
-            .copy_from_slice(&FLOAT_OUT_BOY_DEFAULT_CONFIG);
+        self.0.copy_from_raw_bytes(&FLOAT_OUT_BOY_DEFAULT_CONFIG);
     }
 
     pub(crate) fn has_valid_startup_signature_and_semantics(&self) -> bool {
@@ -218,8 +218,8 @@ impl FloatOutBoyConfigImage {
             && self.has_valid_semantics()
     }
 
-    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
-        self.0.as_mut_bytes()
+    pub(crate) fn write_payload_bytes(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        self.0.write_payload_bytes(offset, bytes)
     }
 
     pub(crate) fn led_configs(

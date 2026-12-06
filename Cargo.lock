@@ -198,6 +198,7 @@ dependencies = [
  "tokio",
  "uuid",
  "vesc-protocol",
+ "vescpkg-build-support",
 ]
 
 [[package]]

@@ -1059,7 +1059,10 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
         &[1],
     ));
     assert_f32_eq!(
-        state.balance_config_for_test().kp().as_amps_per_degree(),
+        state
+            .balance_config_for_test()
+            .kp()
+            .effective_amps_per_degree(),
         15.0
     );
     assert_eq!(
@@ -1170,7 +1173,7 @@ fn default_config_decodes_pid_scales_like_float_out_boy_settings() {
     // `kp2_brake` with scale 100 at
     // `third_party/float-out-boy/src/conf/settings.xml:199-222`.
     let balance = state.balance_config_for_test();
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 20.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
     assert_f32_eq!(balance.kp2_brake().value(), 1.0);
 }
@@ -1216,7 +1219,7 @@ fn default_scaled_config_fields_decode_to_semantic_values() {
     assert_f32_eq!(startup.startup_speed().as_degrees_per_second(), 30.0);
     assert_f32_eq!(config.low_voltage_pushback_angle().as_degrees(), 10.0);
     assert_f32_eq!(config.low_voltage_threshold().as_volts(), 3.0);
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 20.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.005);
     assert_f32_eq!(balance.kp_brake().value(), 1.0);
@@ -1316,7 +1319,7 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
     );
     assert_eq!(config.remote().max_move_speed(), vescpkg_rs::Speed::ZERO);
     assert_f32_eq!(config.remote().grace_period().as_seconds(), 1.5);
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 15.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 15.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.75);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.004);
     assert_f32_eq!(balance.kp_brake().value(), 0.8);
@@ -1629,7 +1632,11 @@ fn assert_interrupted_config_write_fails_safe(successful_writes: usize) {
     };
     assert_eq!(restarted.serialized_config, expected);
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         5.0
     );
 }
@@ -1677,7 +1684,7 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
             .serialized_config
             .balance()
             .kp()
-            .as_amps_per_degree(),
+            .effective_amps_per_degree(),
         15.0,
     );
 }
@@ -1704,18 +1711,20 @@ fn storing_led_config_defers_internal_renderer_replacement_to_the_aux_thread() {
 
 #[test]
 fn failed_internal_led_teardown_retains_runtime_for_retry() {
-    let _firmware = FirmwareTest::new();
+    let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
     bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
     state.apply_pending_internal_led_refresh();
 
-    assert!(!state.destroy_internal_leds_with(|_| false));
+    firmware.set_ws2812_fail_teardown(true);
+    assert!(!state.destroy_internal_leds());
     assert!(state.internal_leds.is_some());
     assert!(!state.internal_leds_operational());
 
-    assert!(state.destroy_internal_leds_with(|_| true));
+    firmware.set_ws2812_fail_teardown(false);
+    assert!(state.destroy_internal_leds());
     assert!(state.internal_leds.is_none());
 }
 

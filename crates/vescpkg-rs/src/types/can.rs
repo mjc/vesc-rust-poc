@@ -56,7 +56,14 @@ pub struct CanStandardIdError {
 
 impl core::fmt::Display for CanStandardIdError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "standard CAN ID {} exceeds 0x7ff", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "standard CAN ID {} exceeds 0x7ff", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("standard CAN ID exceeds 0x7ff")
+        }
     }
 }
 
@@ -107,7 +114,14 @@ pub struct CanExtendedIdError {
 
 impl core::fmt::Display for CanExtendedIdError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "extended CAN ID {} exceeds 0x1fff_ffff", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "extended CAN ID {} exceeds 0x1fff_ffff", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("extended CAN ID exceeds 0x1fff_ffff")
+        }
     }
 }
 
@@ -150,11 +164,18 @@ pub struct CanPayloadLenError {
 
 impl core::fmt::Display for CanPayloadLenError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "classic CAN payload length {} exceeds 8 bytes",
-            self.value
-        )
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(
+                f,
+                "classic CAN payload length {} exceeds 8 bytes",
+                self.value
+            )
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("classic CAN payload length exceeds 8 bytes")
+        }
     }
 }
 

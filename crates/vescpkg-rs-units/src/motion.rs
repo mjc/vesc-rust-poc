@@ -2,7 +2,7 @@
 
 use core::ops::{Div, Mul};
 
-use crate::time::{SystemTicks, VescSeconds, system_ticks_as_secs_f32};
+use crate::time::{SampleRate, SystemTicks, VescSeconds, system_ticks_as_secs_f32};
 use crate::{scalar_int_unit, scalar_unit};
 
 scalar_unit!(
@@ -10,6 +10,12 @@ scalar_unit!(
     from_revolutions_per_minute,
     as_revolutions_per_minute,
     "revolutions per minute"
+);
+scalar_unit!(
+    RpmPerSecond,
+    from_rpm_per_second,
+    as_rpm_per_second,
+    "revolutions per minute per second"
 );
 scalar_unit!(Distance, from_meters, as_meters, "meters");
 scalar_unit!(
@@ -154,5 +160,21 @@ impl Div<SystemTicks> for Distance {
 
     fn div(self, rhs: SystemTicks) -> Self::Output {
         Speed::from_meters_per_second(self.as_meters() / system_ticks_as_secs_f32(rhs))
+    }
+}
+
+impl Div<VescSeconds> for Rpm {
+    type Output = RpmPerSecond;
+
+    fn div(self, rhs: VescSeconds) -> Self::Output {
+        RpmPerSecond::from_rpm_per_second(self.as_revolutions_per_minute() / rhs.as_seconds())
+    }
+}
+
+impl Div<SampleRate> for RpmPerSecond {
+    type Output = Rpm;
+
+    fn div(self, rhs: SampleRate) -> Self::Output {
+        Rpm::from_revolutions_per_minute(self.as_rpm_per_second() / rhs.as_hertz())
     }
 }

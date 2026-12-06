@@ -54,8 +54,8 @@ pub(super) fn current_filter_frequency(configured: Frequency) -> Frequency {
 
 pub(in crate::package) fn snapshot_motor_config(
     telemetry: &impl MotorTelemetry,
+    settings: vescpkg_rs::FirmwareSettings,
 ) -> MotorConfigSnapshot {
-    let settings = vescpkg_rs::FirmwareSettings;
     MotorConfigSnapshot {
         duty_max_with_margin: telemetry
             .duty_cycle_limit()
@@ -133,8 +133,12 @@ pub(in crate::package) fn snapshot_motor_runtime(
     }
 }
 
-pub(super) fn refresh_config(state: &mut FloatOutBoyPackageState, telemetry: &impl MotorTelemetry) {
-    state.motor_config = snapshot_motor_config(telemetry);
+pub(super) fn refresh_config(
+    state: &mut FloatOutBoyPackageState,
+    telemetry: &impl MotorTelemetry,
+    settings: vescpkg_rs::FirmwareSettings,
+) {
+    state.motor_config = snapshot_motor_config(telemetry, settings);
 }
 
 pub(super) fn refresh(

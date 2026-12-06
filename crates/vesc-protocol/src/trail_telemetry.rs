@@ -1,9 +1,10 @@
 //! Shared `no_std` wire codecs for Trail Feel session info and interval-latched telemetry.
 
+use crate::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use crate::buffer::saturating_round_f32_to_i16;
 use crate::trail::{
-    FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND,
-    TrailConfigError, TrailConfigV1, TrailMode, crc32_ieee, read_array, read_f32_le, write_bytes,
+    FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TrailConfigV1,
+    TrailMode, read_array, read_f32_le, write_bytes,
 };
 
 /// Command ID for Float Out Boy data-recorder control and status requests.
@@ -42,14 +43,152 @@ impl From<DataRecorderProfile> for u8 {
     }
 }
 
+/// Error returned when decoding a [`DataRecorderProfile`] discriminant or acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataRecorderProfileError {
+    /// Acknowledgement frame length did not match the expected 5-byte shape.
+    InvalidLength {
+        /// Actual byte count received.
+        actual: usize,
+    },
+    /// Frame prefix did not match `[101, 41, 1, 5]`.
+    UnexpectedHeader,
+    /// Unknown [`DataRecorderProfile`] discriminant byte.
+    InvalidProfile(u8),
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for DataRecorderProfileError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLength { actual } => {
+                write!(
+                    f,
+                    "invalid data-recorder profile ack length: {actual} bytes"
+                )
+            }
+            Self::UnexpectedHeader => f.write_str("unexpected data-recorder profile ack header"),
+            Self::InvalidProfile(value) => write!(f, "invalid data-recorder profile: {value}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for DataRecorderProfileError {}
+
+/// Failure while decoding a Trail Feel session-info, telemetry, or sample payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailTelemetryError {
+    /// Byte slice length did not match the expected record size.
+    InvalidLength {
+        /// Actual byte count received.
+        actual: usize,
+    },
+    /// Fixed app-data frame header did not match the expected length, package ID, or command ID.
+    Frame(FixedAppDataRequestError),
+    /// Telemetry schema version is unsupported.
+    UnsupportedVersion(u16),
+    /// Unknown [`TrailMode`] discriminant.
+    InvalidMode(u8),
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for TrailTelemetryError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLength { actual } => {
+                write!(f, "invalid trail telemetry length: {actual} bytes")
+            }
+            Self::Frame(error) => write!(f, "invalid trail telemetry frame: {error}"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported trail telemetry schema version: {version}")
+            }
+            Self::InvalidMode(mode) => write!(f, "invalid trail mode: {mode}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for TrailTelemetryError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Frame(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Failure while decoding a `TrailTuning` data-recorder header response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailTuningHeaderError {
+    /// Byte slice length did not match [`TrailTuningHeaderV1::RESPONSE_BYTES`].
+    InvalidLength {
+        /// Actual byte count received.
+        actual: usize,
+    },
+    /// Package ID, command ID, or profile discriminator byte did not match `TrailTuning`.
+    UnexpectedHeader,
+    /// Recorder header schema version is unsupported.
+    UnsupportedVersion(u8),
+    /// Reported sample stride did not match [`TRAIL_TUNING_SAMPLE_BYTES`].
+    InvalidSampleSize {
+        /// Expected sample size in bytes.
+        expected: u8,
+        /// Sample size byte reported by firmware.
+        actual: u8,
+    },
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for TrailTuningHeaderError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLength { actual } => {
+                write!(f, "invalid TrailTuning header length: {actual} bytes")
+            }
+            Self::UnexpectedHeader => f.write_str("unexpected TrailTuning header tag or command"),
+            Self::UnsupportedVersion(version) => {
+                write!(
+                    f,
+                    "unsupported TrailTuning header schema version: {version}"
+                )
+            }
+            Self::InvalidSampleSize { expected, actual } => {
+                write!(
+                    f,
+                    "invalid TrailTuning sample size: expected {expected} bytes, got {actual}"
+                )
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for TrailTuningHeaderError {}
+
+fn read_telemetry_array<const N: usize>(
+    bytes: &[u8],
+    offset: usize,
+) -> Result<[u8; N], TrailTelemetryError> {
+    read_array::<N>(bytes, offset).ok_or(TrailTelemetryError::InvalidLength {
+        actual: bytes.len(),
+    })
+}
+
+fn read_telemetry_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailTelemetryError> {
+    read_f32_le(bytes, offset).ok_or(TrailTelemetryError::InvalidLength {
+        actual: bytes.len(),
+    })
+}
+
 impl TryFrom<u8> for DataRecorderProfile {
-    type Error = TrailConfigError;
+    type Error = DataRecorderProfileError;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::Compact),
             1 => Ok(Self::TrailTuning),
-            other => Err(TrailConfigError::InvalidMode(other)),
+            other => Err(DataRecorderProfileError::InvalidProfile(other)),
         }
     }
 }
@@ -145,18 +284,21 @@ macro_rules! trail_bitmask {
             }
         }
 
+        #[cfg(any(test, feature = "fmt"))]
         impl core::fmt::LowerHex for $name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 core::fmt::LowerHex::fmt(&self.0, f)
             }
         }
 
+        #[cfg(any(test, feature = "fmt"))]
         impl core::fmt::UpperHex for $name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 core::fmt::UpperHex::fmt(&self.0, f)
             }
         }
 
+        #[cfg(any(test, feature = "fmt"))]
         impl core::fmt::Display for $name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "0x{:08x}", self.0)
@@ -280,13 +422,16 @@ impl TrailSessionInfoV1 {
     #[must_use]
     pub fn from_config(config: &TrailConfigV1) -> Self {
         let encoded = config.encode();
-        let body_len = TrailConfigV1::BYTES.saturating_sub(4);
+        let config_crc32 = encoded
+            .last_chunk::<4>()
+            .copied()
+            .map_or(0, u32::from_le_bytes);
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             mode: config.mode,
             shadow_eval: config.shadow_eval,
             calibration_id: config.calibration_id,
-            config_crc32: encoded.get(..body_len).map_or(0, crc32_ieee),
+            config_crc32,
             wheel_radius_m: config.wheel_radius_m,
             mass_kg: config.mass_kg,
             torque_constant_nm_per_a: config.torque_constant_nm_per_a,
@@ -297,6 +442,7 @@ impl TrailSessionInfoV1 {
     }
 
     /// Encode `[101, 46, ...]` into `out`, returning bytes written (`38`).
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -340,41 +486,34 @@ impl TrailSessionInfoV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailConfigError`] when header, schema version, mode byte, or length fails.
-    pub fn decode_response(response: &[u8]) -> Result<Self, TrailConfigError> {
-        let raw: &[u8; Self::RESPONSE_BYTES] =
-            response
-                .try_into()
-                .map_err(|_| TrailConfigError::InvalidLength {
-                    actual: response.len(),
-                })?;
-        let pkg = *raw.first().ok_or(TrailConfigError::UnexpectedHeader)?;
-        let cmd = *raw.get(1).ok_or(TrailConfigError::UnexpectedHeader)?;
-        if pkg != FLOAT_OUT_BOY_PACKAGE_ID || cmd != TRAIL_SESSION_INFO_COMMAND {
-            return Err(TrailConfigError::UnexpectedHeader);
-        }
-        let schema_version = u16::from_le_bytes(read_array::<2>(raw, 2)?);
+    /// Returns [`TrailTelemetryError`] when header, schema version, mode byte, or length fails.
+    pub fn decode_response(response: &[u8]) -> Result<Self, TrailTelemetryError> {
+        let payload = parse_fixed_app_data_request::<{ Self::RESPONSE_BYTES - 2 }>(
+            response,
+            FLOAT_OUT_BOY_PACKAGE_ID,
+            TRAIL_SESSION_INFO_COMMAND,
+        )
+        .map_err(TrailTelemetryError::Frame)?;
+        let schema_version = u16::from_le_bytes(read_telemetry_array::<2>(payload, 0)?);
         if schema_version != TRAIL_TELEMETRY_SCHEMA_VERSION {
-            return Err(TrailConfigError::UnsupportedVersion(schema_version));
+            return Err(TrailTelemetryError::UnsupportedVersion(schema_version));
         }
-        let mode_byte = *raw
-            .get(4)
-            .ok_or(TrailConfigError::InvalidLength { actual: raw.len() })?;
-        let shadow_byte = *raw
-            .get(5)
-            .ok_or(TrailConfigError::InvalidLength { actual: raw.len() })?;
+        let mode_byte = payload[2];
+        let shadow_byte = payload[3];
+        let mode =
+            TrailMode::from_wire(mode_byte).ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
         Ok(Self {
             schema_version,
-            mode: TrailMode::try_from(mode_byte)?,
+            mode,
             shadow_eval: shadow_byte != 0,
-            calibration_id: u32::from_le_bytes(read_array::<4>(raw, 6)?),
-            config_crc32: u32::from_le_bytes(read_array::<4>(raw, 10)?),
-            wheel_radius_m: read_f32_le(raw, 14)?,
-            mass_kg: read_f32_le(raw, 18)?,
-            torque_constant_nm_per_a: read_f32_le(raw, 22)?,
-            observer_tau_s: read_f32_le(raw, 26)?,
-            load_gain_deg_per_m_s2: read_f32_le(raw, 30)?,
-            theta_load_max_deg: read_f32_le(raw, 34)?,
+            calibration_id: u32::from_le_bytes(read_telemetry_array::<4>(payload, 4)?),
+            config_crc32: u32::from_le_bytes(read_telemetry_array::<4>(payload, 8)?),
+            wheel_radius_m: read_telemetry_f32_le(payload, 12)?,
+            mass_kg: read_telemetry_f32_le(payload, 16)?,
+            torque_constant_nm_per_a: read_telemetry_f32_le(payload, 20)?,
+            observer_tau_s: read_telemetry_f32_le(payload, 24)?,
+            load_gain_deg_per_m_s2: read_telemetry_f32_le(payload, 28)?,
+            theta_load_max_deg: read_telemetry_f32_le(payload, 32)?,
         })
     }
 }
@@ -487,6 +626,7 @@ impl TrailTelemetryV1 {
     pub const RESPONSE_BYTES: usize = 188;
 
     /// Encode `[101, 47, ...]` into `out`, returning `Some(RESPONSE_BYTES)` (`188`).
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -584,85 +724,82 @@ impl TrailTelemetryV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailConfigError`] if length, header, schema version, or mode byte is invalid.
-    pub fn decode_response(response: &[u8]) -> Result<Self, TrailConfigError> {
-        let raw: &[u8; Self::RESPONSE_BYTES] =
-            response
-                .try_into()
-                .map_err(|_| TrailConfigError::InvalidLength {
-                    actual: response.len(),
-                })?;
-        let pkg = *raw.first().ok_or(TrailConfigError::UnexpectedHeader)?;
-        let cmd = *raw.get(1).ok_or(TrailConfigError::UnexpectedHeader)?;
-        if pkg != FLOAT_OUT_BOY_PACKAGE_ID || cmd != TRAIL_TELEMETRY_COMMAND {
-            return Err(TrailConfigError::UnexpectedHeader);
-        }
-        let schema_version = u16::from_le_bytes(read_array::<2>(raw, 2)?);
+    /// Returns [`TrailTelemetryError`] if length, header, schema version, or mode byte is invalid.
+    pub fn decode_response(response: &[u8]) -> Result<Self, TrailTelemetryError> {
+        let payload = parse_fixed_app_data_request::<{ Self::RESPONSE_BYTES - 2 }>(
+            response,
+            FLOAT_OUT_BOY_PACKAGE_ID,
+            TRAIL_TELEMETRY_COMMAND,
+        )
+        .map_err(TrailTelemetryError::Frame)?;
+        let schema_version = u16::from_le_bytes(read_telemetry_array::<2>(payload, 0)?);
         if schema_version != TRAIL_TELEMETRY_SCHEMA_VERSION {
-            return Err(TrailConfigError::UnsupportedVersion(schema_version));
+            return Err(TrailTelemetryError::UnsupportedVersion(schema_version));
         }
-        let mode_byte = *raw
-            .get(24)
-            .ok_or(TrailConfigError::InvalidLength { actual: raw.len() })?;
-        let valid_byte = *raw
-            .get(25)
-            .ok_or(TrailConfigError::InvalidLength { actual: raw.len() })?;
+        let mode_byte = payload[22];
+        let valid_byte = payload[23];
+        let mode =
+            TrailMode::from_wire(mode_byte).ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
         Ok(Self {
             schema_version,
-            device_time_us: u64::from_le_bytes(read_array::<8>(raw, 4)?),
-            imu_seq: u32::from_le_bytes(read_array::<4>(raw, 12)?),
-            main_seq: u32::from_le_bytes(read_array::<4>(raw, 16)?),
-            motor_sample_age_ms: u16::from_le_bytes(read_array::<2>(raw, 20)?),
-            interval_sample_count: u16::from_le_bytes(read_array::<2>(raw, 22)?),
-            mode: TrailMode::try_from(mode_byte)?,
+            device_time_us: u64::from_le_bytes(read_telemetry_array::<8>(payload, 2)?),
+            imu_seq: u32::from_le_bytes(read_telemetry_array::<4>(payload, 10)?),
+            main_seq: u32::from_le_bytes(read_telemetry_array::<4>(payload, 14)?),
+            motor_sample_age_ms: u16::from_le_bytes(read_telemetry_array::<2>(payload, 18)?),
+            interval_sample_count: u16::from_le_bytes(read_telemetry_array::<2>(payload, 20)?),
+            mode,
             observer_valid: valid_byte != 0,
-            ride_state_raw: u16::from_le_bytes(read_array::<2>(raw, 26)?),
-            gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(read_array::<4>(raw, 28)?)),
-            limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(read_array::<4>(raw, 32)?)),
-            latched_gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(read_array::<4>(
-                raw, 36,
+            ride_state_raw: u16::from_le_bytes(read_telemetry_array::<2>(payload, 24)?),
+            gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(read_telemetry_array::<4>(
+                payload, 26,
             )?)),
-            latched_limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(read_array::<4>(
-                raw, 40,
+            limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(read_telemetry_array::<4>(
+                payload, 30,
             )?)),
-            v_vesc_m_s: read_f32_le(raw, 44)?,
-            gyro_axle_rad_s: read_f32_le(raw, 48)?,
-            v_board_m_s: read_f32_le(raw, 52)?,
-            i_q_meas_a: read_f32_le(raw, 56)?,
-            a_meas_board_m_s2: read_f32_le(raw, 60)?,
-            a_free_board_m_s2: read_f32_le(raw, 64)?,
-            a_load_m_s2: read_f32_le(raw, 68)?,
-            s_v: read_f32_le(raw, 72)?,
-            theta_load_active_deg: read_f32_le(raw, 76)?,
-            theta_load_shadow_deg: read_f32_le(raw, 80)?,
-            setpoint_active_deg: read_f32_le(raw, 84)?,
-            setpoint_shadow_deg: read_f32_le(raw, 88)?,
-            i_cmd_active_a: read_f32_le(raw, 92)?,
-            i_cmd_shadow_a: read_f32_le(raw, 96)?,
-            a_load_min_m_s2: read_f32_le(raw, 100)?,
-            a_load_max_m_s2: read_f32_le(raw, 104)?,
-            i_q_meas_min_a: read_f32_le(raw, 108)?,
-            i_q_meas_max_a: read_f32_le(raw, 112)?,
-            theta_load_peak_abs_deg: read_f32_le(raw, 116)?,
-            experiments_valid_mask: TrailExperimentsMask::from_bits(u32::from_le_bytes(
-                read_array::<4>(raw, 120)?,
+            latched_gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(
+                read_telemetry_array::<4>(payload, 34)?,
             )),
-            accel_norm_g: read_f32_le(raw, 124)?,
-            accel_norm_min_g: read_f32_le(raw, 128)?,
-            f_z_world_mps2: read_f32_le(raw, 132)?,
-            f_z_world_max_mps2: read_f32_le(raw, 136)?,
-            slip_imu_mps2: read_f32_le(raw, 140)?,
-            curvature_grad_rate: read_f32_le(raw, 144)?,
-            pitch_aided_deg: read_f32_le(raw, 148)?,
-            roll_aided_deg: read_f32_le(raw, 152)?,
-            pitch_unaided_deg: read_f32_le(raw, 156)?,
-            roll_unaided_deg: read_f32_le(raw, 160)?,
-            rls_k_a_est: read_f32_le(raw, 164)?,
-            rls_a_rr_est: read_f32_le(raw, 168)?,
-            rls_k_v_est: read_f32_le(raw, 172)?,
-            r_pack_ohm: read_f32_le(raw, 176)?,
-            r_s_est_ohm: read_f32_le(raw, 180)?,
-            foc_duty_pred: read_f32_le(raw, 184)?,
+            latched_limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(
+                read_telemetry_array::<4>(payload, 38)?,
+            )),
+            v_vesc_m_s: read_telemetry_f32_le(payload, 42)?,
+            gyro_axle_rad_s: read_telemetry_f32_le(payload, 46)?,
+            v_board_m_s: read_telemetry_f32_le(payload, 50)?,
+            i_q_meas_a: read_telemetry_f32_le(payload, 54)?,
+            a_meas_board_m_s2: read_telemetry_f32_le(payload, 58)?,
+            a_free_board_m_s2: read_telemetry_f32_le(payload, 62)?,
+            a_load_m_s2: read_telemetry_f32_le(payload, 66)?,
+            s_v: read_telemetry_f32_le(payload, 70)?,
+            theta_load_active_deg: read_telemetry_f32_le(payload, 74)?,
+            theta_load_shadow_deg: read_telemetry_f32_le(payload, 78)?,
+            setpoint_active_deg: read_telemetry_f32_le(payload, 82)?,
+            setpoint_shadow_deg: read_telemetry_f32_le(payload, 86)?,
+            i_cmd_active_a: read_telemetry_f32_le(payload, 90)?,
+            i_cmd_shadow_a: read_telemetry_f32_le(payload, 94)?,
+            a_load_min_m_s2: read_telemetry_f32_le(payload, 98)?,
+            a_load_max_m_s2: read_telemetry_f32_le(payload, 102)?,
+            i_q_meas_min_a: read_telemetry_f32_le(payload, 106)?,
+            i_q_meas_max_a: read_telemetry_f32_le(payload, 110)?,
+            theta_load_peak_abs_deg: read_telemetry_f32_le(payload, 114)?,
+            experiments_valid_mask: TrailExperimentsMask::from_bits(u32::from_le_bytes(
+                read_telemetry_array::<4>(payload, 118)?,
+            )),
+            accel_norm_g: read_telemetry_f32_le(payload, 122)?,
+            accel_norm_min_g: read_telemetry_f32_le(payload, 126)?,
+            f_z_world_mps2: read_telemetry_f32_le(payload, 130)?,
+            f_z_world_max_mps2: read_telemetry_f32_le(payload, 134)?,
+            slip_imu_mps2: read_telemetry_f32_le(payload, 138)?,
+            curvature_grad_rate: read_telemetry_f32_le(payload, 142)?,
+            pitch_aided_deg: read_telemetry_f32_le(payload, 146)?,
+            roll_aided_deg: read_telemetry_f32_le(payload, 150)?,
+            pitch_unaided_deg: read_telemetry_f32_le(payload, 154)?,
+            roll_unaided_deg: read_telemetry_f32_le(payload, 158)?,
+            rls_k_a_est: read_telemetry_f32_le(payload, 162)?,
+            rls_a_rr_est: read_telemetry_f32_le(payload, 166)?,
+            rls_k_v_est: read_telemetry_f32_le(payload, 170)?,
+            r_pack_ohm: read_telemetry_f32_le(payload, 174)?,
+            r_s_est_ohm: read_telemetry_f32_le(payload, 178)?,
+            foc_duty_pred: read_telemetry_f32_le(payload, 182)?,
         })
     }
 }
@@ -705,21 +842,22 @@ pub const fn encode_data_recorder_profile_ack(profile: DataRecorderProfile) -> [
 ///
 /// # Errors
 ///
-/// Returns [`TrailConfigError`] if length, command header, or profile discriminant is invalid.
+/// Returns [`DataRecorderProfileError`] if length, command header, or profile discriminant is invalid.
 pub fn decode_data_recorder_profile_ack(
     response: &[u8],
-) -> Result<DataRecorderProfile, TrailConfigError> {
-    let raw: &[u8; 5] = response
-        .try_into()
-        .map_err(|_| TrailConfigError::InvalidLength {
-            actual: response.len(),
-        })?;
+) -> Result<DataRecorderProfile, DataRecorderProfileError> {
+    let raw: &[u8; 5] =
+        response
+            .try_into()
+            .map_err(|_| DataRecorderProfileError::InvalidLength {
+                actual: response.len(),
+            })?;
     if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
         || raw[1] != DATA_RECORDER_REQUEST_COMMAND
         || raw[2] != 1
         || raw[3] != DATA_RECORDER_PROFILE_SUBCOMMAND
     {
-        return Err(TrailConfigError::UnexpectedHeader);
+        return Err(DataRecorderProfileError::UnexpectedHeader);
     }
     DataRecorderProfile::try_from(raw[4])
 }
@@ -752,6 +890,7 @@ impl TrailTuningHeaderV1 {
     }
 
     /// Encode `[101, 42, ...]` into `out`, returning `Some(RESPONSE_BYTES)`.
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -781,37 +920,37 @@ impl TrailTuningHeaderV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailConfigError`] on bad length, header tag, schema version, or sample size.
-    pub fn decode_response(response: &[u8]) -> Result<Self, TrailConfigError> {
+    /// Returns [`TrailTuningHeaderError`] on bad length, header tag, schema version, or sample size.
+    pub fn decode_response(response: &[u8]) -> Result<Self, TrailTuningHeaderError> {
         let raw: &[u8; Self::RESPONSE_BYTES] =
             response
                 .try_into()
-                .map_err(|_| TrailConfigError::InvalidLength {
+                .map_err(|_| TrailTuningHeaderError::InvalidLength {
                     actual: response.len(),
                 })?;
         if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
             || raw[1] != DATA_RECORDER_HEADER_COMMAND
             || raw[6] != TRAIL_TUNING_HEADER_PROFILE_TAG
         {
-            return Err(TrailConfigError::UnexpectedHeader);
+            return Err(TrailTuningHeaderError::UnexpectedHeader);
         }
         let schema_version = raw[7];
         if u16::from(schema_version) != TRAIL_TELEMETRY_SCHEMA_VERSION {
-            return Err(TrailConfigError::UnsupportedVersion(u16::from(
-                schema_version,
-            )));
+            return Err(TrailTuningHeaderError::UnsupportedVersion(schema_version));
         }
         let sample_size = raw[8];
         if usize::from(sample_size) != TRAIL_TUNING_SAMPLE_BYTES {
-            return Err(TrailConfigError::InvalidLength {
-                actual: usize::from(sample_size),
+            let expected = u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(u8::MAX);
+            return Err(TrailTuningHeaderError::InvalidSampleSize {
+                expected,
+                actual: sample_size,
             });
         }
         Ok(Self {
-            sample_count: u32::from_be_bytes(read_array::<4>(raw, 2)?),
+            sample_count: u32::from_be_bytes([raw[2], raw[3], raw[4], raw[5]]),
             schema_version,
             sample_size,
-            sample_rate_hz: u16::from_be_bytes(read_array::<2>(raw, 9)?),
+            sample_rate_hz: u16::from_be_bytes([raw[9], raw[10]]),
             decimation: raw[11],
         })
     }
@@ -933,54 +1072,61 @@ impl TrailTuningSampleV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailConfigError`] if slice length != `31` or mode bits are reserved (`3`).
-    pub fn decode(raw: &[u8]) -> Result<Self, TrailConfigError> {
+    /// Returns [`TrailTelemetryError`] if slice length != `31` or mode bits are reserved (`3`).
+    pub fn decode(raw: &[u8]) -> Result<Self, TrailTelemetryError> {
         let bytes: &[u8; Self::SAMPLE_BYTES] = raw
             .try_into()
-            .map_err(|_| TrailConfigError::InvalidLength { actual: raw.len() })?;
+            .map_err(|_| TrailTelemetryError::InvalidLength { actual: raw.len() })?;
         let flags = bytes[4];
+        let mode_bits = flags & 0x03;
+        let mode =
+            TrailMode::from_wire(mode_bits).ok_or(TrailTelemetryError::InvalidMode(mode_bits))?;
         Ok(Self {
-            timestamp_ticks: u32::from_be_bytes(read_array::<4>(bytes, 0)?),
-            mode: TrailMode::try_from(flags & 0x03)?,
+            timestamp_ticks: u32::from_be_bytes(read_telemetry_array::<4>(bytes, 0)?),
+            mode,
             observer_valid: flags & FLAG_OBSERVER_VALID != 0,
             running: flags & FLAG_RUNNING != 0,
             shadow_eval: flags & FLAG_SHADOW_EVAL != 0,
-            gate_mask: TrailGateMask::from_bits(u32::from_be_bytes(read_array::<4>(bytes, 5)?)),
-            limit_mask: TrailLimitMask::from_bits(u32::from_be_bytes(read_array::<4>(bytes, 9)?)),
+            gate_mask: TrailGateMask::from_bits(u32::from_be_bytes(read_telemetry_array::<4>(
+                bytes, 5,
+            )?)),
+            limit_mask: TrailLimitMask::from_bits(u32::from_be_bytes(read_telemetry_array::<4>(
+                bytes, 9,
+            )?)),
             v_board_m_s: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 13)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 13)?),
                 SCALE_VEL_CENTI_MPS,
             ),
             i_q_meas_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 15)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 15)?),
                 SCALE_CURRENT_TWENTIETH_A,
             ),
             a_load_m_s2: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 17)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 17)?),
                 SCALE_ACCEL_HALF_THOUSANDTH_MPS2,
             ),
             s_v: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 19)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 19)?),
                 SCALE_UNIT_MILLI,
             ),
             theta_load_active_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 21)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 21)?),
                 SCALE_ANGLE_CENTI_DEG,
             ),
             setpoint_active_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 23)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 23)?),
                 SCALE_ANGLE_CENTI_DEG,
             ),
             setpoint_shadow_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 25)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 25)?),
                 SCALE_ANGLE_CENTI_DEG,
             ),
             i_cmd_active_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 27)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 27)?),
                 SCALE_CURRENT_TWENTIETH_A,
             ),
             i_cmd_shadow_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_array::<2>(bytes, 29)?),
+                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 29)?),
                 SCALE_CURRENT_TWENTIETH_A,
             ),
         })
@@ -1238,7 +1384,26 @@ mod tests {
         compact[6] = 13;
         assert_eq!(
             TrailTuningHeaderV1::decode_response(&compact),
-            Err(TrailConfigError::UnexpectedHeader)
+            Err(TrailTuningHeaderError::UnexpectedHeader)
+        );
+
+        // Invalid sample size is distinguished from wrong slice length.
+        let mut bad_sample_size = encoded;
+        bad_sample_size[8] = 29;
+        assert_eq!(
+            TrailTuningHeaderV1::decode_response(&bad_sample_size),
+            Err(TrailTuningHeaderError::InvalidSampleSize {
+                expected: 31,
+                actual: 29,
+            })
+        );
+        assert_eq!(
+            TrailTuningHeaderV1::decode_response(&encoded[..4]),
+            Err(TrailTuningHeaderError::InvalidLength { actual: 4 })
+        );
+        assert_eq!(
+            DataRecorderProfile::try_from(7),
+            Err(DataRecorderProfileError::InvalidProfile(7))
         );
     }
 

@@ -22,7 +22,11 @@ fn send_flywheel(
 ) -> bool {
     state.handle_packet_with_telemetry(
         telemetry,
-        &mut || vescpkg_rs::Firmware::new().clock().now(),
+        &mut || {
+            vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().clock().now()
+            })
+        },
         &mut |_bytes| true,
         packet,
     )
@@ -112,7 +116,11 @@ fn flywheel_start_calibrates_upright_attitude_and_applies_payload_overrides() {
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.mode(), FloatOutBoyMode::Flywheel);
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         9.0
     );
     assert_f32_eq!(
@@ -395,7 +403,11 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         FloatOutBoyMode::Flywheel,
     );
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         9.0
     );
 
@@ -411,7 +423,11 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         FloatOutBoyMode::Normal,
     );
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         12.0
     );
 }
@@ -622,7 +638,11 @@ fn flywheel_defaults_optional_speed_and_relaxed_roll_match_float_out_boy() {
     ));
 
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         8.0
     );
     assert_f32_eq!(
@@ -670,11 +690,9 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
 
     let firmware = FirmwareTest::new();
     for packet in malformed {
-        let mut state = FloatOutBoyPackageState::new(ready_at(
-            AngleDegrees::from_degrees(80.0),
-            AngleDegrees::ZERO,
-        ));
-        let before = state;
+        let payloads = ready_at(AngleDegrees::from_degrees(80.0), AngleDegrees::ZERO);
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let before = FloatOutBoyPackageState::new(payloads);
 
         assert!(
             !send_flywheel(&mut state, firmware.telemetry(), &packet),
@@ -688,21 +706,20 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
         FloatOutBoyRunState::Startup,
         FloatOutBoyRunState::Running,
     ] {
-        let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-            run_state,
-            FloatOutBoyMode::Normal,
-        ));
-        let before = state;
+        let payloads = sample_all_data_payloads_with_ride_state(run_state, FloatOutBoyMode::Normal);
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let before = FloatOutBoyPackageState::new(payloads);
 
         assert!(send_flywheel(&mut state, firmware.telemetry(), &valid));
         assert_eq!(state, before, "run_state={run_state:?}");
     }
 
-    let mut handtest = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+    let handtest_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::HandTest,
-    ));
-    let before = handtest;
+    );
+    let mut handtest = FloatOutBoyPackageState::new(handtest_payloads);
+    let before = FloatOutBoyPackageState::new(handtest_payloads);
 
     assert!(send_flywheel(&mut handtest, firmware.telemetry(), &valid));
     assert_eq!(handtest, before);
@@ -983,7 +1000,11 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
         );
         assert_eq!(ride_state.mode(), FloatOutBoyMode::Flywheel);
         assert_f32_eq!(
-            state.serialized_config.balance().kp().as_amps_per_degree(),
+            state
+                .serialized_config
+                .balance()
+                .kp()
+                .effective_amps_per_degree(),
             9.0
         );
 

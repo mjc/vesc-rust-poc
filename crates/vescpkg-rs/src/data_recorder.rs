@@ -5,6 +5,7 @@
 // another recorder-firmware layout.
 
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{SampleRate, TimestampTicks};
 
@@ -88,9 +89,11 @@ pub trait FixedRecordStorage {
     }
 
     /// Copy a complete checked range into storage.
+    #[must_use]
     fn write(&mut self, offset: usize, bytes: &[u8]) -> bool;
 
     /// Copy a complete checked range out of storage.
+    #[must_use]
     fn read(&self, offset: usize, bytes: &mut [u8]) -> bool;
 }
 
@@ -209,6 +212,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
     }
 
     /// Copy one oldest-first logical record directly into caller-owned storage.
+    #[must_use]
     pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
         let capacity = self.capacity();
         let Some(offset) = self
@@ -352,6 +356,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     }
 
     /// Copy one oldest-first logical record directly into caller-owned storage.
+    #[must_use]
     pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
         self.records.read_into(index, dst)
     }
@@ -504,10 +509,12 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
             return false;
         }
         let timestamp = u32::from_be_bytes(timestamp_bytes);
-        let timestamp = if timestamp <= self.last_timestamp.as_ticks() {
-            self.last_timestamp.as_ticks().wrapping_add(1)
-        } else {
+        let timestamp = if self.records.is_empty() {
+            if timestamp == 0 { 1 } else { timestamp }
+        } else if TimestampTicks::from_ticks(timestamp).is_after(self.last_timestamp) {
             timestamp
+        } else {
+            self.last_timestamp.as_ticks().wrapping_add(1)
         };
         self.last_timestamp = TimestampTicks::from_ticks(timestamp);
         let Some(target) = sample.get_mut(..4) else {
@@ -518,6 +525,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     }
 
     /// Apply one standard recorder request and return the package-specific reply action.
+    #[must_use]
     pub fn handle_request(&mut self, payload: &[u8]) -> DataRecorderReply {
         let control = matches!(payload, [1, _, ..]);
         if !self.has_capability() && !control {
@@ -756,10 +764,20 @@ impl core::fmt::Display for FirmwareDataRecorderDescriptorError {
 
 impl core::error::Error for FirmwareDataRecorderDescriptorError {}
 
+#[cfg(test)]
+static DATA_RECORDER_BUFFER_CLAIMED: AtomicBool = AtomicBool::new(false);
+
 /// Exclusive package handle to a validated recorder-firmware RAM region.
 pub struct FirmwareDataRecorderBuffer {
     address: NonNull<u8>,
     len: usize,
+    claimed: &'static AtomicBool,
+}
+
+impl Drop for FirmwareDataRecorderBuffer {
+    fn drop(&mut self) {
+        self.claimed.store(false, Ordering::Release);
+    }
 }
 
 impl core::fmt::Debug for FirmwareDataRecorderBuffer {
@@ -768,7 +786,7 @@ impl core::fmt::Debug for FirmwareDataRecorderBuffer {
             .debug_struct("FirmwareDataRecorderBuffer")
             .field("address", &self.address)
             .field("len", &self.len)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -789,34 +807,41 @@ impl FirmwareDataRecorderBuffer {
     unsafe fn from_descriptor_and_address(
         descriptor: FirmwareDataRecorderDescriptor,
         address: *mut u8,
-    ) -> Self {
-        Self {
-            // SAFETY: the caller guarantees a live non-null region matching
-            // the already validated descriptor.
-            address: unsafe { NonNull::new_unchecked(address) },
-            len: usize::try_from(descriptor.len()).unwrap_or(0),
-        }
+        claimed: &'static AtomicBool,
+    ) -> Option<Self> {
+        let address = NonNull::new(address)?;
+        let len = usize::try_from(descriptor.len()).ok()?;
+        claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some(Self {
+            address,
+            len,
+            claimed,
+        })
     }
 
     #[cfg(target_arch = "arm")]
-    pub(crate) fn discover() -> Option<Self> {
+    pub(crate) fn discover(claimed: &'static AtomicBool) -> Option<Self> {
         let words = core::array::from_fn(|index| {
             // SAFETY: native ARM VESC packages use the fixed F407 VESC_IF
             // region. The special firmware places three aligned words at
             // `0x1000fff4`; standard F40x firmware leaves that mapped trailer
             // unused, so its non-magic contents fail closed.
             unsafe {
-                (DATA_RECORDER_DESCRIPTOR_ADDRESS as *const u32)
+                core::ptr::without_provenance::<u32>(DATA_RECORDER_DESCRIPTOR_ADDRESS)
                     .add(index)
                     .read_volatile()
             }
         });
         let descriptor = FirmwareDataRecorderDescriptor::try_from_words(words).ok()?;
-        let address = usize::try_from(descriptor.start_address()).ok()? as *mut u8;
+        let address = core::ptr::without_provenance_mut::<u8>(
+            usize::try_from(descriptor.start_address()).ok()?,
+        );
         // SAFETY: descriptor validation proves a non-null, aligned range wholly
-        // inside the special firmware's reserved CCM region. The package-start
-        // coordinator issues at most one handle for this lifecycle.
-        Some(unsafe { Self::from_descriptor_and_address(descriptor, address) })
+        // inside the special firmware's reserved CCM region. `claimed` ensures
+        // at most one live handle exists at a time.
+        unsafe { Self::from_descriptor_and_address(descriptor, address, claimed) }
     }
 
     /// Return the firmware-reserved byte length.
@@ -832,6 +857,7 @@ impl FirmwareDataRecorderBuffer {
     }
 
     /// Copy bytes into the reserved region when the complete range is valid.
+    #[must_use]
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -852,6 +878,7 @@ impl FirmwareDataRecorderBuffer {
     }
 
     /// Copy bytes from the reserved region when the complete range is valid.
+    #[must_use]
     pub fn read(&self, offset: usize, bytes: &mut [u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -929,8 +956,10 @@ mod tests {
             FirmwareDataRecorderBuffer::from_descriptor_and_address(
                 descriptor,
                 storage.as_mut_ptr(),
+                &DATA_RECORDER_BUFFER_CLAIMED,
             )
-        };
+        }
+        .expect("unique recorder buffer claim");
 
         assert!(buffer.write(4, &[1, 2, 3, 4]));
         let mut copied = [0; 4];
@@ -939,6 +968,59 @@ mod tests {
         assert!(!buffer.write(31, &[5, 6]));
         assert!(!buffer.read(usize::MAX, &mut copied));
         assert_eq!(&storage[4..8], &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn recorder_buffer_rejects_null_and_aliasing_claims_until_dropped() {
+        static TEST_CLAIM: AtomicBool = AtomicBool::new(false);
+        let mut storage = [0_u8; 16];
+        let descriptor =
+            FirmwareDataRecorderDescriptor::try_from_words([0xcafe_1111, 0x1000_0000, 16])
+                .expect("test descriptor");
+
+        assert!(
+            // SAFETY: null pointer is explicitly rejected before dereferencing.
+            unsafe {
+                FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                    descriptor,
+                    core::ptr::null_mut(),
+                    &TEST_CLAIM,
+                )
+            }
+            .is_none()
+        );
+
+        // SAFETY: `storage` is an exclusively owned 16-byte buffer matching `descriptor`.
+        let first = unsafe {
+            FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                descriptor,
+                storage.as_mut_ptr(),
+                &TEST_CLAIM,
+            )
+        }
+        .expect("first recorder claim");
+        assert!(
+            // SAFETY: `TEST_CLAIM` is already held by `first`, so this returns `None` without aliasing.
+            unsafe {
+                FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                    descriptor,
+                    storage.as_mut_ptr(),
+                    &TEST_CLAIM,
+                )
+            }
+            .is_none()
+        );
+
+        drop(first);
+        // SAFETY: `first` was dropped, releasing `TEST_CLAIM`, and `storage` remains live.
+        let second = unsafe {
+            FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                descriptor,
+                storage.as_mut_ptr(),
+                &TEST_CLAIM,
+            )
+        };
+        assert!(second.is_some());
     }
 
     #[test]
@@ -1092,5 +1174,29 @@ mod tests {
         });
 
         assert_eq!(replies, [[101, 41, 0, 0b110, 1, 0, 1]]);
+    }
+
+    #[test]
+    fn package_data_recorder_handles_32_bit_timestamp_rollover() {
+        let mut recorder = DataRecorder::<[u8; 24], 4>::new([0; 24], 100);
+        recorder.start();
+
+        assert!(recorder.sample((u32::MAX - 2).to_be_bytes()));
+        assert!(recorder.sample(u32::MAX.to_be_bytes()));
+        assert!(recorder.sample(0_u32.to_be_bytes()));
+        assert!(recorder.sample(5_u32.to_be_bytes()));
+        // Duplicate or slightly older timestamps after wrap advance by one tick.
+        assert!(recorder.sample(5_u32.to_be_bytes()));
+        assert!(recorder.sample(u32::MAX.to_be_bytes()));
+
+        assert_eq!(
+            recorder.records().get(0),
+            Some((u32::MAX - 2).to_be_bytes())
+        );
+        assert_eq!(recorder.records().get(1), Some(u32::MAX.to_be_bytes()));
+        assert_eq!(recorder.records().get(2), Some(0_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(3), Some(5_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(4), Some(6_u32.to_be_bytes()));
+        assert_eq!(recorder.records().get(5), Some(7_u32.to_be_bytes()));
     }
 }

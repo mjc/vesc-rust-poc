@@ -65,6 +65,24 @@ pub fn invoke_stateful_imu_read_handler_with_phase_count<T: crate::ImuReadHandle
     crate::imu::invoke_stateful_imu_read_handler_with_phase_count::<T>(sample)
 }
 
+/// Construct [`crate::FirmwareCapabilities`] from a synthetic presence mask in host tests.
+#[must_use]
+pub const fn firmware_capabilities(
+    presence: vescpkg_rs_sys::VescIfPresence,
+) -> crate::FirmwareCapabilities {
+    crate::FirmwareCapabilities::new(presence)
+}
+
+/// Inspect installed package state in a host test without taking `&mut PackageStateStore`.
+#[must_use]
+#[cfg(not(target_arch = "arm"))]
+pub fn with_installed_state<T: Send + 'static, R>(
+    store: &crate::PackageStateStore<T>,
+    f: impl for<'state> FnOnce(&'state T) -> R,
+) -> Option<R> {
+    store.with_expected(crate::runtime::ExpectedState::Any, f)
+}
+
 /// Host fixture that observes ordinary `Firmware` calls through the test FFI.
 #[cfg(all(feature = "test-support", not(test)))]
 pub struct FirmwareTest {
@@ -78,14 +96,24 @@ impl FirmwareTest {
     /// Reset this thread's fake firmware state and construct normal capabilities.
     #[must_use]
     pub fn new() -> Self {
-        crate::gpio::reset_leases();
-        crate::can_bus::reset_receiver_registrations();
         let lock = crate::test_ffi::lock_firmware();
+        crate::gpio::reset_leases();
+        crate::stm32::ws2812::reset_host_state();
+        crate::can_bus::reset_receiver_registrations();
+        crate::inputs::reset_shutdown_inhibit();
+        crate::audio::reset_sample_table_lease();
+        crate::terminal::reset_registration();
         Self {
             firmware: crate::Firmware::new(),
             effects: crate::FirmwareEffects::new(),
             _lock: lock,
         }
+    }
+
+    /// Borrow the underlying firmware handle backed by the test FFI.
+    #[must_use]
+    pub const fn firmware(&self) -> &crate::Firmware {
+        &self.firmware
     }
 
     /// Borrow the same typed motor capability package code uses on hardware.
@@ -308,6 +336,68 @@ impl FirmwareTest {
         crate::test_ffi::fail_semaphore_timeout(true);
     }
 
+    /// Configure whether the host WS2812 backend fails hardware setup.
+    pub fn set_ws2812_fail_setup(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_setup(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware quiesce.
+    pub fn set_ws2812_fail_quiesce(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_quiesce(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware restart.
+    pub fn set_ws2812_fail_restart(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_restart(fail);
+    }
+
+    /// Configure whether the host WS2812 backend fails hardware teardown.
+    pub fn set_ws2812_fail_teardown(&self, fail: bool) {
+        crate::stm32::ws2812::set_host_fail_teardown(fail);
+    }
+
+    /// Return the number of host WS2812 setup calls.
+    #[must_use]
+    pub fn ws2812_setup_count(&self) -> usize {
+        crate::stm32::ws2812::host_setup_count()
+    }
+
+    /// Return the number of host WS2812 quiesce calls.
+    #[must_use]
+    pub fn ws2812_quiesce_count(&self) -> usize {
+        crate::stm32::ws2812::host_quiesce_count()
+    }
+
+    /// Return the number of host WS2812 restart calls.
+    #[must_use]
+    pub fn ws2812_restart_count(&self) -> usize {
+        crate::stm32::ws2812::host_restart_count()
+    }
+
+    /// Return the number of host WS2812 teardown calls.
+    #[must_use]
+    pub fn ws2812_teardown_count(&self) -> usize {
+        crate::stm32::ws2812::host_teardown_count()
+    }
+
+    /// Return the number of WS2812 DMA buffers retained after failed teardown on drop.
+    #[must_use]
+    pub fn ws2812_retained_buffer_count(&self) -> usize {
+        crate::stm32::ws2812::host_retained_buffer_count()
+    }
+
+    /// Return the last host WS2812 setup parameters `(pin, drive, pulse_count)`.
+    #[must_use]
+    pub fn ws2812_last_setup(
+        &self,
+    ) -> Option<(
+        crate::stm32::ws2812::OutputPin,
+        crate::stm32::ws2812::OutputDrive,
+        usize,
+    )> {
+        crate::stm32::ws2812::host_last_setup()
+    }
+
     /// Configure whether the fake firmware exposes shutdown inhibition.
     pub fn set_shutdown_disable_supported(&self, supported: bool) {
         crate::test_ffi::set_shutdown_disable_supported(supported);
@@ -348,6 +438,7 @@ impl FirmwareTest {
     /// This bypasses the public typed write boundary so dependent packages can
     /// characterize malformed firmware values.
     pub fn set_raw_float_setting(&self, setting: crate::FirmwareFloatSetting, value: f32) {
+        // SAFETY: `set_cfg_float` updates atomic fake firmware state using a scalar ID and float.
         let _ = unsafe { crate::test_ffi::set_cfg_float(setting.raw(), value) };
     }
 
@@ -1299,16 +1390,17 @@ mod tests {
 
     #[test]
     fn failed_borrowed_state_install_preserves_the_existing_state() {
-        let store = crate::PackageStateStore::new();
+        let mut store = crate::PackageStateStore::new();
         let mut first = 1_u8;
         let first_guard = install_state(&store, &mut first);
         assert!(first_guard.is_some());
 
         let mut second = 2_u8;
         assert!(install_state(&store, &mut second).is_none());
-        assert_eq!(store.with(|state| *state), Some(1));
+        assert_eq!(super::with_installed_state(&store, |state| *state), Some(1));
 
         drop(first_guard);
+        assert_eq!(store.with(|state| *state), None);
     }
 
     #[test]
@@ -1328,6 +1420,7 @@ mod tests {
         let accepting = FakeBindings::default();
         let rejecting = FakeBindings::rejecting();
 
+        // SAFETY: static C string literals and stub handler satisfy `FakeBindings::add_extension`.
         unsafe {
             assert!(accepting.add_extension(
                 c"ext-a".as_ptr(),
@@ -1349,6 +1442,7 @@ mod tests {
         let bindings = FakeAppDataBindings::with_ticks(999);
 
         assert_eq!(bindings.system_time_ticks(), 999);
+        // SAFETY: `handler` is a static C ABI fn and `[1_u8, 2]` is live for `send_app_data`.
         unsafe {
             assert!(bindings.set_app_data_handler(handler));
             bindings.send_app_data([1_u8, 2].as_ptr(), 2);
@@ -1376,6 +1470,7 @@ mod tests {
         }
 
         let bindings = FakeAppDataBindings::new();
+        // SAFETY: all three static C ABI stubs satisfy `FakeAppDataBindings`'s contract.
         unsafe {
             // Float Out Boy v1.2.1 registers these three callbacks at `src/main.c:2456`;
             // the VESC function-table slots are declared in
@@ -1392,6 +1487,7 @@ mod tests {
     fn fake_app_data_bindings_track_imu_read_callback_registration() {
         let bindings = FakeAppDataBindings::new();
 
+        // SAFETY: `stubs::imu_read_callback` is a static C ABI fn matching `ImuReadCallback`.
         unsafe {
             // Float Out Boy v1.2.1 registers `imu_ref_callback` at `src/main.c:2455`
             // and clears it during stop at `src/main.c:2401`.
@@ -1401,6 +1497,7 @@ mod tests {
             bindings.last_imu_read_callback.get(),
             stubs::imu_read_callback as *const () as usize
         );
+        // SAFETY: clears the callback registered on the fake bindings above.
         unsafe {
             bindings.clear_imu_read_callback();
         }
@@ -1411,6 +1508,7 @@ mod tests {
 
     #[test]
     fn stub_handlers_are_callable() {
+        // SAFETY: test stubs ignore null pointers with zero lengths.
         unsafe {
             stubs::extension_handler(core::ptr::null_mut(), 0);
             stubs::stop_handler(core::ptr::null_mut());

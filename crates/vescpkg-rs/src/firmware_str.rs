@@ -14,12 +14,12 @@ impl<'a> FirmwareStr<'a> {
         let Some((&0, text)) = bytes.split_last() else {
             return None;
         };
-        let mut index = 0;
-        while index < text.len() {
-            if text[index] == 0 {
+        let mut rest = text;
+        while let Some((&byte, tail)) = rest.split_first() {
+            if byte == 0 {
                 return None;
             }
-            index += 1;
+            rest = tail;
         }
         Some(Self(value))
     }

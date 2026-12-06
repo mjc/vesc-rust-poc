@@ -14,15 +14,31 @@ use crate::types::{
 use crate::units::{AccelerationG, AngularVelocity, MagneticFluxDensity, VescSeconds};
 use crate::units::{AngleDegrees, AngleRadians};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "arm"))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 use vescpkg_rs_sys::raw::AttitudeInfo;
 
+#[cfg(not(target_arch = "arm"))]
 static IMU_READ_CALLBACK_REGISTERED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_arch = "arm"))]
 static IMU_LEASE_CALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(target_arch = "arm"))]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn disable_callback_dispatch() {
     IMU_LEASE_CALLBACK_ACTIVE.store(false, Ordering::Release);
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn is_imu_lease_callback_active() -> bool {
+    IMU_LEASE_CALLBACK_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(target_arch = "arm")]
+fn is_imu_lease_callback_active() -> bool {
+    crate::runtime::current_callback_flags()
+        .is_some_and(|flags| flags.imu_lease_active.load(Ordering::Acquire))
 }
 
 /// Copied state from one firmware `ATTITUDE_INFO` value.
@@ -225,6 +241,7 @@ impl FirmwareAhrs {
         // SAFETY: ATTITUDE_INFO is a C struct containing only scalar fields; zero is a valid
         // temporary representation before the firmware initializer fills it.
         let mut attitude = unsafe { core::mem::zeroed::<AttitudeInfo>() };
+        // SAFETY: `&raw mut attitude` is a valid aligned `AttitudeInfo` initialized by firmware.
         unsafe { crate::ffi::ahrs_init_attitude_info(&raw mut attitude) };
         let mut state = Self {
             attitude,
@@ -255,6 +272,7 @@ impl FirmwareAhrs {
 
     /// Reset the owned firmware AHRS state to its firmware defaults.
     pub fn reset(&mut self) -> FirmwareAhrsSnapshot {
+        // SAFETY: `&raw mut self.attitude` is a valid exclusively owned `AttitudeInfo`.
         unsafe { crate::ffi::ahrs_init_attitude_info(&raw mut self.attitude) };
         self.apply_parameters();
         self.snapshot()
@@ -268,6 +286,8 @@ impl FirmwareAhrs {
     ) -> Result<FirmwareAhrsSnapshot, FirmwareAhrsError> {
         let acceleration = acceleration_values(acceleration)?;
         let magnetic = magnetic_values(magnetic)?;
+        // SAFETY: `acceleration` and `magnetic` are valid 3-float input arrays
+        // and `&raw mut self.attitude` is exclusively owned for this call.
         unsafe {
             crate::ffi::ahrs_update_initial_orientation(
                 acceleration.as_ptr(),
@@ -285,6 +305,8 @@ impl FirmwareAhrs {
         sample: ImuReadSample,
     ) -> Result<FirmwareAhrsSnapshot, FirmwareAhrsError> {
         let (gyro, acceleration, period) = update_values(sample)?;
+        // SAFETY: `gyro` and `acceleration` are valid 3-float input arrays
+        // and `&raw mut self.attitude` is exclusively owned for this call.
         unsafe {
             crate::ffi::ahrs_update_mahony_imu(
                 gyro.as_ptr(),
@@ -302,6 +324,8 @@ impl FirmwareAhrs {
         sample: ImuReadSample,
     ) -> Result<FirmwareAhrsSnapshot, FirmwareAhrsError> {
         let (gyro, acceleration, period) = update_values(sample)?;
+        // SAFETY: `gyro` and `acceleration` are valid 3-float input arrays
+        // and `&raw mut self.attitude` is exclusively owned for this call.
         unsafe {
             crate::ffi::ahrs_update_madgwick_imu(
                 gyro.as_ptr(),
@@ -316,16 +340,16 @@ impl FirmwareAhrs {
     /// Return copied firmware roll, pitch, and yaw angles in radians.
     #[must_use]
     pub fn attitude(&self) -> ImuAttitude {
+        // SAFETY: `&raw const self.attitude` is a valid initialized `AttitudeInfo`.
+        let roll = unsafe { crate::ffi::ahrs_get_roll(&raw const self.attitude) };
+        // SAFETY: `&raw const self.attitude` is a valid initialized `AttitudeInfo`.
+        let pitch = unsafe { crate::ffi::ahrs_get_pitch(&raw const self.attitude) };
+        // SAFETY: `&raw const self.attitude` is a valid initialized `AttitudeInfo`.
+        let yaw = unsafe { crate::ffi::ahrs_get_yaw(&raw const self.attitude) };
         ImuAttitude::new(
-            AngleRadians::from_radians(unsafe {
-                crate::ffi::ahrs_get_roll(&raw const self.attitude)
-            }),
-            AngleRadians::from_radians(unsafe {
-                crate::ffi::ahrs_get_pitch(&raw const self.attitude)
-            }),
-            AngleRadians::from_radians(unsafe {
-                crate::ffi::ahrs_get_yaw(&raw const self.attitude)
-            }),
+            AngleRadians::from_radians(roll),
+            AngleRadians::from_radians(pitch),
+            AngleRadians::from_radians(yaw),
         )
     }
 
@@ -543,6 +567,7 @@ pub trait ImuBindings {
     /// Return roll, pitch, and yaw from one firmware snapshot call.
     fn rpy(&self) -> ImuAttitude {
         let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_rpy(values.as_mut_ptr()) };
         ImuAttitude::new(
             AngleRadians::from_radians(values[0]),
@@ -558,6 +583,7 @@ pub trait ImuBindings {
             return Err(ImuCalibrationError::InvalidYaw);
         }
         let mut values = [0.0; 9];
+        // SAFETY: `values` is a valid, aligned 9-float output buffer for this call.
         unsafe { crate::ffi::imu_get_calibration(yaw, values.as_mut_ptr()) };
         ImuCalibration::from_raw(values)
     }
@@ -671,7 +697,10 @@ impl core::fmt::Display for ImuReadCallbackError {
 impl core::error::Error for ImuReadCallbackError {}
 
 /// Exclusive ownership of the retained firmware IMU read callback.
+#[must_use = "dropping ImuReadCallbackLease immediately unregisters the IMU read callback"]
 pub struct ImuReadCallbackLease<T: ImuReadCallback + 'static> {
+    #[cfg(target_arch = "arm")]
+    flags: &'static crate::runtime::CallbackFlags,
     _handler: PhantomData<fn() -> T>,
 }
 
@@ -683,24 +712,45 @@ pub struct ImuReadCallbackLease<T: ImuReadCallback + 'static> {
 /// restrictions. The callback type must remain valid for the lease lifetime.
 pub unsafe fn register_imu_read_callback<T: ImuReadCallback + 'static>()
 -> Result<ImuReadCallbackLease<T>, ImuReadCallbackError> {
-    if IMU_READ_CALLBACK_REGISTERED
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+    #[cfg(target_arch = "arm")]
+    let flags =
+        crate::runtime::current_callback_flags().ok_or(ImuReadCallbackError::AlreadyRegistered)?;
+    #[cfg(target_arch = "arm")]
+    let (registered, active) = (&flags.imu_lease_registered, &flags.imu_lease_active);
+    #[cfg(not(target_arch = "arm"))]
+    let (registered, active) = (&IMU_READ_CALLBACK_REGISTERED, &IMU_LEASE_CALLBACK_ACTIVE);
+
+    if registered
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return Err(ImuReadCallbackError::AlreadyRegistered);
     }
+    active.store(true, Ordering::Release);
+    // SAFETY: `leased_imu_read_callback::<T>` is a static C ABI trampoline
+    // gated by `active`; the caller upholds callback-context safety.
     unsafe { crate::ffi::imu_set_read_callback(Some(leased_imu_read_callback::<T>)) };
-    IMU_LEASE_CALLBACK_ACTIVE.store(true, Ordering::Release);
     Ok(ImuReadCallbackLease {
+        #[cfg(target_arch = "arm")]
+        flags,
         _handler: PhantomData,
     })
 }
 
 impl<T: ImuReadCallback + 'static> Drop for ImuReadCallbackLease<T> {
     fn drop(&mut self) {
-        IMU_LEASE_CALLBACK_ACTIVE.store(false, Ordering::Release);
+        #[cfg(target_arch = "arm")]
+        let (registered, active) = (
+            &self.flags.imu_lease_registered,
+            &self.flags.imu_lease_active,
+        );
+        #[cfg(not(target_arch = "arm"))]
+        let (registered, active) = (&IMU_READ_CALLBACK_REGISTERED, &IMU_LEASE_CALLBACK_ACTIVE);
+
+        active.store(false, Ordering::Release);
+        // SAFETY: passing `None` clears the firmware's IMU read callback slot.
         unsafe { crate::ffi::imu_set_read_callback(None) };
-        IMU_READ_CALLBACK_REGISTERED.store(false, Ordering::Release);
+        registered.store(false, Ordering::Release);
     }
 }
 
@@ -710,7 +760,9 @@ unsafe extern "C" fn leased_imu_read_callback<T: ImuReadCallback>(
     mag: *mut f32,
     dt: f32,
 ) {
-    if IMU_LEASE_CALLBACK_ACTIVE.load(Ordering::Acquire) {
+    if is_imu_lease_callback_active() {
+        // SAFETY: firmware invokes the IMU read callback with valid 3-float
+        // buffers matching `imu_read_callback::<T>`'s C ABI contract.
         unsafe { imu_read_callback::<T>(acc, gyro, mag, dt) };
     }
 }
@@ -742,7 +794,7 @@ pub unsafe trait PackageImuReadCallback: ImuReadHandler {
     #[cfg(not(target_arch = "arm"))]
     #[must_use]
     fn state_source() -> crate::PackageStateAccess<'static, Self::State> {
-        crate::PackageStateAccess::runtime(
+        crate::PackageStateAccess::from_store(
             <Self::State as crate::PackageRuntimeState>::runtime_store(),
         )
     }
@@ -765,14 +817,19 @@ macro_rules! firmware_imu_read_callback {
                 mag: *mut f32,
                 dt: f32,
             ) {
+                // SAFETY: firmware invokes the IMU read callback with valid 3-float
+                // buffers for the duration of this call.
                 unsafe { $crate::__macro_support::imu_read_callback::<$handler>(acc, gyro, mag, dt) }
             }
 
+            // SAFETY: `__vescpkg_imu_read_callback` has the exact VESC IMU callback
+            // C ABI and is emitted inside this package image.
             unsafe impl $crate::__macro_support::PackageImuReadCallback for $handler {
                 #[cfg(target_arch = "arm")]
                 fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
                     unsafe fn package_state_ptr()
                     -> Option<core::ptr::NonNull<<$handler as $crate::ImuReadHandler>::State>> {
+                        // SAFETY: caller guarantees this image's loader ARG holds a live state value.
                         unsafe {
                             $crate::__macro_support::__firmware_package_state_ptr::<
                                 <$handler as $crate::ImuReadHandler>::State,
@@ -782,6 +839,7 @@ macro_rules! firmware_imu_read_callback {
                         }
                     }
 
+                    // SAFETY: `package_state_ptr` resolves the live startup-installed state for this image.
                     unsafe {
                         $crate::__macro_support::__package_state_access(
                             <<$handler as $crate::ImuReadHandler>::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -802,16 +860,21 @@ macro_rules! firmware_imu_read_callback {
         #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $name(acc: *mut f32, gyro: *mut f32, mag: *mut f32, dt: f32) {
+            // SAFETY: firmware invokes the IMU read callback with valid 3-float
+            // buffers for the duration of this call.
             unsafe { $crate::__macro_support::imu_read_callback::<$handler>(acc, gyro, mag, dt) }
         }
 
         $crate::__vescpkg_image_offset!($name);
 
+        // SAFETY: `$name` has the exact VESC IMU callback C ABI and is emitted
+        // inside this package image.
         unsafe impl $crate::__macro_support::PackageImuReadCallback for $handler {
             #[cfg(target_arch = "arm")]
             fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
                 unsafe fn package_state_ptr()
                 -> Option<core::ptr::NonNull<<$handler as $crate::ImuReadHandler>::State>> {
+                    // SAFETY: caller guarantees this image's loader ARG holds a live state value.
                     unsafe {
                         $crate::__macro_support::__firmware_package_state_ptr::<
                             <$handler as $crate::ImuReadHandler>::State,
@@ -819,6 +882,7 @@ macro_rules! firmware_imu_read_callback {
                     }
                 }
 
+                // SAFETY: `package_state_ptr` resolves the live startup-installed state for this image.
                 unsafe {
                     $crate::__macro_support::__package_state_access(
                         <<$handler as $crate::ImuReadHandler>::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -835,7 +899,7 @@ macro_rules! firmware_imu_read_callback {
 }
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 fn dispatch_imu_read<T: ImuReadHandler>(
-    state_source: crate::PackageStateAccess<'static, T::State>,
+    state_source: &crate::PackageStateAccess<'static, T::State>,
     sample: ImuReadSample,
 ) {
     // C map: Float Out Boy's `imu_ref_callback` resolves `Data *` through `ARG` and
@@ -853,10 +917,10 @@ fn dispatch_imu_read<T: ImuReadHandler>(
 pub(crate) fn invoke_stateful_imu_read_handler_with_phase_count<T: ImuReadHandler>(
     sample: ImuReadSample,
 ) -> Option<usize> {
-    let source = crate::PackageStateAccess::runtime(
+    let source = crate::PackageStateAccess::from_store(
         <T::State as crate::PackageRuntimeState>::runtime_store(),
     );
-    let mut context = crate::StatefulCallbackContext::begin(source)?;
+    let mut context = crate::StatefulCallbackContext::begin(&source)?;
     T::read(&mut context, sample);
     Some(context.state_phase_count())
 }
@@ -867,7 +931,7 @@ where
 {
     fn read(sample: ImuReadSample) {
         #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-        dispatch_imu_read::<T>(<T as PackageImuReadCallback>::state_source(), sample);
+        dispatch_imu_read::<T>(&<T as PackageImuReadCallback>::state_source(), sample);
         #[cfg(all(not(test), not(feature = "test-support"), not(target_arch = "arm")))]
         let _ = sample;
     }
@@ -931,24 +995,29 @@ pub struct RealImuBindings;
 #[cfg(not(test))]
 impl ImuBindings for RealImuBindings {
     fn is_ready(&self) -> bool {
-        call_vesc_ffi!(imu_startup_done())
+        // SAFETY: `imu_startup_done` takes no pointers and reads firmware IMU state.
+        unsafe { crate::ffi::imu_startup_done() }
     }
 
     fn roll(&self) -> AngleRadians {
-        AngleRadians::from_radians(call_vesc_ffi!(imu_get_roll()))
+        // SAFETY: `imu_get_roll` takes no pointers and returns a scalar angle.
+        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_roll() })
     }
 
     fn pitch(&self) -> AngleRadians {
-        AngleRadians::from_radians(call_vesc_ffi!(imu_get_pitch()))
+        // SAFETY: `imu_get_pitch` takes no pointers and returns a scalar angle.
+        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_pitch() })
     }
 
     fn yaw(&self) -> AngleRadians {
-        AngleRadians::from_radians(call_vesc_ffi!(imu_get_yaw()))
+        // SAFETY: `imu_get_yaw` takes no pointers and returns a scalar angle.
+        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_yaw() })
     }
 
     fn angular_rate(&self) -> ImuAngularRate {
         let mut gyro = [0.0; 3];
-        call_vesc_ffi!(imu_get_gyro(gyro.as_mut_ptr()));
+        // SAFETY: `gyro` is a valid, aligned 3-float output buffer for this call.
+        unsafe { crate::ffi::imu_get_gyro(gyro.as_mut_ptr()) };
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(gyro[0])),
             ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(gyro[1])),
@@ -958,12 +1027,14 @@ impl ImuBindings for RealImuBindings {
 
     fn orientation(&self) -> ImuOrientation {
         let mut quaternions = [0.0; 4];
-        call_vesc_ffi!(vesc_imu_get_quaternions(quaternions.as_mut_ptr()));
+        // SAFETY: `quaternions` is a valid, aligned 4-float output buffer for this call.
+        unsafe { crate::ffi::vesc_imu_get_quaternions(quaternions.as_mut_ptr()) };
         ImuOrientation::from_quaternion(ImuQuaternion::from_firmware_wxyz(quaternions))
     }
 
     fn acceleration(&self) -> ImuAcceleration {
         let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_accel(values.as_mut_ptr()) };
         ImuAcceleration::from_axes(
             ImuAccelerationX::new(AccelerationG::from_g(values[0])),
@@ -974,6 +1045,7 @@ impl ImuBindings for RealImuBindings {
 
     fn magnetic_field(&self) -> ImuMagneticField {
         let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_mag(values.as_mut_ptr()) };
         ImuMagneticField::from_axes(
             ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(values[0])),
@@ -984,6 +1056,7 @@ impl ImuBindings for RealImuBindings {
 
     fn derotated_acceleration(&self) -> ImuAcceleration {
         let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_accel_derotated(values.as_mut_ptr()) };
         ImuAcceleration::from_axes(
             ImuAccelerationX::new(AccelerationG::from_g(values[0])),
@@ -1001,6 +1074,7 @@ impl ImuBindings for RealImuBindings {
             ]
         });
         let mut output = [0.0; 3];
+        // SAFETY: `input` and `output` are valid, aligned 3-float buffers for this call.
         unsafe { crate::ffi::imu_derotate(input.as_ptr(), output.as_mut_ptr()) };
         ImuAcceleration::from_axes(
             ImuAccelerationX::new(AccelerationG::from_g(output[0])),
@@ -1011,6 +1085,7 @@ impl ImuBindings for RealImuBindings {
 
     fn derotated_angular_rate(&self) -> ImuAngularRate {
         let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_gyro_derotated(values.as_mut_ptr()) };
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(values[0])),
@@ -1020,6 +1095,7 @@ impl ImuBindings for RealImuBindings {
     }
 
     fn set_yaw(&self, yaw: AngleRadians) {
+        // SAFETY: `imu_set_yaw` takes a scalar yaw angle with no pointer preconditions.
         unsafe { crate::ffi::imu_set_yaw(yaw.as_degrees()) };
     }
 }
@@ -1071,31 +1147,37 @@ pub trait Imu: private::Imu {
 #[cfg(not(test))]
 impl<B: ImuBindings> ImuApi<B> {
     /// Construct a new IMU API wrapper.
+    #[must_use]
     pub fn new(bindings: B) -> Self {
         Self { bindings }
     }
 
     /// Return whether firmware IMU startup has completed.
+    #[must_use]
     pub fn is_ready(&self) -> bool {
         self.bindings.is_ready()
     }
 
     /// Return firmware IMU roll in radians.
+    #[must_use]
     pub fn roll(&self) -> AngleRadians {
         self.bindings.roll()
     }
 
     /// Return firmware IMU pitch in radians.
+    #[must_use]
     pub fn pitch(&self) -> AngleRadians {
         self.bindings.pitch()
     }
 
     /// Return firmware IMU yaw in radians.
+    #[must_use]
     pub fn yaw(&self) -> AngleRadians {
         self.bindings.yaw()
     }
 
     /// Return one copied firmware roll/pitch/yaw snapshot.
+    #[must_use]
     pub fn rpy(&self) -> ImuAttitude {
         self.bindings.rpy()
     }
@@ -1106,36 +1188,43 @@ impl<B: ImuBindings> ImuApi<B> {
     }
 
     /// Return firmware IMU attitude.
+    #[must_use]
     pub fn attitude(&self) -> ImuAttitude {
         self.bindings.attitude()
     }
 
     /// Return firmware IMU gyro axes in degrees/sec.
+    #[must_use]
     pub fn angular_rate(&self) -> ImuAngularRate {
         self.bindings.angular_rate()
     }
 
     /// Return firmware IMU orientation.
+    #[must_use]
     pub fn orientation(&self) -> ImuOrientation {
         self.bindings.orientation()
     }
 
     /// Return firmware acceleration axes in g units.
+    #[must_use]
     pub fn acceleration(&self) -> ImuAcceleration {
         self.bindings.acceleration()
     }
 
     /// Return firmware magnetic-field axes in microteslas.
+    #[must_use]
     pub fn magnetic_field(&self) -> ImuMagneticField {
         self.bindings.magnetic_field()
     }
 
     /// Return derotated firmware acceleration axes in g units.
+    #[must_use]
     pub fn derotated_acceleration(&self) -> ImuAcceleration {
         self.bindings.derotated_acceleration()
     }
 
     /// Derotate a caller-provided acceleration vector into the firmware frame.
+    #[must_use]
     pub fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
         self.bindings.derotate_acceleration(input)
     }
@@ -1146,6 +1235,7 @@ impl<B: ImuBindings> ImuApi<B> {
     }
 
     /// Return derotated firmware gyro axes in degrees/sec.
+    #[must_use]
     pub fn derotated_angular_rate(&self) -> ImuAngularRate {
         self.bindings.derotated_angular_rate()
     }
@@ -1288,6 +1378,7 @@ mod tests {
         }
     }
 
+    // SAFETY: unit-test implementation provides a dummy address never invoked by firmware.
     unsafe impl PackageImuReadCallback for RuntimeImuRead {
         fn image_address() -> usize {
             0
@@ -1309,10 +1400,12 @@ mod tests {
         }
     }
 
+    // SAFETY: unit-test implementation provides a dummy address and test state source.
     unsafe impl PackageImuReadCallback for LoaderImuRead {
         fn state_source() -> crate::PackageStateAccess<'static, Self::State> {
             // C map: generated package callbacks use `ARG(PROG_ADDR)` from
             // `third_party/vesc_pkg_lib/vesc_c_if.h:697-700` as this fallback.
+            // SAFETY: `loader_state` returns null or the test's live `State` pointer.
             unsafe {
                 crate::__macro_support::__package_state_access(&LOADER_RUNTIME_STATE, loader_state)
             }
@@ -1352,6 +1445,7 @@ mod tests {
         let mut gyro = [FRAC_PI_2, core::f32::consts::PI, -FRAC_PI_2];
         let mut mag = [4.0, 5.0, 6.0];
 
+        // SAFETY: `acc`, `gyro`, and `mag` each point to 3 readable floats for this call.
         unsafe {
             imu_read_callback::<CaptureImuRead>(
                 acc.as_mut_ptr(),
@@ -1402,6 +1496,7 @@ mod tests {
         let mut gyro = [0.0; 3];
         let mut mag = [0.0; 3];
         IMU_LEASE_CALLBACK_ACTIVE.store(true, Ordering::Release);
+        // SAFETY: `acc`, `gyro`, and `mag` each point to 3 readable floats for this call.
         unsafe {
             leased_imu_read_callback::<LeaseCallback>(
                 acc.as_mut_ptr(),
@@ -1411,6 +1506,7 @@ mod tests {
             );
         }
         IMU_LEASE_CALLBACK_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `acc`, `gyro`, and `mag` are valid; callback fails closed when inactive.
         unsafe {
             leased_imu_read_callback::<LeaseCallback>(
                 acc.as_mut_ptr(),
@@ -1431,6 +1527,7 @@ mod tests {
         // `third_party/vesc/lispBM/lispif_c_lib.c:151-158`; the IMU adapter
         // dispatches the package state source like Float Out Boy's callback at
         // `third_party/float-out-boy/src/main.c:759-764`.
+        // SAFETY: `state` remains live on the stack until `RUNTIME_STATE.clear()` below.
         assert!(unsafe { RUNTIME_STATE.install(&mut state) });
         <RuntimeImuRead as ImuReadCallback>::read(typed_sample());
         RUNTIME_STATE.clear();
@@ -1444,6 +1541,7 @@ mod tests {
     #[test]
     fn imu_read_handler_validates_loader_package_state_identity() {
         let mut state = State { samples: 0 };
+        // SAFETY: `state` remains live on the stack until `LOADER_RUNTIME_STATE.clear()` below.
         assert!(unsafe { LOADER_RUNTIME_STATE.install(&mut state) });
         LOADER_STATE.store(&raw mut state, Ordering::Release);
 
@@ -1461,6 +1559,7 @@ mod tests {
         let mut gyro = [FRAC_PI_2, core::f32::consts::PI, -FRAC_PI_2];
         let mut mag = [0.0; 3];
 
+        // SAFETY: null `acc` is rejected before dereferencing; `gyro` and `mag` are valid 3-float arrays.
         unsafe {
             imu_read_callback::<RuntimeImuRead>(
                 core::ptr::null_mut(),

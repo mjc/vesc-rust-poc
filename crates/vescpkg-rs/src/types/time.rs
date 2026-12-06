@@ -11,11 +11,13 @@ macro_rules! duration_type {
 
         impl $name {
             /// Wrap system ticks with semantic duration meaning.
+            #[must_use]
             pub const fn new(duration: SystemTicks) -> Self {
                 Self(duration)
             }
 
             /// Return the typed duration without erasing it to a primitive.
+            #[must_use]
             pub const fn duration(self) -> SystemTicks {
                 self.0
             }
@@ -34,11 +36,13 @@ macro_rules! seconds_type {
 
         impl $name {
             /// Wrap VESC float seconds with semantic duration meaning.
+            #[must_use]
             pub const fn new(seconds: VescSeconds) -> Self {
                 Self(seconds)
             }
 
             /// Return the typed seconds without erasing them to a primitive.
+            #[must_use]
             pub const fn duration(self) -> VescSeconds {
                 self.0
             }

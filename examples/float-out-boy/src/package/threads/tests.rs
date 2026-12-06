@@ -216,7 +216,7 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
         FloatOutBoyStopCondition::None,
     ));
     let mut state = FloatOutBoyPackageState::new(payloads);
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
@@ -266,7 +266,7 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
         FloatOutBoyMode::Normal,
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
@@ -625,6 +625,7 @@ fn startup_seeds_aux_backup_threshold_from_required_firmware_odometer() {
     super::initialize_float_out_boy_runtime_state(
         &mut state,
         firmware.telemetry(),
+        firmware.settings(),
         firmware.imu().orientation(),
         OdometerMeters::from_meters(42_000),
     );

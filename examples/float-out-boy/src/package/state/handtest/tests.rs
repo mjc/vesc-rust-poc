@@ -177,7 +177,11 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     ));
 
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         1.2
     );
     let changes = collect_beeper_ticks(&mut state, 1..=18);

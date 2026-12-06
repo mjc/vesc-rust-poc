@@ -105,16 +105,19 @@ impl GnssSnapshot {
 }
 
 /// Optional GNSS capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Gnss;
+#[derive(Debug, Clone, Copy)]
+pub struct Gnss {
+    _private: (),
+}
 
 impl Gnss {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Copy the current firmware-owned GNSS record.
     pub fn snapshot(&self) -> Result<GnssSnapshot, GnssError> {
+        // SAFETY: `gnss_snapshot` takes no pointers and copies the firmware GNSS record by value.
         unsafe { crate::ffi::gnss_snapshot() }
             .map(GnssSnapshot::from_raw)
             .ok_or(GnssError::Unavailable)

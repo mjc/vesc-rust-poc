@@ -8,5 +8,8 @@ description = "Unofficial shared Rust protocol types for VESC-related host and p
 [lints]
 workspace = true
 
-[dependencies]
+[features]
+fmt = []
+
+[target.'cfg(target_arch = "arm")'.dependencies]
 no-panic = "0.1.37"

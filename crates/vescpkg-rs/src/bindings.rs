@@ -129,7 +129,11 @@ pub(crate) trait AppDataBindings {
         u32::try_from(data.len())
             .ok()
             .filter(|_| data.len() <= MAX_APP_DATA_PAYLOAD_LEN)
-            .map(|len| unsafe { self.send_app_data(data.as_ptr(), len) })
+            .map(|len| {
+                // SAFETY: `data` is a live slice of `len` readable bytes for the
+                // duration of this call.
+                unsafe { self.send_app_data(data.as_ptr(), len) }
+            })
             .is_some()
     }
 }
@@ -203,13 +207,21 @@ pub(crate) trait CustomConfigBindings {
     );
 
     /// Register package-owned custom-config callbacks.
-    fn register_custom_config_callbacks(
+    ///
+    /// # Safety
+    ///
+    /// Must only be called while the firmware `VESC_IF` table is valid. All
+    /// three function pointers must be valid, executable callbacks matching
+    /// VESC's C ABI and must remain valid until package stop clears them or
+    /// firmware replaces them.
+    unsafe fn register_custom_config_callbacks(
         &self,
         get_cfg: CustomConfigGet,
         set_cfg: CustomConfigSet,
         get_cfg_xml: CustomConfigXml,
     ) {
-        // SAFETY: these function pointers are static package callbacks.
+        // SAFETY: the caller upholds the live-table and callback-lifetime
+        // preconditions required by `register_custom_config`.
         unsafe { self.register_custom_config(get_cfg, set_cfg, get_cfg_xml) }
     }
 
@@ -251,8 +263,16 @@ pub(crate) trait ImuReadCallbackBindings {
     unsafe fn set_imu_read_callback(&self, callback: ImuReadCallback);
 
     /// Register a package-owned IMU read callback.
-    fn set_imu_read_callback_handler(&self, callback: ImuReadCallback) {
-        // SAFETY: the function pointer is a static package callback.
+    ///
+    /// # Safety
+    ///
+    /// Must only be called while the firmware `VESC_IF` table is valid.
+    /// `callback` must be a valid, executable function pointer matching VESC's
+    /// IMU callback C ABI and must remain valid until package stop clears it or
+    /// firmware replaces it.
+    unsafe fn set_imu_read_callback_handler(&self, callback: ImuReadCallback) {
+        // SAFETY: the caller upholds the live-table and callback-lifetime
+        // preconditions required by `set_imu_read_callback`.
         unsafe { self.set_imu_read_callback(callback) }
     }
 
@@ -282,29 +302,38 @@ pub struct RealBindings;
 #[cfg(not(test))]
 impl LbmBindings for RealBindings {
     unsafe fn add_extension(&self, name: *const c_char, handler: ExtensionHandler) -> bool {
-        call_vesc_ffi!(lbm_add_extension(name, handler))
+        // SAFETY: the caller guarantees `name` is a valid NUL-terminated string
+        // and `handler` obeys the firmware extension callback C ABI.
+        unsafe { crate::ffi::lbm_add_extension(name, handler) }
     }
 
     unsafe fn is_number(&self, value: LbmValue) -> bool {
-        call_vesc_ffi!(lbm_is_number(value))
+        // SAFETY: the caller guarantees `value` is a live firmware `LispBM` value.
+        unsafe { crate::ffi::lbm_is_number(value) }
     }
 
     unsafe fn decode_i32(&self, value: LbmValue) -> i32 {
-        call_vesc_ffi!(lbm_dec_as_i32(value))
+        // SAFETY: the caller guarantees `value` is a live firmware `LispBM` value.
+        unsafe { crate::ffi::lbm_dec_as_i32(value) }
     }
 
     unsafe fn decode_f32(&self, value: LbmValue) -> f32 {
-        call_vesc_ffi!(lbm_dec_as_float(value))
+        // SAFETY: the caller guarantees `value` is a live firmware `LispBM` value.
+        unsafe { crate::ffi::lbm_dec_as_float(value) }
     }
 
     #[cfg(target_arch = "arm")]
     fn encode_true(&self) -> LbmValue {
-        call_vesc_ffi!(lbm_enc_sym_true())
+        // SAFETY: `lbm_enc_sym_true` reads the firmware's static symbol constant
+        // through the initialized `VESC_IF` table.
+        unsafe { crate::ffi::lbm_enc_sym_true() }
     }
 
     #[cfg(target_arch = "arm")]
     fn encode_nil(&self) -> LbmValue {
-        call_vesc_ffi!(lbm_enc_sym_nil())
+        // SAFETY: `lbm_enc_sym_nil` reads the firmware's static symbol constant
+        // through the initialized `VESC_IF` table.
+        unsafe { crate::ffi::lbm_enc_sym_nil() }
     }
 }
 
@@ -316,47 +345,67 @@ impl CustomConfigBindings for RealBindings {
         set_cfg: CustomConfigSet,
         get_cfg_xml: CustomConfigXml,
     ) {
-        call_vesc_ffi!(conf_custom_add_config(get_cfg, set_cfg, get_cfg_xml));
+        // SAFETY: the caller guarantees a live `VESC_IF` table and valid
+        // callbacks that outlive the registration.
+        unsafe { crate::ffi::conf_custom_add_config(get_cfg, set_cfg, get_cfg_xml) };
     }
 
     unsafe fn clear_custom_configs(&self) {
-        call_vesc_ffi!(conf_custom_clear_configs());
+        // SAFETY: the caller guarantees a live `VESC_IF` table and exclusive
+        // teardown of this package's custom-config registrations.
+        unsafe { crate::ffi::conf_custom_clear_configs() };
     }
 }
 
 #[cfg(not(test))]
 impl AppDataBindings for RealBindings {
     unsafe fn set_app_data_handler(&self, handler: AppDataHandler) -> bool {
-        call_vesc_ffi!(vesc_set_app_data_handler(handler))
+        // SAFETY: the caller guarantees `handler` remains valid until replaced
+        // or cleared by firmware.
+        unsafe { crate::ffi::vesc_set_app_data_handler(handler) }
     }
 
     unsafe fn clear_app_data_handler(&self) -> bool {
-        call_vesc_ffi!(vesc_clear_app_data_handler());
+        // SAFETY: the caller guarantees a live `VESC_IF` table when clearing
+        // this package's registered app-data handler.
+        unsafe { crate::ffi::vesc_clear_app_data_handler() };
         true
     }
 
     fn system_time_ticks(&self) -> u32 {
-        call_vesc_ffi!(vesc_system_time_ticks())
+        // SAFETY: `vesc_system_time_ticks` takes no pointers and reads the
+        // firmware's monotonic tick counter through `VESC_IF`.
+        unsafe { crate::ffi::vesc_system_time_ticks() }
     }
 
     fn system_time_seconds(&self) -> f32 {
-        call_vesc_ffi!(vesc_system_time_seconds())
+        // SAFETY: `vesc_system_time_seconds` takes no pointers and reads
+        // firmware uptime through `VESC_IF`.
+        unsafe { crate::ffi::vesc_system_time_seconds() }
     }
 
     fn timestamp_age_seconds(&self, timestamp: u32) -> f32 {
-        call_vesc_ffi!(vesc_timestamp_age_seconds(timestamp))
+        // SAFETY: `vesc_timestamp_age_seconds` takes a scalar tick value with
+        // no pointer preconditions.
+        unsafe { crate::ffi::vesc_timestamp_age_seconds(timestamp) }
     }
 
     fn timer_time_now(&self) -> u32 {
-        call_vesc_ffi!(vesc_timer_time_now())
+        // SAFETY: `vesc_timer_time_now` takes no pointers and reads the
+        // firmware high-resolution timer counter through `VESC_IF`.
+        unsafe { crate::ffi::vesc_timer_time_now() }
     }
 
     fn timer_seconds_elapsed_since(&self, timestamp: u32) -> f32 {
-        call_vesc_ffi!(vesc_timer_seconds_elapsed_since(timestamp))
+        // SAFETY: `vesc_timer_seconds_elapsed_since` takes a scalar timer value
+        // with no pointer preconditions.
+        unsafe { crate::ffi::vesc_timer_seconds_elapsed_since(timestamp) }
     }
 
     fn arg(&self, prog_addr: PackageProgramAddress) -> Option<PackageArgument> {
-        let slot = call_vesc_ffi!(vesc_get_arg(prog_addr.get()));
+        // SAFETY: `vesc_get_arg` accepts a loaded package base address and
+        // returns either null or the loader's argument pointer slot.
+        let slot = unsafe { crate::ffi::vesc_get_arg(prog_addr.get()) };
         // SAFETY: a non-null slot is loader-owned storage for one pointer; reading
         // copies the pointer value without taking ownership of the slot.
         let arg = unsafe { core::ptr::NonNull::new(slot)?.as_ptr().read() };
@@ -364,17 +413,23 @@ impl AppDataBindings for RealBindings {
     }
 
     unsafe fn send_app_data(&self, data: *const u8, len: u32) {
-        call_vesc_ffi!(vesc_send_app_data(data, len));
+        // SAFETY: the caller guarantees `data` points to `len` readable bytes
+        // for the duration of the firmware call.
+        unsafe { crate::ffi::vesc_send_app_data(data, len) };
     }
 }
 
 #[cfg(not(test))]
 impl ImuReadCallbackBindings for RealBindings {
     unsafe fn set_imu_read_callback(&self, callback: ImuReadCallback) {
-        call_vesc_ffi!(vesc_set_imu_read_callback(callback));
+        // SAFETY: the caller guarantees a live `VESC_IF` table and a callback
+        // that remains valid until cleared or replaced.
+        unsafe { crate::ffi::vesc_set_imu_read_callback(callback) };
     }
 
     unsafe fn clear_imu_read_callback(&self) {
-        call_vesc_ffi!(vesc_clear_imu_read_callback());
+        // SAFETY: the caller guarantees a live `VESC_IF` table when clearing
+        // this package's IMU read callback.
+        unsafe { crate::ffi::vesc_clear_imu_read_callback() };
     }
 }

@@ -160,7 +160,7 @@ impl<const N: usize> FirmwareFaultHistory<N> {
             else {
                 continue;
             };
-            if record.timestamp > since && !visit(record) {
+            if record.timestamp.is_after(since) && !visit(record) {
                 break;
             }
         }
@@ -291,5 +291,45 @@ mod tests {
 
         assert_eq!(history.active_alert_mask(), baseline_mask);
         assert_eq!(records(&history), baseline_records);
+    }
+
+    #[test]
+    fn for_each_record_since_handles_32_bit_timestamp_rollover() {
+        let mut history = FirmwareFaultHistory::<4>::default();
+        history.record_alert(2, true, TimestampTicks::from_ticks(u32::MAX - 5));
+        history.record_alert(2, false, TimestampTicks::from_ticks(u32::MAX));
+        history.record_alert(3, true, TimestampTicks::from_ticks(0));
+        history.record_alert(3, false, TimestampTicks::from_ticks(5));
+
+        let mut after_pre_wrap = Vec::new();
+        history.for_each_record_since(TimestampTicks::from_ticks(u32::MAX - 2), |record| {
+            after_pre_wrap.push(record.timestamp);
+            true
+        });
+        assert_eq!(
+            after_pre_wrap,
+            [
+                TimestampTicks::from_ticks(u32::MAX),
+                TimestampTicks::from_ticks(0),
+                TimestampTicks::from_ticks(5),
+            ]
+        );
+
+        let mut after_max = Vec::new();
+        history.for_each_record_since(TimestampTicks::from_ticks(u32::MAX), |record| {
+            after_max.push(record.timestamp);
+            true
+        });
+        assert_eq!(
+            after_max,
+            [TimestampTicks::from_ticks(0), TimestampTicks::from_ticks(5)]
+        );
+
+        let mut after_zero = Vec::new();
+        history.for_each_record_since(TimestampTicks::from_ticks(0), |record| {
+            after_zero.push(record.timestamp);
+            true
+        });
+        assert_eq!(after_zero, [TimestampTicks::from_ticks(5)]);
     }
 }

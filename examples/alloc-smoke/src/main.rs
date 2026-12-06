@@ -30,22 +30,12 @@
 extern crate alloc;
 
 #[cfg(not(target_arch = "arm"))]
-extern crate std;
-
-#[cfg(not(target_arch = "arm"))]
 fn main() {}
 
 use alloc::vec::Vec;
 
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
 use vescpkg_rs::prelude::*;
-
-#[cfg(target_arch = "arm")]
-#[global_allocator]
-static ALLOCATOR: VescAllocator = VescAllocator;
-#[cfg(not(target_arch = "arm"))]
-#[global_allocator]
-static ALLOCATOR: std::alloc::System = std::alloc::System;
 
 const ALLOC_SMOKE_CANDIDATES: usize = 5;
 

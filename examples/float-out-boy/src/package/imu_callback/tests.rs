@@ -30,6 +30,7 @@ fn pitch_rate_imu_sample() -> ImuReadSample {
 
 #[test]
 fn imu_read_handler_updates_float_out_boy_balance_filter() {
+    let _state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
     let telemetry = FirmwareTest::new().with_motor_current_limits(
         MotorCurrentLimit::new(Current::from_amps(40.0)),
         MotorCurrentLimit::new(Current::from_amps(40.0)),
@@ -58,7 +59,7 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
         ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
-    state.refresh_motor_config_runtime_state(telemetry.telemetry());
+    state.refresh_motor_config_runtime_state(telemetry.telemetry(), telemetry.settings());
 
     let installed =
         super::super::custom_config::install_test_float_out_boy_runtime_state(&mut state);
@@ -126,7 +127,7 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
         ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
 
     let clock = firmware.clock();
@@ -219,7 +220,7 @@ fn imu_callback_sample_age_boundary_accepts_sub_100ms_and_handles_timer_wrap() {
         ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
 
     let clock = firmware.clock();

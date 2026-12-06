@@ -15,7 +15,7 @@ impl TerminalHandler for Handler {
 }
 
 struct PackageState {
-    _registration: Option<TerminalRegistration<'static, Handler>>,
+    _registration: Option<TerminalRegistration<Handler>>,
 }
 
 static PACKAGE_STATE: PackageStateStore<PackageState> = PackageStateStore::new();
@@ -56,8 +56,8 @@ fn terminal_registration_reports_absent_optional_slots() {
 #[test]
 fn package_stop_releases_terminal_state_before_next_registration() {
     let firmware = FirmwareTest::new();
-    let terminal: &'static _ = Box::leak(Box::new(firmware.terminal()));
-    let registration = terminal
+    let registration = firmware
+        .terminal()
         .register::<Handler>(c"sdk", c"SDK command", c"arg")
         .expect("terminal callback");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
@@ -70,8 +70,28 @@ fn package_stop_releases_terminal_state_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    let terminal: &'static _ = Box::leak(Box::new(firmware.terminal()));
-    terminal
+    let _reacquired = firmware
+        .terminal()
         .register::<Handler>(c"sdk", c"SDK command", c"arg")
         .expect("stop released terminal callback");
+}
+
+#[test]
+fn failed_unregister_during_terminal_drop_retains_ownership() {
+    let firmware = FirmwareTest::new();
+    let registration = firmware
+        .terminal()
+        .register::<Handler>(c"sdk", c"SDK command", c"arg")
+        .expect("terminal callback");
+
+    firmware.set_terminal_available(false);
+    drop(registration);
+
+    firmware.set_terminal_available(true);
+    assert!(matches!(
+        firmware
+            .terminal()
+            .register::<Handler>(c"other", c"Other command", c"arg"),
+        Err(TerminalError::Busy)
+    ));
 }

@@ -54,3 +54,51 @@ fn logging_writes_every_u8_as_allocation_free_decimal() {
         assert!(!log.is_truncated());
     }
 }
+
+#[test]
+fn logging_writes_u32_i32_and_hex_without_core_fmt() {
+    for (value, expected) in [
+        (0_u32, b"0".as_slice()),
+        (7, b"7".as_slice()),
+        (12_345, b"12345".as_slice()),
+        (u32::MAX, b"4294967295".as_slice()),
+    ] {
+        let mut log = FirmwareLog::<16>::new();
+        log.write_u32(value);
+        assert_eq!(log.as_bytes(), expected);
+        assert!(!log.is_truncated());
+    }
+
+    for (value, expected) in [
+        (0_i32, b"0".as_slice()),
+        (42, b"42".as_slice()),
+        (-42, b"-42".as_slice()),
+        (i32::MAX, b"2147483647".as_slice()),
+        (i32::MIN, b"-2147483648".as_slice()),
+    ] {
+        let mut log = FirmwareLog::<16>::new();
+        log.write_i32(value);
+        assert_eq!(log.as_bytes(), expected);
+        assert!(!log.is_truncated());
+    }
+
+    for (value, expected) in [
+        (0_u32, b"0x00000000".as_slice()),
+        (0x0000_00ab, b"0x000000ab".as_slice()),
+        (0xdead_beef, b"0xdeadbeef".as_slice()),
+        (u32::MAX, b"0xffffffff".as_slice()),
+    ] {
+        let mut log = FirmwareLog::<16>::new();
+        log.write_hex(value);
+        assert_eq!(log.as_bytes(), expected);
+        assert!(!log.is_truncated());
+    }
+}
+
+#[test]
+fn logging_sends_static_cstr_directly_through_effects() {
+    assert_eq!(
+        with_firmware_effects(|effects| effects.log_cstr(c"saved")),
+        Ok(())
+    );
+}

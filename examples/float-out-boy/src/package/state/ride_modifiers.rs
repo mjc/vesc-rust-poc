@@ -4,8 +4,8 @@ use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
 use vescpkg_rs::WrappedAngleMotion;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, Current, Frequency, MotorCurrent, PidScale, Rpm, SampleRate,
-    VescSeconds,
+    AngleDegrees, AngularVelocity, Current, Frequency, MotorCurrent, PidScale, Rpm, RpmPerSecond,
+    SampleRate, VescSeconds,
 };
 use vescpkg_rs::{
     SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
@@ -193,7 +193,7 @@ pub(super) struct RideModifierInput {
     pub(super) motor_erpm: Rpm,
     pub(super) filtered_torque: MotorTorque,
     pub(super) motor_current: MotorCurrent,
-    pub(super) acceleration: Rpm,
+    pub(super) acceleration: RpmPerSecond,
     pub(super) wheelslip: FloatOutBoyWheelSlipState,
 }
 
@@ -404,7 +404,7 @@ impl RideModifierState {
         let expected = atr_expected_acceleration(input.filtered_torque, motor.erpm, ratio);
         let forward = motor.direction.is_forward();
         let measured = clamp(
-            input.acceleration / REFLOAT_COMPAT_LOOP_RATE.as_hertz(),
+            input.acceleration / REFLOAT_COMPAT_LOOP_RATE,
             Rpm::from_revolutions_per_minute(-5.0),
             Rpm::from_revolutions_per_minute(5.0),
         );

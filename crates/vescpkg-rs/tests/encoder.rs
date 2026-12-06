@@ -71,7 +71,7 @@ fn package_stop_releases_encoder_state_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .encoder()
         .register::<Handler>()
         .expect("stop released encoder callback");

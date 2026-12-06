@@ -10,7 +10,16 @@
 #![no_std]
 #![forbid(unused_extern_crates)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::missing_safety_doc)]
+#![deny(clippy::missing_safety_doc, clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing
+    )
+)]
 #![cfg_attr(
     test,
     allow(
@@ -29,13 +38,17 @@
     )
 )]
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "panic-halt"))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {
         core::hint::spin_loop();
     }
 }
+
+#[cfg(all(target_arch = "arm", feature = "global-allocator"))]
+#[global_allocator]
+static VESC_GLOBAL_ALLOCATOR: VescAllocator = VescAllocator;
 
 #[cfg(any(
     feature = "alloc",
@@ -52,14 +65,6 @@ macro_rules! assert_f32_eq {
         let left: f32 = $left;
         let right: f32 = $right;
         assert_eq!(left.to_bits(), right.to_bits());
-    }};
-}
-
-macro_rules! call_vesc_ffi {
-    ($function:ident($($argument:expr),* $(,)?)) => {{
-        // SAFETY: `vescpkg-rs-sys` declares this function with the firmware's
-        // exact C ABI. The SDK wrapper supplies the required pointer lifetimes.
-        unsafe { crate::ffi::$function($($argument),*) }
     }};
 }
 
@@ -119,7 +124,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, exp, floor, pow, remainder, round, sin, sqrt, tan, tanh};
+pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 /// Explicitly unsafe STM32 pad/port access, separate from leased abstract GPIO.
@@ -260,8 +265,8 @@ pub use vescpkg_rs_units::{
     BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
     Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio, Resistance,
-    Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
-    TimestampTicks, VescSeconds, Voltage,
+    Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
+    Temperature, TimestampTicks, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -341,7 +346,7 @@ pub use runtime::{
     PackageRuntimeState, PackageStateAccess, PackageStateStore, PackageStopDisposition,
 };
 pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
-pub use sync::{FirmwareMutex, FirmwareMutexGuard, FirmwareSemaphore, SemaphoreWaitOutcome};
+pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
 pub use thread::{
     Firmware, FirmwareClock, FirmwareThread, FirmwareThreads, StatelessFirmwareThread,
@@ -395,8 +400,9 @@ pub mod prelude {
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BoundedUnitError, Charge,
         Current, DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance,
         FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity,
-        OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate,
-        SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
+        OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ,
+        SampleRate, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds,
+        Voltage,
     };
     pub use crate::{
         AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,
@@ -415,14 +421,14 @@ pub mod prelude {
         FirmwareDataRecorderDescriptor, FirmwareDataRecorderDescriptorError,
         FirmwareDataRecorderVersion, FirmwareEffects, FirmwareFaultHistory, FirmwareFaultRecord,
         FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMutex,
-        FirmwareMutexGuard, FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread,
-        FirmwareThreads, FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex,
-        FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError,
-        GnssSnapshot, Gpio, GpioError, GpioMode, HapticBeatDuration, HapticPlayback,
-        HapticPulsePattern, HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError,
-        ImuReadCallback, ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError,
-        LbmExtension, LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError,
-        LispList, LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
+        FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads,
+        FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio,
+        FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio,
+        GpioError, GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern,
+        HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback,
+        ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension,
+        LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError, LispList,
+        LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
         MAX_APP_DATA_PAYLOAD_LEN, MotorCommandError, MotorControl, MotorControlRunState,
         MotorKinematics, MotorOutput, MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity,
         NvmError, NvmOffset, PackageRuntimeState, PackageStart, PackageStartError,
@@ -532,7 +538,7 @@ mod tests {
         let _: Option<LispSymbol> = None;
         let _: Option<FocAudio> = None;
         let _: Option<FocAudioError> = None;
-        let _: Option<FocAudioSampleTable<'_>> = None;
+        let _: Option<FocAudioSampleTable> = None;
         let _: Option<FirmwareLog<32>> = None;
         let _: Option<InputError> = None;
         let _: Option<PpmSnapshot> = None;

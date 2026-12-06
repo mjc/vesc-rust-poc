@@ -113,7 +113,7 @@ pub use electrical::{
 pub use gnss::{Height, Latitude, Longitude};
 pub use motion::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, Distance, OdometerMeters, Rpm,
-    Speed, TachometerSteps,
+    RpmPerSecond, Speed, TachometerSteps,
 };
 pub use ratio::{Percent, Ratio, SignedRatio};
 pub use temperature::Temperature;
@@ -128,8 +128,8 @@ pub mod prelude {
         BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
         DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
         Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio,
-        Resistance, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
-        TachometerSteps, Temperature, TimestampTicks, VescSeconds, Voltage,
+        Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed,
+        SystemTicks, TachometerSteps, Temperature, TimestampTicks, VescSeconds, Voltage,
     };
 }
 
@@ -172,7 +172,14 @@ impl BoundedUnitError {
 
 impl core::fmt::Display for BoundedUnitError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{} is outside {}..={}", self.value, self.min, self.max)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "{} is outside {}..={}", self.value, self.min, self.max)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("value is outside unit bounds")
+        }
     }
 }
 

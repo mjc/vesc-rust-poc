@@ -67,7 +67,7 @@ fn package_stop_releases_uart_state_before_next_takeover() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .uart()
         .take_over(baud, UartDuplexMode::HalfDuplex)
         .expect("stop released UART session");

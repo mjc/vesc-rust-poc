@@ -28,8 +28,9 @@ fn nondefault_float_out_boy_config() -> [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
 }
 
 fn runtime_current_config() -> Option<[u8; FLOAT_OUT_BOY_CONFIG_LEN]> {
-    crate::__VESCPKG_PACKAGE_STATE
-        .with(|state| *FloatOutBoyCustomConfig::current_config(state).as_bytes())
+    vescpkg_rs::test_support::with_installed_state(&crate::__VESCPKG_PACKAGE_STATE, |state| {
+        *FloatOutBoyCustomConfig::current_config(state).as_bytes()
+    })
 }
 
 fn runtime_set_config(config: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> bool {

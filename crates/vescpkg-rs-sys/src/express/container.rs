@@ -68,50 +68,80 @@ pub struct ExpressNativeContainer<'a> {
 
 impl<'a> ExpressNativeContainer<'a> {
     /// Parse the pinned version-2 relocatable container format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressNativeContainerError`] if the header, section sizes,
+    /// entry offset, relocation table, or container length fails validation.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ExpressNativeContainerError> {
         if bytes.len() < HEADER_LEN {
             return Err(ExpressNativeContainerError::Truncated);
         }
 
-        let magic = read_be_u32(bytes, 0);
+        let magic = read_be_u32(bytes, 0).ok_or(ExpressNativeContainerError::Truncated)?;
         if magic != EXPRESS_NATIVE_LIB_RELOC_MAGIC {
             return Err(ExpressNativeContainerError::InvalidMagic { found: magic });
         }
 
-        let version = read_le_u32(bytes, 4);
+        let version = read_le_u32(bytes, 4).ok_or(ExpressNativeContainerError::Truncated)?;
         if version != 2 {
             return Err(ExpressNativeContainerError::UnsupportedVersion { found: version });
         }
 
-        let code_size = read_le_u32(bytes, 8);
-        if !(4..=MAX_REGION_BYTES).contains(&code_size) || code_size & 3 != 0 {
-            return Err(ExpressNativeContainerError::InvalidCodeSize { found: code_size });
-        }
-
-        let data_size = read_le_u32(bytes, 12);
-        if !(8..=MAX_REGION_BYTES).contains(&data_size) || data_size & 3 != 0 {
-            return Err(ExpressNativeContainerError::InvalidDataSize { found: data_size });
-        }
-
-        let entry_offset = read_le_u32(bytes, 16);
-        if entry_offset >= code_size || entry_offset & 3 != 0 {
-            return Err(ExpressNativeContainerError::InvalidEntryOffset {
-                found: entry_offset,
+        let code_size_u32 = read_le_u32(bytes, 8).ok_or(ExpressNativeContainerError::Truncated)?;
+        if !(4..=MAX_REGION_BYTES).contains(&code_size_u32) || code_size_u32 & 3 != 0 {
+            return Err(ExpressNativeContainerError::InvalidCodeSize {
+                found: code_size_u32,
             });
         }
 
-        let reloc_count = read_le_u32(bytes, 20);
-        if reloc_count > (code_size + data_size) / 4 {
-            return Err(ExpressNativeContainerError::InvalidRelocationCount { found: reloc_count });
+        let data_size_u32 = read_le_u32(bytes, 12).ok_or(ExpressNativeContainerError::Truncated)?;
+        if !(8..=MAX_REGION_BYTES).contains(&data_size_u32) || data_size_u32 & 3 != 0 {
+            return Err(ExpressNativeContainerError::InvalidDataSize {
+                found: data_size_u32,
+            });
         }
 
-        let code_size = code_size as usize;
-        let data_size = data_size as usize;
-        let entry_offset = entry_offset as usize;
-        let reloc_count = reloc_count as usize;
+        let entry_offset_u32 =
+            read_le_u32(bytes, 16).ok_or(ExpressNativeContainerError::Truncated)?;
+        if entry_offset_u32 >= code_size_u32 || entry_offset_u32 & 3 != 0 {
+            return Err(ExpressNativeContainerError::InvalidEntryOffset {
+                found: entry_offset_u32,
+            });
+        }
+
+        let reloc_count_u32 =
+            read_le_u32(bytes, 20).ok_or(ExpressNativeContainerError::Truncated)?;
+        let max_relocs = code_size_u32.saturating_add(data_size_u32) / 4;
+        if reloc_count_u32 > max_relocs {
+            return Err(ExpressNativeContainerError::InvalidRelocationCount {
+                found: reloc_count_u32,
+            });
+        }
+
+        let code_size = usize::try_from(code_size_u32).map_err(|_| {
+            ExpressNativeContainerError::InvalidCodeSize {
+                found: code_size_u32,
+            }
+        })?;
+        let data_size = usize::try_from(data_size_u32).map_err(|_| {
+            ExpressNativeContainerError::InvalidDataSize {
+                found: data_size_u32,
+            }
+        })?;
+        let entry_offset = usize::try_from(entry_offset_u32).map_err(|_| {
+            ExpressNativeContainerError::InvalidEntryOffset {
+                found: entry_offset_u32,
+            }
+        })?;
+        let reloc_count = usize::try_from(reloc_count_u32).map_err(|_| {
+            ExpressNativeContainerError::InvalidRelocationCount {
+                found: reloc_count_u32,
+            }
+        })?;
         let reloc_bytes = reloc_count.checked_mul(4).ok_or(
             ExpressNativeContainerError::InvalidRelocationCount {
-                found: reloc_count as u32,
+                found: reloc_count_u32,
             },
         )?;
         let code_start = HEADER_LEN
@@ -141,9 +171,12 @@ impl<'a> ExpressNativeContainer<'a> {
             } else {
                 code_size
             };
-            if relocation.offset() as usize + 4 > region_size {
+            let reloc_end = usize::try_from(relocation.offset())
+                .ok()
+                .and_then(|offset| offset.checked_add(4));
+            if reloc_end.is_none_or(|end_offset| end_offset > region_size) {
                 return Err(ExpressNativeContainerError::InvalidRelocation {
-                    index: index as u32,
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
                     offset: relocation.offset(),
                 });
             }
@@ -152,57 +185,74 @@ impl<'a> ExpressNativeContainer<'a> {
     }
 
     /// Return the version of the container format.
+    #[must_use]
     pub const fn version(self) -> u32 {
         self.version
     }
 
     /// Return the code region size in bytes.
+    #[must_use]
     pub const fn code_size(self) -> usize {
         self.code_size
     }
 
     /// Return the data region size in bytes.
+    #[must_use]
     pub const fn data_size(self) -> usize {
         self.data_size
     }
 
     /// Return the word-aligned entry offset within the code region.
+    #[must_use]
     pub const fn entry_offset(self) -> usize {
         self.entry_offset
     }
 
     /// Return the number of relocation entries.
+    #[must_use]
     pub const fn relocation_count(self) -> usize {
         self.reloc_count
     }
 
     /// Return the validated byte length of the encoded container.
+    #[must_use]
     pub const fn encoded_len(self) -> usize {
-        HEADER_LEN + self.reloc_count * 4 + self.code_size + self.data_size
+        HEADER_LEN
+            .saturating_add(self.reloc_count.saturating_mul(4))
+            .saturating_add(self.code_size)
+            .saturating_add(self.data_size)
     }
 
     /// Borrow the code bytes following the relocation table.
+    #[must_use]
     pub fn code(self) -> &'a [u8] {
-        let start = HEADER_LEN + self.reloc_count * 4;
-        &self.bytes[start..start + self.code_size]
+        let start = HEADER_LEN.saturating_add(self.reloc_count.saturating_mul(4));
+        let end = start.saturating_add(self.code_size);
+        self.bytes.get(start..end).unwrap_or(&[])
     }
 
     /// Borrow the data bytes following the code region.
+    #[must_use]
     pub fn data(self) -> &'a [u8] {
-        let start = HEADER_LEN + self.reloc_count * 4 + self.code_size;
-        &self.bytes[start..start + self.data_size]
+        let start = HEADER_LEN
+            .saturating_add(self.reloc_count.saturating_mul(4))
+            .saturating_add(self.code_size);
+        let end = start.saturating_add(self.data_size);
+        self.bytes.get(start..end).unwrap_or(&[])
     }
 
     /// Return one validated relocation entry.
+    #[must_use]
     pub fn relocation(self, index: usize) -> Option<ExpressRelocation> {
         if index >= self.reloc_count {
             return None;
         }
-        let offset = HEADER_LEN + index * 4;
-        Some(ExpressRelocation::from_raw(read_le_u32(self.bytes, offset)))
+        let offset = HEADER_LEN.checked_add(index.checked_mul(4)?)?;
+        read_le_u32(self.bytes, offset).map(ExpressRelocation::from_raw)
     }
 
     /// Iterate over the validated relocation entries in source order.
+    #[must_use]
     pub fn relocations(self) -> ExpressRelocationIter<'a> {
         ExpressRelocationIter {
             container: self,
@@ -223,7 +273,7 @@ impl Iterator for ExpressRelocationIter<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let relocation = self.container.relocation(self.next)?;
-        self.next += 1;
+        self.next = self.next.saturating_add(1);
         Some(relocation)
     }
 }
@@ -238,35 +288,32 @@ impl ExpressRelocation {
     }
 
     /// Return whether the patched word lives in the data region.
+    #[must_use]
     pub const fn patches_data(self) -> bool {
         self.0 & 0x4000_0000 != 0
     }
 
     /// Return whether the word stores a code-region target.
+    #[must_use]
     pub const fn targets_code(self) -> bool {
         self.0 & 0x8000_0000 != 0
     }
 
     /// Return the region-relative word offset.
+    #[must_use]
     pub const fn offset(self) -> u32 {
         self.0 & 0x3fff_ffff
     }
 }
 
-fn read_be_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    let array: [u8; 4] = slice.try_into().ok()?;
+    Some(u32::from_be_bytes(array))
 }
 
-fn read_le_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
+fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    let array: [u8; 4] = slice.try_into().ok()?;
+    Some(u32::from_le_bytes(array))
 }

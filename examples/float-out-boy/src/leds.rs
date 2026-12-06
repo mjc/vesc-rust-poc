@@ -1401,7 +1401,7 @@ impl FloatOutBoyLedStripFrame {
                 refloat_cosine_progress(time),
             ),
             FloatOutBoyLedAnimationMode::Strobe => {
-                let color = if vescpkg_rs::remainder(time, 2.0) >= 1.0 {
+                let color = if vescpkg_rs::fmod(time, 2.0) >= 1.0 {
                     bar.secondary_color
                 } else {
                     bar.primary_color
@@ -1620,8 +1620,8 @@ impl FloatOutBoyLedStripFrame {
         let tail = f32::from((count / 3).saturating_add(1));
         let time = time * 0.7;
         let backlight = if time > 0.3 { 0.08 } else { 0.0 };
-        let first = len_float * vescpkg_rs::remainder(time, 2.0) - 0.5 * len_float - 1.0;
-        let second = 1.5 * len_float - len_float * vescpkg_rs::remainder(time - 1.0, 2.0);
+        let first = len_float * vescpkg_rs::fmod(time, 2.0) - 0.5 * len_float - 1.0;
+        let second = 1.5 * len_float - len_float * vescpkg_rs::fmod(time - 1.0, 2.0);
         let primary = FloatOutBoyLedPixel::from_named(bar.primary_color);
         let secondary = FloatOutBoyLedPixel::from_named(bar.secondary_color);
         for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
@@ -1643,7 +1643,7 @@ impl FloatOutBoyLedStripFrame {
     }
 
     fn render_felony(&mut self, bar: FloatOutBoyLedBarConfig, time: f32) {
-        let phase = vescpkg_rs::remainder(time, 0.15);
+        let phase = vescpkg_rs::fmod(time, 0.15);
         let len = usize::from(self.config.count);
         let stop = len / 2;
         let start = stop.saturating_add(len & 1);
@@ -1675,7 +1675,7 @@ impl FloatOutBoyLedStripFrame {
             }
             FloatOutBoyLedAnimationMode::RainbowFade => {
                 let hue = crate::protocol::saturating_trunc_f32_to_u8(
-                    vescpkg_rs::remainder(time, 1.0) * 255.0,
+                    vescpkg_rs::fmod(time, 1.0) * 255.0,
                 );
                 refloat_hue_to_pixel(hue)
             }
@@ -1684,7 +1684,7 @@ impl FloatOutBoyLedStripFrame {
                 if count == 0 {
                     return;
                 }
-                let offset = vescpkg_rs::remainder(time, 1.0) * 255.0;
+                let offset = vescpkg_rs::fmod(time, 1.0) * 255.0;
                 for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
                     let index = u8::try_from(index).unwrap_or_default();
                     let hue = crate::protocol::saturating_trunc_f32_to_u8(
@@ -1839,7 +1839,7 @@ fn refloat_hue_to_pixel(hue: u8) -> FloatOutBoyLedPixel {
         .iter_mut()
         .zip([(0.5, 3.2), (2.5, 2.4), (1.5, 2.2)])
     {
-        let channel = vescpkg_rs::remainder(normalized + offset, 3.0);
+        let channel = vescpkg_rs::fmod(normalized + offset, 3.0);
         let tweaked = if channel < 1.0 {
             1.0 - pow_unit(1.0 - channel, exponent)
         } else if channel < 2.0 {

@@ -45,7 +45,7 @@ pub(super) fn seed_startup_config_from_eeprom(start: &mut PackageStart) {
     let word_count =
         crate::config::FLOAT_OUT_BOY_CONFIG_LEN.div_ceil(vescpkg_rs::EepromWord::BYTE_LEN);
     let mut read_ok = true;
-    for word_idx in 0..word_count {
+    for word_idx in 1..word_count {
         let Some(word) = start.with_effects(|effects| {
             effects
                 .eeprom()
@@ -56,15 +56,11 @@ pub(super) fn seed_startup_config_from_eeprom(start: &mut PackageStart) {
         };
         let _ = start.with_runtime_state::<FloatOutBoyPackageState, _>(|state| {
             let offset = word_idx.saturating_mul(vescpkg_rs::EepromWord::BYTE_LEN);
-            let bytes = state.serialized_config.as_mut_bytes();
             let word_bytes = word.to_ne_bytes();
-            let end = offset
-                .saturating_add(vescpkg_rs::EepromWord::BYTE_LEN)
-                .min(bytes.len());
-            if let Some(dst) = bytes.get_mut(offset..end)
-                && let Some(src) = word_bytes.get(..dst.len())
-            {
-                dst.copy_from_slice(src);
+            let remaining = crate::config::FLOAT_OUT_BOY_CONFIG_LEN.saturating_sub(offset);
+            let len = vescpkg_rs::EepromWord::BYTE_LEN.min(remaining);
+            if let Some(src) = word_bytes.get(..len) {
+                let _ = state.serialized_config.write_payload_bytes(offset, src);
             }
         });
     }

@@ -1,6 +1,8 @@
 use core::ops::{Add, Sub};
 
-use crate::{AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, SampleRate, VescSeconds};
+use crate::{
+    AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
+};
 
 mod smooth_setpoint;
 pub use smooth_setpoint::{
@@ -66,13 +68,26 @@ fn biquad_tangent(radians: f32) -> f32 {
 impl BiquadLowPass {
     /// Configure the cutoff, sample rate, and quality factor.
     pub fn configure(&mut self, frequency: Frequency, sample_rate: SampleRate, quality: f32) {
-        let ratio = frequency.as_hertz() / sample_rate.as_hertz();
-        self.enabled = frequency.is_positive() && ratio.is_finite() && ratio > 0.0;
+        let cutoff = frequency.as_hertz();
+        let rate = sample_rate.as_hertz();
+        let ratio = cutoff / rate;
+        self.enabled = cutoff.is_finite()
+            && cutoff > 0.0
+            && rate.is_finite()
+            && rate > 0.0
+            && quality.is_finite()
+            && quality > 0.0
+            && ratio.is_finite()
+            && ratio > 0.0;
         if !self.enabled {
             return;
         }
         let k = biquad_tangent(core::f32::consts::PI * ratio);
         let norm = 1.0 / (1.0 + k / quality + k * k);
+        if !norm.is_finite() {
+            self.enabled = false;
+            return;
+        }
         self.a0 = k * k * norm;
         self.a1 = 2.0 * self.a0;
         self.a2 = self.a0;
@@ -100,15 +115,15 @@ impl BiquadLowPass {
 
 /// Fixed-storage motor speed and acceleration tracker.
 ///
-/// The acceleration value is the rolling average of successive ERPM deltas;
+/// The acceleration value is the rolling average of successive ERPM/s rates;
 /// absolute ERPM is independently smoothed with the caller's chosen ratio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotorKinematics<const N: usize> {
     last_erpm: Rpm,
     smoothed_abs_erpm: Rpm,
     absolute_speed_smoothing: Ratio,
-    average: Rpm,
-    history: [Rpm; N],
+    average: RpmPerSecond,
+    history: [RpmPerSecond; N],
     next: usize,
     window: usize,
 }
@@ -140,22 +155,29 @@ impl MotorKinematicsConfig {
     ) {
         let smoothing = Ratio::clamped(ema_alpha(self.absolute_speed_cutoff, sample_rate));
         let normalized_cutoff = self.acceleration_cutoff.as_hertz() / sample_rate.as_hertz();
-        let window = usize::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
-            crate::sqrt(0.196_202 + normalized_cutoff * normalized_cutoff) / normalized_cutoff,
-        ))
-        .unwrap_or(N);
+        let window = if normalized_cutoff.is_finite() && normalized_cutoff > 0.0 {
+            usize::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
+                crate::sqrt(0.196_202 + normalized_cutoff * normalized_cutoff) / normalized_cutoff,
+            ))
+            .unwrap_or(N)
+        } else {
+            1
+        };
         tracker.configure(smoothing, window);
     }
 }
 
 impl<const N: usize> Default for MotorKinematics<N> {
     fn default() -> Self {
+        const {
+            assert!(N > 0, "MotorKinematics capacity must be greater than zero");
+        }
         Self {
             last_erpm: Rpm::ZERO,
             smoothed_abs_erpm: Rpm::ZERO,
             absolute_speed_smoothing: Ratio::from_ratio_const(0.0),
-            average: Rpm::ZERO,
-            history: [Rpm::ZERO; N],
+            average: RpmPerSecond::ZERO,
+            history: [RpmPerSecond::ZERO; N],
             next: 0,
             window: 1,
         }
@@ -165,6 +187,9 @@ impl<const N: usize> Default for MotorKinematics<N> {
 impl<const N: usize> MotorKinematics<N> {
     /// Configure speed smoothing and the active acceleration window.
     pub fn configure(&mut self, absolute_speed_smoothing: Ratio, window: usize) {
+        const {
+            assert!(N > 0, "MotorKinematics capacity must be greater than zero");
+        }
         self.absolute_speed_smoothing = absolute_speed_smoothing;
         let window = window.clamp(1, N);
         if self.window != window {
@@ -182,28 +207,33 @@ impl<const N: usize> MotorKinematics<N> {
                 + self.absolute_speed_smoothing.as_ratio() * (current_abs_erpm - previous_abs_erpm),
         );
 
-        let current = (motor_erpm - self.last_erpm) / elapsed.as_seconds();
+        let delta = motor_erpm - self.last_erpm;
+        self.last_erpm = motor_erpm;
+        let seconds = elapsed.as_seconds();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return;
+        }
+        let current = delta / elapsed;
         let previous = self
             .history
             .get_mut(self.next)
-            .map_or(Rpm::ZERO, |slot| core::mem::replace(slot, current));
+            .map_or(RpmPerSecond::ZERO, |slot| core::mem::replace(slot, current));
         let divisor = f32::from(u16::try_from(self.window).unwrap_or(u16::MAX));
         self.average = self.average + (current - previous) / divisor;
-        self.last_erpm = motor_erpm;
         let next = self.next.saturating_add(1);
         self.next = if next < self.window { next } else { 0 };
     }
 
     /// Clear acceleration history while retaining speed smoothing state.
     pub fn reset_acceleration(&mut self) {
-        self.average = Rpm::ZERO;
-        self.history.fill(Rpm::ZERO);
+        self.average = RpmPerSecond::ZERO;
+        self.history.fill(RpmPerSecond::ZERO);
         self.next = 0;
     }
 
-    /// Return the rolling average ERPM delta.
+    /// Return the rolling average ERPM/s acceleration.
     #[must_use]
-    pub const fn average(&self) -> Rpm {
+    pub const fn average(&self) -> RpmPerSecond {
         self.average
     }
 
@@ -440,7 +470,9 @@ mod tests {
         SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
         angle_step, slew_toward,
     };
-    use crate::{AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, SampleRate, VescSeconds};
+    use crate::{
+        AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
+    };
 
     #[test]
     fn smooth_setpoint_preserves_the_refloat_second_order_step() {
@@ -563,14 +595,14 @@ mod tests {
             tracker.smoothed_abs_erpm().as_revolutions_per_minute(),
             7.61
         );
-        let average = tracker.average().as_revolutions_per_minute();
+        let average = tracker.average().as_rpm_per_second();
         assert!((average - 50.0 / 3.0).abs() <= f32::EPSILON * average.abs());
 
         tracker.record(
             Rpm::from_revolutions_per_minute(110.0),
             VescSeconds::from_seconds(1.0),
         );
-        assert_f32_eq!(tracker.average().as_revolutions_per_minute(), 40.0);
+        assert_f32_eq!(tracker.average().as_rpm_per_second(), 40.0);
     }
 
     #[test]
@@ -601,8 +633,8 @@ mod tests {
         let assert_close = |actual: f32, expected: f32| {
             assert!((actual - expected).abs() <= f32::EPSILON * expected * 4.0);
         };
-        assert_close(at_500_hz.average().as_revolutions_per_minute(), 5_000.0);
-        assert_close(at_832_hz.average().as_revolutions_per_minute(), 8_320.0);
+        assert_close(at_500_hz.average().as_rpm_per_second(), 5_000.0);
+        assert_close(at_832_hz.average().as_rpm_per_second(), 8_320.0);
 
         let mut smoothing = MotorKinematics::<222>::default();
         config.configure(&mut smoothing, SampleRate::from_hertz(500.0));
@@ -627,7 +659,7 @@ mod tests {
 
         tracker.reset_acceleration();
 
-        assert_eq!(tracker.average(), Rpm::ZERO);
+        assert_eq!(tracker.average(), RpmPerSecond::ZERO);
         assert_eq!(
             tracker.smoothed_abs_erpm(),
             Rpm::from_revolutions_per_minute(50.0),
@@ -636,7 +668,7 @@ mod tests {
             Rpm::from_revolutions_per_minute(110.0),
             VescSeconds::from_seconds(1.0),
         );
-        assert_eq!(tracker.average(), Rpm::from_revolutions_per_minute(5.0));
+        assert_eq!(tracker.average(), RpmPerSecond::from_rpm_per_second(5.0));
     }
 
     #[test]
@@ -648,10 +680,30 @@ mod tests {
             VescSeconds::from_seconds(1.0),
         );
         let before = tracker.average();
-        assert_ne!(before, Rpm::ZERO);
+        assert_ne!(before, RpmPerSecond::ZERO);
 
         tracker.configure(Ratio::from_ratio_const(0.25), 2);
         assert_eq!(tracker.average(), before);
+    }
+
+    #[test]
+    fn motor_kinematics_ignores_non_positive_or_non_finite_elapsed() {
+        let mut tracker = MotorKinematics::<3>::default();
+        tracker.configure(Ratio::from_ratio_const(0.5), 3);
+        tracker.record(
+            Rpm::from_revolutions_per_minute(100.0),
+            VescSeconds::from_seconds(1.0),
+        );
+        let before = tracker.average();
+
+        for bad_elapsed in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            tracker.record(
+                Rpm::from_revolutions_per_minute(200.0),
+                VescSeconds::from_seconds(bad_elapsed),
+            );
+            assert_eq!(tracker.average(), before);
+            assert!(tracker.average().as_rpm_per_second().is_finite());
+        }
     }
 
     #[test]
@@ -707,6 +759,33 @@ mod tests {
 
         filter.reset();
         assert_eq!(filter.process(0.0), 0.0);
+    }
+
+    #[test]
+    #[cfg(feature = "math")]
+    fn biquad_low_pass_bypasses_when_configured_with_invalid_parameters() {
+        for (cutoff, rate, quality) in [
+            (10.0, 500.0, 0.0),
+            (10.0, 500.0, -0.707),
+            (10.0, 500.0, f32::NAN),
+            (10.0, 500.0, f32::INFINITY),
+            (10.0, 500.0, f32::NEG_INFINITY),
+            (-10.0, 500.0, 0.707),
+            (f32::NAN, 500.0, 0.707),
+            (f32::INFINITY, 500.0, 0.707),
+            (10.0, 0.0, 0.707),
+            (10.0, -500.0, 0.707),
+            (10.0, f32::NAN, 0.707),
+            (10.0, f32::INFINITY, 0.707),
+        ] {
+            let mut filter = BiquadLowPass::default();
+            filter.configure(
+                Frequency::from_hertz(cutoff),
+                SampleRate::from_hertz(rate),
+                quality,
+            );
+            assert_f32_eq!(filter.process(12.5), 12.5);
+        }
     }
 
     #[test]
