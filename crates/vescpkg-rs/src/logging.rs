@@ -33,8 +33,17 @@ pub struct FirmwareLog<const CAPACITY: usize> {
 
 impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
     /// Create an empty log. One byte is reserved for the firmware C terminator.
+    ///
+    /// `CAPACITY` must be at least 1; zero-capacity logs are rejected at
+    /// compile time.
     #[must_use]
     pub const fn new() -> Self {
+        const {
+            assert!(
+                CAPACITY > 0,
+                "FirmwareLog capacity must be at least 1 for the NUL terminator"
+            );
+        }
         Self {
             bytes: [0; CAPACITY],
             len: 0,
@@ -94,6 +103,9 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
         if self.interior_nul {
             return Err(LogError::InteriorNul);
         }
+        // SAFETY: `FirmwareLog::new` enforces `CAPACITY > 0` at compile time,
+        // and `bytes` is zero-initialized with `bytes[len]` kept as `0` after
+        // every write, so `self.bytes` is always NUL-terminated.
         let sent = unsafe { crate::ffi::printf_data(self.bytes.as_ptr().cast()) };
         if sent {
             Ok(self.len)

@@ -61,18 +61,32 @@ impl<'a> ExpressInterface<'a> {
 
     /// Resolve a raw Express function pointer with its caller-selected C ABI.
     ///
+    /// Returns [`ExpressCallError`] on non-32-bit targets or when `slot` is
+    /// absent or null. Rejects `F` types whose size or alignment differs from
+    /// `usize` at compile time.
+    ///
     /// # Safety
     ///
     /// `F` must be the exact `unsafe extern "C" fn` signature declared for
     /// `slot` in the pinned Express header. The returned function points into
     /// firmware at a target address and may only be called while that firmware
     /// table remains valid on the matching 32-bit target. This method performs
-    /// no host-pointer, target, or signature validation.
+    /// no target or signature validation.
     pub unsafe fn function<F: Copy>(self, slot: ExpressSlot) -> Result<F, ExpressCallError> {
+        const {
+            assert!(
+                core::mem::size_of::<F>() == core::mem::size_of::<usize>()
+                    && core::mem::align_of::<F>() == core::mem::align_of::<usize>(),
+                "Express function pointer type must match pointer size and alignment"
+            );
+        }
+        if usize::BITS != 32 {
+            return Err(ExpressCallError { slot });
+        }
         let address = self
             .function_address(slot)
             .ok_or(ExpressCallError { slot })?;
-        let raw = address.get() as usize;
+        let raw = core::ptr::with_exposed_provenance::<()>(address.get() as usize);
         Ok(unsafe { core::mem::transmute_copy(&raw) })
     }
 
@@ -90,7 +104,7 @@ impl<'a> ExpressInterface<'a> {
         }
         let words = unsafe {
             core::slice::from_raw_parts(
-                target.interface_address() as *const u32,
+                core::ptr::with_exposed_provenance::<u32>(target.interface_address() as usize),
                 EXPRESS_IF_SLOT_COUNT,
             )
         };

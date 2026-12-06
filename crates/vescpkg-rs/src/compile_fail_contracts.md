@@ -95,6 +95,19 @@ let log = vescpkg_rs::FirmwareLog::<8>::new();
 let _ = log.flush();
 ```
 
+A zero-capacity firmware log is rejected at compile time because it cannot hold a NUL terminator:
+
+```compile_fail
+let _ = vescpkg_rs::FirmwareLog::<0>::new();
+```
+
+Reading a `LispBM` byte array as a C string requires `unsafe`:
+
+```compile_fail
+let value = vescpkg_rs::LispValue::nil();
+let _ = value.with_str(|text| text.len());
+```
+
 Firmware-effect permission cannot be constructed by package code:
 
 ```compile_fail

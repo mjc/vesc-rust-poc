@@ -1488,7 +1488,7 @@ pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
         return VescIfPresence::from_bits(bits);
     }
 
-    let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
     let gated_slots: [(bool, &[VescIfSlot]); 17] = [
         (CAN_AVAILABLE.load(Ordering::Relaxed), &CAN_PRESENCE_SLOTS),
         (

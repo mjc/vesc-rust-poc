@@ -8,7 +8,7 @@ use vescpkg_rs_sys::VescIfAbi;
 
 #[test]
 fn package_callers_can_branch_on_subsystem_handles() {
-    let words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let words = [1_u32; VescIfAbi::FIELD_COUNT];
     let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
 
     assert!(capabilities.can_bus().is_ok());
@@ -26,7 +26,7 @@ fn package_callers_can_branch_on_subsystem_handles() {
 
 #[test]
 fn package_advanced_foc_construction_reports_a_missing_slot() {
-    let mut words = vec![1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = vec![1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::FOC_SET_OPENLOOP_DUTY.slot_index()] = 0;
     let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
 
@@ -38,7 +38,7 @@ fn package_advanced_foc_construction_reports_a_missing_slot() {
 
 #[test]
 fn package_imu_construction_reports_a_missing_required_slot() {
-    let mut words = vec![1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = vec![1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::IMU_GET_MAG.slot_index()] = 0;
     let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
 
@@ -58,7 +58,7 @@ fn package_imu_construction_reports_a_missing_required_slot() {
 
 #[test]
 fn package_motor_construction_reports_a_missing_required_slot() {
-    let mut words = vec![1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = vec![1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::MC_SET_CURRENT.slot_index()] = 0;
     let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
 
@@ -132,7 +132,7 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
         VescIfAbi::CAN_TRANSMIT_SID
     );
 
-    let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::READ_NVM.slot_index()] = 0;
     firmware.set_presence(VescIfPresence::from_words(&words));
     assert_eq!(

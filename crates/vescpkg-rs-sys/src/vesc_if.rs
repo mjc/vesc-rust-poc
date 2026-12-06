@@ -148,9 +148,9 @@ impl VescIfPresence {
         self.bits
     }
 
-    /// Inspect pointer-sized table words, preserving holes and scalar entries.
+    /// Inspect 32-bit target table words, preserving holes and scalar entries.
     #[must_use]
-    pub fn from_words(words: &[usize]) -> Self {
+    pub fn from_words(words: &[u32]) -> Self {
         let mut presence = Self::empty();
         for (index, entry) in VescIfAbi::ALL_ENTRIES.iter().enumerate() {
             let Some(word) = words.get(index) else {
@@ -711,11 +711,6 @@ impl VescIfSlot {
         } else {
             Stm32AbiRevision::Firmware700
         }
-    }
-
-    /// Return the corresponding host byte offset for a pointer-sized table.
-    pub const fn host_byte_offset(self, pointer_size: usize) -> usize {
-        self.slot_index() * pointer_size
     }
 
     /// Return the slot index in the 32-bit function table.

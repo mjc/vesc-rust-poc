@@ -259,11 +259,21 @@ mod tests {
                 slot: ExpressSlot::IfVersion
             })
         );
+        #[cfg(target_pointer_width = "32")]
         let _raw_function = unsafe {
             interface
                 .function::<unsafe extern "C" fn(u32)>(ExpressSlot::LbmSetErrorReason)
                 .unwrap()
         };
+        #[cfg(not(target_pointer_width = "32"))]
+        assert_eq!(
+            unsafe {
+                interface.function::<unsafe extern "C" fn(u32)>(ExpressSlot::LbmSetErrorReason)
+            },
+            Err(ExpressCallError {
+                slot: ExpressSlot::LbmSetErrorReason
+            })
+        );
         assert_eq!(
             unsafe { interface.function::<unsafe extern "C" fn()>(ExpressSlot::SleepMs) },
             Err(ExpressCallError {
@@ -298,6 +308,10 @@ mod tests {
         assert!(matches!(
             ExpressAllocation::new(runtime, 0),
             Err(ExpressAllocationError::ZeroSize)
+        ));
+        assert!(matches!(
+            ExpressAllocation::new(runtime, (isize::MAX as usize) + 1),
+            Err(ExpressAllocationError::SizeOverflow)
         ));
         assert_eq!(
             unsafe { runtime.request_terminate(core::ptr::null_mut()) },

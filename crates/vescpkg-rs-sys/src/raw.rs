@@ -144,8 +144,6 @@ const _: () = {
     );
 };
 
-/// Inspect a target table while bounding reads to the caller-provided table width.
-///
 /// Forward a NUL-terminated message through the firmware's `%s` formatter.
 ///
 /// The wrapper never treats message bytes as a format string.
@@ -164,12 +162,22 @@ pub unsafe fn printf_data(message: *const c_char) -> bool {
     })
 }
 
+/// Inspect a 32-bit target `VESC_IF` table while bounding reads to
+/// `available_slots` contiguous `u32` ABI words.
+///
 /// # Safety
 ///
-/// `base` must point to at least `available_slots` contiguous pointer-sized ABI words.
+/// When `available_slots > 0`, `base` must be the 4-byte-aligned address of at
+/// least `available_slots.min(VescIfAbi::FIELD_COUNT)` contiguous readable
+/// 32-bit ABI words whose provenance has been exposed (or valid mapped target
+/// memory on a 32-bit VESC target).
 pub unsafe fn vesc_if_presence_from(base: usize, available_slots: usize) -> VescIfPresence {
     let slot_count = core::cmp::min(available_slots, VescIfAbi::FIELD_COUNT);
-    let words = unsafe { core::slice::from_raw_parts(base as *const usize, slot_count) };
+    if slot_count == 0 {
+        return VescIfPresence::empty();
+    }
+    let ptr = core::ptr::with_exposed_provenance::<u32>(base);
+    let words = unsafe { core::slice::from_raw_parts(ptr, slot_count) };
     VescIfPresence::from_words(words)
 }
 
@@ -178,7 +186,7 @@ pub unsafe fn vesc_if_presence_from(base: usize, available_slots: usize) -> Vesc
 /// # Safety
 ///
 /// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid and cover
-/// [`VescIfAbi::FIELD_COUNT`] pointer-sized slots.
+/// [`VescIfAbi::FIELD_COUNT`] 32-bit ABI slots.
 #[cfg(all(target_arch = "arm", not(test)))]
 #[must_use]
 pub unsafe fn vesc_if_presence() -> VescIfPresence {
@@ -1429,22 +1437,37 @@ pub unsafe fn can_set_pos(controller: u8, position: f32) -> Option<()> {
     unsafe { slots::can_set_pos() }.map(|set| unsafe { set(controller, position) })
 }
 
-/// Copy a firmware-owned record without allowing a null pointer to cross the
-/// raw boundary. The firmware records are `Copy` snapshots, so the returned
-/// value is independent of the firmware's storage.
+/// Copy a firmware-owned record using a volatile read, returning `None` when
+/// `record` is null.
+///
+/// The raw pointer is never turned into a Rust shared reference (`&T`) because
+/// firmware may concurrently update CAN status slots or `volatile gnss_data`.
+///
+/// # Safety
+///
+/// When non-null, `record` must be properly aligned and point to a readable,
+/// initialized `T` that remains valid for the duration of the read. Because a
+/// multi-word volatile read is not atomic across fields, callers must tolerate
+/// torn snapshots unless external firmware synchronization prevents concurrent
+/// writes.
 unsafe fn copy_firmware_record<T: Copy>(record: *const T) -> Option<T> {
-    unsafe { record.as_ref().copied() }
+    if record.is_null() {
+        return None;
+    }
+    Some(unsafe { core::ptr::read_volatile(record) })
 }
 
 macro_rules! copy_optional_status {
     ($wrapper:ident, $slot:ident, $status:ty) => {
-        /// Copy one firmware-owned CAN status record, returning `None` when the
-        /// slot or indexed record is unavailable.
+        /// Copy one firmware-owned CAN status record using a volatile read,
+        /// returning `None` when the slot or indexed record is unavailable.
         ///
         /// # Safety
         ///
-        /// The VESC function table and the record returned by firmware must be
-        /// valid for the duration of this call.
+        /// The VESC function table and any non-null record pointer returned by
+        /// firmware must remain valid, aligned, and initialized for the
+        /// duration of this call. Concurrent firmware updates can cause torn
+        /// multi-word snapshots unless synchronized externally.
         pub unsafe fn $wrapper(index: c_int) -> Option<$status> {
             let loader = unsafe { slots::$slot()? };
             unsafe { copy_firmware_record(loader(index)) }
@@ -1485,13 +1508,15 @@ copy_optional_status!(
 );
 copy_optional_status!(can_status_msg_6_id, can_get_status_msg_6_id, CanStatusMsg6);
 
-/// Copy the firmware-owned GNSS record, returning `None` when the slot or
-/// current GNSS record is unavailable.
+/// Copy the firmware-owned GNSS record using a volatile read, returning `None`
+/// when the slot or current GNSS record is unavailable.
 ///
 /// # Safety
 ///
-/// The VESC function table and its GNSS record pointer must be valid for the
-/// duration of this call.
+/// The VESC function table and any non-null `volatile gnss_data` pointer
+/// returned by firmware must remain valid, aligned, and initialized for the
+/// duration of this call. Concurrent firmware updates can cause torn
+/// multi-word snapshots unless synchronized externally.
 pub unsafe fn gnss_snapshot() -> Option<GnssData> {
     let loader = unsafe { slots::mc_gnss()? };
     unsafe { copy_firmware_record(loader()) }
@@ -2903,11 +2928,6 @@ macro_rules! assert_raw_callable_shims {
 
 c_vesc_if::define_vesc_if_callable_names!(assert_raw_callable_shims);
 
-/// Returns all generated `VescIf` field offsets for ABI layout tests.
-#[cfg(test)]
-pub fn vesc_if_offsets_for_tests() -> [usize; VescIfAbi::FIELD_COUNT] {
-    VescIfAbi::ALL_SLOTS.map(|slot| slot.host_byte_offset(core::mem::size_of::<usize>()))
-}
 #[cfg(test)]
 mod abi_audit;
 #[cfg(test)]

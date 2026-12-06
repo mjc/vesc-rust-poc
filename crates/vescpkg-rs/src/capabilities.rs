@@ -1499,7 +1499,7 @@ mod tests {
 
     #[test]
     fn safe_capability_constructors_follow_observed_presence() {
-        let mut words = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut words = [0_u32; VescIfAbi::FIELD_COUNT];
         words[VescIfAbi::CAN_TRANSMIT_SID.slot_index()] = 1;
         words[VescIfAbi::READ_NVM.slot_index()] = 1;
         words[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
@@ -1511,7 +1511,7 @@ mod tests {
         assert!(capabilities.can_bus().is_ok());
         assert!(capabilities.nvm().is_ok());
         assert!(capabilities.inputs().is_ok());
-        let mut remote_only = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut remote_only = [0_u32; VescIfAbi::FIELD_COUNT];
         remote_only[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
         assert_eq!(
             FirmwareCapabilities::new(VescIfPresence::from_words(&remote_only))
@@ -1535,7 +1535,7 @@ mod tests {
             capabilities.settings().unwrap_err().capability(),
             "settings"
         );
-        let mut advanced_foc_words = [0_usize; VescIfAbi::FIELD_COUNT];
+        let mut advanced_foc_words = [0_u32; VescIfAbi::FIELD_COUNT];
         for slot in [
             VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
             VescIfAbi::FOC_SET_OPENLOOP_PHASE,

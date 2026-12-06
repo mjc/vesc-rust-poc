@@ -1,6 +1,6 @@
 //! Explicitly unsafe STM32F4 circular timer/DMA PWM stream.
 
-#[cfg(all(feature = "alloc", target_arch = "arm"))]
+#[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
 use core::{
     alloc::{GlobalAlloc, Layout},
     ptr::NonNull,
@@ -118,29 +118,41 @@ impl<const N: usize> Default for DmaHalfWordStorage<N> {
 }
 
 /// Firmware-allocated half-word storage whose release is controlled by a DMA owner.
-#[cfg(all(feature = "alloc", target_arch = "arm"))]
+#[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
 #[derive(Debug, PartialEq)]
 pub struct DmaHalfWordBuffer {
-    pointer: NonNull<u8>,
+    pointer: NonNull<u16>,
     layout: Layout,
     capacity: usize,
 }
 
 // SAFETY: ownership moves with the allocation. Its external DMA owner must
 // serialize access and quiesce DMA before CPU mutation or release.
-#[cfg(all(feature = "alloc", target_arch = "arm"))]
+#[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
 unsafe impl Send for DmaHalfWordBuffer {}
 
-#[cfg(all(feature = "alloc", target_arch = "arm"))]
+#[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
 impl DmaHalfWordBuffer {
     /// Allocate and zero `count` DMA half-words.
+    ///
+    /// Returns `None` when `count == 0`, when the byte layout overflows
+    /// `isize::MAX`, or when firmware allocation fails.
     #[must_use]
     pub fn new(count: usize) -> Option<Self> {
+        if count == 0 {
+            return None;
+        }
         let layout = Layout::array::<u16>(count).ok()?;
-        // SAFETY: `layout` is valid and null reports allocation failure.
+        if isize::try_from(layout.size()).is_err() {
+            return None;
+        }
+        // SAFETY: `count != 0` so `layout.size() > 0` and fits within `isize::MAX`;
+        // null reports allocation failure.
         let pointer = unsafe { crate::VescAllocator.alloc_zeroed(layout) };
+        let pointer = NonNull::new(pointer)?.cast::<u16>();
+        debug_assert!(pointer.as_ptr().is_aligned());
         Some(Self {
-            pointer: NonNull::new(pointer)?,
+            pointer,
             layout,
             capacity: count,
         })
@@ -150,14 +162,10 @@ impl DmaHalfWordBuffer {
     #[must_use]
     pub fn as_mut_slice(&mut self, count: usize) -> Option<&mut [u16]> {
         (count <= self.capacity).then(|| {
-            // SAFETY: this value exclusively owns `layout.size()` initialized bytes.
-            let bytes = unsafe {
-                core::slice::from_raw_parts_mut(self.pointer.as_ptr(), self.layout.size())
-            };
-            // SAFETY: the allocation was requested with `u16` size and alignment.
-            let (prefix, words, suffix) = unsafe { bytes.align_to_mut::<u16>() };
-            debug_assert!(prefix.is_empty() && suffix.is_empty());
-            words.get_mut(..count).unwrap_or_default()
+            // SAFETY: `pointer` was allocated with `Layout::array::<u16>(capacity)`
+            // and zero-initialized, so it is properly aligned for `u16` and
+            // exclusively owns `self.capacity` initialized half-words.
+            unsafe { core::slice::from_raw_parts_mut(self.pointer.as_ptr(), count) }
         })
     }
 
@@ -165,21 +173,18 @@ impl DmaHalfWordBuffer {
     #[must_use]
     pub fn as_slice(&self, count: usize) -> Option<&[u16]> {
         (count <= self.capacity).then(|| {
-            // SAFETY: the allocation remains live for `layout.size()` initialized bytes.
-            let bytes =
-                unsafe { core::slice::from_raw_parts(self.pointer.as_ptr(), self.layout.size()) };
-            // SAFETY: the allocation was requested with `u16` size and alignment.
-            let (prefix, words, suffix) = unsafe { bytes.align_to::<u16>() };
-            debug_assert!(prefix.is_empty() && suffix.is_empty());
-            words.get(..count).unwrap_or_default()
+            // SAFETY: `pointer` was allocated with `Layout::array::<u16>(capacity)`
+            // and zero-initialized, so it is properly aligned for `u16` and
+            // remains live for `self.capacity` initialized half-words.
+            unsafe { core::slice::from_raw_parts(self.pointer.as_ptr(), count) }
         })
     }
 
     /// Release this allocation after the owning DMA stream has stopped.
     pub fn release(self) {
-        // SAFETY: `pointer` came from this allocator with exactly `layout`;
+        // SAFETY: `pointer` came from `VescAllocator` with `self.layout`;
         // consuming ownership prevents a second release.
-        unsafe { crate::VescAllocator.dealloc(self.pointer.as_ptr(), self.layout) };
+        unsafe { crate::VescAllocator.dealloc(self.pointer.cast::<u8>().as_ptr(), self.layout) };
     }
 }
 
@@ -511,4 +516,39 @@ fn set_pad_mode(pad: super::Stm32Pad, mode: u32) {
     // SAFETY: the unsafe public method supplies a source-mapped, exclusively
     // owned pad and a caller-selected valid STM32 mode.
     unsafe { pad.set_mode(mode) };
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::DmaHalfWordBuffer;
+    use crate::alloc::test_heap::MockHeapGuard;
+
+    #[test]
+    fn dma_half_word_buffer_rejects_zero_and_overflow_without_calling_allocator() {
+        let heap = MockHeapGuard::new(0xaa);
+
+        assert!(DmaHalfWordBuffer::new(0).is_none());
+        assert!(DmaHalfWordBuffer::new((isize::MAX as usize) / 2 + 1).is_none());
+        assert!(DmaHalfWordBuffer::new(usize::MAX).is_none());
+        assert_eq!(heap.alloc_calls(), 0);
+        assert_eq!(heap.live_count(), 0);
+    }
+
+    #[test]
+    fn dma_half_word_buffer_allocates_zeroed_aligned_half_words_and_releases_cleanly() {
+        let heap = MockHeapGuard::new(0x55);
+
+        let mut buffer = DmaHalfWordBuffer::new(4).expect("non-zero allocation succeeds");
+        assert_eq!(heap.live_count(), 1);
+        assert_eq!(buffer.as_slice(4), Some([0_u16; 4].as_slice()));
+        assert_eq!(buffer.as_slice(5), None);
+        assert_eq!(buffer.as_mut_slice(5), None);
+
+        let words = buffer.as_mut_slice(3).expect("prefix borrow succeeds");
+        words.copy_from_slice(&[10, 20, 30]);
+        assert_eq!(buffer.as_slice(4), Some([10_u16, 20, 30, 0].as_slice()));
+
+        buffer.release();
+        assert_eq!(heap.live_count(), 0);
+    }
 }

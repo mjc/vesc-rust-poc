@@ -213,19 +213,12 @@ impl<'a> LoopbackPacket<'a> {
     )
 )]
 fn copy_payload_no_runtime(response: &mut [u8; MAX_LOOPBACK_FRAME_BYTES], payload: &[u8]) {
-    let mut index = 0;
-    while index < payload.len() {
-        let source = payload.as_ptr().wrapping_add(index);
-        // SAFETY: `index < payload.len()`, so `source` points to an initialized byte.
-        let byte = unsafe { source.read() };
-
-        let destination = response
-            .as_mut_ptr()
-            .wrapping_add(MIN_WIRE_FRAME_BYTES.saturating_add(index));
-        // SAFETY: payloads are capped to the response capacity after its fixed header.
-        unsafe { destination.write(byte) };
-
-        index = index.saturating_add(1);
+    const {
+        assert!(MIN_WIRE_FRAME_BYTES == 3);
+    }
+    let [_, _, _, payload_out @ ..] = response;
+    for (dst, &src) in payload_out.iter_mut().zip(payload) {
+        *dst = src;
     }
 }
 
@@ -510,5 +503,21 @@ mod tests {
         );
 
         assert!(handle_loopback_frame(&[9, 1, 0], 0).is_err());
+    }
+
+    #[test]
+    fn copy_payload_no_runtime_truncates_safely_when_payload_exceeds_capacity() {
+        let mut response = [0xaa_u8; MAX_LOOPBACK_FRAME_BYTES];
+        let oversized = [0x55_u8; MAX_LOOPBACK_PAYLOAD_BYTES + 8];
+        super::copy_payload_no_runtime(&mut response, &oversized);
+
+        assert_eq!(
+            &response[..MIN_WIRE_FRAME_BYTES],
+            &[0xaa; MIN_WIRE_FRAME_BYTES]
+        );
+        assert_eq!(
+            &response[MIN_WIRE_FRAME_BYTES..],
+            &[0x55; MAX_LOOPBACK_PAYLOAD_BYTES]
+        );
     }
 }

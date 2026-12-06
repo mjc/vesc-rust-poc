@@ -543,12 +543,6 @@ impl LispValue {
         self.is_byte_array()
     }
 
-    /// Return whether this value can be used as a `LispBM` string.
-    #[must_use]
-    pub fn is_string(self) -> bool {
-        self.is_byte_array()
-    }
-
     /// Return whether this value is the canonical `LispBM` nil value.
     #[must_use]
     pub fn is_nil(self) -> bool {
@@ -570,19 +564,29 @@ impl LispValue {
         call_vesc_ffi!(lbm_create_byte_array(&raw mut value, len)).then(|| Self::from_raw(value))
     }
 
-    /// Borrow firmware-owned string bytes for the duration of a callback.
+    /// Borrow firmware-owned C-string bytes from a `LispBM` byte array for the
+    /// duration of a callback.
     ///
-    /// The callback boundary prevents the returned string from escaping the
+    /// The callback boundary prevents the returned `&str` from escaping the
     /// evaluation that owns the `LispBM` storage.
+    ///
+    /// # Safety
+    ///
+    /// `VESC_IF` exposes only `lbm_is_byte_array` and `lbm_dec_str`, with no
+    /// byte-array length accessor or string-specific predicate. When `self` is
+    /// a `LispBM` byte array, the caller must ensure its firmware-owned buffer
+    /// contains a terminating NUL byte within its valid allocation and remains
+    /// live and unmutated for the duration of this call.
     #[cfg(not(test))]
-    pub fn with_str<R>(self, f: impl FnOnce(&str) -> R) -> Option<R> {
+    pub unsafe fn with_str<R>(self, f: impl FnOnce(&str) -> R) -> Option<R> {
         if !self.is_byte_array() {
             return None;
         }
         let pointer = call_vesc_ffi!(lbm_dec_str(self.raw()));
         (!pointer.is_null()).then(|| {
-            // SAFETY: LispBM returns a NUL-terminated string pointer that remains
-            // valid for the duration of this firmware callback.
+            // SAFETY: the caller guarantees the byte array contains a NUL
+            // terminator within its live firmware-owned allocation and is not
+            // mutated during this callback.
             let value = unsafe { CStr::from_ptr(pointer) }.to_str().ok()?;
             Some(f(value))
         })?

@@ -1,5 +1,9 @@
 //! Explicitly owned memory from the Express firmware allocator.
 
+use core::mem::MaybeUninit;
+use core::num::NonZeroUsize;
+use core::ptr::NonNull;
+
 use super::ExpressCallError;
 use super::ExpressRuntime;
 
@@ -10,6 +14,8 @@ pub enum ExpressAllocationError {
     Unavailable(ExpressCallError),
     /// Zero-byte allocation was requested.
     ZeroSize,
+    /// Requested allocation size exceeds `isize::MAX`.
+    SizeOverflow,
     /// Firmware returned a null pointer.
     NullPointer,
 }
@@ -21,23 +27,26 @@ pub enum ExpressAllocationError {
 #[derive(Debug)]
 pub struct ExpressAllocation<'a> {
     runtime: ExpressRuntime<'a>,
-    pointer: *mut u8,
-    len: usize,
+    pointer: NonNull<u8>,
+    len: NonZeroUsize,
 }
 
 impl<'a> ExpressAllocation<'a> {
-    /// Allocate `len` bytes from the Express firmware allocator.
+    /// Allocate `len` uninitialized bytes from the Express firmware allocator.
     pub fn new(runtime: ExpressRuntime<'a>, len: usize) -> Result<Self, ExpressAllocationError> {
-        if len == 0 {
+        let Some(len) = NonZeroUsize::new(len) else {
             return Err(ExpressAllocationError::ZeroSize);
+        };
+        if isize::try_from(len.get()).is_err() {
+            return Err(ExpressAllocationError::SizeOverflow);
         }
         let pointer = runtime
-            .malloc(len)
+            .malloc(len.get())
             .map_err(ExpressAllocationError::Unavailable)?
             .cast::<u8>();
-        if pointer.is_null() {
+        let Some(pointer) = NonNull::new(pointer) else {
             return Err(ExpressAllocationError::NullPointer);
-        }
+        };
         Ok(Self {
             runtime,
             pointer,
@@ -45,38 +54,165 @@ impl<'a> ExpressAllocation<'a> {
         })
     }
 
+    /// Allocate and zero-initialize `len` bytes from the Express firmware allocator.
+    pub fn zeroed(runtime: ExpressRuntime<'a>, len: usize) -> Result<Self, ExpressAllocationError> {
+        let mut allocation = Self::new(runtime, len)?;
+        allocation.as_uninit_slice_mut().fill(MaybeUninit::new(0));
+        Ok(allocation)
+    }
+
     /// Return the allocation length.
     pub const fn len(&self) -> usize {
-        self.len
+        self.len.get()
     }
 
     /// Return whether the allocation length is zero.
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        false
+    }
+
+    /// Borrow the allocation as uninitialized byte storage.
+    pub fn as_uninit_slice_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        // SAFETY: `self.pointer` is non-null and exclusively owned for `self.len`
+        // bytes (`<= isize::MAX`), and `MaybeUninit<u8>` requires no initialization.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.pointer.as_ptr().cast::<MaybeUninit<u8>>(),
+                self.len.get(),
+            )
+        }
+    }
+
+    /// Copy `bytes` into the start of this allocation and borrow the initialized prefix.
+    ///
+    /// Returns `None` when `bytes.len()` exceeds [`Self::len`].
+    pub fn write_slice(&mut self, bytes: &[u8]) -> Option<&mut [u8]> {
+        if bytes.len() > self.len.get() {
+            return None;
+        }
+        // SAFETY: `bytes.len() <= self.len <= isize::MAX`, and `bytes` cannot
+        // overlap this exclusively owned allocation.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.pointer.as_ptr(), bytes.len());
+        }
+        // SAFETY: the copy above initialized the first `bytes.len()` bytes of
+        // this exclusively owned allocation.
+        Some(unsafe { core::slice::from_raw_parts_mut(self.pointer.as_ptr(), bytes.len()) })
     }
 
     /// Borrow the initialized allocation bytes.
     ///
-    /// The caller must ensure firmware initialized the bytes before reading
-    /// them; `malloc` itself does not promise zeroed memory.
+    /// The caller must ensure firmware or this handle initialized every byte
+    /// before reading them; `malloc` itself does not promise zeroed memory.
     ///
     /// # Safety
     ///
-    /// The bytes must have been initialized by the caller or firmware before
-    /// they are read, and the allocation must remain exclusively owned by this
-    /// handle for the returned borrow.
+    /// Every byte in the allocation must have been initialized by the caller or
+    /// firmware before this slice is created, and the allocation must remain
+    /// exclusively owned by this handle for the returned borrow.
     pub unsafe fn as_slice(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.pointer, self.len) }
+        // SAFETY: `self.pointer` is valid for `self.len <= isize::MAX` bytes
+        // and the caller guarantees every byte is initialized.
+        unsafe { core::slice::from_raw_parts(self.pointer.as_ptr(), self.len.get()) }
     }
 
-    /// Borrow the allocation bytes for initialization or mutation.
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.pointer, self.len) }
+    /// Borrow the initialized allocation bytes for mutation.
+    ///
+    /// Creating `&mut [u8]` over uninitialized bytes is undefined behavior;
+    /// initialize the allocation through [`Self::zeroed`], [`Self::write_slice`],
+    /// or [`Self::as_uninit_slice_mut`] before calling this method.
+    ///
+    /// # Safety
+    ///
+    /// Every byte in the allocation must have been initialized by the caller or
+    /// firmware before this slice is created, and the allocation must remain
+    /// exclusively owned by this handle for the returned borrow.
+    pub unsafe fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `self.pointer` is exclusively owned and valid for
+        // `self.len <= isize::MAX` bytes, and the caller guarantees every byte
+        // is initialized.
+        unsafe { core::slice::from_raw_parts_mut(self.pointer.as_ptr(), self.len.get()) }
     }
 }
 
 impl Drop for ExpressAllocation<'_> {
     fn drop(&mut self) {
-        let _ = self.runtime.free(self.pointer.cast());
+        let _ = self.runtime.free(self.pointer.as_ptr().cast());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExpressAllocation, ExpressAllocationError};
+    use crate::express::{
+        EXPRESS_C_IF_VERSION, ExpressCallError, ExpressInterface, ExpressRuntime, ExpressSlot,
+    };
+    use core::mem::MaybeUninit;
+    use core::num::NonZeroUsize;
+    use core::ptr::NonNull;
+
+    #[test]
+    fn allocation_rejects_zero_and_isize_overflow_before_calling_malloc() {
+        let words = [EXPRESS_C_IF_VERSION];
+        let interface = ExpressInterface::from_words(&words).expect("valid version");
+        let runtime = unsafe { ExpressRuntime::from_interface(interface) };
+
+        assert_eq!(
+            ExpressAllocation::new(runtime, 0).unwrap_err(),
+            ExpressAllocationError::ZeroSize
+        );
+        assert_eq!(
+            ExpressAllocation::zeroed(runtime, 0).unwrap_err(),
+            ExpressAllocationError::ZeroSize
+        );
+        assert_eq!(
+            ExpressAllocation::new(runtime, (isize::MAX as usize) + 1).unwrap_err(),
+            ExpressAllocationError::SizeOverflow
+        );
+        assert_eq!(
+            ExpressAllocation::zeroed(runtime, usize::MAX).unwrap_err(),
+            ExpressAllocationError::SizeOverflow
+        );
+        assert_eq!(
+            ExpressAllocation::new(runtime, 16).unwrap_err(),
+            ExpressAllocationError::Unavailable(ExpressCallError {
+                slot: ExpressSlot::Malloc
+            })
+        );
+    }
+
+    #[test]
+    fn allocation_initializes_through_uninit_and_write_slice_before_borrowing() {
+        let words = [EXPRESS_C_IF_VERSION];
+        let interface = ExpressInterface::from_words(&words).expect("valid version");
+        let runtime = unsafe { ExpressRuntime::from_interface(interface) };
+        let mut backing = [MaybeUninit::<u8>::uninit(); 6];
+        let pointer = NonNull::new(backing.as_mut_ptr().cast::<u8>()).expect("stack pointer");
+        let mut allocation = ExpressAllocation {
+            runtime,
+            pointer,
+            len: NonZeroUsize::new(backing.len()).expect("non-zero"),
+        };
+
+        assert_eq!(allocation.len(), 6);
+        assert!(!allocation.is_empty());
+        assert_eq!(allocation.write_slice(&[0; 7]), None);
+
+        allocation.as_uninit_slice_mut().fill(MaybeUninit::new(0));
+        assert_eq!(unsafe { allocation.as_slice() }, &[0; 6]);
+
+        let written = allocation.write_slice(&[1, 2, 3]).expect("prefix fits");
+        assert_eq!(written, &[1, 2, 3]);
+        written[1] = 20;
+
+        let full = unsafe { allocation.as_mut_slice() };
+        full[5] = 99;
+        assert_eq!(unsafe { allocation.as_slice() }, &[1, 20, 3, 0, 0, 99]);
+
+        // `NonNull<u8>` + `NonZeroUsize` keep niche optimization intact.
+        assert_eq!(
+            core::mem::size_of::<Option<ExpressAllocation<'_>>>(),
+            core::mem::size_of::<ExpressAllocation<'_>>()
+        );
     }
 }

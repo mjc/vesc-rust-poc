@@ -359,7 +359,7 @@ fn vesc_if_manifest_matches_generated_header_descriptors() {
 #[test]
 fn vesc_if_manifest_presence_gate_distinguishes_callable_holes_from_scalars() {
     for (index, entry) in VescIfAbi::ALL_ENTRIES.iter().enumerate() {
-        let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+        let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
         words[index] = 0;
         let presence = crate::VescIfPresence::from_words(&words);
 
@@ -443,7 +443,7 @@ fn generated_raw_resolvers_cover_every_callable_manifest_entry() {
 
 #[test]
 fn vesc_if_presence_tracks_holes_and_profiles_from_observed_words() {
-    let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::SYSTEM_TIME_TICKS.slot_index()] = 0;
     words[VescIfAbi::THREAD_SET_PRIORITY.slot_index()] = 0;
 
@@ -453,7 +453,7 @@ fn vesc_if_presence_tracks_holes_and_profiles_from_observed_words() {
     assert!(!presence.supports_revision(Stm32AbiRevision::Firmware605));
     assert_eq!(presence.revision(), Stm32AbiRevision::Base);
 
-    let base_words = [1_usize; VescIfAbi::BASE_SLOT_COUNT];
+    let base_words = [1_u32; VescIfAbi::BASE_SLOT_COUNT];
     let base_presence = crate::VescIfPresence::from_words(&base_words);
     assert!(base_presence.supports_revision(Stm32AbiRevision::Base));
     assert_eq!(base_presence.revision(), Stm32AbiRevision::Base);
@@ -511,7 +511,7 @@ fn vesc_if_capabilities_expose_named_subsystems_without_raw_slot_names() {
 
 #[test]
 fn vesc_if_capabilities_require_the_complete_motor_surface() {
-    let mut words = vec![1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = vec![1_u32; VescIfAbi::FIELD_COUNT];
     let capabilities = VescIfCapabilities::new(crate::VescIfPresence::from_words(&words));
 
     assert_eq!(
@@ -608,7 +608,7 @@ fn vesc_if_capabilities_accept_the_complete_advanced_foc_surface() {
 
 #[test]
 fn vesc_if_capabilities_keep_required_checks_and_revision_observations_separate() {
-    let mut words = [1_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
     words[VescIfAbi::CAN_TRANSMIT_SID.slot_index()] = 0;
     words[VescIfAbi::THREAD_SET_PRIORITY.slot_index()] = 0;
     let capabilities = VescIfCapabilities::new(crate::VescIfPresence::from_words(&words));
@@ -629,7 +629,7 @@ fn vesc_if_capabilities_keep_required_checks_and_revision_observations_separate(
 
 #[test]
 fn settings_capability_requires_the_complete_live_and_persisted_surface() {
-    let mut words = [0_usize; VescIfAbi::FIELD_COUNT];
+    let mut words = [0_u32; VescIfAbi::FIELD_COUNT];
     for slot in [
         VescIfAbi::GET_CFG_FLOAT,
         VescIfAbi::GET_CFG_INT,
@@ -644,4 +644,25 @@ fn settings_capability_requires_the_complete_live_and_persisted_surface() {
         capabilities.settings().unwrap_err().slot(),
         VescIfAbi::STORE_CFG
     );
+}
+
+#[test]
+fn vesc_if_presence_from_reads_bounded_32bit_words() {
+    let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
+    words[VescIfAbi::LBM_ENC_SYM_NIL.slot_index()] = 0;
+    words[VescIfAbi::READ_NVM.slot_index()] = 0;
+
+    let empty = unsafe { crate::raw::vesc_if_presence_from(0, 0) };
+    assert_eq!(empty, crate::VescIfPresence::empty());
+
+    let base = words.as_ptr().expose_provenance();
+    let bounded = unsafe { crate::raw::vesc_if_presence_from(base, VescIfAbi::BASE_SLOT_COUNT) };
+    assert!(bounded.contains(VescIfAbi::LBM_ENC_SYM_NIL));
+    assert!(!bounded.contains(VescIfAbi::READ_NVM));
+    assert!(!bounded.contains(VescIfAbi::SYSTEM_TIME_TICKS));
+
+    let full = unsafe { crate::raw::vesc_if_presence_from(base, VescIfAbi::FIELD_COUNT + 8) };
+    assert!(full.contains(VescIfAbi::LBM_ENC_SYM_NIL));
+    assert!(!full.contains(VescIfAbi::READ_NVM));
+    assert!(full.contains(VescIfAbi::SYSTEM_TIME_TICKS));
 }
