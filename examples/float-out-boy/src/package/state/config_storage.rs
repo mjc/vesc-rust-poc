@@ -111,19 +111,38 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     }
 }
 
-#[cfg(test)]
-pub(super) fn float_out_boy_eeprom_image(
+/// Trailing ownership tag stamped into words 79 (`[316..320]`) of Float Out Boy's
+/// 320-byte EEPROM block so a Refloat image (which shares the wire config signature
+/// but leaves `[282..320]` zeroed) resets to Float Out Boy defaults instead of
+/// inheriting Refloat's stored configuration.
+pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG: [u8; 4] = *b"FOB1";
+pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG_OFFSET: usize =
+    FLOAT_OUT_BOY_EEPROM_LEN - FLOAT_OUT_BOY_EEPROM_TAG.len();
+
+fn write_float_out_boy_eeprom_image(
+    bytes: &mut [u8; FLOAT_OUT_BOY_EEPROM_LEN],
     config: &FloatOutBoyConfigImage,
-) -> [u8; FLOAT_OUT_BOY_EEPROM_LEN] {
-    let mut bytes = [0; FLOAT_OUT_BOY_EEPROM_LEN];
+) {
+    bytes.fill(0);
     bytes[..FLOAT_OUT_BOY_CONFIG_LEN].copy_from_slice(config.as_bytes());
-    bytes
+    bytes[FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..].copy_from_slice(&FLOAT_OUT_BOY_EEPROM_TAG);
 }
 
 #[cfg(test)]
-pub(super) fn float_out_boy_config_from_eeprom(
+pub(in crate::package) fn float_out_boy_eeprom_image(
+    config: &FloatOutBoyConfigImage,
+) -> [u8; FLOAT_OUT_BOY_EEPROM_LEN] {
+    let mut bytes = [0; FLOAT_OUT_BOY_EEPROM_LEN];
+    write_float_out_boy_eeprom_image(&mut bytes, config);
+    bytes
+}
+
+pub(in crate::package) fn float_out_boy_config_from_eeprom(
     image: &[u8; FLOAT_OUT_BOY_EEPROM_LEN],
 ) -> Option<FloatOutBoyConfigImage> {
+    if image[FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..] != FLOAT_OUT_BOY_EEPROM_TAG {
+        return None;
+    }
     FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
 }
 
@@ -135,9 +154,9 @@ pub(in crate::package) fn load_persisted_config(
 ) -> FloatOutBoyPersistedConfig {
     let loaded = effects
         .eeprom()
-        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(|image| {
-            FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
-        });
+        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(
+            float_out_boy_config_from_eeprom,
+        );
     log_config_load_fallback(effects, loaded.outcome());
     loaded
 }
@@ -146,9 +165,11 @@ pub(in crate::package) fn store_persisted_config(
     effects: &FirmwareEffects,
     config: &FloatOutBoyConfigImage,
 ) -> bool {
+    let mut image = [0; FLOAT_OUT_BOY_EEPROM_LEN];
+    write_float_out_boy_eeprom_image(&mut image, config);
     let stored = effects
         .eeprom()
-        .write_signature_committed_prefix::<FLOAT_OUT_BOY_EEPROM_LEN>(config.as_bytes())
+        .write_signature_committed_image::<FLOAT_OUT_BOY_EEPROM_LEN>(&image)
         .is_ok();
     log_config_store_result(effects, stored);
     stored

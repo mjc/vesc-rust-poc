@@ -2098,7 +2098,14 @@ mod tests {
 
     #[test]
     fn float_out_boy_qml_migrates_tunes_without_restoring_refloat_backups() {
-        assert!(FLOAT_OUT_BOY_QML.contains("[tuneManager.packageName,\"Refloat\"].includes"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("[tuneManager.packageName,\"Refloat\"].includes"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "config.package.name!==tuneManager.packageName&&!(config.package.name===\"Refloat\"&&isTuneConfig(config))"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_configs\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_preferences\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_persistentData\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_uiHints\""));
         assert!(FLOAT_OUT_BOY_QML.contains("backup.package.name!==packageName"));
         assert!(
             FLOAT_OUT_BOY_QML
@@ -2137,7 +2144,10 @@ mod tests {
             "normalized=migrateTune(normalized);normalized.package={\"name\":packageName,\"version\":packageVersion}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))))"
+            "var imported=tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText)));if(!packageConfig.versionCompatible(imported)){applyConfigDialog.close();return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));"
         ));
         assert!(
             FLOAT_OUT_BOY_QML.contains("visible:tuneManager.canConvertFrom12(editTuneDialog.tune)")

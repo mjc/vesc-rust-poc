@@ -72,8 +72,7 @@ fn seed_startup_config_from_eeprom_exposes_persisted_bms_before_extension_init()
             .editor()
             .set(crate::config::FloatOutBoyBmsConfig::ENABLED_FIELD, true)
     );
-    let mut image = [0_u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN];
-    image.copy_from_slice(persisted.as_bytes());
+    let image = crate::package::state::float_out_boy_eeprom_image(&persisted);
     firmware
         .with_effects(|effects| effects.eeprom().write_bytes(&image))
         .expect("write eeprom");
@@ -89,6 +88,38 @@ fn seed_startup_config_from_eeprom_exposes_persisted_bms_before_extension_init()
     assert_eq!(
         package.with_state(|state| state.serialized_config.bms().enabled()),
         Some(true)
+    );
+    assert!(package.stop());
+    assert_no_runtime_state();
+}
+
+#[test]
+fn seed_startup_config_from_eeprom_ignores_untagged_refloat_eeprom() {
+    let firmware = FirmwareTest::new();
+
+    let mut refloat_like = crate::config::FloatOutBoyConfigImage::defaults();
+    assert!(
+        refloat_like
+            .editor()
+            .set(crate::config::FloatOutBoyBmsConfig::ENABLED_FIELD, true)
+    );
+    let mut image = crate::package::state::float_out_boy_eeprom_image(&refloat_like);
+    image[crate::package::state::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..].fill(0);
+    firmware
+        .with_effects(|effects| effects.eeprom().write_bytes(&image))
+        .expect("write eeprom");
+
+    let package = firmware
+        .start_package_with::<crate::FloatOutBoyPackage>(|start| {
+            let mut started = super::install_float_out_boy_package_state(start)?;
+            super::seed_startup_config_from_eeprom(&mut started);
+            assert!(!started.with_runtime_state(|state| state.serialized_config.bms().enabled()));
+            Ok(started)
+        })
+        .expect("install and seed startup config");
+    assert_eq!(
+        package.with_state(|state| state.serialized_config.bms().enabled()),
+        Some(false)
     );
     assert!(package.stop());
     assert_no_runtime_state();

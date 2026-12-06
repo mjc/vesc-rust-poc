@@ -72,11 +72,13 @@ mod tuning_tests;
 use alerts::ALERTS_RESPONSE_CAPACITY;
 pub(in crate::package) use alerts::encode_alerts_list;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
-#[cfg(test)]
-pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
 pub(in crate::package) use config_storage::{
-    FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
-    store_persisted_config,
+    FLOAT_OUT_BOY_EEPROM_TAG, FLOAT_OUT_BOY_EEPROM_TAG_OFFSET, FloatOutBoyPersistedConfig,
+    load_persisted_config, migrate_legacy_firmware_imu_settings, store_persisted_config,
+};
+#[cfg(test)]
+pub(in crate::package) use config_storage::{
+    FirmwareImuMigration, FloatOutBoyConfigLoadOutcome, float_out_boy_eeprom_image,
 };
 use darkride::DarkRide;
 use data_recorder::FloatOutBoyDataRecorder;

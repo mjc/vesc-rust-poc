@@ -127,7 +127,11 @@ function paramIsTune(name){var tuneBlacklist=["tiltback_return_speed","tiltback_
 function fetchConfig(tuneOnly){if(!checkConfig())return null;var settings={};for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let param of pkgConfig.getParamsFromSubgroup("General",subGroup)){if(tuneOnly&&!paramIsTune(param)){continue;}
 var value=getParamValue(param);if(value!==null){settings[param]=getParamValue(param);}}}
 return settings;}
-function versionCompatible(config){if(!config.package||![tuneManager.packageName,"Refloat"].includes(config.package.name)){VescIf.emitStatusMessage("Error: Backup belongs to another package",false);return false;}
+function isTuneConfig(config){if(!config||!config.settings||config.name==="Full Backup"){return false;}
+var keys=Array.isArray(config.settings)?config.settings.map(function(item){return item.name;}):Object.keys(config.settings);if(keys.length===0){return false;}
+for(var i=0;i<keys.length;i++){if(!paramIsTune(keys[i])){return false;}}
+return true;}
+function versionCompatible(config){if(!config.package||(config.package.name!==tuneManager.packageName&&!(config.package.name==="Refloat"&&isTuneConfig(config)))){VescIf.emitStatusMessage("Error: Backup belongs to another package",false);return false;}
 var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.formatVersionMajor||minor>tuneManager.formatVersionMinor){VescIf.emitStatusMessage("Error: Incompatible version: %1".arg(config.version),false);return false;}
 return true;}
 function clampParam(name,value){if(pkgConfig.isParamDouble(name)){return Math.min(Math.max(value,pkgConfig.getParamMinDouble(name)),pkgConfig.getParamMaxDouble(name));}else if(pkgConfig.isParamInt(name)){return Math.min(Math.max(value,pkgConfig.getParamMinInt(name)),pkgConfig.getParamMaxInt(name));}
@@ -208,7 +212,7 @@ var ack=dv.getUint8(ind++);state.receiveTrailConfig(dv,ind,ack);}else if(msgtype
 state.receiveTrailTelemetry(dv,ind);}
 packageConnectionWatchdog.restart();}}
 Settings{id:preferences
-category:"preferences"
+category:"fob_preferences"
 property int speedDialMax:vescConfig.useImperial?30:40
 property alias showBattVoltage:prefShowBattVoltage.checked
 property alias showBattVoltagePerCell:prefShowBattVoltagePerCell.checked
@@ -220,7 +224,7 @@ property int plotMaxWindowMinutes:30
 property alias showWelcomeDialog:prefShowWelcomeDialog.checked
 property alias checkForNewVersions:prefCheckForNewVersions.checked}
 Settings{id:persistentData
-category:"persistentData"
+category:"fob_persistentData"
 property var lastPackageUpdateCheck
 property var packageUpdateSnooze}
 QtObject{id:updateChecker
@@ -356,7 +360,7 @@ text:"You can download the stored data using this button. It automatically stops
 visible:hintId==="drDownload"}}}
 QtObject{id:uiHints
 property Settings uiHintsSettings:Settings{id:uiHintsSettings
-category:"uiHints"
+category:"fob_uiHints"
 property bool statusText
 property bool plotCursor
 property bool plotScaling
@@ -380,7 +384,7 @@ readonly property int maxTunes:6
 signal idBackupFinished(var backup)
 signal autoBackupFinished(var backup)
 property var tuneStorage:Settings{id:tuneStorage
-category:"configs"
+category:"fob_configs"
 property var tuneArchive
 property var tuneArchiveDownloadDate
 property var fullBackup}
@@ -456,7 +460,7 @@ return migrateTune(convertFromOldFormat(tune));}
 return null;}
 function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=tunes;}
 function saveTuneArchive(tuneArchive){tuneStorage.tuneArchive=JSON.stringify(tuneArchive);tuneStorage.tuneArchiveDownloadDate=new Date();}
-function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
+function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&(normalized.package.name===packageName||(normalized.package.name==="Refloat"&&packageConfig.isTuneConfig(normalized)))){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
 return migrateTune(normalized);}
 function loadTuneArchive(){if(!tuneStorage.tuneArchive){return null;}
 var archive=typeof tuneStorage.tuneArchive==="string"?JSON.parse(tuneStorage.tuneArchive):tuneStorage.tuneArchive;for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
@@ -1388,7 +1392,8 @@ nameFilters:["JSON (*.json)"]
 selectExisting:true
 function show(){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 applyConfigDialog.open();open();}
-onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
+onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){var imported=tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText)));if(!packageConfig.versionCompatible(imported)){applyConfigDialog.close();return;}
+applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
 onRejected:{applyConfigDialog.close();}}
 BaseDialog{id:settingsDialog
 implicitHeight:fullHeight

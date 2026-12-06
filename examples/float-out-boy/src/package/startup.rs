@@ -38,6 +38,19 @@ pub(super) fn seed_startup_config_from_eeprom(
         return;
     }
 
+    let tag_word_index =
+        super::state::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET / vescpkg_rs::EepromWord::BYTE_LEN;
+    let Some(tag_word) = start.with_effects(|effects| {
+        effects
+            .eeprom()
+            .read(vescpkg_rs::EepromWordOffset::from_index(tag_word_index))
+    }) else {
+        return;
+    };
+    if tag_word.to_le_bytes() != super::state::FLOAT_OUT_BOY_EEPROM_TAG {
+        return;
+    }
+
     let word_count =
         crate::config::FLOAT_OUT_BOY_CONFIG_LEN.div_ceil(vescpkg_rs::EepromWord::BYTE_LEN);
     let mut read_ok = true;

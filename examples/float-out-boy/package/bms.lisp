@@ -39,7 +39,7 @@
         (if (and (eq (first res) 'exit-error)
                  (or (not err-print-time) (>= (secs-since err-print-time) 5))) {
             (setq err-print-time (systime))
-            (print (str-merge "[refloat] BMS loop error: " (to-str (second res))))
+            (print (str-merge "[float-out-boy] BMS loop error: " (to-str (second res))))
         })
         (sleep 0.2)
     })

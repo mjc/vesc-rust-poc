@@ -734,9 +734,13 @@ fn eeprom_image_conversion_keeps_the_fixed_tail_deterministic() {
 
     assert_eq!(&bytes[..config.as_bytes().len()], config.as_bytes());
     assert!(
-        bytes[config.as_bytes().len()..]
+        bytes[config.as_bytes().len()..super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET]
             .iter()
             .all(|byte| *byte == 0)
+    );
+    assert_eq!(
+        &bytes[super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..],
+        &super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG
     );
     assert_eq!(float_out_boy_config_from_eeprom(&bytes), Some(config));
 }
@@ -748,6 +752,30 @@ fn eeprom_image_conversion_rejects_a_bad_signature() {
     bytes[0] ^= 0xff;
 
     assert_eq!(float_out_boy_config_from_eeprom(&bytes), None);
+}
+
+#[test]
+fn eeprom_image_conversion_rejects_untagged_refloat_eeprom() {
+    let firmware = FirmwareTest::new();
+    let mut refloat_like = FloatOutBoyConfigImage::defaults();
+    assert!(refloat_like.editor().set(
+        crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+        vescpkg_rs::AngleCurrentGain::new(15.0)
+    ));
+    let mut bytes = float_out_boy_eeprom_image(&refloat_like);
+    bytes[super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..].fill(0);
+
+    assert_eq!(float_out_boy_config_from_eeprom(&bytes), None);
+
+    firmware
+        .with_effects(|effects| effects.eeprom().write_bytes(&bytes))
+        .expect("write eeprom");
+    let loaded = firmware.with_effects(super::load_persisted_config);
+    assert_eq!(
+        loaded.outcome(),
+        FloatOutBoyConfigLoadOutcome::DefaultAfterInvalidImage
+    );
+    assert_eq!(*loaded.value(), FloatOutBoyConfigImage::defaults());
 }
 
 fn assert_restored_runtime_state(
@@ -892,9 +920,7 @@ fn startup_distinguishes_eeprom_read_failure_from_an_invalid_image() {
     assert!(
         firmware
             .with_effects(|effects| {
-                firmware
-                    .eeprom()
-                    .write_bytes(effects, &[0; FLOAT_OUT_BOY_EEPROM_LEN])
+                effects.eeprom().write_bytes(&[0; FLOAT_OUT_BOY_EEPROM_LEN])
             })
             .is_ok()
     );
@@ -1660,9 +1686,14 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
         state.serialized_config.as_bytes(),
     );
     assert!(
-        persisted[state.serialized_config.as_bytes().len()..]
+        persisted[state.serialized_config.as_bytes().len()
+            ..super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET]
             .iter()
             .all(|byte| *byte == 0)
+    );
+    assert_eq!(
+        &persisted[super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..],
+        &super::config_storage::FLOAT_OUT_BOY_EEPROM_TAG
     );
 
     let restarted =
