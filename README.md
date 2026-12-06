@@ -36,7 +36,7 @@ Generated packages are written below `target/vescpkg/`.
 `cargo-vescpkg` accepts ordinary Cargo package selections. A package owns its Rust binary, `[package.metadata.vescpkg]` metadata, build script, and `package/` asset tree.
 
 ```console
-$ cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
+$ cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
 ```
 
 The command performs the ARM build and final link, checks the resulting image, copies the package assets, and assembles the `.vescpkg` archive without modifying the source tree.
@@ -55,9 +55,10 @@ The command performs the ARM build and final link, checks the resulting image, c
 
 ## Examples
 
-- `loopback` is the reference package and host probe for the BLE loopback path.
-- `alloc-smoke` proves that Rust allocation can use the firmware allocator.
 - [Float Out Boy](examples/float-out-boy/README.md) is a full self-balancing skateboard package and a Rust port of [Refloat](https://github.com/lukash/refloat). The port is intentionally renamed to prevent confusion with the original project.
+- `alloc-smoke` proves that Rust allocation can use the firmware allocator.
+- `control-loop-smoke` exercises a no-actuation periodic thread and shared state.
+- `loopback` is a small BLE loopback demo package.
 
 ## Device commands
 
