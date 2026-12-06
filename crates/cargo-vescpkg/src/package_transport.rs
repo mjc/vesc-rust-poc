@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use btleplug::api::{
-    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, WriteType,
+    Central, CentralEvent, CharPropFlags, Characteristic, Manager as _, Peripheral as _, WriteType,
 };
 use btleplug::platform::{Manager, Peripheral, PeripheralId};
 use futures_util::future::{Either, select};
@@ -54,8 +54,15 @@ const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 // Per-chunk CoreBluetooth/BLE UART write timeout plus an overall packet ceiling
 // so advancing low-MTU writes succeed while stalled queues or idle power-offs
 // fail fast instead of hanging indefinitely.
-const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(2);
-const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(8);
+const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(15);
+const BLE_IS_CONNECTED_TIMEOUT: Duration = Duration::from_millis(250);
+const BLE_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const BLE_SMALL_CHUNK_COUNT_THRESHOLD: usize = 4;
+const BLE_APPLE_INTER_CHUNK_DELAY: Duration = Duration::from_millis(3);
+const BLE_WITHOUT_RESPONSE_BARRIER_INTERVAL: usize = 6;
+const UPLOAD_RECONNECT_ATTEMPTS: usize = 3;
+const BLE_RECONNECT_SETTLE_DELAY: Duration = Duration::from_millis(300);
 // Largest chunk that keeps 1 command byte + 4 offset bytes + chunk payload
 // (512 B) inside VESC's PACKET_MAX_PL_LEN (512 B).
 const CHUNK_SIZE: usize = 507;
@@ -73,7 +80,7 @@ const QML_UPLOAD_LIMIT: usize = 1024 * 120;
 const SERIAL_BAUD_RATE: u32 = 115_200;
 #[cfg(unix)]
 const SERIAL_READ_TIMEOUT: Duration = Duration::from_millis(100);
-const SERIAL_WRITE_TIMEOUT: Duration = WRITE_PACKET_TIMEOUT;
+const SERIAL_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 const STM32_USB_VID: u16 = 0x0483;
 const STM32_VCP_PID: u16 = 0x5740;
 const ESP32_USB_VID: u16 = 0x303a;
@@ -311,8 +318,18 @@ enum SessionLink {
         runtime: Handle,
         peripheral: Peripheral,
         rx_char: Characteristic,
+        notification_task: tokio::task::JoinHandle<()>,
     },
     Serial(SerialLink),
+}
+
+impl SessionLink {
+    const fn is_ble(&self) -> bool {
+        match self {
+            Self::Ble { .. } => true,
+            Self::Serial(_) => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -339,10 +356,12 @@ impl VescSession {
             SessionLink::Ble {
                 runtime,
                 peripheral,
+                notification_task,
                 ..
             } => {
+                notification_task.abort();
                 runtime.block_on(async move {
-                    let _ = peripheral.disconnect().await;
+                    let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
                 });
             }
             SessionLink::Serial(mut serial) => serial.shutdown(),
@@ -399,6 +418,7 @@ impl VescSession {
                 runtime,
                 peripheral,
                 rx_char,
+                notification_task: _,
             } => runtime.block_on(write_ble_uart_packet(peripheral, rx_char, packet)),
             SessionLink::Serial(serial) => match serial.writer.as_mut() {
                 Some(writer) => write_serial_packet(writer.as_mut(), packet, SERIAL_WRITE_TIMEOUT),
@@ -599,6 +619,8 @@ impl PlainUploadProgress {
 pub struct BtlePackageInstallTransport {
     runtime: Runtime,
     session: RefCell<Option<VescSession>>,
+    target: RefCell<Option<LoopbackTarget>>,
+    connected_peripheral_id: RefCell<Option<PeripheralId>>,
     progress: ProgressMode,
 }
 
@@ -628,6 +650,8 @@ impl BtlePackageInstallTransport {
         Ok(Self {
             runtime,
             session: RefCell::new(None),
+            target: RefCell::new(None),
+            connected_peripheral_id: RefCell::new(None),
             progress: ProgressMode::resolve(show_progress, std::io::stderr().is_terminal()),
         })
     }
@@ -699,8 +723,10 @@ impl BtlePackageInstallTransport {
         target: LoopbackTarget,
     ) -> Result<(), PackageInstallError> {
         self.with_spinner("Connecting to VESC", || {
-            let session = self.open_raw_session(target)?;
+            let session = self.open_raw_session(target, None)?;
             *self.session.borrow_mut() = Some(session);
+            *self.target.borrow_mut() = None;
+            *self.connected_peripheral_id.borrow_mut() = None;
             Ok(())
         })
     }
@@ -722,6 +748,12 @@ impl BtlePackageInstallTransport {
 
     /// Disconnects the active session, if one is open.
     pub fn close(&self) {
+        self.close_session();
+        *self.target.borrow_mut() = None;
+        *self.connected_peripheral_id.borrow_mut() = None;
+    }
+
+    fn close_session(&self) {
         if let Some(session) = self.session.borrow_mut().take() {
             session.close();
         }
@@ -890,23 +922,51 @@ impl BtlePackageInstallTransport {
         f(session)
     }
 
-    fn open_raw_session(&self, target: LoopbackTarget) -> Result<VescSession, PackageInstallError> {
+    fn open_raw_session(
+        &self,
+        target: LoopbackTarget,
+        expected_peripheral_id: Option<PeripheralId>,
+    ) -> Result<VescSession, PackageInstallError> {
         if target.is_serial() {
             return open_serial_port_session(&target);
         }
         let runtime = self.runtime.handle().clone();
-        self.runtime
-            .block_on(async move { open_ble_session(target, runtime).await })
+        self.runtime.block_on(async move {
+            open_ble_session(target, expected_peripheral_id, runtime).await
+        })
     }
 
     fn open_session(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
-        let session = self.open_raw_session(target)?;
-        self.finalize_open_session(session)
+        self.open_session_with_expected_id(target, None)
+    }
+
+    fn open_session_with_expected_id(
+        &self,
+        target: LoopbackTarget,
+        expected_peripheral_id: Option<PeripheralId>,
+    ) -> Result<(), PackageInstallError> {
+        let session = self.open_raw_session(target.clone(), expected_peripheral_id)?;
+        let peripheral_id = match &session.link {
+            SessionLink::Ble { peripheral, .. } => Some(peripheral.id()),
+            SessionLink::Serial(_) => None,
+        };
+        self.finalize_open_session(session)?;
+        *self.target.borrow_mut() = Some(target);
+        *self.connected_peripheral_id.borrow_mut() = peripheral_id;
+        Ok(())
     }
 
     fn finalize_open_session(&self, mut session: VescSession) -> Result<(), PackageInstallError> {
-        session.fw_info = session
-            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)?;
+        let fw_info = match session
+            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)
+        {
+            Ok(info) => info,
+            Err(error) => {
+                session.close();
+                return Err(error);
+            }
+        };
+        session.fw_info = fw_info;
         if let SessionLink::Ble { peripheral, .. } = &session.link {
             self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
         }
@@ -1042,6 +1102,25 @@ impl BtlePackageInstallTransport {
         })
     }
 
+    fn can_reconnect_after_upload_failure(&self, error: &PackageInstallError) -> bool {
+        if is_device_rejection_error(error) {
+            return false;
+        }
+        let has_ble_target = self
+            .target
+            .borrow()
+            .as_ref()
+            .is_some_and(|target| !target.is_serial());
+        let has_ble_identity = self.connected_peripheral_id.borrow().is_some();
+        if !has_ble_target || !has_ble_identity {
+            return false;
+        }
+        self.session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.session_unusable && session.link.is_ble())
+    }
+
     fn upload_code(
         &self,
         command: u8,
@@ -1049,7 +1128,7 @@ impl BtlePackageInstallTransport {
         label: &str,
     ) -> Result<(), PackageInstallError> {
         let progress = self.progress_bar(payload.len(), label);
-        let mut plain_progress = (self.progress == ProgressMode::PlainLog).then(|| {
+        let plain_progress = (self.progress == ProgressMode::PlainLog).then(|| {
             let summary = self
                 .with_session(|session| Ok(session.transport_chunk_summary()))
                 .unwrap_or_else(|_| format!("{BLE_WRITE_CHUNK_SIZE}-byte BLE chunks"));
@@ -1059,43 +1138,114 @@ impl BtlePackageInstallTransport {
             );
             PlainUploadProgress::new(payload.len())
         });
-        for (offset, chunk) in payload.chunks(CHUNK_SIZE).enumerate() {
-            let mut command_payload = Vec::with_capacity(4 + chunk.len());
-            command_payload.extend_from_slice(
-                &u32::try_from(offset * CHUNK_SIZE)
-                    .expect("upload offset fits VESC wire field")
-                    .to_be_bytes(),
-            );
-            command_payload.extend_from_slice(chunk);
-            if let Err(error) =
-                self.expect_write_ok(command, &command_payload, WRITE_RESPONSE_TIMEOUT)
-            {
+
+        struct TransportUploadOps<'a> {
+            transport: &'a BtlePackageInstallTransport,
+            command: u8,
+            label: &'a str,
+            progress: &'a ProgressBar,
+            plain_progress: Option<PlainUploadProgress>,
+        }
+
+        impl ResumableUploadOps for TransportUploadOps<'_> {
+            fn write_chunk(&mut self, command_payload: &[u8]) -> Result<(), UploadChunkFailure> {
+                self.transport
+                    .expect_write_ok(self.command, command_payload, WRITE_RESPONSE_TIMEOUT)
+                    .map_err(|error| UploadChunkFailure {
+                        reconnectable: self.transport.can_reconnect_after_upload_failure(&error),
+                        error,
+                    })
+            }
+
+            fn reconnect(&mut self) -> Result<(), PackageInstallError> {
+                let target = self.transport.target.borrow().clone().ok_or_else(|| {
+                    PackageInstallError::Device(
+                        "cannot reconnect BLE upload without an open target".to_owned(),
+                    )
+                })?;
+                let expected_peripheral_id = self
+                    .transport
+                    .connected_peripheral_id
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| {
+                        PackageInstallError::Device(
+                            "cannot reconnect BLE upload without a recorded peripheral identity"
+                                .to_owned(),
+                        )
+                    })?;
+                // Close the poisoned session first so CoreBluetooth drops its old CBPeripheral
+                // and any stalled write_without_response_queue before rescanning.
+                self.transport.close_session();
+                thread::sleep(BLE_RECONNECT_SETTLE_DELAY);
+                self.transport
+                    .open_session_with_expected_id(target, Some(expected_peripheral_id))?;
+                self.progress.set_message(self.label.to_owned());
+                Ok(())
+            }
+
+            fn on_chunk_written(&mut self, bytes: usize) {
+                self.progress.inc(bytes as u64);
+                if let Some(plain) = self.plain_progress.as_mut()
+                    && let Some((written, percent)) = plain.advance(bytes)
+                {
+                    eprintln!(
+                        "{label}: {written}/{total} bytes ({percent}%)",
+                        label = self.label,
+                        total = plain.total_bytes
+                    );
+                }
+            }
+
+            fn on_reconnecting(
+                &mut self,
+                attempt: usize,
+                max_attempts: usize,
+                byte_offset: usize,
+                total_bytes: usize,
+                error: &PackageInstallError,
+            ) {
+                self.progress.set_message(format!(
+                    "{label} (reconnecting {attempt}/{max_attempts})",
+                    label = self.label
+                ));
+                if self.plain_progress.is_some() {
+                    eprintln!(
+                        "{label}: BLE write interrupted at {byte_offset}/{total_bytes} ({error}); reconnecting ({attempt}/{max_attempts})...",
+                        label = self.label,
+                    );
+                }
+            }
+        }
+
+        let mut ops = TransportUploadOps {
+            transport: self,
+            command,
+            label,
+            progress: &progress,
+            plain_progress,
+        };
+
+        match run_resumable_upload(&mut ops, payload, label, UPLOAD_RECONNECT_ATTEMPTS) {
+            Ok(()) => {
+                progress.finish_with_message(format!("{label} done"));
+                if let Some(plain) = ops.plain_progress {
+                    eprintln!("{label} done ({total} bytes)", total = plain.total_bytes);
+                }
+                Ok(())
+            }
+            Err(error) => {
                 progress.abandon_with_message(format!("{label} failed"));
-                if let Some(plain) = plain_progress.as_ref() {
+                if let Some(plain) = ops.plain_progress.as_ref() {
                     eprintln!(
                         "{label} failed ({written}/{total} bytes)",
                         written = plain.written_bytes,
                         total = plain.total_bytes
                     );
                 }
-                return Err(error);
-            }
-            progress.inc(chunk.len() as u64);
-            if let Some(plain) = plain_progress.as_mut()
-                && let Some((written, percent)) = plain.advance(chunk.len())
-            {
-                eprintln!(
-                    "{label}: {written}/{total} bytes ({percent}%)",
-                    total = plain.total_bytes
-                );
+                Err(error)
             }
         }
-
-        progress.finish_with_message(format!("{label} done"));
-        if let Some(plain) = plain_progress {
-            eprintln!("{label} done ({total} bytes)", total = plain.total_bytes);
-        }
-        Ok(())
     }
 
     fn write_without_reply(&self, command: u8, payload: &[u8]) -> Result<(), PackageInstallError> {
@@ -1104,6 +1254,137 @@ impl BtlePackageInstallTransport {
         // without waiting for lispRunningResRx.
         self.write_packet(command, payload)
     }
+}
+
+fn is_device_rejection_error(error: &PackageInstallError) -> bool {
+    match error {
+        PackageInstallError::Device(message) => {
+            message.contains("device rejected the package write")
+                || message.contains("device rejected the package erase")
+        }
+        PackageInstallError::Io(_) | PackageInstallError::InvalidPackage(_) => false,
+    }
+}
+
+#[derive(Debug)]
+struct UploadChunkFailure {
+    error: PackageInstallError,
+    reconnectable: bool,
+}
+
+trait ResumableUploadOps {
+    fn write_chunk(&mut self, command_payload: &[u8]) -> Result<(), UploadChunkFailure>;
+    fn reconnect(&mut self) -> Result<(), PackageInstallError>;
+    fn on_chunk_written(&mut self, bytes: usize);
+    fn on_reconnecting(
+        &mut self,
+        attempt: usize,
+        max_attempts: usize,
+        byte_offset: usize,
+        total_bytes: usize,
+        error: &PackageInstallError,
+    );
+}
+
+fn format_upload_failure(
+    label: &str,
+    byte_offset: usize,
+    total_bytes: usize,
+    reconnect_attempts: usize,
+    error: PackageInstallError,
+) -> PackageInstallError {
+    let context = if reconnect_attempts == 0 {
+        format!("{label} failed at offset {byte_offset}/{total_bytes}")
+    } else {
+        format!(
+            "{label} failed at offset {byte_offset}/{total_bytes} after {reconnect_attempts} BLE reconnect attempt(s)"
+        )
+    };
+    match error {
+        PackageInstallError::Device(reason) => {
+            PackageInstallError::Device(format!("{context}: {reason}"))
+        }
+        PackageInstallError::Io(reason) => PackageInstallError::Io(format!("{context}: {reason}")),
+        PackageInstallError::InvalidPackage(reason) => PackageInstallError::InvalidPackage(reason),
+    }
+}
+
+// Each COMM_QMLUI_WRITE / COMM_LISP_WRITE_CODE packet carries an explicit u32
+// byte offset into already-erased flash, so after a BLE disconnect or stalled
+// CoreBluetooth write queue we can reopen the link and resume from byte_offset
+// without re-erasing flash.
+fn run_resumable_upload<Ops: ResumableUploadOps>(
+    ops: &mut Ops,
+    payload: &[u8],
+    label: &str,
+    max_reconnect_attempts: usize,
+) -> Result<(), PackageInstallError> {
+    let total_bytes = payload.len();
+    let mut reconnect_attempts = 0_usize;
+
+    for (chunk_idx, chunk) in payload.chunks(CHUNK_SIZE).enumerate() {
+        let byte_offset = chunk_idx * CHUNK_SIZE;
+        let mut command_payload = Vec::with_capacity(4 + chunk.len());
+        command_payload.extend_from_slice(
+            &u32::try_from(byte_offset)
+                .expect("upload offset fits VESC wire field")
+                .to_be_bytes(),
+        );
+        command_payload.extend_from_slice(chunk);
+
+        loop {
+            match ops.write_chunk(&command_payload) {
+                Ok(()) => {
+                    ops.on_chunk_written(chunk.len());
+                    break;
+                }
+                Err(failure) => {
+                    if !failure.reconnectable || reconnect_attempts >= max_reconnect_attempts {
+                        return Err(format_upload_failure(
+                            label,
+                            byte_offset,
+                            total_bytes,
+                            reconnect_attempts,
+                            failure.error,
+                        ));
+                    }
+
+                    let mut last_error = failure.error;
+                    loop {
+                        reconnect_attempts += 1;
+                        ops.on_reconnecting(
+                            reconnect_attempts,
+                            max_attempts_nonzero(max_reconnect_attempts),
+                            byte_offset,
+                            total_bytes,
+                            &last_error,
+                        );
+                        match ops.reconnect() {
+                            Ok(()) => break,
+                            Err(reconnect_error) => {
+                                last_error = reconnect_error;
+                                if reconnect_attempts >= max_reconnect_attempts {
+                                    return Err(format_upload_failure(
+                                        label,
+                                        byte_offset,
+                                        total_bytes,
+                                        reconnect_attempts,
+                                        last_error,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+const fn max_attempts_nonzero(max_attempts: usize) -> usize {
+    if max_attempts == 0 { 1 } else { max_attempts }
 }
 
 impl PackageInstallTransport for BtlePackageInstallTransport {
@@ -1514,6 +1795,7 @@ fn open_serial_stream_session(
 
 async fn open_ble_session(
     target: LoopbackTarget,
+    expected_peripheral_id: Option<PeripheralId>,
     runtime: Handle,
 ) -> Result<VescSession, PackageInstallError> {
     let manager = Manager::new()
@@ -1532,14 +1814,17 @@ async fn open_ble_session(
         .await
         .map_err(|_| PackageInstallError::Device("failed to start BLE scan".to_owned()))?;
 
-    let peripheral = time::timeout(SCAN_TIMEOUT, find_matching_peripheral(&adapter, &target))
-        .await
+    let discovery = time::timeout(
+        SCAN_TIMEOUT,
+        find_matching_peripheral(&adapter, &target, expected_peripheral_id.as_ref()),
+    )
+    .await;
+    let _ = adapter.stop_scan().await;
+    let peripheral = discovery
         .map_err(|_| {
             PackageInstallError::Device("scan timed out while opening the BLE transport".to_owned())
         })?
         .map_err(|error| map_discovery_error(&error))?;
-
-    let _ = adapter.stop_scan().await;
 
     time::timeout(CONNECT_TIMEOUT, peripheral.connect())
         .await
@@ -1547,65 +1832,83 @@ async fn open_ble_session(
         .map_err(|_| {
             PackageInstallError::Device("failed to connect to the BLE device".to_owned())
         })?;
-    time::timeout(CONNECT_TIMEOUT, peripheral.discover_services())
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?
-        .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?;
+    let setup = async {
+        time::timeout(CONNECT_TIMEOUT, peripheral.discover_services())
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?
+            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?;
 
-    let characteristics = peripheral.characteristics();
-    let rx_char = characteristics
-        .iter()
-        .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
-        .cloned()
-        .ok_or_else(|| PackageInstallError::Device("missing BLE RX characteristic".to_owned()))?;
-    let tx_char = characteristics
-        .iter()
-        .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
-        .cloned()
-        .ok_or_else(|| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        let characteristics = peripheral.characteristics();
+        let rx_char = characteristics
+            .iter()
+            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
+            .cloned()
+            .ok_or_else(|| {
+                PackageInstallError::Device("missing BLE RX characteristic".to_owned())
+            })?;
+        let tx_char = characteristics
+            .iter()
+            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
+            .cloned()
+            .ok_or_else(|| {
+                PackageInstallError::Device("missing BLE TX characteristic".to_owned())
+            })?;
 
-    let (responses_tx, responses_rx) = mpsc::channel();
-    let notification_uuid = tx_char.uuid;
-    let peripheral_id = peripheral.id();
-    let mut adapter_events = adapter.events().await.ok();
-    let mut notifications = peripheral
-        .notifications()
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        let (responses_tx, responses_rx) = mpsc::channel();
+        let notification_uuid = tx_char.uuid;
+        let peripheral_id = peripheral.id();
+        let mut adapter_events = adapter.events().await.ok();
+        let mut notifications = peripheral
+            .notifications()
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    peripheral
-        .subscribe(&tx_char)
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        peripheral
+            .subscribe(&tx_char)
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    refresh_ble_mtu_if_needed(&peripheral).await;
+        refresh_ble_mtu_if_needed(&peripheral).await;
 
-    tokio::spawn(async move {
-        // Keep the adapter alive while its event stream is polled (required by WinRT).
-        let _adapter = adapter;
-        loop {
-            let next_notification = notifications.next();
-            let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
-            let next_notification = pin!(next_notification);
-            let next_disconnect = pin!(next_disconnect);
-            match select(next_notification, next_disconnect).await {
-                Either::Left((Some(notification), _)) => {
-                    if notification.uuid == notification_uuid
-                        && responses_tx.send(notification.value).is_err()
-                    {
-                        break;
+        let notification_task = tokio::spawn(async move {
+            // Keep the adapter alive while its event stream is polled (required by WinRT).
+            let _adapter = adapter;
+            loop {
+                let next_notification = notifications.next();
+                let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
+                let next_notification = pin!(next_notification);
+                let next_disconnect = pin!(next_disconnect);
+                match select(next_notification, next_disconnect).await {
+                    Either::Left((Some(notification), _)) => {
+                        if notification.uuid == notification_uuid
+                            && responses_tx.send(notification.value).is_err()
+                        {
+                            break;
+                        }
                     }
+                    Either::Left((None, _)) | Either::Right(((), _)) => break,
                 }
-                Either::Left((None, _)) | Either::Right(((), _)) => break,
             }
+        });
+
+        Ok((rx_char, responses_rx, notification_task))
+    }
+    .await;
+
+    let (rx_char, responses_rx, notification_task) = match setup {
+        Ok(parts) => parts,
+        Err(error) => {
+            let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
+            return Err(error);
         }
-    });
+    };
 
     Ok(VescSession {
         link: SessionLink::Ble {
             runtime,
             peripheral,
             rx_char,
+            notification_task,
         },
         responses: responses_rx,
         decoder: PacketDecoder::default(),
@@ -1653,29 +1956,218 @@ async fn refresh_ble_mtu_if_needed(peripheral: &Peripheral) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BleChunkWriteStep {
+    write_type: WriteType,
+    delay_after: Duration,
+}
+
+fn plan_ble_chunk_write(
+    apple_corebluetooth: bool,
+    rx_properties: CharPropFlags,
+    chunk_idx: usize,
+    total_chunks: usize,
+) -> BleChunkWriteStep {
+    let supports_without_response = rx_properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE);
+    let supports_with_response = rx_properties.contains(CharPropFlags::WRITE);
+
+    if !supports_without_response && supports_with_response {
+        return BleChunkWriteStep {
+            write_type: WriteType::WithResponse,
+            delay_after: Duration::ZERO,
+        };
+    }
+
+    if !apple_corebluetooth {
+        return BleChunkWriteStep {
+            write_type: WriteType::WithoutResponse,
+            delay_after: Duration::ZERO,
+        };
+    }
+
+    if supports_with_response && total_chunks <= BLE_SMALL_CHUNK_COUNT_THRESHOLD {
+        return BleChunkWriteStep {
+            write_type: WriteType::WithResponse,
+            delay_after: Duration::ZERO,
+        };
+    }
+
+    let is_last_chunk = chunk_idx + 1 >= total_chunks;
+    if supports_with_response
+        && total_chunks > 1
+        && (chunk_idx + 1).is_multiple_of(BLE_WITHOUT_RESPONSE_BARRIER_INTERVAL)
+    {
+        return BleChunkWriteStep {
+            write_type: WriteType::WithResponse,
+            delay_after: Duration::ZERO,
+        };
+    }
+
+    let delay_after = if total_chunks > 1 && !is_last_chunk {
+        BLE_APPLE_INTER_CHUNK_DELAY
+    } else {
+        Duration::ZERO
+    };
+
+    BleChunkWriteStep {
+        write_type: WriteType::WithoutResponse,
+        delay_after,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BleWriteFailureKind {
+    ChunkTimeout { timeout: Duration },
+    PacketTimeout { timeout: Duration },
+    DriverError(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BleConnectionState {
+    Known(bool),
+    CheckFailed(String),
+    CheckTimedOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BleWriteDiagnostics {
+    kind: BleWriteFailureKind,
+    mtu: u16,
+    chunk_size: usize,
+    rx_properties: CharPropFlags,
+    write_type: WriteType,
+    chunk_idx: usize,
+    total_chunks: usize,
+    packet_bytes_written: usize,
+    packet_len: usize,
+    elapsed: Duration,
+    connection_state: BleConnectionState,
+}
+
+impl BleWriteDiagnostics {
+    fn format_message(&self) -> String {
+        let headline = match &self.kind {
+            BleWriteFailureKind::ChunkTimeout { timeout } => {
+                format!("BLE chunk write timed out (limit {timeout:?})")
+            }
+            BleWriteFailureKind::PacketTimeout { timeout } => {
+                format!("BLE packet write timed out (limit {timeout:?})")
+            }
+            BleWriteFailureKind::DriverError(error) => format!("BLE write failed: {error}"),
+        };
+        let connected = match &self.connection_state {
+            BleConnectionState::Known(connected) => connected.to_string(),
+            BleConnectionState::CheckFailed(error) => format!("error({error})"),
+            BleConnectionState::CheckTimedOut => "timed_out".to_owned(),
+        };
+        format!(
+            "{headline} (mtu={}, chunk_size={}, rx_properties={:?}, write_type={:?}, chunk_idx={}/{}, packet_bytes={}/{}, elapsed={:?}, is_connected={connected})",
+            self.mtu,
+            self.chunk_size,
+            self.rx_properties,
+            self.write_type,
+            self.chunk_idx,
+            self.total_chunks,
+            self.packet_bytes_written,
+            self.packet_len,
+            self.elapsed,
+        )
+    }
+}
+
+async fn probe_ble_connection(peripheral: &Peripheral, timeout: Duration) -> BleConnectionState {
+    match time::timeout(timeout, peripheral.is_connected()).await {
+        Ok(Ok(connected)) => BleConnectionState::Known(connected),
+        Ok(Err(error)) => BleConnectionState::CheckFailed(error.to_string()),
+        Err(_) => BleConnectionState::CheckTimedOut,
+    }
+}
+
 async fn write_ble_uart_packet(
     peripheral: &Peripheral,
     rx_char: &Characteristic,
     packet: &[u8],
 ) -> Result<(), PackageInstallError> {
-    let chunk_size = ble_write_chunk_size(peripheral.mtu());
+    enum ChunkWriteError {
+        ChunkTimeout,
+        DriverError(String),
+    }
+
+    let mtu = peripheral.mtu();
+    let chunk_size = ble_write_chunk_size(mtu);
+    let total_chunks = ble_write_chunk_count(packet.len(), chunk_size);
+    let apple_corebluetooth = cfg!(any(target_os = "macos", target_os = "ios"));
+    let started = Instant::now();
+    let mut chunk_idx = 0_usize;
+    let mut packet_bytes_written = 0_usize;
+    let mut active_write_type =
+        plan_ble_chunk_write(apple_corebluetooth, rx_char.properties, 0, total_chunks).write_type;
+
     // Send chunks sequentially so btleplug backends (CoreBluetooth's
     // write_without_response_queue vs immediate sends, BlueZ D-Bus, WinRT) cannot
     // reorder fragments within a VESC UART frame.
-    time::timeout(WRITE_PACKET_TIMEOUT, async {
-        for chunk in ble_write_chunks_for_size(packet, chunk_size) {
-            time::timeout(
+    let packet_result = time::timeout(WRITE_PACKET_TIMEOUT, async {
+        for (idx, chunk) in ble_write_chunks_for_size(packet, chunk_size).enumerate() {
+            let step =
+                plan_ble_chunk_write(apple_corebluetooth, rx_char.properties, idx, total_chunks);
+            chunk_idx = idx;
+            active_write_type = step.write_type;
+
+            match time::timeout(
                 WRITE_CHUNK_TIMEOUT,
-                peripheral.write(rx_char, chunk, WriteType::WithoutResponse),
+                peripheral.write(rx_char, chunk, step.write_type),
             )
             .await
-            .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
-            .map_err(|_| PackageInstallError::Device("failed to write a BLE command".to_owned()))?;
+            {
+                Err(_) => return Err(ChunkWriteError::ChunkTimeout),
+                Ok(Err(error)) => return Err(ChunkWriteError::DriverError(error.to_string())),
+                Ok(Ok(())) => {}
+            }
+
+            packet_bytes_written += chunk.len();
+            if !step.delay_after.is_zero() {
+                time::sleep(step.delay_after).await;
+            }
         }
         Ok(())
     })
-    .await
-    .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
+    .await;
+
+    let failure_kind = match packet_result {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(ChunkWriteError::ChunkTimeout)) => BleWriteFailureKind::ChunkTimeout {
+            timeout: WRITE_CHUNK_TIMEOUT,
+        },
+        Ok(Err(ChunkWriteError::DriverError(error))) => BleWriteFailureKind::DriverError(error),
+        Err(_) => BleWriteFailureKind::PacketTimeout {
+            timeout: WRITE_PACKET_TIMEOUT,
+        },
+    };
+
+    let elapsed = started.elapsed();
+    let connection_state = probe_ble_connection(peripheral, BLE_IS_CONNECTED_TIMEOUT).await;
+    let diagnostics = BleWriteDiagnostics {
+        kind: failure_kind,
+        mtu,
+        chunk_size,
+        rx_properties: rx_char.properties,
+        write_type: active_write_type,
+        chunk_idx,
+        total_chunks,
+        packet_bytes_written,
+        packet_len: packet.len(),
+        elapsed,
+        connection_state,
+    };
+    Err(PackageInstallError::Device(diagnostics.format_message()))
+}
+
+fn ble_write_chunk_count(packet_len: usize, chunk_size: usize) -> usize {
+    if packet_len == 0 {
+        0
+    } else {
+        packet_len.div_ceil(chunk_size.max(BLE_WRITE_CHUNK_SIZE))
+    }
 }
 
 fn ble_write_chunk_size(att_mtu: u16) -> usize {
@@ -3035,5 +3527,398 @@ mod tests {
             .expect("polled reader delivers reply packet");
         assert_eq!(reply, vec![COMM_LISP_SET_RUNNING, 1]);
         session.close();
+    }
+
+    #[test]
+    fn ble_write_timeout_and_reconnect_constants_match_contract() {
+        assert_eq!(super::WRITE_CHUNK_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(super::WRITE_PACKET_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(super::UPLOAD_RECONNECT_ATTEMPTS, 3);
+    }
+
+    #[test]
+    fn ble_write_diagnostics_distinguishes_timeouts_and_preserves_driver_context() {
+        let props = btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE
+            | btleplug::api::CharPropFlags::WRITE;
+        let chunk_timeout = super::BleWriteDiagnostics {
+            kind: super::BleWriteFailureKind::ChunkTimeout {
+                timeout: super::WRITE_CHUNK_TIMEOUT,
+            },
+            mtu: 23,
+            chunk_size: 20,
+            rx_properties: props,
+            write_type: btleplug::api::WriteType::WithoutResponse,
+            chunk_idx: 3,
+            total_chunks: 26,
+            packet_bytes_written: 60,
+            packet_len: 518,
+            elapsed: Duration::from_millis(5_004),
+            connection_state: super::BleConnectionState::Known(true),
+        }
+        .format_message();
+        assert!(chunk_timeout.contains("BLE chunk write timed out"));
+        assert!(chunk_timeout.contains("5s"));
+        assert!(chunk_timeout.contains("mtu=23"));
+        assert!(chunk_timeout.contains("chunk_size=20"));
+        assert!(chunk_timeout.contains("WRITE_WITHOUT_RESPONSE"));
+        assert!(chunk_timeout.contains("WithoutResponse"));
+        assert!(chunk_timeout.contains("chunk_idx=3/26"));
+        assert!(chunk_timeout.contains("packet_bytes=60/518"));
+        assert!(chunk_timeout.contains("elapsed=5.004s"));
+        assert!(chunk_timeout.contains("is_connected=true"));
+
+        let packet_timeout = super::BleWriteDiagnostics {
+            kind: super::BleWriteFailureKind::PacketTimeout {
+                timeout: super::WRITE_PACKET_TIMEOUT,
+            },
+            mtu: 247,
+            chunk_size: 244,
+            rx_properties: btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE,
+            write_type: btleplug::api::WriteType::WithoutResponse,
+            chunk_idx: 2,
+            total_chunks: 3,
+            packet_bytes_written: 488,
+            packet_len: 518,
+            elapsed: Duration::from_millis(15_002),
+            connection_state: super::BleConnectionState::Known(false),
+        }
+        .format_message();
+        assert!(packet_timeout.contains("BLE packet write timed out"));
+        assert!(packet_timeout.contains("15s"));
+        assert!(packet_timeout.contains("mtu=247"));
+        assert!(packet_timeout.contains("chunk_size=244"));
+        assert!(packet_timeout.contains("chunk_idx=2/3"));
+        assert!(packet_timeout.contains("packet_bytes=488/518"));
+        assert!(packet_timeout.contains("is_connected=false"));
+
+        let driver_error = super::BleWriteDiagnostics {
+            kind: super::BleWriteFailureKind::DriverError(
+                btleplug::Error::NotConnected.to_string(),
+            ),
+            mtu: 247,
+            chunk_size: 244,
+            rx_properties: props,
+            write_type: btleplug::api::WriteType::WithResponse,
+            chunk_idx: 0,
+            total_chunks: 3,
+            packet_bytes_written: 0,
+            packet_len: 518,
+            elapsed: Duration::from_millis(12),
+            connection_state: super::BleConnectionState::CheckTimedOut,
+        }
+        .format_message();
+        assert!(driver_error.contains("Not connected"));
+        assert!(driver_error.contains("WithResponse"));
+        assert!(driver_error.contains("is_connected=timed_out"));
+    }
+
+    #[test]
+    fn ble_chunk_write_plan_avoids_corebluetooth_saturation_and_respects_char_props() {
+        use btleplug::api::{CharPropFlags, WriteType};
+
+        let both = CharPropFlags::WRITE_WITHOUT_RESPONSE | CharPropFlags::WRITE;
+        let only_without_resp = CharPropFlags::WRITE_WITHOUT_RESPONSE;
+        let only_write = CharPropFlags::WRITE;
+
+        // High-MTU Apple path with WRITE support uses WithResponse to bypass CoreBluetooth's
+        // write_without_response_queue completely.
+        for idx in 0..3 {
+            let step = super::plan_ble_chunk_write(true, both, idx, 3);
+            assert_eq!(step.write_type, WriteType::WithResponse);
+            assert_eq!(step.delay_after, Duration::ZERO);
+        }
+
+        // Low-MTU Apple path (26 chunks at MTU=23) paces WithoutResponse chunks and inserts
+        // periodic WithResponse barriers when WRITE is available.
+        let low_mtu_steps: Vec<_> = (0..26)
+            .map(|idx| super::plan_ble_chunk_write(true, both, idx, 26))
+            .collect();
+        for (idx, step) in low_mtu_steps.iter().enumerate() {
+            if (idx + 1).is_multiple_of(super::BLE_WITHOUT_RESPONSE_BARRIER_INTERVAL) {
+                assert_eq!(step.write_type, WriteType::WithResponse);
+                assert_eq!(step.delay_after, Duration::ZERO);
+            } else {
+                assert_eq!(step.write_type, WriteType::WithoutResponse);
+                if idx + 1 < 26 {
+                    assert!(!step.delay_after.is_zero());
+                } else {
+                    assert_eq!(step.delay_after, Duration::ZERO);
+                }
+            }
+        }
+
+        // Devices advertising only WRITE_WITHOUT_RESPONSE never get WriteType::WithResponse,
+        // and still get light inter-chunk pacing on Apple when total_chunks > 1.
+        for total in [3_usize, 26_usize] {
+            for idx in 0..total {
+                let step = super::plan_ble_chunk_write(true, only_without_resp, idx, total);
+                assert_eq!(step.write_type, WriteType::WithoutResponse);
+                if idx + 1 < total {
+                    assert!(!step.delay_after.is_zero());
+                } else {
+                    assert_eq!(step.delay_after, Duration::ZERO);
+                }
+            }
+        }
+        assert_eq!(
+            super::plan_ble_chunk_write(true, only_without_resp, 0, 1),
+            super::BleChunkWriteStep {
+                write_type: WriteType::WithoutResponse,
+                delay_after: Duration::ZERO,
+            }
+        );
+
+        // Write-only characteristics always use WithResponse.
+        assert_eq!(
+            super::plan_ble_chunk_write(false, only_write, 0, 26),
+            super::BleChunkWriteStep {
+                write_type: WriteType::WithResponse,
+                delay_after: Duration::ZERO,
+            }
+        );
+
+        // Non-Apple backends keep unpaced WithoutResponse when supported.
+        assert_eq!(
+            super::plan_ble_chunk_write(false, both, 0, 26),
+            super::BleChunkWriteStep {
+                write_type: WriteType::WithoutResponse,
+                delay_after: Duration::ZERO,
+            }
+        );
+    }
+
+    #[derive(Debug, Default)]
+    struct MockUploadOps {
+        written_offsets: Vec<usize>,
+        flash_bytes: Vec<u8>,
+        bytes_committed: usize,
+        reconnect_calls: usize,
+        reconnect_logs: Vec<(usize, usize, usize, usize)>,
+        fail_writes: std::collections::VecDeque<Result<(), (bool, super::PackageInstallError)>>,
+        fail_reconnects: std::collections::VecDeque<Result<(), super::PackageInstallError>>,
+    }
+
+    impl super::ResumableUploadOps for MockUploadOps {
+        fn write_chunk(&mut self, command_payload: &[u8]) -> Result<(), super::UploadChunkFailure> {
+            let offset =
+                u32::from_be_bytes(command_payload[..4].try_into().expect("offset")) as usize;
+            let chunk = &command_payload[4..];
+            if let Some(Err((reconnectable, error))) = self.fail_writes.pop_front() {
+                return Err(super::UploadChunkFailure {
+                    error,
+                    reconnectable,
+                });
+            }
+            self.written_offsets.push(offset);
+            let end = offset + chunk.len();
+            if self.flash_bytes.len() < end {
+                self.flash_bytes.resize(end, 0xff);
+            }
+            self.flash_bytes[offset..end].copy_from_slice(chunk);
+            Ok(())
+        }
+
+        fn reconnect(&mut self) -> Result<(), super::PackageInstallError> {
+            self.reconnect_calls += 1;
+            match self.fail_reconnects.pop_front() {
+                Some(result) => result,
+                None => Ok(()),
+            }
+        }
+
+        fn on_chunk_written(&mut self, bytes: usize) {
+            self.bytes_committed += bytes;
+        }
+
+        fn on_reconnecting(
+            &mut self,
+            attempt: usize,
+            max_attempts: usize,
+            byte_offset: usize,
+            total_bytes: usize,
+            _error: &super::PackageInstallError,
+        ) {
+            self.reconnect_logs
+                .push((attempt, max_attempts, byte_offset, total_bytes));
+        }
+    }
+
+    #[test]
+    fn resumable_upload_reconnects_and_resumes_at_exact_failed_offset() {
+        let payload: Vec<u8> = (0..(CHUNK_SIZE * 2 + 19))
+            .map(|idx| u8::try_from(idx % 251).expect("byte"))
+            .collect();
+        let mut ops = MockUploadOps::default();
+        // Chunk 0 (offset 0) succeeds; chunk 1 (offset 507) fails once and resumes cleanly.
+        ops.fail_writes.push_back(Ok(()));
+        ops.fail_writes.push_back(Err((
+            true,
+            super::PackageInstallError::Device("BLE chunk write timed out".to_owned()),
+        )));
+
+        super::run_resumable_upload(
+            &mut ops,
+            &payload,
+            "Uploading Lisp",
+            super::UPLOAD_RECONNECT_ATTEMPTS,
+        )
+        .expect("upload resumes at exact failed offset");
+
+        assert_eq!(ops.reconnect_calls, 1);
+        assert_eq!(ops.reconnect_logs, vec![(1, 3, CHUNK_SIZE, payload.len())]);
+        assert_eq!(ops.written_offsets, vec![0, CHUNK_SIZE, CHUNK_SIZE * 2]);
+        assert_eq!(ops.bytes_committed, payload.len());
+        assert_eq!(ops.flash_bytes, payload);
+    }
+
+    #[test]
+    fn resumable_upload_exhausts_bounded_reconnect_budget_and_reports_context() {
+        let payload = vec![0xab_u8; CHUNK_SIZE * 2 + 10];
+        let mut ops = MockUploadOps::default();
+        // Chunk 0 succeeds; chunk 1 fails on initial write plus 3 reconnects (4 total failures).
+        ops.fail_writes.push_back(Ok(()));
+        for attempt in 0..=super::UPLOAD_RECONNECT_ATTEMPTS {
+            ops.fail_writes.push_back(Err((
+                true,
+                super::PackageInstallError::Device(format!("write timeout #{attempt}")),
+            )));
+        }
+
+        let err = super::run_resumable_upload(
+            &mut ops,
+            &payload,
+            "Uploading QML",
+            super::UPLOAD_RECONNECT_ATTEMPTS,
+        )
+        .expect_err("exhausted reconnect budget must fail");
+
+        assert_eq!(ops.reconnect_calls, super::UPLOAD_RECONNECT_ATTEMPTS);
+        assert_eq!(ops.written_offsets, vec![0]);
+        assert_eq!(ops.bytes_committed, CHUNK_SIZE);
+        let msg = err.to_string();
+        assert!(msg.contains("Uploading QML"), "{msg}");
+        assert!(
+            msg.contains(&format!("{CHUNK_SIZE}/{}", payload.len())),
+            "{msg}"
+        );
+        assert!(msg.contains("3 BLE reconnect attempt(s)"), "{msg}");
+        assert!(msg.contains("write timeout #3"), "{msg}");
+
+        // Reconnect failures themselves are also bounded by UPLOAD_RECONNECT_ATTEMPTS.
+        let mut reopen_fail_ops = MockUploadOps::default();
+        reopen_fail_ops.fail_writes.push_back(Err((
+            true,
+            super::PackageInstallError::Device("initial disconnect".to_owned()),
+        )));
+        for attempt in 1..=super::UPLOAD_RECONNECT_ATTEMPTS {
+            reopen_fail_ops
+                .fail_reconnects
+                .push_back(Err(super::PackageInstallError::Device(format!(
+                    "scan failed #{attempt}"
+                ))));
+        }
+
+        let reopen_err = super::run_resumable_upload(
+            &mut reopen_fail_ops,
+            &payload,
+            "Uploading Lisp",
+            super::UPLOAD_RECONNECT_ATTEMPTS,
+        )
+        .expect_err("failed reconnects stop at budget");
+        assert_eq!(
+            reopen_fail_ops.reconnect_calls,
+            super::UPLOAD_RECONNECT_ATTEMPTS
+        );
+        let reopen_msg = reopen_err.to_string();
+        assert!(reopen_msg.contains("Uploading Lisp"), "{reopen_msg}");
+        assert!(reopen_msg.contains("0/"), "{reopen_msg}");
+        assert!(
+            reopen_msg.contains("3 BLE reconnect attempt(s)"),
+            "{reopen_msg}"
+        );
+        assert!(reopen_msg.contains("scan failed #3"), "{reopen_msg}");
+    }
+
+    #[test]
+    fn resumable_upload_does_not_reconnect_on_non_ble_or_device_rejection() {
+        let payload = vec![0x42_u8; CHUNK_SIZE + 12];
+        let mut rejected_ops = MockUploadOps::default();
+        rejected_ops.fail_writes.push_back(Err((
+            false,
+            super::PackageInstallError::Device("device rejected the package write".to_owned()),
+        )));
+
+        let err = super::run_resumable_upload(
+            &mut rejected_ops,
+            &payload,
+            "Uploading Lisp",
+            super::UPLOAD_RECONNECT_ATTEMPTS,
+        )
+        .expect_err("non-reconnectable rejection fails immediately");
+        assert_eq!(rejected_ops.reconnect_calls, 0);
+        let msg = err.to_string();
+        assert!(msg.contains("Uploading Lisp"), "{msg}");
+        assert!(msg.contains(&format!("0/{}", payload.len())), "{msg}");
+        assert!(msg.contains("device rejected the package write"), "{msg}");
+        assert!(!msg.contains("reconnect"), "{msg}");
+
+        // Verify BtlePackageInstallTransport refuses reconnect on USB serial even when
+        // session_unusable becomes true, and never reconnects on device-rejection errors.
+        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_tx, rx) = mpsc::channel();
+        let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        let serial_session = super::open_serial_stream_session(
+            Box::new(ChannelReader::new(rx, Duration::from_millis(10))),
+            Box::new(FailingWriter {
+                writes: std::sync::Arc::clone(&writes),
+            }),
+        );
+        *transport.session.borrow_mut() = Some(serial_session);
+        *transport.target.borrow_mut() = Some(crate::loopback::LoopbackTarget::usb());
+
+        let serial_err = transport
+            .upload_code(COMM_LISP_WRITE_CODE, &payload, "Uploading Lisp")
+            .expect_err("serial write failure must not reconnect");
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            serial_err.to_string().contains("Uploading Lisp"),
+            "{serial_err}"
+        );
+        assert!(
+            serial_err
+                .to_string()
+                .contains(&format!("0/{}", payload.len())),
+            "{serial_err}"
+        );
+        assert!(
+            !serial_err.to_string().contains("reconnect"),
+            "{serial_err}"
+        );
+        assert!(!transport.can_reconnect_after_upload_failure(&serial_err));
+
+        // Even with a BLE target remembered, explicit device-rejection errors and missing
+        // peripheral identities never reconnect.
+        *transport.target.borrow_mut() = Some(crate::loopback::LoopbackTarget::named("vesc"));
+        let rejection_err =
+            super::PackageInstallError::Device("device rejected the package write".to_owned());
+        assert!(!transport.can_reconnect_after_upload_failure(&rejection_err));
+
+        let preflight_transport =
+            super::BtlePackageInstallTransport::new().expect("create transport");
+        let (_bad_tx, bad_rx) = mpsc::channel();
+        let preflight_err = preflight_transport
+            .open_serial_stream_for_test(
+                Box::new(ChannelReader::new(bad_rx, Duration::from_millis(5))),
+                Box::new(FailingWriter {
+                    writes: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+                true,
+            )
+            .expect_err("failing preflight closes session");
+        assert!(
+            preflight_transport.session.borrow().is_none(),
+            "{preflight_err}"
+        );
+        transport.close();
     }
 }

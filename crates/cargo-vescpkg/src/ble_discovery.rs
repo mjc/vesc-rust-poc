@@ -1,5 +1,5 @@
 use btleplug::api::{Central, Peripheral as _, ScanFilter};
-use btleplug::platform::{Adapter, Peripheral};
+use btleplug::platform::{Adapter, Peripheral, PeripheralId};
 use std::time::Duration;
 use tokio::time;
 use uuid::Uuid;
@@ -20,6 +20,7 @@ pub(crate) fn vesc_tool_scan_filter() -> ScanFilter {
 pub(crate) async fn find_matching_peripheral(
     adapter: &Adapter,
     target: &LoopbackTarget,
+    expected_peripheral_id: Option<&PeripheralId>,
 ) -> Result<Peripheral, DiscoveryError> {
     loop {
         let peripherals = adapter
@@ -27,13 +28,15 @@ pub(crate) async fn find_matching_peripheral(
             .await
             .map_err(|_| DiscoveryError::InspectFailed)?;
         for peripheral in peripherals {
+            let actual_id = peripheral.id();
             #[allow(clippy::manual_let_else)]
             let properties = match peripheral.properties().await.ok().flatten() {
                 Some(properties) => properties,
                 None => continue,
             };
-            if target_matches_properties(
+            if peripheral_matches_candidate(
                 target,
+                expected_peripheral_id.map(|expected| expected == &actual_id),
                 Some(&properties.address.to_string()),
                 properties.local_name.as_deref(),
                 &properties.services,
@@ -43,6 +46,19 @@ pub(crate) async fn find_matching_peripheral(
         }
         time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+fn peripheral_matches_candidate(
+    target: &LoopbackTarget,
+    peripheral_id_matches: Option<bool>,
+    address: Option<&str>,
+    local_name: Option<&str>,
+    services: &[Uuid],
+) -> bool {
+    if peripheral_id_matches == Some(false) {
+        return false;
+    }
+    target_matches_properties(target, address, local_name, services)
 }
 
 fn target_matches_properties(
@@ -104,6 +120,20 @@ mod tests {
             Some("AA:BB:CC:DD:EE:FF"),
             Some("something-else"),
             &[service_uuid]
+        ));
+        assert!(super::peripheral_matches_candidate(
+            &default_target,
+            Some(true),
+            Some("AA:BB:CC:DD:EE:FF"),
+            Some("something-else"),
+            &[service_uuid],
+        ));
+        assert!(!super::peripheral_matches_candidate(
+            &default_target,
+            Some(false),
+            Some("AA:BB:CC:DD:EE:FF"),
+            Some("something-else"),
+            &[service_uuid],
         ));
     }
 }
