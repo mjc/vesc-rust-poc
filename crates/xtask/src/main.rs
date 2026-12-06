@@ -17,11 +17,9 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vescpkg-rs",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
-    "vesc-example-loopback",
     "vesc-example-float-out-boy",
 ];
 const ARM_CLIPPY_PACKAGES: &[&str] = &[
-    "vesc-example-loopback",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
     "vesc-example-float-out-boy",
@@ -30,19 +28,9 @@ const SAFE_EXAMPLES: &[&str] = &[
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
     "examples/float-out-boy",
-    "examples/loopback",
-];
-const LOOPBACK_PUBLIC_MODULES: &[&str] = &[
-    "audio",
-    "config",
-    "custom_data",
-    "display",
-    "sync",
-    "threads",
 ];
 const PACKAGING_EXAMPLES: &[&str] = &[
     "vesc-example-float-out-boy",
-    "vesc-example-loopback",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
 ];
@@ -99,7 +87,7 @@ Tasks:
   package-only                 build and audit Float Out Boy .vescpkg without running check
   package-examples             build all representative example packages
   fob-production-loc [ARGS...] count Float Out Boy production Rust LOC via tools/fob-production-rust
-  deploy [--device N|--address A]  build and deploy vesc-example-loopback
+  deploy [-p PKG] [--device N|--address A]  build and deploy a package (default: vesc-example-float-out-boy)
   clean                        cargo clean"
     );
 }
@@ -522,32 +510,48 @@ fn run_fob_production_loc(root: &Path, rest: &[String]) -> Result<(), String> {
     command_status(&mut command)
 }
 
-fn run_deploy(root: &Path, rest: &[String]) -> Result<(), String> {
+fn build_deploy_args(
+    rest: &[String],
+    env_device_name: Option<&str>,
+    env_device_address: Option<&str>,
+) -> Vec<String> {
     let mut owned_args = vec![
         "run".to_owned(),
         "-p".to_owned(),
         "cargo-vescpkg".to_owned(),
         "--".to_owned(),
         "deploy".to_owned(),
-        "-p".to_owned(),
-        "vesc-example-loopback".to_owned(),
     ];
+    let has_explicit_package = rest.iter().any(|arg| {
+        arg == "-p" || arg == "--package" || arg.starts_with("-p=") || arg.starts_with("--package=")
+    });
+    if !has_explicit_package {
+        owned_args.push("-p".to_owned());
+        owned_args.push("vesc-example-float-out-boy".to_owned());
+    }
     if rest.is_empty() {
-        if let Ok(name) = env::var("DEVICE_NAME")
+        if let Some(name) = env_device_name
             && !name.is_empty()
         {
             owned_args.push("--device".to_owned());
-            owned_args.push(name);
+            owned_args.push(name.to_owned());
         }
-        if let Ok(address) = env::var("DEVICE_ADDRESS")
+        if let Some(address) = env_device_address
             && !address.is_empty()
         {
             owned_args.push("--address".to_owned());
-            owned_args.push(address);
+            owned_args.push(address.to_owned());
         }
     } else {
         owned_args.extend(rest.iter().cloned());
     }
+    owned_args
+}
+
+fn run_deploy(root: &Path, rest: &[String]) -> Result<(), String> {
+    let device_name = env::var("DEVICE_NAME").ok();
+    let device_address = env::var("DEVICE_ADDRESS").ok();
+    let owned_args = build_deploy_args(rest, device_name.as_deref(), device_address.as_deref());
     let refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
     cargo_status(root, &refs)
 }
@@ -606,9 +610,7 @@ fn run_safe_example_check(root: &Path) -> Result<(), String> {
         }
     }
 
-    let loopback_main = root.join("examples/loopback/src/main.rs");
-    let loopback_src = read_text(&loopback_main)?;
-    verify_loopback_modules(&loopback_src)
+    Ok(())
 }
 
 fn has_forbid_or_deny_unsafe(source: &str) -> bool {
@@ -627,18 +629,6 @@ fn contains_sys_crate_reference(text: &str) -> bool {
             && matches!(window[10], b'-' | b'_')
             && &window[11..14] == SUFFIX
     })
-}
-
-fn verify_loopback_modules(source: &str) -> Result<(), String> {
-    for module in LOOPBACK_PUBLIC_MODULES {
-        let expected = format!("pub mod {module};");
-        if !source.lines().any(|line| line == expected) {
-            return Err(format!(
-                "loopback example is missing public module: {module}"
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn run_thumb_dispatch_smoke(root: &Path) -> Result<(), String> {
@@ -1009,9 +999,9 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_bx_r1, contains_sys_crate_reference, function_disassembly,
+        build_deploy_args, contains_bx_r1, contains_sys_crate_reference, function_disassembly,
         has_forbid_or_deny_unsafe, manifest_slot_index, repo_root, run_safe_example_check,
-        verify_loopback_modules, verify_thumb_dispatch,
+        verify_thumb_dispatch,
     };
 
     #[test]
@@ -1095,9 +1085,50 @@ pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
         assert!(contains_sys_crate_reference("use vescpkg_rs_sys::raw;"));
         assert!(contains_sys_crate_reference("vescpkg-rs_sys = \"0.1\""));
         assert!(contains_sys_crate_reference("vescpkg_rs-sys = \"0.1\""));
-        assert!(verify_loopback_modules("pub mod audio;\npub mod config;\npub mod custom_data;\npub mod display;\npub mod sync;\npub mod threads;\n").is_ok());
 
         run_safe_example_check(&repo_root().expect("repo root"))
             .expect("workspace safe examples should pass");
+    }
+
+    #[test]
+    fn deploy_defaults_to_float_out_boy_and_honors_explicit_package() {
+        let default_args = build_deploy_args(&[], Some("VESC BLE UART"), None);
+        assert_eq!(
+            default_args,
+            vec![
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "deploy",
+                "-p",
+                "vesc-example-float-out-boy",
+                "--device",
+                "VESC BLE UART",
+            ]
+        );
+
+        let override_args = build_deploy_args(
+            &[
+                "-p".to_owned(),
+                "vesc-example-loopback".to_owned(),
+                "--usb".to_owned(),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(
+            override_args,
+            vec![
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "deploy",
+                "-p",
+                "vesc-example-loopback",
+                "--usb",
+            ]
+        );
     }
 }

@@ -24,7 +24,7 @@ QML, LispBM, description, descriptor, and default-generation contracts.
 ## Build pipeline
 
 ```console
-cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
+cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
 ```
 
 The command:
