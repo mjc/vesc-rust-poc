@@ -15,7 +15,7 @@ This repo is organized around layered responsibilities:
 - `crates/vesc-protocol/` — shared wire types for host and target.
 - `crates/cargo-vescpkg/` — the `cargo vescpkg` command and its host-side
   `.vescpkg` format, build, install, and device probes.
-- `examples/loopback/` — small BLE loopback demo package (optional example, not a release/CI gate).
+- `examples/loopback/` — small BLE loopback demo package (optional workspace example, not an ARM or packaging gate).
 - `examples/alloc-smoke/` — firmware-allocation smoke package.
 - `examples/control-loop-smoke/` — no-actuation shared-state and periodic-loop
   package.

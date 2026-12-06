@@ -522,29 +522,72 @@ fn build_deploy_args(
         "--".to_owned(),
         "deploy".to_owned(),
     ];
-    let has_explicit_package = rest.iter().any(|arg| {
-        arg == "-p" || arg == "--package" || arg.starts_with("-p=") || arg.starts_with("--package=")
-    });
-    if !has_explicit_package {
-        owned_args.push("-p".to_owned());
-        owned_args.push("vesc-example-float-out-boy".to_owned());
-    }
-    if rest.is_empty() {
-        if let Some(name) = env_device_name
-            && !name.is_empty()
-        {
-            owned_args.push("--device".to_owned());
-            owned_args.push(name.to_owned());
+    let mut has_explicit_package = false;
+    let mut has_explicit_target = false;
+    let mut wants_help_or_version = false;
+    let mut skip_value = false;
+
+    for arg in rest {
+        if skip_value {
+            skip_value = false;
+            continue;
         }
-        if let Some(address) = env_device_address
-            && !address.is_empty()
-        {
-            owned_args.push("--address".to_owned());
-            owned_args.push(address.to_owned());
+        if arg == "--" {
+            break;
         }
-    } else {
-        owned_args.extend(rest.iter().cloned());
+        match arg.as_str() {
+            "-h" | "--help" | "-V" | "--version" => wants_help_or_version = true,
+            "-p" | "--package" => {
+                has_explicit_package = true;
+                skip_value = true;
+            }
+            "--device" | "--address" | "--port" => {
+                has_explicit_target = true;
+                skip_value = true;
+            }
+            "--usb" => {
+                has_explicit_target = true;
+            }
+            "--manifest-path" | "--target" | "--profile" | "--features" => {
+                skip_value = true;
+            }
+            _ => {
+                if arg.starts_with("--package=")
+                    || (arg.starts_with("-p") && !arg.starts_with("--"))
+                {
+                    has_explicit_package = true;
+                } else if arg.starts_with("--device=")
+                    || arg.starts_with("--address=")
+                    || arg.starts_with("--port=")
+                {
+                    has_explicit_target = true;
+                }
+            }
+        }
     }
+
+    if !wants_help_or_version {
+        if !has_explicit_package {
+            owned_args.push("-p".to_owned());
+            owned_args.push("vesc-example-float-out-boy".to_owned());
+        }
+        if !has_explicit_target {
+            if let Some(name) = env_device_name
+                && !name.is_empty()
+            {
+                owned_args.push("--device".to_owned());
+                owned_args.push(name.to_owned());
+            }
+            if let Some(address) = env_device_address
+                && !address.is_empty()
+            {
+                owned_args.push("--address".to_owned());
+                owned_args.push(address.to_owned());
+            }
+        }
+    }
+
+    owned_args.extend(rest.iter().cloned());
     owned_args
 }
 
@@ -1108,14 +1151,56 @@ pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
             ]
         );
 
+        let extra_flag_args = build_deploy_args(
+            &["--skip-qml".to_owned()],
+            Some("VESC BLE UART"),
+            Some("AA:BB:CC:DD:EE:FF"),
+        );
+        assert_eq!(
+            extra_flag_args,
+            vec![
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "deploy",
+                "-p",
+                "vesc-example-float-out-boy",
+                "--device",
+                "VESC BLE UART",
+                "--address",
+                "AA:BB:CC:DD:EE:FF",
+                "--skip-qml",
+            ]
+        );
+
+        let explicit_pkg_with_env = build_deploy_args(
+            &["-pvesc-example-loopback".to_owned()],
+            Some("VESC BLE UART"),
+            None,
+        );
+        assert_eq!(
+            explicit_pkg_with_env,
+            vec![
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "deploy",
+                "--device",
+                "VESC BLE UART",
+                "-pvesc-example-loopback",
+            ]
+        );
+
         let override_args = build_deploy_args(
             &[
                 "-p".to_owned(),
                 "vesc-example-loopback".to_owned(),
                 "--usb".to_owned(),
             ],
-            None,
-            None,
+            Some("VESC BLE UART"),
+            Some("AA:BB:CC:DD:EE:FF"),
         );
         assert_eq!(
             override_args,
@@ -1128,6 +1213,32 @@ pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
                 "-p",
                 "vesc-example-loopback",
                 "--usb",
+            ]
+        );
+
+        let help_args = build_deploy_args(&["--help".to_owned()], Some("VESC BLE UART"), None);
+        assert_eq!(
+            help_args,
+            vec!["run", "-p", "cargo-vescpkg", "--", "deploy", "--help"]
+        );
+
+        let device_named_like_flag = build_deploy_args(
+            &["--device".to_owned(), "-p".to_owned()],
+            Some("Ignored"),
+            None,
+        );
+        assert_eq!(
+            device_named_like_flag,
+            vec![
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "deploy",
+                "-p",
+                "vesc-example-float-out-boy",
+                "--device",
+                "-p",
             ]
         );
     }
