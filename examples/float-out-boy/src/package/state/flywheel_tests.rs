@@ -22,7 +22,11 @@ fn send_flywheel(
 ) -> bool {
     state.handle_packet_with_telemetry(
         telemetry,
-        &mut || vescpkg_rs::Firmware::new().clock().now(),
+        &mut || {
+            vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().clock().now()
+            })
+        },
         &mut |_bytes| true,
         packet,
     )

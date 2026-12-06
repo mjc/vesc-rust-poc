@@ -239,7 +239,7 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
         )
         .with_duty_cycle_limit(DutyCycleLimit::new(Ratio::from_ratio_const(0.93)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
-    let settings = FirmwareSettings;
+    let settings = firmware.settings();
     firmware.with_effects(|effects| {
         settings
             .set_input_current_max(effects, InputCurrent::new(Current::from_amps(31.0)))
@@ -273,7 +273,7 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(0)));
     let now = TimestampTicks::from_ticks(5_001);
     assert!(state.aux_motor_config_refresh_due(now));
-    let config = super::snapshot_motor_config(firmware.telemetry());
+    let config = super::snapshot_motor_config(firmware.telemetry(), firmware.settings());
     state.finish_aux_motor_config_refresh(config, now);
     assert_eq!(
         state.motor_config.motor_current_limits.positive(),
@@ -321,7 +321,8 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
 fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
     let firmware = FirmwareTest::new();
     firmware.with_effects(|effects| {
-        FirmwareSettings
+        effects
+            .settings()
             .set_foc_motor_flux_linkage(
                 effects,
                 FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.001)),
@@ -330,7 +331,7 @@ fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
     });
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
 
     assert_eq!(
         state.motor_torque_constant(),

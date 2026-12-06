@@ -8,7 +8,7 @@ use vescpkg_rs::{
 };
 
 struct PackageState {
-    _table: Option<FocAudioSampleTable<'static>>,
+    _table: Option<FocAudioSampleTable>,
 }
 
 static PACKAGE_STATE: PackageStateStore<PackageState> = PackageStateStore::new();
@@ -21,6 +21,7 @@ impl PackageRuntimeState for PackageState {
 
 #[test]
 fn firmware_audio_forwards_checked_commands_and_owns_sample_table_borrow() {
+    static SAMPLES: [f32; 3] = [0.1, 0.2, 0.3];
     let firmware = FirmwareTest::new();
     let audio = firmware.audio();
     let channel = AudioChannel::try_new(1).unwrap();
@@ -45,8 +46,7 @@ fn firmware_audio_forwards_checked_commands_and_owns_sample_table_borrow() {
             AudioVoltage::new(Voltage::from_volts(0.2)),
         )
         .unwrap();
-    let samples = [0.1, 0.2, 0.3];
-    let table = audio.set_sample_table(channel, &samples).unwrap();
+    let table = audio.set_sample_table(channel, &SAMPLES).unwrap();
     assert!(unsafe { audio.sample_table_ptr(channel) }.is_some());
     audio.stop(FocAudioStopMode::Preserve).unwrap();
     assert!(unsafe { audio.sample_table_ptr(channel) }.is_some());
@@ -213,4 +213,24 @@ fn package_stop_releases_audio_table_before_next_registration() {
         .audio()
         .set_sample_table(channel, &SAMPLES)
         .expect("stop released audio table");
+}
+
+#[test]
+fn failed_stop_during_sample_table_drop_retains_lease() {
+    static SAMPLES: [f32; 2] = [0.1, 0.2];
+    let firmware = FirmwareTest::new();
+    let audio = firmware.audio();
+    let channel = AudioChannel::try_new(1).unwrap();
+    let table = audio
+        .set_sample_table(channel, &SAMPLES)
+        .expect("initial audio table lease");
+
+    firmware.set_audio_stop_available(false);
+    drop(table);
+
+    firmware.set_audio_stop_available(true);
+    assert!(matches!(
+        audio.set_sample_table(channel, &SAMPLES),
+        Err(vescpkg_rs::FocAudioError::Busy)
+    ));
 }

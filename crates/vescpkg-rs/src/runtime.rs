@@ -21,6 +21,8 @@ const RUNNING: u8 = 2;
 const STOPPING: u8 = 3;
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 const STOPPED: u8 = 4;
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+const CLAIMING: u8 = 5;
 #[cfg(target_arch = "arm")]
 const APP_DATA_CALLBACK: u8 = 1;
 #[cfg(target_arch = "arm")]
@@ -135,6 +137,7 @@ pub(crate) struct CallbackRecorder {
     state: NonNull<core::ffi::c_void>,
     finish_start: unsafe fn(NonNull<core::ffi::c_void>, bool) -> bool,
     app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
+    clear_app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
     custom_config: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
     clear_custom_config: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
     imu: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
@@ -158,6 +161,10 @@ impl CallbackRecorder {
         true
     }
 
+    pub(crate) const fn clear_app_data(self) -> bool {
+        true
+    }
+
     pub(crate) const fn record_custom_config(self) -> bool {
         true
     }
@@ -178,6 +185,11 @@ impl CallbackRecorder {
             state: NonNull<core::ffi::c_void>,
         ) -> bool {
             T::runtime_store().record_app_data_callback(state.cast())
+        }
+        unsafe fn clear_app_data<T: crate::PackageRuntimeState>(
+            state: NonNull<core::ffi::c_void>,
+        ) -> bool {
+            T::runtime_store().clear_app_data_registration(state.cast())
         }
         unsafe fn finish_start<T: crate::PackageRuntimeState>(
             state: NonNull<core::ffi::c_void>,
@@ -203,6 +215,7 @@ impl CallbackRecorder {
             state: state.cast(),
             finish_start: finish_start::<T>,
             app_data: app_data::<T>,
+            clear_app_data: clear_app_data::<T>,
             custom_config: custom_config::<T>,
             clear_custom_config: clear_custom_config::<T>,
             imu: imu::<T>,
@@ -217,6 +230,11 @@ impl CallbackRecorder {
     pub(crate) fn record_app_data(self) -> bool {
         // SAFETY: `new` pairs this erased pointer with the matching `T` function.
         unsafe { (self.app_data)(self.state) }
+    }
+
+    pub(crate) fn clear_app_data(self) -> bool {
+        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
+        unsafe { (self.clear_app_data)(self.state) }
     }
 
     pub(crate) fn record_custom_config(self) -> bool {
@@ -250,6 +268,11 @@ impl CallbackRecorder {
         unsafe { firmware_runtime_untyped_gpio_leases(self.0) }
     }
 
+    pub(crate) fn data_recorder_claimed(self) -> Option<&'static AtomicBool> {
+        // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
+        unsafe { firmware_runtime_untyped_data_recorder_claimed(self.0) }
+    }
+
     fn update(self, flag: u8, registered: bool) -> bool {
         // SAFETY: `CallbackRecorder::new` receives the live package state pointer.
         unsafe {
@@ -272,6 +295,10 @@ impl CallbackRecorder {
 
     pub(crate) fn record_app_data(self) -> bool {
         self.update(APP_DATA_CALLBACK, true)
+    }
+
+    pub(crate) fn clear_app_data(self) -> bool {
+        self.update(APP_DATA_CALLBACK, false)
     }
 
     pub(crate) fn record_custom_config(self) -> bool {
@@ -328,6 +355,7 @@ struct FirmwareRuntime {
     phase: AtomicU8,
     active: AtomicUsize,
     gpio_leases: AtomicU32,
+    data_recorder_claimed: AtomicBool,
     threads: UnsafeCell<Option<crate::thread::ThreadGroup>>,
     callbacks: UnsafeCell<CallbackRegistrations>,
 }
@@ -347,6 +375,15 @@ pub(crate) unsafe fn firmware_runtime_untyped_gpio_leases(
 ) -> Option<&'static AtomicU32> {
     // SAFETY: the caller guarantees `state` was allocated via `firmware_runtime_state_pointer`.
     unsafe { firmware_runtime_from_untyped_state(state) }.map(|runtime| &runtime.gpio_leases)
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn firmware_runtime_untyped_data_recorder_claimed(
+    state: NonNull<core::ffi::c_void>,
+) -> Option<&'static AtomicBool> {
+    // SAFETY: the caller guarantees `state` was allocated via `firmware_runtime_state_pointer`.
+    unsafe { firmware_runtime_from_untyped_state(state) }
+        .map(|runtime| &runtime.data_recorder_claimed)
 }
 
 #[cfg(target_arch = "arm")]
@@ -737,19 +774,20 @@ impl<T: Send + 'static> PackageStateSession<'_, T> {
     }
 }
 
-impl<T: Send + 'static> Clone for PackageStateAccess<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: Send + 'static> Copy for PackageStateAccess<'_, T> {}
-
 impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
     /// Build a source backed only by the installed runtime slot.
     #[must_use]
     #[cfg(not(target_arch = "arm"))]
-    pub const fn runtime(runtime: &'a PackageStateStore<T>) -> Self {
+    pub const fn runtime(runtime: &'a mut PackageStateStore<T>) -> Self {
+        Self {
+            runtime,
+            identity: StateIdentity::Installed,
+        }
+    }
+
+    #[must_use]
+    #[cfg(not(target_arch = "arm"))]
+    pub(crate) const fn from_store(runtime: &'a PackageStateStore<T>) -> Self {
         Self {
             runtime,
             identity: StateIdentity::Installed,
@@ -779,7 +817,7 @@ impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
 
     /// Run `f` with package state, preferring the runtime slot over loader state.
     #[must_use]
-    pub fn with<R>(&self, f: impl for<'state> FnOnce(&'state T) -> R) -> Option<R> {
+    pub fn with<R>(&mut self, f: impl for<'state> FnOnce(&'state T) -> R) -> Option<R> {
         let expected = self.expected_state()?;
         #[cfg(not(target_arch = "arm"))]
         {
@@ -793,7 +831,7 @@ impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
 
     /// Run `f` with mutable package state, preferring the runtime slot over loader state.
     #[must_use]
-    pub fn with_mut<R>(&self, f: impl for<'state> FnOnce(&'state mut T) -> R) -> Option<R> {
+    pub fn with_mut<R>(&mut self, f: impl for<'state> FnOnce(&'state mut T) -> R) -> Option<R> {
         let expected = self.expected_state()?;
         #[cfg(not(target_arch = "arm"))]
         {
@@ -805,7 +843,7 @@ impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
         }
     }
 
-    pub(crate) fn begin_callback(self) -> Option<PackageStateSession<'a, T>> {
+    pub(crate) fn begin_callback(&self) -> Option<PackageStateSession<'a, T>> {
         let expected = self.expected_state()?;
         #[cfg(not(target_arch = "arm"))]
         {
@@ -823,14 +861,14 @@ impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
 
     #[cfg(target_arch = "arm")]
     pub(crate) fn with_app_data_reply_buffer<R>(
-        self,
+        &self,
         f: impl FnOnce(&mut crate::firmware::AppDataReplyBuffer) -> R,
     ) -> Option<R> {
         let expected = self.expected_state()?;
         PackageStateStore::<T>::with_app_data_reply_buffer(expected, f)
     }
 
-    fn expected_state(self) -> Option<ExpectedState<T>> {
+    fn expected_state(&self) -> Option<ExpectedState<T>> {
         match self.identity {
             #[cfg(not(target_arch = "arm"))]
             StateIdentity::Installed => Some(ExpectedState::Any),
@@ -919,15 +957,21 @@ impl<T: Send + 'static> PackageStateStore<T> {
         if !matches!(phase, EMPTY | STOPPED)
             || self
                 .phase
-                .compare_exchange(phase, INSTALLING, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(phase, CLAIMING, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         {
             return false;
         }
+        // `CLAIMING` blocks concurrent installers, `enter()`, and `begin_stop()`
+        // while we initialize `state` and increment `active` before publishing
+        // `INSTALLING`. Using `fetch_add` instead of `store(1)` avoids clobbering
+        // a concurrent `enter()` that passed its initial phase check on a prior
+        // lifecycle and is about to observe `CLAIMING` and decrement `active`.
         self.state
             .store(core::ptr::from_mut(state), Ordering::Release);
         let _ = allocation;
-        self.active.store(1, Ordering::Release);
+        self.active.fetch_add(1, Ordering::AcqRel);
+        self.phase.store(INSTALLING, Ordering::Release);
         true
     }
 
@@ -950,6 +994,7 @@ impl<T: Send + 'static> PackageStateStore<T> {
                 phase: AtomicU8::new(INSTALLING),
                 active: AtomicUsize::new(1),
                 gpio_leases: AtomicU32::new(0),
+                data_recorder_claimed: AtomicBool::new(false),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(CallbackRegistrations::default()),
             });
@@ -1086,6 +1131,11 @@ impl<T: Send + 'static> PackageStateStore<T> {
     }
 
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn clear_app_data_registration(&self, state: NonNull<T>) -> bool {
+        self.update_callbacks(state, |callbacks| callbacks.app_data = false)
+    }
+
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
     pub(crate) fn record_custom_config_callbacks(&self, state: NonNull<T>) -> bool {
         self.update_callbacks(state, |callbacks| callbacks.custom_config = true)
     }
@@ -1204,14 +1254,14 @@ impl<T: Send + 'static> PackageStateStore<T> {
     /// Run `f` with installed package state, when present.
     #[must_use]
     #[cfg(not(target_arch = "arm"))]
-    pub fn with<R>(&self, f: impl for<'state> FnOnce(&'state T) -> R) -> Option<R> {
+    pub fn with<R>(&mut self, f: impl for<'state> FnOnce(&'state T) -> R) -> Option<R> {
         self.with_expected(ExpectedState::Any, f)
     }
 
     /// Run `f` with installed mutable package state, when present.
     #[must_use]
     #[cfg(not(target_arch = "arm"))]
-    pub fn with_mut<R>(&self, f: impl for<'state> FnOnce(&'state mut T) -> R) -> Option<R> {
+    pub fn with_mut<R>(&mut self, f: impl for<'state> FnOnce(&'state mut T) -> R) -> Option<R> {
         self.with_expected_mut(ExpectedState::Any, f)
     }
 
@@ -1393,6 +1443,7 @@ mod tests {
             phase: AtomicU8::new(RUNNING),
             active: AtomicUsize::new(0),
             gpio_leases: AtomicU32::new(0),
+            data_recorder_claimed: AtomicBool::new(false),
             threads: UnsafeCell::new(None),
             callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
         };
@@ -1432,6 +1483,7 @@ mod tests {
                 phase: AtomicU8::new(RUNNING),
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
+                data_recorder_claimed: AtomicBool::new(false),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
@@ -1459,6 +1511,7 @@ mod tests {
                 phase: AtomicU8::new(STOPPING),
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
+                data_recorder_claimed: AtomicBool::new(false),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
@@ -1493,6 +1546,7 @@ mod tests {
                 phase: AtomicU8::new(RUNNING),
                 active: AtomicUsize::new(0),
                 gpio_leases: AtomicU32::new(0),
+                data_recorder_claimed: AtomicBool::new(false),
                 threads: UnsafeCell::new(None),
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
@@ -1520,7 +1574,7 @@ mod tests {
 
     #[test]
     fn runtime_slot_scopes_state_access() {
-        let slot = PackageStateStore::new();
+        let mut slot = PackageStateStore::new();
         let state = Box::leak(Box::new(State { value: 1 }));
 
         assert!(!slot.is_installed());
@@ -1535,7 +1589,7 @@ mod tests {
 
     #[test]
     fn duplicate_install_does_not_replace_running_state() {
-        let slot = PackageStateStore::new();
+        let mut slot = PackageStateStore::new();
         let first = Box::leak(Box::new(State { value: 1 }));
         let second = Box::leak(Box::new(State { value: 2 }));
 
@@ -1556,7 +1610,7 @@ mod tests {
         let (second_done_tx, second_done_rx) = std::sync::mpsc::channel();
 
         let first = std::thread::spawn(move || {
-            slot.with_mut(|state| {
+            slot.with_expected_mut(ExpectedState::Any, |state| {
                 first_entered_tx.send(()).unwrap();
                 release_first_rx.recv().unwrap();
                 state.value += 1;
@@ -1566,7 +1620,7 @@ mod tests {
 
         let second = std::thread::spawn(move || {
             second_done_tx
-                .send(slot.with_mut(|state| state.value += 1))
+                .send(slot.with_expected_mut(ExpectedState::Any, |state| state.value += 1))
                 .unwrap();
         });
 
@@ -1579,7 +1633,10 @@ mod tests {
         assert_eq!(first.join().unwrap(), Some(()));
         assert_eq!(second_done_rx.recv().unwrap(), Some(()));
         second.join().unwrap();
-        assert_eq!(slot.with(|state| state.value), Some(3));
+        assert_eq!(
+            slot.with_expected(ExpectedState::Any, |state| state.value),
+            Some(3)
+        );
     }
 
     #[test]
@@ -1603,7 +1660,10 @@ mod tests {
         drop(admitted);
         assert_eq!(clear_done_rx.recv().unwrap(), ());
         clear.join().unwrap();
-        assert_eq!(slot.with(|state| state.value), None);
+        assert_eq!(
+            slot.with_expected(ExpectedState::Any, |state| state.value),
+            None
+        );
     }
 
     #[test]
@@ -1612,10 +1672,15 @@ mod tests {
         let state = Box::leak(Box::new(State { value: 0 }));
         let state_ptr = NonNull::from(&mut *state);
         assert!(unsafe { slot.install(state) });
-        let mut callback = PackageStateAccess::runtime(slot).begin_callback().unwrap();
+        let mut callback = PackageStateAccess::from_store(slot)
+            .begin_callback()
+            .unwrap();
 
         callback.with_state(|state| state.value += 1);
-        assert_eq!(slot.with(|state| state.value), Some(1));
+        assert_eq!(
+            slot.with_expected(ExpectedState::Any, |state| state.value),
+            Some(1)
+        );
 
         assert!(slot.begin_stop(state_ptr));
         let (stop_done_tx, stop_done_rx) = std::sync::mpsc::channel();
@@ -1637,7 +1702,10 @@ mod tests {
         assert_eq!(stop_done_rx.recv().unwrap(), ());
         stop.join().unwrap();
         assert_eq!(state.value, 2);
-        assert_eq!(slot.with(|state| state.value), None);
+        assert_eq!(
+            slot.with_expected(ExpectedState::Any, |state| state.value),
+            None
+        );
     }
 
     #[test]
@@ -1700,7 +1768,7 @@ mod tests {
     #[test]
     fn firmware_state_source_requires_installed_pointer_identity() {
         let runtime = PackageStateStore::new();
-        let source = unsafe { PackageStateAccess::with_firmware_fallback(&runtime, fallback) };
+        let mut source = unsafe { PackageStateAccess::with_firmware_fallback(&runtime, fallback) };
         let runtime_state = Box::leak(Box::new(State { value: 11 }));
         let other_state = Box::leak(Box::new(State { value: 22 }));
 
@@ -1716,6 +1784,35 @@ mod tests {
         runtime.clear();
         assert_eq!(source.with(|state| state.value), None);
         FALLBACK.store(core::ptr::null_mut(), Ordering::Release);
+    }
+
+    #[test]
+    fn concurrent_enter_never_observes_uninitialized_install_or_clobbered_active_count() {
+        let slot: &'static PackageStateStore<State> = Box::leak(Box::new(PackageStateStore::new()));
+        let done: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+
+        let reader = std::thread::spawn(move || {
+            let mut observed = 0usize;
+            while !done.load(Ordering::Acquire) {
+                if let Some(value) = slot.with_expected(ExpectedState::Any, |state| state.value) {
+                    assert_eq!(value, 42);
+                    observed += 1;
+                }
+            }
+            observed
+        });
+
+        for _ in 0..2_000 {
+            let mut state = State { value: 42 };
+            let ptr = NonNull::from(&mut state);
+            assert!(unsafe { slot.install_owned(&mut state, ptr.cast()) });
+            assert!(slot.finish_start(ptr, true));
+            slot.clear();
+        }
+
+        done.store(true, Ordering::Release);
+        let _ = reader.join().expect("reader thread");
+        assert_eq!(slot.active.load(Ordering::Acquire), 0);
     }
 
     #[test]

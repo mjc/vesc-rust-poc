@@ -44,8 +44,10 @@ pub trait CommandReplyHandler {
 }
 
 /// Optional command-processing capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Commands;
+#[derive(Debug, Clone, Copy)]
+pub struct Commands {
+    _private: (),
+}
 
 /// RAII lease for a registered command reply callback.
 pub struct CommandReplyLease<H: CommandReplyHandler> {
@@ -54,7 +56,7 @@ pub struct CommandReplyLease<H: CommandReplyHandler> {
 
 impl Commands {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Process a command packet and retain its reply callback until drop.

@@ -532,7 +532,7 @@ mod tests {
         let _: Option<LispSymbol> = None;
         let _: Option<FocAudio> = None;
         let _: Option<FocAudioError> = None;
-        let _: Option<FocAudioSampleTable<'_>> = None;
+        let _: Option<FocAudioSampleTable> = None;
         let _: Option<FirmwareLog<32>> = None;
         let _: Option<InputError> = None;
         let _: Option<PpmSnapshot> = None;

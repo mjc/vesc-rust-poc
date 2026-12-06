@@ -642,7 +642,7 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
     firmware.set_imu_ready(true);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     state.trail_config = TrailConfigV1 {
         mode,
         shadow_eval,
@@ -1081,7 +1081,7 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
         ))
         .with_balance_current(MotorCurrent::new(Current::from_amps(-30.0))),
     );
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     state.trail_config = TrailConfigV1 {
         mode: TrailMode::TrailFeel,
         gains_enable: true,
@@ -1202,7 +1202,7 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
             )
             .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0))),
         );
-        state.refresh_motor_config_runtime_state(firmware.telemetry());
+        state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
         let mut config_bytes = state.serialized_config;
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
@@ -1273,7 +1273,7 @@ fn shadow_eval_online_id_stays_isolated_and_clears_on_disable_or_reset() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     state.trail_config = calibrated_trail_config(TrailMode::ObserverOnly);
     state.trail_config.shadow_eval = false;
     state.trail_online_id_output = crate::trail::OnlineIdOutput {
@@ -1388,7 +1388,7 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
         true
     ));
     assert!(rev_state.store_serialized_config(cfg_bytes.as_bytes()));
-    rev_state.refresh_motor_config_runtime_state(reverse_fw.telemetry());
+    rev_state.refresh_motor_config_runtime_state(reverse_fw.telemetry(), reverse_fw.settings());
     rev_state.trail_config = TrailConfigV1 {
         ff_load_gain: 0.0,
         ff_hit_gain: 0.0,
@@ -1452,7 +1452,7 @@ fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     let disabled_cfg = TrailConfigV1 {
         ff_load_gain: 0.0,
         ff_hit_gain: 0.0,
@@ -1545,7 +1545,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    state.refresh_motor_config_runtime_state(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
     let _ = tick_float_out_boy_main_thread_with(
         &mut state,
         firmware.telemetry(),
@@ -1743,7 +1743,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
         ));
     pb_state.serialized_config.as_mut_bytes()[73..75].copy_from_slice(&0_i16.to_be_bytes());
     pb_state.serialized_config.as_mut_bytes()[84..86].copy_from_slice(&0_i16.to_be_bytes());
-    pb_state.refresh_motor_config_runtime_state(slip_fw.telemetry());
+    pb_state.refresh_motor_config_runtime_state(slip_fw.telemetry(), slip_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let _ = tick_float_out_boy_main_thread_with(
         &mut pb_state,
@@ -1862,7 +1862,7 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         ..Default::default()
     };
     brk_state.trail_i_fb_filtered_a = -25.0;
-    brk_state.refresh_motor_config_runtime_state(brake_fw.telemetry());
+    brk_state.refresh_motor_config_runtime_state(brake_fw.telemetry(), brake_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut dt_ticks = 2_000_u32;
     for _ in 0..80 {

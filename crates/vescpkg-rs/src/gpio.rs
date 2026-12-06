@@ -199,22 +199,14 @@ pub struct Gpio {
 }
 
 impl Gpio {
-    #[cfg(not(test))]
+    #[cfg(all(not(test), not(target_arch = "arm")))]
     pub(crate) const fn new() -> Self {
-        Self {
-            #[cfg(target_arch = "arm")]
-            leases: None,
-        }
+        Self {}
     }
 
     #[cfg(target_arch = "arm")]
     pub(crate) fn from_runtime_leases(leases: Option<&'static AtomicU32>) -> Self {
         Self { leases }
-    }
-
-    #[cfg(all(not(test), target_arch = "arm"))]
-    pub(crate) const fn runtime_leases(self) -> Option<&'static AtomicU32> {
-        self.leases
     }
 
     #[cfg(test)]

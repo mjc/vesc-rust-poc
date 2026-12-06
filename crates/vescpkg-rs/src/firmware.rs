@@ -305,7 +305,7 @@ impl FirmwareEffects {
     /// permission token.
     #[must_use]
     pub const fn settings(&self) -> crate::FirmwareSettings {
-        crate::FirmwareSettings
+        crate::FirmwareSettings::new()
     }
 }
 
@@ -322,7 +322,7 @@ pub struct StatefulCallbackContext<'a, T: crate::PackageRuntimeState> {
 }
 
 impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
-    pub(crate) fn begin(source: crate::PackageStateAccess<'a, T>) -> Option<Self> {
+    pub(crate) fn begin(source: &crate::PackageStateAccess<'a, T>) -> Option<Self> {
         source.begin_callback().map(|state| Self {
             state,
             #[cfg(any(test, feature = "test-support"))]
@@ -437,14 +437,14 @@ pub unsafe trait PackageAppDataCallback: AppDataHandler + Sized {
     #[cfg(not(target_arch = "arm"))]
     #[must_use]
     fn state_source() -> crate::PackageStateAccess<'static, Self::State> {
-        crate::PackageStateAccess::runtime(
+        crate::PackageStateAccess::from_store(
             <Self::State as crate::PackageRuntimeState>::runtime_store(),
         )
     }
 }
 
 fn prepare_app_data_reply<'a, T: AppDataHandler>(
-    source: crate::PackageStateAccess<'_, T::State>,
+    source: &crate::PackageStateAccess<'_, T::State>,
     packet: AppDataPacket<'_>,
     buffer: &'a mut AppDataReplyBuffer,
 ) -> Option<PreparedAppDataReply<'a>> {
@@ -460,10 +460,10 @@ pub(crate) fn invoke_stateful_app_data_handler_with_reply<T: AppDataHandler>(
     packet: &[u8],
     reply_out: &mut [u8],
 ) -> Option<(usize, Option<usize>)> {
-    let source = crate::PackageStateAccess::runtime(
+    let source = crate::PackageStateAccess::from_store(
         <T::State as crate::PackageRuntimeState>::runtime_store(),
     );
-    let mut context = StatefulCallbackContext::begin(source)?;
+    let mut context = StatefulCallbackContext::begin(&source)?;
     let mut buffer = AppDataReplyBuffer::new();
     let mut reply = AppDataReply::new(&mut buffer);
     T::handle(&mut context, AppDataPacket::from_bytes(packet), &mut reply);
@@ -500,7 +500,7 @@ pub unsafe extern "C" fn app_data_handler<T: PackageAppDataCallback>(data: *mut 
     let source = T::state_source();
     #[cfg(target_arch = "arm")]
     let _ = source.with_app_data_reply_buffer(|buffer| {
-        if let Some(reply) = prepare_app_data_reply::<T>(source, packet, buffer) {
+        if let Some(reply) = prepare_app_data_reply::<T>(&source, packet, buffer) {
             #[cfg(not(test))]
             reply.send_with(|bytes| {
                 let _ = crate::bindings::AppDataBindings::send_app_data_bytes(
@@ -515,7 +515,7 @@ pub unsafe extern "C" fn app_data_handler<T: PackageAppDataCallback>(data: *mut 
     #[cfg(not(target_arch = "arm"))]
     {
         let mut buffer = AppDataReplyBuffer::new();
-        if let Some(reply) = prepare_app_data_reply::<T>(source, packet, &mut buffer) {
+        if let Some(reply) = prepare_app_data_reply::<T>(&source, packet, &mut buffer) {
             #[cfg(not(test))]
             reply.send_with(|bytes| {
                 let _ = crate::bindings::AppDataBindings::send_app_data_bytes(
@@ -739,7 +739,7 @@ pub unsafe trait PackageCustomConfigCallback<const LEN: usize>:
     #[cfg(not(target_arch = "arm"))]
     #[must_use]
     fn state_source() -> crate::PackageStateAccess<'static, Self::State> {
-        crate::PackageStateAccess::runtime(
+        crate::PackageStateAccess::from_store(
             <Self::State as crate::PackageRuntimeState>::runtime_store(),
         )
     }
@@ -806,7 +806,8 @@ where
     T: PackageCustomConfigCallback<LEN>,
 {
     unsafe { custom_config_payload::<LEN>(buffer) }.is_some_and(|payload| {
-        StatefulCallbackContext::begin(T::state_source())
+        let source = T::state_source();
+        StatefulCallbackContext::begin(&source)
             .is_some_and(|mut context| T::set_config(&mut context, payload).is_ok())
     })
 }
@@ -816,10 +817,10 @@ pub(crate) fn invoke_stateful_custom_config_handler<T, const LEN: usize>(config:
 where
     T: StatefulCustomConfigCallback<LEN>,
 {
-    let source = crate::PackageStateAccess::runtime(
+    let source = crate::PackageStateAccess::from_store(
         <T::State as crate::PackageRuntimeState>::runtime_store(),
     );
-    StatefulCallbackContext::begin(source)
+    StatefulCallbackContext::begin(&source)
         .is_some_and(|mut context| T::set_config(&mut context, ConfigBytes::new(config)).is_ok())
 }
 
@@ -1181,7 +1182,9 @@ mod tests {
             context.with_state(|state| state.handled = true);
             let effect_reentered = context.with_effects(|_| {
                 APP_DATA_DISPATCH_STATE
-                    .with_mut(|state| state.effect_reentered = true)
+                    .with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
+                        state.effect_reentered = true;
+                    })
                     .is_some()
             });
             context.with_state(|state| state.committed_after_effect = effect_reentered);
@@ -1435,23 +1438,26 @@ mod tests {
             committed_after_effect: false,
         };
         assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
-        let source = crate::PackageStateAccess::runtime(&APP_DATA_DISPATCH_STATE);
+        let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let packet = AppDataPacket::from_bytes(&[101, 31]);
         let mut buffer = AppDataReplyBuffer::new();
         let bindings = crate::test_support::FakeAppDataBindings::new();
 
-        let reply = prepare_app_data_reply::<AppDataDispatchHandler>(source, packet, &mut buffer)
+        let reply = prepare_app_data_reply::<AppDataDispatchHandler>(&source, packet, &mut buffer)
             .expect("prepared reply");
         reply.send_with(|bytes| {
             assert_eq!(bytes, &[101, 31]);
             assert_eq!(
-                APP_DATA_DISPATCH_STATE.with(|state| {
-                    (
-                        state.handled,
-                        state.effect_reentered,
-                        state.committed_after_effect,
-                    )
-                }),
+                APP_DATA_DISPATCH_STATE.with_expected(
+                    crate::runtime::ExpectedState::Any,
+                    |state| {
+                        (
+                            state.handled,
+                            state.effect_reentered,
+                            state.committed_after_effect,
+                        )
+                    }
+                ),
                 Some((true, true, true))
             );
             assert!(crate::bindings::AppDataBindings::send_app_data_bytes(
@@ -1472,7 +1478,7 @@ mod tests {
             committed_after_effect: false,
         };
         assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
-        let source = crate::PackageStateAccess::runtime(&APP_DATA_DISPATCH_STATE);
+        let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let mut buffer = AppDataReplyBuffer::new();
         AppDataReply::new(&mut buffer)
             .write(&[101, 31])
@@ -1480,14 +1486,14 @@ mod tests {
 
         assert!(
             prepare_app_data_reply::<AppDataDispatchHandler>(
-                source,
+                &source,
                 AppDataPacket::from_bytes(&[]),
                 &mut buffer,
             )
             .is_none()
         );
         assert_eq!(
-            APP_DATA_DISPATCH_STATE.with(|state| {
+            APP_DATA_DISPATCH_STATE.with_expected(crate::runtime::ExpectedState::Any, |state| {
                 (
                     state.handled,
                     state.effect_reentered,
@@ -1636,8 +1642,10 @@ mod tests {
                     CustomConfigImage::from_serialized(config.as_bytes(), [1, 2, 3, 4]).ok_or(())?;
                 context.with_state(|state| state.config = config);
                 let effect_reentered = context.with_effects(|_| {
-                    SLOT.with_mut(|state| state.effect_reentered = true)
-                        .is_some()
+                    SLOT.with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
+                        state.effect_reentered = true;
+                    })
+                    .is_some()
                 });
                 context.with_state(|state| state.committed_after_effect = effect_reentered);
                 Ok(())

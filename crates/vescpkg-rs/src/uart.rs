@@ -35,8 +35,10 @@ impl_error!(UartError {
 });
 
 /// Optional UART capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Uart;
+#[derive(Debug, Clone, Copy)]
+pub struct Uart {
+    _private: (),
+}
 
 /// Select the UART wiring mode used when taking over the peripheral.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +67,7 @@ pub struct UartSession {
 
 impl Uart {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Take over the UART and configure its baud and duplex mode.

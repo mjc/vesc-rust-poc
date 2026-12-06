@@ -326,7 +326,9 @@ fn handle_phased_info_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
-    let gnss_active = vescpkg_rs::Gnss
+    let gnss_active = context
+        .firmware()
+        .gnss()
         .snapshot()
         .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
     let snapshot = context.with_state(|state| state.info_snapshot());
@@ -370,7 +372,7 @@ fn handle_phased_realtime_selected_packet(
         return false;
     };
     let gnss = if request.selects_gnss() {
-        let Ok(snapshot) = vescpkg_rs::Gnss.snapshot() else {
+        let Ok(snapshot) = context.firmware().gnss().snapshot() else {
             return false;
         };
         Some(snapshot)

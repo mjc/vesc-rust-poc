@@ -132,11 +132,15 @@ impl PpmSnapshot {
 /// Obtain this handle from [`crate::FirmwareCapabilities::inputs`] or
 /// [`crate::FirmwareCapabilities::require_inputs`]; its constructor is kept
 /// crate-private so required-slot checks cannot be bypassed by package code.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FirmwareInputs;
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareInputs {
+    _private: (),
+}
 
 /// RAII guard that keeps firmware automatic shutdown inhibited.
-pub struct ShutdownInhibit;
+pub struct ShutdownInhibit {
+    _private: (),
+}
 
 impl Drop for ShutdownInhibit {
     fn drop(&mut self) {
@@ -150,7 +154,7 @@ impl Drop for ShutdownInhibit {
 impl FirmwareInputs {
     /// Construct the firmware-backed input capability.
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Copy the remote-control state before returning it to package code.
@@ -217,8 +221,13 @@ impl FirmwareInputs {
             SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
             return Err(InputError::Unsupported);
         }
-        Ok(ShutdownInhibit)
+        Ok(ShutdownInhibit { _private: () })
     }
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+pub(crate) fn reset_shutdown_inhibit() {
+    SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
 }
 
 fn decode_ratio(value: f32) -> Result<SignedRatio, InputError> {

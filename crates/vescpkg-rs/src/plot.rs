@@ -22,12 +22,14 @@ impl_error!(PlotError {
 });
 
 /// Optional firmware plotting capability.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Plot;
+#[derive(Debug, Clone, Copy)]
+pub struct Plot {
+    _private: (),
+}
 
 impl Plot {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Initialize a named plot and channel using NUL-terminated strings.

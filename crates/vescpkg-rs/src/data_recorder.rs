@@ -5,6 +5,7 @@
 // another recorder-firmware layout.
 
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{SampleRate, TimestampTicks};
 
@@ -756,10 +757,20 @@ impl core::fmt::Display for FirmwareDataRecorderDescriptorError {
 
 impl core::error::Error for FirmwareDataRecorderDescriptorError {}
 
+#[cfg(test)]
+static DATA_RECORDER_BUFFER_CLAIMED: AtomicBool = AtomicBool::new(false);
+
 /// Exclusive package handle to a validated recorder-firmware RAM region.
 pub struct FirmwareDataRecorderBuffer {
     address: NonNull<u8>,
     len: usize,
+    claimed: &'static AtomicBool,
+}
+
+impl Drop for FirmwareDataRecorderBuffer {
+    fn drop(&mut self) {
+        self.claimed.store(false, Ordering::Release);
+    }
 }
 
 impl core::fmt::Debug for FirmwareDataRecorderBuffer {
@@ -768,7 +779,7 @@ impl core::fmt::Debug for FirmwareDataRecorderBuffer {
             .debug_struct("FirmwareDataRecorderBuffer")
             .field("address", &self.address)
             .field("len", &self.len)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -789,34 +800,41 @@ impl FirmwareDataRecorderBuffer {
     unsafe fn from_descriptor_and_address(
         descriptor: FirmwareDataRecorderDescriptor,
         address: *mut u8,
-    ) -> Self {
-        Self {
-            // SAFETY: the caller guarantees a live non-null region matching
-            // the already validated descriptor.
-            address: unsafe { NonNull::new_unchecked(address) },
-            len: usize::try_from(descriptor.len()).unwrap_or(0),
-        }
+        claimed: &'static AtomicBool,
+    ) -> Option<Self> {
+        let address = NonNull::new(address)?;
+        let len = usize::try_from(descriptor.len()).ok()?;
+        claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some(Self {
+            address,
+            len,
+            claimed,
+        })
     }
 
     #[cfg(target_arch = "arm")]
-    pub(crate) fn discover() -> Option<Self> {
+    pub(crate) fn discover(claimed: &'static AtomicBool) -> Option<Self> {
         let words = core::array::from_fn(|index| {
             // SAFETY: native ARM VESC packages use the fixed F407 VESC_IF
             // region. The special firmware places three aligned words at
             // `0x1000fff4`; standard F40x firmware leaves that mapped trailer
             // unused, so its non-magic contents fail closed.
             unsafe {
-                (DATA_RECORDER_DESCRIPTOR_ADDRESS as *const u32)
+                core::ptr::without_provenance::<u32>(DATA_RECORDER_DESCRIPTOR_ADDRESS)
                     .add(index)
                     .read_volatile()
             }
         });
         let descriptor = FirmwareDataRecorderDescriptor::try_from_words(words).ok()?;
-        let address = usize::try_from(descriptor.start_address()).ok()? as *mut u8;
+        let address = core::ptr::without_provenance_mut::<u8>(
+            usize::try_from(descriptor.start_address()).ok()?,
+        );
         // SAFETY: descriptor validation proves a non-null, aligned range wholly
-        // inside the special firmware's reserved CCM region. The package-start
-        // coordinator issues at most one handle for this lifecycle.
-        Some(unsafe { Self::from_descriptor_and_address(descriptor, address) })
+        // inside the special firmware's reserved CCM region. `claimed` ensures
+        // at most one live handle exists at a time.
+        unsafe { Self::from_descriptor_and_address(descriptor, address, claimed) }
     }
 
     /// Return the firmware-reserved byte length.
@@ -929,8 +947,10 @@ mod tests {
             FirmwareDataRecorderBuffer::from_descriptor_and_address(
                 descriptor,
                 storage.as_mut_ptr(),
+                &DATA_RECORDER_BUFFER_CLAIMED,
             )
-        };
+        }
+        .expect("unique recorder buffer claim");
 
         assert!(buffer.write(4, &[1, 2, 3, 4]));
         let mut copied = [0; 4];
@@ -939,6 +959,55 @@ mod tests {
         assert!(!buffer.write(31, &[5, 6]));
         assert!(!buffer.read(usize::MAX, &mut copied));
         assert_eq!(&storage[4..8], &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn recorder_buffer_rejects_null_and_aliasing_claims_until_dropped() {
+        static TEST_CLAIM: AtomicBool = AtomicBool::new(false);
+        let mut storage = [0_u8; 16];
+        let descriptor =
+            FirmwareDataRecorderDescriptor::try_from_words([0xcafe_1111, 0x1000_0000, 16])
+                .expect("test descriptor");
+
+        assert!(
+            unsafe {
+                FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                    descriptor,
+                    core::ptr::null_mut(),
+                    &TEST_CLAIM,
+                )
+            }
+            .is_none()
+        );
+
+        let first = unsafe {
+            FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                descriptor,
+                storage.as_mut_ptr(),
+                &TEST_CLAIM,
+            )
+        }
+        .expect("first recorder claim");
+        assert!(
+            unsafe {
+                FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                    descriptor,
+                    storage.as_mut_ptr(),
+                    &TEST_CLAIM,
+                )
+            }
+            .is_none()
+        );
+
+        drop(first);
+        let second = unsafe {
+            FirmwareDataRecorderBuffer::from_descriptor_and_address(
+                descriptor,
+                storage.as_mut_ptr(),
+                &TEST_CLAIM,
+            )
+        };
+        assert!(second.is_some());
     }
 
     #[test]

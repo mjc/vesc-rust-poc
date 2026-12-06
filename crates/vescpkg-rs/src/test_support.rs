@@ -65,6 +65,24 @@ pub fn invoke_stateful_imu_read_handler_with_phase_count<T: crate::ImuReadHandle
     crate::imu::invoke_stateful_imu_read_handler_with_phase_count::<T>(sample)
 }
 
+/// Construct [`crate::FirmwareCapabilities`] from a synthetic presence mask in host tests.
+#[must_use]
+pub const fn firmware_capabilities(
+    presence: vescpkg_rs_sys::VescIfPresence,
+) -> crate::FirmwareCapabilities {
+    crate::FirmwareCapabilities::new(presence)
+}
+
+/// Inspect installed package state in a host test without taking `&mut PackageStateStore`.
+#[must_use]
+#[cfg(not(target_arch = "arm"))]
+pub fn with_installed_state<T: Send + 'static, R>(
+    store: &crate::PackageStateStore<T>,
+    f: impl for<'state> FnOnce(&'state T) -> R,
+) -> Option<R> {
+    store.with_expected(crate::runtime::ExpectedState::Any, f)
+}
+
 /// Host fixture that observes ordinary `Firmware` calls through the test FFI.
 #[cfg(all(feature = "test-support", not(test)))]
 pub struct FirmwareTest {
@@ -78,14 +96,23 @@ impl FirmwareTest {
     /// Reset this thread's fake firmware state and construct normal capabilities.
     #[must_use]
     pub fn new() -> Self {
+        let lock = crate::test_ffi::lock_firmware();
         crate::gpio::reset_leases();
         crate::can_bus::reset_receiver_registrations();
-        let lock = crate::test_ffi::lock_firmware();
+        crate::inputs::reset_shutdown_inhibit();
+        crate::audio::reset_sample_table_lease();
+        crate::terminal::reset_registration();
         Self {
             firmware: crate::Firmware::new(),
             effects: crate::FirmwareEffects::new(),
             _lock: lock,
         }
+    }
+
+    /// Borrow the underlying firmware handle backed by the test FFI.
+    #[must_use]
+    pub const fn firmware(&self) -> &crate::Firmware {
+        &self.firmware
     }
 
     /// Borrow the same typed motor capability package code uses on hardware.
@@ -1299,16 +1326,17 @@ mod tests {
 
     #[test]
     fn failed_borrowed_state_install_preserves_the_existing_state() {
-        let store = crate::PackageStateStore::new();
+        let mut store = crate::PackageStateStore::new();
         let mut first = 1_u8;
         let first_guard = install_state(&store, &mut first);
         assert!(first_guard.is_some());
 
         let mut second = 2_u8;
         assert!(install_state(&store, &mut second).is_none());
-        assert_eq!(store.with(|state| *state), Some(1));
+        assert_eq!(super::with_installed_state(&store, |state| *state), Some(1));
 
         drop(first_guard);
+        assert_eq!(store.with(|state| *state), None);
     }
 
     #[test]

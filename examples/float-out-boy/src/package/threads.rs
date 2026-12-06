@@ -145,7 +145,9 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
         ) / 1_000_000.0,
     );
     if !state.motor_config_initialized_for_test() {
-        state.refresh_motor_config_runtime_state(telemetry);
+        let settings =
+            vescpkg_rs::test_support::with_firmware_effects(vescpkg_rs::FirmwareEffects::settings);
+        state.refresh_motor_config_runtime_state(telemetry, settings);
     }
     let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
     let prepared = prepare_float_out_boy_main_thread_tick(
@@ -158,7 +160,9 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
         elapsed,
     );
     if let Some(command) = prepared.foc_audio {
-        command.apply(vescpkg_rs::FocAudio);
+        let audio =
+            vescpkg_rs::test_support::with_firmware_effects(|effects| effects.firmware().audio());
+        command.apply(audio);
     }
     if prepared.restore_flywheel_config {
         let loaded =
@@ -215,10 +219,11 @@ pub(crate) fn prepare_float_out_boy_aux_thread_tick(
 fn initialize_float_out_boy_runtime_state(
     state: &mut FloatOutBoyPackageState,
     telemetry: &impl MotorTelemetry,
+    settings: vescpkg_rs::FirmwareSettings,
     orientation: vescpkg_rs::ImuOrientation,
     odometer: OdometerMeters,
 ) {
-    state.refresh_motor_config_runtime_state(telemetry);
+    state.refresh_motor_config_runtime_state(telemetry, settings);
     state.initialize_balance_filter(orientation);
     state.initialize_aux_odometer(odometer);
 }
@@ -239,6 +244,7 @@ pub fn start_float_out_boy_runtime_threads(
             initialize_float_out_boy_runtime_state(
                 state,
                 firmware.telemetry(),
+                firmware.settings(),
                 firmware.imu().orientation(),
                 odometer,
             );
@@ -559,7 +565,8 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
                     .unwrap_or(false);
             }
             if refresh_motor_config {
-                let config = snapshot_motor_config(ctx.firmware().telemetry());
+                let firmware = ctx.firmware();
+                let config = snapshot_motor_config(firmware.telemetry(), firmware.settings());
                 let _ = ctx.with_state_mut(|state| {
                     state.finish_aux_motor_config_refresh(config, system_time_ticks);
                 });

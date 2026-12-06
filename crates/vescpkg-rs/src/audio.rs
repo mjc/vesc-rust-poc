@@ -54,19 +54,20 @@ impl FocAudioStopMode {
 }
 
 /// Handle for the optional FOC audio entrypoints.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FocAudio;
+#[derive(Debug, Clone, Copy)]
+pub struct FocAudio {
+    _private: (),
+}
 
-/// Lease keeping a sample table's backing slice borrowed while firmware owns
-/// its pointer.
-pub struct FocAudioSampleTable<'a> {
+/// Lease tracking an active static FOC audio sample table until stopped on drop.
+pub struct FocAudioSampleTable {
     audio: FocAudio,
-    _samples: &'a [f32],
+    _samples: &'static [f32],
 }
 
 impl FocAudio {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Trigger a short audio beep.
@@ -103,10 +104,13 @@ impl FocAudio {
             .ok_or(FocAudioError::Unavailable)
     }
 
-    /// Play signed 8-bit samples at a checked sample rate.
+    /// Play static signed 8-bit samples at a checked sample rate.
+    ///
+    /// Firmware plays the supplied buffer asynchronously after this call
+    /// returns, so the backing slice must stay valid for `'static`.
     pub fn play_samples(
         &self,
-        samples: &[i8],
+        samples: &'static [i8],
         sample_rate: AudioSampleRate,
         voltage: AudioVoltage,
     ) -> Result<(), FocAudioError> {
@@ -121,13 +125,15 @@ impl FocAudio {
         })
     }
 
-    /// Install a sample table and hold its backing slice borrowed until the
-    /// returned lease is dropped.
-    pub fn set_sample_table<'a>(
+    /// Install a static sample table and stop it when the returned lease is dropped.
+    ///
+    /// Requiring `'static` prevents dangling firmware pointers if the lease is
+    /// forgotten or if stopping audio fails during drop.
+    pub fn set_sample_table(
         &self,
         channel: AudioChannel,
-        samples: &'a [f32],
-    ) -> Result<FocAudioSampleTable<'a>, FocAudioError> {
+        samples: &'static [f32],
+    ) -> Result<FocAudioSampleTable, FocAudioError> {
         let length = c_int_length(samples.len())?;
         if samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
             return Err(FocAudioError::InvalidParameter);
@@ -178,11 +184,18 @@ impl FocAudio {
     }
 }
 
-impl Drop for FocAudioSampleTable<'_> {
+impl Drop for FocAudioSampleTable {
     fn drop(&mut self) {
-        let _ = self.audio.stop(FocAudioStopMode::Reset);
-        release_sample_table();
+        // Keep the lease bit set if firmware cannot stop and clear the active table.
+        if self.audio.stop(FocAudioStopMode::Reset).is_ok() {
+            release_sample_table();
+        }
     }
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+pub(crate) fn reset_sample_table_lease() {
+    AUDIO_SAMPLE_TABLE_LEASE.store(false, Ordering::Release);
 }
 
 impl crate::Firmware {

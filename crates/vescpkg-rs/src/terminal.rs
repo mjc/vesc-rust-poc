@@ -62,27 +62,31 @@ impl<'a> Iterator for TerminalArgs<'a> {
 }
 
 /// Optional terminal capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Terminal;
+#[derive(Debug, Clone, Copy)]
+pub struct Terminal {
+    _private: (),
+}
 
 /// Exclusive terminal callback registration.
-pub struct TerminalRegistration<'a, H: TerminalHandler> {
+pub struct TerminalRegistration<H: TerminalHandler> {
     _handler: PhantomData<H>,
-    _borrowed_strings: PhantomData<&'a CStr>,
 }
 
 impl Terminal {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
-    /// Register one command while retaining its metadata and callback owner.
-    pub fn register<'a, H: TerminalHandler>(
-        &'a self,
-        command: &'a CStr,
-        help: &'a CStr,
-        arg_names: &'a CStr,
-    ) -> Result<TerminalRegistration<'a, H>, TerminalError> {
+    /// Register one command with static metadata and an owned callback handle.
+    ///
+    /// Requiring `'static` metadata prevents dangling firmware pointers if the
+    /// registration is forgotten or if unregistration fails on drop.
+    pub fn register<H: TerminalHandler + 'static>(
+        &self,
+        command: &'static CStr,
+        help: &'static CStr,
+        arg_names: &'static CStr,
+    ) -> Result<TerminalRegistration<H>, TerminalError> {
         if TERMINAL_OWNED
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
@@ -104,12 +108,11 @@ impl Terminal {
         TERMINAL_ACTIVE.store(true, Ordering::Release);
         Ok(TerminalRegistration {
             _handler: PhantomData,
-            _borrowed_strings: PhantomData,
         })
     }
 }
 
-impl<H: TerminalHandler> Drop for TerminalRegistration<'_, H> {
+impl<H: TerminalHandler> Drop for TerminalRegistration<H> {
     fn drop(&mut self) {
         TERMINAL_ACTIVE.store(false, Ordering::Release);
         // A failed unregister leaves the provider callback live, so fail closed
@@ -118,6 +121,12 @@ impl<H: TerminalHandler> Drop for TerminalRegistration<'_, H> {
             TERMINAL_OWNED.store(false, Ordering::Release);
         }
     }
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+pub(crate) fn reset_registration() {
+    TERMINAL_ACTIVE.store(false, Ordering::Release);
+    TERMINAL_OWNED.store(false, Ordering::Release);
 }
 
 unsafe extern "C" fn callback<H: TerminalHandler>(arg_count: i32, argv: *const *const c_char) {

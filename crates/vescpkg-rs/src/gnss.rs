@@ -105,12 +105,14 @@ impl GnssSnapshot {
 }
 
 /// Optional GNSS capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Gnss;
+#[derive(Debug, Clone, Copy)]
+pub struct Gnss {
+    _private: (),
+}
 
 impl Gnss {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Copy the current firmware-owned GNSS record.

@@ -261,21 +261,15 @@ impl Firmware {
     }
 
     /// Construct firmware capabilities backed by the live VESC package ABI.
-    #[cfg(not(test))]
+    #[cfg(all(not(test), not(target_arch = "arm")))]
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_gpio(crate::Gpio::new())
     }
 
     #[cfg(all(not(test), target_arch = "arm"))]
     pub(crate) fn from_gpio_leases(leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
         Self::with_gpio(crate::Gpio::from_runtime_leases(leases))
-    }
-
-    #[cfg(all(not(test), target_arch = "arm"))]
-    fn from_state<S: PackageRuntimeState>(state: NonNull<S>) -> Self {
-        let leases = unsafe { crate::runtime::firmware_runtime_gpio_leases(state) };
-        Self::from_gpio_leases(leases)
     }
 
     #[cfg(not(test))]
@@ -296,20 +290,13 @@ impl Firmware {
                 crate::motor::RealMotorControlBindings,
             ),
             inputs: crate::FirmwareInputs::new(),
-            settings: crate::FirmwareSettings,
+            settings: crate::FirmwareSettings::new(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn test() -> Self {
         Self {}
-    }
-}
-
-#[cfg(not(test))]
-impl Default for Firmware {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -364,13 +351,6 @@ impl StatelessThreadContext {
         }
     }
 
-    /// Build a stateless thread context backed by the live VESC package ABI.
-    #[cfg(not(test))]
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_gpio_leases(None)
-    }
-
     #[cfg(not(test))]
     fn with_gpio_leases(gpio_leases: Option<&'static core::sync::atomic::AtomicU32>) -> Self {
         #[cfg(not(target_arch = "arm"))]
@@ -388,44 +368,35 @@ impl StatelessThreadContext {
     }
 }
 
-#[cfg(not(test))]
-impl Default for StatelessThreadContext {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Runtime context passed to a typed firmware package thread.
 pub struct ThreadContext<S: PackageRuntimeState> {
     state: NonNull<S>,
-    firmware: Firmware,
+    #[cfg(all(not(test), target_arch = "arm"))]
+    gpio_leases: Option<&'static core::sync::atomic::AtomicU32>,
 }
 
 impl<S: PackageRuntimeState> ThreadContext<S> {
-    fn new(state: NonNull<S>, firmware: Firmware) -> Self {
-        Self { state, firmware }
-    }
-
     /// Build a thread context backed by the live VESC package ABI.
     #[cfg(all(not(test), target_arch = "arm"))]
     fn from_entry(state: NonNull<S>) -> Self {
-        Self::new(state, Firmware::from_state(state))
+        let gpio_leases = unsafe { crate::runtime::firmware_runtime_gpio_leases(state) };
+        Self { state, gpio_leases }
     }
 
     #[cfg(all(not(test), not(target_arch = "arm")))]
     fn from_entry(state: NonNull<S>) -> Self {
-        Self::new(state, Firmware::new())
+        Self { state }
     }
 
     #[cfg(test)]
     fn test(state: NonNull<S>) -> Self {
-        Self::new(state, Firmware::test())
+        Self { state }
     }
 
     /// Run a closure with exclusive package-state access.
     #[must_use]
     pub fn with_state_mut<R>(
-        &self,
+        &mut self,
         operation: impl for<'state> FnOnce(&'state mut S) -> R,
     ) -> Option<R> {
         let expected = crate::runtime::ExpectedState::Exact(self.state);
@@ -449,7 +420,7 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
     ) -> R {
         #[cfg(all(not(test), target_arch = "arm"))]
         {
-            crate::FirmwareEffects::with_gpio_leases(self.firmware.gpio.runtime_leases(), operation)
+            crate::FirmwareEffects::with_gpio_leases(self.gpio_leases, operation)
         }
         #[cfg(not(all(not(test), target_arch = "arm")))]
         {
@@ -458,9 +429,24 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
     }
 
     /// Return firmware capabilities for this package thread.
+    #[cfg(not(test))]
     #[must_use]
-    pub fn firmware(&self) -> &Firmware {
-        &self.firmware
+    pub fn firmware(&self) -> Firmware {
+        #[cfg(target_arch = "arm")]
+        {
+            Firmware::from_gpio_leases(self.gpio_leases)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            Firmware::new()
+        }
+    }
+
+    /// Return firmware capabilities for this package thread.
+    #[cfg(test)]
+    #[must_use]
+    pub fn firmware(&self) -> Firmware {
+        Firmware::test()
     }
 }
 
@@ -1393,7 +1379,7 @@ mod tests {
     impl FirmwareThread for RecordingThread {
         type State = ThreadState;
 
-        fn run(ctx: ThreadContext<Self::State>) {
+        fn run(mut ctx: ThreadContext<Self::State>) {
             RUN_CALLS.fetch_add(1, Ordering::SeqCst);
             let _ = ctx.with_state_mut(|state| {
                 state.0 += 1;

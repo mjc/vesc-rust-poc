@@ -1088,7 +1088,9 @@ pub unsafe extern "C" fn stateful_lbm_extension_handler<T: StatefulLbmExtension>
         });
     #[cfg(any(test, not(target_arch = "arm")))]
     let result = <T::State as crate::PackageRuntimeState>::runtime_store()
-        .with_mut(|state| T::call(state, args));
+        .with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
+            T::call(state, args)
+        });
     result.unwrap_or(nil).raw().0
 }
 

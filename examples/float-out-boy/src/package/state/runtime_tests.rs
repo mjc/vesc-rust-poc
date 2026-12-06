@@ -2807,7 +2807,7 @@ fn startup_to_ready_preserves_low_battery_beep_over_cell_balance() {
     );
     enable_bms(&mut state);
     enable_beeper(&mut state);
-    state.refresh_motor_config_runtime_state(telemetry.telemetry());
+    state.refresh_motor_config_runtime_state(telemetry.telemetry(), telemetry.settings());
     record_bms_sample(
         &mut state,
         Voltage::from_volts(3.7),

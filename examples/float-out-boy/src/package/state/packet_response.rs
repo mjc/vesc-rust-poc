@@ -358,9 +358,13 @@ impl FloatOutBoyPackageState {
     ) -> bool {
         match command {
             Command::Info => {
-                let gnss_active = vescpkg_rs::Gnss
-                    .snapshot()
-                    .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
+                let gnss_active = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                    effects
+                        .firmware()
+                        .gnss()
+                        .snapshot()
+                        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0)
+                });
                 reply_info_snapshot(self.info_snapshot(), gnss_active, payload, reply)
             }
             Command::RealtimeDataIds => reply_realtime_data_ids(reply),
@@ -401,7 +405,9 @@ impl FloatOutBoyPackageState {
             return false;
         };
         let gnss = if request.selects_gnss() {
-            let Ok(snapshot) = vescpkg_rs::Gnss.snapshot() else {
+            let Ok(snapshot) = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().gnss().snapshot()
+            }) else {
                 return false;
             };
             Some(snapshot)

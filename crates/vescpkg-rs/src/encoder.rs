@@ -44,8 +44,10 @@ pub trait EncoderHandler {
 }
 
 /// Optional custom encoder capability handle.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Encoder;
+#[derive(Debug, Clone, Copy)]
+pub struct Encoder {
+    _private: (),
+}
 
 /// Exclusive custom encoder callback registration.
 pub struct EncoderRegistration<H: EncoderHandler> {
@@ -54,7 +56,7 @@ pub struct EncoderRegistration<H: EncoderHandler> {
 
 impl Encoder {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Install one package-owned custom encoder callback set.

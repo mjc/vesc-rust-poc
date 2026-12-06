@@ -626,7 +626,7 @@ mod tests {
             firmware.set_imu_ready(true);
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
             let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
-            state.refresh_motor_config_runtime_state(firmware.telemetry());
+            state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
             state.trail_config = TrailConfigV1 {
                 mode,
                 shadow_eval,

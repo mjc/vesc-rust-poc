@@ -238,9 +238,15 @@ impl core::error::Error for SettingsError {}
 
 /// Checked settings capability backed by the live VESC configuration slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FirmwareSettings;
+pub struct FirmwareSettings {
+    _private: (),
+}
 
 impl FirmwareSettings {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+
     /// Read a floating-point setting from live firmware state.
     #[must_use]
     pub fn get_float(self, setting: FirmwareFloatSetting) -> f32 {
@@ -1310,7 +1316,7 @@ impl FirmwareCapabilities {
 
     /// Construct capabilities from one bounded table-presence snapshot.
     #[must_use]
-    pub const fn new(presence: VescIfPresence) -> Self {
+    pub(crate) const fn new(presence: VescIfPresence) -> Self {
         Self {
             inner: VescIfCapabilities::new(presence),
         }
@@ -1387,7 +1393,7 @@ impl FirmwareCapabilities {
 
     /// Construct a settings marker only when its observed getter exists.
     pub fn settings(self) -> Result<FirmwareSettings, AbiError> {
-        self.inner.settings().map(|_| FirmwareSettings)
+        self.inner.settings().map(|_| FirmwareSettings::new())
     }
 
     /// Construct a typed IMU handle only when every operation exposed by [`crate::Imu`] has a
@@ -1412,7 +1418,9 @@ impl FirmwareCapabilities {
 
     /// Require settings for a constructor that cannot operate without it.
     pub fn require_settings(self) -> Result<FirmwareSettings, AbiError> {
-        self.inner.require_settings().map(|_| FirmwareSettings)
+        self.inner
+            .require_settings()
+            .map(|_| FirmwareSettings::new())
     }
 }
 

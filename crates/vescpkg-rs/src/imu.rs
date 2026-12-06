@@ -742,7 +742,7 @@ pub unsafe trait PackageImuReadCallback: ImuReadHandler {
     #[cfg(not(target_arch = "arm"))]
     #[must_use]
     fn state_source() -> crate::PackageStateAccess<'static, Self::State> {
-        crate::PackageStateAccess::runtime(
+        crate::PackageStateAccess::from_store(
             <Self::State as crate::PackageRuntimeState>::runtime_store(),
         )
     }
@@ -835,7 +835,7 @@ macro_rules! firmware_imu_read_callback {
 }
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 fn dispatch_imu_read<T: ImuReadHandler>(
-    state_source: crate::PackageStateAccess<'static, T::State>,
+    state_source: &crate::PackageStateAccess<'static, T::State>,
     sample: ImuReadSample,
 ) {
     // C map: Float Out Boy's `imu_ref_callback` resolves `Data *` through `ARG` and
@@ -853,10 +853,10 @@ fn dispatch_imu_read<T: ImuReadHandler>(
 pub(crate) fn invoke_stateful_imu_read_handler_with_phase_count<T: ImuReadHandler>(
     sample: ImuReadSample,
 ) -> Option<usize> {
-    let source = crate::PackageStateAccess::runtime(
+    let source = crate::PackageStateAccess::from_store(
         <T::State as crate::PackageRuntimeState>::runtime_store(),
     );
-    let mut context = crate::StatefulCallbackContext::begin(source)?;
+    let mut context = crate::StatefulCallbackContext::begin(&source)?;
     T::read(&mut context, sample);
     Some(context.state_phase_count())
 }
@@ -867,7 +867,7 @@ where
 {
     fn read(sample: ImuReadSample) {
         #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-        dispatch_imu_read::<T>(<T as PackageImuReadCallback>::state_source(), sample);
+        dispatch_imu_read::<T>(&<T as PackageImuReadCallback>::state_source(), sample);
         #[cfg(all(not(test), not(feature = "test-support"), not(target_arch = "arm")))]
         let _ = sample;
     }

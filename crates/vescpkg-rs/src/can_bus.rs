@@ -529,7 +529,9 @@ impl CanStatusStore {
 
 /// Safe access to the firmware CAN table.
 #[derive(Debug, Clone, Copy)]
-pub struct CanBus;
+pub struct CanBus {
+    _private: (),
+}
 
 /// Controller-scoped remote-motor command and telemetry handle.
 pub struct CanRemoteMotor<'a> {
@@ -566,7 +568,7 @@ impl Drop for CanReceiverGuard {
 
 impl CanBus {
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Scope remote-motor commands and status reads to one controller ID.

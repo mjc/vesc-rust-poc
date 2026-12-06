@@ -19,13 +19,15 @@ impl_error!(AdvancedFocError {
 });
 
 /// Low-level FOC controls whose physical effects cannot be made safe by Rust.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AdvancedFoc;
+#[derive(Debug, Clone, Copy)]
+pub struct AdvancedFoc {
+    _private: (),
+}
 
 impl AdvancedFoc {
     /// Construct the advanced FOC capability handle.
     pub(crate) const fn new() -> Self {
-        Self
+        Self { _private: () }
     }
 
     /// Apply an open-loop current command at an electrical speed.
