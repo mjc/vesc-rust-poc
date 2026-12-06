@@ -486,7 +486,7 @@ fn checked_package(package: &VescPackage) -> Result<&VescPackage, PackageInstall
     Ok(package)
 }
 
-fn qml_compress(script: &str) -> Result<Vec<u8>, PackageInstallError> {
+pub(crate) fn qml_compress(script: &str) -> Result<Vec<u8>, PackageInstallError> {
     // Source: third_party/vesc_tool/codeloader.cpp:750-754.
     let raw = format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}");
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());

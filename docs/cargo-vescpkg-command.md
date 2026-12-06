@@ -45,6 +45,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | --- | --- | --- |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, and `.got`. Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
+| `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
@@ -66,7 +67,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 ## Host-only build
 
 ```console
-cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
+cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 ```
 
 Build options:
@@ -81,6 +82,13 @@ The build consumes Cargo metadata and compiler-artifact JSON, links a single
 binary or static-library payload, rejects unsupported absolute data
 relocations, flattens the ARM ELF, stages the complete `package/` asset tree,
 and validates the assembled archive. It writes only Cargo target output.
+
+To inspect native ELF and `.vescpkg` sizes for a built Cargo package (pass `--build` to build first, `--compare <path>` to diff against a captured upstream `.vescpkg`, or `--json` for machine-readable output):
+
+```console
+cargo run -p cargo-vescpkg -- size-report -p vesc-example-float-out-boy --build
+cargo run -p cargo-vescpkg -- size-report -p vesc-example-float-out-boy --compare upstream-refloat.vescpkg
+```
 
 To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:
 
@@ -221,7 +229,7 @@ parity—before touching Lisp flash.
 Build and install in one command:
 
 ```console
-cargo run -p cargo-vescpkg -- deploy -p vesc-example-float-out-boy --device "VESC BLE UART"
+cargo run -p cargo-vescpkg -- deploy -p vesc-example-loopback --device "VESC BLE UART"
 ```
 
 > **Warning:** `deploy` performs the same controller mutation as

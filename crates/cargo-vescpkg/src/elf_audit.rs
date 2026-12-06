@@ -42,6 +42,7 @@ const SHN_UNDEF: u16 = 0;
 const SHN_LORESERVE: u16 = 0xff00;
 const SHN_ABS: u16 = 0xfff1;
 
+const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
@@ -102,8 +103,41 @@ struct RawSectionHeader {
 struct ElfSymbol<'a> {
     name: &'a str,
     st_value: u32,
+    st_size: u32,
     sym_type: u8,
     st_shndx: u16,
+}
+
+/// Allocated ELF32 section metadata for native size reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ElfSectionSize {
+    pub(crate) name: String,
+    pub(crate) addr: u32,
+    pub(crate) size: u32,
+    pub(crate) writable: bool,
+    pub(crate) executable: bool,
+}
+
+/// One defined, non-zero-sized symbol residing in an allocated ELF32 section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ElfLoadedSymbol {
+    pub(crate) raw_name: String,
+    pub(crate) demangled_name: String,
+    pub(crate) section: String,
+    pub(crate) addr: u32,
+    pub(crate) size: u32,
+    pub(crate) is_func: bool,
+    pub(crate) has_double_soft_float_alias: bool,
+}
+
+/// Parsed section and symbol size inventory extracted from an ARM ELF32 image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ElfSizeInspection {
+    pub(crate) alloc_sections: Vec<ElfSectionSize>,
+    pub(crate) total_alloc_bytes: u64,
+    pub(crate) symbols: Vec<ElfLoadedSymbol>,
+    pub(crate) has_unwind_sections: bool,
+    pub(crate) has_symbol_table: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -380,12 +414,14 @@ fn symtab_entries<'a>(
     for entry in symtab.data.chunks_exact(SYMBOL_ENTRY_SIZE) {
         let st_name = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let st_value = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        let st_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
         let st_info = entry[12];
         let st_shndx = u16::from_le_bytes([entry[14], entry[15]]);
         let name = cstr_at(strtab.data, st_name)?;
         symbols.push(ElfSymbol {
             name,
             st_value,
+            st_size,
             sym_type: st_info & 0x0f,
             st_shndx,
         });
@@ -1783,6 +1819,155 @@ fn is_forbidden_leaf(name: &str) -> bool {
     )
 }
 
+fn is_arm_mapping_symbol(name: &str) -> bool {
+    match name {
+        "$a" | "$t" | "$d" => true,
+        _ => name.starts_with("$a.") || name.starts_with("$t.") || name.starts_with("$d."),
+    }
+}
+
+fn prefer_symbol_alias(
+    candidate_raw: &str,
+    candidate_is_func: bool,
+    existing_raw: &str,
+    existing_is_func: bool,
+) -> bool {
+    if candidate_is_func != existing_is_func {
+        return candidate_is_func;
+    }
+    let rank = |name: &str| -> u8 {
+        if name.starts_with(IMAGE_OFFSET_MARKER_PREFIX) {
+            0
+        } else if name.starts_with(".L") || name.starts_with("anon.") {
+            1
+        } else {
+            2
+        }
+    };
+    let cand_rank = rank(candidate_raw);
+    let exist_rank = rank(existing_raw);
+    cand_rank > exist_rank
+        || (cand_rank == exist_rank
+            && (candidate_raw.len() < existing_raw.len()
+                || (candidate_raw.len() == existing_raw.len() && candidate_raw < existing_raw)))
+}
+
+/// Extract allocated section sizes and deduplicated loaded symbol sizes from an ARM ELF32 image.
+pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, String> {
+    let sections = parse_elf32(bytes)?;
+    let mut alloc_sections = Vec::new();
+    let mut total_alloc_bytes = 0_u64;
+    let mut has_unwind_sections = false;
+
+    for section in &sections {
+        if (section.sh_type == SHT_ARM_EXIDX || is_unwind_section_name(section.name))
+            && section.sh_size > 0
+        {
+            has_unwind_sections = true;
+        }
+        if (section.sh_flags & SHF_ALLOC) != 0 && section.sh_size > 0 {
+            total_alloc_bytes = total_alloc_bytes.saturating_add(u64::from(section.sh_size));
+            alloc_sections.push(ElfSectionSize {
+                name: section.name.to_owned(),
+                addr: section.sh_addr,
+                size: section.sh_size,
+                writable: (section.sh_flags & SHF_WRITE) != 0,
+                executable: (section.sh_flags & SHF_EXECINSTR) != 0,
+            });
+        }
+    }
+    alloc_sections.sort_by(|left, right| {
+        right
+            .size
+            .cmp(&left.size)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    let mut has_symbol_table = false;
+    let mut deduped: HashMap<(u16, u32, u32), ElfLoadedSymbol> = HashMap::new();
+    for section in &sections {
+        if section.sh_type != SHT_SYMTAB {
+            continue;
+        }
+        has_symbol_table = true;
+        for sym in symtab_entries(&sections, section)? {
+            if sym.st_shndx == SHN_UNDEF
+                || sym.st_shndx >= SHN_LORESERVE
+                || sym.st_size == 0
+                || sym.name.is_empty()
+                || sym.sym_type == STT_FILE
+                || sym.sym_type == STT_SECTION
+                || is_arm_mapping_symbol(sym.name)
+            {
+                continue;
+            }
+            let Some(target_sec) = sections.get(usize::from(sym.st_shndx)) else {
+                continue;
+            };
+            if (target_sec.sh_flags & SHF_ALLOC) == 0 {
+                continue;
+            }
+            let clears_thumb_bit = sym.sym_type == STT_FUNC
+                || (sym.sym_type != STT_OBJECT && (target_sec.sh_flags & SHF_EXECINSTR) != 0);
+            let addr = if clears_thumb_bit {
+                sym.st_value & !1
+            } else {
+                sym.st_value
+            };
+            let demangled = demangle_rust_symbol(sym.name).unwrap_or_else(|| sym.name.to_owned());
+            let has_double_soft_float_alias =
+                crate::size_report::is_double_soft_float_symbol(sym.name, &demangled);
+            let mut entry = ElfLoadedSymbol {
+                raw_name: sym.name.to_owned(),
+                demangled_name: demangled,
+                section: target_sec.name.to_owned(),
+                addr,
+                size: sym.st_size,
+                is_func: sym.sym_type == STT_FUNC,
+                has_double_soft_float_alias,
+            };
+            let key = (sym.st_shndx, addr, sym.st_size);
+            match deduped.get_mut(&key) {
+                Some(existing) => {
+                    let combined_double_alias =
+                        existing.has_double_soft_float_alias || entry.has_double_soft_float_alias;
+                    if prefer_symbol_alias(
+                        &entry.raw_name,
+                        entry.is_func,
+                        &existing.raw_name,
+                        existing.is_func,
+                    ) {
+                        entry.has_double_soft_float_alias = combined_double_alias;
+                        *existing = entry;
+                    } else {
+                        existing.has_double_soft_float_alias = combined_double_alias;
+                    }
+                }
+                None => {
+                    deduped.insert(key, entry);
+                }
+            }
+        }
+    }
+
+    let mut symbols: Vec<ElfLoadedSymbol> = deduped.into_values().collect();
+    symbols.sort_by(|left, right| {
+        right
+            .size
+            .cmp(&left.size)
+            .then_with(|| left.demangled_name.cmp(&right.demangled_name))
+            .then_with(|| left.addr.cmp(&right.addr))
+    });
+
+    Ok(ElfSizeInspection {
+        alloc_sections,
+        total_alloc_bytes,
+        symbols,
+        has_unwind_sections,
+        has_symbol_table,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
@@ -3066,5 +3251,24 @@ mod tests {
         }
         dag.push('E');
         assert!(demangle_rust_symbol(&dag).is_none());
+    }
+
+    #[test]
+    fn prefer_symbol_alias_preserves_func_and_breaks_ties_deterministically() {
+        assert!(
+            super::prefer_symbol_alias("__aeabi_dadd", true, "short", false),
+            "STT_FUNC must beat shorter STT_NOTYPE alias"
+        );
+        assert!(
+            !super::prefer_symbol_alias("short", false, "__aeabi_dadd", true),
+            "STT_NOTYPE must not displace STT_FUNC"
+        );
+        assert!(
+            super::prefer_symbol_alias("__adddf3", true, "__subdf3", true),
+            "equal-length aliases must tie-break lexicographically"
+        );
+        assert!(!super::prefer_symbol_alias(
+            "__subdf3", true, "__adddf3", true
+        ));
     }
 }
