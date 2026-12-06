@@ -2541,6 +2541,17 @@ pub unsafe fn uart_start(baudrate: u32, half_duplex: bool) -> Option<bool> {
     call_optional!(uart_start, baudrate, half_duplex)
 }
 
+/// Return whether the optional UART write slot is populated without invoking it.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
+pub unsafe fn uart_write_available() -> bool {
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+    unsafe { slots::uart_write() }.is_some()
+}
+
 /// Write bytes through the optional UART peripheral.
 ///
 /// # Safety
@@ -2550,6 +2561,17 @@ pub unsafe fn uart_start(baudrate: u32, half_duplex: bool) -> Option<bool> {
 #[must_use]
 pub unsafe fn uart_write(data: *const u8, size: u32) -> Option<bool> {
     call_optional!(uart_write, data, size)
+}
+
+/// Return whether the optional UART read slot is populated without invoking it.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
+pub unsafe fn uart_read_available() -> bool {
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+    unsafe { slots::uart_read() }.is_some()
 }
 
 /// Read one byte from the optional UART peripheral, or report no byte.

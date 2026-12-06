@@ -65,7 +65,7 @@ fn mode2_distance_refreshes_from_motor_telemetry() {
     let telemetry = bindings.telemetry();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    let packet = handle_all_data_mode(&mut state, app_data, telemetry, 2).unwrap();
+    let packet = handle_all_data_mode(&mut state, app_data, &telemetry, 2).unwrap();
     assert_eq!(packet.len(), 41);
     assert_eq!(
         u32::from_be_bytes(packet[34..38].try_into().unwrap()),
@@ -84,7 +84,7 @@ fn mode2_temperatures_refresh_from_motor_telemetry() {
     let telemetry = bindings.telemetry();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    let packet = handle_all_data_mode(&mut state, app_data, telemetry, 2).unwrap();
+    let packet = handle_all_data_mode(&mut state, app_data, &telemetry, 2).unwrap();
     assert_eq!(packet.len(), 41);
     assert_eq!(&packet[38..40], &[74, 97]);
 }
@@ -121,7 +121,7 @@ fn mode3_ride_totals_refresh_from_motor_telemetry() {
     let telemetry = bindings.telemetry();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    let packet = handle_all_data_mode(&mut state, app_data, telemetry, 3).unwrap();
+    let packet = handle_all_data_mode(&mut state, app_data, &telemetry, 3).unwrap();
     assert_eq!(packet.len(), 54);
     assert_eq!(
         &packet[41..54],
@@ -138,7 +138,7 @@ fn fault_response_skips_mode_telemetry_refresh() {
     let telemetry = bindings.telemetry();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    let packet = handle_all_data_mode(&mut state, app_data, telemetry, 4).unwrap();
+    let packet = handle_all_data_mode(&mut state, app_data, &telemetry, 4).unwrap();
     assert_eq!(packet, &[101, 10, 69, 5]);
 }
 
@@ -150,7 +150,7 @@ fn unknown_fault_fails_closed_without_emitting_normal_data() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
     assert_eq!(
-        handle_all_data_mode(&mut state, app_data, telemetry, 4),
+        handle_all_data_mode(&mut state, app_data, &telemetry, 4),
         None
     );
 }
@@ -168,7 +168,7 @@ fn base_all_data_does_not_refresh_distance_or_temperatures() {
         handle_all_data_mode(
             &mut state,
             app_data,
-            telemetry,
+            &telemetry,
             FloatOutBoyAllDataMode::from_source_id(1).source_id(),
         )
         .unwrap()
@@ -189,7 +189,7 @@ fn base_battery_voltage_refreshes_from_motor_telemetry() {
     let packet = handle_all_data_mode(
         &mut state,
         app_data,
-        telemetry,
+        &telemetry,
         FloatOutBoyAllDataMode::from_source_id(1).source_id(),
     )
     .unwrap();
@@ -210,7 +210,7 @@ fn motor_runtime_tracks_typed_float_out_boy_wheelslip_duty_inputs() {
         .with_duty_cycle_limit(DutyCycleLimit::new(Ratio::from_ratio_const(0.95)));
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    state.refresh_motor_runtime_state(firmware.telemetry());
+    state.refresh_motor_runtime_state(&firmware.telemetry());
 
     assert_eq!(state.motor_duty_raw, Ratio::from_ratio_const(0.84));
     assert_eq!(
@@ -255,7 +255,7 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
         &mut state,
         TimestampTicks::from_ticks(5_000),
     );
-    tick.run(firmware.telemetry(), 0.5, |_| {});
+    tick.run(&firmware.telemetry(), 0.5, |_| {});
     state.finish_internal_led_tick(tick);
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(0)));
     assert!(!state.aux_motor_config_refresh_due(TimestampTicks::from_ticks(5_000)));
@@ -268,12 +268,12 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
         &mut state,
         TimestampTicks::from_ticks(5_001),
     );
-    tick.run(firmware.telemetry(), 0.501, |_| {});
+    tick.run(&firmware.telemetry(), 0.501, |_| {});
     state.finish_internal_led_tick(tick);
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(0)));
     let now = TimestampTicks::from_ticks(5_001);
     assert!(state.aux_motor_config_refresh_due(now));
-    let config = super::snapshot_motor_config(firmware.telemetry(), firmware.settings());
+    let config = super::snapshot_motor_config(&firmware.telemetry(), firmware.settings());
     state.finish_aux_motor_config_refresh(config, now);
     assert_eq!(
         state.motor_config.motor_current_limits.positive(),
@@ -323,15 +323,12 @@ fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
     firmware.with_effects(|effects| {
         effects
             .settings()
-            .set_foc_motor_flux_linkage(
-                effects,
-                FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.001)),
-            )
+            .set_foc_motor_flux_linkage(FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.001)))
             .unwrap();
     });
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
+    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
 
     assert_eq!(
         state.motor_torque_constant(),
@@ -357,7 +354,7 @@ fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
     };
 
     assert!(state.handle_packet_with_telemetry(
-        telemetry,
+        &telemetry,
         &mut now,
         &mut reply,
         &[
@@ -418,13 +415,13 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.5))),
     );
 
-    state.refresh_runtime_state(telemetry, imu, now);
+    state.refresh_runtime_state(&telemetry, &imu, now);
     let expected_wheelslip_ticks = now;
     let mut now = || now;
     let mut discard = |_bytes: &[u8]| true;
     assert!(state.handle_packet_with_runtime(
-        telemetry,
-        imu,
+        &telemetry,
+        &imu,
         &mut now,
         &mut discard,
         &[
@@ -451,7 +448,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
 fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
     let firmware = FirmwareTest::new()
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-6.75)));
-    let telemetry = super::motor_runtime::snapshot_motor_runtime(firmware.telemetry());
+    let telemetry = super::motor_runtime::snapshot_motor_runtime(&firmware.telemetry());
     let mut state_500hz = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state_500hz.reconfigure_active_config();
     state_500hz.refresh_motor_runtime_state_elapsed(

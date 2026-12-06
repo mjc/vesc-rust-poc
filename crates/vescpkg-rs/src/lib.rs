@@ -82,7 +82,7 @@ macro_rules! impl_error {
     };
 }
 
-#[cfg(all(feature = "test-support", not(test)))]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::cast_precision_loss,
     reason = "firmware tick durations are represented as f32 seconds"
@@ -226,15 +226,15 @@ pub(crate) mod ffi {
         packet_process_byte, packet_reset, packet_send_packet, plot_add_graph, plot_init,
         plot_send_points, plot_set_graph, read_eeprom_word, read_nvm, set_cfg_float, set_cfg_int,
         shutdown_disable, store_cfg, store_eeprom_word, terminal_register_command_callback,
-        terminal_unregister_callback, uart_read, uart_start, uart_write,
-        vesc_clear_app_data_handler, vesc_clear_imu_read_callback, vesc_free, vesc_get_arg,
-        vesc_imu_get_quaternions, vesc_mutex_create, vesc_mutex_lock, vesc_mutex_unlock,
-        vesc_request_terminate, vesc_sem_create, vesc_sem_reset, vesc_sem_signal, vesc_sem_wait,
-        vesc_sem_wait_to, vesc_send_app_data, vesc_set_app_data_handler,
-        vesc_set_imu_read_callback, vesc_should_terminate, vesc_sleep_us, vesc_spawn,
-        vesc_system_time_seconds, vesc_system_time_ticks, vesc_thread_set_priority,
-        vesc_timer_seconds_elapsed_since, vesc_timer_time_now, vesc_timestamp_age_seconds,
-        wipe_nvm, write_nvm,
+        terminal_unregister_callback, uart_read, uart_read_available, uart_start, uart_write,
+        uart_write_available, vesc_clear_app_data_handler, vesc_clear_imu_read_callback, vesc_free,
+        vesc_get_arg, vesc_imu_get_quaternions, vesc_mutex_create, vesc_mutex_lock,
+        vesc_mutex_unlock, vesc_request_terminate, vesc_sem_create, vesc_sem_reset,
+        vesc_sem_signal, vesc_sem_wait, vesc_sem_wait_to, vesc_send_app_data,
+        vesc_set_app_data_handler, vesc_set_imu_read_callback, vesc_should_terminate,
+        vesc_sleep_us, vesc_spawn, vesc_system_time_seconds, vesc_system_time_ticks,
+        vesc_thread_set_priority, vesc_timer_seconds_elapsed_since, vesc_timer_time_now,
+        vesc_timestamp_age_seconds, wipe_nvm, write_nvm,
     };
     #[cfg(test)]
     pub use selected_ffi::{clear_pad, io_get_st_pin, set_pad, set_pad_mode};
@@ -242,9 +242,13 @@ pub(crate) mod ffi {
     use vescpkg_rs_sys::raw as selected_ffi;
 }
 
+#[cfg(feature = "in-place-init")]
+pub use pin_init;
+
 /// Capability-safe ABI inspection for loaders and host fixtures.
 pub use capabilities::{
-    FirmwareCapabilities, FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, SettingsError,
+    FirmwareCapabilities, FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings,
+    SettingsError, SettingsMut,
 };
 pub use data_recorder::{
     DataRecorder, DataRecorderFlags, DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing,
@@ -277,21 +281,22 @@ pub use can_bus::{
     CanStatus6, CanStatusStore,
 };
 pub use eeprom::{
-    CustomEeprom, CustomEepromAddress, DeferredPersistence, EepromError, EepromWord,
+    CustomEeprom, CustomEepromAddress, DeferredPersistence, Eeprom, EepromError, EepromWord,
     EepromWordOffset, PersistedLoadOutcome, PersistedValue,
 };
 pub use encoder::{Encoder, EncoderError, EncoderHandler, EncoderRegistration};
 pub use extension::{ExtensionDescriptor, ExtensionName, ExtensionRegistration};
 pub use extension::{
-    LbmExtension, LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError,
-    LispList, LispListError, LispMessageError, LispProcess, LispSymbol, LispValue,
-    StatefulLbmExtension,
+    FromLispArgs, FromLispValue, IntoLispValue, LbmExtension, LispArgs, LispContextId, LispCtx,
+    LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
+    LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, StatefulLbmExtension,
 };
 pub use fault_history::{FIRMWARE_FAULT_ALERT_ID, FirmwareFaultHistory, FirmwareFaultRecord};
 #[allow(deprecated)]
 pub use input::{ControllerInput, RemoteInput};
 pub use inputs::{
-    FirmwareInputs, InputError, PpmSnapshot, RemoteInputSnapshot, ShutdownInhibit, TimeoutSnapshot,
+    FirmwareInputs, InputError, InputsEffects, PpmSnapshot, RemoteInputSnapshot, ShutdownInhibit,
+    TimeoutSnapshot,
 };
 pub use logging::{FirmwareLog, LogError};
 pub use motor_control::{MotorControl, MotorControlRunState, ParkingBrakeMode};
@@ -317,9 +322,9 @@ pub use ahrs::{Ahrs, AhrsParameterError, AxisMahony, Madgwick};
 pub use audio::{FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode};
 pub use bms::{BmsFaults, BmsMonitor, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
 pub use firmware::{
-    AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, ConfigBytes, ConfigXml,
-    FirmwareEffects, MAX_APP_DATA_PAYLOAD_LEN, StatefulCallbackContext,
-    StatefulCustomConfigCallback,
+    AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,
+    ConfigBytes, ConfigXml, FirmwareEffects, MAX_APP_DATA_PAYLOAD_LEN, PacketWriter,
+    StatefulCallbackContext, StatefulCustomConfigCallback,
 };
 pub(crate) use firmware::{firmware_array, loader_info_mut};
 pub use gnss::{Gnss, GnssError, GnssSnapshot};
@@ -328,16 +333,16 @@ pub use haptic::{
     haptic_strength_scale,
 };
 pub use imu::{
-    FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, Imu,
-    ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
+    FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareImu,
+    Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
     ImuReadCallbackLease, ImuReadHandler, register_imu_read_callback,
 };
-pub use init::{PackageStart, PackageStartError};
+pub use init::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
 pub use motor::{
-    DirectionalCurrentLimits, MotorCommandError, MotorOutput, MotorReleaseOutcome, MotorTelemetry,
-    current_limit_saturation,
+    DirectionalCurrentLimits, FirmwareMotorOutput, FirmwareMotorTelemetry, MotorCommandError,
+    MotorOutput, MotorReleaseOutcome, MotorTelemetry, current_limit_saturation,
 };
-pub use nvm::{Nvm, NvmCapacity, NvmError, NvmOffset};
+pub use nvm::{Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset};
 #[cfg(feature = "alloc")]
 pub use packet::OwnedPacketRegistration;
 pub use packet::{PacketCodec, PacketError, PacketHandler, PacketRegistration};
@@ -349,9 +354,9 @@ pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
 pub use thread::{
-    Firmware, FirmwareClock, FirmwareThread, FirmwareThreads, StatelessFirmwareThread,
-    StatelessThreadContext, ThreadContext, ThreadError, ThreadName, ThreadSpec,
-    ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimerInstant,
+    Firmware, FirmwareClock, FirmwareThread, FirmwareThreadControl, FirmwareThreads,
+    StatelessFirmwareThread, StatelessThreadContext, ThreadContext, ThreadError, ThreadName,
+    ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimerInstant,
 };
 pub use timer::{
     FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
@@ -384,7 +389,7 @@ pub use advanced_foc::{AdvancedFoc, AdvancedFocError};
 pub use commands::{CommandError, CommandReplyHandler, CommandReplyLease, Commands};
 pub use gpio::{
     AnalogGpioLease, AnalogPin, DigitalGpioLease, DigitalOutputLevel, DigitalPin, Gpio, GpioError,
-    GpioMode,
+    GpioMode, Input, Output, Unconfigured,
 };
 pub use pwm::{
     PwmCallback, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, TypedPwmCallbackLease,
@@ -406,47 +411,51 @@ pub mod prelude {
     };
     pub use crate::{
         AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,
-        AppDataPacket, AppDataReply, AppDataReplyError, BmsFaults, BmsMonitor, BmsSample,
-        BmsStartupGrace, BmsTemperature, BmsThresholds, CanBus, CanError, CanHardwareType,
-        CanReceiverCallback, CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanRemoteMotor,
-        CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5, CanStatus6, CanStatusStore,
-        CommandError, CommandReplyHandler, CommandReplyLease, Commands, ConfigBytes, ConfigXml,
-        ControllerInput, CustomEeprom, CustomEepromAddress, DataRecorder, DataRecorderFlags,
-        DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing, DeferredPersistence,
-        DigitalGpioLease, DigitalOutputLevel, DigitalPin, DirectionalCurrentLimits, EepromError,
-        EepromWord, EepromWordOffset, Encoder, EncoderError, EncoderHandler, EncoderRegistration,
-        ExtensionDescriptor, ExtensionName, ExtensionRegistration, FIRMWARE_FAULT_ALERT_ID,
-        Firmware, FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot,
-        FirmwareCapabilities, FirmwareClock, FirmwareDataRecorderBuffer,
-        FirmwareDataRecorderDescriptor, FirmwareDataRecorderDescriptorError,
-        FirmwareDataRecorderVersion, FirmwareEffects, FirmwareFaultHistory, FirmwareFaultRecord,
-        FirmwareFloatSetting, FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMutex,
-        FirmwareSemaphore, FirmwareSettings, FirmwareStr, FirmwareThread, FirmwareThreads,
-        FixedRateLoopTiming, FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio,
-        FocAudioError, FocAudioSampleTable, FocAudioStopMode, Gnss, GnssError, GnssSnapshot, Gpio,
-        GpioError, GpioMode, HapticBeatDuration, HapticPlayback, HapticPulsePattern,
-        HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback,
-        ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, InputError, LbmExtension,
-        LispArgs, LispContextId, LispFlatValue, LispFlatValueError, LispIntegerError, LispList,
+        AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome, BmsFaults, BmsMonitor,
+        BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds, CanBus, CanError,
+        CanHardwareType, CanReceiverCallback, CanReceiverGuard, CanReceiverHandler, CanReceiverId,
+        CanRemoteMotor, CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5, CanStatus6,
+        CanStatusStore, CommandError, CommandReplyHandler, CommandReplyLease, Commands,
+        ConfigBytes, ConfigXml, ControllerInput, CustomEeprom, CustomEepromAddress, DataRecorder,
+        DataRecorderFlags, DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing,
+        DeferredPersistence, DigitalGpioLease, DigitalOutputLevel, DigitalPin,
+        DirectionalCurrentLimits, Eeprom, EepromError, EepromWord, EepromWordOffset, Encoder,
+        EncoderError, EncoderHandler, EncoderRegistration, ExtensionDescriptor, ExtensionName,
+        ExtensionRegistration, FIRMWARE_FAULT_ALERT_ID, Firmware, FirmwareAhrs, FirmwareAhrsError,
+        FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareCapabilities, FirmwareClock,
+        FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
+        FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FirmwareEffects,
+        FirmwareFaultHistory, FirmwareFaultRecord, FirmwareFloatSetting, FirmwareImu,
+        FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMotorOutput,
+        FirmwareMotorTelemetry, FirmwareMutex, FirmwareSemaphore, FirmwareSettings, FirmwareStr,
+        FirmwareThread, FirmwareThreadControl, FirmwareThreads, FixedRateLoopTiming,
+        FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio, FocAudioError,
+        FocAudioSampleTable, FocAudioStopMode, FromLispArgs, FromLispValue, Gnss, GnssError,
+        GnssSnapshot, Gpio, GpioError, GpioMode, HapticBeatDuration, HapticPlayback,
+        HapticPulsePattern, HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError,
+        ImuReadCallback, ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, Input,
+        InputError, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispContextId, LispCtx,
+        LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
         LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
         MAX_APP_DATA_PAYLOAD_LEN, MotorCommandError, MotorControl, MotorControlRunState,
         MotorKinematics, MotorOutput, MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity,
-        NvmError, NvmOffset, PackageRuntimeState, PackageStart, PackageStartError,
-        PackageStateAccess, PackageStateStore, PackageStopDisposition, PacketCodec, PacketError,
-        PacketHandler, PacketRegistration, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
-        Plot, PlotError, PpmSnapshot, PwmCallback, PwmCallbackError, PwmCallbackHandler,
-        PwmCallbackLease, RemoteInput, RemoteInputSnapshot, RingCursor, SampleRateTracker,
-        SampleRateTrackingPolicy, SemaphoreWaitOutcome, SettingsError, ShutdownInhibit,
-        SmoothAngle, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-        SmoothSetpointMultiplier, SmoothedAngleSlew, StatefulCallbackContext,
-        StatefulCustomConfigCallback, StatefulLbmExtension, StatelessFirmwareThread,
+        NvmEffects, NvmError, NvmOffset, Output, PackageRuntimeState, PackageStart,
+        PackageStartError, PackageStateAccess, PackageStateStore, PackageStopDisposition,
+        PacketCodec, PacketError, PacketHandler, PacketRegistration, PacketWriter,
+        ParkingBrakeMode, PersistedLoadOutcome, PersistedValue, Plot, PlotError, PpmSnapshot,
+        PwmCallback, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, RemoteInput,
+        RemoteInputSnapshot, RingCursor, SampleRateTracker, SampleRateTrackingPolicy,
+        SemaphoreWaitOutcome, SettingsError, SettingsMut, ShutdownInhibit, SmoothAngle,
+        SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+        SmoothedAngleSlew, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatelessFirmwareThread,
         StatelessThreadContext, Stm32AbiRevision, Terminal, TerminalArgs, TerminalError,
         TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
         ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot, TimerInstant,
-        TypedPwmCallbackLease, Uart, UartDuplexMode, UartError, UartSession, VescIfPresence,
-        WrappedAngleMotion, WrappingTimer, angle_step, current_limit_saturation, ema_alpha,
-        expire_timer_whole_seconds, haptic_strength_scale, register_imu_read_callback, slew_toward,
-        timer_older, timer_older_whole_seconds,
+        TypedPwmCallbackLease, Uart, UartDuplexMode, UartError, UartSession, Unconfigured,
+        VescIfPresence, VescPackage, WrappedAngleMotion, WrappingTimer, angle_step,
+        current_limit_saturation, ema_alpha, expire_timer_whole_seconds, haptic_strength_scale,
+        register_imu_read_callback, slew_toward, timer_older, timer_older_whole_seconds,
     };
     #[cfg(feature = "math")]
     pub use crate::{
@@ -552,7 +561,16 @@ mod tests {
         let _: Option<AppDataPacket<'_>> = None;
         let _: Option<AppDataReply<'_>> = None;
         let _: Option<fn(&mut StatefulCallbackContext<'_, DummyState>)> = None;
-        let _: Option<PackageStart> = None;
+        let _: Option<PackageStart<'_>> = None;
+        let _: Option<StatefulPackageStart<'_, DummyState>> = None;
+        let _: Option<Eeprom<'_>> = None;
+        let _: Option<SettingsMut<'_>> = None;
+        let _: Option<NvmEffects<'_>> = None;
+        let _: Option<InputsEffects<'_>> = None;
+        let _: Option<FirmwareImu> = None;
+        let _: Option<FirmwareMotorTelemetry> = None;
+        let _: Option<FirmwareMotorOutput> = None;
+        let _: Option<FirmwareThreadControl> = None;
         let _: Option<PackageStopDisposition> = None;
         let _: Option<MotorControl> = None;
         let _: Option<ParkingBrakeMode> = None;

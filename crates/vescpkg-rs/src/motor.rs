@@ -4,7 +4,6 @@
     reason = "error variants document failures"
 )]
 
-#[cfg(not(test))]
 use core::ffi::CStr;
 
 use crate::types::{
@@ -20,7 +19,6 @@ use crate::types::{
     SignedTripDistance, TachometerReset, TachometerSteps, TemperatureLimitStart, TotalMotorCurrent,
     TripDistance, VehicleSpeed, WattHoursCharged, WattHoursDischarged,
 };
-#[cfg(not(test))]
 use crate::units::{Charge, Distance, Energy, Power, Rpm, Speed, Temperature, Voltage};
 use crate::units::{Current, Frequency, OdometerMeters, Ratio, SignedRatio, VescSeconds};
 use crate::{PwmCallback, PwmCallbackError, PwmCallbackLease};
@@ -116,7 +114,6 @@ pub fn current_limit_saturation(current: Current, limit: Current) -> Ratio {
     }
 }
 
-#[cfg(not(test))]
 fn motor_release_outcome(released: bool) -> MotorReleaseOutcome {
     if released {
         MotorReleaseOutcome::Released
@@ -125,21 +122,14 @@ fn motor_release_outcome(released: bool) -> MotorReleaseOutcome {
     }
 }
 
-#[cfg(not(test))]
 const CFG_PARAM_L_CURRENT_MAX: core::ffi::c_int = 0;
-#[cfg(not(test))]
 const CFG_PARAM_L_CURRENT_MIN: core::ffi::c_int = 1;
-#[cfg(not(test))]
 const CFG_PARAM_L_TEMP_FET_START: core::ffi::c_int = 16;
-#[cfg(not(test))]
 const CFG_PARAM_L_TEMP_MOTOR_START: core::ffi::c_int = 18;
-#[cfg(not(test))]
 const CFG_PARAM_L_MAX_DUTY: core::ffi::c_int = 22;
-#[cfg(not(test))]
 const CFG_PARAM_SI_BATTERY_CELLS: core::ffi::c_int = 43;
 
 /// Motor telemetry operations backed by firmware slots.
-#[cfg(not(test))]
 pub trait MotorTelemetryBindings {
     /// Return the current motor electrical RPM.
     ///
@@ -291,7 +281,6 @@ pub trait MotorTelemetryBindings {
 }
 
 /// Motor-control operations backed by firmware slots.
-#[cfg(not(test))]
 pub trait MotorControlBindings {
     /// Return whether controller DC calibration has completed.
     fn dc_calibration_done(&self) -> bool;
@@ -367,12 +356,12 @@ pub trait MotorControlBindings {
     fn wait_for_motor_release(&self, timeout: VescSeconds) -> bool;
 }
 
-#[cfg(not(test))]
 /// Motor telemetry binding implementation that forwards to the live firmware ABI.
+#[derive(Debug, Clone, Copy)]
 pub struct RealMotorTelemetryBindings;
 
-#[cfg(not(test))]
 /// Motor-control binding implementation that forwards to the live firmware ABI.
+#[derive(Debug, Clone, Copy)]
 pub struct RealMotorControlBindings;
 
 /// Borrow a static NUL-terminated firmware C string when its bytes are valid ASCII.
@@ -381,7 +370,6 @@ pub struct RealMotorControlBindings;
 ///
 /// When `ptr` is non-null, it must point to a valid, NUL-terminated C string
 /// backed by immutable memory that remains valid for the `'static` lifetime.
-#[cfg(not(test))]
 unsafe fn ascii_cstr_from_firmware(ptr: *const core::ffi::c_char) -> Option<&'static str> {
     if ptr.is_null() {
         return None;
@@ -396,7 +384,6 @@ unsafe fn ascii_cstr_from_firmware(ptr: *const core::ffi::c_char) -> Option<&'st
     Some(unsafe { core::str::from_utf8_unchecked(bytes) })
 }
 
-#[cfg(not(test))]
 impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     fn electrical_speed(&self) -> ElectricalSpeed {
         // SAFETY: `mc_get_rpm` takes no pointers and reads scalar motor telemetry.
@@ -756,7 +743,6 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 }
 
-#[cfg(not(test))]
 impl MotorControlBindings for RealMotorControlBindings {
     fn dc_calibration_done(&self) -> bool {
         // SAFETY: `mc_dccal_done` takes no pointers and reads a firmware status flag.
@@ -897,9 +883,23 @@ fn battery_cell_count_from_firmware(raw_count: i32) -> Option<BatteryCellCount> 
 }
 
 /// High-level motor telemetry API built on a binding implementation.
-#[cfg(not(test))]
+#[derive(Debug, Clone, Copy)]
 pub struct MotorTelemetryApi<B> {
     bindings: B,
+}
+
+/// Concrete `Copy` handle for live firmware motor telemetry.
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareMotorTelemetry {
+    api: MotorTelemetryApi<RealMotorTelemetryBindings>,
+}
+
+impl FirmwareMotorTelemetry {
+    pub(crate) const fn new() -> Self {
+        Self {
+            api: MotorTelemetryApi::new(RealMotorTelemetryBindings),
+        }
+    }
 }
 
 mod private {
@@ -1090,96 +1090,29 @@ pub trait MotorOutput: private::MotorOutput {
 }
 
 /// High-level motor-control API built on a binding implementation.
-#[cfg(not(test))]
+#[derive(Debug, Clone, Copy)]
 pub struct MotorControlApi<B> {
     bindings: B,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        DirectionalCurrentLimits, battery_cell_count_from_firmware, current_limit_saturation,
-        duty_cycle_from_firmware, duty_cycle_limit_from_firmware,
-    };
-    use crate::{Current, DutyCycle, Ratio, SignedRatio};
+/// Concrete `Copy` handle for live firmware motor output commands.
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareMotorOutput {
+    api: MotorControlApi<RealMotorControlBindings>,
+}
 
-    #[test]
-    fn duty_cycle_preserves_direction_and_normalizes_invalid_values() {
-        assert_eq!(duty_cycle_from_firmware(f32::NAN).ratio().as_ratio(), 0.0);
-        assert_eq!(duty_cycle_from_firmware(-0.42).ratio().as_ratio(), -0.42);
-        assert_eq!(duty_cycle_from_firmware(2.0).ratio().as_ratio(), 1.0);
-    }
-
-    #[test]
-    fn battery_cell_count_accepts_only_positive_u16_firmware_values() {
-        assert_eq!(battery_cell_count_from_firmware(-1), None);
-        assert_eq!(battery_cell_count_from_firmware(0), None);
-        assert_eq!(battery_cell_count_from_firmware(65_536), None);
-        assert_eq!(
-            battery_cell_count_from_firmware(18),
-            Some(crate::BatteryCellCount::try_new(18).expect("positive count")),
-        );
-    }
-
-    #[test]
-    fn duty_cycle_limit_normalizes_firmware_config_at_the_boundary() {
-        assert_eq!(
-            duty_cycle_limit_from_firmware(f32::NAN).ratio().as_ratio(),
-            0.0
-        );
-        assert_eq!(
-            duty_cycle_limit_from_firmware(0.95).ratio().as_ratio(),
-            0.95
-        );
-        assert_eq!(duty_cycle_limit_from_firmware(2.0).ratio().as_ratio(), 1.0);
-        assert_eq!(
-            duty_cycle_limit_from_firmware(0.95)
-                .reduced_by(Ratio::from_ratio_const(0.05))
-                .ratio()
-                .as_ratio(),
-            0.9
-        );
-        assert_eq!(
-            DutyCycle::new(SignedRatio::from_ratio_const(-0.85))
-                .magnitude()
-                .as_ratio(),
-            0.85
-        );
-    }
-
-    #[test]
-    fn current_limit_saturation_normalizes_sign_zero_and_overload() {
-        assert_eq!(
-            current_limit_saturation(Current::from_amps(-10.0), Current::from_amps(-20.0)),
-            Ratio::from_ratio_const(0.5)
-        );
-        assert_eq!(
-            current_limit_saturation(Current::from_amps(5.0), Current::ZERO),
-            Ratio::ZERO
-        );
-        assert_eq!(
-            current_limit_saturation(Current::from_amps(30.0), Current::from_amps(20.0)),
-            Ratio::FULL
-        );
-    }
-
-    #[test]
-    fn directional_current_limits_select_by_current_sign() {
-        let limits = DirectionalCurrentLimits::new(20_u8, 10_u8);
-
-        assert_eq!(limits.for_current(Current::from_amps(1.0)), 20);
-        assert_eq!(limits.for_current(Current::ZERO), 20);
-        assert_eq!(limits.for_current(Current::from_amps(-1.0)), 10);
-        assert_eq!(limits.positive(), 20);
-        assert_eq!(limits.negative(), 10);
+impl FirmwareMotorOutput {
+    pub(crate) const fn new() -> Self {
+        Self {
+            api: MotorControlApi::from_firmware(RealMotorControlBindings),
+        }
     }
 }
 
-#[cfg(not(test))]
 impl<B: MotorTelemetryBindings> MotorTelemetryApi<B> {
     /// Construct a new motor telemetry API wrapper.
     #[must_use]
-    pub fn new(bindings: B) -> Self {
+    pub const fn new(bindings: B) -> Self {
         Self { bindings }
     }
 
@@ -1510,10 +1443,8 @@ impl<B: MotorTelemetryBindings> MotorTelemetryApi<B> {
     }
 }
 
-#[cfg(not(test))]
 impl<B: MotorTelemetryBindings> private::MotorTelemetry for MotorTelemetryApi<B> {}
 
-#[cfg(not(test))]
 impl<B: MotorTelemetryBindings> MotorTelemetry for MotorTelemetryApi<B> {
     fn electrical_speed(&self) -> ElectricalSpeed {
         self.electrical_speed()
@@ -1732,9 +1663,8 @@ impl<B: MotorTelemetryBindings> MotorTelemetry for MotorTelemetryApi<B> {
     }
 }
 
-#[cfg(not(test))]
 impl<B: MotorControlBindings> MotorControlApi<B> {
-    pub(crate) fn from_firmware(bindings: B) -> Self {
+    pub(crate) const fn from_firmware(bindings: B) -> Self {
         Self { bindings }
     }
 
@@ -1889,10 +1819,8 @@ impl<B: MotorControlBindings> MotorControlApi<B> {
     }
 }
 
-#[cfg(not(test))]
 impl<B: MotorControlBindings> private::MotorOutput for MotorControlApi<B> {}
 
-#[cfg(not(test))]
 impl<B: MotorControlBindings> MotorOutput for MotorControlApi<B> {
     fn dc_calibration_done(&self) -> bool {
         MotorControlApi::dc_calibration_done(self)
@@ -1991,5 +1919,408 @@ impl<B: MotorControlBindings> MotorOutput for MotorControlApi<B> {
         timeout: VescSeconds,
     ) -> Result<MotorReleaseOutcome, MotorCommandError> {
         MotorControlApi::wait_for_motor_release(self, timeout)
+    }
+}
+
+impl private::MotorTelemetry for FirmwareMotorTelemetry {}
+
+impl MotorTelemetry for FirmwareMotorTelemetry {
+    fn electrical_speed(&self) -> ElectricalSpeed {
+        self.api.electrical_speed()
+    }
+
+    fn vehicle_speed(&self) -> VehicleSpeed {
+        self.api.vehicle_speed()
+    }
+
+    fn motor_current(&self) -> TotalMotorCurrent {
+        self.api.motor_current()
+    }
+
+    fn motor_current_unfiltered(&self) -> TotalMotorCurrent {
+        self.api.motor_current_unfiltered()
+    }
+
+    fn directional_motor_current(&self) -> DirectionalMotorCurrent {
+        self.api.directional_motor_current()
+    }
+
+    fn directional_motor_current_unfiltered(&self) -> DirectionalMotorCurrent {
+        self.api.directional_motor_current_unfiltered()
+    }
+
+    fn drive_current_limit(&self) -> MotorCurrentLimit {
+        self.api.drive_current_limit()
+    }
+
+    fn brake_current_limit(&self) -> MotorCurrentLimit {
+        self.api.brake_current_limit()
+    }
+
+    fn mosfet_temperature_limit_start(&self) -> TemperatureLimitStart {
+        self.api.mosfet_temperature_limit_start()
+    }
+
+    fn motor_temperature_limit_start(&self) -> TemperatureLimitStart {
+        self.api.motor_temperature_limit_start()
+    }
+
+    fn duty_cycle_limit(&self) -> DutyCycleLimit {
+        self.api.duty_cycle_limit()
+    }
+
+    fn battery_cell_count(&self) -> Option<BatteryCellCount> {
+        self.api.battery_cell_count()
+    }
+
+    fn battery_current(&self) -> InputCurrent {
+        self.api.battery_current()
+    }
+
+    fn battery_current_unfiltered(&self) -> InputCurrent {
+        self.api.battery_current_unfiltered()
+    }
+
+    fn average_power(&self) -> AveragePower {
+        self.api.average_power()
+    }
+
+    fn peak_power(&self) -> PeakPower {
+        self.api.peak_power()
+    }
+
+    fn average_speed(&self) -> AverageVehicleSpeed {
+        self.api.average_speed()
+    }
+
+    fn peak_speed(&self) -> PeakVehicleSpeed {
+        self.api.peak_speed()
+    }
+
+    fn average_motor_current(&self) -> AverageMotorCurrent {
+        self.api.average_motor_current()
+    }
+
+    fn peak_motor_current(&self) -> PeakMotorCurrent {
+        self.api.peak_motor_current()
+    }
+
+    fn average_mosfet_temperature(&self) -> AverageMosfetTemperature {
+        self.api.average_mosfet_temperature()
+    }
+
+    fn peak_mosfet_temperature(&self) -> PeakMosfetTemperature {
+        self.api.peak_mosfet_temperature()
+    }
+
+    fn average_motor_temperature(&self) -> AverageMotorTemperature {
+        self.api.average_motor_temperature()
+    }
+
+    fn peak_motor_temperature(&self) -> PeakMotorTemperature {
+        self.api.peak_motor_temperature()
+    }
+
+    fn statistics_count_time(&self) -> MotorStatisticDuration {
+        self.api.statistics_count_time()
+    }
+
+    fn duty_cycle(&self) -> DutyCycle {
+        self.api.duty_cycle()
+    }
+
+    fn d_axis_current(&self) -> Option<DCurrent> {
+        self.api.d_axis_current()
+    }
+
+    fn q_axis_current(&self) -> Option<QCurrent> {
+        self.api.q_axis_current()
+    }
+
+    fn d_axis_voltage(&self) -> Option<DVoltage> {
+        self.api.d_axis_voltage()
+    }
+
+    fn q_axis_voltage(&self) -> Option<QVoltage> {
+        self.api.q_axis_voltage()
+    }
+
+    fn trip_distance(&self) -> TripDistance {
+        self.api.trip_distance()
+    }
+
+    fn signed_trip_distance(&self) -> SignedTripDistance {
+        self.api.signed_trip_distance()
+    }
+
+    fn pid_position_setpoint(&self) -> PidPosition {
+        self.api.pid_position_setpoint()
+    }
+
+    fn pid_position(&self) -> PidPosition {
+        self.api.pid_position()
+    }
+
+    fn mosfet_temperature(&self) -> MosfetTemperature {
+        self.api.mosfet_temperature()
+    }
+
+    fn motor_temperature(&self) -> MotorTemperature {
+        self.api.motor_temperature()
+    }
+
+    fn odometer(&self) -> OdometerMeters {
+        self.api.odometer()
+    }
+
+    fn amp_hours_discharged(&self) -> AmpHoursDischarged {
+        self.api.amp_hours_discharged()
+    }
+
+    fn amp_hours_discharged_with(&self, reset: EnergyCounterReset) -> AmpHoursDischarged {
+        self.api.amp_hours_discharged_with(reset)
+    }
+
+    fn amp_hours_charged(&self) -> AmpHoursCharged {
+        self.api.amp_hours_charged()
+    }
+
+    fn amp_hours_charged_with(&self, reset: EnergyCounterReset) -> AmpHoursCharged {
+        self.api.amp_hours_charged_with(reset)
+    }
+
+    fn watt_hours_discharged(&self) -> WattHoursDischarged {
+        self.api.watt_hours_discharged()
+    }
+
+    fn watt_hours_discharged_with(&self, reset: EnergyCounterReset) -> WattHoursDischarged {
+        self.api.watt_hours_discharged_with(reset)
+    }
+
+    fn watt_hours_charged(&self) -> WattHoursCharged {
+        self.api.watt_hours_charged()
+    }
+
+    fn watt_hours_charged_with(&self, reset: EnergyCounterReset) -> WattHoursCharged {
+        self.api.watt_hours_charged_with(reset)
+    }
+
+    fn battery_level(&self) -> BatteryLevel {
+        self.api.battery_level()
+    }
+
+    fn battery_level_snapshot(&self) -> BatteryLevelSnapshot {
+        self.api.battery_level_snapshot()
+    }
+
+    fn firmware_fault(&self) -> FirmwareFault {
+        self.api.firmware_fault()
+    }
+
+    fn firmware_fault_description(&self) -> Option<&str> {
+        self.api.firmware_fault_description()
+    }
+
+    fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
+        self.api.firmware_fault_description_for(code)
+    }
+
+    fn input_voltage(&self) -> InputVoltage {
+        self.api.input_voltage()
+    }
+
+    fn tachometer(&self, reset: TachometerReset) -> TachometerSteps {
+        self.api.tachometer(reset)
+    }
+
+    fn absolute_tachometer(&self, reset: TachometerReset) -> AbsoluteTachometerSteps {
+        self.api.absolute_tachometer(reset)
+    }
+
+    fn sampling_frequency(&self) -> Frequency {
+        self.api.sampling_frequency()
+    }
+}
+
+impl private::MotorOutput for FirmwareMotorOutput {}
+
+impl MotorOutput for FirmwareMotorOutput {
+    fn dc_calibration_done(&self) -> bool {
+        self.api.dc_calibration_done()
+    }
+
+    unsafe fn register_pwm_callback(
+        &self,
+        callback: PwmCallback,
+    ) -> Result<PwmCallbackLease, PwmCallbackError> {
+        // SAFETY: the caller upholds the PWM callback lifetime and ISR-context contract.
+        unsafe { self.api.register_pwm_callback(callback) }
+    }
+
+    fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError> {
+        self.api.selected_motor()
+    }
+
+    fn select_motor(&self, motor: MotorSelection) {
+        self.api.select_motor(motor);
+    }
+
+    fn keep_alive(&self) {
+        self.api.timeout_reset();
+    }
+
+    fn set_current_off_delay(&self, delay: CurrentOffDelay) -> Result<(), MotorCommandError> {
+        self.api.set_current_off_delay(delay)
+    }
+
+    fn set_current(&self, current: MotorCurrent) -> Result<(), MotorCommandError> {
+        self.api.set_current(current)
+    }
+
+    fn set_current_relative(&self, current: CurrentRelative) {
+        self.api.set_current_relative(current);
+    }
+
+    fn set_brake_current_relative(&self, current: BrakeCurrentRelative) {
+        self.api.set_brake_current_relative(current);
+    }
+
+    fn set_pid_speed(&self, speed: ElectricalSpeed) -> Result<(), MotorCommandError> {
+        self.api.set_pid_speed(speed)
+    }
+
+    fn set_pid_position(&self, position: PidPosition) -> Result<(), MotorCommandError> {
+        self.api.set_pid_position(position)
+    }
+
+    fn set_duty_cycle(&self, duty: DutyCycle) {
+        self.api.set_duty_cycle(duty);
+    }
+
+    fn set_duty_cycle_without_ramping(&self, duty: DutyCycle) {
+        self.api.set_duty_cycle_without_ramping(duty);
+    }
+
+    fn set_brake_current(&self, current: BrakeCurrent) -> Result<(), MotorCommandError> {
+        self.api.set_brake_current(current)
+    }
+
+    fn set_handbrake(&self, current: HandbrakeCurrent) -> Result<(), MotorCommandError> {
+        self.api.set_handbrake(current)
+    }
+
+    fn set_handbrake_relative(&self, current: HandbrakeRelative) {
+        self.api.set_handbrake_relative(current);
+    }
+
+    fn reset_statistics(&self) {
+        self.api.reset_statistics();
+    }
+
+    fn update_pid_position_offset(
+        &self,
+        position: PidPosition,
+        persistence: PidPositionOffsetPersistence,
+    ) {
+        self.api.update_pid_position_offset(position, persistence);
+    }
+
+    fn set_odometer(&self, odometer: OdometerMeters) {
+        self.api.set_odometer(odometer);
+    }
+
+    fn set_tachometer(&self, steps: TachometerSteps) -> TachometerSteps {
+        self.api.set_tachometer(steps)
+    }
+
+    fn release_motor(&self) {
+        self.api.release_motor();
+    }
+
+    fn wait_for_motor_release(
+        &self,
+        timeout: VescSeconds,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        self.api.wait_for_motor_release(timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DirectionalCurrentLimits, battery_cell_count_from_firmware, current_limit_saturation,
+        duty_cycle_from_firmware, duty_cycle_limit_from_firmware,
+    };
+    use crate::{Current, DutyCycle, Ratio, SignedRatio};
+
+    #[test]
+    fn duty_cycle_preserves_direction_and_normalizes_invalid_values() {
+        assert_eq!(duty_cycle_from_firmware(f32::NAN).ratio().as_ratio(), 0.0);
+        assert_eq!(duty_cycle_from_firmware(-0.42).ratio().as_ratio(), -0.42);
+        assert_eq!(duty_cycle_from_firmware(2.0).ratio().as_ratio(), 1.0);
+    }
+
+    #[test]
+    fn battery_cell_count_accepts_only_positive_u16_firmware_values() {
+        assert_eq!(battery_cell_count_from_firmware(-1), None);
+        assert_eq!(battery_cell_count_from_firmware(0), None);
+        assert_eq!(battery_cell_count_from_firmware(65_536), None);
+        assert_eq!(
+            battery_cell_count_from_firmware(18),
+            Some(crate::BatteryCellCount::try_new(18).expect("positive count")),
+        );
+    }
+
+    #[test]
+    fn duty_cycle_limit_normalizes_firmware_config_at_the_boundary() {
+        assert_eq!(
+            duty_cycle_limit_from_firmware(f32::NAN).ratio().as_ratio(),
+            0.0
+        );
+        assert_eq!(
+            duty_cycle_limit_from_firmware(0.95).ratio().as_ratio(),
+            0.95
+        );
+        assert_eq!(duty_cycle_limit_from_firmware(2.0).ratio().as_ratio(), 1.0);
+        assert_eq!(
+            duty_cycle_limit_from_firmware(0.95)
+                .reduced_by(Ratio::from_ratio_const(0.05))
+                .ratio()
+                .as_ratio(),
+            0.9
+        );
+        assert_eq!(
+            DutyCycle::new(SignedRatio::from_ratio_const(-0.85))
+                .magnitude()
+                .as_ratio(),
+            0.85
+        );
+    }
+
+    #[test]
+    fn current_limit_saturation_normalizes_sign_zero_and_overload() {
+        assert_eq!(
+            current_limit_saturation(Current::from_amps(-10.0), Current::from_amps(-20.0)),
+            Ratio::from_ratio_const(0.5)
+        );
+        assert_eq!(
+            current_limit_saturation(Current::from_amps(5.0), Current::ZERO),
+            Ratio::ZERO
+        );
+        assert_eq!(
+            current_limit_saturation(Current::from_amps(30.0), Current::from_amps(20.0)),
+            Ratio::FULL
+        );
+    }
+
+    #[test]
+    fn directional_current_limits_select_by_current_sign() {
+        let limits = DirectionalCurrentLimits::new(20_u8, 10_u8);
+
+        assert_eq!(limits.for_current(Current::from_amps(1.0)), 20);
+        assert_eq!(limits.for_current(Current::ZERO), 20);
+        assert_eq!(limits.for_current(Current::from_amps(-1.0)), 10);
+        assert_eq!(limits.positive(), 20);
+        assert_eq!(limits.negative(), 10);
     }
 }

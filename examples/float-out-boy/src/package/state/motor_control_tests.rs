@@ -41,7 +41,7 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     state.request_motor_current(MotorCurrent::new(Current::from_amps(6.25)));
-    assert!(state.apply_requested_motor_current(bindings));
+    assert!(state.apply_requested_motor_current(&bindings));
 
     // Upstream `motor_control_apply` resets timeout, keeps current control
     // on for 50ms, sends the requested current, then clears the request at
@@ -54,7 +54,7 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
     );
     assert_eq!(motor.current_command_count(), 1);
     assert_f32_eq!(motor.commanded_current().current().as_amps(), 6.25);
-    assert!(!state.apply_requested_motor_current(bindings));
+    assert!(!state.apply_requested_motor_current(&bindings));
     assert_eq!(motor.current_command_count(), 1);
 }
 
@@ -77,8 +77,8 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         command_time,
-        firmware.telemetry(),
-        imu,
+        &firmware.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::Remote.id(),
@@ -92,8 +92,8 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(30_021),
-        firmware.telemetry(),
-        imu,
+        &firmware.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -120,8 +120,8 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     );
     state.handle_imu_control_sample(
         sample,
-        imu,
-        firmware.motor(),
+        &imu,
+        &firmware.motor(),
         TimestampTicks::from_ticks(30_021),
     );
     assert_eq!(firmware.current_command_count(), 1);
@@ -141,8 +141,8 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     // Second consecutive IMU tick without main-thread intervention still commands current, not idle brake.
     state.handle_imu_control_sample(
         sample,
-        imu,
-        firmware.motor(),
+        &imu,
+        &firmware.motor(),
         TimestampTicks::from_ticks(30_033),
     );
     assert_eq!(firmware.current_command_count(), 2);
@@ -159,17 +159,17 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
         FloatOutBoyMode::Normal,
     ));
 
-    state.refresh_motor_runtime_state(firmware.telemetry());
+    state.refresh_motor_runtime_state(&firmware.telemetry());
     assert!(state.apply_motor_control(
-        firmware.motor(),
+        &firmware.motor(),
         FloatOutBoyRunState::Ready,
         TimestampTicks::from_ticks(0),
     ));
 
     let firmware = firmware.with_motor_erpm(50.0);
-    state.refresh_motor_runtime_state(firmware.telemetry());
+    state.refresh_motor_runtime_state(&firmware.telemetry());
     assert!(state.apply_motor_control(
-        firmware.motor(),
+        &firmware.motor(),
         FloatOutBoyRunState::Ready,
         TimestampTicks::from_ticks(10_001),
     ));
@@ -183,9 +183,9 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
 
     // 200 ERPM telemetry smooths above 10 ERPM and refreshes the timer to hold parking duty.
     let firmware = firmware.with_motor_erpm(200.0);
-    state.refresh_motor_runtime_state(firmware.telemetry());
+    state.refresh_motor_runtime_state(&firmware.telemetry());
     assert!(state.apply_motor_control(
-        firmware.motor(),
+        &firmware.motor(),
         FloatOutBoyRunState::Ready,
         TimestampTicks::from_ticks(10_021),
     ));
@@ -260,8 +260,8 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             lifecycle,
-            telemetry.telemetry(),
-            imu,
+            &telemetry.telemetry(),
+            &imu,
             &[
                 FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 FloatOutBoyAppDataCommand::RealtimeData.id(),

@@ -46,13 +46,14 @@ impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
     ) {
         let firmware = context.firmware();
         let clock = firmware.clock();
-        let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
+        let imu = firmware.imu();
+        let inputs = ImuCallbackInputs::sample(&imu, clock);
         let motor = firmware.motor();
-        context.with_state(|state| {
+        context.with_state_mut(|state| {
             let entered_at = clock.timer_now();
             let now = clock.now();
             let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
-            commit_imu_callback_sample(state, &inputs, sample, entered_at, now, sample_age, motor);
+            commit_imu_callback_sample(state, &inputs, sample, entered_at, now, sample_age, &motor);
         });
     }
 }
@@ -64,19 +65,8 @@ pub(super) fn float_out_boy_imu_callback_with_state(
     state: &mut FloatOutBoyPackageState,
     sample: ImuReadSample,
 ) {
-    let firmware =
-        vescpkg_rs::test_support::with_firmware_effects(vescpkg_rs::FirmwareEffects::firmware);
-    let clock = firmware.clock();
-    let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
-    commit_imu_callback_sample(
-        state,
-        &inputs,
-        sample,
-        clock.timer_now(),
-        clock.now(),
-        clock.timer_elapsed_since(inputs.sampled_at),
-        firmware.motor(),
-    );
+    let mut ctx = vescpkg_rs::test_support::TestCallbackContext::new(state);
+    let _ = ctx.imu_read::<FloatOutBoyImuRead>(sample);
 }
 
 /// Register Float Out Boy's concrete IMU read handler.
@@ -84,7 +74,7 @@ pub(super) fn float_out_boy_imu_callback_with_state(
 /// Upstream registers `imu_ref_callback` at `third_party/float-out-boy/src/main.c:2454`; that callback
 /// maintains the balance filter used by `imu_update` at `third_party/float-out-boy/src/imu.c:35-41`.
 pub fn register_float_out_boy_imu_callback(
-    start: &mut vescpkg_rs::PackageStart,
+    start: &mut vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     start.register_imu_read_callback::<FloatOutBoyImuRead>()
 }

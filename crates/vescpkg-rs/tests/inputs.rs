@@ -45,7 +45,11 @@ fn inputs_expose_output_disable_and_explicit_backup_store() {
     let inputs = firmware.inputs();
 
     assert!(!inputs.output_disabled().expect("output state capability"));
-    inputs.store_backup().expect("backup store capability");
+    firmware
+        .effects()
+        .inputs()
+        .store_backup()
+        .expect("backup store capability");
 }
 
 #[test]
@@ -54,7 +58,7 @@ fn backup_store_reports_absent_optional_slot() {
     firmware.set_backup_available(false);
 
     assert!(matches!(
-        firmware.inputs().store_backup(),
+        firmware.effects().inputs().store_backup(),
         Err(InputError::Unsupported)
     ));
 }
@@ -136,13 +140,12 @@ fn package_stop_restores_shutdown_inhibition_before_next_guard() {
     let inhibit = firmware.inputs().inhibit_shutdown().expect("shutdown slot");
     assert!(firmware.shutdown_disabled());
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState {
             _inhibit: Some(inhibit),
         })
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
     assert!(!firmware.shutdown_disabled());
 

@@ -19,7 +19,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
     let mut control = MotorControl::default();
 
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
-    assert!(control.apply_requested_current(firmware.motor()));
+    assert!(control.apply_requested_current(&firmware.motor()));
     assert_eq!(firmware.keep_alive_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
     assert_eq!(
@@ -29,7 +29,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
     assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
 
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::ZERO,
         TimestampTicks::from_ticks(5_000),
@@ -45,7 +45,7 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
     let mut control = MotorControl::default();
 
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Disabled,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -55,7 +55,7 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
     assert!(!control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Disabled,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -72,7 +72,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
 
     // Stationary > 1 s since default timer epoch: parking-brake entry must NOT reset the expired timer.
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::ZERO,
         TimestampTicks::from_ticks(20_000),
@@ -86,7 +86,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
 
     // Moving at 15 ERPM (> 10 ERPM threshold) refreshes the brake timer and engages duty-0 hold.
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::from_revolutions_per_minute(15.0),
         TimestampTicks::from_ticks(20_100),
@@ -109,7 +109,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
     for _ in 0..4 {
         control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
         assert!(control.apply(
-            firmware.motor(),
+            &firmware.motor(),
             MotorControlRunState::Running,
             Rpm::ZERO,
             TimestampTicks::from_ticks(0),
@@ -121,7 +121,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
 
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -133,7 +133,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
     control.stop_tone();
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -150,7 +150,7 @@ fn shared_motor_control_saturates_an_empty_tone_counter() {
     control.set_tone_phase_for_test(1, 0);
 
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -172,7 +172,7 @@ fn shared_motor_control_keeps_high_frequency_tones_alive() {
 
     control.request_current(MotorCurrent::new(Current::ZERO));
     assert!(control.apply(
-        firmware.motor(),
+        &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
         TimestampTicks::from_ticks(0),
@@ -222,7 +222,7 @@ fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
         );
         control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
         assert!(control.apply(
-            firmware.motor(),
+            &firmware.motor(),
             MotorControlRunState::Running,
             Rpm::ZERO,
             TimestampTicks::from_ticks(0),

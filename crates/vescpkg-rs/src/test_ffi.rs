@@ -2138,8 +2138,17 @@ pub unsafe fn uart_start(_baudrate: u32, _half_duplex: bool) -> Option<bool> {
     UART_AVAILABLE.load(Ordering::Relaxed).then_some(true)
 }
 
+pub unsafe fn uart_write_available() -> bool {
+    UART_AVAILABLE.load(Ordering::Relaxed)
+}
+
 pub unsafe fn uart_write(_data: *const u8, _size: u32) -> Option<bool> {
     UART_AVAILABLE.load(Ordering::Relaxed).then_some(true)
+}
+
+#[cfg_attr(not(feature = "embedded-io"), allow(dead_code))]
+pub unsafe fn uart_read_available() -> bool {
+    UART_AVAILABLE.load(Ordering::Relaxed)
 }
 
 pub unsafe fn uart_read() -> Option<i32> {

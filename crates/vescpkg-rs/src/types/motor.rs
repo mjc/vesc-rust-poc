@@ -678,7 +678,6 @@ impl MotorCurrentLimit {
     }
 
     /// Preserve a firmware value whose positive-limit contract is already established.
-    #[cfg(not(test))]
     pub(crate) const fn from_positive_current(current: Current) -> Self {
         Self(current)
     }

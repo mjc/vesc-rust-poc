@@ -93,12 +93,151 @@ impl AppDataReplyBuffer {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn clear(&mut self) {
+        self.len = None;
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
     fn clear(&mut self) {
         self.len = None;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+        self.len.and_then(|len| self.bytes.get(..usize::from(len)))
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
     fn as_bytes(&self) -> Option<&[u8]> {
         self.len.and_then(|len| self.bytes.get(..usize::from(len)))
+    }
+}
+
+/// Outcome of staging a conditional app-data reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppDataReplyOutcome {
+    /// A reply payload was staged for transmission.
+    Staged,
+    /// The handler chose not to emit a reply.
+    NoReply,
+}
+
+/// Bounded byte cursor for staging a variable-length packet into a mutable buffer.
+pub struct PacketWriter<'a> {
+    bytes: &'a mut [u8],
+    len: usize,
+    overflowed: bool,
+}
+
+impl<'a> PacketWriter<'a> {
+    /// Start writing at offset zero of `bytes`.
+    #[must_use]
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self {
+            bytes,
+            len: 0,
+            overflowed: false,
+        }
+    }
+
+    /// Return total capacity of the backing buffer in bytes.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Return the number of bytes written so far.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Return whether no bytes have been written yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Return how many bytes remain before reaching capacity.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.len)
+    }
+
+    /// Return whether any write attempted to exceed the backing buffer capacity.
+    #[must_use]
+    pub const fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Borrow the slice of bytes written so far.
+    #[must_use]
+    pub fn written(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(self.bytes)
+    }
+
+    /// Append one byte if space remains, returning `false` on overflow.
+    pub fn push_u8(&mut self, value: u8) -> bool {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = value;
+            self.len = self.len.saturating_add(1);
+            true
+        } else {
+            self.overflowed = true;
+            false
+        }
+    }
+
+    /// Append as many bytes from `values` as fit, returning `false` on truncation.
+    pub fn extend_from_slice(&mut self, values: &[u8]) -> bool {
+        let Some(tail) = self.bytes.get_mut(self.len..) else {
+            self.overflowed = true;
+            return false;
+        };
+        let count = values.len().min(tail.len());
+        if let (Some(dst), Some(src)) = (tail.get_mut(..count), values.get(..count)) {
+            dst.copy_from_slice(src);
+        }
+        self.len = self.len.saturating_add(count);
+        if count < values.len() {
+            self.overflowed = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Append a big-endian `u16`.
+    pub fn push_u16_be(&mut self, value: u16) -> bool {
+        self.extend_from_slice(&value.to_be_bytes())
+    }
+
+    /// Append a little-endian `u16`.
+    pub fn push_u16_le(&mut self, value: u16) -> bool {
+        self.extend_from_slice(&value.to_le_bytes())
+    }
+
+    /// Append a big-endian `u32`.
+    pub fn push_u32_be(&mut self, value: u32) -> bool {
+        self.extend_from_slice(&value.to_be_bytes())
+    }
+
+    /// Append a little-endian `u32`.
+    pub fn push_u32_le(&mut self, value: u32) -> bool {
+        self.extend_from_slice(&value.to_le_bytes())
+    }
+
+    /// Overwrite an already-written byte at `index`, returning `false` if out of bounds.
+    pub fn set_u8(&mut self, index: usize, value: u8) -> bool {
+        if index < self.len
+            && let Some(slot) = self.bytes.get_mut(index)
+        {
+            *slot = value;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -111,7 +250,7 @@ pub struct AppDataReply<'a> {
 }
 
 impl AppDataReply<'_> {
-    fn new(buffer: &mut AppDataReplyBuffer) -> AppDataReply<'_> {
+    pub(crate) fn new(buffer: &mut AppDataReplyBuffer) -> AppDataReply<'_> {
         AppDataReply { buffer }
     }
 
@@ -156,20 +295,61 @@ impl AppDataReply<'_> {
         Some(operation(scratch))
     }
 
-    /// Stage a variable-length response directly in a fixed-capacity app-data scratch array.
+    /// Stage a variable-length response directly into runtime-owned storage using [`PacketWriter`].
     ///
-    /// Returns `Ok(true)` when `fill` returns `Some(len)` within `LEN`, `Ok(false)` when `fill`
-    /// produces no reply, and `Err(AppDataReplyError::SliceOutOfBounds)` when `len > LEN` or `LEN`
-    /// exceeds the firmware app-data buffer.
+    /// Clears any previously staged reply before invoking `fill`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::PayloadTooLarge`] when writes overflow the 511-byte
+    /// app-data limit.
+    pub fn write_with(
+        &mut self,
+        fill: impl FnOnce(&mut PacketWriter<'_>),
+    ) -> Result<(), AppDataReplyError> {
+        self.write_with_outcome(|writer| {
+            fill(writer);
+            AppDataReplyOutcome::Staged
+        })
+        .map(|_| ())
+    }
+
+    /// Conditionally stage a variable-length response using [`PacketWriter`].
+    ///
+    /// Clears any previously staged reply before invoking `fill`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::PayloadTooLarge`] when staging is requested
+    /// after writes overflowed the 511-byte app-data limit.
+    pub fn write_with_outcome(
+        &mut self,
+        fill: impl FnOnce(&mut PacketWriter<'_>) -> AppDataReplyOutcome,
+    ) -> Result<AppDataReplyOutcome, AppDataReplyError> {
+        self.buffer.len = None;
+        let mut writer = PacketWriter::new(&mut self.buffer.bytes);
+        let outcome = fill(&mut writer);
+        if matches!(outcome, AppDataReplyOutcome::NoReply) {
+            return Ok(AppDataReplyOutcome::NoReply);
+        }
+        if writer.overflowed() {
+            return Err(AppDataReplyError::PayloadTooLarge);
+        }
+        let len = u16::try_from(writer.len()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
+        self.buffer.len = Some(len);
+        Ok(AppDataReplyOutcome::Staged)
+    }
+
+    /// Stage a variable-length response directly in a fixed-capacity app-data scratch array.
     ///
     /// # Errors
     ///
     /// Returns [`AppDataReplyError::SliceOutOfBounds`] when `LEN` or the written length exceeds the
-    /// scratch buffer.
+    /// scratch buffer, or [`AppDataReplyError::PayloadTooLarge`] when `len` exceeds 511 bytes.
     pub fn write_with_scratch<const LEN: usize>(
         &mut self,
         fill: impl FnOnce(&mut [u8; LEN]) -> Option<usize>,
-    ) -> Result<bool, AppDataReplyError> {
+    ) -> Result<AppDataReplyOutcome, AppDataReplyError> {
         let Some(scratch) = self
             .buffer
             .bytes
@@ -181,7 +361,7 @@ impl AppDataReply<'_> {
         // Invalidate any previously staged reply before letting the caller write into `scratch`.
         self.buffer.len = None;
         let Some(len) = fill(scratch) else {
-            return Ok(false);
+            return Ok(AppDataReplyOutcome::NoReply);
         };
         if len > LEN {
             return Err(AppDataReplyError::SliceOutOfBounds);
@@ -191,7 +371,7 @@ impl AppDataReply<'_> {
         }
         let len = u16::try_from(len).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
         self.buffer.len = Some(len);
-        Ok(true)
+        Ok(AppDataReplyOutcome::Staged)
     }
 }
 
@@ -288,42 +468,47 @@ impl FirmwareEffects {
     }
 
     /// Access firmware capabilities during this unlocked effect phase.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> crate::Firmware {
-        #[cfg(target_arch = "arm")]
+        #[cfg(all(not(test), target_arch = "arm"))]
         {
             crate::Firmware::from_gpio_leases(self.gpio_leases)
         }
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(not(all(not(test), target_arch = "arm")))]
         {
-            crate::Firmware::new()
+            #[cfg(target_arch = "arm")]
+            {
+                crate::Firmware::from_gpio_leases(None)
+            }
+            #[cfg(not(target_arch = "arm"))]
+            {
+                crate::Firmware::new()
+            }
         }
     }
 
-    /// Access firmware capabilities during this unlocked effect phase.
-    #[cfg(test)]
+    /// Return a lifetime-bound custom-EEPROM handle for this effect phase.
     #[must_use]
-    pub fn firmware(&self) -> crate::Firmware {
-        crate::Firmware::test()
+    pub const fn eeprom(&self) -> crate::Eeprom<'_> {
+        crate::Eeprom::new(self)
     }
 
-    /// Return the package custom-EEPROM capability.
-    ///
-    /// Operations on the returned handle still require this [`FirmwareEffects`]
-    /// permission token.
+    /// Return a lifetime-bound mutable settings handle for this effect phase.
     #[must_use]
-    pub const fn eeprom(&self) -> crate::CustomEeprom {
-        crate::CustomEeprom::new()
+    pub const fn settings(&self) -> crate::SettingsMut<'_> {
+        crate::SettingsMut::new(self)
     }
 
-    /// Return the live firmware settings capability.
-    ///
-    /// Mutating or persisting settings still requires this [`FirmwareEffects`]
-    /// permission token.
+    /// Return a lifetime-bound NVM handle for this effect phase.
     #[must_use]
-    pub const fn settings(&self) -> crate::FirmwareSettings {
-        crate::FirmwareSettings::new()
+    pub const fn nvm(&self) -> crate::NvmEffects<'_> {
+        crate::NvmEffects::new(crate::Nvm::new(), self)
+    }
+
+    /// Return a lifetime-bound controller-input handle for this effect phase.
+    #[must_use]
+    pub const fn inputs(&self) -> crate::InputsEffects<'_> {
+        crate::InputsEffects::new(self)
     }
 
     /// Send a NUL-terminated C string directly through firmware's constant `%s` path.
@@ -366,8 +551,15 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
         })
     }
 
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn for_test(state: &'a mut T) -> Self {
+        Self {
+            state: crate::runtime::PackageStateSession::direct(state),
+            state_phase_count: 0,
+        }
+    }
+
     /// Access firmware capabilities for this callback.
-    #[cfg(not(test))]
     #[must_use]
     pub fn firmware(&self) -> crate::Firmware {
         #[cfg(target_arch = "arm")]
@@ -380,24 +572,33 @@ impl<'a, T: crate::PackageRuntimeState> StatefulCallbackContext<'a, T> {
         }
     }
 
-    /// Access firmware capabilities for this callback.
-    #[cfg(test)]
-    #[must_use]
-    pub fn firmware(&self) -> crate::Firmware {
-        crate::Firmware::test()
-    }
-
-    /// Run one short, exclusive package-state phase.
+    /// Run one short, shared read-only package-state phase.
     ///
     /// The state lock is released before this method returns while the callback
     /// lifecycle admission remains active. References borrowed from package
     /// state cannot escape the closure.
-    pub fn with_state<R>(&mut self, operation: impl for<'state> FnOnce(&'state mut T) -> R) -> R {
+    pub fn with_state<R>(&mut self, operation: impl for<'state> FnOnce(&'state T) -> R) -> R {
         #[cfg(any(test, feature = "test-support"))]
         {
             self.state_phase_count += 1;
         }
         self.state.with_state(operation)
+    }
+
+    /// Run one short, exclusive mutable package-state phase.
+    ///
+    /// The state lock is released before this method returns while the callback
+    /// lifecycle admission remains active. References borrowed from package
+    /// state cannot escape the closure.
+    pub fn with_state_mut<R>(
+        &mut self,
+        operation: impl for<'state> FnOnce(&'state mut T) -> R,
+    ) -> R {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.state_phase_count += 1;
+        }
+        self.state.with_state_mut(operation)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1180,7 +1381,6 @@ macro_rules! firmware_package_program_address {
 
 /// Macro implementation hook for scoped firmware callback state access.
 #[doc(hidden)]
-#[cfg(not(test))]
 #[must_use]
 pub unsafe fn __firmware_package_state_ptr<T: 'static>(
     program: crate::PackageProgramAddress,
@@ -1256,7 +1456,7 @@ mod tests {
             packet: AppDataPacket<'_>,
             reply: &mut AppDataReply<'_>,
         ) {
-            context.with_state(|state| state.handled = true);
+            context.with_state_mut(|state| state.handled = true);
             let effect_reentered = context.with_effects(|_| {
                 APP_DATA_DISPATCH_STATE
                     .with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
@@ -1264,7 +1464,7 @@ mod tests {
                     })
                     .is_some()
             });
-            context.with_state(|state| state.committed_after_effect = effect_reentered);
+            context.with_state_mut(|state| state.committed_after_effect = effect_reentered);
             if !packet.as_bytes().is_empty() {
                 let _ = reply.write(packet.as_bytes());
             }
@@ -1352,22 +1552,18 @@ mod tests {
                 0
             }
 
-            #[cfg(not(test))]
             fn system_time_seconds(&self) -> f32 {
                 0.0
             }
 
-            #[cfg(not(test))]
             fn timestamp_age_seconds(&self, _timestamp: u32) -> f32 {
                 0.0
             }
 
-            #[cfg(not(test))]
             fn timer_time_now(&self) -> u32 {
                 0
             }
 
-            #[cfg(not(test))]
             fn timer_seconds_elapsed_since(&self, _timestamp: u32) -> f32 {
                 0.0
             }
@@ -1739,14 +1935,14 @@ mod tests {
             ) -> Result<(), Self::Error> {
                 let config =
                     CustomConfigImage::from_serialized(config.as_bytes(), [1, 2, 3, 4]).ok_or(())?;
-                context.with_state(|state| state.config = config);
+                context.with_state_mut(|state| state.config = config);
                 let effect_reentered = context.with_effects(|_| {
                     SLOT.with_expected_mut(crate::runtime::ExpectedState::Any, |state| {
                         state.effect_reentered = true;
                     })
                     .is_some()
                 });
-                context.with_state(|state| state.committed_after_effect = effect_reentered);
+                context.with_state_mut(|state| state.committed_after_effect = effect_reentered);
                 Ok(())
             }
 
@@ -1857,7 +2053,7 @@ mod tests {
             ) -> Result<(), Self::Error> {
                 let config =
                     CustomConfigImage::from_serialized(config.as_bytes(), [1, 2, 3, 4]).ok_or(())?;
-                context.with_state(|state| state.config = config);
+                context.with_state_mut(|state| state.config = config);
                 Ok(())
             }
 
@@ -1922,7 +2118,10 @@ mod tests {
         let mut buffer = AppDataReplyBuffer::new();
         {
             let mut reply = AppDataReply::new(&mut buffer);
-            assert_eq!(reply.write_with_scratch::<4>(|_| None), Ok(false));
+            assert_eq!(
+                reply.write_with_scratch::<4>(|_| None),
+                Ok(AppDataReplyOutcome::NoReply)
+            );
             assert_eq!(
                 reply.write_with_scratch::<4>(|_| Some(5)),
                 Err(AppDataReplyError::SliceOutOfBounds)
@@ -1936,14 +2135,14 @@ mod tests {
                     scratch[..3].copy_from_slice(&[7, 8, 9]);
                     Some(3)
                 }),
-                Ok(true)
+                Ok(AppDataReplyOutcome::Staged)
             );
             assert_eq!(
                 reply.write_with_scratch::<4>(|scratch| {
                     scratch[0] = 0;
                     None
                 }),
-                Ok(false)
+                Ok(AppDataReplyOutcome::NoReply)
             );
         }
         assert_eq!(buffer.as_bytes(), None);
@@ -1955,9 +2154,40 @@ mod tests {
                     scratch[..3].copy_from_slice(&[7, 8, 9]);
                     Some(3)
                 }),
-                Ok(true)
+                Ok(AppDataReplyOutcome::Staged)
             );
         }
         assert_eq!(buffer.as_bytes(), Some(&[7, 8, 9][..]));
+    }
+
+    #[test]
+    fn app_data_reply_write_with_packet_writer_stages_and_detects_overflow() {
+        let mut buffer = AppDataReplyBuffer::new();
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(
+                reply.write_with(|writer| {
+                    assert!(writer.push_u8(101));
+                    let count_idx = writer.len();
+                    assert!(writer.push_u8(0));
+                    assert!(writer.push_u32_be(0x0102_0304));
+                    assert!(writer.set_u8(count_idx, 9));
+                }),
+                Ok(())
+            );
+        }
+        assert_eq!(buffer.as_bytes(), Some(&[101, 9, 1, 2, 3, 4][..]));
+
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(
+                reply.write_with(|writer| {
+                    assert!(writer.extend_from_slice(&[1; MAX_APP_DATA_PAYLOAD_LEN]));
+                    assert!(!writer.push_u8(2));
+                }),
+                Err(AppDataReplyError::PayloadTooLarge)
+            );
+        }
+        assert_eq!(buffer.as_bytes(), None);
     }
 }

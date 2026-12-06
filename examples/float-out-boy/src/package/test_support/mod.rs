@@ -5,26 +5,6 @@ use crate::protocol::*;
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
 
-static FLOAT_OUT_BOY_RUNTIME_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(crate) struct FloatOutBoyRuntimeStateLock {
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for FloatOutBoyRuntimeStateLock {
-    fn drop(&mut self) {
-        vescpkg_rs::test_support::clear_state(&crate::__VESCPKG_PACKAGE_STATE);
-    }
-}
-
-pub(crate) fn lock_float_out_boy_runtime_state() -> FloatOutBoyRuntimeStateLock {
-    let guard = FLOAT_OUT_BOY_RUNTIME_STATE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    vescpkg_rs::test_support::clear_state(&crate::__VESCPKG_PACKAGE_STATE);
-    FloatOutBoyRuntimeStateLock { _guard: guard }
-}
-
 pub(crate) fn sample_all_data_payloads() -> FloatOutBoyAllDataPayloads {
     sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, FloatOutBoyMode::Normal)
 }
@@ -244,12 +224,12 @@ pub(crate) fn set_float_out_boy_custom_config_for_test(
     state: &mut FloatOutBoyPackageState,
     config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> bool {
-    let _state_lock = lock_float_out_boy_runtime_state();
-    let _runtime_state = super::custom_config::install_test_float_out_boy_runtime_state(state);
-    vescpkg_rs::test_support::invoke_stateful_custom_config_handler::<
-        super::FloatOutBoyCustomConfig,
-        { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
-    >(config)
+    vescpkg_rs::test_support::TestCallbackContext::new(state)
+        .set_custom_config::<
+            super::FloatOutBoyCustomConfig,
+            { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
+        >(config)
+        .is_ok()
 }
 
 pub(crate) trait FloatOutBoyFirmwareTestExt {

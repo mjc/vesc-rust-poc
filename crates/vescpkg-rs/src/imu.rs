@@ -534,7 +534,6 @@ impl core::fmt::Display for ImuCalibrationError {
 impl core::error::Error for ImuCalibrationError {}
 
 /// IMU operations backed by firmware slots.
-#[cfg(not(test))]
 pub trait ImuBindings {
     /// Return whether firmware IMU startup has completed.
     ///
@@ -616,7 +615,6 @@ pub trait ImuBindings {
     fn set_yaw(&self, yaw: AngleRadians);
 }
 
-#[cfg(not(test))]
 impl<B: ImuBindings + ?Sized> ImuBindings for &B {
     fn is_ready(&self) -> bool {
         (**self).is_ready()
@@ -988,11 +986,10 @@ pub unsafe extern "C" fn imu_read_callback<T: ImuReadCallback>(
 ///
 /// Package code supplies behavior through the `ImuReadCallback` trait; the SDK owns the
 /// firmware callback signature and live binding selection.
-#[cfg(not(test))]
 /// IMU binding implementation that forwards to the live firmware ABI.
+#[derive(Debug, Clone, Copy)]
 pub struct RealImuBindings;
 
-#[cfg(not(test))]
 impl ImuBindings for RealImuBindings {
     fn is_ready(&self) -> bool {
         // SAFETY: `imu_startup_done` takes no pointers and reads firmware IMU state.
@@ -1101,9 +1098,87 @@ impl ImuBindings for RealImuBindings {
 }
 
 /// High-level IMU API built on a binding implementation.
-#[cfg(not(test))]
+#[derive(Debug, Clone, Copy)]
 pub struct ImuApi<B> {
     bindings: B,
+}
+
+/// Concrete `Copy` handle for live firmware IMU operations.
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareImu {
+    api: ImuApi<RealImuBindings>,
+}
+
+impl FirmwareImu {
+    pub(crate) const fn new() -> Self {
+        Self {
+            api: ImuApi::new(RealImuBindings),
+        }
+    }
+}
+
+impl private::Imu for FirmwareImu {}
+
+impl Imu for FirmwareImu {
+    fn is_ready(&self) -> bool {
+        self.api.is_ready()
+    }
+
+    fn roll(&self) -> AngleRadians {
+        self.api.roll()
+    }
+
+    fn pitch(&self) -> AngleRadians {
+        self.api.pitch()
+    }
+
+    fn yaw(&self) -> AngleRadians {
+        self.api.yaw()
+    }
+
+    fn rpy(&self) -> ImuAttitude {
+        self.api.rpy()
+    }
+
+    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
+        self.api.calibrate(yaw)
+    }
+
+    fn attitude(&self) -> ImuAttitude {
+        self.api.attitude()
+    }
+
+    fn angular_rate(&self) -> ImuAngularRate {
+        self.api.angular_rate()
+    }
+
+    fn orientation(&self) -> ImuOrientation {
+        self.api.orientation()
+    }
+
+    fn acceleration(&self) -> ImuAcceleration {
+        self.api.acceleration()
+    }
+
+    fn magnetic_field(&self) -> ImuMagneticField {
+        self.api.magnetic_field()
+    }
+
+    fn derotated_acceleration(&self) -> ImuAcceleration {
+        self.api.derotated_acceleration()
+    }
+
+    fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
+        self.api.derotate_acceleration(input)
+    }
+
+    fn set_yaw(&self, yaw: AngleRadians) {
+        self.api.set_yaw(yaw);
+    }
+
+    fn derotated_angular_rate(&self) -> ImuAngularRate {
+        self.api.derotated_angular_rate()
+    }
 }
 
 mod private {
@@ -1144,11 +1219,10 @@ pub trait Imu: private::Imu {
     fn derotated_angular_rate(&self) -> ImuAngularRate;
 }
 
-#[cfg(not(test))]
 impl<B: ImuBindings> ImuApi<B> {
     /// Construct a new IMU API wrapper.
     #[must_use]
-    pub fn new(bindings: B) -> Self {
+    pub const fn new(bindings: B) -> Self {
         Self { bindings }
     }
 
@@ -1241,10 +1315,8 @@ impl<B: ImuBindings> ImuApi<B> {
     }
 }
 
-#[cfg(not(test))]
 impl<B: ImuBindings> private::Imu for ImuApi<B> {}
 
-#[cfg(not(test))]
 impl<B: ImuBindings> Imu for ImuApi<B> {
     fn is_ready(&self) -> bool {
         self.is_ready()
@@ -1371,7 +1443,7 @@ mod tests {
             context: &mut crate::StatefulCallbackContext<'_, Self::State>,
             _sample: ImuReadSample,
         ) {
-            context.with_state(|state| {
+            context.with_state_mut(|state| {
                 state.samples += 1;
                 OBSERVED_SAMPLES.store(state.samples, Ordering::SeqCst);
             });
@@ -1394,7 +1466,7 @@ mod tests {
             context: &mut crate::StatefulCallbackContext<'_, Self::State>,
             _sample: ImuReadSample,
         ) {
-            context.with_state(|state| {
+            context.with_state_mut(|state| {
                 state.samples += 1;
             });
         }

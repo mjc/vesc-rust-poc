@@ -478,7 +478,6 @@ impl ImuQuaternion {
     /// C map: VESC writes q0..q3 into q[0..3] at
     /// `third_party/vesc/imu/imu.c:438-443`; Float Out Boy consumes that same
     /// order at `third_party/float-out-boy/src/balance_filter.c:54-59`.
-    #[cfg(not(test))]
     pub(crate) const fn from_firmware_wxyz(components: [f32; 4]) -> Self {
         Self::from_components(
             ImuQuaternionW::new(components[0]),

@@ -253,29 +253,6 @@ impl FloatOutBoyPackageState {
         }
         self.trail_config_persistence.begin_pending(can_begin)
     }
-
-    #[cfg(test)]
-    pub(super) fn handle_set_trail_config_for_test(
-        &mut self,
-        now: TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        payload: &[u8],
-    ) -> bool {
-        let (active, should_store, mut status) = self.prepare_trail_config_update(payload, now);
-        if should_store {
-            let stored = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                store_companion_trail_config(effects, &active)
-            });
-            self.finish_trail_config_persistence(&active, stored, now);
-            status = if stored {
-                TrailConfigAckStatus::AppliedAndPersisted
-            } else {
-                TrailConfigAckStatus::AppliedPersistenceFailed
-            };
-        }
-        let response = crate::trail::encode_set_trail_config_response(status, &active);
-        reply(&response)
-    }
 }
 
 pub(in crate::package) fn load_companion_trail_config(
@@ -322,7 +299,7 @@ mod tests {
             true
         };
         assert!(state.handle_command_with_telemetry(
-            telemetry,
+            &telemetry,
             &mut || TimestampTicks::from_ticks(tick),
             &mut bad_reply,
             FloatOutBoyAppDataCommand::SetTrailConfig,
@@ -344,7 +321,7 @@ mod tests {
         let encoded_updated = updated.encode();
         assert!(
             state.handle_packet_with_telemetry(
-                telemetry,
+                &telemetry,
                 &mut || TimestampTicks::from_ticks(tick),
                 &mut |bytes| {
                     replies.push(bytes.to_vec());
@@ -401,7 +378,7 @@ mod tests {
         replies.clear();
         let mut reloaded_mut = reloaded;
         assert!(reloaded_mut.handle_command_with_telemetry(
-            telemetry,
+            &telemetry,
             &mut || TimestampTicks::from_ticks(tick),
             &mut |bytes| {
                 replies.push(bytes.to_vec());
@@ -470,9 +447,9 @@ mod tests {
                 ticks += 20; // 2 ms = 20 ticks at 10 kHz
                 let _ = tick_float_out_boy_main_thread_with(
                     &mut state,
-                    firmware.telemetry(),
-                    firmware.imu(),
-                    firmware.motor(),
+                    &firmware.telemetry(),
+                    &firmware.imu(),
+                    &firmware.motor(),
                     adc,
                     adc,
                     TimestampTicks::from_ticks(ticks),
@@ -534,9 +511,9 @@ mod tests {
             ticks += 20;
             let _ = tick_float_out_boy_main_thread_with(
                 &mut state,
-                firmware.telemetry(),
-                firmware.imu(),
-                firmware.motor(),
+                &firmware.telemetry(),
+                &firmware.imu(),
+                &firmware.motor(),
                 adc,
                 adc,
                 TimestampTicks::from_ticks(ticks),
@@ -545,7 +522,7 @@ mod tests {
 
         let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
         assert!(state.handle_command_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(ticks),
             &mut |bytes| {
                 replies.push(bytes.to_vec());
@@ -560,7 +537,7 @@ mod tests {
 
         replies.clear();
         assert!(state.handle_command_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(ticks + 10),
             &mut |bytes| {
                 replies.push(bytes.to_vec());
@@ -579,7 +556,7 @@ mod tests {
 
         replies.clear();
         assert!(state.handle_command_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(ticks + 20),
             &mut |bytes| {
                 replies.push(bytes.to_vec());
@@ -626,7 +603,7 @@ mod tests {
             firmware.set_imu_ready(true);
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
             let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
-            state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
+            state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
             state.trail_config = TrailConfigV1 {
                 mode,
                 shadow_eval,
@@ -640,9 +617,9 @@ mod tests {
                 ticks += 20;
                 let _ = tick_float_out_boy_main_thread_with(
                     &mut state,
-                    firmware.telemetry(),
-                    firmware.imu(),
-                    firmware.motor(),
+                    &firmware.telemetry(),
+                    &firmware.imu(),
+                    &firmware.motor(),
                     adc,
                     adc,
                     TimestampTicks::from_ticks(ticks),

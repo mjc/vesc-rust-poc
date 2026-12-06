@@ -71,11 +71,9 @@ pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
     effects
         .eeprom()
-        .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(
-            effects,
-            start,
-            |image| TrailConfigV1::decode(image).ok(),
-        )
+        .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(start, |image| {
+            TrailConfigV1::decode(image).ok()
+        })
 }
 
 /// Persist `TrailConfigV1` into companion EEPROM words `80..` with signature-committed ordering.
@@ -88,7 +86,7 @@ pub fn store_persisted_trail_config(effects: &FirmwareEffects, config: &TrailCon
     let image = config.encode();
     effects
         .eeprom()
-        .write_signature_committed_image_at(effects, start, &image)
+        .write_signature_committed_image_at(start, &image)
         .is_ok()
 }
 

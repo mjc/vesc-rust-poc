@@ -4,7 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use core::cell::Cell;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use vescpkg_rs_sys::VescPin;
@@ -78,12 +78,15 @@ pub enum GpioError {
     WrongMode,
     /// Firmware rejected a mode transition or digital operation.
     FirmwareRejected,
+    /// Runtime GPIO lease storage is unavailable.
+    Unavailable,
 }
 
 impl_error!(GpioError {
     Busy => "GPIO pin is already owned",
     WrongMode => "GPIO operation does not match the configured mode",
     FirmwareRejected => "firmware rejected the GPIO operation",
+    Unavailable => "GPIO lease storage is unavailable",
 });
 
 /// A firmware analog-input pin.
@@ -204,6 +207,13 @@ impl Gpio {
         Self {}
     }
 
+    #[cfg(all(test, not(target_arch = "arm")))]
+    pub(crate) fn new() -> Self {
+        Self {
+            test: TestGpio::default(),
+        }
+    }
+
     #[cfg(target_arch = "arm")]
     pub(crate) fn from_runtime_leases(leases: Option<&'static AtomicU32>) -> Self {
         Self { leases }
@@ -219,8 +229,11 @@ impl Gpio {
         }
     }
 
-    /// Acquire exclusive ownership of a digital pin.
-    pub fn acquire_digital(&self, pin: DigitalPin) -> Result<DigitalGpioLease<'_>, GpioError> {
+    /// Acquire exclusive ownership of an unconfigured digital pin.
+    pub fn acquire_digital(
+        &self,
+        pin: DigitalPin,
+    ) -> Result<DigitalGpioLease<'_, Unconfigured>, GpioError> {
         let leases = self.lease_state()?;
         let token = claim(leases, pin.0.0)?;
         Ok(DigitalGpioLease {
@@ -228,28 +241,30 @@ impl Gpio {
             pin,
             token,
             leases,
-            mode: Cell::new(None),
+            _mode: PhantomData,
         })
     }
 
-    /// Acquire exclusive ownership of an analog pin.
+    /// Acquire exclusive ownership of an analog pin and configure analog mode.
     pub fn acquire_analog(&self, pin: AnalogPin) -> Result<AnalogGpioLease<'_>, GpioError> {
         let leases = self.lease_state()?;
         let token = claim(leases, pin.0)?;
-        Ok(AnalogGpioLease {
+        let lease = AnalogGpioLease {
             gpio: self,
             pin,
             token,
             leases,
-            mode: Cell::new(None),
-        })
+        };
+        if !set_mode(self, pin.firmware_pin(), GpioMode::Analog) {
+            return Err(GpioError::FirmwareRejected);
+        }
+        Ok(lease)
     }
 
     /// Configure, sample, and release one analog pin.
     pub fn sample_analog(&self, pin: AnalogPin) -> Result<Option<AdcVoltage>, GpioError> {
         let pin = self.acquire_analog(pin)?;
-        pin.set_mode(GpioMode::Analog)?;
-        pin.read()
+        Ok(pin.read())
     }
 
     /// Configure, drive, and release one digital output pin.
@@ -258,8 +273,7 @@ impl Gpio {
         pin: DigitalPin,
         level: DigitalOutputLevel,
     ) -> Result<(), GpioError> {
-        let pin = self.acquire_digital(pin)?;
-        pin.set_mode(GpioMode::Output)?;
+        let mut pin = self.acquire_digital(pin)?.into_output(GpioMode::Output)?;
         pin.write(level)
     }
 
@@ -276,7 +290,11 @@ impl Gpio {
     fn lease_state(&self) -> Result<&'static AtomicU32, GpioError> {
         #[cfg(target_arch = "arm")]
         {
-            self.leases.ok_or(GpioError::FirmwareRejected)
+            #[cfg(not(test))]
+            let leases = self.leases.or_else(crate::runtime::current_gpio_leases);
+            #[cfg(test)]
+            let leases = self.leases;
+            leases.ok_or(GpioError::Unavailable)
         }
         #[cfg(not(target_arch = "arm"))]
         {
@@ -320,42 +338,81 @@ impl Gpio {
     }
 }
 
-/// An exclusive, non-cloneable digital GPIO lease.
+/// Pin-mode typestate for an unconfigured [`DigitalGpioLease`].
+pub struct Unconfigured;
+
+/// Pin-mode typestate for a [`DigitalGpioLease`] configured as a digital input.
+pub struct Input;
+
+/// Pin-mode typestate for a [`DigitalGpioLease`] configured as a digital output.
+pub struct Output;
+
+/// An exclusive, non-cloneable digital GPIO lease parameterized by pin mode.
 #[must_use = "dropping DigitalGpioLease immediately releases exclusive ownership of the GPIO pin"]
-pub struct DigitalGpioLease<'a> {
+pub struct DigitalGpioLease<'a, Mode = Unconfigured> {
     gpio: &'a Gpio,
     pin: DigitalPin,
     token: u32,
     leases: &'a AtomicU32,
-    mode: Cell<Option<GpioMode>>,
+    _mode: PhantomData<Mode>,
 }
 
-impl DigitalGpioLease<'_> {
-    /// Change the firmware mode for the leased pin.
-    pub fn set_mode(&self, mode: GpioMode) -> Result<(), GpioError> {
-        if mode == GpioMode::Analog {
+impl<'a, Mode> DigitalGpioLease<'a, Mode> {
+    /// Configure the pin as a digital input and transition to [`Input`] mode.
+    ///
+    /// Dropping on error immediately releases exclusive pin ownership.
+    pub fn into_input(mut self, mode: GpioMode) -> Result<DigitalGpioLease<'a, Input>, GpioError> {
+        if !mode.accepts_digital_read() {
             return Err(GpioError::WrongMode);
         }
         if !set_mode(self.gpio, self.pin.0, mode) {
             return Err(GpioError::FirmwareRejected);
         }
-        self.mode.set(Some(mode));
-        Ok(())
+        let token = core::mem::replace(&mut self.token, 0);
+        Ok(DigitalGpioLease {
+            gpio: self.gpio,
+            pin: self.pin,
+            token,
+            leases: self.leases,
+            _mode: PhantomData,
+        })
     }
 
-    /// Read a configured digital input.
-    pub fn read(&self) -> Result<bool, GpioError> {
-        if !self.mode.get().is_some_and(GpioMode::accepts_digital_read) {
+    /// Configure the pin as a digital output and transition to [`Output`] mode.
+    ///
+    /// Dropping on error immediately releases exclusive pin ownership.
+    pub fn into_output(
+        mut self,
+        mode: GpioMode,
+    ) -> Result<DigitalGpioLease<'a, Output>, GpioError> {
+        if !mode.accepts_write() {
             return Err(GpioError::WrongMode);
         }
-        Ok(read(self.gpio, self.pin.0))
+        if !set_mode(self.gpio, self.pin.0, mode) {
+            return Err(GpioError::FirmwareRejected);
+        }
+        let token = core::mem::replace(&mut self.token, 0);
+        Ok(DigitalGpioLease {
+            gpio: self.gpio,
+            pin: self.pin,
+            token,
+            leases: self.leases,
+            _mode: PhantomData,
+        })
     }
+}
 
-    /// Drive a configured digital output.
-    pub fn write(&self, level: DigitalOutputLevel) -> Result<(), GpioError> {
-        if !self.mode.get().is_some_and(GpioMode::accepts_write) {
-            return Err(GpioError::WrongMode);
-        }
+impl DigitalGpioLease<'_, Input> {
+    /// Read the logic level of the configured digital input.
+    #[must_use]
+    pub fn read(&self) -> bool {
+        read(self.gpio, self.pin.0)
+    }
+}
+
+impl DigitalGpioLease<'_, Output> {
+    /// Drive the configured digital output.
+    pub fn write(&mut self, level: DigitalOutputLevel) -> Result<(), GpioError> {
         if write(self.gpio, self.pin.0, level) {
             Ok(())
         } else {
@@ -364,43 +421,30 @@ impl DigitalGpioLease<'_> {
     }
 }
 
-impl Drop for DigitalGpioLease<'_> {
+impl<Mode> Drop for DigitalGpioLease<'_, Mode> {
     fn drop(&mut self) {
-        self.leases.fetch_and(!self.token, Ordering::Release);
+        if self.token != 0 {
+            self.leases.fetch_and(!self.token, Ordering::Release);
+        }
     }
 }
 
-/// An exclusive, non-cloneable analog GPIO lease.
+/// An exclusive, non-cloneable analog GPIO lease configured for analog sampling.
 #[must_use = "dropping AnalogGpioLease immediately releases exclusive ownership of the analog pin"]
 pub struct AnalogGpioLease<'a> {
     gpio: &'a Gpio,
     pin: AnalogPin,
     token: u32,
     leases: &'a AtomicU32,
-    mode: Cell<Option<GpioMode>>,
 }
 
 impl AnalogGpioLease<'_> {
-    /// Configure the leased pin for analog input.
-    pub fn set_mode(&self, mode: GpioMode) -> Result<(), GpioError> {
-        if mode != GpioMode::Analog {
-            return Err(GpioError::WrongMode);
-        }
-        if !set_mode(self.gpio, self.pin.firmware_pin(), mode) {
-            return Err(GpioError::FirmwareRejected);
-        }
-        self.mode.set(Some(mode));
-        Ok(())
-    }
-
-    /// Read the typed analog voltage after selecting analog mode.
+    /// Read the typed analog voltage from the leased analog pin.
     ///
-    /// Returns `Ok(None)` when firmware reports that the selected input is unavailable.
-    pub fn read(&self) -> Result<Option<AdcVoltage>, GpioError> {
-        if self.mode.get() != Some(GpioMode::Analog) {
-            return Err(GpioError::WrongMode);
-        }
-        Ok(self.gpio.read_analog(self.pin))
+    /// Returns `None` when firmware reports that the selected input is unavailable.
+    #[must_use]
+    pub fn read(&self) -> Option<AdcVoltage> {
+        self.gpio.read_analog(self.pin)
     }
 }
 
@@ -583,8 +627,11 @@ mod tests {
 
         gpio.write_digital(DigitalPin::PPM, DigitalOutputLevel::High)
             .unwrap();
-        let ppm = gpio.acquire_digital(DigitalPin::PPM).unwrap();
-        ppm.set_mode(super::GpioMode::Output).unwrap();
+        let mut ppm = gpio
+            .acquire_digital(DigitalPin::PPM)
+            .unwrap()
+            .into_output(super::GpioMode::Output)
+            .unwrap();
         ppm.write(DigitalOutputLevel::High).unwrap();
     }
 }

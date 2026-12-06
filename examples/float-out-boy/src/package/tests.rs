@@ -1,10 +1,9 @@
 use super::{FloatOutBoyPackageState, start, stop};
 use crate::{
-    package::test_support::{default_float_out_boy_config_bytes, lock_float_out_boy_runtime_state},
-    protocol::FloatOutBoyAllDataPayloads,
+    package::test_support::default_float_out_boy_config_bytes, protocol::FloatOutBoyAllDataPayloads,
 };
 use vescpkg_rs::prelude::TimestampTicks;
-use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::test_support::{FirmwareTest, is_package_state_installed};
 use vescpkg_rs::timer_older_whole_seconds as float_out_boy_ticks_elapsed;
 
 #[test]
@@ -41,25 +40,23 @@ fn float_out_boy_ticks_elapsed_matches_timer_older_across_tick_wrap() {
 
 #[test]
 fn start_rejects_missing_loader_before_spawning_or_registering() {
-    let _runtime_state = lock_float_out_boy_runtime_state();
     let _firmware = FirmwareTest::new();
-    let mut missing_loader = vescpkg_rs::test_support::package_start_without_loader();
+    let missing_loader = vescpkg_rs::test_support::package_start_without_loader();
 
-    assert!(start(&mut missing_loader).is_err());
-    assert!(!crate::__VESCPKG_PACKAGE_STATE.is_installed());
+    assert!(start(missing_loader).is_err());
+    assert!(!is_package_state_installed::<FloatOutBoyPackageState>());
 }
 
 #[test]
 fn start_installs_state_and_returns_ok_with_loader() {
-    let _runtime_state = lock_float_out_boy_runtime_state();
-    let _firmware = FirmwareTest::new();
-    let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut pkg_start = vescpkg_rs::test_support::package_start(&mut info);
+    let firmware = FirmwareTest::new();
+    let package = firmware
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start float-out-boy");
 
-    assert_eq!(start(&mut pkg_start), Ok(()));
-    assert!(pkg_start.finish_start(true));
-    assert!(info.has_stop_handler());
-    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    assert!(package.is_state_installed());
+    assert!(package.stop());
+    assert!(!is_package_state_installed::<FloatOutBoyPackageState>());
 }
 
 #[test]

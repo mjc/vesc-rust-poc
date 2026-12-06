@@ -83,13 +83,13 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         return FirmwareImuMigration;
     };
     let proportional_failed = settings
-        .set_imu_mahony_proportional_gain(effects, proportional_gain)
+        .set_imu_mahony_proportional_gain(proportional_gain)
         .is_err();
     let integral_failed = settings
-        .set_imu_mahony_integral_gain(effects, integral_gain)
+        .set_imu_mahony_integral_gain(integral_gain)
         .is_err();
     let decay_failed = settings
-        .set_imu_acceleration_confidence_decay(effects, vescpkg_rs::Ratio::from_ratio_const(0.1))
+        .set_imu_acceleration_confidence_decay(vescpkg_rs::Ratio::from_ratio_const(0.1))
         .is_err();
 
     #[cfg(test)]
@@ -133,10 +133,9 @@ pub(in crate::package) fn load_persisted_config(
 ) -> FloatOutBoyPersistedConfig {
     let loaded = effects
         .eeprom()
-        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(
-            effects,
-            |image| FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN]),
-        );
+        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(|image| {
+            FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
+        });
     log_config_load_fallback(effects, loaded.outcome());
     loaded
 }
@@ -147,7 +146,7 @@ pub(in crate::package) fn store_persisted_config(
 ) -> bool {
     let stored = effects
         .eeprom()
-        .write_signature_committed_prefix::<FLOAT_OUT_BOY_EEPROM_LEN>(effects, config.as_bytes())
+        .write_signature_committed_prefix::<FLOAT_OUT_BOY_EEPROM_LEN>(config.as_bytes())
         .is_ok();
     log_config_store_result(effects, stored);
     stored

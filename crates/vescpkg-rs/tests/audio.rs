@@ -200,13 +200,12 @@ fn package_stop_releases_audio_table_before_next_registration() {
         .set_sample_table(channel, &SAMPLES)
         .expect("audio sample table");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState {
             _table: Some(table),
         })
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let _reacquired = firmware
@@ -233,4 +232,39 @@ fn failed_stop_during_sample_table_drop_retains_lease() {
         audio.set_sample_table(channel, &SAMPLES),
         Err(vescpkg_rs::FocAudioError::Busy)
     ));
+}
+
+#[test]
+fn stop_tone_silences_continuous_tone_with_zero_voltage() {
+    let firmware = FirmwareTest::new();
+    let audio = firmware.audio();
+
+    audio.stop_tone().expect("stop_tone succeeds");
+    assert_eq!(firmware.foc_tone_command_count(), 1);
+    assert_eq!(
+        firmware.commanded_foc_tone_channel(),
+        Some(AudioChannel::FIRST)
+    );
+    assert_eq!(
+        firmware
+            .commanded_foc_tone_frequency()
+            .frequency()
+            .as_hertz()
+            .to_bits(),
+        1.0_f32.to_bits()
+    );
+    assert_eq!(
+        firmware
+            .commanded_foc_tone_voltage()
+            .voltage()
+            .as_volts()
+            .to_bits(),
+        0.0_f32.to_bits()
+    );
+
+    firmware.set_audio_available(false);
+    assert_eq!(
+        audio.stop_tone(),
+        Err(vescpkg_rs::FocAudioError::Unavailable)
+    );
 }

@@ -136,13 +136,12 @@ fn imu_read_callback_registration_is_exclusive_and_released_on_drop() {
 fn package_stop_releases_imu_read_callback_before_next_registration() {
     let lease = unsafe { register_imu_read_callback::<Callback>() }.expect("IMU callback");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState {
             _lease: Some(lease),
         })
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let _reacquired =

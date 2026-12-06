@@ -4,8 +4,7 @@
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    FirmwareStr, LispContextId, LispFlatValue, LispFlatValueError, LispProcess, LispSymbol,
-    LispValue,
+    FirmwareStr, LispArgs, LispContextId, LispFlatValueBuilder, LispProcess, LispSymbol, LispValue,
 };
 
 #[test]
@@ -90,13 +89,15 @@ fn lisp_values_expose_explicit_kind_predicates() {
         Err(vescpkg_rs::LispMessageError::Rejected)
     );
 
-    let current = LispProcess::current();
+    let args = LispArgs::empty();
+    let ctx = args.ctx();
+    let current = ctx.current();
     assert!(!LispProcess::is_evaluation_paused());
     LispProcess::pause_evaluation(32);
     assert!(LispProcess::is_evaluation_paused());
     LispProcess::continue_evaluation();
     assert!(!LispProcess::is_evaluation_paused());
-    LispProcess::block_current();
+    ctx.block_current();
     assert!(LispProcess::unblock(current, integer).is_ok());
 }
 
@@ -135,13 +136,15 @@ fn lisp_lists_validate_tails_and_iterate_fallibly() {
 }
 
 #[test]
-fn lisp_process_sets_error_reason_from_a_firmware_string() {
+fn lisp_ctx_sets_error_reason_from_a_firmware_string() {
     let _firmware = FirmwareTest::new();
+    let args = LispArgs::empty();
+    let ctx = args.ctx();
     let reason = FirmwareStr::from_str_with_nul("invalid argument\0").unwrap();
 
-    assert_eq!(LispProcess::set_error_reason(reason), 1);
+    assert_eq!(ctx.set_error_reason(reason), 1);
     assert_eq!(
-        LispProcess::set_error_reason(FirmwareStr::from_str_with_nul("\0").unwrap()),
+        ctx.set_error_reason(FirmwareStr::from_str_with_nul("\0").unwrap()),
         1
     );
 }
@@ -163,29 +166,53 @@ fn lisp_symbols_can_be_looked_up_from_a_firmware_string() {
 #[test]
 fn lisp_flat_values_encode_wide_values_and_unblock_contexts() {
     let _firmware = FirmwareTest::new();
-    let mut value = LispFlatValue::try_new(32).expect("flat-value slots available");
+    let mut builder = LispFlatValueBuilder::try_new(32).expect("flat-value slots available");
 
-    value.push_i64(-42).unwrap();
-    value.push_u64(0xfeed_beef).unwrap();
-    value.push_i(-7).unwrap();
-    value.push_cons().unwrap();
-    value.push_symbol(LispSymbol::new(7)).unwrap();
-    value.push_i32(-7).unwrap();
-    value.push_u32(23).unwrap();
-    value.push_float(3.5).unwrap();
-    value.push_byte(b'V').unwrap();
-    value.push_byte_array(b"vesc").unwrap();
-    value.finish().unwrap();
-    assert_eq!(value.finish(), Ok(()));
-    assert_eq!(value.push_i32(1), Err(LispFlatValueError::AlreadyFinished));
-    LispProcess::unblock_flat(LispContextId::new(9), value).expect("context accepts value");
+    builder.push_i64(-42).unwrap();
+    builder.push_u64(0xfeed_beef).unwrap();
+    builder.push_i(-7).unwrap();
+    builder.push_cons().unwrap();
+    builder.push_symbol(LispSymbol::new(7)).unwrap();
+    builder.push_i32(-7).unwrap();
+    builder.push_u32(23).unwrap();
+    builder.push_float(3.5).unwrap();
+    builder.push_byte(b'V').unwrap();
+    builder.push_byte_array(b"vesc").unwrap();
+    let finished = builder.finish().unwrap();
+    LispProcess::unblock_flat(LispContextId::new(9), finished).expect("context accepts value");
 
-    let value = LispFlatValue::try_new(4).expect("flat-value slots available");
-    drop(value);
-    assert!(LispFlatValue::try_new(257).is_none());
+    let builder = LispFlatValueBuilder::try_new(4).expect("flat-value slots available");
+    drop(builder);
+    assert!(LispFlatValueBuilder::try_new(257).is_none());
 
-    let mut value = LispFlatValue::try_new(4).expect("flat-value slots available");
-    value.push_byte(b'V').unwrap();
-    LispProcess::unblock_flat(LispContextId::new(9), value)
-        .expect("unblock finishes an unfinished value");
+    let mut builder = LispFlatValueBuilder::try_new(4).expect("flat-value slots available");
+    builder.push_byte(b'V').unwrap();
+    let finished = builder.finish().unwrap();
+    LispProcess::unblock_flat(LispContextId::new(9), finished)
+        .expect("context accepts newly finished value");
+}
+
+#[test]
+fn lisp_args_extract_and_extract_prefix_decode_typed_tuples() {
+    let _firmware = FirmwareTest::new();
+    let values = [
+        LispValue::from(10_i16),
+        LispValue::from(-20_i16),
+        LispValue::from(300_u16),
+        LispValue::from(true),
+        LispValue::from_f32(1.5),
+        LispValue::from_i32(42),
+        LispValue::from(7_u16),
+    ];
+    let args = LispArgs::from_values(&values);
+
+    assert_eq!(args.extract::<(i32, i16)>(), None);
+    assert_eq!(
+        args.extract_prefix::<(i32, i16, u16, bool, f32, i8)>(),
+        Some((10, -20, 300, true, 1.5, 42))
+    );
+    assert_eq!(
+        args.extract::<(i32, i16, u16, bool, f32, i8, u8)>(),
+        Some((10, -20, 300, true, 1.5, 42, 7))
+    );
 }

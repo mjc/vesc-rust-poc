@@ -160,12 +160,13 @@ pub fn handle_command(
     }
 }
 
+#[derive(Default)]
 struct ControlLoopThread;
 
 impl FirmwareThread for ControlLoopThread {
     type State = ControlLoopState;
 
-    fn run(mut ctx: ThreadContext<Self::State>) {
+    fn run(self, ctx: &mut ThreadContext<Self::State>) {
         let firmware = ctx.firmware();
         let threads = firmware.threads();
         while !threads.should_terminate() {
@@ -187,7 +188,7 @@ impl AppDataHandler for ControlLoopAppData {
     ) {
         let mut bytes = [0_u8; STATUS_BYTES];
         let Ok(response_len) =
-            context.with_state(|state| handle_command(state, packet.as_bytes(), &mut bytes))
+            context.with_state_mut(|state| handle_command(state, packet.as_bytes(), &mut bytes))
         else {
             return;
         };
@@ -195,18 +196,38 @@ impl AppDataHandler for ControlLoopAppData {
     }
 }
 
-vescpkg_rs::firmware_stateful_app_data_callback!(ControlLoopAppData);
+/// VESC package entrypoint for the control-loop smoke example.
+pub struct ControlLoopPackage;
 
-vescpkg_rs::package_start!(crate::start, ControlLoopState = ControlLoopState::new());
+impl VescPackage for ControlLoopPackage {
+    type State = ControlLoopState;
+
+    fn start(
+        start: PackageStart<'_>,
+    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError> {
+        let mut started = start.install_runtime_state(ControlLoopState::new())?;
+        crate::start(&mut started)?;
+        Ok(started)
+    }
+}
+
+vescpkg_rs::vesc_package!(
+    ControlLoopPackage,
+    state = ControlLoopState,
+    app_data = ControlLoopAppData,
+    library
+);
 
 /// Initialize the example package.
 ///
 /// # Errors
 ///
 /// Returns an error when thread creation or app-data callback registration fails.
-pub fn start(start: &mut PackageStart) -> Result<(), PackageStartError> {
+pub fn start(
+    start: &mut StatefulPackageStart<'_, ControlLoopState>,
+) -> Result<(), PackageStartError> {
     const STACK: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(1_024);
-    start.spawn_threads([ThreadSpec::<ControlLoopState>::new::<ControlLoopThread>(
+    start.spawn_threads([ThreadSpec::new::<ControlLoopThread>(
         STACK,
         vescpkg_rs::thread_name!("Control Loop"),
     )])?;
@@ -304,13 +325,19 @@ mod tests {
 
     #[test]
     fn package_start_installs_the_shared_state_on_host() {
-        use vescpkg_rs::test_support::{FirmwareTest, LoaderInfo, stop_package};
+        use vescpkg_rs::test_support::FirmwareTest;
 
-        let _firmware = FirmwareTest::new();
-        let mut info = LoaderInfo::new();
+        let firmware = FirmwareTest::new();
+        let package = firmware
+            .start_package::<super::ControlLoopPackage>()
+            .expect("start control-loop package");
 
-        assert!(super::package_lib_init(&raw mut info));
-        assert!(info.has_stop_handler());
-        assert!(stop_package(&mut info));
+        assert!(package.is_state_installed());
+        let outcome = package
+            .app_data::<super::ControlLoopAppData>(&encode_setpoint_command(120))
+            .expect("dispatch setpoint");
+        assert_eq!(outcome.reply(), Some(&[SETPOINT_COMMAND, 0][..]));
+        assert_eq!(package.with_state(|state| state.setpoint()), Some(120));
+        assert!(package.stop());
     }
 }

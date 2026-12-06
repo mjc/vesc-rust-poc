@@ -92,22 +92,27 @@ pub const ONE_PULSE: u16 = 72;
 /// WS2812 trailing reset compare value.
 pub const RESET_PULSE: u16 = 0;
 
-/// Encode one byte with the VESC package WS2812 PWM duty values.
+/// Encode one byte into its eight VESC WS2812 PWM duty pulses (MSB first).
 #[must_use]
-pub fn encode_byte(pulses: &mut [u16], index: &mut usize, byte: u8) -> bool {
-    let Some(output) = pulses.get_mut(*index..) else {
-        return false;
-    };
-    let written = output.len().min(8);
-    for (offset, pulse) in output.iter_mut().take(8).enumerate() {
-        *pulse = if byte & (0x80 >> offset) == 0 {
+pub const fn encode_byte(byte: u8) -> [u16; 8] {
+    const fn bit_pulse(byte: u8, bit: u8) -> u16 {
+        if byte & bit == 0 {
             ZERO_PULSE
         } else {
             ONE_PULSE
-        };
+        }
     }
-    *index = index.saturating_add(written);
-    written == 8
+
+    [
+        bit_pulse(byte, 0x80),
+        bit_pulse(byte, 0x40),
+        bit_pulse(byte, 0x20),
+        bit_pulse(byte, 0x10),
+        bit_pulse(byte, 0x08),
+        bit_pulse(byte, 0x04),
+        bit_pulse(byte, 0x02),
+        bit_pulse(byte, 0x01),
+    ]
 }
 
 #[cfg(not(target_arch = "arm"))]
@@ -507,6 +512,7 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
                 storage.release();
                 release_peripheral_lease(leases, lease_mask);
             } else {
+                storage.retain();
                 #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
                 host_mock::record_retained_buffer();
             }
@@ -673,10 +679,11 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
 impl<const MAX_PULSES: usize> Drop for Ws2812Strip<MAX_PULSES> {
     fn drop(&mut self) {
         if !matches!(self.state, StripState::Closed) && !self.try_teardown_inner() {
-            // Hardware did not confirm DMA shutdown: intentionally retain
-            // `self.storage` (on ARM `DmaHalfWordBuffer` has no `Drop`, so its
-            // pinned firmware allocation is never freed) and keep `self.lease_mask`
-            // claimed so no subsequent strip can alias the stuck peripheral.
+            // Hardware did not confirm DMA shutdown: retain `self.storage`
+            // permanently (suppressing `DmaHalfWordBuffer::drop` on ARM) and keep
+            // `self.lease_mask` claimed so no subsequent strip can alias the
+            // stuck peripheral.
+            self.storage.retain();
             #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
             host_mock::record_retained_buffer();
         }
@@ -1016,22 +1023,13 @@ mod tests {
         let masks = [0x80_u8, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01];
 
         for byte in 0_u8..=u8::MAX {
-            let mut pulses = [0_u16; 8];
-            let mut index = 0;
-            assert!(encode_byte(&mut pulses, &mut index, byte));
-            assert_eq!(index, 8);
+            let pulses = encode_byte(byte);
             assert_eq!(
                 pulses,
                 masks.map(|mask| if byte & mask == 0 { 31 } else { 72 }),
                 "wrong pulses for byte {byte:#04x}"
             );
         }
-
-        let mut short = [0_u16; 7];
-        let mut index = 0;
-        assert!(!encode_byte(&mut short, &mut index, u8::MAX));
-        assert_eq!(index, short.len());
-        assert_eq!(short, [72; 7]);
     }
 
     #[test]
@@ -1261,8 +1259,8 @@ mod tests {
         strip
             .paint(|data| {
                 assert_eq!(data.len(), 8);
-                let mut index = 0;
-                encode_byte(data, &mut index, 0xff)
+                data.copy_from_slice(&encode_byte(0xff));
+                true
             })
             .expect("paint succeeds");
         assert_eq!(host_quiesce_count(), 1);

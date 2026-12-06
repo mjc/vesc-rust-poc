@@ -45,14 +45,14 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
     firmware.set_clock_ticks(committed_at.as_ticks());
     state.initialize_imu_timeout(committed_at);
 
-    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
+    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
     super::prepare_main_thread_state_tick(
         &mut state,
         &super::MainThreadStateTickInputs {
             input,
             telemetry: &telemetry_snapshot,
-            imu: firmware.imu(),
-            motor: firmware.motor(),
+            imu: &firmware.imu(),
+            motor: &firmware.motor(),
             footpads: (
                 AdcVoltage::new(Voltage::ZERO),
                 AdcVoltage::new(Voltage::ZERO),
@@ -93,8 +93,8 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
-    super::run_float_out_boy_main_thread_with(threads, || {
-        state.refresh_runtime_state(telemetry.telemetry(), imu, TimestampTicks::from_ticks(0));
+    super::run_float_out_boy_main_thread_with(&threads, || {
+        state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
         FloatOutBoyPackageState::configured_loop_time_us()
     });
 
@@ -128,12 +128,12 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.request_motor_current(MotorCurrent::new(Current::from_amps(3.5)));
 
-    super::run_float_out_boy_main_thread_with(threads, || {
+    super::run_float_out_boy_main_thread_with(&threads, || {
         let sleep_us = super::tick_float_out_boy_main_thread_with(
             &mut state,
-            telemetry.telemetry(),
-            imu,
-            bindings,
+            &telemetry.telemetry(),
+            &imu,
+            &bindings,
             AdcVoltage::new(Voltage::from_volts(2.5)),
             AdcVoltage::new(Voltage::from_volts(0.0)),
             TimestampTicks::from_ticks(0),
@@ -177,9 +177,9 @@ fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio()
 
     super::tick_float_out_boy_main_thread_with(
         &mut state,
-        firmware.telemetry(),
-        firmware.imu(),
-        firmware.motor(),
+        &firmware.telemetry(),
+        &firmware.imu(),
+        &firmware.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         TimestampTicks::from_ticks(0),
@@ -216,21 +216,21 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
         FloatOutBoyStopCondition::None,
     ));
     let mut state = FloatOutBoyPackageState::new(payloads);
-    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
+    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
         || firmware.clock().timer_now(),
     );
-    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
+    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
 
     let outcome = super::prepare_main_thread_state_tick(
         &mut state,
         &super::MainThreadStateTickInputs {
             input,
             telemetry: &telemetry_snapshot,
-            imu: firmware.imu(),
-            motor: firmware.motor(),
+            imu: &firmware.imu(),
+            motor: &firmware.motor(),
             footpads: (
                 AdcVoltage::new(Voltage::from_volts(2.5)),
                 AdcVoltage::new(Voltage::from_volts(2.5)),
@@ -266,8 +266,8 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
         FloatOutBoyMode::Normal,
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
-    state.refresh_motor_config_runtime_state(firmware.telemetry(), firmware.settings());
-    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(firmware.telemetry());
+    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+    let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
@@ -286,8 +286,8 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
         &super::MainThreadStateTickInputs {
             input,
             telemetry: &telemetry_snapshot,
-            imu: firmware.imu(),
-            motor: firmware.motor(),
+            imu: &firmware.imu(),
+            motor: &firmware.motor(),
             footpads: (
                 AdcVoltage::new(Voltage::from_volts(2.5)),
                 AdcVoltage::new(Voltage::from_volts(2.5)),
@@ -313,16 +313,16 @@ fn float_out_boy_main_thread_drives_typed_ppm_beeper_levels_like_float_out_boy_l
     let mut config = default_float_out_boy_config_bytes();
     config[248] = 1;
     assert!(state.store_serialized_config(&config));
-    state.refresh_runtime_state(telemetry.telemetry(), imu, TimestampTicks::from_ticks(0));
+    state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
     state.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
     let mut changes = std::vec::Vec::new();
 
     for tick in 1..=42 {
         let result = super::tick_float_out_boy_main_thread_with(
             &mut state,
-            telemetry.telemetry(),
-            imu,
-            motor,
+            &telemetry.telemetry(),
+            &imu,
+            &motor,
             AdcVoltage::new(Voltage::ZERO),
             AdcVoltage::new(Voltage::ZERO),
             TimestampTicks::from_ticks(tick * 100),
@@ -360,9 +360,9 @@ fn main_thread_consumes_beeper_pin_setup_when_a_level_wins_the_same_tick() {
 
     super::tick_float_out_boy_main_thread_with(
         &mut state,
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         AdcVoltage::new(Voltage::ZERO),
         AdcVoltage::new(Voltage::ZERO),
         TimestampTicks::from_ticks(0),
@@ -424,9 +424,9 @@ fn disabled_beeper_release_leaves_ppm_pin_untouched_with_ppm_remote() {
     state.release_beeper();
     let tick = super::tick_float_out_boy_main_thread_with(
         &mut state,
-        firmware.telemetry(),
-        firmware.imu(),
-        firmware.motor(),
+        &firmware.telemetry(),
+        &firmware.imu(),
+        &firmware.motor(),
         AdcVoltage::new(Voltage::ZERO),
         AdcVoltage::new(Voltage::ZERO),
         TimestampTicks::from_ticks(1),
@@ -451,9 +451,9 @@ fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_bo
 
     let warning = super::tick_float_out_boy_main_thread_with(
         &mut state,
-        firmware.telemetry(),
-        firmware.imu(),
-        firmware.motor(),
+        &firmware.telemetry(),
+        &firmware.imu(),
+        &firmware.motor(),
         AdcVoltage::new(Voltage::ZERO),
         AdcVoltage::new(Voltage::ZERO),
         TimestampTicks::from_ticks(1),
@@ -466,9 +466,9 @@ fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_bo
 
     let restored = super::tick_float_out_boy_main_thread_with(
         &mut state,
-        firmware.telemetry(),
-        firmware.imu(),
-        firmware.motor(),
+        &firmware.telemetry(),
+        &firmware.imu(),
+        &firmware.motor(),
         AdcVoltage::new(Voltage::from_volts(3.0)),
         AdcVoltage::new(Voltage::from_volts(3.0)),
         TimestampTicks::from_ticks(2),
@@ -504,9 +504,9 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
     let warning_tick = (1..=400).find(|tick| {
         super::tick_float_out_boy_main_thread_with(
             &mut state,
-            firmware.telemetry(),
-            firmware.imu(),
-            firmware.motor(),
+            &firmware.telemetry(),
+            &firmware.imu(),
+            &firmware.motor(),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             TimestampTicks::from_ticks(*tick),
@@ -533,9 +533,9 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
     let release_tick = (401..=800).find(|tick| {
         super::tick_float_out_boy_main_thread_with(
             &mut state,
-            firmware.telemetry(),
-            firmware.imu(),
-            firmware.motor(),
+            &firmware.telemetry(),
+            &firmware.imu(),
+            &firmware.motor(),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             TimestampTicks::from_ticks(*tick),
@@ -553,7 +553,7 @@ fn float_out_boy_main_thread_sleeps_with_fixed_loop_time_like_refloat() {
     let threads = firmware.threads();
     let mut tick_calls = 0;
 
-    super::run_float_out_boy_main_thread_with(threads, || {
+    super::run_float_out_boy_main_thread_with(&threads, || {
         tick_calls += 1;
         // Refloat 7c72c6d3 hardcodes the main thread to 500 Hz.
         2000
@@ -599,7 +599,7 @@ fn float_out_boy_aux_thread_lowers_priority_and_sleeps_like_float_out_boy_aux_lo
     firmware.terminate_threads_after_checks(2);
     let threads = firmware.threads();
 
-    super::run_float_out_boy_aux_thread_with(threads);
+    super::run_float_out_boy_aux_thread_with(&threads);
 
     assert_eq!(firmware.thread_priority_change_count(), 1);
     assert_eq!(
@@ -624,7 +624,7 @@ fn startup_seeds_aux_backup_threshold_from_required_firmware_odometer() {
 
     super::initialize_float_out_boy_runtime_state(
         &mut state,
-        firmware.telemetry(),
+        &firmware.telemetry(),
         firmware.settings(),
         firmware.imu().orientation(),
         OdometerMeters::from_meters(42_000),
@@ -676,7 +676,7 @@ fn aux_tick_reports_backup_due_without_running_the_firmware_effect() {
     ));
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 0.0, |_| {});
+    tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
 
@@ -719,7 +719,7 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
     let mut painted = [0; 4];
 
     let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 1.0 / 30.0, |renderer| {
+    tick.run(&firmware.telemetry(), 1.0 / 30.0, |renderer| {
         paints += 1;
         painted = renderer
             .front
@@ -743,7 +743,7 @@ fn aux_tick_does_not_touch_backup_before_threshold() {
     let mut stores = 0;
 
     let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 0.0, |_| {});
+    tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_200));
     if backup_due {
@@ -764,7 +764,7 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
 
     let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 0.0, |_| {});
+    tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
     state.record_aux_backup_result(OdometerMeters::from_meters(1_201), false);

@@ -42,8 +42,54 @@ impl PackageRuntimeState for State {
 
 fn escape_state<'a>(
     context: &'a mut StatefulCallbackContext<'_, State>,
-) -> &'a mut State {
+) -> &'a State {
     context.with_state(|state| state)
+}
+```
+
+```compile_fail
+use vescpkg_rs::{
+    PackageRuntimeState, PackageStateStore, StatefulCallbackContext,
+};
+
+struct State {
+    count: u32,
+}
+
+static STATE: PackageStateStore<State> = PackageStateStore::new();
+
+impl PackageRuntimeState for State {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &STATE
+    }
+}
+
+fn escape_state_mut<'a>(
+    context: &'a mut StatefulCallbackContext<'_, State>,
+) -> &'a mut State {
+    context.with_state_mut(|state| state)
+}
+```
+
+```compile_fail
+use vescpkg_rs::{
+    PackageRuntimeState, PackageStateStore, StatefulCallbackContext,
+};
+
+struct State {
+    count: u32,
+}
+
+static STATE: PackageStateStore<State> = PackageStateStore::new();
+
+impl PackageRuntimeState for State {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &STATE
+    }
+}
+
+fn mutate_in_shared_phase(context: &mut StatefulCallbackContext<'_, State>) {
+    context.with_state(|state| state.count += 1);
 }
 ```
 
@@ -204,12 +250,13 @@ impl PackageRuntimeState for State {
     }
 }
 
+#[derive(Default)]
 struct Thread;
 
 impl FirmwareThread for Thread {
     type State = State;
 
-    fn run(mut context: ThreadContext<State>) {
+    fn run(self, context: &mut ThreadContext<State>) {
         let _ = context.with_state_mut(|_| context.with_effects(|_| ()));
     }
 }
@@ -231,12 +278,13 @@ impl PackageRuntimeState for State {
     }
 }
 
+#[derive(Default)]
 struct Thread;
 
 impl FirmwareThread for Thread {
     type State = State;
 
-    fn run(mut context: ThreadContext<State>) {
+    fn run(self, context: &mut ThreadContext<State>) {
         context.with_effects(|_| {
             let _ = context.with_state_mut(|_| ());
         });
@@ -248,7 +296,7 @@ A startup effect phase cannot be nested inside a mutable state phase:
 
 ```compile_fail
 use vescpkg_rs::{
-    PackageRuntimeState, PackageStart, PackageStateStore,
+    PackageRuntimeState, PackageStateStore, StatefulPackageStart,
 };
 
 struct State;
@@ -260,8 +308,8 @@ impl PackageRuntimeState for State {
     }
 }
 
-fn nested(start: &mut PackageStart<'_>) {
-    let _ = start.with_runtime_state::<State, _>(|_| {
+fn nested(start: &mut StatefulPackageStart<'_, State>) {
+    let _ = start.with_runtime_state_mut(|_| {
         start.with_effects(|_| ());
     });
 }
@@ -271,7 +319,7 @@ A startup mutable state phase cannot be nested inside an effect phase:
 
 ```compile_fail
 use vescpkg_rs::{
-    PackageRuntimeState, PackageStart, PackageStateStore,
+    PackageRuntimeState, PackageStateStore, StatefulPackageStart,
 };
 
 struct State;
@@ -283,9 +331,9 @@ impl PackageRuntimeState for State {
     }
 }
 
-fn nested(start: &mut PackageStart<'_>) {
+fn nested(start: &mut StatefulPackageStart<'_, State>) {
     start.with_effects(|_| {
-        let _ = start.with_runtime_state::<State, _>(|_| ());
+        let _ = start.with_runtime_state_mut(|_| ());
     });
 }
 ```
@@ -819,4 +867,243 @@ fn escape_inner<'a>(mutex: &'a FirmwareMutex<u32>) -> &'a mut u32 {
 
 ```compile_fail
 use vescpkg_rs::FirmwareMutexGuard;
+```
+
+Blocking flash/backup operations require an SDK-issued firmware-effect phase, and lifetime-bound effect handles cannot escape `with_effects`:
+
+```compile_fail
+use vescpkg_rs::{Nvm, NvmOffset};
+
+fn read_without_effects(nvm: Nvm) {
+    let mut buf = [0_u8; 4];
+    let _ = nvm.read(NvmOffset::new(0), &mut buf);
+}
+```
+
+```compile_fail
+use vescpkg_rs::FirmwareInputs;
+
+fn store_backup_without_effects(inputs: FirmwareInputs) {
+    let _ = inputs.store_backup();
+}
+```
+
+```compile_fail
+fn escape_eeprom(ctx: &mut vescpkg_rs::StatelessThreadContext) -> vescpkg_rs::Eeprom<'_> {
+    ctx.with_effects(|effects| effects.eeprom())
+}
+```
+
+```compile_fail
+fn escape_settings(ctx: &mut vescpkg_rs::StatelessThreadContext) -> vescpkg_rs::SettingsMut<'_> {
+    ctx.with_effects(|effects| effects.settings())
+}
+```
+
+```compile_fail
+fn escape_nvm(ctx: &mut vescpkg_rs::StatelessThreadContext) -> vescpkg_rs::NvmEffects<'_> {
+    ctx.with_effects(|effects| effects.nvm())
+}
+```
+
+```compile_fail
+fn escape_inputs(ctx: &mut vescpkg_rs::StatelessThreadContext) -> vescpkg_rs::InputsEffects<'_> {
+    ctx.with_effects(|effects| effects.inputs())
+}
+```
+
+`StatefulPackageStart` enforces matching runtime state types at compile time and `PackageStart` does not expose state-backed operations before installation:
+
+```compile_fail
+use vescpkg_rs::PackageStart;
+
+fn access_before_install(start: &mut PackageStart<'_>) {
+    let _ = start.with_runtime_state(|_| ());
+}
+```
+
+```compile_fail
+use vescpkg_rs::{
+    ExtensionDescriptor, PackageRuntimeState, PackageStateStore, StatefulLbmExtension,
+    StatefulPackageStart, extension_name,
+};
+
+struct StateA;
+struct StateB;
+static STATE_A: PackageStateStore<StateA> = PackageStateStore::new();
+static STATE_B: PackageStateStore<StateB> = PackageStateStore::new();
+
+impl PackageRuntimeState for StateA {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &STATE_A
+    }
+}
+impl PackageRuntimeState for StateB {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &STATE_B
+    }
+}
+
+struct ExtB;
+impl StatefulLbmExtension for ExtB {
+    type State = StateB;
+
+    fn call(_: &mut StateB, _: vescpkg_rs::LispArgs<'_>) -> vescpkg_rs::LispValue {
+        vescpkg_rs::LispValue::nil()
+    }
+}
+
+fn mismatched_extension(start: &mut StatefulPackageStart<'_, StateA>) {
+    let desc = ExtensionDescriptor::stateful::<ExtB>(extension_name!("ext-b"));
+    let _ = start.register_extensions([desc]);
+}
+```
+
+`spawn_threads` enforces the 20-thread package limit at compile time:
+
+```compile_fail
+use vescpkg_rs::{
+    StatelessFirmwareThread, StatelessThreadContext, StatefulPackageStart, ThreadSpec,
+    ThreadWorkingAreaSize, thread_name,
+};
+
+#[derive(Default)]
+struct Worker;
+impl StatelessFirmwareThread for Worker {
+    fn run(self, _ctx: &mut StatelessThreadContext) {}
+}
+
+fn too_many_threads(start: &mut StatefulPackageStart<'_, ()>) {
+    let stack = ThreadWorkingAreaSize::try_from_bytes(1024).unwrap();
+    let specs = [ThreadSpec::stateless::<Worker>(stack, thread_name!("w")); 21];
+    let _ = start.spawn_threads(specs);
+}
+
+let _: fn(&mut StatefulPackageStart<'_, ()>) = too_many_threads;
+```
+
+`Firmware` subsystem accessors return concrete `Copy` handles:
+
+```rust
+use vescpkg_rs::{
+    Firmware, FirmwareImu, FirmwareMotorOutput, FirmwareMotorTelemetry, FirmwareThreadControl,
+};
+
+fn requires_copy<T: Copy>() {}
+
+requires_copy::<Firmware>();
+requires_copy::<FirmwareImu>();
+requires_copy::<FirmwareMotorTelemetry>();
+requires_copy::<FirmwareMotorOutput>();
+requires_copy::<FirmwareThreadControl>();
+```
+
+`UartSession` is `!Sync`, and `Stm32Pad` / `Stm32F4CircularDmaPwm` are non-`Copy` / non-`Clone`:
+
+```compile_fail
+fn requires_sync<T: Sync>() {}
+requires_sync::<vescpkg_rs::UartSession>();
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::stm32::Stm32Pad>();
+```
+
+```compile_fail
+fn requires_clone<T: Clone>() {}
+requires_clone::<vescpkg_rs::stm32::Stm32Pad>();
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::stm32::Stm32F4CircularDmaPwm>();
+```
+
+```compile_fail
+fn requires_clone<T: Clone>() {}
+requires_clone::<vescpkg_rs::stm32::Stm32F4CircularDmaPwm>();
+```
+
+Digital GPIO mode typestates prevent unconfigured or mismatched reads and writes, and analog leases configure analog mode on acquisition:
+
+```compile_fail
+use vescpkg_rs::{DigitalPin, Gpio};
+
+fn read_unconfigured(gpio: &Gpio) {
+    let pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap();
+    let _ = pin.read();
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalOutputLevel, DigitalPin, Gpio};
+
+fn write_unconfigured(gpio: &Gpio) {
+    let mut pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap();
+    let _ = pin.write(DigitalOutputLevel::High);
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalOutputLevel, DigitalPin, Gpio, GpioMode};
+
+fn write_input(gpio: &Gpio) {
+    let mut pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap().into_input(GpioMode::Input).unwrap();
+    let _ = pin.write(DigitalOutputLevel::High);
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalPin, Gpio, GpioMode};
+
+fn read_output(gpio: &Gpio) {
+    let pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap().into_output(GpioMode::Output).unwrap();
+    let _ = pin.read();
+}
+```
+
+```compile_fail
+use vescpkg_rs::{AnalogPin, Gpio, GpioMode};
+
+fn reconfigure_analog(gpio: &Gpio) {
+    let pin = gpio.acquire_analog(AnalogPin::ADC1).unwrap();
+    let _ = pin.set_mode(GpioMode::Analog);
+}
+```
+
+`LispFlatValueBuilder` must be finished before `unblock_flat`, finished `LispFlatValue` rejects appends, and `LispCtx` is `!Send + !Sync` and callback-scoped:
+
+```compile_fail
+use vescpkg_rs::{LispContextId, LispFlatValueBuilder, LispProcess};
+
+fn unblock_unfinished(builder: LispFlatValueBuilder) {
+    let _ = LispProcess::unblock_flat(LispContextId::new(1), builder);
+}
+```
+
+```compile_fail
+use vescpkg_rs::LispFlatValue;
+
+fn append_finished(mut flat: LispFlatValue) {
+    let _ = flat.push_i32(1);
+}
+```
+
+```compile_fail
+fn requires_send<T: Send>() {}
+requires_send::<vescpkg_rs::LispCtx<'_>>();
+```
+
+```compile_fail
+fn requires_sync<T: Sync>() {}
+requires_sync::<vescpkg_rs::LispCtx<'_>>();
+```
+
+```compile_fail
+use vescpkg_rs::{LispArgs, LispCtx};
+
+fn escape_ctx<'a>(args: LispArgs<'a>) -> LispCtx<'a> {
+    args.ctx()
+}
 ```

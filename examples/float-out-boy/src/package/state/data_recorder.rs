@@ -21,12 +21,14 @@ const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
 const TEST_SAMPLE_CAPACITY: usize = 24;
 
-#[cfg(test)]
-type DataRecorderStorage = Option<[u8; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]>;
-#[cfg(not(test))]
 type DataRecorderStorage = Option<vescpkg_rs::FirmwareDataRecorderBuffer>;
 
 pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMPLE_SIZE>;
+
+#[cfg(test)]
+pub(super) fn test_data_recorder_buffer() -> vescpkg_rs::FirmwareDataRecorderBuffer {
+    vescpkg_rs::FirmwareDataRecorderBuffer::for_test(TEST_SAMPLE_CAPACITY * SAMPLE_SIZE)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::package) enum DataRecorderReplySnapshot {
@@ -98,13 +100,7 @@ impl DataRecorderReplySnapshot {
 }
 
 pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
-    DataRecorder::new(
-        #[cfg(test)]
-        Some([0; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]),
-        #[cfg(not(test))]
-        None,
-        DEFAULT_SAMPLE_RATE_HZ,
-    )
+    DataRecorder::new(None, DEFAULT_SAMPLE_RATE_HZ)
 }
 
 pub(super) const fn default_data_recorder_profile() -> DataRecorderProfile {
@@ -116,7 +112,6 @@ impl FloatOutBoyPackageState {
         self.data_recorder.replace_storage(None);
     }
 
-    #[cfg(not(test))]
     pub(crate) fn initialize_data_recorder(
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
@@ -249,10 +244,6 @@ impl FloatOutBoyPackageState {
         {
             return self.handle_profile_subcommand(rest);
         }
-        #[cfg(test)]
-        let reported_capacity = Some(TEST_SAMPLE_CAPACITY);
-        #[cfg(not(test))]
-        let reported_capacity = None;
         let was_recording = self
             .data_recorder
             .flags()
@@ -273,18 +264,10 @@ impl FloatOutBoyPackageState {
         match reply {
             vescpkg_rs::DataRecorderReply::None => DataRecorderReplySnapshot::None,
             vescpkg_rs::DataRecorderReply::Status => {
-                let duration = reported_capacity.map_or_else(
-                    || {
-                        self.data_recorder
-                            .records()
-                            .recording_duration_centiseconds()
-                    },
-                    |capacity| {
-                        self.data_recorder
-                            .records()
-                            .recording_duration_centiseconds_at_capacity(capacity)
-                    },
-                );
+                let duration = self
+                    .data_recorder
+                    .records()
+                    .recording_duration_centiseconds();
                 DataRecorderReplySnapshot::Status {
                     capability: u8::from(self.data_recorder.has_capability()),
                     flags: self.data_recorder.flags().bits(),

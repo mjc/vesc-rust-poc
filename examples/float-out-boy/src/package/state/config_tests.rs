@@ -186,8 +186,8 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut discard = |_bytes: &[u8]| true;
     assert!(dispatch_state.handle_packet_with_runtime(
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &mut now,
         &mut discard,
         &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 13, 0],
@@ -352,7 +352,7 @@ fn handle_config_command(
     let mut packet = vec![FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command.id()];
     packet.extend_from_slice(payload);
     state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
         &packet,
@@ -437,7 +437,8 @@ fn assert_live_only_firmware_imu_migration(firmware: &FirmwareTest, float_writes
 
 #[test]
 fn package_default_is_the_complete_source_startup_state() {
-    let source = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut source = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    source.stop_data_recorder();
 
     assert_eq!(FloatOutBoyPackageState::default(), source);
 }
@@ -448,7 +449,7 @@ fn refloat_1_2_1_config_signature_resets_to_cutoff_defaults() {
     let mut legacy = [0; FLOAT_OUT_BOY_EEPROM_LEN];
     legacy[..4].copy_from_slice(&[0x90, 0xb7, 0xa9, 0xba]);
     firmware
-        .with_effects(|effects| firmware.eeprom().write_bytes(effects, &legacy))
+        .with_effects(|effects| effects.eeprom().write_bytes(&legacy))
         .unwrap();
 
     let state =
@@ -939,7 +940,7 @@ fn config_save_failure_has_no_write_acknowledgement() {
     ));
     assert_eq!(state.tick_beeper(), None);
     assert_eq!(
-        firmware.with_effects(|effects| firmware.eeprom().read(effects, address)),
+        firmware.with_effects(|effects| effects.eeprom().read(address)),
         None
     );
     let mut log = [0; 32];
@@ -960,7 +961,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     ];
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
@@ -968,7 +969,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(2_000),
         &mut |_bytes| true,
         &packet,
@@ -1111,7 +1112,7 @@ fn successful_lock_starts_led_confirmation_like_refloat() {
     ];
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
@@ -1664,7 +1665,7 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
     let mut persisted = [0; FLOAT_OUT_BOY_EEPROM_LEN];
     assert!(
         firmware
-            .with_effects(|effects| firmware.eeprom().read_bytes(effects, &mut persisted))
+            .with_effects(|effects| effects.eeprom().read_bytes(&mut persisted))
             .is_ok()
     );
     assert_eq!(
@@ -1769,7 +1770,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     assert!(state.internal_led_refresh_pending);
 
     let mut tick = state.prepare_internal_led_tick(vescpkg_rs::TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 0.0, |_| {});
+    tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_leds.is_some());

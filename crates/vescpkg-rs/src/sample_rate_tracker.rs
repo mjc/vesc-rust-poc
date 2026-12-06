@@ -1,5 +1,7 @@
 //! Allocation-free observed sample-rate tracking.
 
+use core::num::NonZeroU32;
+
 use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
 
 const DEFAULT_TIME_CONSTANT: f32 = 1.0 / (2.0 * core::f32::consts::PI);
@@ -18,15 +20,15 @@ const fn estimator_time_constant(cutoff: Frequency) -> f32 {
     clippy::cast_precision_loss,
     reason = "whole-second settling windows fit f32 mantissa cleanly"
 )]
-fn reading_period(settle_seconds: u32) -> VescSeconds {
-    VescSeconds::from_seconds((settle_seconds as f32) * 0.5)
+fn reading_period(settle_seconds: NonZeroU32) -> VescSeconds {
+    VescSeconds::from_seconds((settle_seconds.get() as f32) * 0.5)
 }
 
 /// Policy controlling when an observed sample rate becomes the new filter rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleRateTrackingPolicy {
     cutoff: Frequency,
-    settle_seconds: u32,
+    settle_seconds: NonZeroU32,
     minimum_relative_change: Ratio,
 }
 
@@ -35,7 +37,7 @@ impl SampleRateTrackingPolicy {
     #[must_use]
     pub const fn new(
         cutoff: Frequency,
-        settle_seconds: u32,
+        settle_seconds: NonZeroU32,
         minimum_relative_change: Ratio,
     ) -> Self {
         Self {
@@ -46,6 +48,19 @@ impl SampleRateTrackingPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TrackingState {
+    Calibrating {
+        last_reading: Option<SampleRate>,
+        last_reading_ticks: TimestampTicks,
+    },
+    Idle,
+    Running {
+        last_reading: Option<SampleRate>,
+        last_reading_ticks: TimestampTicks,
+    },
+}
+
 /// Time-weighted observed sample rate with stability-gated filter updates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleRateTracker {
@@ -53,10 +68,7 @@ pub struct SampleRateTracker {
     frequency: SampleRate,
     filter_frequency: SampleRate,
     time_constant: f32,
-    last_reading: f32,
-    last_reading_ticks: TimestampTicks,
-    calibrating: bool,
-    running: bool,
+    state: TrackingState,
 }
 
 impl SampleRateTracker {
@@ -72,19 +84,26 @@ impl SampleRateTracker {
             frequency,
             filter_frequency: frequency,
             time_constant: estimator_time_constant(policy.cutoff),
-            last_reading: 0.0,
-            last_reading_ticks: now,
-            calibrating: true,
-            running: false,
+            state: TrackingState::Calibrating {
+                last_reading: None,
+                last_reading_ticks: now,
+            },
         }
     }
 
     /// Restart calibration from a known configured rate without waiting for running state.
     pub const fn recalibrate(&mut self, frequency: SampleRate, now: TimestampTicks) {
         self.frequency = frequency;
-        self.last_reading = 0.0;
-        self.last_reading_ticks = now;
-        self.calibrating = true;
+        self.state = match self.state {
+            TrackingState::Running { .. } => TrackingState::Running {
+                last_reading: None,
+                last_reading_ticks: now,
+            },
+            TrackingState::Calibrating { .. } | TrackingState::Idle => TrackingState::Calibrating {
+                last_reading: None,
+                last_reading_ticks: now,
+            },
+        };
     }
 
     /// Incorporate one observed sample period weighted by the elapsed time it covers.
@@ -114,43 +133,62 @@ impl SampleRateTracker {
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
         self.time_constant = estimator_time_constant(policy.cutoff);
-        if !self.running && running {
-            self.last_reading = 0.0;
-            self.last_reading_ticks = now;
+        match (&mut self.state, running) {
+            (TrackingState::Calibrating { .. } | TrackingState::Idle, true) => {
+                self.state = TrackingState::Running {
+                    last_reading: None,
+                    last_reading_ticks: now,
+                };
+                None
+            }
+            (TrackingState::Running { .. } | TrackingState::Idle, false) => {
+                self.state = TrackingState::Idle;
+                None
+            }
+            (
+                TrackingState::Calibrating {
+                    last_reading,
+                    last_reading_ticks,
+                },
+                false,
+            ) => {
+                match sample_stable_rate(
+                    self.frequency,
+                    &mut self.filter_frequency,
+                    last_reading,
+                    last_reading_ticks,
+                    now,
+                    policy,
+                ) {
+                    StableRateOutcome::Settling => None,
+                    StableRateOutcome::Unchanged => {
+                        self.state = TrackingState::Idle;
+                        None
+                    }
+                    StableRateOutcome::Changed(rate) => {
+                        self.state = TrackingState::Idle;
+                        Some(rate)
+                    }
+                }
+            }
+            (
+                TrackingState::Running {
+                    last_reading,
+                    last_reading_ticks,
+                },
+                true,
+            ) => match sample_stable_rate(
+                self.frequency,
+                &mut self.filter_frequency,
+                last_reading,
+                last_reading_ticks,
+                now,
+                policy,
+            ) {
+                StableRateOutcome::Changed(rate) => Some(rate),
+                StableRateOutcome::Settling | StableRateOutcome::Unchanged => None,
+            },
         }
-        self.running = running;
-
-        if !crate::timer_older(
-            now,
-            self.last_reading_ticks,
-            reading_period(policy.settle_seconds),
-        ) {
-            return None;
-        }
-        self.last_reading_ticks = now;
-
-        let frequency = self.frequency.as_hertz();
-        if !frequency.is_finite() || frequency <= 0.0 {
-            return None;
-        }
-        let stable = (frequency - self.last_reading).abs() < STABLE_TOLERANCE * frequency;
-        self.last_reading = frequency;
-        if !stable {
-            return None;
-        }
-
-        let current_filter = self.filter_frequency.as_hertz();
-        let changed = !current_filter.is_finite()
-            || current_filter <= 0.0
-            || (1.0 - frequency / current_filter).abs() > policy.minimum_relative_change.as_ratio();
-        let reconfigured = if (running || self.calibrating) && changed {
-            self.filter_frequency = self.frequency;
-            Some(self.filter_frequency)
-        } else {
-            None
-        };
-        self.calibrating = false;
-        reconfigured
     }
 
     /// Return the rate used to configure dependent filters.
@@ -172,13 +210,64 @@ impl SampleRateTracker {
     }
 }
 
+enum StableRateOutcome {
+    Settling,
+    Unchanged,
+    Changed(SampleRate),
+}
+
+fn sample_stable_rate(
+    observed: SampleRate,
+    filter_frequency: &mut SampleRate,
+    last_reading: &mut Option<SampleRate>,
+    last_reading_ticks: &mut TimestampTicks,
+    now: TimestampTicks,
+    policy: SampleRateTrackingPolicy,
+) -> StableRateOutcome {
+    if !crate::timer_older(
+        now,
+        *last_reading_ticks,
+        reading_period(policy.settle_seconds),
+    ) {
+        return StableRateOutcome::Settling;
+    }
+    *last_reading_ticks = now;
+
+    let frequency = observed.as_hertz();
+    if !frequency.is_finite() || frequency <= 0.0 {
+        return StableRateOutcome::Settling;
+    }
+    let stable = last_reading
+        .is_some_and(|prev| (frequency - prev.as_hertz()).abs() < STABLE_TOLERANCE * frequency);
+    *last_reading = Some(observed);
+    if !stable {
+        return StableRateOutcome::Settling;
+    }
+
+    let current_filter = filter_frequency.as_hertz();
+    let changed = !current_filter.is_finite()
+        || current_filter <= 0.0
+        || (1.0 - frequency / current_filter).abs() > policy.minimum_relative_change.as_ratio();
+    if changed {
+        *filter_frequency = observed;
+        StableRateOutcome::Changed(*filter_frequency)
+    } else {
+        StableRateOutcome::Unchanged
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use super::{SampleRateTracker, SampleRateTrackingPolicy};
     use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
 
-    const POLICY: SampleRateTrackingPolicy =
-        SampleRateTrackingPolicy::new(Frequency::from_hertz(1.0), 1, Ratio::from_ratio_const(0.03));
+    const POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::new(
+        Frequency::from_hertz(1.0),
+        NonZeroU32::MIN,
+        Ratio::from_ratio_const(0.03),
+    );
 
     fn tracker() -> SampleRateTracker {
         SampleRateTracker::new(
@@ -297,7 +386,7 @@ mod tests {
     fn policy_cutoff_and_settle_seconds_govern_estimator_and_adoption() {
         let slow_policy = SampleRateTrackingPolicy::new(
             Frequency::from_hertz(2.0),
-            5,
+            NonZeroU32::new(5).unwrap(),
             Ratio::from_ratio_const(0.03),
         );
         let mut tracker = SampleRateTracker::new(

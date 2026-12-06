@@ -1221,6 +1221,15 @@ pub(crate) fn current_callback_flags() -> Option<&'static CallbackFlags> {
         .then_some(&header.callback_flags)
 }
 
+#[cfg(all(not(test), target_arch = "arm"))]
+pub(crate) fn current_gpio_leases() -> Option<&'static AtomicU32> {
+    let header = current_firmware_header()?;
+    header
+        .lifecycle
+        .is_admitting()
+        .then_some(&header.gpio_leases)
+}
+
 #[cfg(all(not(test), target_arch = "arm", feature = "alloc"))]
 pub(crate) fn current_ws2812_leases() -> Option<&'static AtomicU8> {
     let header = current_firmware_header()?;
@@ -1274,6 +1283,14 @@ pub trait PackageRuntimeState: Sized + Send + 'static {
     }
 }
 
+static UNIT_PACKAGE_STATE: PackageStateStore<()> = PackageStateStore::new();
+
+impl PackageRuntimeState for () {
+    fn runtime_store() -> &'static PackageStateStore<Self> {
+        &UNIT_PACKAGE_STATE
+    }
+}
+
 enum StateIdentity<T> {
     #[cfg(not(target_arch = "arm"))]
     Installed,
@@ -1320,19 +1337,34 @@ pub struct PackageStateAccess<'a, T: Send + 'static> {
 /// One admitted callback session with scoped package-state phases.
 ///
 /// The lifecycle entry keeps package state alive for the whole callback while
-/// each [`Self::with_state`] call independently acquires and releases the state
-/// lock.
+/// each [`Self::with_state`] or [`Self::with_state_mut`] call independently
+/// acquires and releases the state lock.
+#[cfg(not(target_arch = "arm"))]
+enum PackageStateSessionInner<'a, T: Send + 'static> {
+    Installed {
+        store: &'a PackageStateStore<T>,
+        state: NonNull<T>,
+        _entry: LifecycleEntry<'a>,
+    },
+    #[cfg(any(test, feature = "test-support"))]
+    Direct(&'a mut T),
+}
+
+#[cfg(not(target_arch = "arm"))]
+pub(crate) struct PackageStateSession<'a, T: Send + 'static>(PackageStateSessionInner<'a, T>);
+
+/// One admitted callback session with scoped package-state phases.
+#[cfg(target_arch = "arm")]
 pub(crate) struct PackageStateSession<'a, T: Send + 'static> {
-    #[cfg(not(target_arch = "arm"))]
-    store: &'a PackageStateStore<T>,
-    #[cfg(not(target_arch = "arm"))]
-    state: NonNull<T>,
-    #[cfg(not(target_arch = "arm"))]
-    _entry: LifecycleEntry<'a>,
-    #[cfg(target_arch = "arm")]
     entry: FirmwareLifecycleEntry,
-    #[cfg(target_arch = "arm")]
     _marker: PhantomData<&'a T>,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+impl<'a, T: Send + 'static> PackageStateSession<'a, T> {
+    pub(crate) fn direct(state: &'a mut T) -> Self {
+        Self(PackageStateSessionInner::Direct(state))
+    }
 }
 
 impl<T: Send + 'static> PackageStateSession<'_, T> {
@@ -1343,14 +1375,46 @@ impl<T: Send + 'static> PackageStateSession<'_, T> {
 
     pub(crate) fn with_state<R>(
         &mut self,
+        operation: impl for<'state> FnOnce(&'state T) -> R,
+    ) -> R {
+        #[cfg(not(target_arch = "arm"))]
+        match &mut self.0 {
+            PackageStateSessionInner::Installed { store, state, .. } => {
+                let _borrow = store.slot.meta.lock();
+                // SAFETY: `_entry` keeps `state` live and `_borrow` serializes access.
+                operation(unsafe { state.as_ref() })
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            PackageStateSessionInner::Direct(state) => operation(&**state),
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            // SAFETY: `begin_callback` verified `self.entry.header`'s type and
+            // non-null payload, and `self.entry` keeps `payload` live for this session.
+            let payload = unsafe { self.entry.header.payload_ref_live::<T>() };
+            payload.meta.state_lock.lock_raw();
+            let _borrow = HeaderStateLockGuard {
+                header: self.entry.header,
+            };
+            // SAFETY: `self.entry` keeps `payload` live and `_borrow` serializes access.
+            operation(unsafe { &*payload.state.get() })
+        }
+    }
+
+    pub(crate) fn with_state_mut<R>(
+        &mut self,
         operation: impl for<'state> FnOnce(&'state mut T) -> R,
     ) -> R {
         #[cfg(not(target_arch = "arm"))]
-        {
-            let _borrow = self.store.slot.meta.lock();
-            let mut state = self.state;
-            // SAFETY: `_entry` keeps `state` live and `_borrow` serializes mutable access.
-            operation(unsafe { state.as_mut() })
+        match &mut self.0 {
+            PackageStateSessionInner::Installed { store, state, .. } => {
+                let _borrow = store.slot.meta.lock();
+                let mut state = *state;
+                // SAFETY: `_entry` keeps `state` live and `_borrow` serializes mutable access.
+                operation(unsafe { state.as_mut() })
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            PackageStateSessionInner::Direct(state) => operation(&mut **state),
         }
         #[cfg(target_arch = "arm")]
         {
@@ -1442,11 +1506,11 @@ impl<'a, T: Send + 'static> PackageStateAccess<'a, T> {
         {
             let entry = self.runtime.slot.lifecycle.enter()?;
             let state = self.runtime.running_state(expected)?;
-            Some(PackageStateSession {
+            Some(PackageStateSession(PackageStateSessionInner::Installed {
                 store: self.runtime,
                 state,
                 _entry: entry,
-            })
+            }))
         }
         #[cfg(target_arch = "arm")]
         {
@@ -1742,6 +1806,62 @@ impl<T: Send + 'static> PackageStateStore<T> {
             // SAFETY: `_entry` and `_borrow` keep `payload.state` live and serialized.
             f(unsafe { &*payload.state.get() })
         })
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    pub(crate) unsafe fn with_startup_state<R>(
+        &self,
+        state: NonNull<T>,
+        f: impl for<'state> FnOnce(&'state T) -> R,
+    ) -> R {
+        let _borrow = self.slot.meta.lock();
+        // SAFETY: the caller holds the startup `active = 1` lifecycle guard for `state`
+        // and `_borrow` serializes access.
+        f(unsafe { state.as_ref() })
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    pub(crate) unsafe fn with_startup_state_mut<R>(
+        &self,
+        mut state: NonNull<T>,
+        f: impl for<'state> FnOnce(&'state mut T) -> R,
+    ) -> R {
+        let _borrow = self.slot.meta.lock();
+        // SAFETY: the caller holds the startup `active = 1` lifecycle guard for `state`
+        // and `_borrow` serializes mutable access.
+        f(unsafe { state.as_mut() })
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub(crate) unsafe fn with_startup_state<R>(
+        handle: NonNull<T>,
+        f: impl for<'state> FnOnce(&'state T) -> R,
+    ) -> R {
+        // SAFETY: `handle` is the live `FirmwareRuntimeHeader` allocated by
+        // `allocate_and_install_firmware_runtime::<T>` whose startup hold keeps
+        // its payload allocated and initialized for the duration of startup.
+        let header = unsafe { handle.cast::<FirmwareRuntimeHeader>().as_ref() };
+        // SAFETY: the startup hold prevents stop from taking `payload`.
+        let payload = unsafe { header.payload_ref_live::<T>() };
+        let _borrow = payload.meta.lock();
+        // SAFETY: startup hold and `_borrow` keep `payload.state` live and serialized.
+        f(unsafe { &*payload.state.get() })
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub(crate) unsafe fn with_startup_state_mut<R>(
+        handle: NonNull<T>,
+        f: impl for<'state> FnOnce(&'state mut T) -> R,
+    ) -> R {
+        // SAFETY: `handle` is the live `FirmwareRuntimeHeader` allocated by
+        // `allocate_and_install_firmware_runtime::<T>` whose startup hold keeps
+        // its payload allocated and initialized for the duration of startup.
+        let header = unsafe { handle.cast::<FirmwareRuntimeHeader>().as_ref() };
+        // SAFETY: the startup hold prevents stop from taking `payload`.
+        let payload = unsafe { header.payload_ref_live::<T>() };
+        let _borrow = payload.meta.lock();
+        // SAFETY: startup hold and `_borrow` keep `payload.state` live and exclusive.
+        f(unsafe { &mut *payload.state.get() })
     }
 
     #[cfg(not(target_arch = "arm"))]
@@ -2580,7 +2700,7 @@ mod tests {
             .begin_callback()
             .unwrap();
 
-        callback.with_state(|state| state.value += 1);
+        callback.with_state_mut(|state| state.value += 1);
         assert_eq!(
             slot.with_expected(ExpectedState::Any, |state| state.value),
             Some(1)
@@ -2600,7 +2720,7 @@ mod tests {
                 .is_err()
         );
 
-        callback.with_state(|state| state.value += 1);
+        callback.with_state_mut(|state| state.value += 1);
         drop(callback);
 
         assert_eq!(stop_done_rx.recv().unwrap(), ());

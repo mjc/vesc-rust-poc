@@ -8,7 +8,7 @@ use vescpkg_rs::{Nvm, NvmCapacity, NvmError, NvmOffset};
 #[test]
 fn nvm_round_trips_a_checked_byte_range_and_wipes_it() {
     let firmware = FirmwareTest::new();
-    let nvm = firmware.nvm();
+    let nvm = firmware.effects().nvm();
     let offset = NvmOffset::new(12);
     let expected = [1, 2, 3, 4];
 
@@ -30,7 +30,10 @@ fn nvm_rejects_ranges_that_overflow_the_firmware_offset() {
     let mut bytes = [0; 2];
 
     assert_eq!(
-        firmware.nvm().read(NvmOffset::new(u32::MAX), &mut bytes),
+        firmware
+            .effects()
+            .nvm()
+            .read(NvmOffset::new(u32::MAX), &mut bytes),
         Err(NvmError::InvalidRange)
     );
 }
@@ -43,14 +46,17 @@ fn nvm_reports_firmware_operation_failures() {
     let mut bytes = [0; 1];
 
     assert_eq!(
-        firmware.nvm().read(offset, &mut bytes),
+        firmware.effects().nvm().read(offset, &mut bytes),
         Err(NvmError::FirmwareFailure)
     );
     assert_eq!(
-        firmware.nvm().write(offset, &bytes),
+        firmware.effects().nvm().write(offset, &bytes),
         Err(NvmError::FirmwareFailure)
     );
-    assert_eq!(firmware.nvm().wipe(), Err(NvmError::FirmwareFailure));
+    assert_eq!(
+        firmware.effects().nvm().wipe(),
+        Err(NvmError::FirmwareFailure)
+    );
 }
 
 #[test]
@@ -60,10 +66,10 @@ fn nvm_reports_when_firmware_does_not_expose_the_optional_slots() {
     let mut bytes = [0; 1];
 
     assert_eq!(
-        firmware.nvm().read(NvmOffset::new(0), &mut bytes),
+        firmware.effects().nvm().read(NvmOffset::new(0), &mut bytes),
         Err(NvmError::Unsupported)
     );
-    assert_eq!(firmware.nvm().wipe(), Err(NvmError::Unsupported));
+    assert_eq!(firmware.effects().nvm().wipe(), Err(NvmError::Unsupported));
 }
 
 #[test]
@@ -74,18 +80,19 @@ fn nvm_reports_absent_optional_slots() {
     let mut bytes = [0; 1];
 
     assert_eq!(
-        firmware.nvm().read(offset, &mut bytes),
+        firmware.effects().nvm().read(offset, &mut bytes),
         Err(NvmError::Unsupported)
     );
     assert_eq!(
-        firmware.nvm().write(offset, &bytes),
+        firmware.effects().nvm().write(offset, &bytes),
         Err(NvmError::Unsupported)
     );
-    assert_eq!(firmware.nvm().wipe(), Err(NvmError::Unsupported));
+    assert_eq!(firmware.effects().nvm().wipe(), Err(NvmError::Unsupported));
 }
 
 #[test]
 fn nvm_capacity_bounds_are_checked_before_dispatch() {
+    let firmware = FirmwareTest::new();
     let nvm = Nvm::with_capacity(NvmCapacity::new(16).unwrap());
     let mut bytes = [0; 2];
 
@@ -93,11 +100,11 @@ fn nvm_capacity_bounds_are_checked_before_dispatch() {
     assert_eq!(NvmCapacity::from_usize(16).unwrap().get(), 16);
     assert!(NvmCapacity::new(0).is_none());
     assert_eq!(
-        nvm.read(NvmOffset::new(15), &mut bytes),
+        nvm.read(firmware.effects(), NvmOffset::new(15), &mut bytes),
         Err(NvmError::OutOfBounds)
     );
     assert_eq!(
-        nvm.write(NvmOffset::new(15), &bytes),
+        nvm.write(firmware.effects(), NvmOffset::new(15), &bytes),
         Err(NvmError::OutOfBounds)
     );
 }

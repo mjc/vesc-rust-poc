@@ -1,3 +1,4 @@
+use vescpkg_rs::pin_init;
 use vescpkg_rs::prelude::Frequency;
 
 // The package schema caps loop frequency at 4 kHz; the 8 Hz source formula
@@ -10,7 +11,6 @@ const ACCELERATION_CUTOFF: Frequency = Frequency::from_hertz(8.0);
 pub(super) const MOTOR_KINEMATICS_CONFIG: vescpkg_rs::MotorKinematicsConfig =
     vescpkg_rs::MotorKinematicsConfig::new(ABS_ERPM_CUTOFF, ACCELERATION_CUTOFF);
 
-#[pin_init::pin_init]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct MotorKinematicsTracker(pub(super) vescpkg_rs::MotorKinematics<MAX_WINDOW>);
 
@@ -32,7 +32,7 @@ impl Default for MotorKinematicsTracker {
 impl MotorKinematicsTracker {
     pub(super) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
         pin_init::init_from_closure(|state| {
-            let mut state = state.init(pin_init::init_pin!(MotorKinematicsTracker(
+            let mut state = state.init(vescpkg_rs::init_in_place!(MotorKinematicsTracker(
                 vescpkg_rs::MotorKinematics::default()
             )))?;
             MOTOR_KINEMATICS_CONFIG.configure(

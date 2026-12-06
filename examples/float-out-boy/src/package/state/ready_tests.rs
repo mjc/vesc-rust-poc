@@ -67,8 +67,8 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -104,8 +104,8 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -148,8 +148,8 @@ fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -177,8 +177,8 @@ fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditio
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -214,8 +214,8 @@ fn config_persistence_in_progress_blocks_ready_engagement() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -248,8 +248,8 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -258,7 +258,7 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
 
     for expected in [6.0, -6.0, -6.0] {
         assert!(state.apply_motor_control(
-            telemetry.motor(),
+            &telemetry.motor(),
             FloatOutBoyRunState::Running,
             lifecycle,
         ));
@@ -266,7 +266,9 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
     }
     assert_eq!(telemetry.current_command_count(), 3);
 
-    assert!(state.apply_motor_control(telemetry.motor(), FloatOutBoyRunState::Running, lifecycle,));
+    assert!(
+        state.apply_motor_control(&telemetry.motor(), FloatOutBoyRunState::Running, lifecycle,)
+    );
     assert_eq!(telemetry.current_command_count(), 3);
 }
 
@@ -290,8 +292,8 @@ fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engag
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -332,8 +334,8 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -375,8 +377,8 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -414,8 +416,8 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -459,8 +461,8 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -499,8 +501,8 @@ fn ready_flywheel_footpad_abort_with_flat_pitch_blocks_same_tick_engage() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),

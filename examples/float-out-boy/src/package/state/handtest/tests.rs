@@ -52,7 +52,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     let original_config = *state.serialized_config();
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -75,7 +75,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     );
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -102,7 +102,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
         &[
@@ -114,7 +114,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(7));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
         &[
@@ -156,7 +156,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     state.replace_serialized_config_for_test(&volatile);
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -166,7 +166,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
         ],
     ));
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -233,8 +233,8 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),

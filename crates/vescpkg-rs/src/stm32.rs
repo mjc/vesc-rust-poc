@@ -65,7 +65,7 @@ mod circular_dma_pwm_tests {
 }
 
 /// A resolved STM32 GPIO port/pad pair.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Stm32Pad {
     gpio: NonNull<c_void>,
     pin: u32,
@@ -102,7 +102,7 @@ impl Stm32Pad {
 
     /// Return the resolved STM32 pad number.
     #[must_use]
-    pub const fn pin(self) -> u32 {
+    pub const fn pin(&self) -> u32 {
         self.pin
     }
 
@@ -113,7 +113,7 @@ impl Stm32Pad {
     /// `mode` must be a valid mode for the target STM32 port and the caller
     /// must uphold the ownership and electrical-safety requirements of that
     /// mode.
-    pub unsafe fn set_mode(self, mode: u32) {
+    pub unsafe fn set_mode(&mut self, mode: u32) {
         // SAFETY: the caller guarantees `self.gpio`/`self.pin` is an exclusively
         // owned live STM32 pad and `mode` is electrically valid for that port.
         unsafe { crate::ffi::set_pad_mode(self.gpio.as_ptr(), self.pin, mode) };
@@ -125,7 +125,7 @@ impl Stm32Pad {
     ///
     /// The caller must own the pad and ensure that driving it high is safe for
     /// the attached hardware.
-    pub unsafe fn set(self) {
+    pub unsafe fn set(&mut self) {
         // SAFETY: the caller guarantees exclusive pad ownership and hardware safety.
         unsafe { crate::ffi::set_pad(self.gpio.as_ptr(), self.pin) };
     }
@@ -136,7 +136,7 @@ impl Stm32Pad {
     ///
     /// The caller must own the pad and ensure that driving it low is safe for
     /// the attached hardware.
-    pub unsafe fn clear(self) {
+    pub unsafe fn clear(&mut self) {
         // SAFETY: the caller guarantees exclusive pad ownership and hardware safety.
         unsafe { crate::ffi::clear_pad(self.gpio.as_ptr(), self.pin) };
     }

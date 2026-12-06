@@ -41,7 +41,7 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
     state.update_internal_led_config(updated_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    tick.run(firmware.telemetry(), 3.0, |_| {});
+    tick.run(&firmware.telemetry(), 3.0, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_leds_operational());
@@ -102,7 +102,7 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
 
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     let mut painted_confirmation_start = None;
-    tick.run(firmware.telemetry(), 0.3, |renderer| {
+    tick.run(&firmware.telemetry(), 0.3, |renderer| {
         painted_confirmation_start = Some(renderer.confirmation_start_for_test());
     });
 
@@ -150,7 +150,7 @@ fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(1_500));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
-    tick.run(firmware.telemetry(), 0.96, |_| {});
+    tick.run(&firmware.telemetry(), 0.96, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
@@ -180,7 +180,7 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
     state.finish_internal_led_tick(tick);
 
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(9_600));
-    tick.run(firmware.telemetry(), 0.96, |_| {});
+    tick.run(&firmware.telemetry(), 0.96, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
@@ -201,7 +201,7 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
 
     firmware.set_ws2812_fail_teardown(true);
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
-    tick.run(firmware.telemetry(), 0.3, |_| {});
+    tick.run(&firmware.telemetry(), 0.3, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_led_refresh_pending);
@@ -305,7 +305,7 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
         state.internal_led_confirmation_pending,
         Some(TimestampTicks::from_ticks(6_000))
     );
-    tick.run(firmware.telemetry(), 0.6, |_| {});
+    tick.run(&firmware.telemetry(), 0.6, |_| {});
     state.finish_internal_led_tick(tick);
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(u32::MAX - 10));
@@ -337,16 +337,16 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
 
     firmware.set_ws2812_fail_teardown(true);
     let mut initial_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
-    initial_retry.run(firmware.telemetry(), 0.3, |_| {});
+    initial_retry.run(&firmware.telemetry(), 0.3, |_| {});
     state.finish_internal_led_tick(initial_retry);
 
     let mut expired_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(11_001));
-    expired_retry.run(firmware.telemetry(), 1.100_1, |_| {});
+    expired_retry.run(&firmware.telemetry(), 1.100_1, |_| {});
     state.finish_internal_led_tick(expired_retry);
     assert!(state.internal_led_confirmation_pending.is_none());
 
     let mut late_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(2_160_002_800));
-    late_retry.run(firmware.telemetry(), 216_000.28, |_| {});
+    late_retry.run(&firmware.telemetry(), 216_000.28, |_| {});
     state.finish_internal_led_tick(late_retry);
 
     let sixty_hours = TimestampTicks::from_ticks(2_160_003_000);

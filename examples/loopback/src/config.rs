@@ -51,20 +51,18 @@ impl LoopbackConfig {
         u32::from_ne_bytes([probe_0, probe_1, probe_2, probe_3])
     }
 
-    fn read_from(eeprom: CustomEeprom, effects: &FirmwareEffects) -> Option<Self> {
+    fn read_from(eeprom: Eeprom<'_>) -> Option<Self> {
         let bytes = eeprom
-            .read_image_at::<LOOPBACK_CONFIG_LEN>(
-                effects,
-                EepromWordOffset::from_index(LOOPBACK_CONFIG_EEPROM_WORD),
-            )
+            .read_image_at::<LOOPBACK_CONFIG_LEN>(EepromWordOffset::from_index(
+                LOOPBACK_CONFIG_EEPROM_WORD,
+            ))
             .ok()?;
         Self::from_serialized(&bytes)
     }
 
-    fn write_to(self, eeprom: CustomEeprom, effects: &FirmwareEffects) -> bool {
+    fn write_to(self, eeprom: Eeprom<'_>) -> bool {
         eeprom
             .write_image_at(
-                effects,
                 EepromWordOffset::from_index(LOOPBACK_CONFIG_EEPROM_WORD),
                 self.0.as_bytes(),
             )
@@ -74,13 +72,13 @@ impl LoopbackConfig {
 
 /// Read the loopback package's persisted probe value.
 pub fn read_probe(effects: &FirmwareEffects) -> Option<u32> {
-    LoopbackConfig::read_from(effects.eeprom(), effects).map(LoopbackConfig::probe)
+    LoopbackConfig::read_from(effects.eeprom()).map(LoopbackConfig::probe)
 }
 
 /// Persist one loopback package probe value explicitly.
 #[must_use]
 pub fn write_probe(effects: &FirmwareEffects, value: u32) -> bool {
-    LoopbackConfig::new(value).write_to(effects.eeprom(), effects)
+    LoopbackConfig::new(value).write_to(effects.eeprom())
 }
 
 #[cfg(all(test, feature = "test-support"))]
@@ -92,13 +90,13 @@ mod tests {
     #[test]
     fn package_config_round_trips_through_the_public_eeprom_handle() {
         let firmware = FirmwareTest::new();
-        let eeprom = firmware.eeprom();
         let effects = firmware.effects();
+        let eeprom = effects.eeprom();
 
-        assert_eq!(LoopbackConfig::read_from(eeprom, effects), None);
-        assert!(LoopbackConfig::new(0xfeed_beef).write_to(eeprom, effects));
+        assert_eq!(LoopbackConfig::read_from(eeprom), None);
+        assert!(LoopbackConfig::new(0xfeed_beef).write_to(eeprom));
         assert_eq!(
-            LoopbackConfig::read_from(eeprom, effects).map(LoopbackConfig::probe),
+            LoopbackConfig::read_from(eeprom).map(LoopbackConfig::probe),
             Some(0xfeed_beef)
         );
         assert!(write_probe(effects, 0x1234_5678));
@@ -108,22 +106,20 @@ mod tests {
     #[test]
     fn package_config_rejects_an_image_without_its_signature() {
         let firmware = FirmwareTest::new();
-        let eeprom = firmware.eeprom();
-        let effects = firmware.effects();
-        assert!(eeprom.write_image(effects, &[0; 8]).is_ok());
-        assert_eq!(LoopbackConfig::read_from(eeprom, effects), None);
+        let eeprom = firmware.effects().eeprom();
+        assert!(eeprom.write_image(&[0; 8]).is_ok());
+        assert_eq!(LoopbackConfig::read_from(eeprom), None);
     }
 
     #[test]
     fn package_config_reports_partial_eeprom_writes() {
         let firmware = FirmwareTest::new();
-        let eeprom = firmware.eeprom();
-        let effects = firmware.effects();
+        let eeprom = firmware.effects().eeprom();
         let failed = CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD + 1)
             .expect("probe word fits");
         firmware.fail_eeprom_write(failed);
 
-        assert!(!LoopbackConfig::new(7).write_to(eeprom, effects));
-        assert_eq!(LoopbackConfig::read_from(eeprom, effects), None);
+        assert!(!LoopbackConfig::new(7).write_to(eeprom));
+        assert_eq!(LoopbackConfig::read_from(eeprom), None);
     }
 }

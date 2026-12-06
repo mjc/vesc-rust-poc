@@ -108,8 +108,8 @@ impl Ssd1306Frame {
 
 /// A two-wire, exclusive display bus backed by package GPIO leases.
 pub struct DisplayBus<'a> {
-    data: DigitalGpioLease<'a>,
-    clock: DigitalGpioLease<'a>,
+    data: DigitalGpioLease<'a, Output>,
+    clock: DigitalGpioLease<'a, Output>,
 }
 
 /// Acquire the two package-owned pins used by the display probe.
@@ -122,10 +122,12 @@ pub struct DisplayBus<'a> {
 /// Returns the firmware GPIO error when either pin cannot be acquired or
 /// configured.
 pub fn open_display_bus(gpio: &Gpio) -> Result<DisplayBus<'_>, GpioError> {
-    let data = gpio.acquire_digital(DigitalPin::HW_1)?;
-    let clock = gpio.acquire_digital(DigitalPin::HW_2)?;
-    data.set_mode(GpioMode::OpenDrainPullUp)?;
-    clock.set_mode(GpioMode::OpenDrainPullUp)?;
+    let data = gpio
+        .acquire_digital(DigitalPin::HW_1)?
+        .into_output(GpioMode::OpenDrainPullUp)?;
+    let clock = gpio
+        .acquire_digital(DigitalPin::HW_2)?
+        .into_output(GpioMode::OpenDrainPullUp)?;
     Ok(DisplayBus { data, clock })
 }
 
@@ -135,7 +137,7 @@ impl DisplayBus<'_> {
     /// # Errors
     ///
     /// Returns the firmware GPIO error when either level cannot be written.
-    pub fn idle(&self) -> Result<(), GpioError> {
+    pub fn idle(&mut self) -> Result<(), GpioError> {
         self.data.write(DigitalOutputLevel::High)?;
         self.clock.write(DigitalOutputLevel::High)
     }
@@ -145,7 +147,7 @@ impl DisplayBus<'_> {
     /// # Errors
     ///
     /// Returns the firmware GPIO error when either clock level cannot be written.
-    pub fn pulse_clock(&self) -> Result<(), GpioError> {
+    pub fn pulse_clock(&mut self) -> Result<(), GpioError> {
         self.clock.write(DigitalOutputLevel::Low)?;
         self.clock.write(DigitalOutputLevel::High)
     }
@@ -182,7 +184,7 @@ mod tests {
     fn display_bus_uses_exclusive_gpio_leases() {
         let firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let gpio = firmware.gpio();
-        let bus = open_display_bus(&gpio).expect("display bus leases");
+        let mut bus = open_display_bus(&gpio).expect("display bus leases");
         bus.idle().expect("idle levels");
         bus.pulse_clock().expect("clock pulse");
         drop(bus);

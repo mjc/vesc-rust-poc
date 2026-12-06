@@ -4,6 +4,8 @@
     reason = "error variants document failures"
 )]
 
+use core::cell::Cell;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::BaudRate;
@@ -63,7 +65,7 @@ impl UartDuplexMode {
 /// setup can persist and this API cannot restore the previous VESC app.
 #[must_use = "dropping UartSession immediately releases exclusive UART ownership"]
 pub struct UartSession {
-    _private: (),
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl Uart {
@@ -90,7 +92,9 @@ impl Uart {
         // SAFETY: `uart_start` takes scalar baud and duplex parameters with no pointers.
         let started = unsafe { crate::ffi::uart_start(baud.as_u32(), mode.is_half_duplex()) };
         match started {
-            Some(true) => Ok(UartSession { _private: () }),
+            Some(true) => Ok(UartSession {
+                _not_sync: PhantomData,
+            }),
             Some(false) => {
                 UART_OWNED.store(false, Ordering::Release);
                 Err(UartError::Rejected)
@@ -105,10 +109,15 @@ impl Uart {
 
 impl UartSession {
     /// Write a bounded byte slice and return the number of bytes accepted.
-    pub fn write(&self, data: &[u8]) -> Result<usize, UartError> {
+    pub fn write(&mut self, data: &[u8]) -> Result<usize, UartError> {
         let size = u32::try_from(data.len()).map_err(|_| UartError::BufferTooLong)?;
         if data.is_empty() {
-            return Ok(0);
+            // SAFETY: `uart_write_available` probes function-table slot presence with no pointers.
+            return if unsafe { crate::ffi::uart_write_available() } {
+                Ok(0)
+            } else {
+                Err(UartError::Unavailable)
+            };
         }
         // SAFETY: `data` points to `size` readable bytes for the duration of `uart_write`.
         match unsafe { crate::ffi::uart_write(data.as_ptr(), size) } {
@@ -119,7 +128,7 @@ impl UartSession {
     }
 
     /// Read one byte, returning `None` when the UART has no byte ready.
-    pub fn read(&self) -> Result<Option<u8>, UartError> {
+    pub fn read(&mut self) -> Result<Option<u8>, UartError> {
         // SAFETY: `uart_read` takes no pointers and returns a byte or `-1`.
         match unsafe { crate::ffi::uart_read() } {
             None => Err(UartError::Unavailable),
@@ -128,6 +137,76 @@ impl UartSession {
                 .map(Some)
                 .map_err(|_| UartError::InvalidRead),
         }
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::Error for UartError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        match self {
+            Self::Unavailable => embedded_io::ErrorKind::Unsupported,
+            Self::Busy | Self::Rejected => embedded_io::ErrorKind::Other,
+            Self::BufferTooLong => embedded_io::ErrorKind::InvalidInput,
+            Self::InvalidRead => embedded_io::ErrorKind::InvalidData,
+        }
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::ErrorType for UartSession {
+    type Error = UartError;
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::Read for UartSession {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            // SAFETY: `uart_read_available` probes function-table slot presence with no pointers.
+            return if unsafe { crate::ffi::uart_read_available() } {
+                Ok(0)
+            } else {
+                Err(UartError::Unavailable)
+            };
+        }
+        let mut count = 0;
+        for slot in buf.iter_mut() {
+            loop {
+                match Self::read(self) {
+                    Ok(Some(byte)) => {
+                        *slot = byte;
+                        count += 1;
+                        break;
+                    }
+                    Ok(None) if count > 0 => return Ok(count),
+                    Ok(None) => {
+                        #[cfg(target_arch = "arm")]
+                        // SAFETY: `vesc_sleep_us` yields to ChibiOS while waiting for UART RX.
+                        unsafe {
+                            crate::ffi::vesc_sleep_us(100);
+                        }
+                        #[cfg(not(target_arch = "arm"))]
+                        core::hint::spin_loop();
+                    }
+                    Err(error) if count > 0 => {
+                        let _ = error;
+                        return Ok(count);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::Write for UartSession {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        Self::write(self, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Self::write(self, &[]).map(|_| ())
     }
 }
 

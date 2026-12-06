@@ -26,7 +26,7 @@ fn gpio_leases_are_exclusive_and_release_on_drop() {
         gpio.acquire_digital(DigitalPin::PPM),
         Err(GpioError::Busy)
     ));
-    ppm.set_mode(GpioMode::Output).expect("output mode");
+    let mut ppm = ppm.into_output(GpioMode::Output).expect("output mode");
     ppm.write(DigitalOutputLevel::High).expect("write output");
     drop(ppm);
 
@@ -41,32 +41,26 @@ fn gpio_leases_reject_wrong_mode_and_cover_analog_ownership() {
         .acquire_digital(DigitalPin::PPM)
         .expect("digital lease");
 
-    assert_eq!(
-        ppm.write(DigitalOutputLevel::Low),
+    assert!(matches!(
+        ppm.into_output(GpioMode::Input),
         Err(GpioError::WrongMode)
-    );
-    ppm.set_mode(GpioMode::InputPullUp).expect("input mode");
-    assert_eq!(ppm.read(), Ok(false));
-    assert_eq!(
-        ppm.write(DigitalOutputLevel::High),
-        Err(GpioError::WrongMode)
-    );
+    ));
+    // Failed mode transition releases the lease immediately.
+    let ppm = gpio
+        .acquire_digital(DigitalPin::PPM)
+        .expect("reacquire after failed mode transition");
+    let ppm = ppm.into_input(GpioMode::InputPullUp).expect("input mode");
+    assert!(!ppm.read());
+    let mut ppm = ppm
+        .into_output(GpioMode::Output)
+        .expect("reconfigure output");
+    ppm.write(DigitalOutputLevel::High).expect("output write");
     drop(ppm);
 
     let adc = gpio
         .acquire_analog(vescpkg_rs::AnalogPin::ADC1)
         .expect("analog lease");
-    assert_eq!(adc.read(), Err(GpioError::WrongMode));
-    assert_eq!(adc.set_mode(GpioMode::Output), Err(GpioError::WrongMode));
-    adc.set_mode(GpioMode::Analog).expect("analog mode");
-    assert_eq!(
-        adc.read()
-            .expect("analog read")
-            .expect("ADC present")
-            .voltage()
-            .as_volts(),
-        1.2
-    );
+    assert_eq!(adc.read().expect("ADC present").voltage().as_volts(), 1.2);
 }
 
 #[test]
@@ -77,9 +71,8 @@ fn analog_gpio_reports_the_firmware_absence_sentinel_as_none() {
     let adc2 = gpio
         .acquire_analog(vescpkg_rs::AnalogPin::ADC2)
         .expect("ADC2 lease");
-    adc2.set_mode(GpioMode::Analog).expect("analog mode");
 
-    assert_eq!(adc2.read(), Ok(None));
+    assert_eq!(adc2.read(), None);
 }
 
 #[test]
@@ -99,10 +92,11 @@ fn gpio_leases_cover_pull_and_open_drain_modes() {
         let pin = gpio
             .acquire_digital(DigitalPin::HW_1)
             .expect("mode test lease");
-        pin.set_mode(mode).expect("pinned mode");
         if matches!(mode, GpioMode::Input | GpioMode::InputPullDown) {
-            assert_eq!(pin.read(), Ok(false));
+            let pin = pin.into_input(mode).expect("pinned input mode");
+            assert!(!pin.read());
         } else {
+            let mut pin = pin.into_output(mode).expect("pinned output mode");
             pin.write(DigitalOutputLevel::High)
                 .expect("output mode write");
         }
@@ -120,11 +114,10 @@ fn package_stop_invalidates_retained_gpio_leases() {
         .acquire_analog(vescpkg_rs::AnalogPin::ADC1)
         .expect("retained analog lease");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let mut start = vescpkg_rs::test_support::package_start(&mut info);
-    start
+    let started = vescpkg_rs::test_support::package_start(&mut info)
         .install_runtime_state(PackageState)
         .expect("package state");
-    assert!(start.finish_start(true));
+    assert!(started.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let replacement = gpio
@@ -160,8 +153,11 @@ fn every_pinned_digital_pin_has_an_exclusive_safe_lease() {
     ];
 
     for pin in pins {
-        let lease = gpio.acquire_digital(pin).expect("pin has a lease");
-        lease.set_mode(GpioMode::Input).expect("input mode");
-        assert_eq!(lease.read(), Ok(false));
+        let lease = gpio
+            .acquire_digital(pin)
+            .expect("pin has a lease")
+            .into_input(GpioMode::Input)
+            .expect("input mode");
+        assert!(!lease.read());
     }
 }
