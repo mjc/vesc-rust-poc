@@ -3,13 +3,15 @@ use std::fmt;
 use vesc_protocol::WireCommand;
 use vesc_protocol::ble_loopback::LoopbackError;
 
-/// Target selection for BLE loopback and related diagnostics.
+/// Target selection for VESC BLE and USB serial transports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopbackTarget {
     device_name_hint: String,
     service_name_hint: String,
     address: Option<String>,
     require_explicit_match: bool,
+    serial_port: Option<String>,
+    usb_auto: bool,
 }
 
 impl LoopbackTarget {
@@ -20,6 +22,8 @@ impl LoopbackTarget {
             service_name_hint: service_name_hint.into(),
             address: None,
             require_explicit_match: false,
+            serial_port: None,
+            usb_auto: false,
         }
     }
 
@@ -30,6 +34,8 @@ impl LoopbackTarget {
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: None,
             require_explicit_match: true,
+            serial_port: None,
+            usb_auto: false,
         }
     }
 
@@ -40,6 +46,33 @@ impl LoopbackTarget {
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: Some(address.into()),
             require_explicit_match: true,
+            serial_port: None,
+            usb_auto: false,
+        }
+    }
+
+    /// Creates a target that opens the specified serial device path directly.
+    pub fn serial_port(port: impl Into<String>) -> Self {
+        Self {
+            device_name_hint: "vesc-loopback-test".to_owned(),
+            service_name_hint: "vesc-loopback-service".to_owned(),
+            address: None,
+            require_explicit_match: false,
+            serial_port: Some(port.into()),
+            usb_auto: false,
+        }
+    }
+
+    /// Creates a target that auto-detects an attached USB VESC serial port.
+    #[must_use]
+    pub fn usb() -> Self {
+        Self {
+            device_name_hint: "vesc-loopback-test".to_owned(),
+            service_name_hint: "vesc-loopback-service".to_owned(),
+            address: None,
+            require_explicit_match: false,
+            serial_port: None,
+            usb_auto: true,
         }
     }
 
@@ -65,6 +98,24 @@ impl LoopbackTarget {
     #[must_use]
     pub fn requires_explicit_match(&self) -> bool {
         self.require_explicit_match
+    }
+
+    /// Returns the explicit serial device path, if one was provided.
+    #[must_use]
+    pub fn serial_port_path(&self) -> Option<&str> {
+        self.serial_port.as_deref()
+    }
+
+    /// Returns whether USB serial auto-detection was requested.
+    #[must_use]
+    pub const fn is_usb_auto(&self) -> bool {
+        self.usb_auto
+    }
+
+    /// Returns whether this target uses USB/serial instead of BLE.
+    #[must_use]
+    pub const fn is_serial(&self) -> bool {
+        self.serial_port.is_some() || self.usb_auto
     }
 }
 

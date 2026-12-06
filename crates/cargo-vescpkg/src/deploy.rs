@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use tokio::runtime::Runtime;
 use vesc_protocol::WireCommand;
 use vesc_protocol::ble_loopback::LoopbackPacket;
 use vesc_protocol::control_loop::{
@@ -55,11 +54,13 @@ pub fn run_loopback_probe(
     transport
         .open_without_preflight(target.clone())
         .map_err(DeployError::Transport)?;
-    progress("BLE session open".to_owned());
+    progress(if target.is_serial() {
+        "USB serial session open".to_owned()
+    } else {
+        "BLE session open".to_owned()
+    });
     let result = transport
-        .with_loopback_session(|runtime, session| {
-            run_loopback_on_session(runtime, session, target, &mut progress)
-        })
+        .with_loopback_session(|session| run_loopback_on_session(session, target, &mut progress))
         .map_err(DeployError::Loopback);
     transport.close();
     result
@@ -983,37 +984,36 @@ pub fn run_control_loop_probe(
     transport
         .open_without_preflight(target.clone())
         .map_err(ControlLoopProbeError::Transport)?;
-    progress("BLE session open".to_owned());
+    progress(if target.is_serial() {
+        "USB serial session open".to_owned()
+    } else {
+        "BLE session open".to_owned()
+    });
     let result = transport.with_runtime_session(
         || {
             ControlLoopProbeError::Transport(PackageInstallError::Device(
-                "BLE transport has not been opened".to_owned(),
+                "transport has not been opened".to_owned(),
             ))
         },
-        |runtime, session| run_control_loop_on_session(runtime, session, target, &mut progress),
+        |session| run_control_loop_on_session(session, target, &mut progress),
     );
     transport.close();
     result
 }
 
 fn run_control_loop_on_session(
-    runtime: &Runtime,
     session: &mut VescSession,
     target: LoopbackTarget,
     progress: &mut impl FnMut(String),
 ) -> Result<ControlLoopProbeReport, ControlLoopProbeError> {
     progress("step fw-version-preflight: starting".to_owned());
     session
-        .confirm_fw_version(runtime)
+        .confirm_fw_version()
         .map_err(ControlLoopProbeError::Transport)?;
     progress("step fw-version-preflight: received COMM_FW_VERSION ok".to_owned());
 
     let started = Instant::now();
-    let ack = send_control_loop_packet(
-        runtime,
-        session,
-        &encode_setpoint_command(CONTROL_LOOP_SETPOINT),
-    )?;
+    let ack = send_control_loop_packet(session, &encode_setpoint_command(CONTROL_LOOP_SETPOINT))?;
     if ack.as_slice() != [1, 0] {
         return Err(ControlLoopProbeError::InvalidResponse(
             ControlLoopCommandError::UnexpectedResponse,
@@ -1027,7 +1027,7 @@ fn run_control_loop_on_session(
         if sample_index != 0 {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let response = send_control_loop_packet(runtime, session, &encode_status_command())?;
+        let response = send_control_loop_packet(session, &encode_status_command())?;
         let status =
             ControlLoopStatus::decode(&response).map_err(ControlLoopProbeError::InvalidResponse)?;
         progress(format!(
@@ -1112,14 +1112,13 @@ fn derive_control_loop_timing(
 }
 
 fn send_control_loop_packet(
-    runtime: &Runtime,
     session: &mut VescSession,
     payload: &[u8],
 ) -> Result<Vec<u8>, ControlLoopProbeError> {
     session.clear_packet_state();
     let wire = build_custom_app_data_packet(payload);
     session
-        .send_packet_bytes(runtime, &wire)
+        .send_packet_bytes(&wire)
         .map_err(ControlLoopProbeError::Transport)?;
     session
         .receive_custom_app_data(CONTROL_LOOP_RESPONSE_TIMEOUT)
@@ -1127,14 +1126,13 @@ fn send_control_loop_packet(
 }
 
 fn run_loopback_on_session(
-    runtime: &Runtime,
     session: &mut VescSession,
     target: LoopbackTarget,
     progress: &mut impl FnMut(String),
 ) -> Result<LoopbackReport, LoopbackTransportError> {
     progress("step fw-version-preflight: starting".to_owned());
     session
-        .confirm_fw_version(runtime)
+        .confirm_fw_version()
         .map_err(map_package_device_error)?;
     progress("step fw-version-preflight: received COMM_FW_VERSION ok".to_owned());
 
@@ -1171,7 +1169,7 @@ fn run_loopback_on_session(
             hex_snippet(&wire, 48)
         ));
         session
-            .send_packet_bytes(runtime, &wire)
+            .send_packet_bytes(&wire)
             .map_err(map_package_device_error)?;
 
         let response = session

@@ -73,10 +73,14 @@ struct BuildArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct DeviceArgs {
-    #[arg(long = "device")]
+    #[arg(long = "device", conflicts_with_all = ["port", "usb"])]
     device_name: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["port", "usb"])]
     address: Option<String>,
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["device_name", "address", "usb"])]
+    port: Option<String>,
+    #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
+    usb: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -236,6 +240,12 @@ impl FobTrailConfigArgs {
 
 impl DeviceArgs {
     fn into_target(self) -> loopback::LoopbackTarget {
+        if let Some(port) = self.port {
+            return loopback::LoopbackTarget::serial_port(port);
+        }
+        if self.usb {
+            return loopback::LoopbackTarget::usb();
+        }
         loopback_target(self.address, self.device_name)
     }
 }
@@ -966,11 +976,24 @@ fn run_audio_beep(command: DeviceArgs) -> ExitCode {
     }
 }
 
+fn format_target_summary(target: &loopback::LoopbackTarget) -> String {
+    if let Some(port) = target.serial_port_path() {
+        format!("port={port}")
+    } else if target.is_usb_auto() {
+        "transport=usb".to_owned()
+    } else {
+        format!(
+            "device={} service={}",
+            target.device_name_hint(),
+            target.service_name_hint()
+        )
+    }
+}
+
 fn print_loopback_report(report: &loopback::LoopbackReport) {
     println!(
-        "loopback ok on device={} service={}: {:?}",
-        report.target().device_name_hint(),
-        report.target().service_name_hint(),
+        "loopback ok on {}: {:?}",
+        format_target_summary(report.target()),
         report.commands()
     );
 }
@@ -1002,9 +1025,8 @@ fn run_control_loop_probe(command: DeviceArgs) -> ExitCode {
                 .last()
                 .map_or(0, |status| status.tick_count());
             println!(
-                "control-loop ok on device={} service={}: ticks={first}->{last} elapsed={:?} tick-period={:?}..{:?} jitter={:?}",
-                report.target().device_name_hint(),
-                report.target().service_name_hint(),
+                "control-loop ok on {}: ticks={first}->{last} elapsed={:?} tick-period={:?}..{:?} jitter={:?}",
+                format_target_summary(report.target()),
                 report.elapsed(),
                 report.timing().min_tick_period(),
                 report.timing().max_tick_period(),
@@ -1518,6 +1540,8 @@ mod tests {
             Command::Probe(DeviceArgs {
                 device_name: Some("Floatwheel PintV".to_owned()),
                 address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
+                port: None,
+                usb: false,
             })
         );
         assert_eq!(
@@ -1531,6 +1555,8 @@ mod tests {
             Command::ControlLoopProbe(DeviceArgs {
                 device_name: Some("Floatwheel PintV".to_owned()),
                 address: None,
+                port: None,
+                usb: false,
             })
         );
         assert_eq!(
@@ -1554,6 +1580,8 @@ mod tests {
                 device: DeviceArgs {
                     device_name: Some("Floatwheel PintV".to_owned()),
                     address: None,
+                    port: None,
+                    usb: false,
                 },
                 skip_qml: false,
             })
@@ -1578,6 +1606,8 @@ mod tests {
                 device: DeviceArgs {
                     device_name: None,
                     address: None,
+                    port: None,
+                    usb: false,
                 },
                 skip_qml: true,
             })
@@ -1654,6 +1684,8 @@ mod tests {
                 device: DeviceArgs {
                     device_name: None,
                     address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
+                    port: None,
+                    usb: false,
                 },
                 skip_qml: true,
             })
@@ -1671,6 +1703,8 @@ mod tests {
                 device: DeviceArgs {
                     device_name: Some("VESC BLE UART".to_owned()),
                     address: None,
+                    port: None,
+                    usb: false,
                 },
                 no_preflight: true,
             })
@@ -1700,6 +1734,8 @@ mod tests {
                 device: DeviceArgs {
                     device_name: Some("VESC BLE UART".to_owned()),
                     address: None,
+                    port: None,
+                    usb: false,
                 },
                 skip_qml: false,
             })
@@ -1724,9 +1760,104 @@ mod tests {
                 device: DeviceArgs {
                     device_name: None,
                     address: None,
+                    port: None,
+                    usb: false,
                 },
                 skip_qml: true,
             })
+        );
+    }
+
+    #[test]
+    fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
+        let Command::PackageInstall(install_port) = parse_args([
+            "cargo-vescpkg",
+            "package-install",
+            "foo.vescpkg",
+            "--port",
+            "/dev/cu.usbmodem303",
+        ])
+        .expect("package-install with --port") else {
+            panic!("expected PackageInstall");
+        };
+        assert_eq!(
+            install_port.device.into_target(),
+            super::loopback::LoopbackTarget::serial_port("/dev/cu.usbmodem303")
+        );
+
+        let Command::Deploy(deploy_usb) = parse_args([
+            "cargo-vescpkg",
+            "deploy",
+            "-p",
+            "vesc-example-loopback",
+            "--usb",
+        ])
+        .expect("deploy with --usb") else {
+            panic!("expected Deploy");
+        };
+        assert_eq!(
+            deploy_usb.device.into_target(),
+            super::loopback::LoopbackTarget::usb()
+        );
+
+        let Command::FobTrailConfig(trail_usb) =
+            parse_args(["cargo-vescpkg", "fob-trail-config", "--usb"])
+                .expect("fob-trail-config with --usb")
+        else {
+            panic!("expected FobTrailConfig");
+        };
+        assert!(trail_usb.device.usb);
+        assert!(trail_usb.device.port.is_none());
+
+        for conflicting in [
+            vec![
+                "cargo-vescpkg",
+                "loopback",
+                "--port",
+                "/dev/cu.usbmodem303",
+                "--usb",
+            ],
+            vec![
+                "cargo-vescpkg",
+                "loopback",
+                "--port",
+                "/dev/cu.usbmodem303",
+                "--device",
+                "VESC",
+            ],
+            vec![
+                "cargo-vescpkg",
+                "loopback",
+                "--port",
+                "/dev/cu.usbmodem303",
+                "--address",
+                "AA:BB",
+            ],
+            vec!["cargo-vescpkg", "loopback", "--usb", "--device", "VESC"],
+            vec!["cargo-vescpkg", "loopback", "--usb", "--address", "AA:BB"],
+        ] {
+            assert_eq!(
+                parse_args(conflicting)
+                    .expect_err("serial selectors conflict with each other and BLE selectors")
+                    .kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+        assert_eq!(
+            super::format_target_summary(&super::loopback::LoopbackTarget::serial_port(
+                "/dev/cu.usbmodem303"
+            )),
+            "port=/dev/cu.usbmodem303"
+        );
+        assert_eq!(
+            super::format_target_summary(&super::loopback::LoopbackTarget::usb()),
+            "transport=usb"
+        );
+        assert_eq!(
+            super::format_target_summary(&super::loopback::LoopbackTarget::named(
+                "Floatwheel PintV"
+            )),
+            "device=Floatwheel PintV service=vesc-loopback-service"
         );
     }
 
