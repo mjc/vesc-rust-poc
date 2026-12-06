@@ -1403,6 +1403,11 @@ onStartupTimer.start();}
 Component.onDestruction:{if(typeof confCustomLoader!==typeof undefined){print("Float Out Boy: Unhooking custom config Write button...");if(customConfigWriteButton){customConfigWriteButton.clicked.disconnect(packageConfig.configWritten);}else{print("Float Out Boy: Write button was not set.");}}}
 function writeDialogTextFile(fUrl,ext,payload,okMessage){if(!fUrl.toLowerCase().endsWith(ext)){fUrl+=ext;}
 var request=new XMLHttpRequest();request.open("PUT",fUrl,false);request.send(payload);if(request.status===0){VescIf.emitStatusMessage(okMessage,true);}else{VescIf.emitStatusMessage("Save failed: %1".arg(request.status),false);}}
+TextEdit{id:csvClipboard
+visible:false
+readOnly:true
+wrapMode:TextEdit.NoWrap}
+function copyTrailCsvToClipboard(csv,count){csvClipboard.text=csv;csvClipboard.selectAll();csvClipboard.copy();csvClipboard.text="";VescIf.emitStatusMessage("Shadow CSV copied (%1 samples)".arg(count),true);}
 Dl.FileDialog{id:jsonSaveDialog
 title:"Choose a file to save"
 nameFilters:["JSON (*.json)"]
@@ -1419,6 +1424,42 @@ property string csvData
 function show(data){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 csvData=data;open();}
 onAccepted:{writeDialogTextFile(fileUrl.toString(),".csv",csvData,"Shadow CSV saved");}}
+BaseDialog{id:csvExportDialog
+title:"Shadow Telemetry CSV"
+implicitHeight:fullHeight
+standardButtons:Dialog.Close
+property string csvData:""
+property int sampleCount:0
+function show(data,count){csvData=data;sampleCount=count;csvTextArea.text=data;open();}
+ColumnLayout{width:csvExportDialog.availableWidth
+height:csvExportDialog.availableHeight
+spacing:0.12*unit
+DText{Layout.fillWidth:true
+font.pixelSize:fontSizeSmall
+text:"%1 samples (%2 KB) — copy directly from the text box or tap Copy All".arg(csvExportDialog.sampleCount).arg((csvExportDialog.csvData.length/1024).toFixed(1))}
+RowLayout{Layout.fillWidth:true
+Button{text:"Copy All"
+Layout.fillWidth:true
+enabled:csvExportDialog.csvData.length>0
+onClicked:{csvTextArea.selectAll();csvTextArea.copy();VescIf.emitStatusMessage("Shadow CSV copied (%1 samples)".arg(csvExportDialog.sampleCount),true);}}
+Button{text:"Select All"
+Layout.fillWidth:true
+enabled:csvExportDialog.csvData.length>0
+onClicked:{csvTextArea.forceActiveFocus();csvTextArea.selectAll();}}
+Button{text:"Save File"
+visible:Qt.platform.os!=="ios"
+enabled:csvExportDialog.csvData.length>0
+onClicked:{csvSaveDialog.show(csvExportDialog.csvData);}}}
+ScrollView{Layout.fillWidth:true
+Layout.fillHeight:true
+clip:true
+TextArea{id:csvTextArea
+readOnly:true
+selectByMouse:true
+persistentSelection:true
+font.family:"Mono"
+font.pixelSize:fontSizeSmall
+wrapMode:TextEdit.NoWrap}}}}
 Dl.FileDialog{id:jsonLoadDialog
 title:"Choose a file to load"
 nameFilters:["JSON (*.json)"]
@@ -2972,19 +3013,27 @@ LText{font.pixelSize:fontSizeBig
 text:"Shadow Compare"}
 DText{font.pixelSize:fontSizeSmall
 text:state.trailShadowSampleValid?"Live (%1 ms age)".arg(state.trailTelemetryAgeMs):state.trailTelemetryValid?"Shadow inactive or stale (%1 ms)".arg(state.trailTelemetryAgeMs):"Waiting for telemetry"}
-RowLayout{width:parent.width-0.4*unit
-NText{Layout.fillWidth:true
+NText{width:parent.width-0.4*unit
 font.pixelSize:fontSizeSmall
 text:state.trailCsvRecording?"Recording CSV: %1 samples".arg(state.trailCsvSampleCount):state.trailCsvSampleCount>0?"CSV buffer: %1 samples".arg(state.trailCsvSampleCount):"CSV buffer: empty"}
+RowLayout{width:parent.width-0.4*unit
 Button{text:state.trailCsvRecording?"Stop CSV":"Record CSV"
+Layout.fillWidth:true
 enabled:state.commsState===state.comms_Initialized||state.trailCsvRecording
 onClicked:{if(state.trailCsvRecording){state.stopTrailCsvRecording();}else{state.startTrailCsvRecording();}}}
-Button{text:"Save CSV"
-enabled:state.trailCsvSampleCount>0
-onClicked:{csvSaveDialog.show(state.buildTrailCsv());}}
 Button{text:"Clear"
+Layout.fillWidth:true
 enabled:state.trailCsvSampleCount>0&&!state.trailCsvRecording
 onClicked:{state.clearTrailCsvRecording();}}}
+RowLayout{width:parent.width-0.4*unit
+Button{text:"CSV Text Box"
+Layout.fillWidth:true
+enabled:state.trailCsvSampleCount>0
+onClicked:{csvExportDialog.show(state.buildTrailCsv(),state.trailCsvSampleCount);}}
+Button{text:"Copy CSV"
+Layout.fillWidth:true
+enabled:state.trailCsvSampleCount>0
+onClicked:{copyTrailCsvToClipboard(state.buildTrailCsv(),state.trailCsvSampleCount);}}}
 RowLayout{width:parent.width-0.4*unit
 NText{Layout.fillWidth:true
 text:"Setpoint Act / Shdw:"}
