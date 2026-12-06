@@ -318,6 +318,7 @@ enum SessionLink {
         runtime: Handle,
         peripheral: Peripheral,
         rx_char: Characteristic,
+        notification_task: tokio::task::JoinHandle<()>,
     },
     Serial(SerialLink),
 }
@@ -355,8 +356,10 @@ impl VescSession {
             SessionLink::Ble {
                 runtime,
                 peripheral,
+                notification_task,
                 ..
             } => {
+                notification_task.abort();
                 runtime.block_on(async move {
                     let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
                 });
@@ -415,6 +418,7 @@ impl VescSession {
                 runtime,
                 peripheral,
                 rx_char,
+                notification_task: _,
             } => runtime.block_on(write_ble_uart_packet(peripheral, rx_char, packet)),
             SessionLink::Serial(serial) => match serial.writer.as_mut() {
                 Some(writer) => write_serial_packet(writer.as_mut(), packet, SERIAL_WRITE_TIMEOUT),
@@ -616,6 +620,7 @@ pub struct BtlePackageInstallTransport {
     runtime: Runtime,
     session: RefCell<Option<VescSession>>,
     target: RefCell<Option<LoopbackTarget>>,
+    connected_peripheral_id: RefCell<Option<PeripheralId>>,
     progress: ProgressMode,
 }
 
@@ -646,6 +651,7 @@ impl BtlePackageInstallTransport {
             runtime,
             session: RefCell::new(None),
             target: RefCell::new(None),
+            connected_peripheral_id: RefCell::new(None),
             progress: ProgressMode::resolve(show_progress, std::io::stderr().is_terminal()),
         })
     }
@@ -717,9 +723,10 @@ impl BtlePackageInstallTransport {
         target: LoopbackTarget,
     ) -> Result<(), PackageInstallError> {
         self.with_spinner("Connecting to VESC", || {
-            let session = self.open_raw_session(target)?;
+            let session = self.open_raw_session(target, None)?;
             *self.session.borrow_mut() = Some(session);
             *self.target.borrow_mut() = None;
+            *self.connected_peripheral_id.borrow_mut() = None;
             Ok(())
         })
     }
@@ -743,6 +750,7 @@ impl BtlePackageInstallTransport {
     pub fn close(&self) {
         self.close_session();
         *self.target.borrow_mut() = None;
+        *self.connected_peripheral_id.borrow_mut() = None;
     }
 
     fn close_session(&self) {
@@ -914,25 +922,51 @@ impl BtlePackageInstallTransport {
         f(session)
     }
 
-    fn open_raw_session(&self, target: LoopbackTarget) -> Result<VescSession, PackageInstallError> {
+    fn open_raw_session(
+        &self,
+        target: LoopbackTarget,
+        expected_peripheral_id: Option<PeripheralId>,
+    ) -> Result<VescSession, PackageInstallError> {
         if target.is_serial() {
             return open_serial_port_session(&target);
         }
         let runtime = self.runtime.handle().clone();
-        self.runtime
-            .block_on(async move { open_ble_session(target, runtime).await })
+        self.runtime.block_on(async move {
+            open_ble_session(target, expected_peripheral_id, runtime).await
+        })
     }
 
     fn open_session(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
-        let session = self.open_raw_session(target.clone())?;
+        self.open_session_with_expected_id(target, None)
+    }
+
+    fn open_session_with_expected_id(
+        &self,
+        target: LoopbackTarget,
+        expected_peripheral_id: Option<PeripheralId>,
+    ) -> Result<(), PackageInstallError> {
+        let session = self.open_raw_session(target.clone(), expected_peripheral_id)?;
+        let peripheral_id = match &session.link {
+            SessionLink::Ble { peripheral, .. } => Some(peripheral.id()),
+            SessionLink::Serial(_) => None,
+        };
         self.finalize_open_session(session)?;
         *self.target.borrow_mut() = Some(target);
+        *self.connected_peripheral_id.borrow_mut() = peripheral_id;
         Ok(())
     }
 
     fn finalize_open_session(&self, mut session: VescSession) -> Result<(), PackageInstallError> {
-        session.fw_info = session
-            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)?;
+        let fw_info = match session
+            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)
+        {
+            Ok(info) => info,
+            Err(error) => {
+                session.close();
+                return Err(error);
+            }
+        };
+        session.fw_info = fw_info;
         if let SessionLink::Ble { peripheral, .. } = &session.link {
             self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
         }
@@ -1077,7 +1111,8 @@ impl BtlePackageInstallTransport {
             .borrow()
             .as_ref()
             .is_some_and(|target| !target.is_serial());
-        if !has_ble_target {
+        let has_ble_identity = self.connected_peripheral_id.borrow().is_some();
+        if !has_ble_target || !has_ble_identity {
             return false;
         }
         self.session
@@ -1128,11 +1163,23 @@ impl BtlePackageInstallTransport {
                         "cannot reconnect BLE upload without an open target".to_owned(),
                     )
                 })?;
+                let expected_peripheral_id = self
+                    .transport
+                    .connected_peripheral_id
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| {
+                        PackageInstallError::Device(
+                            "cannot reconnect BLE upload without a recorded peripheral identity"
+                                .to_owned(),
+                        )
+                    })?;
                 // Close the poisoned session first so CoreBluetooth drops its old CBPeripheral
                 // and any stalled write_without_response_queue before rescanning.
                 self.transport.close_session();
                 thread::sleep(BLE_RECONNECT_SETTLE_DELAY);
-                self.transport.open_session(target)?;
+                self.transport
+                    .open_session_with_expected_id(target, Some(expected_peripheral_id))?;
                 self.progress.set_message(self.label.to_owned());
                 Ok(())
             }
@@ -1748,6 +1795,7 @@ fn open_serial_stream_session(
 
 async fn open_ble_session(
     target: LoopbackTarget,
+    expected_peripheral_id: Option<PeripheralId>,
     runtime: Handle,
 ) -> Result<VescSession, PackageInstallError> {
     let manager = Manager::new()
@@ -1766,14 +1814,17 @@ async fn open_ble_session(
         .await
         .map_err(|_| PackageInstallError::Device("failed to start BLE scan".to_owned()))?;
 
-    let peripheral = time::timeout(SCAN_TIMEOUT, find_matching_peripheral(&adapter, &target))
-        .await
+    let discovery = time::timeout(
+        SCAN_TIMEOUT,
+        find_matching_peripheral(&adapter, &target, expected_peripheral_id.as_ref()),
+    )
+    .await;
+    let _ = adapter.stop_scan().await;
+    let peripheral = discovery
         .map_err(|_| {
             PackageInstallError::Device("scan timed out while opening the BLE transport".to_owned())
         })?
         .map_err(|error| map_discovery_error(&error))?;
-
-    let _ = adapter.stop_scan().await;
 
     time::timeout(CONNECT_TIMEOUT, peripheral.connect())
         .await
@@ -1781,65 +1832,83 @@ async fn open_ble_session(
         .map_err(|_| {
             PackageInstallError::Device("failed to connect to the BLE device".to_owned())
         })?;
-    time::timeout(CONNECT_TIMEOUT, peripheral.discover_services())
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?
-        .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?;
+    let setup = async {
+        time::timeout(CONNECT_TIMEOUT, peripheral.discover_services())
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?
+            .map_err(|_| PackageInstallError::Device("missing BLE package service".to_owned()))?;
 
-    let characteristics = peripheral.characteristics();
-    let rx_char = characteristics
-        .iter()
-        .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
-        .cloned()
-        .ok_or_else(|| PackageInstallError::Device("missing BLE RX characteristic".to_owned()))?;
-    let tx_char = characteristics
-        .iter()
-        .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
-        .cloned()
-        .ok_or_else(|| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        let characteristics = peripheral.characteristics();
+        let rx_char = characteristics
+            .iter()
+            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_RX_UUID)
+            .cloned()
+            .ok_or_else(|| {
+                PackageInstallError::Device("missing BLE RX characteristic".to_owned())
+            })?;
+        let tx_char = characteristics
+            .iter()
+            .find(|characteristic| characteristic.uuid == VESC_BLE_UART_TX_UUID)
+            .cloned()
+            .ok_or_else(|| {
+                PackageInstallError::Device("missing BLE TX characteristic".to_owned())
+            })?;
 
-    let (responses_tx, responses_rx) = mpsc::channel();
-    let notification_uuid = tx_char.uuid;
-    let peripheral_id = peripheral.id();
-    let mut adapter_events = adapter.events().await.ok();
-    let mut notifications = peripheral
-        .notifications()
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        let (responses_tx, responses_rx) = mpsc::channel();
+        let notification_uuid = tx_char.uuid;
+        let peripheral_id = peripheral.id();
+        let mut adapter_events = adapter.events().await.ok();
+        let mut notifications = peripheral
+            .notifications()
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    peripheral
-        .subscribe(&tx_char)
-        .await
-        .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
+        peripheral
+            .subscribe(&tx_char)
+            .await
+            .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    refresh_ble_mtu_if_needed(&peripheral).await;
+        refresh_ble_mtu_if_needed(&peripheral).await;
 
-    tokio::spawn(async move {
-        // Keep the adapter alive while its event stream is polled (required by WinRT).
-        let _adapter = adapter;
-        loop {
-            let next_notification = notifications.next();
-            let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
-            let next_notification = pin!(next_notification);
-            let next_disconnect = pin!(next_disconnect);
-            match select(next_notification, next_disconnect).await {
-                Either::Left((Some(notification), _)) => {
-                    if notification.uuid == notification_uuid
-                        && responses_tx.send(notification.value).is_err()
-                    {
-                        break;
+        let notification_task = tokio::spawn(async move {
+            // Keep the adapter alive while its event stream is polled (required by WinRT).
+            let _adapter = adapter;
+            loop {
+                let next_notification = notifications.next();
+                let next_disconnect = wait_for_disconnect(&mut adapter_events, &peripheral_id);
+                let next_notification = pin!(next_notification);
+                let next_disconnect = pin!(next_disconnect);
+                match select(next_notification, next_disconnect).await {
+                    Either::Left((Some(notification), _)) => {
+                        if notification.uuid == notification_uuid
+                            && responses_tx.send(notification.value).is_err()
+                        {
+                            break;
+                        }
                     }
+                    Either::Left((None, _)) | Either::Right(((), _)) => break,
                 }
-                Either::Left((None, _)) | Either::Right(((), _)) => break,
             }
+        });
+
+        Ok((rx_char, responses_rx, notification_task))
+    }
+    .await;
+
+    let (rx_char, responses_rx, notification_task) = match setup {
+        Ok(parts) => parts,
+        Err(error) => {
+            let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
+            return Err(error);
         }
-    });
+    };
 
     Ok(VescSession {
         link: SessionLink::Ble {
             runtime,
             peripheral,
             rx_char,
+            notification_task,
         },
         responses: responses_rx,
         decoder: PacketDecoder::default(),
@@ -3827,11 +3896,29 @@ mod tests {
         );
         assert!(!transport.can_reconnect_after_upload_failure(&serial_err));
 
-        // Even with a BLE target remembered, explicit device-rejection errors never reconnect.
+        // Even with a BLE target remembered, explicit device-rejection errors and missing
+        // peripheral identities never reconnect.
         *transport.target.borrow_mut() = Some(crate::loopback::LoopbackTarget::named("vesc"));
         let rejection_err =
             super::PackageInstallError::Device("device rejected the package write".to_owned());
         assert!(!transport.can_reconnect_after_upload_failure(&rejection_err));
+
+        let preflight_transport =
+            super::BtlePackageInstallTransport::new().expect("create transport");
+        let (_bad_tx, bad_rx) = mpsc::channel();
+        let preflight_err = preflight_transport
+            .open_serial_stream_for_test(
+                Box::new(ChannelReader::new(bad_rx, Duration::from_millis(5))),
+                Box::new(FailingWriter {
+                    writes: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+                true,
+            )
+            .expect_err("failing preflight closes session");
+        assert!(
+            preflight_transport.session.borrow().is_none(),
+            "{preflight_err}"
+        );
         transport.close();
     }
 }
