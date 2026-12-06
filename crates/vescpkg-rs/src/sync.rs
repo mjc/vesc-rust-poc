@@ -36,10 +36,10 @@ struct RawFirmwareMutex(NonNull<c_void>);
 
 impl Drop for RawFirmwareMutex {
     fn drop(&mut self) {
-        // SAFETY: `self.0` was allocated by `vesc_mutex_create`, is no longer
-        // locked (every `with_lock` scope exits before `FirmwareMutex` can be
-        // dropped or consumed), and is freed exactly once here.
-        unsafe { crate::ffi::vesc_free(self.0.as_ptr()) };
+        // SAFETY: `self.0` was allocated by `mutex_create`, is no longer
+        // locked (every `with_lock` scope exits before `FirmwareMutex` can
+        // drop or consumed), and is freed exactly once here.
+        unsafe { crate::ffi::free(self.0.as_ptr()) };
     }
 }
 
@@ -83,9 +83,9 @@ impl<T> FirmwareMutex<T> {
     /// mutex support is unavailable or heap allocation fails.
     #[must_use]
     pub fn try_new(value: T) -> Option<Self> {
-        // SAFETY: `vesc_mutex_create` takes no pointers and allocates a fresh
+        // SAFETY: `mutex_create` takes no pointers and allocates a fresh
         // firmware mutex handle (or returns null on failure).
-        let handle = NonNull::new(unsafe { crate::ffi::vesc_mutex_create() })?;
+        let handle = NonNull::new(unsafe { crate::ffi::mutex_create() }?)?;
         Some(Self {
             data: UnsafeCell::new(value),
             locked: AtomicBool::new(false),
@@ -115,12 +115,12 @@ impl<T> FirmwareMutex<T> {
                 self.locked.store(false, Ordering::Release);
                 // SAFETY: `self.handle.0` is a live firmware mutex locked when
                 // this guard was created.
-                unsafe { crate::ffi::vesc_mutex_unlock(self.handle.0.as_ptr()) };
+                unsafe { crate::ffi::mutex_unlock(self.handle.0.as_ptr()) };
             }
         }
 
         // SAFETY: `self.handle.0` is a live firmware mutex owned by `self`.
-        unsafe { crate::ffi::vesc_mutex_lock(self.handle.0.as_ptr()) };
+        unsafe { crate::ffi::mutex_lock(self.handle.0.as_ptr()) };
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -186,15 +186,15 @@ impl FirmwareSemaphore {
     /// Create a firmware semaphore, returning `None` when unavailable or allocation fails.
     #[must_use]
     pub fn new() -> Option<Self> {
-        // SAFETY: `vesc_sem_create` takes no pointers and allocates a fresh
+        // SAFETY: `sem_create` takes no pointers and allocates a fresh
         // firmware semaphore handle (or returns null on failure).
-        NonNull::new(unsafe { crate::ffi::vesc_sem_create() }).map(|handle| Self { handle })
+        NonNull::new(unsafe { crate::ffi::sem_create() }?).map(|handle| Self { handle })
     }
 
     /// Block until the semaphore is signaled.
     pub fn wait(&self) {
         // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
-        unsafe { crate::ffi::vesc_sem_wait(self.handle.as_ptr()) };
+        unsafe { crate::ffi::sem_wait(self.handle.as_ptr()) };
     }
 
     /// Wait for at most `timeout` system ticks and report the outcome.
@@ -202,7 +202,7 @@ impl FirmwareSemaphore {
     pub fn wait_timeout(&self, timeout: SystemTicks) -> SemaphoreWaitOutcome {
         // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
         semaphore_wait_outcome(unsafe {
-            crate::ffi::vesc_sem_wait_to(self.handle.as_ptr(), timeout.as_ticks())
+            crate::ffi::sem_wait_to(self.handle.as_ptr(), timeout.as_ticks())
         })
     }
 
@@ -215,13 +215,13 @@ impl FirmwareSemaphore {
     /// Signal the semaphore.
     pub fn signal(&self) {
         // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
-        unsafe { crate::ffi::vesc_sem_signal(self.handle.as_ptr()) };
+        unsafe { crate::ffi::sem_signal(self.handle.as_ptr()) };
     }
 
     /// Reset the semaphore to its unsignaled state.
     pub fn reset(&self) {
         // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
-        unsafe { crate::ffi::vesc_sem_reset(self.handle.as_ptr()) };
+        unsafe { crate::ffi::sem_reset(self.handle.as_ptr()) };
     }
 }
 
@@ -235,8 +235,8 @@ fn semaphore_wait_outcome(signaled: bool) -> SemaphoreWaitOutcome {
 
 impl Drop for FirmwareSemaphore {
     fn drop(&mut self) {
-        // SAFETY: `self.handle` was allocated by `vesc_sem_create` and is
+        // SAFETY: `self.handle` was allocated by `sem_create` and is
         // freed exactly once here.
-        unsafe { crate::ffi::vesc_free(self.handle.as_ptr()) };
+        unsafe { crate::ffi::free(self.handle.as_ptr()) };
     }
 }

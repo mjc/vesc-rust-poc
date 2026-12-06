@@ -2159,7 +2159,7 @@ mod tests {
         let mut start = super::PackageStart::from_lib_info(&mut info);
 
         let image = start.native_image().expect("native image");
-        assert_eq!(image.rebase_addr(0x31), 0x2031);
+        assert_eq!(image.rebase_addr(0x31), Some(0x2031));
     }
 
     #[test]

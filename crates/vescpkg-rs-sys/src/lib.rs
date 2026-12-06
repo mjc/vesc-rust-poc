@@ -12,8 +12,9 @@
 #![deny(warnings, clippy::pedantic)]
 #![forbid(unused_extern_crates)]
 #![deny(unsafe_op_in_unsafe_fn)]
-// Embedded callers cannot recover from an unwind. Raw wrappers therefore use
-// inert typed values when a C function-table slot is unexpectedly absent.
+// Embedded targets cannot unwind. Optional slot wrappers return `Option<T>` or
+// `Option<()>` (`None` when absent); required slot wrappers halt on ARM or
+// trap with `expect` on host/tests if unexpectedly absent.
 #![cfg_attr(
     not(test),
     deny(
@@ -37,11 +38,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+mod classifier;
 mod image;
-#[expect(
-    dead_code,
-    reason = "generated ABI metadata includes every pinned slot"
-)]
 mod c_vesc_if {
     include!(concat!(env!("OUT_DIR"), "/c_vesc_if.rs"));
 }
@@ -51,7 +50,6 @@ mod c_vesc_if {
 // Rust normally spells types in `UpperCamelCase`. This expectation applies
 // only to generated declarations. Handwritten Rust remains fully linted.
 #[expect(
-    dead_code,
     clippy::type_complexity,
     non_camel_case_types,
     non_snake_case,
@@ -85,10 +83,7 @@ pub use vesc_if::{
     VescIfManifestEntry, VescIfPresence, VescIfSlot, VescIfSlotFamily, VescIfSlotKind,
     VescIfSlotNullability, VescIfSlotSafety, VescIfSubsystem,
 };
-pub use views::{
-    AppDataPacket, CanPayload, CommandPacket, ConfigPayload, ConfigXmlBytes, MutablePacket,
-    NvmBytes, PlotAxisName, PlotGraphName, ReplyPacket, ThreadName,
-};
+pub use views::MutablePacket;
 
 #[cfg(test)]
 mod tests;

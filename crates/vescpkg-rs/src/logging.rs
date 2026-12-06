@@ -155,11 +155,7 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
         // and `bytes` is zero-initialized with `bytes[len]` kept as `0` after
         // every write, so `self.bytes` is always NUL-terminated.
         let sent = unsafe { crate::ffi::printf_data(self.bytes.as_ptr().cast()) };
-        if sent {
-            Ok(self.len)
-        } else {
-            Err(LogError::Unsupported)
-        }
+        sent.map(|()| self.len).ok_or(LogError::Unsupported)
     }
 }
 

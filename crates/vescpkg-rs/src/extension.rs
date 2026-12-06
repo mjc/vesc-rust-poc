@@ -232,7 +232,7 @@ fn free_flat_buffer(raw: &mut LbmFlatValue) {
     if !raw.buf.is_null() {
         // SAFETY: `raw.buf` was allocated by `lbm_start_flatten`, was not
         // transferred to `LispBM`, and is freed once here.
-        unsafe { crate::ffi::vesc_free(raw.buf.cast()) };
+        unsafe { crate::ffi::free(raw.buf.cast()) };
         raw.buf = core::ptr::null_mut();
     }
 }

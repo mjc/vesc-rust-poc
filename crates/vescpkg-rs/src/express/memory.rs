@@ -4,8 +4,8 @@ use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
-use super::ExpressCallError;
 use super::ExpressRuntime;
+use vescpkg_rs_sys::express::ExpressCallError;
 
 /// Error returned while creating an Express allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub enum ExpressAllocationError {
 ///
 /// The allocation is never copied into a host allocator and is released with
 /// the matching firmware `free` slot when dropped.
+#[must_use = "dropping an Express allocation immediately releases its firmware memory"]
 #[derive(Debug)]
 pub struct ExpressAllocation<'a> {
     runtime: ExpressRuntime<'a>,
@@ -98,6 +99,7 @@ impl<'a> ExpressAllocation<'a> {
     /// Copy `bytes` into the start of this allocation and borrow the initialized prefix.
     ///
     /// Returns `None` when `bytes.len()` exceeds [`Self::len`].
+    #[must_use]
     pub fn write_slice(&mut self, bytes: &[u8]) -> Option<&mut [u8]> {
         if bytes.len() > self.len.get() {
             return None;
@@ -169,6 +171,7 @@ mod tests {
     fn allocation_rejects_zero_and_isize_overflow_before_calling_malloc() {
         let words = [EXPRESS_C_IF_VERSION];
         let interface = ExpressInterface::from_words(&words).expect("valid version");
+        // SAFETY: `interface` has a validated v1 header word.
         let runtime = unsafe { ExpressRuntime::from_interface(interface) };
 
         assert_eq!(
@@ -199,6 +202,7 @@ mod tests {
     fn allocation_initializes_through_uninit_and_write_slice_before_borrowing() {
         let words = [EXPRESS_C_IF_VERSION];
         let interface = ExpressInterface::from_words(&words).expect("valid version");
+        // SAFETY: `interface` has a validated v1 header word; free slot is absent so Drop is a no-op.
         let runtime = unsafe { ExpressRuntime::from_interface(interface) };
         let mut backing = [MaybeUninit::<u8>::uninit(); 6];
         let pointer = NonNull::new(backing.as_mut_ptr().cast::<u8>()).expect("stack pointer");
@@ -213,14 +217,17 @@ mod tests {
         assert_eq!(allocation.write_slice(&[0; 7]), None);
 
         allocation.as_uninit_slice_mut().fill(MaybeUninit::new(0));
+        // SAFETY: every byte was initialized above.
         assert_eq!(unsafe { allocation.as_slice() }, &[0; 6]);
 
         let written = allocation.write_slice(&[1, 2, 3]).expect("prefix fits");
         assert_eq!(written, &[1, 2, 3]);
         written[1] = 20;
 
+        // SAFETY: every byte was initialized above.
         let full = unsafe { allocation.as_mut_slice() };
         full[5] = 99;
+        // SAFETY: every byte remains initialized.
         assert_eq!(unsafe { allocation.as_slice() }, &[1, 20, 3, 0, 0, 99]);
 
         // `NonNull<u8>` + `NonZeroUsize` keep niche optimization intact.

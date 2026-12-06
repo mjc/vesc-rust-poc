@@ -1025,7 +1025,7 @@ impl ImuBindings for RealImuBindings {
     fn orientation(&self) -> ImuOrientation {
         let mut quaternions = [0.0; 4];
         // SAFETY: `quaternions` is a valid, aligned 4-float output buffer for this call.
-        unsafe { crate::ffi::vesc_imu_get_quaternions(quaternions.as_mut_ptr()) };
+        unsafe { crate::ffi::imu_get_quaternions(quaternions.as_mut_ptr()) };
         ImuOrientation::from_quaternion(ImuQuaternion::from_firmware_wxyz(quaternions))
     }
 

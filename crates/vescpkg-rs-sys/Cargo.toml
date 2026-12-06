@@ -17,3 +17,5 @@ syn = { version = "3", features = ["full"] }
 
 [dev-dependencies]
 clang = "2.1"
+quote = "1"
+syn = { version = "3", features = ["full"] }

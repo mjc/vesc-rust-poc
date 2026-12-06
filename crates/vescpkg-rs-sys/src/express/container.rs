@@ -278,6 +278,14 @@ impl Iterator for ExpressRelocationIter<'_> {
     }
 }
 
+impl ExactSizeIterator for ExpressRelocationIter<'_> {
+    fn len(&self) -> usize {
+        self.container.relocation_count().saturating_sub(self.next)
+    }
+}
+
+impl core::iter::FusedIterator for ExpressRelocationIter<'_> {}
+
 /// A single Express relocation entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpressRelocation(u32);
@@ -307,13 +315,11 @@ impl ExpressRelocation {
 }
 
 fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    let array: [u8; 4] = slice.try_into().ok()?;
-    Some(u32::from_be_bytes(array))
+    let (array, _) = bytes.get(offset..)?.split_first_chunk::<4>()?;
+    Some(u32::from_be_bytes(*array))
 }
 
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    let array: [u8; 4] = slice.try_into().ok()?;
-    Some(u32::from_le_bytes(array))
+    let (array, _) = bytes.get(offset..)?.split_first_chunk::<4>()?;
+    Some(u32::from_le_bytes(*array))
 }

@@ -32,7 +32,7 @@ fn is_terminal_active() -> bool {
         .is_some_and(|flags| flags.terminal_active.load(Ordering::Acquire))
 }
 
-fn resolved_callback<H: TerminalHandler>() -> unsafe extern "C" fn(i32, *const *const c_char) {
+fn resolved_callback<H: TerminalHandler>() -> unsafe extern "C" fn(i32, *mut *const c_char) {
     #[cfg(all(not(test), target_arch = "arm"))]
     {
         crate::__vescpkg_sym_image_offset!(callback::<H>);
@@ -41,7 +41,7 @@ fn resolved_callback<H: TerminalHandler>() -> unsafe extern "C" fn(i32, *const *
         // SAFETY: `resolved` is the relocated address of `callback::<H>` in this
         // loaded package image and retains its exact C ABI.
         unsafe {
-            core::mem::transmute::<usize, unsafe extern "C" fn(i32, *const *const c_char)>(resolved)
+            core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut *const c_char)>(resolved)
         }
     }
     #[cfg(not(all(not(test), target_arch = "arm")))]
@@ -152,7 +152,7 @@ impl Terminal {
                 resolved_callback::<H>(),
             )
         };
-        if !registered {
+        if registered.is_none() {
             active.store(false, Ordering::Release);
             owned.store(false, Ordering::Release);
             return Err(TerminalError::Unavailable);
@@ -177,7 +177,7 @@ impl<H: TerminalHandler> Drop for TerminalRegistration<H> {
         // instead of allowing a later registration to replace it.
         // SAFETY: `resolved_callback::<H>()` matches the function pointer
         // previously registered with firmware.
-        if unsafe { crate::ffi::terminal_unregister_callback(resolved_callback::<H>()) } {
+        if unsafe { crate::ffi::terminal_unregister_callback(resolved_callback::<H>()) }.is_some() {
             owned.store(false, Ordering::Release);
         }
     }
@@ -190,7 +190,7 @@ pub(crate) fn reset_registration() {
 }
 
 #[inline(never)]
-unsafe extern "C" fn callback<H: TerminalHandler>(arg_count: i32, argv: *const *const c_char) {
+unsafe extern "C" fn callback<H: TerminalHandler>(arg_count: i32, argv: *mut *const c_char) {
     if !is_terminal_active() {
         return;
     }
@@ -198,7 +198,7 @@ unsafe extern "C" fn callback<H: TerminalHandler>(arg_count: i32, argv: *const *
         return;
     }
     H::run(TerminalArgs {
-        argv,
+        argv: argv.cast_const(),
         index: 0,
         length: usize::try_from(arg_count).unwrap_or(0),
         _lifetime: PhantomData,
@@ -242,10 +242,10 @@ mod tests {
         CALLS.store(0, Ordering::Relaxed);
         TERMINAL_ACTIVE.store(true, Ordering::Release);
         // SAFETY: `arg_count == 0` so `callback` never dereferences the null `argv`.
-        unsafe { callback::<Handler>(0, core::ptr::null()) };
+        unsafe { callback::<Handler>(0, core::ptr::null_mut()) };
         TERMINAL_ACTIVE.store(false, Ordering::Release);
         // SAFETY: `callback` fails closed when inactive and `arg_count == 0`.
-        unsafe { callback::<Handler>(0, core::ptr::null()) };
+        unsafe { callback::<Handler>(0, core::ptr::null_mut()) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
 }

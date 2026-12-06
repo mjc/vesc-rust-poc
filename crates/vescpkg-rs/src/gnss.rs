@@ -117,8 +117,8 @@ impl Gnss {
 
     /// Copy the current firmware-owned GNSS record.
     pub fn snapshot(&self) -> Result<GnssSnapshot, GnssError> {
-        // SAFETY: `gnss_snapshot` takes no pointers and copies the firmware GNSS record by value.
-        unsafe { crate::ffi::gnss_snapshot() }
+        // SAFETY: `mc_gnss` takes no pointers and copies the firmware GNSS record by value.
+        unsafe { crate::ffi::mc_gnss() }
             .map(GnssSnapshot::from_raw)
             .ok_or(GnssError::Unavailable)
     }

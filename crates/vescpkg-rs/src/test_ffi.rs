@@ -21,9 +21,9 @@ use crate::{
 };
 use vescpkg_rs_sys::raw::{
     AttitudeInfo, CanStatusMsg, CanStatusMsg2, CanStatusMsg3, CanStatusMsg4, CanStatusMsg5,
-    CanStatusMsg6, GnssData, LbmFlatValue, PacketState, RemoteState,
+    CanStatusMsg6, EepromVar, GnssData, LbmFlatValue, PacketState, RemoteState,
 };
-use vescpkg_rs_sys::{FaultCode, HardwareType, LbmValue, VescPin, VescPinMode};
+use vescpkg_rs_sys::{CfgParam, FaultCode, HardwareType, LbmValue, VescPin, VescPinMode};
 
 const LBM_VALUE_SHIFT: u32 = 4;
 const LBM_VALUE_TAG_MASK: u32 = (1 << LBM_VALUE_SHIFT) - 1;
@@ -40,9 +40,9 @@ const fn decode_lbm_integer(value: LbmValue) -> i32 {
 }
 
 /// Host replacement for the firmware `%s` logging path.
-pub unsafe fn printf_data(message: *const c_char) -> bool {
+pub unsafe fn printf_data(message: *const c_char) -> Option<()> {
     if message.is_null() {
-        return false;
+        return None;
     }
     // SAFETY: the firmware logging contract requires a readable NUL-terminated string.
     let message = unsafe { CStr::from_ptr(message) }.to_bytes();
@@ -51,7 +51,7 @@ pub unsafe fn printf_data(message: *const c_char) -> bool {
         slot.store(*byte, Ordering::Relaxed);
     }
     LOG_LEN.store(len, Ordering::Release);
-    true
+    Some(())
 }
 
 pub unsafe fn io_set_mode(_pin: VescPin, _mode: VescPinMode) -> bool {
@@ -66,7 +66,7 @@ pub unsafe fn io_get_st_pin(pin: VescPin, gpio: *mut *mut c_void, st_pin: *mut u
         return false;
     };
     *gpio = core::ptr::addr_of!(STM32_GPIO).cast_mut().cast();
-    *st_pin = u32::try_from(pin.0).unwrap_or_default();
+    *st_pin = pin.0;
     true
 }
 
@@ -225,7 +225,7 @@ static WATT_HOURS_DISCHARGED: AtomicU32 = AtomicU32::new(0);
 static WATT_HOURS_CHARGED: AtomicU32 = AtomicU32::new(0);
 static BATTERY_LEVEL: AtomicU32 = AtomicU32::new(0);
 static BATTERY_WATT_HOURS_REMAINING: AtomicU32 = AtomicU32::new(0);
-static FIRMWARE_FAULT: AtomicI32 = AtomicI32::new(0);
+static FIRMWARE_FAULT: AtomicU32 = AtomicU32::new(0);
 static INPUT_VOLTAGE: AtomicU32 = AtomicU32::new(0);
 static PPM_INPUT: AtomicU32 = AtomicU32::new(0);
 static PPM_AGE: AtomicU32 = AtomicU32::new(0);
@@ -590,7 +590,7 @@ pub(crate) fn lock_firmware() -> FirmwareLockGuard {
     FirmwareLockGuard
 }
 
-pub unsafe fn read_eeprom_word(word: *mut u32, address: i32) -> bool {
+pub unsafe fn read_eeprom_var(word: *mut EepromVar, address: i32) -> bool {
     if EEPROM_READ_FAILURE.load(Ordering::Relaxed) == address {
         return false;
     }
@@ -605,14 +605,14 @@ pub unsafe fn read_eeprom_word(word: *mut u32, address: i32) -> bool {
     }
     // SAFETY: the fake firmware accepts either null or one writable word.
     if let Some(word) = unsafe { word.as_mut() } {
-        *word = stored.load(Ordering::Relaxed);
+        word.as_u32 = stored.load(Ordering::Relaxed);
         true
     } else {
         false
     }
 }
 
-pub unsafe fn store_eeprom_word(word: *mut u32, address: i32) -> bool {
+pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: i32) -> bool {
     let Some((stored, present)) = usize::try_from(address)
         .ok()
         .and_then(|index| EEPROM.get(index).zip(EEPROM_PRESENT.get(index)))
@@ -629,7 +629,8 @@ pub unsafe fn store_eeprom_word(word: *mut u32, address: i32) -> bool {
     let Some(word) = (unsafe { word.as_ref() }) else {
         return false;
     };
-    stored.store(*word, Ordering::Relaxed);
+    // SAFETY: host test storage writes and reads all `EepromVar` bits through `as_u32`.
+    stored.store(unsafe { word.as_u32 }, Ordering::Relaxed);
     present.store(true, Ordering::Relaxed);
     true
 }
@@ -807,7 +808,7 @@ pub unsafe fn lbm_dec_sym(_value: LbmValue) -> u32 {
     LBM_SYMBOL_ID.load(Ordering::Relaxed)
 }
 
-pub unsafe fn lbm_get_symbol_by_name(name: *mut c_char, symbol: *mut u32) -> c_int {
+pub unsafe fn lbm_get_symbol_by_name(name: *const c_char, symbol: *mut u32) -> c_int {
     if name.is_null() || symbol.is_null() {
         return 0;
     }
@@ -982,26 +983,26 @@ pub unsafe fn lbm_create_byte_array(value: *mut LbmValue, _len: u32) -> bool {
     true
 }
 
-pub unsafe fn vesc_system_time_ticks() -> u32 {
-    CLOCK_TICKS.load(Ordering::Relaxed)
+pub unsafe fn system_time_ticks() -> Option<u32> {
+    Some(CLOCK_TICKS.load(Ordering::Relaxed))
 }
 
-pub unsafe fn vesc_system_time_seconds() -> f32 {
+pub unsafe fn system_time() -> f32 {
     crate::tick_count_as_seconds(CLOCK_TICKS.load(Ordering::Relaxed), 10_000.0)
 }
 
-pub unsafe fn vesc_timestamp_age_seconds(timestamp: u32) -> f32 {
+pub unsafe fn ts_to_age_s(timestamp: u32) -> f32 {
     crate::tick_count_as_seconds(
         CLOCK_TICKS.load(Ordering::Relaxed).wrapping_sub(timestamp),
         10_000.0,
     )
 }
 
-pub unsafe fn vesc_timer_time_now() -> u32 {
+pub unsafe fn timer_time_now() -> u32 {
     TIMER_TICKS.load(Ordering::Relaxed)
 }
 
-pub unsafe fn vesc_timer_seconds_elapsed_since(timestamp: u32) -> f32 {
+pub unsafe fn timer_seconds_elapsed_since(timestamp: u32) -> f32 {
     crate::tick_count_as_seconds(
         TIMER_TICKS.load(Ordering::Relaxed).wrapping_sub(timestamp),
         1_000_000.0,
@@ -1021,48 +1022,50 @@ pub(crate) fn set_analog_voltages(adc1: f32, adc2: f32) {
     ADC2_VOLTAGE.store(adc2.to_bits(), Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_mutex_create() -> *mut c_void {
+pub unsafe fn mutex_create() -> Option<*mut c_void> {
     if MUTEX_CREATE_FAILURE.load(Ordering::Relaxed) {
-        return core::ptr::null_mut();
+        return None;
     }
-    core::ptr::addr_of!(MUTEX_TOKEN).cast::<c_void>().cast_mut()
+    Some(core::ptr::addr_of!(MUTEX_TOKEN).cast::<c_void>().cast_mut())
 }
 
-pub unsafe fn vesc_mutex_lock(_mutex: *mut c_void) {
+pub unsafe fn mutex_lock(_mutex: *mut c_void) {
     MUTEX_LOCK_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_mutex_unlock(_mutex: *mut c_void) {
+pub unsafe fn mutex_unlock(_mutex: *mut c_void) {
     MUTEX_UNLOCK_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_sem_create() -> *mut c_void {
+pub unsafe fn sem_create() -> Option<*mut c_void> {
     if SEMAPHORE_CREATE_FAILURE.load(Ordering::Relaxed) {
-        return core::ptr::null_mut();
+        return None;
     }
-    core::ptr::addr_of!(SEMAPHORE_TOKEN)
-        .cast::<c_void>()
-        .cast_mut()
+    Some(
+        core::ptr::addr_of!(SEMAPHORE_TOKEN)
+            .cast::<c_void>()
+            .cast_mut(),
+    )
 }
 
-pub unsafe fn vesc_sem_wait(_semaphore: *mut c_void) {
+pub unsafe fn sem_wait(_semaphore: *mut c_void) {
     SEMAPHORE_WAIT_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_sem_wait_to(_semaphore: *mut c_void, ticks: u32) -> bool {
+pub unsafe fn sem_wait_to(_semaphore: *mut c_void, ticks: u32) -> bool {
     SEMAPHORE_TIMED_WAIT_TICKS.store(ticks, Ordering::Relaxed);
     !SEMAPHORE_TIMEOUT_FAILURE.load(Ordering::Relaxed)
 }
 
-pub unsafe fn vesc_sem_signal(_semaphore: *mut c_void) {
+pub unsafe fn sem_signal(_semaphore: *mut c_void) {
     SEMAPHORE_SIGNAL_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_sem_reset(_semaphore: *mut c_void) {
+pub unsafe fn sem_reset(_semaphore: *mut c_void) {
     SEMAPHORE_RESET_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-pub unsafe fn vesc_free(pointer: *mut c_void) {
+pub unsafe fn free(pointer: *mut c_void) {
     if core::ptr::eq(
         pointer.cast_const(),
         core::ptr::addr_of!(FLAT_BUFFER).cast::<c_void>(),
@@ -1087,13 +1090,13 @@ pub unsafe fn can_transmit_eid(_id: u32, _data: *const u8, _len: u8) -> Option<(
     CAN_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn can_set_sid_callback(
+pub unsafe fn can_set_sid_cb(
     _callback: Option<unsafe extern "C" fn(u32, *mut u8, u8) -> bool>,
 ) -> Option<()> {
     Some(())
 }
 
-pub unsafe fn can_set_eid_callback(
+pub unsafe fn can_set_eid_cb(
     _callback: Option<unsafe extern "C" fn(u32, *mut u8, u8) -> bool>,
 ) -> Option<()> {
     Some(())
@@ -1149,30 +1152,30 @@ pub unsafe fn can_ping(_controller: u8) -> Option<(bool, HardwareType)> {
         .then_some((true, HardwareType(0)))
 }
 
-pub unsafe fn can_status_msg_id(_id: i32) -> Option<CanStatusMsg> {
+pub unsafe fn can_get_status_msg_id(_id: i32) -> Option<CanStatusMsg> {
     Some(CanStatusMsg {
         duty: f32::from_bits(CAN_STATUS_DUTY_BITS.load(Ordering::Relaxed)),
         ..CAN_STATUS
     })
 }
 
-pub unsafe fn can_status_msg_2_id(_id: i32) -> Option<CanStatusMsg2> {
+pub unsafe fn can_get_status_msg_2_id(_id: i32) -> Option<CanStatusMsg2> {
     Some(CAN_STATUS_2)
 }
 
-pub unsafe fn can_status_msg_3_id(_id: i32) -> Option<CanStatusMsg3> {
+pub unsafe fn can_get_status_msg_3_id(_id: i32) -> Option<CanStatusMsg3> {
     Some(CAN_STATUS_3)
 }
 
-pub unsafe fn can_status_msg_4_id(_id: i32) -> Option<CanStatusMsg4> {
+pub unsafe fn can_get_status_msg_4_id(_id: i32) -> Option<CanStatusMsg4> {
     Some(CAN_STATUS_4)
 }
 
-pub unsafe fn can_status_msg_5_id(_id: i32) -> Option<CanStatusMsg5> {
+pub unsafe fn can_get_status_msg_5_id(_id: i32) -> Option<CanStatusMsg5> {
     Some(CAN_STATUS_5)
 }
 
-pub unsafe fn can_status_msg_6_id(_id: i32) -> Option<CanStatusMsg6> {
+pub unsafe fn can_get_status_msg_6_id(_id: i32) -> Option<CanStatusMsg6> {
     Some(CanStatusMsg6 {
         ppm: f32::from_bits(CAN_STATUS_PPM_BITS.load(Ordering::Relaxed)),
         ..CAN_STATUS_6
@@ -1353,8 +1356,8 @@ pub(crate) fn set_battery_level_remaining(remaining: WattHoursRemaining) {
 pub(crate) fn set_firmware_fault(fault: FirmwareFault) {
     let raw = match fault {
         FirmwareFault::None => 0,
-        FirmwareFault::Active(fault) => i32::from(fault.wire_code().wire_code()),
-        FirmwareFault::Unknown => i32::MAX,
+        FirmwareFault::Active(fault) => u32::from(fault.wire_code().wire_code()),
+        FirmwareFault::Unknown => u32::MAX,
     };
     FIRMWARE_FAULT.store(raw, Ordering::Relaxed);
 }
@@ -1447,21 +1450,34 @@ pub(crate) fn set_presence(presence: vescpkg_rs_sys::VescIfPresence) {
     PRESENCE_OVERRIDE_SET.store(true, Ordering::Release);
 }
 
-const CAN_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 14] = [
+const CAN_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 27] = [
     vescpkg_rs_sys::VescIfAbi::CAN_TRANSMIT_SID,
     vescpkg_rs_sys::VescIfAbi::CAN_TRANSMIT_EID,
-    vescpkg_rs_sys::VescIfAbi::CAN_PING,
+    vescpkg_rs_sys::VescIfAbi::CAN_SEND_BUFFER,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_SID_CB,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_EID_CB,
-    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT,
-    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_REL,
+    vescpkg_rs_sys::VescIfAbi::CAN_PING,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_DUTY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_RPM,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_POS,
-    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE,
-    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
-    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_REL,
     vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_REL_OFF_DELAY,
+    vescpkg_rs_sys::VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_ID,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_2_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_2_ID,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_3_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_3_ID,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_4_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_4_ID,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_5_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_5_ID,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_6_INDEX,
+    vescpkg_rs_sys::VescIfAbi::CAN_GET_STATUS_MSG_6_ID,
 ];
 const NVM_PRESENCE_SLOTS: [vescpkg_rs_sys::VescIfSlot; 3] = [
     vescpkg_rs_sys::VescIfAbi::READ_NVM,
@@ -1884,8 +1900,8 @@ pub unsafe fn mc_get_tot_current_directional_filtered() -> f32 {
     load(&DIRECTIONAL_MOTOR_CURRENT)
 }
 
-pub unsafe fn get_cfg_float(param: i32) -> f32 {
-    match param {
+pub unsafe fn get_cfg_float(param: CfgParam) -> f32 {
+    match param.0 {
         0 => load(&MOTOR_CURRENT_MAX),
         1 => load(&MOTOR_CURRENT_MIN),
         2 => load(&INPUT_CURRENT_MAX),
@@ -1932,8 +1948,8 @@ pub unsafe fn get_cfg_float(param: i32) -> f32 {
     }
 }
 
-pub unsafe fn get_cfg_int(param: i32) -> i32 {
-    match param {
+pub unsafe fn get_cfg_int(param: CfgParam) -> i32 {
+    match param.0 {
         14 => APP_CAN_MODE.load(Ordering::Relaxed),
         15 => APP_CAN_BAUD_RATE.load(Ordering::Relaxed),
         30 => IMU_AHRS_MODE.load(Ordering::Relaxed),
@@ -1945,7 +1961,7 @@ pub unsafe fn get_cfg_int(param: i32) -> i32 {
     }
 }
 
-pub unsafe fn set_cfg_float(param: i32, value: f32) -> bool {
+pub unsafe fn set_cfg_float(param: CfgParam, value: f32) -> bool {
     CONFIG_FLOAT_WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
     let result_index = CONFIG_FLOAT_WRITE_RESULT_INDEX.fetch_add(1, Ordering::Relaxed);
     let scripted_result_count = CONFIG_FLOAT_WRITE_RESULT_COUNT.load(Ordering::Relaxed);
@@ -1960,7 +1976,7 @@ pub unsafe fn set_cfg_float(param: i32, value: f32) -> bool {
     if !write_ok {
         return false;
     }
-    match param {
+    match param.0 {
         0 => MOTOR_CURRENT_MAX.store(value.to_bits(), Ordering::Relaxed),
         1 => MOTOR_CURRENT_MIN.store(value.to_bits(), Ordering::Relaxed),
         2 => INPUT_CURRENT_MAX.store(value.to_bits(), Ordering::Relaxed),
@@ -2008,11 +2024,11 @@ pub unsafe fn set_cfg_float(param: i32, value: f32) -> bool {
     true
 }
 
-pub unsafe fn set_cfg_int(param: i32, value: i32) -> bool {
+pub unsafe fn set_cfg_int(param: CfgParam, value: i32) -> bool {
     if !CONFIG_WRITE_OK.load(Ordering::Relaxed) {
         return false;
     }
-    match param {
+    match param.0 {
         14 => APP_CAN_MODE.store(value, Ordering::Relaxed),
         15 => APP_CAN_BAUD_RATE.store(value, Ordering::Relaxed),
         30 => IMU_AHRS_MODE.store(value, Ordering::Relaxed),
@@ -2056,24 +2072,34 @@ pub unsafe fn foc_get_vq() -> Option<f32> {
     Some(4.5)
 }
 
-pub unsafe fn foc_set_openloop_current(_current: f32, _rpm: f32) -> bool {
-    FOC_OPEN_LOOP_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn foc_set_openloop_current(_current: f32, _rpm: f32) -> Option<()> {
+    FOC_OPEN_LOOP_AVAILABLE
+        .load(Ordering::Relaxed)
+        .then_some(())
 }
 
-pub unsafe fn foc_set_openloop_phase(_current: f32, _phase: f32) -> bool {
-    FOC_OPEN_LOOP_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn foc_set_openloop_phase(_current: f32, _phase: f32) -> Option<()> {
+    FOC_OPEN_LOOP_AVAILABLE
+        .load(Ordering::Relaxed)
+        .then_some(())
 }
 
-pub unsafe fn foc_set_openloop_duty(_duty: f32, _rpm: f32) -> bool {
-    FOC_OPEN_LOOP_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn foc_set_openloop_duty(_duty: f32, _rpm: f32) -> Option<()> {
+    FOC_OPEN_LOOP_AVAILABLE
+        .load(Ordering::Relaxed)
+        .then_some(())
 }
 
-pub unsafe fn foc_set_openloop_duty_phase(_duty: f32, _phase: f32) -> bool {
-    FOC_OPEN_LOOP_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn foc_set_openloop_duty_phase(_duty: f32, _phase: f32) -> Option<()> {
+    FOC_OPEN_LOOP_AVAILABLE
+        .load(Ordering::Relaxed)
+        .then_some(())
 }
 
-pub unsafe fn foc_set_fw_override(_current: f32) -> bool {
-    FOC_FW_OVERRIDE_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn foc_set_fw_override(_current: f32) -> Option<()> {
+    FOC_FW_OVERRIDE_AVAILABLE
+        .load(Ordering::Relaxed)
+        .then_some(())
 }
 
 pub unsafe fn foc_beep(_frequency: f32, _duration: f32, _voltage: f32) -> Option<bool> {
@@ -2092,14 +2118,14 @@ pub unsafe fn foc_play_tone(channel: c_int, frequency: f32, voltage: f32) -> Opt
     }
 }
 
-pub unsafe fn foc_stop_audio(reset: bool) -> bool {
+pub unsafe fn foc_stop_audio(reset: bool) -> Option<()> {
     if !FOC_AUDIO_STOP_AVAILABLE.load(Ordering::Relaxed) {
-        return false;
+        return None;
     }
     if reset {
         FOC_AUDIO_TABLE_INSTALLED.store(false, Ordering::Relaxed);
     }
-    FOC_AUDIO_AVAILABLE.load(Ordering::Relaxed)
+    FOC_AUDIO_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn foc_stop_audio_available() -> bool {
@@ -2161,23 +2187,27 @@ pub unsafe fn packet_init(
     _send: unsafe extern "C" fn(*mut u8, u32),
     _process: unsafe extern "C" fn(*mut u8, u32),
     _state: *mut PacketState,
-) -> bool {
-    PACKET_AVAILABLE.load(Ordering::Relaxed)
+) -> Option<()> {
+    PACKET_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn packet_reset(_state: *mut PacketState) -> bool {
-    PACKET_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn packet_reset(_state: *mut PacketState) -> Option<()> {
+    PACKET_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn packet_process_byte(_byte: u8, _state: *mut PacketState) -> bool {
-    PACKET_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn packet_process_byte(_byte: u8, _state: *mut PacketState) -> Option<()> {
+    PACKET_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn packet_send_packet(_data: *mut u8, _len: u32, _state: *mut PacketState) -> bool {
-    PACKET_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn packet_send_packet(
+    _data: *mut u8,
+    _len: u32,
+    _state: *mut PacketState,
+) -> Option<()> {
+    PACKET_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn gnss_snapshot() -> Option<GnssData> {
+pub unsafe fn mc_gnss() -> Option<GnssData> {
     GNSS_AVAILABLE.load(Ordering::Relaxed).then_some(GnssData {
         lat: 40.0,
         lon: -105.0,
@@ -2196,51 +2226,53 @@ pub unsafe fn commands_process_packet(
     _data: *mut u8,
     _len: u32,
     _reply: unsafe extern "C" fn(*mut u8, u32),
-) -> bool {
-    COMMANDS_AVAILABLE.load(Ordering::Relaxed)
+) -> Option<()> {
+    COMMANDS_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn commands_unregister_reply_func(_reply: unsafe extern "C" fn(*mut u8, u32)) -> bool {
-    true
+pub unsafe fn commands_unregister_reply_func(
+    _reply: unsafe extern "C" fn(*mut u8, u32),
+) -> Option<()> {
+    Some(())
 }
 
-pub unsafe fn plot_init(_title: *const c_char, _channel: *const c_char) -> bool {
-    PLOT_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn plot_init(_title: *const c_char, _channel: *const c_char) -> Option<()> {
+    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn plot_add_graph(_name: *const c_char) -> bool {
-    PLOT_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn plot_add_graph(_name: *const c_char) -> Option<()> {
+    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn plot_set_graph(_index: i32) -> bool {
-    PLOT_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn plot_set_graph(_index: i32) -> Option<()> {
+    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn plot_send_points(_x: f32, _y: f32) -> bool {
-    PLOT_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn plot_send_points(_x: f32, _y: f32) -> Option<()> {
+    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn terminal_register_command_callback(
     _command: *const c_char,
     _help: *const c_char,
     _arg_names: *const c_char,
-    _callback: unsafe extern "C" fn(i32, *const *const c_char),
-) -> bool {
-    TERMINAL_AVAILABLE.load(Ordering::Relaxed)
+    _callback: unsafe extern "C" fn(i32, *mut *const c_char),
+) -> Option<()> {
+    TERMINAL_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn terminal_unregister_callback(
-    _callback: unsafe extern "C" fn(i32, *const *const c_char),
-) -> bool {
-    TERMINAL_AVAILABLE.load(Ordering::Relaxed)
+    _callback: unsafe extern "C" fn(i32, *mut *const c_char),
+) -> Option<()> {
+    TERMINAL_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn encoder_set_custom_callbacks(
     _read: unsafe extern "C" fn() -> f32,
     _fault: unsafe extern "C" fn() -> bool,
     _info: unsafe extern "C" fn() -> *mut c_char,
-) -> bool {
-    ENCODER_AVAILABLE.load(Ordering::Relaxed)
+) -> Option<()> {
+    ENCODER_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn mc_get_distance_abs() -> f32 {
@@ -2340,8 +2372,8 @@ pub unsafe fn mc_fault_to_string(fault: FaultCode) -> *const c_char {
     }
 }
 
-pub unsafe fn mc_set_pwm_callback(_callback: Option<unsafe extern "C" fn()>) -> bool {
-    PWM_AVAILABLE.load(Ordering::Relaxed)
+pub unsafe fn mc_set_pwm_callback(_callback: Option<unsafe extern "C" fn()>) -> Option<()> {
+    PWM_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
 pub unsafe fn mc_get_input_voltage_filtered() -> f32 {
@@ -2358,7 +2390,7 @@ pub unsafe fn get_ppm_age() -> Option<f32> {
         .then(|| load(&PPM_AGE))
 }
 
-pub unsafe fn remote_state() -> Option<RemoteState> {
+pub unsafe fn get_remote_state() -> Option<RemoteState> {
     REMOTE_SUPPORTED
         .load(Ordering::Relaxed)
         .then(|| RemoteState {
@@ -2474,7 +2506,7 @@ pub unsafe fn imu_get_gyro_derotated(values: *mut f32) {
     }
 }
 
-pub unsafe fn vesc_imu_get_quaternions(values: *mut f32) {
+pub unsafe fn imu_get_quaternions(values: *mut f32) {
     // SAFETY: the fake firmware callback contract provides four writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 4]>().as_mut() } {
         values
@@ -2574,7 +2606,7 @@ pub unsafe fn ahrs_get_yaw(attitude: *const AttitudeInfo) -> f32 {
     unsafe { attitude.as_ref() }.map_or(0.0, |attitude| attitude.q3)
 }
 
-pub unsafe fn vesc_spawn(
+pub unsafe fn spawn(
     _entry: unsafe extern "C" fn(*mut c_void),
     stack_bytes: usize,
     _name: *const c_char,
@@ -2592,32 +2624,31 @@ pub unsafe fn vesc_spawn(
     core::ptr::with_exposed_provenance_mut(result.load(Ordering::Relaxed))
 }
 
-pub unsafe fn vesc_request_terminate(thread: *mut c_void) {
+pub unsafe fn request_terminate(thread: *mut c_void) {
     let call = THREAD_TERMINATE_COUNT.fetch_add(1, Ordering::Relaxed);
     if let Some(slot) = THREAD_TERMINATED.get(call.min(1)) {
         slot.store(thread.addr(), Ordering::Relaxed);
     }
 }
 
-pub unsafe fn vesc_should_terminate() -> bool {
+pub unsafe fn should_terminate() -> bool {
     THREAD_TERMINATE_CHECKS
         .fetch_add(1, Ordering::Relaxed)
         .saturating_add(1)
         >= THREAD_TERMINATE_AFTER.load(Ordering::Relaxed)
 }
 
-pub unsafe fn vesc_sleep_us(micros: u32) {
+pub unsafe fn sleep_us(micros: u32) {
     let call = THREAD_SLEEP_COUNT.fetch_add(1, Ordering::Relaxed);
     if let Some(slot) = THREAD_SLEEP_MICROS.get(call.min(1)) {
         slot.store(micros, Ordering::Relaxed);
     }
 }
 
-pub unsafe fn vesc_thread_set_priority(priority: i32) -> bool {
+pub unsafe fn thread_set_priority(priority: i32) -> Option<()> {
     let call = THREAD_PRIORITY_COUNT.fetch_add(1, Ordering::Relaxed);
-    THREAD_PRIORITIES.get(call.min(1)).is_some_and(|slot| {
+    THREAD_PRIORITIES.get(call.min(1)).map(|slot| {
         slot.store(priority, Ordering::Relaxed);
-        true
     })
 }
 
@@ -2628,11 +2659,9 @@ pub unsafe fn lbm_add_extension(
     true
 }
 
-pub unsafe fn vesc_set_app_data_handler(_handler: vescpkg_rs_sys::AppDataHandler) -> bool {
+pub unsafe fn set_app_data_handler(_handler: Option<vescpkg_rs_sys::AppDataHandler>) -> bool {
     true
 }
-
-pub unsafe fn vesc_clear_app_data_handler() {}
 
 pub unsafe fn conf_custom_add_config(
     _get_cfg: vescpkg_rs_sys::raw::CustomConfigGet,
@@ -2643,12 +2672,8 @@ pub unsafe fn conf_custom_add_config(
 
 pub unsafe fn conf_custom_clear_configs() {}
 
-pub unsafe fn vesc_set_imu_read_callback(_handler: vescpkg_rs_sys::raw::ImuReadCallback) {}
-
-pub unsafe fn vesc_clear_imu_read_callback() {}
-
-pub unsafe fn vesc_get_arg(_prog_addr: u32) -> *mut *mut c_void {
+pub unsafe fn get_arg(_prog_addr: u32) -> *mut *mut c_void {
     core::ptr::null_mut()
 }
 
-pub unsafe fn vesc_send_app_data(_data: *const u8, _len: u32) {}
+pub unsafe fn send_app_data(_data: *mut u8, _len: u32) {}

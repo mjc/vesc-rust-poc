@@ -122,7 +122,7 @@ fn release_pwm_callback(lease: &RegisteredLease) {
     active.store(false, Ordering::Release);
     // Retain ownership if the callback cannot be cleared from firmware.
     // SAFETY: passing `None` clears the firmware's PWM callback slot.
-    if unsafe { crate::ffi::mc_set_pwm_callback(None) } {
+    if unsafe { crate::ffi::mc_set_pwm_callback(None) }.is_some() {
         registered.store(false, Ordering::Release);
     }
 }
@@ -144,7 +144,7 @@ fn register_impl(callback: PwmCallback) -> Result<RegisteredLease, PwmCallbackEr
     active.store(true, Ordering::Release);
     // SAFETY: `callback` obeys VESC's PWM callback C ABI and remains valid until
     // the returned lease clears it on drop.
-    if unsafe { crate::ffi::mc_set_pwm_callback(Some(callback)) } {
+    if unsafe { crate::ffi::mc_set_pwm_callback(Some(callback)) }.is_some() {
         return Ok(RegisteredLease {
             #[cfg(target_arch = "arm")]
             flags,

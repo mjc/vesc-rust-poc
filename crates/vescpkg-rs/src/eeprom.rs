@@ -291,11 +291,12 @@ impl CustomEeprom {
         _effects: &crate::FirmwareEffects,
         address: CustomEepromAddress,
     ) -> Option<EepromWord> {
-        let mut word = 0_u32;
-        // SAFETY: `&raw mut word` points to a valid, aligned writable `u32` for
+        let mut raw = crate::ffi::EepromVar { as_u32: 0 };
+        // SAFETY: `&raw mut raw` points to a valid, aligned writable `EepromVar` for
         // the duration of the firmware EEPROM read call.
-        unsafe { crate::ffi::read_eeprom_word(&raw mut word, address.get()) }
-            .then(|| EepromWord::from_u32(word))
+        unsafe { crate::ffi::read_eeprom_var(&raw mut raw, address.get()) }
+            // SAFETY: `read_eeprom_var` initialized the `as_u32` variant on success.
+            .then(|| EepromWord::from_u32(unsafe { raw.as_u32 }))
     }
 
     /// Read one word at a typed word offset.
@@ -318,10 +319,12 @@ impl CustomEeprom {
         address: CustomEepromAddress,
         word: EepromWord,
     ) -> Result<(), EepromError> {
-        let mut word = word.to_u32();
-        // SAFETY: `&raw mut word` points to a valid, aligned `u32` for the
+        let mut raw = crate::ffi::EepromVar {
+            as_u32: word.to_u32(),
+        };
+        // SAFETY: `&raw mut raw` points to a valid, aligned `EepromVar` for the
         // duration of the firmware EEPROM write call.
-        unsafe { crate::ffi::store_eeprom_word(&raw mut word, address.get()) }
+        unsafe { crate::ffi::store_eeprom_var(&raw mut raw, address.get()) }
             .then_some(())
             .ok_or(EepromError::FirmwareRejected)
     }

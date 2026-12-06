@@ -2,17 +2,17 @@
 
 use core::ffi::c_char;
 
-use super::functions::{
-    AddExtension, AddSymbolConst, CreateByteArray, GetSymbolByName, LbmBlockCtxFromExtension,
-    LbmCar, LbmCdr, LbmCons, LbmContinueEval, LbmDecAsFloat, LbmDecAsI32, LbmDecAsU32, LbmDecChar,
-    LbmDecStr, LbmDecSym, LbmEncChar, LbmEncFloat, LbmEncI, LbmEncI32, LbmEncSym, LbmEncU,
-    LbmEncU32, LbmEvalIsPaused, LbmGetCurrentCid, LbmIsByteArray, LbmIsChar, LbmIsCons,
-    LbmIsNumber, LbmIsSymbol, LbmIsSymbolNil, LbmIsSymbolTrue, LbmListDestructiveReverse,
-    LbmPauseEvalWithGc, LbmSendMessage, LbmUnblockCtxUnboxed, SetErrorReason,
-};
 use super::{
-    ExpressCallError, ExpressFlatValue, ExpressFlatValueError, ExpressInterface,
-    ExpressLispMessageError, ExpressSlot,
+    ExpressFlatValue, ExpressFlatValueBuilder, ExpressFlatValueError, ExpressLispMessageError,
+};
+use vescpkg_rs_sys::express::{
+    AddExtension, AddSymbolConst, CreateByteArray, ExpressCallError, ExpressInterface, ExpressSlot,
+    ExpressWord, ExtensionHandler, GetSymbolByName, LbmBlockCtxFromExtension, LbmCar, LbmCdr,
+    LbmCons, LbmContinueEval, LbmDecAsFloat, LbmDecAsI32, LbmDecAsU32, LbmDecChar, LbmDecStr,
+    LbmDecSym, LbmEncChar, LbmEncFloat, LbmEncI, LbmEncI32, LbmEncSym, LbmEncU, LbmEncU32,
+    LbmEvalIsPaused, LbmGetCurrentCid, LbmIsByteArray, LbmIsChar, LbmIsCons, LbmIsNumber,
+    LbmIsSymbol, LbmIsSymbolNil, LbmIsSymbolTrue, LbmListDestructiveReverse, LbmPauseEvalWithGc,
+    LbmSendMessage, LbmUnblockCtx, LbmUnblockCtxUnboxed, SetErrorReason,
 };
 
 /// Error returned when Express rejects a `LispBM` operation.
@@ -391,7 +391,7 @@ impl<'a> ExpressLisp<'a> {
         let value = self
             .interface
             .word(slot)
-            .map(super::ExpressWord::get)
+            .map(ExpressWord::get)
             .ok_or(ExpressCallError { slot })?;
         Ok(ExpressLispSymbol::new(value))
     }
@@ -505,7 +505,7 @@ impl<'a> ExpressLisp<'a> {
         }
     }
 
-    /// Start an ownership-scoped flattened `LispBM` value.
+    /// Start building an ownership-scoped flattened `LispBM` value.
     ///
     /// # Errors
     ///
@@ -514,33 +514,26 @@ impl<'a> ExpressLisp<'a> {
     pub fn start_flatten(
         self,
         buffer_size: usize,
-    ) -> Result<ExpressFlatValue<'a>, ExpressFlatValueError> {
-        ExpressFlatValue::start(self.interface, buffer_size)
+    ) -> Result<ExpressFlatValueBuilder<'a>, ExpressFlatValueError> {
+        ExpressFlatValueBuilder::start(self.interface, buffer_size)
     }
 
-    /// Unblock a context with a finished flattened `LispBM` value.
+    /// Unblock a context with a finalized flattened `LispBM` value.
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressLispMessageError`] when finishing or unblocking fails,
-    /// or when a required slot is absent.
+    /// Returns [`ExpressLispMessageError`] when the unblock slot is absent or
+    /// firmware rejects the unblock.
     pub fn unblock_context_flat(
         self,
         cid: u32,
         mut value: ExpressFlatValue<'a>,
     ) -> Result<(), ExpressLispMessageError> {
-        value.finish().map_err(|error| match error {
-            ExpressFlatValueError::Unavailable(error) => {
-                ExpressLispMessageError::Unavailable(error)
-            }
-            ExpressFlatValueError::Rejected => ExpressLispMessageError::Rejected,
-        })?;
         // SAFETY: `self` was constructed from a valid v1 Express table where `LbmUnblockCtx` matches its C ABI.
-        let unblock: super::functions::LbmUnblockCtx =
-            unsafe { self.interface.function(ExpressSlot::LbmUnblockCtx) }
-                .map_err(ExpressLispMessageError::Unavailable)?;
-        // SAFETY: `value.raw` is a finished flat-value buffer owned exclusively by `value`.
-        if unsafe { unblock(cid, &raw mut value.raw) } {
+        let unblock: LbmUnblockCtx = unsafe { self.interface.function(ExpressSlot::LbmUnblockCtx) }
+            .map_err(ExpressLispMessageError::Unavailable)?;
+        // SAFETY: `value` is a finalized flat-value buffer owned exclusively by `value`.
+        if unsafe { unblock(cid, value.raw_mut()) } {
             value.relinquish();
             Ok(())
         } else {
@@ -604,7 +597,7 @@ impl<'a> ExpressLisp<'a> {
     pub unsafe fn add_extension(
         self,
         name: *mut c_char,
-        handler: super::functions::ExtensionHandler,
+        handler: ExtensionHandler,
     ) -> Result<(), ExpressLispOperationError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `LbmAddExtension` matches `AddExtension`.
         let add: AddExtension = unsafe { self.interface.function(ExpressSlot::LbmAddExtension) }

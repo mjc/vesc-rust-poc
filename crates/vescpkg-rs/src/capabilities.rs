@@ -113,50 +113,51 @@ pub enum FirmwareFloatSetting {
 }
 
 impl FirmwareFloatSetting {
-    pub(crate) const fn raw(self) -> i32 {
+    pub(crate) const fn raw(self) -> vescpkg_rs_sys::CfgParam {
+        use vescpkg_rs_sys::CfgParam;
         match self {
-            Self::MotorCurrentMax => 0,
-            Self::MotorCurrentMin => 1,
-            Self::InputCurrentMax => 2,
-            Self::InputCurrentMin => 3,
-            Self::AbsoluteCurrentMax => 4,
-            Self::MinimumElectricalSpeed => 5,
-            Self::MaximumElectricalSpeed => 6,
-            Self::ElectricalSpeedRampStart => 7,
-            Self::MaximumElectricalSpeedBrake => 8,
-            Self::MaximumElectricalSpeedBrakeCurrent => 9,
-            Self::MinimumInputVoltage => 10,
-            Self::MaximumInputVoltage => 11,
-            Self::BatteryCutStartVoltage => 12,
-            Self::BatteryCutEndVoltage => 13,
-            Self::MosfetTemperatureStart => 16,
-            Self::MosfetTemperatureEnd => 17,
-            Self::MotorTemperatureStart => 18,
-            Self::MotorTemperatureEnd => 19,
-            Self::TemperatureAccelerationDecrease => 20,
-            Self::MinDuty => 21,
-            Self::MaxDuty => 22,
-            Self::ImuAccelerationConfidenceDecay => 23,
-            Self::ImuMahonyKp => 24,
-            Self::ImuMahonyKi => 25,
-            Self::ImuMadgwickBeta => 26,
-            Self::ImuRotationRoll => 27,
-            Self::ImuRotationPitch => 28,
-            Self::ImuRotationYaw => 29,
-            Self::ImuSampleRate => 31,
-            Self::ImuAccelerationOffsetX => 32,
-            Self::ImuAccelerationOffsetY => 33,
-            Self::ImuAccelerationOffsetZ => 34,
-            Self::ImuGyroOffsetX => 35,
-            Self::ImuGyroOffsetY => 36,
-            Self::ImuGyroOffsetZ => 37,
-            Self::GearRatio => 40,
-            Self::WheelDiameter => 41,
-            Self::BatteryCapacity => 44,
-            Self::MotorNoLoadCurrent => 45,
-            Self::FocMotorResistance => 46,
-            Self::FocMotorInductance => 47,
-            Self::FocMotorFluxLinkage => 48,
+            Self::MotorCurrentMax => CfgParam::L_CURRENT_MAX,
+            Self::MotorCurrentMin => CfgParam::L_CURRENT_MIN,
+            Self::InputCurrentMax => CfgParam::L_IN_CURRENT_MAX,
+            Self::InputCurrentMin => CfgParam::L_IN_CURRENT_MIN,
+            Self::AbsoluteCurrentMax => CfgParam::L_ABS_CURRENT_MAX,
+            Self::MinimumElectricalSpeed => CfgParam::L_MIN_ERPM,
+            Self::MaximumElectricalSpeed => CfgParam::L_MAX_ERPM,
+            Self::ElectricalSpeedRampStart => CfgParam::L_ERPM_START,
+            Self::MaximumElectricalSpeedBrake => CfgParam::L_MAX_ERPM_FBRAKE,
+            Self::MaximumElectricalSpeedBrakeCurrent => CfgParam::L_MAX_ERPM_FBRAKE_CC,
+            Self::MinimumInputVoltage => CfgParam::L_MIN_VIN,
+            Self::MaximumInputVoltage => CfgParam::L_MAX_VIN,
+            Self::BatteryCutStartVoltage => CfgParam::L_BATTERY_CUT_START,
+            Self::BatteryCutEndVoltage => CfgParam::L_BATTERY_CUT_END,
+            Self::MosfetTemperatureStart => CfgParam::L_TEMP_FET_START,
+            Self::MosfetTemperatureEnd => CfgParam::L_TEMP_FET_END,
+            Self::MotorTemperatureStart => CfgParam::L_TEMP_MOTOR_START,
+            Self::MotorTemperatureEnd => CfgParam::L_TEMP_MOTOR_END,
+            Self::TemperatureAccelerationDecrease => CfgParam::L_TEMP_ACCEL_DEC,
+            Self::MinDuty => CfgParam::L_MIN_DUTY,
+            Self::MaxDuty => CfgParam::L_MAX_DUTY,
+            Self::ImuAccelerationConfidenceDecay => CfgParam::IMU_ACCEL_CONFIDENCE_DECAY,
+            Self::ImuMahonyKp => CfgParam::IMU_MAHONY_KP,
+            Self::ImuMahonyKi => CfgParam::IMU_MAHONY_KI,
+            Self::ImuMadgwickBeta => CfgParam::IMU_MADGWICK_BETA,
+            Self::ImuRotationRoll => CfgParam::IMU_ROT_ROLL,
+            Self::ImuRotationPitch => CfgParam::IMU_ROT_PITCH,
+            Self::ImuRotationYaw => CfgParam::IMU_ROT_YAW,
+            Self::ImuSampleRate => CfgParam::IMU_SAMPLE_RATE,
+            Self::ImuAccelerationOffsetX => CfgParam::IMU_ACCEL_OFFSET_X,
+            Self::ImuAccelerationOffsetY => CfgParam::IMU_ACCEL_OFFSET_Y,
+            Self::ImuAccelerationOffsetZ => CfgParam::IMU_ACCEL_OFFSET_Z,
+            Self::ImuGyroOffsetX => CfgParam::IMU_GYRO_OFFSET_X,
+            Self::ImuGyroOffsetY => CfgParam::IMU_GYRO_OFFSET_Y,
+            Self::ImuGyroOffsetZ => CfgParam::IMU_GYRO_OFFSET_Z,
+            Self::GearRatio => CfgParam::SI_GEAR_RATIO,
+            Self::WheelDiameter => CfgParam::SI_WHEEL_DIAMETER,
+            Self::BatteryCapacity => CfgParam::SI_BATTERY_AH,
+            Self::MotorNoLoadCurrent => CfgParam::SI_MOTOR_NL_CURRENT,
+            Self::FocMotorResistance => CfgParam::FOC_MOTOR_R,
+            Self::FocMotorInductance => CfgParam::FOC_MOTOR_L,
+            Self::FocMotorFluxLinkage => CfgParam::FOC_MOTOR_FLUX_LINKAGE,
         }
     }
 }
@@ -181,15 +182,16 @@ pub enum FirmwareIntSetting {
 }
 
 impl FirmwareIntSetting {
-    const fn raw(self) -> i32 {
+    const fn raw(self) -> vescpkg_rs_sys::CfgParam {
+        use vescpkg_rs_sys::CfgParam;
         match self {
-            Self::AppCanMode => 14,
-            Self::AppCanBaudRate => 15,
-            Self::ImuAhrsMode => 30,
-            Self::AppShutdownMode => 38,
-            Self::MotorPoleCount => 39,
-            Self::BatteryType => 42,
-            Self::BatteryCellCount => 43,
+            Self::AppCanMode => CfgParam::APP_CAN_MODE,
+            Self::AppCanBaudRate => CfgParam::APP_CAN_BAUD_RATE,
+            Self::ImuAhrsMode => CfgParam::IMU_AHRS_MODE,
+            Self::AppShutdownMode => CfgParam::APP_SHUTDOWN_MODE,
+            Self::MotorPoleCount => CfgParam::SI_MOTOR_POLES,
+            Self::BatteryType => CfgParam::SI_BATTERY_TYPE,
+            Self::BatteryCellCount => CfgParam::SI_BATTERY_CELLS,
         }
     }
 
@@ -1820,7 +1822,7 @@ mod tests {
         assert!(
             floats
                 .into_iter()
-                .all(|(setting, raw)| setting.raw() == raw)
+                .all(|(setting, raw)| setting.raw().raw() == raw)
         );
 
         let integers = [
@@ -1835,19 +1837,51 @@ mod tests {
         assert!(
             integers
                 .into_iter()
-                .all(|(setting, raw)| setting.raw() == raw)
+                .all(|(setting, raw)| setting.raw().raw() == raw)
         );
     }
 
     #[test]
     fn safe_capability_constructors_follow_observed_presence() {
         let mut words = [0_u32; VescIfAbi::FIELD_COUNT];
-        words[VescIfAbi::CAN_TRANSMIT_SID.slot_index()] = 1;
-        words[VescIfAbi::READ_NVM.slot_index()] = 1;
-        words[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
-        words[VescIfAbi::TIMEOUT_RESET.slot_index()] = 1;
-        words[VescIfAbi::TIMEOUT_HAS_TIMEOUT.slot_index()] = 1;
-        words[VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE.slot_index()] = 1;
+        for slot in [
+            VescIfAbi::CAN_TRANSMIT_SID,
+            VescIfAbi::CAN_TRANSMIT_EID,
+            VescIfAbi::CAN_SEND_BUFFER,
+            VescIfAbi::CAN_SET_SID_CB,
+            VescIfAbi::CAN_SET_EID_CB,
+            VescIfAbi::CAN_PING,
+            VescIfAbi::CAN_SET_DUTY,
+            VescIfAbi::CAN_SET_CURRENT,
+            VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
+            VescIfAbi::CAN_SET_CURRENT_BRAKE,
+            VescIfAbi::CAN_SET_RPM,
+            VescIfAbi::CAN_SET_POS,
+            VescIfAbi::CAN_SET_CURRENT_REL,
+            VescIfAbi::CAN_SET_CURRENT_REL_OFF_DELAY,
+            VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
+            VescIfAbi::CAN_GET_STATUS_MSG_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_ID,
+            VescIfAbi::CAN_GET_STATUS_MSG_2_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_2_ID,
+            VescIfAbi::CAN_GET_STATUS_MSG_3_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_3_ID,
+            VescIfAbi::CAN_GET_STATUS_MSG_4_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_4_ID,
+            VescIfAbi::CAN_GET_STATUS_MSG_5_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_5_ID,
+            VescIfAbi::CAN_GET_STATUS_MSG_6_INDEX,
+            VescIfAbi::CAN_GET_STATUS_MSG_6_ID,
+            VescIfAbi::READ_NVM,
+            VescIfAbi::WRITE_NVM,
+            VescIfAbi::WIPE_NVM,
+            VescIfAbi::GET_REMOTE_STATE,
+            VescIfAbi::TIMEOUT_RESET,
+            VescIfAbi::TIMEOUT_HAS_TIMEOUT,
+            VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE,
+        ] {
+            words[slot.slot_index()] = 1;
+        }
         let capabilities = FirmwareCapabilities::new(VescIfPresence::from_words(&words));
 
         assert!(capabilities.can_bus().is_ok());

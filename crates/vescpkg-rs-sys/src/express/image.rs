@@ -49,11 +49,10 @@ impl<'a> ExpressNativeXipImage<'a> {
         if bytes.len() < XIP_MIN_IMAGE_LEN {
             return Err(ExpressNativeXipError::Truncated);
         }
-        let header: [u8; 4] = bytes
-            .get(..4)
-            .and_then(|slice| slice.try_into().ok())
+        let (header, _) = bytes
+            .split_first_chunk::<4>()
             .ok_or(ExpressNativeXipError::Truncated)?;
-        let magic = u32::from_be_bytes(header);
+        let magic = u32::from_be_bytes(*header);
         if magic != EXPRESS_NATIVE_LIB_MAGIC {
             return Err(ExpressNativeXipError::InvalidMagic { found: magic });
         }

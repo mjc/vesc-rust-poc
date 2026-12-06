@@ -98,7 +98,7 @@ impl Encoder {
         // trampolines whose dispatch is gated by `active` before registration ends.
         let installed =
             unsafe { crate::ffi::encoder_set_custom_callbacks(read::<H>, fault::<H>, info::<H>) };
-        if !installed {
+        if installed.is_none() {
             active.store(false, Ordering::Release);
             owned.store(false, Ordering::Release);
             return Err(EncoderError::Unavailable);
@@ -125,7 +125,7 @@ impl<H: EncoderHandler> Drop for EncoderRegistration<H> {
         let cleared = unsafe {
             crate::ffi::encoder_set_custom_callbacks(disabled_read, disabled_fault, disabled_info)
         };
-        if cleared {
+        if cleared.is_some() {
             owned.store(false, Ordering::Release);
         }
     }

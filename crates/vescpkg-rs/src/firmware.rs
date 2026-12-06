@@ -522,11 +522,7 @@ impl FirmwareEffects {
     pub fn log_cstr(&self, message: &core::ffi::CStr) -> Result<(), crate::LogError> {
         // SAFETY: `CStr` guarantees a readable, NUL-terminated C string for this call.
         let sent = unsafe { crate::ffi::printf_data(message.as_ptr()) };
-        if sent {
-            Ok(())
-        } else {
-            Err(crate::LogError::Unsupported)
-        }
+        sent.ok_or(crate::LogError::Unsupported)
     }
 }
 

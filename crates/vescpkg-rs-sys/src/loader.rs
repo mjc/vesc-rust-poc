@@ -10,6 +10,7 @@ pub type AppDataHandler = unsafe extern "C" fn(*mut u8, u32);
 pub type StopHandler = unsafe extern "C" fn(*mut c_void);
 
 /// Loader metadata passed from firmware to a native package.
+#[derive(Debug)]
 #[repr(C)]
 pub struct LibInfo {
     /// Optional stop callback supplied by the firmware.
@@ -47,11 +48,4 @@ impl LibInfoAbi {
 }
 
 #[cfg(target_pointer_width = "32")]
-// A mismatched array length fails compilation if Rust and the C firmware ever
-// disagree about this struct. Unlike a runtime assertion, this cannot become a
-// crash path in an installed package.
-const _: [(); 1] = [(); if LibInfoAbi::has_vesc32_layout() {
-    1
-} else {
-    0
-}];
+const _: () = assert!(LibInfoAbi::has_vesc32_layout());

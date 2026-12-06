@@ -26,24 +26,24 @@ use crate::{
 };
 
 use super::{
-    CanStatusMsg, CustomConfigGet, CustomConfigSet, CustomConfigXml, GnssData, RemoteState, VescIf,
-    app_is_output_disabled, can_status_msg_index, can_transmit_eid, can_transmit_sid,
-    conf_custom_add_config, conf_custom_clear_configs, foc_get_id, foc_set_fw_override, get_ppm,
-    get_ppm_age, gnss_snapshot, io_read, io_read_analog, io_set_mode, io_write, lbm_add_extension,
-    lbm_add_extension_with_table_base, lbm_block_ctx_from_extension, lbm_car, lbm_cdr, lbm_cons,
-    lbm_create_byte_array, lbm_dec_as_float, lbm_dec_as_i32, lbm_dec_char, lbm_dec_str,
-    lbm_dec_sym, lbm_enc_char, lbm_enc_i, lbm_enc_sym, lbm_enc_sym_eerror, lbm_enc_sym_nil,
-    lbm_enc_sym_true, lbm_get_current_cid, lbm_is_number, lbm_list_destructive_reverse,
-    lbm_send_message, lbm_start_flatten, lbm_unblock_ctx, lbm_unblock_ctx_unboxed,
-    mc_get_amp_hours, mc_get_amp_hours_charged, mc_get_battery_level, mc_get_distance_abs,
-    mc_get_duty_cycle_now, mc_get_fault, mc_get_input_voltage_filtered, mc_get_odometer,
-    mc_get_rpm, mc_get_speed, mc_get_tot_current_directional_filtered, mc_get_tot_current_filtered,
-    mc_get_tot_current_in_filtered, mc_get_watt_hours, mc_get_watt_hours_charged,
-    mc_temp_fet_filtered, mc_temp_motor_filtered, read_eeprom_word, read_nvm, remote_state,
-    store_backup_data, store_eeprom_word, timeout_has_timeout, timeout_secs_since_update,
-    vesc_clear_app_data_handler, vesc_mutex_create, vesc_mutex_lock, vesc_mutex_unlock,
-    vesc_send_app_data, vesc_set_app_data_handler, vesc_sleep_us, vesc_system_time_ticks,
-    vesc_thread_set_priority, wipe_nvm, write_nvm,
+    CanStatusMsg, CustomConfigGet, CustomConfigSet, CustomConfigXml, EepromVar, GnssData,
+    RemoteState, VescIf, app_is_output_disabled, can_get_status_msg_index, can_transmit_eid,
+    can_transmit_sid, conf_custom_add_config, conf_custom_clear_configs, foc_get_id,
+    foc_set_fw_override, get_ppm, get_ppm_age, get_remote_state, io_read, io_read_analog,
+    io_set_mode, io_write, lbm_add_extension, lbm_add_extension_with_table_base,
+    lbm_block_ctx_from_extension, lbm_car, lbm_cdr, lbm_cons, lbm_create_byte_array,
+    lbm_dec_as_float, lbm_dec_as_i32, lbm_dec_char, lbm_dec_str, lbm_dec_sym, lbm_enc_char,
+    lbm_enc_i, lbm_enc_sym, lbm_enc_sym_eerror, lbm_enc_sym_merror, lbm_enc_sym_nil,
+    lbm_enc_sym_terror, lbm_enc_sym_true, lbm_get_current_cid, lbm_is_number,
+    lbm_list_destructive_reverse, lbm_send_message, lbm_start_flatten, lbm_unblock_ctx,
+    lbm_unblock_ctx_unboxed, mc_get_amp_hours, mc_get_amp_hours_charged, mc_get_battery_level,
+    mc_get_distance_abs, mc_get_duty_cycle_now, mc_get_fault, mc_get_input_voltage_filtered,
+    mc_get_odometer, mc_get_rpm, mc_get_speed, mc_get_tot_current_directional_filtered,
+    mc_get_tot_current_filtered, mc_get_tot_current_in_filtered, mc_get_watt_hours,
+    mc_get_watt_hours_charged, mc_gnss, mc_temp_fet_filtered, mc_temp_motor_filtered, mutex_create,
+    mutex_lock, mutex_unlock, read_eeprom_var, read_nvm, send_app_data, set_app_data_handler,
+    sleep_us, store_backup_data, store_eeprom_var, system_time_ticks, thread_set_priority,
+    timeout_has_timeout, timeout_secs_since_update, wipe_nvm, write_nvm,
 };
 
 struct SyncCounter(AtomicUsize);
@@ -664,7 +664,9 @@ fn populated_table() -> VescIf {
     install!(lbm_is_number, stub_lbm_is_number);
     table.lbm_enc_sym_nil = 0xAABB_0000;
     table.lbm_enc_sym_true = 0xAABB_1100;
+    table.lbm_enc_sym_terror = 0xAABB_2200;
     table.lbm_enc_sym_eerror = 0xAABB_CC00;
+    table.lbm_enc_sym_merror = 0xAABB_DD00;
     table.read_eeprom_var = Some(stub_read_eeprom_var);
     table.store_eeprom_var = Some(stub_store_eeprom_var);
     table.can_get_status_msg_index = Some(stub_can_get_status_msg_index);
@@ -791,7 +793,9 @@ fn lbm_value_helpers_forward_through_mock_table() {
         assert!(!lbm_is_number(LbmValue(8)));
         assert_eq!(lbm_enc_sym_nil(), LbmValue(0xAABB_0000));
         assert_eq!(lbm_enc_sym_true(), LbmValue(0xAABB_1100));
+        assert_eq!(lbm_enc_sym_terror(), LbmValue(0xAABB_2200));
         assert_eq!(lbm_enc_sym_eerror(), LbmValue(0xAABB_CC00));
+        assert_eq!(lbm_enc_sym_merror(), LbmValue(0xAABB_DD00));
     });
 }
 
@@ -883,24 +887,26 @@ fn flat_value_slots_report_absence_without_calling_null_entries() {
 #[test]
 fn eeprom_helpers_forward_word_pointers_and_addresses() {
     with_populated_table(|| unsafe {
-        let mut read_word = 0;
-        assert!(read_eeprom_word(&mut read_word, 7));
-        assert_eq!(read_word, 0x1234_5678);
+        let mut read_word = EepromVar { as_u32: 0 };
+        assert!(read_eeprom_var(&raw mut read_word, 7));
+        assert_eq!(read_word.as_u32, 0x1234_5678);
         assert_eq!(READ_EEPROM_VAR.get(), 1);
         assert_eq!(LAST_EEPROM_ADDRESS.get(), 7);
 
-        let mut stored_word = 0xAABB_CCDD;
-        assert!(store_eeprom_word(&mut stored_word, 9));
+        let mut stored_word = EepromVar {
+            as_u32: 0xAABB_CCDD,
+        };
+        assert!(store_eeprom_var(&raw mut stored_word, 9));
         assert_eq!(STORE_EEPROM_VAR.get(), 1);
         assert_eq!(LAST_EEPROM_ADDRESS.get(), 9);
-        assert_eq!(LAST_EEPROM_WORD.get(), stored_word);
+        assert_eq!(LAST_EEPROM_WORD.get(), stored_word.as_u32);
     });
 }
 
 #[test]
 fn can_status_loader_copies_firmware_owned_records() {
     with_populated_table(|| unsafe {
-        let status = can_status_msg_index(3).expect("mock CAN status record");
+        let status = can_get_status_msg_index(3).expect("mock CAN status record");
         assert_eq!(status.id, 17);
         assert_eq!(status.rx_time, 1234);
         assert_eq!(status.rpm, 1500.0);
@@ -913,7 +919,7 @@ fn can_status_loader_copies_firmware_owned_records() {
 fn absent_can_status_loader_returns_none_without_calling_a_null_slot() {
     let table = empty_table();
     with_table(&table, || unsafe {
-        assert!(can_status_msg_index(0).is_none());
+        assert!(can_get_status_msg_index(0).is_none());
     });
 }
 
@@ -986,12 +992,12 @@ fn input_and_timeout_wrappers_report_optional_slot_presence() {
 #[test]
 fn gnss_and_remote_loaders_copy_firmware_owned_records() {
     with_populated_table(|| unsafe {
-        let gnss = gnss_snapshot().expect("mock GNSS record");
+        let gnss = mc_gnss().expect("mock GNSS record");
         assert_eq!(gnss.lat, 40.015);
         assert_eq!(gnss.lon, -105.2705);
         assert_eq!(gnss.last_update, 9876);
 
-        let remote = remote_state();
+        let remote = get_remote_state();
         assert_eq!(remote.js_x, -0.25);
         assert_eq!(remote.js_y, 0.75);
         assert!(remote.bt_c);
@@ -1003,7 +1009,7 @@ fn gnss_and_remote_loaders_copy_firmware_owned_records() {
 fn absent_gnss_loader_returns_none_without_dereferencing_a_null_record() {
     let table = empty_table();
     with_table(&table, || unsafe {
-        assert!(gnss_snapshot().is_none());
+        assert!(mc_gnss().is_none());
     });
 }
 
@@ -1012,13 +1018,13 @@ fn app_data_helpers_forward_through_mock_table() {
     with_populated_table(|| unsafe {
         extern "C" fn handler(_: *mut u8, _: u32) {}
 
-        assert!(vesc_set_app_data_handler(handler));
+        assert!(set_app_data_handler(Some(handler)));
         assert!(LAST_HANDLER_INSTALLED.get());
-        let _: () = vesc_clear_app_data_handler();
+        assert!(!set_app_data_handler(None));
         assert!(!LAST_HANDLER_INSTALLED.get());
 
-        let payload = [1_u8, 2, 3];
-        vesc_send_app_data(payload.as_ptr(), payload.len() as u32);
+        let mut payload = [1_u8, 2, 3];
+        send_app_data(payload.as_mut_ptr(), payload.len() as u32);
         assert_eq!(SEND_APP_DATA.get(), 1);
         assert_eq!(SEND_APP_DATA_LEN.get(), 3);
     });
@@ -1044,31 +1050,31 @@ fn custom_config_helpers_forward_through_mock_table() {
 #[test]
 fn system_time_ticks_forwards_through_mock_table() {
     with_populated_table(|| unsafe {
-        assert_eq!(vesc_system_time_ticks(), 42);
+        assert_eq!(system_time_ticks(), Some(42));
         assert_eq!(SYSTEM_TIME_TICKS.get(), 1);
         assert_eq!(SYSTEM_TIME.get(), 0);
     });
 }
 
 #[test]
-fn system_time_ticks_falls_back_to_seconds_when_tick_slot_is_absent_like_float_out_boy() {
+fn system_time_ticks_reports_absence_when_tick_slot_is_null() {
     let mut table = populated_table();
     table.system_time_ticks = None;
 
     with_table(&table, || {
         reset_counters();
-        let ticks = unsafe { vesc_system_time_ticks() };
+        let ticks = unsafe { system_time_ticks() };
 
-        assert_eq!(ticks, 12_500);
+        assert_eq!(ticks, None);
         assert_eq!(SYSTEM_TIME_TICKS.get(), 0);
-        assert_eq!(SYSTEM_TIME.get(), 1);
+        assert_eq!(SYSTEM_TIME.get(), 0);
     });
 }
 
 #[test]
 fn sleep_us_forwards_through_mock_table() {
     with_populated_table(|| unsafe {
-        vesc_sleep_us(1201);
+        sleep_us(1201);
 
         assert_eq!(SLEEP_US.get(), 1);
         assert_eq!(LAST_SLEEP_US.get(), 1201);
@@ -1082,14 +1088,14 @@ fn missing_required_slot_fails_loudly() {
     table.sleep_us = None;
 
     with_table(&table, || unsafe {
-        vesc_sleep_us(1);
+        sleep_us(1);
     });
 }
 
 #[test]
 fn thread_set_priority_forwards_through_mock_table() {
     with_populated_table(|| unsafe {
-        assert!(vesc_thread_set_priority(-1));
+        assert_eq!(thread_set_priority(-1), Some(()));
 
         assert_eq!(THREAD_SET_PRIORITY.get(), 1);
         assert_eq!(LAST_THREAD_PRIORITY.get(), -1);
@@ -1103,7 +1109,7 @@ fn thread_set_priority_reports_absence_on_pre_6_06_tables() {
 
     with_table(&table, || unsafe {
         reset_counters();
-        assert!(!vesc_thread_set_priority(-1));
+        assert_eq!(thread_set_priority(-1), None);
         assert_eq!(THREAD_SET_PRIORITY.get(), 0);
     });
 }
@@ -1111,7 +1117,7 @@ fn thread_set_priority_reports_absence_on_pre_6_06_tables() {
 #[test]
 fn field_weakening_override_forwards_through_firmware_7_slot() {
     with_populated_table(|| unsafe {
-        assert!(foc_set_fw_override(4.25));
+        assert_eq!(foc_set_fw_override(4.25), Some(()));
         assert_eq!(FOC_SET_FW_OVERRIDE.get(), 1);
         assert_eq!(LAST_FW_OVERRIDE.get(), 4.25);
     });
@@ -1124,7 +1130,7 @@ fn field_weakening_override_reports_absence_on_pre_7_00_tables() {
 
     with_table(&table, || unsafe {
         reset_counters();
-        assert!(!foc_set_fw_override(4.25));
+        assert_eq!(foc_set_fw_override(4.25), None);
         assert_eq!(FOC_SET_FW_OVERRIDE.get(), 0);
     });
 }
@@ -1132,9 +1138,9 @@ fn field_weakening_override_reports_absence_on_pre_7_00_tables() {
 #[test]
 fn mutex_helpers_forward_through_mock_table() {
     with_populated_table(|| unsafe {
-        let mutex = vesc_mutex_create();
-        vesc_mutex_lock(mutex);
-        vesc_mutex_unlock(mutex);
+        let mutex = mutex_create().expect("mutex slot present");
+        mutex_lock(mutex);
+        mutex_unlock(mutex);
 
         assert_eq!(MUTEX_CREATE.get(), 1);
         assert_eq!(MUTEX_LOCK.get(), 1);
@@ -1234,36 +1240,25 @@ fn generated_vesc_if_inventory_matches_pinned_upstream_header() {
     assert_eq!(c_vesc_if::FIELD_COUNT, 254);
     assert_eq!(VescIfAbi::FIELD_COUNT, c_vesc_if::FIELD_COUNT);
 
-    assert_eq!(c_vesc_if::lbm_add_extension::INDEX, 0);
-    assert_eq!(c_vesc_if::lbm_add_extension::VESC32_BYTE_OFFSET, 0);
-    assert_eq!(c_vesc_if::lbm_add_extension::HEADER_LINE, 325);
-    assert_eq!(c_vesc_if::send_app_data::INDEX, 148);
-    assert_eq!(c_vesc_if::set_app_data_handler::INDEX, 149);
-    assert_eq!(c_vesc_if::mc_get_fault::INDEX, 92);
-    assert_eq!(c_vesc_if::system_time_ticks::INDEX, 238);
-    assert_eq!(c_vesc_if::shutdown_disable::INDEX, 252);
-    assert_eq!(c_vesc_if::shutdown_disable::HEADER_LINE, 671);
-    assert_eq!(c_vesc_if::foc_set_fw_override::INDEX, 253);
-    assert_eq!(c_vesc_if::foc_set_fw_override::HEADER_LINE, 674);
-
-    assert_eq!(
-        c_vesc_if::SLOTS[0].name(),
-        c_vesc_if::lbm_add_extension::NAME
-    );
-    assert_eq!(
-        c_vesc_if::SLOTS[c_vesc_if::FIELD_COUNT - 1].name(),
-        c_vesc_if::foc_set_fw_override::NAME
-    );
-    assert_eq!(
-        c_vesc_if::SLOTS[c_vesc_if::FIELD_COUNT - 1].vesc32_byte_offset(),
-        c_vesc_if::foc_set_fw_override::VESC32_BYTE_OFFSET
-    );
+    assert_eq!(c_vesc_if::ALL_SLOTS[0].name(), "lbm_add_extension");
+    assert_eq!(c_vesc_if::ALL_SLOTS[0].slot_index(), 0);
+    assert_eq!(c_vesc_if::ALL_SLOTS[0].vesc32_byte_offset(), 0);
+    assert_eq!(c_vesc_if::ALL_SLOTS[0].header_line(), 325);
+    assert_eq!(c_vesc_if::ALL_SLOTS[148].name(), "send_app_data");
+    assert_eq!(c_vesc_if::ALL_SLOTS[149].name(), "set_app_data_handler");
+    assert_eq!(c_vesc_if::ALL_SLOTS[92].name(), "mc_get_fault");
+    assert_eq!(c_vesc_if::ALL_SLOTS[238].name(), "system_time_ticks");
+    assert_eq!(c_vesc_if::ALL_SLOTS[252].name(), "shutdown_disable");
+    assert_eq!(c_vesc_if::ALL_SLOTS[252].header_line(), 671);
+    assert_eq!(c_vesc_if::ALL_SLOTS[253].name(), "foc_set_fw_override");
+    assert_eq!(c_vesc_if::ALL_SLOTS[253].header_line(), 674);
+    assert_eq!(c_vesc_if::ALL_SLOTS[253].vesc32_byte_offset(), 253 * 4);
 }
 
 #[test]
 fn public_vesc_if_slots_are_projected_from_generated_inventory() {
     for slot in VescIfAbi::ALL_SLOTS {
-        let generated = c_vesc_if::SLOTS
+        let generated = c_vesc_if::ALL_SLOTS
             .iter()
             .find(|generated| generated.name() == slot.name())
             .expect("used slot must exist in generated upstream inventory");

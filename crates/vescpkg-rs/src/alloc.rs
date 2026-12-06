@@ -225,15 +225,15 @@ struct AllocationSizeOverflow;
 #[cfg(all(feature = "alloc", not(test)))]
 unsafe fn firmware_malloc(bytes: usize) -> *mut c_void {
     // SAFETY: the caller invokes this only while the firmware `VESC_IF` table
-    // is live; `vesc_malloc` returns null or a firmware-heap block of `bytes`.
-    unsafe { crate::ffi::vesc_malloc(bytes) }
+    // is live; `malloc` returns null or a firmware-heap block of `bytes`.
+    unsafe { crate::ffi::malloc(bytes) }
 }
 
 #[cfg(all(feature = "alloc", not(test)))]
 unsafe fn firmware_free(ptr: *mut c_void) {
     // SAFETY: the caller guarantees `ptr` is null or an unfreed block returned
     // by `firmware_malloc`.
-    unsafe { crate::ffi::vesc_free(ptr) };
+    unsafe { crate::ffi::free(ptr) };
 }
 
 #[cfg(all(feature = "alloc", test))]

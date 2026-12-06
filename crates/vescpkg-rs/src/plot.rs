@@ -36,16 +36,13 @@ impl Plot {
     pub fn init(&self, title: &CStr, channel: &CStr) -> Result<(), PlotError> {
         // SAFETY: `title` and `channel` are valid NUL-terminated C strings for this call.
         unsafe { crate::ffi::plot_init(title.as_ptr(), channel.as_ptr()) }
-            .then_some(())
             .ok_or(PlotError::Unavailable)
     }
 
     /// Add a named graph using a NUL-terminated string.
     pub fn add_graph(&self, name: &CStr) -> Result<(), PlotError> {
         // SAFETY: `name` is a valid NUL-terminated C string for this call.
-        unsafe { crate::ffi::plot_add_graph(name.as_ptr()) }
-            .then_some(())
-            .ok_or(PlotError::Unavailable)
+        unsafe { crate::ffi::plot_add_graph(name.as_ptr()) }.ok_or(PlotError::Unavailable)
     }
 
     /// Select a non-negative graph index.
@@ -54,9 +51,7 @@ impl Plot {
             return Err(PlotError::InvalidValue);
         }
         // SAFETY: `index` is a validated non-negative graph index scalar.
-        unsafe { crate::ffi::plot_set_graph(index) }
-            .then_some(())
-            .ok_or(PlotError::Unavailable)
+        unsafe { crate::ffi::plot_set_graph(index) }.ok_or(PlotError::Unavailable)
     }
 
     /// Send one finite point to the selected graph.
@@ -65,9 +60,7 @@ impl Plot {
             return Err(PlotError::InvalidValue);
         }
         // SAFETY: `x` and `y` are validated finite scalar coordinates.
-        unsafe { crate::ffi::plot_send_points(x, y) }
-            .then_some(())
-            .ok_or(PlotError::Unavailable)
+        unsafe { crate::ffi::plot_send_points(x, y) }.ok_or(PlotError::Unavailable)
     }
 }
 

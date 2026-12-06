@@ -7,30 +7,20 @@
 //! slot order or target pointers with STM32.
 
 mod container;
-mod flat;
 mod functions;
 mod image;
-mod lisp;
 mod loader;
-mod memory;
-mod runtime;
-mod sync;
 mod table;
 mod types;
 
 pub use container::{
     ExpressNativeContainer, ExpressNativeContainerError, ExpressRelocation, ExpressRelocationIter,
 };
-pub use flat::{ExpressFlatValue, ExpressFlatValueError, ExpressLispMessageError};
 pub use functions::*;
 pub use image::{
     ExpressNativeImage, ExpressNativeImageError, ExpressNativeXipError, ExpressNativeXipImage,
 };
-pub use lisp::{ExpressLisp, ExpressLispOperationError, ExpressLispSymbol, ExpressLispValue};
 pub use loader::{ExpressCallError, ExpressInterface, ExpressLoadError};
-pub use memory::{ExpressAllocation, ExpressAllocationError};
-pub use runtime::ExpressRuntime;
-pub use sync::{ExpressMutex, ExpressMutexGuard, ExpressSemaphore, ExpressSyncError};
 pub use table::{ExpressSlot, ExpressSlotKind, ExpressTable, ExpressTableError, express_slot_kind};
 pub use types::{
     EXPRESS_C_IF_VERSION, EXPRESS_IF_SLOT_COUNT, EXPRESS_IF_TABLE_BYTES, EXPRESS_NATIVE_LIB_MAGIC,
@@ -117,10 +107,6 @@ mod tests {
     use super::*;
 
     unsafe extern "C" fn express_noop(_: *mut core::ffi::c_void) {}
-
-    unsafe extern "C" fn express_lisp_handler(_: *mut u32, _: u32) -> u32 {
-        0
-    }
 
     fn express_start(info: &mut ExpressLibInfo) -> bool {
         if info.base_addr == 0x1000 {
@@ -249,7 +235,7 @@ mod tests {
         assert_eq!(table.version(), EXPRESS_C_IF_VERSION);
         assert_eq!(table.len(), 3);
         assert_eq!(table.function_address(1), None);
-        assert_eq!(table.function_address(2), Some(ExpressAddress::new(0x1234)));
+        assert_eq!(table.function_address(2), ExpressAddress::new(0x1234));
         assert_eq!(
             table.function_address_at(ExpressSlot::IfVersion),
             None,
@@ -257,7 +243,7 @@ mod tests {
         );
         assert_eq!(
             table.function_address_at(ExpressSlot::LbmSetErrorReason),
-            Some(ExpressAddress::new(0x1234))
+            ExpressAddress::new(0x1234)
         );
         assert_eq!(table.word(2), Some(ExpressWord::new(0x1234)));
         assert_eq!(
@@ -272,7 +258,7 @@ mod tests {
         assert!(!interface.has_function(ExpressSlot::LbmAddExtension));
         assert_eq!(
             interface.function_address(ExpressSlot::LbmSetErrorReason),
-            Some(ExpressAddress::new(0x1234))
+            ExpressAddress::new(0x1234)
         );
         assert_eq!(
             unsafe { interface.function::<unsafe extern "C" fn()>(ExpressSlot::IfVersion) },
@@ -300,147 +286,6 @@ mod tests {
             Err(ExpressCallError {
                 slot: ExpressSlot::SleepMs
             })
-        );
-        let runtime = unsafe { ExpressRuntime::from_interface(interface) };
-        assert_runtime_and_lisp_slots_report_unavailable(interface, runtime);
-    }
-
-    fn assert_runtime_and_lisp_slots_report_unavailable(
-        interface: ExpressInterface<'_>,
-        runtime: ExpressRuntime<'_>,
-    ) {
-        assert_eq!(
-            runtime.system_time(),
-            Err(ExpressCallError {
-                slot: ExpressSlot::SystemTime
-            })
-        );
-        assert!(matches!(
-            ExpressMutex::new(runtime),
-            Err(ExpressSyncError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::MutexCreate
-            }))
-        ));
-        assert!(matches!(
-            ExpressSemaphore::new(runtime),
-            Err(ExpressSyncError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::SemCreate
-            }))
-        ));
-        assert!(matches!(
-            ExpressAllocation::new(runtime, 1),
-            Err(ExpressAllocationError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::Malloc
-            }))
-        ));
-        assert!(matches!(
-            ExpressAllocation::new(runtime, 0),
-            Err(ExpressAllocationError::ZeroSize)
-        ));
-        assert!(matches!(
-            ExpressAllocation::new(runtime, (isize::MAX as usize) + 1),
-            Err(ExpressAllocationError::SizeOverflow)
-        ));
-        assert_eq!(
-            unsafe { runtime.request_terminate(core::ptr::null_mut()) },
-            Err(ExpressCallError {
-                slot: ExpressSlot::RequestTerminate
-            })
-        );
-        assert_eq!(
-            unsafe { runtime.spawn(express_noop, 256, core::ptr::null(), core::ptr::null_mut()) },
-            Err(ExpressCallError {
-                slot: ExpressSlot::Spawn
-            })
-        );
-        assert_eq!(
-            unsafe { runtime.get_arg(0) },
-            Err(ExpressCallError {
-                slot: ExpressSlot::GetArg
-            })
-        );
-        assert_lisp_slots_report_unavailable(interface);
-    }
-
-    fn assert_lisp_slots_report_unavailable(interface: ExpressInterface<'_>) {
-        let lisp = unsafe { ExpressLisp::from_interface(interface) };
-        assert_eq!(
-            lisp.enc_i(1),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmEncI
-            })
-        );
-        assert_eq!(
-            lisp.is_number(ExpressLispValue::new(0)),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmIsNumber
-            })
-        );
-        assert_eq!(
-            lisp.symbol_nil(),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmEncSymNil
-            })
-        );
-        assert_eq!(
-            lisp.current_cid(),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmGetCurrentCid
-            })
-        );
-        assert_eq!(
-            unsafe { lisp.dec_str(ExpressLispValue::new(0)) },
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmDecStr
-            })
-        );
-        assert_eq!(
-            lisp.is_symbol_nil(ExpressLispSymbol::new(0)),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmIsSymbolNil
-            })
-        );
-        assert_eq!(
-            lisp.is_symbol_true(ExpressLispSymbol::new(0)),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmIsSymbolTrue
-            })
-        );
-        assert_eq!(
-            lisp.symbol_merror(),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmEncSymMerror
-            })
-        );
-        assert!(matches!(
-            lisp.start_flatten(16),
-            Err(ExpressFlatValueError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::LbmStartFlatten
-            }))
-        ));
-        assert_eq!(
-            lisp.eval_is_paused(),
-            Err(ExpressCallError {
-                slot: ExpressSlot::LbmEvalIsPaused
-            })
-        );
-        assert_eq!(
-            unsafe { lisp.add_extension(core::ptr::null_mut(), express_lisp_handler) },
-            Err(ExpressLispOperationError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::LbmAddExtension
-            }))
-        );
-        assert_eq!(
-            unsafe { lisp.create_byte_array(core::ptr::null_mut(), 1) },
-            Err(ExpressLispOperationError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::LbmCreateByteArray
-            }))
-        );
-        assert_eq!(
-            lisp.unblock_context_unboxed(1, ExpressLispValue::new(0)),
-            Err(ExpressLispMessageError::Unavailable(ExpressCallError {
-                slot: ExpressSlot::LbmUnblockCtxUnboxed
-            }))
         );
     }
 
@@ -487,6 +332,12 @@ mod tests {
         assert!(relocation.targets_code());
         assert_eq!(relocation.offset(), 0);
         assert!(container.relocation(1).is_none());
+        let mut iter = container.relocations();
+        assert_eq!(iter.len(), 1);
+        assert_eq!(iter.next(), Some(relocation));
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
         assert_eq!(
             container.relocations().collect::<std::vec::Vec<_>>(),
             [relocation]

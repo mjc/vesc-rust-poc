@@ -927,31 +927,31 @@ impl ThreadBindings for RealThreadBindings {
     ) -> *mut c_void {
         // SAFETY: the caller guarantees `entry`, `name`, and `arg` satisfy
         // VESC's `spawn` C ABI contract for the spawned thread's lifetime.
-        unsafe { crate::ffi::vesc_spawn(entry, stack_bytes, name, arg) }
+        unsafe { crate::ffi::spawn(entry, stack_bytes, name, arg) }
     }
 
     fn request_terminate(&self, thread: ThreadHandle) {
-        // SAFETY: `thread` is a live handle returned by `vesc_spawn` and owned
+        // SAFETY: `thread` is a live handle returned by `spawn` and owned
         // by the caller's `FirmwareThread`.
-        unsafe { crate::ffi::vesc_request_terminate(thread.as_ptr()) };
+        unsafe { crate::ffi::request_terminate(thread.as_ptr()) };
     }
 
     fn should_terminate(&self) -> bool {
-        // SAFETY: `vesc_should_terminate` takes no pointers and queries the
+        // SAFETY: `should_terminate` takes no pointers and queries the
         // current firmware thread's termination flag.
-        unsafe { crate::ffi::vesc_should_terminate() }
+        unsafe { crate::ffi::should_terminate() }
     }
 
     fn sleep_us(&self, micros: u32) {
-        // SAFETY: `vesc_sleep_us` takes a scalar microsecond duration with no
+        // SAFETY: `sleep_us` takes a scalar microsecond duration with no
         // pointer preconditions.
-        unsafe { crate::ffi::vesc_sleep_us(micros) };
+        unsafe { crate::ffi::sleep_us(micros) };
     }
 
     fn set_priority(&self, priority: ThreadPriority) -> bool {
-        // SAFETY: `vesc_thread_set_priority` takes a validated scalar priority
+        // SAFETY: `thread_set_priority` takes a validated scalar priority
         // with no pointer preconditions.
-        unsafe { crate::ffi::vesc_thread_set_priority(priority.as_i8().into()) }
+        unsafe { crate::ffi::thread_set_priority(priority.as_i8().into()) }.is_some()
     }
 }
 

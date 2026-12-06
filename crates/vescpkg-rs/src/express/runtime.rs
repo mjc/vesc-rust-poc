@@ -1,13 +1,15 @@
 //! Constructor-gated shared Express runtime operations.
 
-use super::functions::{
-    Free, GetArg, LibMutex, LibSemaphore, LibThread, Malloc, MutexCreate, MutexLock, MutexUnlock,
-    SemaphoreCreate, SemaphoreReset, SemaphoreSignal, SemaphoreWait, SemaphoreWaitTo,
-    ShouldTerminate, SleepMs, SleepTicks, SleepUs, Spawn, SpawnFunction, SystemTime,
-    SystemTimeTicks, ThreadSetPriority, TimerSecondsElapsedSince, TimerSleep, TimerTimeNow,
-    TsToAgeS,
+use core::ffi::{c_char, c_void};
+
+use vescpkg_rs_sys::express::{
+    ExpressCallError, ExpressInterface, ExpressLoadError, ExpressSlot, ExpressTarget, Free, GetArg,
+    LibMutex, LibSemaphore, LibThread, Malloc, MutexCreate, MutexLock, MutexUnlock,
+    RequestTerminate, SemaphoreCreate, SemaphoreReset, SemaphoreSignal, SemaphoreWait,
+    SemaphoreWaitTo, ShouldTerminate, SleepMs, SleepTicks, SleepUs, Spawn, SpawnFunction,
+    SystemTime, SystemTimeTicks, ThreadSetPriority, TimerSecondsElapsedSince, TimerSleep,
+    TimerTimeNow, TsToAgeS,
 };
-use super::{ExpressCallError, ExpressInterface, ExpressSlot, ExpressTarget};
 
 /// Shared Express clock, sleep, and thread-control facade.
 ///
@@ -35,13 +37,13 @@ impl<'a> ExpressRuntime<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`super::ExpressLoadError`] if the host pointer width is not 32-bit
+    /// Returns [`ExpressLoadError`] if the host pointer width is not 32-bit
     /// or the target table fails version validation.
     ///
     /// # Safety
     ///
     /// See [`ExpressInterface::from_target`].
-    pub unsafe fn from_target(target: ExpressTarget) -> Result<Self, super::ExpressLoadError> {
+    pub unsafe fn from_target(target: ExpressTarget) -> Result<Self, ExpressLoadError> {
         // SAFETY: the caller upholds `ExpressInterface::from_target`'s target and lifetime contract.
         let interface = unsafe { ExpressInterface::from_target(target) }?;
         Ok(Self { interface })
@@ -211,7 +213,7 @@ impl<'a> ExpressRuntime<'a> {
     pub unsafe fn get_arg(
         self,
         program_address: u32,
-    ) -> Result<*mut *mut core::ffi::c_void, ExpressCallError> {
+    ) -> Result<*mut *mut c_void, ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `GetArg` matches `GetArg`.
         let get_arg: GetArg = unsafe { self.interface.function(ExpressSlot::GetArg) }?;
         // SAFETY: the caller guarantees `program_address` identifies a live Express native program.
@@ -233,8 +235,8 @@ impl<'a> ExpressRuntime<'a> {
         self,
         function: SpawnFunction,
         stack_size: usize,
-        name: *const core::ffi::c_char,
-        argument: *mut core::ffi::c_void,
+        name: *const c_char,
+        argument: *mut c_void,
     ) -> Result<LibThread, ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `Spawn` matches `Spawn`.
         let spawn: Spawn = unsafe { self.interface.function(ExpressSlot::Spawn) }?;
@@ -254,7 +256,7 @@ impl<'a> ExpressRuntime<'a> {
     /// provider and must not be used again after termination is requested.
     pub unsafe fn request_terminate(self, thread: LibThread) -> Result<(), ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `RequestTerminate` matches its signature.
-        let request: unsafe extern "C" fn(LibThread) =
+        let request: RequestTerminate =
             unsafe { self.interface.function(ExpressSlot::RequestTerminate) }?;
         // SAFETY: the caller guarantees `thread` is a live firmware thread handle.
         unsafe { request(thread) };
@@ -267,10 +269,7 @@ impl<'a> ExpressRuntime<'a> {
     ///
     /// `pointer` must be null or a live allocation/handle obtained from this
     /// Express runtime that has not already been freed and is no longer aliased.
-    pub(crate) unsafe fn free(
-        self,
-        pointer: *mut core::ffi::c_void,
-    ) -> Result<(), ExpressCallError> {
+    pub(crate) unsafe fn free(self, pointer: *mut c_void) -> Result<(), ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `Free` matches `Free`.
         let free: Free = unsafe { self.interface.function(ExpressSlot::Free) }?;
         // SAFETY: the caller guarantees `pointer` is valid to pass to firmware `free`.
@@ -278,7 +277,7 @@ impl<'a> ExpressRuntime<'a> {
         Ok(())
     }
 
-    pub(crate) fn malloc(self, bytes: usize) -> Result<*mut core::ffi::c_void, ExpressCallError> {
+    pub(crate) fn malloc(self, bytes: usize) -> Result<*mut c_void, ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `Malloc` matches `Malloc`.
         let malloc: Malloc = unsafe { self.interface.function(ExpressSlot::Malloc) }?;
         // SAFETY: `malloc` is a validated firmware allocator entrypoint taking a scalar byte count.

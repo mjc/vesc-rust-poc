@@ -1,32 +1,38 @@
 #![allow(clippy::float_cmp, unused_imports)]
 
 use crate::{
-    AbiError, AppDataLen, AppDataPacket, CanBaud, CanControllerId, CanFrameLen, CanPayload,
-    CanStatusIndex, CfgFloat, CfgInt, CfgParam, CommandPacket, ConfigPayload, ConfigSetResult,
-    ConfigXmlBytes, EepromAddress, EepromVar, FirmwareNonNull, FirmwarePtr, GpioPin, GpioPortPtr,
-    HalfDuplex, HardwareType, ImageOffset, LbmBoolSymbol, LbmCid, LbmCount, LbmErrorSymbol,
-    LbmFloat, LbmInt, LbmIoSymbol, LbmNilSymbol, LbmSymbol, LbmType, LbmUint, LbmValue, LibInfo,
-    LibInfoAbi, LoaderBaseAddress, MallocLen, MotorIndex, MutablePacket, MutexHandle,
-    NativeAddress, NativeImage, NvmAddress, NvmBytes, NvmLen, OwnedFirmwareAllocation,
-    PlotAxisName, PlotGraphIndex, PlotGraphName, PlotPoint, ProgramAddress, ReplyPacket,
-    SemaphoreHandle, StackSizeBytes, Stm32AbiRevision, SystemTicks, ThreadHandle, ThreadName,
-    UartBaudRate, UartWriteLen, VescIfAbi, VescIfCapabilities, VescIfSlot, VescIfSlotFamily,
-    VescIfSlotKind, VescIfSlotNullability, VescIfSlotSafety, VescIfSubsystem, VescPin, VescPinMode,
+    AbiError, CanBaud, CfgParam, FaultCode, HardwareType, ImageOffset, LbmValue, LibInfo,
+    LibInfoAbi, MutablePacket, NativeAddress, NativeImage, OwnedFirmwareAllocation,
+    Stm32AbiRevision, VescIfAbi, VescIfCapabilities, VescIfSlot, VescIfSlotFamily, VescIfSlotKind,
+    VescIfSlotNullability, VescIfSlotSafety, VescIfSubsystem, VescPin, VescPinMode,
 };
-use core::ffi::{CStr, c_char};
+use core::ffi::c_char;
 use std::vec;
 
 #[test]
 fn native_image_rebases_image_data_offsets() {
     let image = NativeImage::new(0x2000);
 
-    assert_eq!(image.rebase_addr(0x61), 0x2061);
+    assert_eq!(image.rebase_addr(0x61), Some(0x2061));
     assert_eq!(image.base_addr(), NativeAddress(0x2000));
+    assert_eq!(image.base_addr().get(), 0x2000);
     assert_eq!(
         image.rebase_offset(ImageOffset::new(0x61)),
-        NativeAddress(0x2061)
+        Some(NativeAddress(0x2061))
     );
-    assert_eq!(image.rebase_ptr(0x1df as *const c_char) as usize, 0x21df);
+    assert_eq!(
+        image
+            .rebase_offset(ImageOffset::new(0x61))
+            .map(NativeAddress::get),
+        Some(0x2061)
+    );
+    assert_eq!(
+        image
+            .rebase_ptr(0x1df as *const c_char)
+            .map(|ptr| ptr as usize),
+        Some(0x21df)
+    );
+    assert_eq!(NativeImage::new(1).rebase_addr(usize::MAX), None);
 }
 
 #[test]
@@ -179,98 +185,67 @@ fn vesc_if_slot_reports_firmware_offsets() {
 
 #[test]
 fn newtypes_wrap_the_expected_scalar_shapes() {
-    assert_eq!(core::mem::size_of::<LbmInt>(), core::mem::size_of::<i32>());
-    assert_eq!(core::mem::size_of::<LbmUint>(), core::mem::size_of::<u32>());
-    assert_eq!(core::mem::size_of::<LbmType>(), core::mem::size_of::<u32>());
-    assert_eq!(core::mem::size_of::<LbmCid>(), core::mem::size_of::<u32>());
-    assert_eq!(
-        core::mem::size_of::<LbmFloat>(),
-        core::mem::size_of::<f32>()
-    );
-    assert_eq!(
-        core::mem::size_of::<LbmSymbol>(),
-        core::mem::size_of::<u32>()
-    );
-    assert_eq!(
-        core::mem::size_of::<ProgramAddress>(),
-        core::mem::size_of::<u32>()
-    );
-    assert_eq!(
-        core::mem::size_of::<AppDataPacket<'_>>(),
-        core::mem::size_of::<&[u8]>()
-    );
     assert_eq!(
         core::mem::size_of::<MutablePacket<'_>>(),
         core::mem::size_of::<&mut [u8]>()
     );
     assert_eq!(
-        core::mem::size_of::<CommandPacket<'_>>(),
-        core::mem::size_of::<&[u8]>()
+        core::mem::size_of::<OwnedFirmwareAllocation<u8>>(),
+        core::mem::size_of::<*mut u8>()
     );
     assert_eq!(
-        core::mem::size_of::<ReplyPacket<'_>>(),
-        core::mem::size_of::<&[u8]>()
+        core::mem::size_of::<LbmValue>(),
+        core::mem::size_of::<u32>()
     );
+    assert_eq!(core::mem::size_of::<VescPin>(), core::mem::size_of::<u32>());
     assert_eq!(
-        core::mem::size_of::<HalfDuplex>(),
-        core::mem::size_of::<bool>()
-    );
-    assert_eq!(
-        core::mem::size_of::<SystemTicks>(),
+        core::mem::size_of::<VescPinMode>(),
         core::mem::size_of::<u32>()
     );
     assert_eq!(
-        core::mem::size_of::<ThreadName<'_>>(),
-        core::mem::size_of::<&CStr>()
+        core::mem::size_of::<HardwareType>(),
+        core::mem::size_of::<u32>()
     );
     assert_eq!(
-        core::mem::size_of::<FirmwarePtr::<u8>>(),
+        core::mem::size_of::<CfgParam>(),
+        core::mem::size_of::<u32>()
+    );
+    assert_eq!(
+        core::mem::size_of::<FaultCode>(),
+        core::mem::size_of::<u32>()
+    );
+    assert_eq!(core::mem::size_of::<CanBaud>(), core::mem::size_of::<u32>());
+    assert_eq!(
+        core::mem::size_of::<ImageOffset>(),
         core::mem::size_of::<usize>()
     );
     assert_eq!(
-        core::mem::size_of::<CanPayload<'_>>(),
-        core::mem::size_of::<&[u8]>()
-    );
-    assert_eq!(
-        core::mem::size_of::<PlotPoint>(),
-        core::mem::size_of::<f32>() * 2
-    );
-    assert_eq!(core::mem::size_of::<VescPin>(), core::mem::size_of::<i32>());
-    assert_eq!(
-        core::mem::size_of::<NvmBytes<'_>>(),
-        core::mem::size_of::<&[u8]>()
+        core::mem::size_of::<NativeAddress>(),
+        core::mem::size_of::<usize>()
     );
 }
 
 #[test]
 fn transparent_wrappers_expose_raw_tuple_fields() {
-    let raw = [1_u8, 2, 3];
     let mut mut_raw = [4_u8, 5, 6];
-    let name = c"axis";
-
-    assert_eq!(LbmInt(-7).0, -7);
-    assert_eq!(LbmFloat(3.5).0, 3.5);
-    assert!(HalfDuplex(true).0);
-    assert_eq!(ConfigXmlBytes(&raw).0, &raw);
-    assert_eq!(ConfigPayload(&raw).0, &raw);
-    assert_eq!(ThreadName(name).0, name);
-    assert_eq!(CanPayload(&raw).0, &raw);
-    assert_eq!(PlotAxisName(name).0, name);
-    assert_eq!(PlotGraphName(name).0, name);
-    assert_eq!(NvmBytes(&raw).0, &raw);
     {
         let packet = MutablePacket(&mut mut_raw);
         packet.0[0] = 9;
     }
     assert_eq!(mut_raw[0], 9);
-    let point = PlotPoint { x: 1.5, y: 2.5 };
-    assert_eq!(point.x, 1.5);
-    assert_eq!(point.y, 2.5);
+    assert_eq!(LbmValue(0x1234).0, 0x1234);
+    assert_eq!(HardwareType::VESC.raw(), 0);
+    assert_eq!(FaultCode::NONE.raw(), 0);
+    assert_eq!(VescPin::COMM_RX.raw(), 0);
+    assert_eq!(VescPin::SWDIO.raw(), 2);
+    assert_eq!(VescPinMode::INPUT_NOPULL.raw(), 0);
+    assert_eq!(VescPinMode::OUTPUT.raw(), 3);
+    assert_eq!(CfgParam::L_CURRENT_MAX.raw(), 0);
 }
 
 #[test]
 fn can_baud_representation_preserves_pinned_enum_values() {
-    assert_eq!(core::mem::size_of::<CanBaud>(), core::mem::size_of::<i32>());
+    assert_eq!(core::mem::size_of::<CanBaud>(), core::mem::size_of::<u32>());
     assert_eq!(CanBaud::K125.raw(), 0);
     assert_eq!(CanBaud::K500.raw(), 2);
     assert_eq!(CanBaud::K100.raw(), 8);
@@ -477,12 +452,48 @@ fn vesc_if_presence_tracks_holes_and_profiles_from_observed_words() {
 #[test]
 fn vesc_if_capabilities_expose_named_subsystems_without_raw_slot_names() {
     let mut words = vec![0; VescIfAbi::FIELD_COUNT];
-    words[VescIfAbi::CAN_TRANSMIT_SID.slot_index()] = 1;
-    words[VescIfAbi::READ_NVM.slot_index()] = 1;
     words[VescIfAbi::GET_REMOTE_STATE.slot_index()] = 1;
     words[VescIfAbi::TIMEOUT_RESET.slot_index()] = 1;
     words[VescIfAbi::TIMEOUT_HAS_TIMEOUT.slot_index()] = 1;
     words[VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE.slot_index()] = 1;
+    for slot in [
+        VescIfAbi::CAN_TRANSMIT_SID,
+        VescIfAbi::CAN_TRANSMIT_EID,
+        VescIfAbi::CAN_SEND_BUFFER,
+        VescIfAbi::CAN_SET_SID_CB,
+        VescIfAbi::CAN_SET_EID_CB,
+        VescIfAbi::CAN_PING,
+        VescIfAbi::CAN_SET_DUTY,
+        VescIfAbi::CAN_SET_CURRENT,
+        VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
+        VescIfAbi::CAN_SET_CURRENT_BRAKE,
+        VescIfAbi::CAN_SET_RPM,
+        VescIfAbi::CAN_SET_POS,
+        VescIfAbi::CAN_SET_CURRENT_REL,
+        VescIfAbi::CAN_SET_CURRENT_REL_OFF_DELAY,
+        VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
+        VescIfAbi::CAN_GET_STATUS_MSG_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_ID,
+        VescIfAbi::CAN_GET_STATUS_MSG_2_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_2_ID,
+        VescIfAbi::CAN_GET_STATUS_MSG_3_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_3_ID,
+        VescIfAbi::CAN_GET_STATUS_MSG_4_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_4_ID,
+        VescIfAbi::CAN_GET_STATUS_MSG_5_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_5_ID,
+        VescIfAbi::CAN_GET_STATUS_MSG_6_INDEX,
+        VescIfAbi::CAN_GET_STATUS_MSG_6_ID,
+    ] {
+        words[slot.slot_index()] = 1;
+    }
+    for slot in [
+        VescIfAbi::READ_NVM,
+        VescIfAbi::WRITE_NVM,
+        VescIfAbi::WIPE_NVM,
+    ] {
+        words[slot.slot_index()] = 1;
+    }
     let capabilities = VescIfCapabilities::new(crate::VescIfPresence::from_words(&words));
 
     assert_eq!(
@@ -503,10 +514,17 @@ fn vesc_if_capabilities_expose_named_subsystems_without_raw_slot_names() {
     );
     assert_eq!(capabilities.imu().unwrap_err().capability(), "IMU");
     assert_eq!(capabilities.audio().unwrap_err().capability(), "FOC audio");
+    assert_eq!(capabilities.uart().unwrap_err().capability(), "UART");
     assert_eq!(
         capabilities.settings().unwrap_err().capability(),
         "settings"
     );
+
+    words[VescIfAbi::CAN_SET_RPM.slot_index()] = 0;
+    words[VescIfAbi::WRITE_NVM.slot_index()] = 0;
+    let partial = VescIfCapabilities::new(crate::VescIfPresence::from_words(&words));
+    assert_eq!(partial.can().unwrap_err().slot(), VescIfAbi::CAN_SET_RPM);
+    assert_eq!(partial.nvm().unwrap_err().slot(), VescIfAbi::WRITE_NVM);
 }
 
 #[test]

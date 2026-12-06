@@ -156,7 +156,7 @@ impl<H: PacketHandler> PacketCodec<H> {
         let registered = unsafe {
             crate::ffi::packet_init(packet_send::<H>, packet_process::<H>, &raw mut self.state)
         };
-        if registered {
+        if registered.is_some() {
             return Ok(RegisteredCodec {
                 #[cfg(target_arch = "arm")]
                 flags,
@@ -214,9 +214,7 @@ impl<H: PacketHandler> Drop for OwnedPacketRegistration<H> {
 
 fn process_byte(state: &mut PacketState, byte: u8) -> Result<(), PacketError> {
     // SAFETY: `state` was initialized by `packet_init` and is exclusively borrowed here.
-    unsafe { crate::ffi::packet_process_byte(byte, state) }
-        .then_some(())
-        .ok_or(PacketError::Unavailable)
+    unsafe { crate::ffi::packet_process_byte(byte, state) }.ok_or(PacketError::Unavailable)
 }
 
 fn send_packet(state: &mut PacketState, data: &[u8]) -> Result<(), PacketError> {
@@ -230,7 +228,6 @@ fn send_packet(state: &mut PacketState, data: &[u8]) -> Result<(), PacketError> 
     // SAFETY: `data` points to `length` readable bytes and `state` is an
     // initialized `PacketState` exclusively borrowed for this call.
     unsafe { crate::ffi::packet_send_packet(data.as_ptr().cast_mut(), length, state) }
-        .then_some(())
         .ok_or(PacketError::Unavailable)
 }
 

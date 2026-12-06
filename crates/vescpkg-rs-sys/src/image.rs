@@ -12,11 +12,25 @@ impl ImageOffset {
     pub const fn new(offset: usize) -> Self {
         Self(offset)
     }
+
+    /// Return the raw byte offset.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
 }
 
 /// Absolute address in a rebased native image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeAddress(pub(crate) usize);
+
+impl NativeAddress {
+    /// Return the raw address value.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
 
 /// Base address used to rebase image-relative pointers and offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,19 +59,17 @@ impl NativeImage {
         self.base_addr
     }
 
-    /// Rebase a byte offset into the native image.
+    /// Rebase a byte offset into the native image, returning `None` on overflow.
     #[must_use]
-    pub fn rebase_offset(self, offset: ImageOffset) -> NativeAddress {
-        // Loader-provided offsets are bounded by the package image. Saturation
-        // also keeps a malformed value from triggering integer-overflow panic
-        // before the higher-level loader validation can reject it.
-        NativeAddress(self.base_addr.0.saturating_add(offset.0))
+    pub fn rebase_offset(self, offset: ImageOffset) -> Option<NativeAddress> {
+        self.base_addr.0.checked_add(offset.0).map(NativeAddress)
     }
 
-    /// Rebase a raw image-relative address.
+    /// Rebase a raw image-relative address, returning `None` on overflow.
     #[must_use]
-    pub fn rebase_addr(self, image_addr: usize) -> usize {
-        self.rebase_offset(ImageOffset::new(image_addr)).0
+    pub fn rebase_addr(self, image_addr: usize) -> Option<usize> {
+        self.rebase_offset(ImageOffset::new(image_addr))
+            .map(NativeAddress::get)
     }
 
     /// Resolve a package-local address materialized by position-independent code.
@@ -69,15 +81,17 @@ impl NativeImage {
     #[must_use]
     pub fn resolve_addr(self, address: usize) -> usize {
         if address < self.base_addr.0 {
-            self.rebase_addr(address)
+            self.rebase_addr(address).unwrap_or(address)
         } else {
             address
         }
     }
 
-    /// Rebase a raw pointer into the native image address space.
+    /// Rebase a raw pointer into the native image address space, returning
+    /// `None` on overflow.
     #[must_use]
-    pub fn rebase_ptr<T>(self, ptr: *const T) -> *const T {
-        core::ptr::with_exposed_provenance(self.rebase_addr(ptr.addr()))
+    pub fn rebase_ptr<T>(self, ptr: *const T) -> Option<*const T> {
+        self.rebase_addr(ptr.addr())
+            .map(core::ptr::with_exposed_provenance)
     }
 }
