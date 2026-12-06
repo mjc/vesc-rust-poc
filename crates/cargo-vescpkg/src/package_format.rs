@@ -518,12 +518,12 @@ fn pack_lisp_imports_with_options(
     let imports = code_str
         .lines()
         .filter_map(parse_import_line)
-        .map(|(path, tag)| {
-            let path = resolve_import(&path)?;
-            let mut data =
-                fs::read(&path).map_err(|error| path_error("Lisp import", &path, &error))?;
+        .map(|(declared_path, tag)| {
+            let resolved_path = resolve_import(&declared_path)?;
+            let mut data = fs::read(&resolved_path)
+                .map_err(|error| path_error("Lisp import", &resolved_path, &error))?;
             if reduce_lisp
-                && path
+                && Path::new(&declared_path)
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| {
@@ -1193,6 +1193,42 @@ property string pkgName: "/* New */"
                 .lisp_data
                 .windows(b"(list \\#; \\#\" 1)".len())
                 .any(|w| w == b"(list \\#; \\#\" 1)")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reduce_lisp_uses_declared_import_extension_across_in_tree_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let (root, descriptor) = qml_fixture("property string pkgLisp: \"main.lisp\"");
+        let target_bytes = b"alpha;beta\n";
+        fs::write(root.path().join("payload.lisp"), target_bytes).unwrap();
+        symlink(
+            root.path().join("payload.lisp"),
+            root.path().join("payload.bin"),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("main.lisp"),
+            "(import \"payload.bin\" 'linked-bin)\n",
+        )
+        .unwrap();
+
+        let slim_out = root.path().join("slim.vescpkg");
+        pack_vesc_package_from_descriptor_with_options(
+            &descriptor,
+            Some(&slim_out),
+            VescPackageBuildOptions { reduce_lisp: true },
+        )
+        .expect("pack with symlinked .bin import");
+
+        let decoded = Package::from_bytes(&fs::read(&slim_out).unwrap()).expect("decode slim");
+        assert!(
+            decoded
+                .lisp_data
+                .windows(target_bytes.len())
+                .any(|w| w == target_bytes)
         );
     }
 }
