@@ -8,7 +8,7 @@ cargo run -p cargo-vescpkg -- --help
 ```
 
 The command does not require or invoke VESC Tool. Device operations use the
-VESC BLE UART transport directly.
+VESC BLE UART or USB serial transport directly.
 
 ## Device selection
 
@@ -17,9 +17,13 @@ Every device command accepts the same selectors:
 - no selector: use the first discovered peripheral advertising the VESC BLE
   UART service or one of the loopback compatibility names;
 - `--device <name>`: require a case-insensitive BLE local-name match;
-- `--address <address>`: require a case-insensitive address match.
+- `--address <address>`: require a case-insensitive address match;
+- `--usb`: auto-detect an attached USB VESC serial port;
+- `--port <path>`: open the specified serial device path directly (for example
+  `/dev/cu.usbmodem303` or `/dev/ttyACM0`).
 
-When both explicit selectors are present, `--address` wins. Prefer an explicit
+`--address` wins when paired with `--device`. `--usb` and `--port` conflict
+with each other and with `--device` and `--address`. Prefer an explicit
 selector whenever more than one controller is nearby.
 
 ## Command inventory

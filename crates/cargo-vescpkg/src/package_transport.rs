@@ -1,7 +1,11 @@
 use std::cell::RefCell;
 use std::convert::TryInto;
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
+#[cfg(any(not(unix), test))]
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,7 +17,10 @@ use btleplug::platform::{Manager, Peripheral, PeripheralId};
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt};
 use indicatif::{ProgressBar, ProgressStyle};
-use tokio::runtime::{Builder, Runtime};
+use serialport::{
+    ClearBuffer, DataBits, FlowControl, Parity, SerialPortInfo, SerialPortType, StopBits,
+};
+use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time;
 use vesc_protocol::buffer::{append_float32_auto, read_float32_auto};
 
@@ -63,6 +70,14 @@ const MAX_BLE_WRITE_CHUNK_SIZE: usize = 512;
 // writeChunk() retries chunk writes with int tries = 5.
 const WRITE_RETRIES: usize = 5;
 const QML_UPLOAD_LIMIT: usize = 1024 * 120;
+const SERIAL_BAUD_RATE: u32 = 115_200;
+#[cfg(unix)]
+const SERIAL_READ_TIMEOUT: Duration = Duration::from_millis(100);
+const SERIAL_WRITE_TIMEOUT: Duration = WRITE_PACKET_TIMEOUT;
+const STM32_USB_VID: u16 = 0x0483;
+const STM32_VCP_PID: u16 = 0x5740;
+const ESP32_USB_VID: u16 = 0x303a;
+const ESP32_JTAG_PID: u16 = 0x1001;
 const LISP_UPLOAD_LIMIT_ESP32: usize = 1024 * 512 - 6;
 const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
 
@@ -245,10 +260,64 @@ struct FwVersionInfo {
     has_qml_app: bool,
 }
 
+trait SerialPacketWriter: Send {
+    fn write_chunk(&mut self, buf: &[u8], remaining: Duration) -> std::io::Result<usize>;
+}
+
+#[cfg(any(unix, test))]
+struct PlainSerialWriter(Box<dyn Write + Send>);
+
+#[cfg(any(unix, test))]
+impl SerialPacketWriter for PlainSerialWriter {
+    fn write_chunk(&mut self, buf: &[u8], _remaining: Duration) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+}
+
+struct SerialLink {
+    writer: Option<Box<dyn SerialPacketWriter>>,
+    stop_reader: Arc<AtomicBool>,
+    reader_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl SerialLink {
+    fn shutdown(&mut self) {
+        self.stop_reader.store(true, Ordering::Release);
+        self.writer.take();
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SerialLink {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl std::fmt::Debug for SerialLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerialLink")
+            .field("writer_open", &self.writer.is_some())
+            .field("reader_running", &self.reader_thread.is_some())
+            .finish()
+    }
+}
+
+#[derive(Debug)]
+enum SessionLink {
+    Ble {
+        runtime: Handle,
+        peripheral: Peripheral,
+        rx_char: Characteristic,
+    },
+    Serial(SerialLink),
+}
+
 #[derive(Debug)]
 pub(crate) struct VescSession {
-    peripheral: Peripheral,
-    rx_char: Characteristic,
+    link: SessionLink,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
     fw_info: FwVersionInfo,
@@ -256,31 +325,47 @@ pub(crate) struct VescSession {
 }
 
 impl VescSession {
-    pub(crate) fn confirm_fw_version(
-        &mut self,
-        runtime: &Runtime,
-    ) -> Result<(), PackageInstallError> {
-        self.query_fw_info_with_retries(
-            runtime,
-            FW_VERSION_OPEN_ATTEMPTS,
-            FW_VERSION_OPEN_RETRY_DELAY,
-        )
-        .map(|_| ())
+    fn transport_chunk_summary(&self) -> String {
+        match &self.link {
+            SessionLink::Ble { peripheral, .. } => {
+                format!("{}-byte BLE chunks", ble_write_chunk_size(peripheral.mtu()))
+            }
+            SessionLink::Serial(_) => "USB serial".to_owned(),
+        }
     }
 
-    fn query_fw_info(&mut self, runtime: &Runtime) -> Result<FwVersionInfo, PackageInstallError> {
-        self.query_fw_info_with_timeout(runtime, FW_VERSION_TIMEOUT)
+    fn close(self) {
+        match self.link {
+            SessionLink::Ble {
+                runtime,
+                peripheral,
+                ..
+            } => {
+                runtime.block_on(async move {
+                    let _ = peripheral.disconnect().await;
+                });
+            }
+            SessionLink::Serial(mut serial) => serial.shutdown(),
+        }
+    }
+
+    pub(crate) fn confirm_fw_version(&mut self) -> Result<(), PackageInstallError> {
+        self.query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)
+            .map(|_| ())
+    }
+
+    fn query_fw_info(&mut self) -> Result<FwVersionInfo, PackageInstallError> {
+        self.query_fw_info_with_timeout(FW_VERSION_TIMEOUT)
     }
 
     fn query_fw_info_with_retries(
         &mut self,
-        runtime: &Runtime,
         attempts: usize,
         retry_delay: Duration,
     ) -> Result<FwVersionInfo, PackageInstallError> {
         retry_unless_fatal(attempts, retry_delay, || {
             self.clear_packet_state();
-            self.query_fw_info(runtime).map_err(|error| {
+            self.query_fw_info().map_err(|error| {
                 if self.session_unusable {
                     RetryOutcome::Fatal(error)
                 } else {
@@ -302,22 +387,26 @@ impl VescSession {
         Ok(packet[1..].to_vec())
     }
 
-    pub(crate) fn send_packet_bytes(
-        &mut self,
-        runtime: &Runtime,
-        packet: &[u8],
-    ) -> Result<(), PackageInstallError> {
+    pub(crate) fn send_packet_bytes(&mut self, packet: &[u8]) -> Result<(), PackageInstallError> {
         if self.session_unusable {
             return Err(PackageInstallError::Device(
-                "BLE session is unusable after a write failure or disconnect and cannot safely retry"
+                "transport session is unusable after a write failure or disconnect and cannot safely retry"
                     .to_owned(),
             ));
         }
-        let result = runtime.block_on(write_ble_uart_packet(
-            &self.peripheral,
-            &self.rx_char,
-            packet,
-        ));
+        let result = match &mut self.link {
+            SessionLink::Ble {
+                runtime,
+                peripheral,
+                rx_char,
+            } => runtime.block_on(write_ble_uart_packet(peripheral, rx_char, packet)),
+            SessionLink::Serial(serial) => match serial.writer.as_mut() {
+                Some(writer) => write_serial_packet(writer.as_mut(), packet, SERIAL_WRITE_TIMEOUT),
+                None => Err(PackageInstallError::Device(
+                    "serial session has been closed".to_owned(),
+                )),
+            },
+        };
         if result.is_err() {
             self.session_unusable = true;
         }
@@ -326,11 +415,10 @@ impl VescSession {
 
     fn query_fw_info_with_timeout(
         &mut self,
-        runtime: &Runtime,
         timeout: Duration,
     ) -> Result<FwVersionInfo, PackageInstallError> {
         let request = encode_packet(&[COMM_FW_VERSION]);
-        self.send_packet_bytes(runtime, &request)?;
+        self.send_packet_bytes(&request)?;
 
         let response = self.recv_packet(COMM_FW_VERSION, timeout)?;
         parse_fw_version_info(&response)
@@ -365,7 +453,7 @@ fn recv_packet_until(
 ) -> Result<Vec<u8>, RetryOutcome<PackageInstallError>> {
     let timeout_error = || {
         RetryOutcome::Retryable(PackageInstallError::Device(
-            "timed out waiting for a BLE reply".to_owned(),
+            "timed out waiting for a VESC reply".to_owned(),
         ))
     };
 
@@ -380,14 +468,14 @@ fn recv_packet_until(
             Err(RecvTimeoutError::Timeout) => return Err(timeout_error()),
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(RetryOutcome::Fatal(PackageInstallError::Device(
-                    "BLE device disconnected or notification stream closed while waiting for a reply"
+                    "VESC device disconnected or response stream closed while waiting for a reply"
                         .to_owned(),
                 )));
             }
         };
         let packets = decoder.push(&bytes).map_err(|_| {
             RetryOutcome::Retryable(PackageInstallError::Device(
-                "failed to decode a BLE reply".to_owned(),
+                "failed to decode a VESC reply".to_owned(),
             ))
         })?;
         for packet in packets {
@@ -601,19 +689,17 @@ impl BtlePackageInstallTransport {
         self.with_spinner("Connecting to VESC", || self.open_session(target))
     }
 
-    /// Opens a BLE UART session without querying firmware metadata.
+    /// Opens a transport session without querying firmware metadata.
     ///
     /// # Errors
     ///
-    /// Returns an error when BLE discovery or connection fails.
+    /// Returns an error when discovery or connection fails.
     pub fn open_without_preflight(
         &self,
         target: LoopbackTarget,
     ) -> Result<(), PackageInstallError> {
         self.with_spinner("Connecting to VESC", || {
-            let session = self
-                .runtime
-                .block_on(async move { open_session(target).await })?;
+            let session = self.open_raw_session(target)?;
             *self.session.borrow_mut() = Some(session);
             Ok(())
         })
@@ -634,14 +720,10 @@ impl BtlePackageInstallTransport {
         )
     }
 
-    /// Disconnects the active BLE session, if one is open.
+    /// Disconnects the active session, if one is open.
     pub fn close(&self) {
-        let mut session = self.session.borrow_mut();
-        if let Some(session) = session.take() {
-            let peripheral = session.peripheral;
-            self.runtime.block_on(async move {
-                let _ = peripheral.disconnect().await;
-            });
+        if let Some(session) = self.session.borrow_mut().take() {
+            session.close();
         }
     }
 
@@ -790,10 +872,10 @@ impl BtlePackageInstallTransport {
 
     pub(crate) fn with_loopback_session<R>(
         &self,
-        f: impl FnOnce(&Runtime, &mut VescSession) -> Result<R, LoopbackTransportError>,
+        f: impl FnOnce(&mut VescSession) -> Result<R, LoopbackTransportError>,
     ) -> Result<R, LoopbackTransportError> {
         self.with_runtime_session(
-            || LoopbackTransportError::Device("BLE transport has not been opened".to_owned()),
+            || LoopbackTransportError::Device("transport has not been opened".to_owned()),
             f,
         )
     }
@@ -801,26 +883,51 @@ impl BtlePackageInstallTransport {
     pub(crate) fn with_runtime_session<R, E>(
         &self,
         missing: impl FnOnce() -> E,
-        f: impl FnOnce(&Runtime, &mut VescSession) -> Result<R, E>,
+        f: impl FnOnce(&mut VescSession) -> Result<R, E>,
     ) -> Result<R, E> {
         let mut session = self.session.borrow_mut();
         let session = session.as_mut().ok_or_else(missing)?;
-        f(&self.runtime, session)
+        f(session)
+    }
+
+    fn open_raw_session(&self, target: LoopbackTarget) -> Result<VescSession, PackageInstallError> {
+        if target.is_serial() {
+            return open_serial_port_session(&target);
+        }
+        let runtime = self.runtime.handle().clone();
+        self.runtime
+            .block_on(async move { open_ble_session(target, runtime).await })
     }
 
     fn open_session(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
-        let mut session = self
-            .runtime
-            .block_on(async move { open_session(target).await })?;
-        session.fw_info = session.query_fw_info_with_retries(
-            &self.runtime,
-            FW_VERSION_OPEN_ATTEMPTS,
-            FW_VERSION_OPEN_RETRY_DELAY,
-        )?;
-        self.runtime
-            .block_on(refresh_ble_mtu_if_needed(&session.peripheral));
+        let session = self.open_raw_session(target)?;
+        self.finalize_open_session(session)
+    }
+
+    fn finalize_open_session(&self, mut session: VescSession) -> Result<(), PackageInstallError> {
+        session.fw_info = session
+            .query_fw_info_with_retries(FW_VERSION_OPEN_ATTEMPTS, FW_VERSION_OPEN_RETRY_DELAY)?;
+        if let SessionLink::Ble { peripheral, .. } = &session.link {
+            self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
+        }
         *self.session.borrow_mut() = Some(session);
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn open_serial_stream_for_test(
+        &self,
+        reader: Box<dyn Read + Send>,
+        writer: Box<dyn Write + Send>,
+        run_preflight: bool,
+    ) -> Result<(), PackageInstallError> {
+        let session = open_serial_stream_session(reader, writer);
+        if run_preflight {
+            self.finalize_open_session(session)
+        } else {
+            *self.session.borrow_mut() = Some(session);
+            Ok(())
+        }
     }
 
     fn with_session<R>(
@@ -829,7 +936,7 @@ impl BtlePackageInstallTransport {
     ) -> Result<R, PackageInstallError> {
         let mut session = self.session.borrow_mut();
         let session = session.as_mut().ok_or_else(|| {
-            PackageInstallError::Device("BLE transport has not been opened".to_owned())
+            PackageInstallError::Device("transport has not been opened".to_owned())
         })?;
         f(session)
     }
@@ -867,7 +974,7 @@ impl BtlePackageInstallTransport {
         let packet = build_command_packet(command, payload);
         self.with_session(|session| {
             session.clear_packet_state();
-            session.send_packet_bytes(&self.runtime, &packet)
+            session.send_packet_bytes(&packet)
         })
     }
 
@@ -943,11 +1050,11 @@ impl BtlePackageInstallTransport {
     ) -> Result<(), PackageInstallError> {
         let progress = self.progress_bar(payload.len(), label);
         let mut plain_progress = (self.progress == ProgressMode::PlainLog).then(|| {
-            let chunk_size = self
-                .with_session(|session| Ok(ble_write_chunk_size(session.peripheral.mtu())))
-                .unwrap_or(BLE_WRITE_CHUNK_SIZE);
+            let summary = self
+                .with_session(|session| Ok(session.transport_chunk_summary()))
+                .unwrap_or_else(|_| format!("{BLE_WRITE_CHUNK_SIZE}-byte BLE chunks"));
             eprintln!(
-                "{label} ({total} bytes, {chunk_size}-byte BLE chunks)...",
+                "{label} ({total} bytes, {summary})...",
                 total = payload.len()
             );
             PlainUploadProgress::new(payload.len())
@@ -1061,10 +1168,8 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
     fn reload_firmware(&self) -> Result<(), PackageInstallError> {
         self.with_spinner("Reloading package state", || {
             thread::sleep(POST_PACKAGE_INSTALL_SETTLE);
-            let runtime = &self.runtime;
             self.with_session(|session| {
                 session.fw_info = session.query_fw_info_with_retries(
-                    runtime,
                     FW_VERSION_OPEN_ATTEMPTS,
                     FW_VERSION_OPEN_RETRY_DELAY,
                 )?;
@@ -1074,7 +1179,343 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
     }
 }
 
-async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInstallError> {
+fn is_vesc_usb_port(info: &SerialPortInfo) -> bool {
+    let SerialPortType::UsbPort(usb) = &info.port_type else {
+        return false;
+    };
+    (usb.vid == STM32_USB_VID && usb.pid == STM32_VCP_PID)
+        || (usb.vid == ESP32_USB_VID && usb.pid == ESP32_JTAG_PID)
+}
+
+fn select_usb_vesc_port(ports: &[SerialPortInfo]) -> Result<String, PackageInstallError> {
+    let candidates: Vec<&SerialPortInfo> =
+        ports.iter().filter(|info| is_vesc_usb_port(info)).collect();
+    // macOS exposes each USB CDC interface as both /dev/cu.* and /dev/tty.*.
+    // Prefer /dev/cu.* so auto-detection stays unambiguous for one device and avoids DCD waits.
+    let mut selected: Vec<&str> = candidates
+        .iter()
+        .filter(|info| {
+            !info
+                .port_name
+                .strip_prefix("/dev/tty.")
+                .is_some_and(|suffix| {
+                    candidates
+                        .iter()
+                        .any(|other| other.port_name.strip_prefix("/dev/cu.") == Some(suffix))
+                })
+        })
+        .map(|info| info.port_name.as_str())
+        .collect();
+    selected.sort_unstable();
+    match selected.as_slice() {
+        [] => Err(PackageInstallError::Device(
+            "no USB VESC serial port found (pass --port <PATH> to specify a serial device)"
+                .to_owned(),
+        )),
+        [port] => Ok((*port).to_owned()),
+        many => Err(PackageInstallError::Device(format!(
+            "multiple USB VESC serial ports found ({}); pass --port <PATH> to select one",
+            many.join(", ")
+        ))),
+    }
+}
+
+fn discover_usb_vesc_port() -> Result<String, PackageInstallError> {
+    let ports = serialport::available_ports().map_err(|error| {
+        PackageInstallError::Device(format!("failed to enumerate serial ports: {error}"))
+    })?;
+    select_usb_vesc_port(&ports)
+}
+
+fn write_serial_packet(
+    writer: &mut dyn SerialPacketWriter,
+    packet: &[u8],
+    timeout: Duration,
+) -> Result<(), PackageInstallError> {
+    let mut written = 0;
+    let deadline = Instant::now() + timeout;
+    while written < packet.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(PackageInstallError::Device(
+                "timed out waiting for serial write".to_owned(),
+            ));
+        }
+        match writer.write_chunk(&packet[written..], remaining) {
+            Ok(0) => {
+                if Instant::now() >= deadline {
+                    return Err(PackageInstallError::Device(
+                        "timed out waiting for serial write".to_owned(),
+                    ));
+                }
+                return Err(PackageInstallError::Device(
+                    "serial write closed unexpectedly".to_owned(),
+                ));
+            }
+            Ok(count) => written += count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(PackageInstallError::Device(
+                        "timed out waiting for serial write".to_owned(),
+                    ));
+                }
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+            Err(error) => {
+                return Err(PackageInstallError::Device(format!(
+                    "serial write failed: {error}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn enable_nonblocking_serial(fd: std::os::fd::RawFd) -> Result<(), PackageInstallError> {
+    // Enable O_NONBLOCK so Linux n_tty cannot sleep inside write(2) on partial room after poll.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(PackageInstallError::Device(format!(
+            "failed to query serial descriptor flags: {error}"
+        )));
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(PackageInstallError::Device(format!(
+            "failed to enable nonblocking serial I/O: {error}"
+        )));
+    }
+    Ok(())
+}
+
+fn open_serial_port_session(target: &LoopbackTarget) -> Result<VescSession, PackageInstallError> {
+    let port_path = match target.serial_port_path() {
+        Some(port) => port.to_owned(),
+        None => discover_usb_vesc_port()?,
+    };
+    let builder = serialport::new(&port_path, SERIAL_BAUD_RATE)
+        .data_bits(DataBits::Eight)
+        .parity(Parity::None)
+        .stop_bits(StopBits::One)
+        .flow_control(FlowControl::None);
+
+    #[cfg(unix)]
+    {
+        let mut port = builder
+            .timeout(SERIAL_READ_TIMEOUT)
+            .open_native()
+            .map_err(|error| {
+                PackageInstallError::Device(format!(
+                    "failed to open serial port {port_path}: {error}"
+                ))
+            })?;
+        let _ = serialport::SerialPort::write_data_terminal_ready(&mut port, true);
+        let _ = serialport::SerialPort::clear(&port, ClearBuffer::Input);
+        enable_nonblocking_serial(std::os::fd::AsRawFd::as_raw_fd(&port))?;
+        let reader = serialport::SerialPort::try_clone(&port).map_err(|error| {
+            PackageInstallError::Device(format!(
+                "failed to clone serial port {port_path} for reading: {error}"
+            ))
+        })?;
+        Ok(open_serial_stream_session(reader, Box::new(port)))
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut port = builder
+            .timeout(SERIAL_WRITE_TIMEOUT)
+            .open()
+            .map_err(|error| {
+                PackageInstallError::Device(format!(
+                    "failed to open serial port {port_path}: {error}"
+                ))
+            })?;
+        let _ = port.write_data_terminal_ready(true);
+        let _ = port.clear(ClearBuffer::Input);
+        Ok(open_polled_serial_session(port))
+    }
+}
+
+#[cfg(any(not(unix), test))]
+trait PolledSerialPort: Read + Write + Send + 'static {
+    fn bytes_to_read(&self) -> std::io::Result<u32>;
+    fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()>;
+}
+
+#[cfg(any(not(unix), test))]
+impl PolledSerialPort for Box<dyn serialport::SerialPort> {
+    fn bytes_to_read(&self) -> std::io::Result<u32> {
+        serialport::SerialPort::bytes_to_read(self.as_ref()).map_err(std::io::Error::from)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        serialport::SerialPort::set_timeout(self.as_mut(), timeout).map_err(std::io::Error::from)
+    }
+}
+
+#[cfg(any(not(unix), test))]
+struct SharedSerialWriter<T: PolledSerialPort> {
+    port: Arc<Mutex<T>>,
+}
+
+#[cfg(any(not(unix), test))]
+impl<T: PolledSerialPort> SerialPacketWriter for SharedSerialWriter<T> {
+    fn write_chunk(&mut self, buf: &[u8], remaining: Duration) -> std::io::Result<usize> {
+        let mut guard = self
+            .port
+            .lock()
+            .map_err(|_| std::io::Error::other("serial port mutex poisoned"))?;
+        // Round up to at least 1 ms so COMPort's millisecond SetCommTimeouts never fires early.
+        let extra_ms = u128::from(!remaining.subsec_nanos().is_multiple_of(1_000_000));
+        let millis = u64::try_from(remaining.as_millis().saturating_add(extra_ms))
+            .unwrap_or(u64::MAX)
+            .max(1);
+        guard.set_timeout(Duration::from_millis(millis))?;
+        guard.write(buf)
+    }
+}
+
+// Windows synchronous COM handles share timeouts and serialize ReadFile/WriteFile across
+// DuplicateHandle clones, so check bytes_to_read() before reading and pass remaining budget.
+#[cfg(any(not(unix), test))]
+fn open_polled_serial_session<T: PolledSerialPort>(port: T) -> VescSession {
+    let shared_port = Arc::new(Mutex::new(port));
+    let reader_port = Arc::clone(&shared_port);
+    let (responses_tx, responses_rx) = mpsc::channel();
+    let stop_reader = Arc::new(AtomicBool::new(false));
+    let reader_stop = Arc::clone(&stop_reader);
+    let reader_thread = thread::spawn(move || {
+        enum PollRead {
+            Idle,
+            Data(Vec<u8>),
+            Closed,
+            Transient,
+        }
+
+        let mut buffer = [0_u8; 4096];
+        while !reader_stop.load(Ordering::Acquire) {
+            let outcome = {
+                let Ok(mut guard) = reader_port.lock() else {
+                    break;
+                };
+                match guard.bytes_to_read() {
+                    Ok(0) => PollRead::Idle,
+                    Ok(available) => {
+                        let max_read = (available as usize).min(buffer.len());
+                        match guard.read(&mut buffer[..max_read]) {
+                            Ok(0) => PollRead::Closed,
+                            Ok(count) => PollRead::Data(buffer[..count].to_vec()),
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    ErrorKind::TimedOut
+                                        | ErrorKind::Interrupted
+                                        | ErrorKind::WouldBlock
+                                ) =>
+                            {
+                                PollRead::Transient
+                            }
+                            Err(_) => PollRead::Closed,
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        PollRead::Transient
+                    }
+                    Err(_) => PollRead::Closed,
+                }
+            };
+            match outcome {
+                PollRead::Idle | PollRead::Transient => thread::sleep(Duration::from_millis(2)),
+                PollRead::Closed => break,
+                PollRead::Data(chunk) => {
+                    if responses_tx.send(chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    VescSession {
+        link: SessionLink::Serial(SerialLink {
+            writer: Some(Box::new(SharedSerialWriter { port: shared_port })),
+            stop_reader,
+            reader_thread: Some(reader_thread),
+        }),
+        responses: responses_rx,
+        decoder: PacketDecoder::default(),
+        fw_info: FwVersionInfo {
+            version: FirmwareVersion { major: 0, minor: 0 },
+            hw_type: HwType::Vesc,
+            has_qml_app: false,
+        },
+        session_unusable: false,
+    }
+}
+
+#[cfg(any(unix, test))]
+fn open_serial_stream_session(
+    mut reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+) -> VescSession {
+    let (responses_tx, responses_rx) = mpsc::channel();
+    let stop_reader = Arc::new(AtomicBool::new(false));
+    let reader_stop = Arc::clone(&stop_reader);
+    let reader_thread = thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while !reader_stop.load(Ordering::Acquire) {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if responses_tx.send(buffer[..count].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+    });
+
+    VescSession {
+        link: SessionLink::Serial(SerialLink {
+            writer: Some(Box::new(PlainSerialWriter(writer))),
+            stop_reader,
+            reader_thread: Some(reader_thread),
+        }),
+        responses: responses_rx,
+        decoder: PacketDecoder::default(),
+        fw_info: FwVersionInfo {
+            version: FirmwareVersion { major: 0, minor: 0 },
+            hw_type: HwType::Vesc,
+            has_qml_app: false,
+        },
+        session_unusable: false,
+    }
+}
+
+async fn open_ble_session(
+    target: LoopbackTarget,
+    runtime: Handle,
+) -> Result<VescSession, PackageInstallError> {
     let manager = Manager::new()
         .await
         .map_err(|_| PackageInstallError::Device("failed to initialize Bluetooth".to_owned()))?;
@@ -1161,8 +1602,11 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
     });
 
     Ok(VescSession {
-        peripheral,
-        rx_char,
+        link: SessionLink::Ble {
+            runtime,
+            peripheral,
+            rx_char,
+        },
         responses: responses_rx,
         decoder: PacketDecoder::default(),
         fw_info: FwVersionInfo {
@@ -1290,7 +1734,7 @@ fn parse_fw_version_info(response: &[u8]) -> Result<FwVersionInfo, PackageInstal
     let mut cursor = response;
     if read_u8(&mut cursor)? != COMM_FW_VERSION {
         return Err(malformed_reply(
-            "unexpected BLE reply while reading firmware version",
+            "unexpected VESC reply while reading firmware version",
         ));
     }
 
@@ -1354,7 +1798,7 @@ fn parse_firmware_setup_values(
 fn parse_simple_ack(response: &[u8], expected_command: u8) -> Result<bool, PackageInstallError> {
     let mut cursor = response;
     if read_u8(&mut cursor)? != expected_command {
-        return Err(malformed_reply("unexpected BLE reply"));
+        return Err(malformed_reply("unexpected VESC reply"));
     }
 
     Ok(read_u8(&mut cursor)? > 0)
@@ -1363,7 +1807,7 @@ fn parse_simple_ack(response: &[u8], expected_command: u8) -> Result<bool, Packa
 fn parse_write_ack(response: &[u8], expected_command: u8) -> Result<bool, PackageInstallError> {
     let mut cursor = response;
     if read_u8(&mut cursor)? != expected_command {
-        return Err(malformed_reply("unexpected BLE reply"));
+        return Err(malformed_reply("unexpected VESC reply"));
     }
 
     let ok = read_u8(&mut cursor)? > 0;
@@ -1378,7 +1822,7 @@ fn read_string<'a>(cursor: &mut &'a [u8]) -> Result<&'a str, PackageInstallError
         .position(|byte| *byte == 0)
         .ok_or_else(|| malformed_reply("missing NUL terminator"))?;
     if cursor.len() <= len {
-        return Err(malformed_reply("truncated BLE reply"));
+        return Err(malformed_reply("truncated VESC reply"));
     }
     let bytes = &cursor[..len];
     *cursor = &cursor[len + 1..];
@@ -1407,7 +1851,7 @@ fn read_u32_be(cursor: &mut &[u8]) -> Result<u32, PackageInstallError> {
 
 fn take_bytes<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8], PackageInstallError> {
     if cursor.len() < len {
-        return Err(malformed_reply("truncated BLE reply"));
+        return Err(malformed_reply("truncated VESC reply"));
     }
     let (head, tail) = cursor.split_at(len);
     *cursor = tail;
@@ -1967,5 +2411,629 @@ mod tests {
             super::POST_PACKAGE_INSTALL_SETTLE,
             std::time::Duration::from_millis(500)
         );
+    }
+
+    fn fake_usb_port(
+        port_name: &str,
+        vid: u16,
+        pid: u16,
+        manufacturer: Option<&str>,
+    ) -> serialport::SerialPortInfo {
+        serialport::SerialPortInfo {
+            port_name: port_name.to_owned(),
+            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                vid,
+                pid,
+                serial_number: None,
+                manufacturer: manufacturer.map(str::to_owned),
+                product: None,
+            }),
+        }
+    }
+
+    struct ChannelReader {
+        rx: mpsc::Receiver<Vec<u8>>,
+        pending: Vec<u8>,
+        offset: usize,
+        timeout: Duration,
+    }
+
+    impl ChannelReader {
+        fn new(rx: mpsc::Receiver<Vec<u8>>, timeout: Duration) -> Self {
+            Self {
+                rx,
+                pending: Vec::new(),
+                offset: 0,
+                timeout,
+            }
+        }
+    }
+
+    impl std::io::Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.offset < self.pending.len() {
+                let count = buf.len().min(self.pending.len() - self.offset);
+                buf[..count].copy_from_slice(&self.pending[self.offset..self.offset + count]);
+                self.offset += count;
+                if self.offset == self.pending.len() {
+                    self.pending.clear();
+                    self.offset = 0;
+                }
+                return Ok(count);
+            }
+            match self.rx.recv_timeout(self.timeout) {
+                Ok(chunk) if chunk.is_empty() => Ok(0),
+                Ok(chunk) => {
+                    let count = buf.len().min(chunk.len());
+                    buf[..count].copy_from_slice(&chunk[..count]);
+                    if count < chunk.len() {
+                        self.pending = chunk[count..].to_vec();
+                        self.offset = 0;
+                    }
+                    Ok(count)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "read timed out",
+                )),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Ok(0),
+            }
+        }
+    }
+
+    struct ChannelWriter {
+        tx: mpsc::Sender<Vec<u8>>,
+    }
+
+    impl std::io::Write for ChannelWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.tx
+                .send(buf.to_vec())
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("serial send_packet_bytes must not call flush()/tcdrain()")
+        }
+    }
+
+    struct BrokenPipeReader;
+
+    impl std::io::Read for BrokenPipeReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "device unplugged",
+            ))
+        }
+    }
+
+    struct FailingWriter {
+        writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("serial send_packet_bytes must not call flush()/tcdrain()")
+        }
+    }
+
+    #[test]
+    fn select_usb_vesc_port_matches_stm32_and_deduplicates_macos_tty_cu_pairs() {
+        let non_vesc = serialport::SerialPortInfo {
+            port_name: "/dev/cu.Bluetooth-Incoming-Port".to_owned(),
+            port_type: serialport::SerialPortType::Unknown,
+        };
+        let ftdi = fake_usb_port("/dev/cu.usbserial-10", 0x0403, 0x6001, Some("FTDI"));
+        let st_link = fake_usb_port(
+            "/dev/cu.usbmodemST1",
+            super::STM32_USB_VID,
+            0x374b,
+            Some("STMicroelectronics"),
+        );
+        let stm_tty = fake_usb_port(
+            "/dev/tty.usbmodem303",
+            super::STM32_USB_VID,
+            super::STM32_VCP_PID,
+            Some("STMicroelectronics"),
+        );
+        let stm_cu = fake_usb_port(
+            "/dev/cu.usbmodem303",
+            super::STM32_USB_VID,
+            super::STM32_VCP_PID,
+            Some("STMicroelectronics"),
+        );
+        assert_eq!(
+            super::select_usb_vesc_port(&[
+                non_vesc.clone(),
+                ftdi.clone(),
+                st_link.clone(),
+                stm_tty.clone(),
+                stm_cu.clone(),
+            ])
+            .expect("prefer /dev/cu.* and ignore ST-Link debuggers"),
+            "/dev/cu.usbmodem303"
+        );
+
+        let linux_acm = fake_usb_port(
+            "/dev/ttyACM0",
+            super::STM32_USB_VID,
+            super::STM32_VCP_PID,
+            Some("STMicroelectronics"),
+        );
+        assert_eq!(
+            super::select_usb_vesc_port(&[non_vesc.clone(), st_link.clone(), linux_acm])
+                .expect("accept Linux /dev/ttyACM0 without paired /dev/cu.*"),
+            "/dev/ttyACM0"
+        );
+
+        let esp_cu = fake_usb_port(
+            "/dev/cu.usbmodem901",
+            super::ESP32_USB_VID,
+            super::ESP32_JTAG_PID,
+            Some("Espressif"),
+        );
+        assert_eq!(
+            super::select_usb_vesc_port(&[non_vesc.clone(), esp_cu])
+                .expect("accept ESP32 USB JTAG serial bridge"),
+            "/dev/cu.usbmodem901"
+        );
+
+        let second_stm_tty = fake_usb_port(
+            "/dev/tty.usbmodem304",
+            super::STM32_USB_VID,
+            super::STM32_VCP_PID,
+            Some("STMicroelectronics"),
+        );
+        let second_stm_cu = fake_usb_port(
+            "/dev/cu.usbmodem304",
+            super::STM32_USB_VID,
+            super::STM32_VCP_PID,
+            Some("STMicroelectronics"),
+        );
+        let multi_err =
+            super::select_usb_vesc_port(&[stm_tty, stm_cu, second_stm_tty, second_stm_cu])
+                .expect_err("multiple controllers must require --port")
+                .to_string();
+        assert!(multi_err.contains("/dev/cu.usbmodem303"));
+        assert!(multi_err.contains("/dev/cu.usbmodem304"));
+        assert!(multi_err.contains("--port"));
+
+        let missing_err = super::select_usb_vesc_port(&[non_vesc, ftdi, st_link])
+            .expect_err("no matching VESC USB device")
+            .to_string();
+        assert!(missing_err.contains("no USB VESC serial port found"));
+    }
+
+    #[test]
+    fn serial_transport_preflight_and_chunked_install_work_over_in_memory_stream() {
+        let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+        let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+        let device = thread::spawn(move || {
+            let mut decoder = PacketDecoder::default();
+            let mut qml_written = Vec::new();
+            let mut lisp_written = Vec::new();
+            let mut running_states = Vec::new();
+            while let Ok(bytes) = host_to_dev_rx.recv() {
+                for packet in decoder.push(&bytes).expect("host wire packet") {
+                    match packet.first().copied() {
+                        Some(COMM_FW_VERSION) => {
+                            let mut fw = vec![COMM_FW_VERSION, 7, 0];
+                            fw.extend_from_slice(b"VESC\0");
+                            fw.extend_from_slice(&[0_u8; 12]);
+                            fw.extend_from_slice(&[0, 0, 1, 0, 0, 0, 1]);
+                            let _ = dev_to_host_tx.send(encode_packet(&fw));
+                        }
+                        Some(super::COMM_QMLUI_ERASE) => {
+                            let _ =
+                                dev_to_host_tx.send(encode_packet(&[super::COMM_QMLUI_ERASE, 1]));
+                        }
+                        Some(super::COMM_QMLUI_WRITE) => {
+                            let offset =
+                                u32::from_be_bytes(packet[1..5].try_into().expect("offset"))
+                                    as usize;
+                            assert_eq!(offset, qml_written.len());
+                            qml_written.extend_from_slice(&packet[5..]);
+                            let mut ack = vec![super::COMM_QMLUI_WRITE, 1];
+                            ack.extend_from_slice(&packet[1..5]);
+                            let _ = dev_to_host_tx.send(encode_packet(&ack));
+                        }
+                        Some(COMM_LISP_ERASE_CODE) => {
+                            let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_ERASE_CODE, 1]));
+                        }
+                        Some(COMM_LISP_WRITE_CODE) => {
+                            let offset =
+                                u32::from_be_bytes(packet[1..5].try_into().expect("offset"))
+                                    as usize;
+                            assert_eq!(offset, lisp_written.len());
+                            lisp_written.extend_from_slice(&packet[5..]);
+                            let mut ack = vec![COMM_LISP_WRITE_CODE, 1];
+                            ack.extend_from_slice(&packet[1..5]);
+                            let _ = dev_to_host_tx.send(encode_packet(&ack));
+                        }
+                        Some(COMM_LISP_SET_RUNNING) => {
+                            running_states.push(packet[1]);
+                            let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_SET_RUNNING, 1]));
+                        }
+                        other => panic!("unexpected packet command: {other:?}"),
+                    }
+                }
+            }
+            (qml_written, lisp_written, running_states)
+        });
+
+        let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        transport
+            .open_serial_stream_for_test(
+                Box::new(ChannelReader::new(
+                    dev_to_host_rx,
+                    Duration::from_millis(10),
+                )),
+                Box::new(ChannelWriter { tx: host_to_dev_tx }),
+                true,
+            )
+            .expect("serial preflight succeeds");
+        assert_eq!(
+            transport.firmware_version().expect("fw version"),
+            FirmwareVersion::new(7, 0)
+        );
+        assert_eq!(
+            transport
+                .with_runtime_session(
+                    || panic!("open"),
+                    |session| Ok::<_, ()>(session.transport_chunk_summary()),
+                )
+                .expect("summary"),
+            "USB serial"
+        );
+
+        let lisp_source = vec![b';'; CHUNK_SIZE * 2 + 19];
+        let qml_source = "import QtQuick 2.0\nItem {}\n".repeat(40);
+        let package = crate::package::Package {
+            name: "serial-test".to_owned(),
+            description: String::new(),
+            description_md: String::new(),
+            lisp_data: lisp_source.clone(),
+            qml_app_ui: Some(crate::package::QmlAppUi {
+                source: qml_source.clone(),
+                mode: crate::package::QmlAppUiMode::Fullscreen,
+            }),
+        };
+
+        let report = crate::package_install::install_package(&package, &transport)
+            .expect("install package over mock serial stream");
+        assert!(!report.steps.is_empty());
+        transport.close();
+
+        let (qml_written, lisp_written, running_states) = device.join().expect("fake device");
+        assert!(lisp_written.ends_with(&lisp_source));
+        assert_eq!(running_states, vec![1]);
+        assert!(!qml_written.is_empty());
+    }
+
+    #[test]
+    fn serial_disconnect_and_write_failure_abort_retries_without_retrying() {
+        let (host_to_dev_tx, _host_to_dev_rx) = mpsc::channel();
+        let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel();
+        drop(dev_to_host_tx);
+
+        let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        transport
+            .open_serial_stream_for_test(
+                Box::new(ChannelReader::new(
+                    dev_to_host_rx,
+                    Duration::from_millis(10),
+                )),
+                Box::new(ChannelWriter { tx: host_to_dev_tx }),
+                false,
+            )
+            .expect("open serial session without preflight");
+
+        let attempts = std::cell::Cell::new(0_usize);
+        let error = super::retry_unless_fatal(WRITE_RETRIES, Duration::ZERO, || {
+            attempts.set(attempts.get() + 1);
+            let err = transport
+                .write_command(COMM_LISP_WRITE_CODE, &[0, 0, 0, 0], Duration::from_secs(1))
+                .expect_err("EOF disconnect must fail");
+            Err::<(), _>(transport.classify_retry_error(err))
+        })
+        .expect_err("EOF disconnect aborts immediately");
+        assert_eq!(attempts.get(), 1);
+        assert!(error.to_string().contains("disconnected"));
+        transport.close();
+
+        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_tx, rx) = mpsc::channel();
+        let mut session = super::open_serial_stream_session(
+            Box::new(ChannelReader::new(rx, Duration::from_millis(10))),
+            Box::new(FailingWriter {
+                writes: std::sync::Arc::clone(&writes),
+            }),
+        );
+        let first_err = session
+            .send_packet_bytes(&[1, 2, 3])
+            .expect_err("broken pipe fails write");
+        assert!(first_err.to_string().contains("serial write failed"));
+        let second_err = session
+            .send_packet_bytes(&[1, 2, 3])
+            .expect_err("unusable session refuses further writes");
+        assert!(second_err.to_string().contains("unusable"));
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        session.close();
+
+        let (io_err_tx, _io_err_rx) = mpsc::channel();
+        let io_err_transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        io_err_transport
+            .open_serial_stream_for_test(
+                Box::new(BrokenPipeReader),
+                Box::new(ChannelWriter { tx: io_err_tx }),
+                false,
+            )
+            .expect("open serial session before reader error");
+        let io_attempts = std::cell::Cell::new(0_usize);
+        let io_err = super::retry_unless_fatal(WRITE_RETRIES, Duration::ZERO, || {
+            io_attempts.set(io_attempts.get() + 1);
+            let err = io_err_transport
+                .write_command(COMM_LISP_WRITE_CODE, &[0, 0, 0, 0], Duration::from_secs(1))
+                .expect_err("BrokenPipe disconnect must fail");
+            Err::<(), _>(io_err_transport.classify_retry_error(err))
+        })
+        .expect_err("BrokenPipe aborts immediately");
+        assert_eq!(io_attempts.get(), 1);
+        assert!(io_err.to_string().contains("disconnected"));
+        io_err_transport.close();
+    }
+
+    #[test]
+    fn write_serial_packet_handles_partial_writes_would_block_and_deadlines() {
+        struct PartialWouldBlockWriter {
+            chunks: Vec<u8>,
+            step: usize,
+        }
+
+        impl std::io::Write for PartialWouldBlockWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.step += 1;
+                if self.step == 2 || self.step == 4 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "tty buffer full",
+                    ));
+                }
+                let take = buf.len().min(3);
+                self.chunks.extend_from_slice(&buf[..take]);
+                Ok(take)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                panic!("must not call flush")
+            }
+        }
+
+        let payload = b"hello-vesc-serial-frame";
+        let chunks = {
+            let partial = std::sync::Arc::new(std::sync::Mutex::new(PartialWouldBlockWriter {
+                chunks: Vec::new(),
+                step: 0,
+            }));
+            struct SharedMock(std::sync::Arc<std::sync::Mutex<PartialWouldBlockWriter>>);
+            impl std::io::Write for SharedMock {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().expect("lock").write(buf)
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    self.0.lock().expect("lock").flush()
+                }
+            }
+            let mut wrapped =
+                super::PlainSerialWriter(Box::new(SharedMock(std::sync::Arc::clone(&partial))));
+            super::write_serial_packet(&mut wrapped, payload, Duration::from_secs(1))
+                .expect("partial writes + WouldBlock complete before deadline");
+            partial.lock().expect("lock").chunks.clone()
+        };
+        assert_eq!(chunks, payload);
+
+        struct StalledWriter {
+            partial_once: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl std::io::Write for StalledWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if !self
+                    .partial_once
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(buf.len().min(2));
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "write stalled",
+                ))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                panic!("must not call flush")
+            }
+        }
+
+        let partial_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut stalled = super::PlainSerialWriter(Box::new(StalledWriter {
+            partial_once: std::sync::Arc::clone(&partial_once),
+        }));
+        let timeout_err =
+            super::write_serial_packet(&mut stalled, b"123456", Duration::from_millis(15))
+                .expect_err("stalled partial write must time out");
+        assert!(
+            timeout_err
+                .to_string()
+                .contains("timed out waiting for serial write")
+        );
+        assert!(partial_once.load(std::sync::atomic::Ordering::SeqCst));
+
+        struct PartialThenErrorWriter {
+            partial_once: bool,
+        }
+
+        impl std::io::Write for PartialThenErrorWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if !self.partial_once {
+                    self.partial_once = true;
+                    return Ok(buf.len().min(2));
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "disconnect mid-frame",
+                ))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                panic!("must not call flush")
+            }
+        }
+
+        let (_tx, rx) = mpsc::channel();
+        let mut session = super::open_serial_stream_session(
+            Box::new(ChannelReader::new(rx, Duration::from_millis(10))),
+            Box::new(PartialThenErrorWriter {
+                partial_once: false,
+            }),
+        );
+        let partial_err = session
+            .send_packet_bytes(&[1, 2, 3, 4, 5])
+            .expect_err("mid-frame error must fail write");
+        assert!(partial_err.to_string().contains("serial write failed"));
+        let retry_err = session
+            .send_packet_bytes(&[1, 2, 3, 4, 5])
+            .expect_err("partially written frame must mark session unusable");
+        assert!(retry_err.to_string().contains("unusable"));
+        session.close();
+
+        struct DeadlineWriter;
+
+        impl std::io::Write for DeadlineWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "stalled",
+                ))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = super::PlainSerialWriter(Box::new(DeadlineWriter));
+        assert!(
+            super::write_serial_packet(&mut writer, b"abc", Duration::ZERO)
+                .expect_err("zero deadline expires immediately")
+                .to_string()
+                .contains("timed out")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enable_nonblocking_serial_sets_o_nonblock_on_unix_fd() {
+        use std::os::fd::AsRawFd;
+
+        let (sock, _peer) = std::os::unix::net::UnixStream::pair().expect("unix stream pair");
+        super::enable_nonblocking_serial(sock.as_raw_fd()).expect("set O_NONBLOCK");
+        let flags = unsafe { libc::fcntl(sock.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+    }
+
+    #[test]
+    fn polled_serial_session_yields_idle_reads_to_writes() {
+        struct MockPolledPort {
+            inbound: std::collections::VecDeque<u8>,
+            outbound: Vec<u8>,
+            timeouts: std::sync::Arc<std::sync::Mutex<Vec<Duration>>>,
+            partial_once: bool,
+            fail_zero_read: bool,
+        }
+
+        impl std::io::Read for MockPolledPort {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(
+                    !self.fail_zero_read || !self.inbound.is_empty(),
+                    "must not issue blocking read when bytes_to_read() == 0"
+                );
+                let mut read = 0;
+                while read < buf.len() {
+                    let Some(byte) = self.inbound.pop_front() else {
+                        break;
+                    };
+                    buf[read] = byte;
+                    read += 1;
+                }
+                Ok(read)
+            }
+        }
+
+        impl std::io::Write for MockPolledPort {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if !self.partial_once && buf.len() > 2 {
+                    self.partial_once = true;
+                    thread::sleep(Duration::from_millis(25));
+                    self.outbound.extend_from_slice(&buf[..2]);
+                    return Ok(2);
+                }
+                self.outbound.extend_from_slice(buf);
+                self.inbound
+                    .extend(encode_packet(&[COMM_LISP_SET_RUNNING, 1]));
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                panic!("must not call flush")
+            }
+        }
+
+        impl super::PolledSerialPort for MockPolledPort {
+            fn bytes_to_read(&self) -> std::io::Result<u32> {
+                Ok(u32::try_from(self.inbound.len()).unwrap_or(u32::MAX))
+            }
+
+            fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+                self.timeouts.lock().expect("timeouts").push(timeout);
+                Ok(())
+            }
+        }
+
+        let timeouts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut session = super::open_polled_serial_session(MockPolledPort {
+            inbound: std::collections::VecDeque::new(),
+            outbound: Vec::new(),
+            timeouts: std::sync::Arc::clone(&timeouts),
+            partial_once: false,
+            fail_zero_read: true,
+        });
+        thread::sleep(Duration::from_millis(10));
+        let started = Instant::now();
+        session
+            .send_packet_bytes(&encode_packet(&[COMM_LISP_SET_RUNNING, 0]))
+            .expect("write does not wait behind idle read");
+        assert!(started.elapsed() < Duration::from_millis(200));
+        let recorded = timeouts.lock().expect("timeouts").clone();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[1] < recorded[0]);
+        let reply = session
+            .recv_packet(COMM_LISP_SET_RUNNING, Duration::from_secs(1))
+            .expect("polled reader delivers reply packet");
+        assert_eq!(reply, vec![COMM_LISP_SET_RUNNING, 1]);
+        session.close();
     }
 }
