@@ -169,6 +169,9 @@ impl MotorKinematicsConfig {
 
 impl<const N: usize> Default for MotorKinematics<N> {
     fn default() -> Self {
+        const {
+            assert!(N > 0, "MotorKinematics capacity must be greater than zero");
+        }
         Self {
             last_erpm: Rpm::ZERO,
             smoothed_abs_erpm: Rpm::ZERO,
@@ -184,6 +187,9 @@ impl<const N: usize> Default for MotorKinematics<N> {
 impl<const N: usize> MotorKinematics<N> {
     /// Configure speed smoothing and the active acceleration window.
     pub fn configure(&mut self, absolute_speed_smoothing: Ratio, window: usize) {
+        const {
+            assert!(N > 0, "MotorKinematics capacity must be greater than zero");
+        }
         self.absolute_speed_smoothing = absolute_speed_smoothing;
         let window = window.clamp(1, N);
         if self.window != window {

@@ -337,6 +337,7 @@ macro_rules! positive_count_type {
             }
 
             /// Encode the count for the firmware boundary.
+            #[must_use]
             pub const fn as_u16(self) -> u16 {
                 self.0
             }
@@ -350,6 +351,7 @@ macro_rules! positive_count_type {
 
         impl $error {
             /// Return the rejected count.
+            #[must_use]
             pub const fn value(self) -> u16 {
                 self.value
             }
@@ -366,11 +368,13 @@ macro_rules! unit_type {
 
         impl $name {
             /// Wrap a generic unit with config meaning.
+            #[must_use]
             pub const fn new($new_arg: $inner) -> Self {
                 Self($new_arg)
             }
 
             #[doc = $accessor_doc]
+            #[must_use]
             pub const fn $accessor(self) -> $inner {
                 self.0
             }

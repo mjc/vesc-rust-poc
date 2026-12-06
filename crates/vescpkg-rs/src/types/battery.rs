@@ -11,11 +11,13 @@ macro_rules! current_type {
 
         impl $name {
             /// Wrap a generic current with battery/input domain meaning.
+            #[must_use]
             pub const fn new(current: Current) -> Self {
                 Self(current)
             }
 
             /// Return the typed current without erasing it to a primitive.
+            #[must_use]
             pub const fn current(self) -> Current {
                 self.0
             }
@@ -32,11 +34,13 @@ macro_rules! voltage_type {
 
         impl $name {
             /// Wrap a generic voltage with battery/input domain meaning.
+            #[must_use]
             pub const fn new(voltage: Voltage) -> Self {
                 Self(voltage)
             }
 
             /// Return the typed voltage without erasing it to a primitive.
+            #[must_use]
             pub const fn voltage(self) -> Voltage {
                 self.0
             }
@@ -53,11 +57,13 @@ macro_rules! energy_type {
 
         impl $name {
             /// Wrap a generic energy value with battery domain meaning.
+            #[must_use]
             pub const fn new(energy: Energy) -> Self {
                 Self(energy)
             }
 
             /// Return the typed energy without erasing it to a primitive.
+            #[must_use]
             pub const fn energy(self) -> Energy {
                 self.0
             }
@@ -74,11 +80,13 @@ macro_rules! charge_type {
 
         impl $name {
             /// Wrap a generic charge value with battery domain meaning.
+            #[must_use]
             pub const fn new(charge: Charge) -> Self {
                 Self(charge)
             }
 
             /// Return the typed charge without erasing it to a primitive.
+            #[must_use]
             pub const fn charge(self) -> Charge {
                 self.0
             }

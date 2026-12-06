@@ -61,6 +61,7 @@ impl UartDuplexMode {
 ///
 /// Dropping this session releases SDK-side exclusivity only. The firmware UART
 /// setup can persist and this API cannot restore the previous VESC app.
+#[must_use = "dropping UartSession immediately releases exclusive UART ownership"]
 pub struct UartSession {
     _private: (),
 }
@@ -86,6 +87,7 @@ impl Uart {
         {
             return Err(UartError::Busy);
         }
+        // SAFETY: `uart_start` takes scalar baud and duplex parameters with no pointers.
         let started = unsafe { crate::ffi::uart_start(baud.as_u32(), mode.is_half_duplex()) };
         match started {
             Some(true) => Ok(UartSession { _private: () }),
@@ -108,6 +110,7 @@ impl UartSession {
         if data.is_empty() {
             return Ok(0);
         }
+        // SAFETY: `data` points to `size` readable bytes for the duration of `uart_write`.
         match unsafe { crate::ffi::uart_write(data.as_ptr(), size) } {
             None => Err(UartError::Unavailable),
             Some(true) => Ok(data.len()),
@@ -117,6 +120,7 @@ impl UartSession {
 
     /// Read one byte, returning `None` when the UART has no byte ready.
     pub fn read(&self) -> Result<Option<u8>, UartError> {
+        // SAFETY: `uart_read` takes no pointers and returns a byte or `-1`.
         match unsafe { crate::ffi::uart_read() } {
             None => Err(UartError::Unavailable),
             Some(-1) => Ok(None),

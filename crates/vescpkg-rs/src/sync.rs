@@ -47,20 +47,25 @@ impl FirmwareMutex {
     /// Create a firmware mutex, returning `None` when unavailable or allocation fails.
     #[must_use]
     pub fn new() -> Option<Self> {
-        NonNull::new(call_vesc_ffi!(vesc_mutex_create())).map(|handle| Self { handle })
+        // SAFETY: `vesc_mutex_create` takes no pointers and allocates a fresh
+        // firmware mutex handle (or returns null on failure).
+        NonNull::new(unsafe { crate::ffi::vesc_mutex_create() }).map(|handle| Self { handle })
     }
 
     /// Lock this mutex and return a guard that unlocks it on every drop path.
     #[must_use]
     pub fn lock(&self) -> FirmwareMutexGuard<'_> {
-        call_vesc_ffi!(vesc_mutex_lock(self.handle.as_ptr()));
+        // SAFETY: `self.handle` is a live firmware mutex owned by `self`.
+        unsafe { crate::ffi::vesc_mutex_lock(self.handle.as_ptr()) };
         FirmwareMutexGuard { mutex: self }
     }
 }
 
 impl Drop for FirmwareMutex {
     fn drop(&mut self) {
-        call_vesc_ffi!(vesc_free(self.handle.as_ptr()));
+        // SAFETY: `self.handle` was allocated by `vesc_mutex_create`, is no
+        // longer borrowed by any guard, and is freed exactly once here.
+        unsafe { crate::ffi::vesc_free(self.handle.as_ptr()) };
     }
 }
 
@@ -71,7 +76,9 @@ pub struct FirmwareMutexGuard<'a> {
 
 impl Drop for FirmwareMutexGuard<'_> {
     fn drop(&mut self) {
-        call_vesc_ffi!(vesc_mutex_unlock(self.mutex.handle.as_ptr()));
+        // SAFETY: `self.mutex.handle` is a live firmware mutex locked when
+        // this guard was created.
+        unsafe { crate::ffi::vesc_mutex_unlock(self.mutex.handle.as_ptr()) };
     }
 }
 
@@ -93,21 +100,24 @@ impl FirmwareSemaphore {
     /// Create a firmware semaphore, returning `None` when unavailable or allocation fails.
     #[must_use]
     pub fn new() -> Option<Self> {
-        NonNull::new(call_vesc_ffi!(vesc_sem_create())).map(|handle| Self { handle })
+        // SAFETY: `vesc_sem_create` takes no pointers and allocates a fresh
+        // firmware semaphore handle (or returns null on failure).
+        NonNull::new(unsafe { crate::ffi::vesc_sem_create() }).map(|handle| Self { handle })
     }
 
     /// Block until the semaphore is signaled.
     pub fn wait(&self) {
-        call_vesc_ffi!(vesc_sem_wait(self.handle.as_ptr()));
+        // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
+        unsafe { crate::ffi::vesc_sem_wait(self.handle.as_ptr()) };
     }
 
     /// Wait for at most `timeout` system ticks and report the outcome.
     #[must_use]
     pub fn wait_timeout(&self, timeout: SystemTicks) -> SemaphoreWaitOutcome {
-        semaphore_wait_outcome(call_vesc_ffi!(vesc_sem_wait_to(
-            self.handle.as_ptr(),
-            timeout.as_ticks()
-        )))
+        // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
+        semaphore_wait_outcome(unsafe {
+            crate::ffi::vesc_sem_wait_to(self.handle.as_ptr(), timeout.as_ticks())
+        })
     }
 
     /// Wait for a typed system-clock duration and report the outcome.
@@ -118,12 +128,14 @@ impl FirmwareSemaphore {
 
     /// Signal the semaphore.
     pub fn signal(&self) {
-        call_vesc_ffi!(vesc_sem_signal(self.handle.as_ptr()));
+        // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
+        unsafe { crate::ffi::vesc_sem_signal(self.handle.as_ptr()) };
     }
 
     /// Reset the semaphore to its unsignaled state.
     pub fn reset(&self) {
-        call_vesc_ffi!(vesc_sem_reset(self.handle.as_ptr()));
+        // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
+        unsafe { crate::ffi::vesc_sem_reset(self.handle.as_ptr()) };
     }
 }
 
@@ -137,6 +149,8 @@ fn semaphore_wait_outcome(signaled: bool) -> SemaphoreWaitOutcome {
 
 impl Drop for FirmwareSemaphore {
     fn drop(&mut self) {
-        call_vesc_ffi!(vesc_free(self.handle.as_ptr()));
+        // SAFETY: `self.handle` was allocated by `vesc_sem_create` and is
+        // freed exactly once here.
+        unsafe { crate::ffi::vesc_free(self.handle.as_ptr()) };
     }
 }

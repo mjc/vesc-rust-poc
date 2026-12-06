@@ -314,12 +314,14 @@ impl Gpio {
         }
         #[cfg(not(test))]
         {
-            adc_voltage_from_firmware(call_vesc_ffi!(io_read_analog(pin)))
+            // SAFETY: `pin` is a valid VESC analog pin identifier with no pointer preconditions.
+            adc_voltage_from_firmware(unsafe { crate::ffi::io_read_analog(pin) })
         }
     }
 }
 
 /// An exclusive, non-cloneable digital GPIO lease.
+#[must_use = "dropping DigitalGpioLease immediately releases exclusive ownership of the GPIO pin"]
 pub struct DigitalGpioLease<'a> {
     gpio: &'a Gpio,
     pin: DigitalPin,
@@ -369,6 +371,7 @@ impl Drop for DigitalGpioLease<'_> {
 }
 
 /// An exclusive, non-cloneable analog GPIO lease.
+#[must_use = "dropping AnalogGpioLease immediately releases exclusive ownership of the analog pin"]
 pub struct AnalogGpioLease<'a> {
     gpio: &'a Gpio,
     pin: AnalogPin,
@@ -451,6 +454,7 @@ fn set_mode(_gpio: &Gpio, pin: VescPin, mode: GpioMode) -> bool {
     }
     #[cfg(not(test))]
     {
+        // SAFETY: `pin` and `mode` are validated VESC GPIO scalar enum values.
         unsafe { crate::ffi::io_set_mode(pin, mode.firmware_mode()) }
     }
 }
@@ -472,6 +476,7 @@ fn read(_gpio: &Gpio, pin: VescPin) -> bool {
     }
     #[cfg(not(test))]
     {
+        // SAFETY: `pin` is a validated VESC GPIO pin identifier with no pointer args.
         unsafe { crate::ffi::io_read(pin) }
     }
 }
@@ -492,6 +497,7 @@ fn write(_gpio: &Gpio, pin: VescPin, level: DigitalOutputLevel) -> bool {
     }
     #[cfg(not(test))]
     {
+        // SAFETY: `pin` and `level` are validated VESC GPIO scalars with no pointer args.
         unsafe { crate::ffi::io_write(pin, level.firmware_level()) }
     }
 }

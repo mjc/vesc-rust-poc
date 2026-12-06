@@ -11,11 +11,13 @@ macro_rules! temperature_type {
 
         impl $name {
             /// Wrap a generic temperature with VESC-domain meaning.
+            #[must_use]
             pub const fn new(temperature: Temperature) -> Self {
                 Self(temperature)
             }
 
             /// Return the typed temperature without erasing it to a primitive.
+            #[must_use]
             pub const fn temperature(self) -> Temperature {
                 self.0
             }

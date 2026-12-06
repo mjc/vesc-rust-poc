@@ -2,9 +2,54 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const LINKER_SCRIPT: &[u8] = include_bytes!("../vescpkg-link.ld");
+/// Canonical VESC STM32 package linker script bytes.
+pub const LINKER_SCRIPT: &[u8] = include_bytes!("../vescpkg-link.ld");
+
+/// Canonical ARM Cortex-M4 compiler/driver flags used when linking VESC packages.
+pub const ARM_COMPILER_FLAGS: &[&str] = &[
+    "-nostartfiles",
+    "-static",
+    "-mcpu=cortex-m4",
+    "-mthumb",
+    "-mfloat-abi=hard",
+    "-mfpu=fpv4-sp-d16",
+];
+
+/// Canonical GNU `ld` flags passed through the ARM GCC driver for VESC packages.
+pub const ARM_LD_FLAGS: &[&str] = &[
+    "-Wl,--emit-relocs",
+    "-Wl,--gc-sections",
+    "-Wl,--undefined=init",
+];
+
+/// Complete canonical ARM linker arguments passed to `rustc` for VESC package binaries.
+pub const ARM_LINKER_ARGS: &[&str] = &[
+    "-nostartfiles",
+    "-static",
+    "-mcpu=cortex-m4",
+    "-mthumb",
+    "-mfloat-abi=hard",
+    "-mfpu=fpv4-sp-d16",
+    "-Wl,--emit-relocs",
+    "-Wl,--gc-sections",
+    "-Wl,--undefined=init",
+];
+
+/// Copy package assets and configure the ARM package linker for the current Cargo package.
+///
+/// Reads `CARGO_MANIFEST_DIR` from the build-script environment and forwards to
+/// [`build_package`].
+///
+/// # Panics
+///
+/// Panics when Cargo did not set `CARGO_MANIFEST_DIR` or `OUT_DIR`, or when
+/// package assets or the linker script cannot be written.
+pub fn build_current_package() {
+    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
+    build_package(Path::new(&manifest_dir));
+}
 
 /// Copy package assets and configure the ARM package linker when requested.
 ///
@@ -32,24 +77,17 @@ fn write_linker_script_if_changed(linker_script: &Path) {
 fn arm_linker_directives(out_dir: &Path) -> Vec<String> {
     let linker_script = out_dir.join("vescpkg-link.ld");
     write_linker_script_if_changed(&linker_script);
-    let mut directives = [
-        "-nostartfiles",
-        "-static",
-        "-mcpu=cortex-m4",
-        "-mthumb",
-        "-mfloat-abi=hard",
-        "-mfpu=fpv4-sp-d16",
-        "-Wl,--emit-relocs",
-        "-Wl,--gc-sections",
-        "-Wl,--undefined=init",
-    ]
-    .into_iter()
-    .map(|arg| format!("cargo::rustc-link-arg={arg}"))
-    .collect::<Vec<_>>();
+    let mut directives = Vec::with_capacity(ARM_LINKER_ARGS.len() + 2);
     directives.push(format!(
-        "cargo::rustc-link-arg=-T{}",
-        linker_script.display()
+        "cargo::rustc-link-search=native={}",
+        out_dir.display()
     ));
+    directives.extend(
+        ARM_LINKER_ARGS
+            .iter()
+            .map(|arg| format!("cargo::rustc-link-arg-bins={arg}")),
+    );
+    directives.push("cargo::rustc-link-arg-bins=-Tvescpkg-link.ld".to_owned());
     directives
 }
 
@@ -59,28 +97,48 @@ fn arm_linker_directives(out_dir: &Path) -> Vec<String> {
 ///
 /// Panics when Cargo did not set `OUT_DIR` or package assets cannot be prepared.
 #[must_use]
-pub fn prepare_package_assets(manifest_dir: &Path) -> std::path::PathBuf {
+pub fn prepare_package_assets(manifest_dir: &Path) -> PathBuf {
     let out_dir = env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR");
     let assets = Path::new(&out_dir).join("vescpkg");
-    copy_package_assets(manifest_dir, &assets);
+    for line in copy_package_assets_directives(manifest_dir, &assets) {
+        println!("{line}");
+    }
     assets
 }
 
-fn copy_package_assets(manifest_dir: &Path, assets: &Path) {
+fn copy_package_assets_directives(manifest_dir: &Path, assets: &Path) -> Vec<String> {
     let package = manifest_dir.join("package");
-    println!("cargo::rerun-if-changed={}", package.display());
     if assets.exists() {
         fs::remove_dir_all(assets).expect("clear package asset directory");
     }
     fs::create_dir_all(assets).expect("create package asset directory");
+
+    let mut rerun_paths = Vec::new();
     if package.exists() {
-        copy_asset_tree(&package, assets, &package).expect("copy package assets");
+        rerun_paths.push(package.clone());
+        copy_asset_tree(&package, assets, &package, &mut rerun_paths).expect("copy package assets");
+    } else {
+        let cargo_toml = manifest_dir.join("Cargo.toml");
+        if cargo_toml.exists() {
+            rerun_paths.push(cargo_toml);
+        }
     }
+    rerun_paths
+        .into_iter()
+        .map(|path| format!("cargo::rerun-if-changed={}", path.display()))
+        .collect()
 }
 
-fn copy_asset_tree(source: &Path, destination: &Path, root: &Path) -> std::io::Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+fn copy_asset_tree(
+    source: &Path,
+    destination: &Path,
+    root: &Path,
+    rerun_paths: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    let mut entries = fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+
+    for entry in entries {
         let source = entry.path();
         let relative = source
             .strip_prefix(root)
@@ -93,9 +151,11 @@ fn copy_asset_tree(source: &Path, destination: &Path, root: &Path) -> std::io::R
         let destination = destination.join(entry.file_name());
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
+            rerun_paths.push(source.clone());
             fs::create_dir_all(&destination)?;
-            copy_asset_tree(&source, &destination, root)?;
+            copy_asset_tree(&source, &destination, root, rerun_paths)?;
         } else if file_type.is_file() {
+            rerun_paths.push(source.clone());
             fs::copy(source, destination)?;
         } else {
             return Err(std::io::Error::other(format!(
@@ -121,28 +181,49 @@ mod tests {
         fs::create_dir_all(source.parent().expect("package directory")).expect("create package");
         fs::write(&source, "old description").expect("write package asset");
 
-        copy_package_assets(&manifest, &assets);
+        let _ = copy_package_assets_directives(&manifest, &assets);
         fs::remove_file(source).expect("remove package asset");
-        copy_package_assets(&manifest, &assets);
+        let _ = copy_package_assets_directives(&manifest, &assets);
 
         assert!(!assets.join("README.md").exists());
         fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
-    fn nested_package_assets_are_copied_and_deleted() {
+    fn nested_package_assets_are_copied_deleted_and_emit_rerun_directives() {
         let root = env::temp_dir().join(format!(
             "vescpkg-build-support-nested-{}",
             std::process::id()
         ));
         let manifest = root.join("manifest");
         let source = manifest.join("package/lib/config/defaults.lisp");
+        let readme = manifest.join("package/README.md");
         let assets = root.join("assets");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(source.parent().expect("package directory")).expect("create package");
-        fs::write(&source, "(define x 1)\n").expect("write package asset");
+        fs::write(&source, "(define x 1)\n").expect("write nested package asset");
+        fs::write(&readme, "readme\n").expect("write root package asset");
 
-        copy_package_assets(&manifest, &assets);
+        let directives = copy_package_assets_directives(&manifest, &assets);
+        assert_eq!(
+            directives,
+            vec![
+                format!(
+                    "cargo::rerun-if-changed={}",
+                    manifest.join("package").display()
+                ),
+                format!("cargo::rerun-if-changed={}", readme.display()),
+                format!(
+                    "cargo::rerun-if-changed={}",
+                    manifest.join("package/lib").display()
+                ),
+                format!(
+                    "cargo::rerun-if-changed={}",
+                    manifest.join("package/lib/config").display()
+                ),
+                format!("cargo::rerun-if-changed={}", source.display()),
+            ]
+        );
         assert_eq!(
             fs::read_to_string(assets.join("lib/config/defaults.lisp"))
                 .expect("copied nested asset"),
@@ -150,8 +231,42 @@ mod tests {
         );
 
         fs::remove_file(source).expect("remove nested package asset");
-        copy_package_assets(&manifest, &assets);
+        let _ = copy_package_assets_directives(&manifest, &assets);
         assert!(!assets.join("lib/config/defaults.lisp").exists());
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn missing_package_dir_does_not_emit_nonexistent_rerun_path() {
+        let root = env::temp_dir().join(format!(
+            "vescpkg-build-support-missing-{}",
+            std::process::id()
+        ));
+        let manifest = root.join("manifest");
+        let assets = root.join("assets");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&manifest).expect("create manifest dir");
+
+        let without_cargo_toml = copy_package_assets_directives(&manifest, &assets);
+        assert!(
+            without_cargo_toml.is_empty(),
+            "missing package/ and Cargo.toml must not emit rerun-if-changed on nonexistent paths: {without_cargo_toml:?}"
+        );
+
+        let cargo_toml = manifest.join("Cargo.toml");
+        fs::write(&cargo_toml, "[package]\nname = \"x\"\n").expect("write Cargo.toml");
+        let with_cargo_toml = copy_package_assets_directives(&manifest, &assets);
+        assert_eq!(
+            with_cargo_toml,
+            vec![format!("cargo::rerun-if-changed={}", cargo_toml.display())]
+        );
+        assert!(
+            with_cargo_toml
+                .iter()
+                .all(|line| !line.contains(&manifest.join("package").display().to_string())),
+            "missing package/ directory must not be watched"
+        );
+
         fs::remove_dir_all(root).expect("remove test directory");
     }
 
@@ -169,8 +284,19 @@ mod tests {
             LINKER_SCRIPT
         );
         assert_eq!(
+            directives.first().map(String::as_str),
+            Some(format!("cargo::rustc-link-search=native={}", root.display()).as_str())
+        );
+        assert_eq!(
             directives.last().map(String::as_str),
-            Some(format!("cargo::rustc-link-arg=-T{}", script.display()).as_str())
+            Some("cargo::rustc-link-arg-bins=-Tvescpkg-link.ld")
+        );
+        assert!(
+            directives
+                .iter()
+                .skip(1)
+                .all(|line| line.starts_with("cargo::rustc-link-arg-bins=")),
+            "all linker args must be scoped to binaries: {directives:?}"
         );
 
         fs::remove_dir_all(root).expect("remove test directory");
@@ -202,7 +328,7 @@ mod tests {
         .expect("write Cargo.toml");
         fs::write(
             root.join("build.rs"),
-            "fn main() { vescpkg_build_support::build_package(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"))); }\n",
+            "fn main() { vescpkg_build_support::build_current_package(); }\n",
         )
         .expect("write build.rs");
         fs::write(

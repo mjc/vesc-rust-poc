@@ -138,6 +138,7 @@ pub struct FirmwareInputs {
 }
 
 /// RAII guard that keeps firmware automatic shutdown inhibited.
+#[must_use = "dropping ShutdownInhibit immediately re-enables firmware automatic shutdown"]
 pub struct ShutdownInhibit {
     _private: (),
 }
@@ -145,6 +146,7 @@ pub struct ShutdownInhibit {
 impl Drop for ShutdownInhibit {
     fn drop(&mut self) {
         // Keep the guard's ownership bit if firmware cannot restore shutdown.
+        // SAFETY: `shutdown_disable` takes a boolean scalar with no pointer preconditions.
         if unsafe { crate::ffi::shutdown_disable(false) }.is_some() {
             SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
         }
@@ -160,8 +162,10 @@ impl FirmwareInputs {
     /// Copy the remote-control state before returning it to package code.
     pub fn remote(&self) -> Result<RemoteInputSnapshot, InputError> {
         #[cfg(any(test, not(feature = "test-support")))]
+        // SAFETY: `remote_state` takes no pointers and copies firmware remote state by value.
         let raw = unsafe { crate::ffi::remote_state() };
         #[cfg(all(not(test), feature = "test-support"))]
+        // SAFETY: `remote_state` takes no pointers and copies the test remote state by value.
         let raw = unsafe { crate::ffi::remote_state() }.ok_or(InputError::Unsupported)?;
         let age = decode_age(raw.age_s)?;
         Ok(RemoteInputSnapshot {
@@ -176,7 +180,9 @@ impl FirmwareInputs {
 
     /// Read and copy decoded PPM input and its firmware-reported age.
     pub fn ppm(&self) -> Result<PpmSnapshot, InputError> {
+        // SAFETY: `get_ppm` takes no pointers and returns a scalar PPM reading.
         let value = unsafe { crate::ffi::get_ppm() }.ok_or(InputError::Unsupported)?;
+        // SAFETY: `get_ppm_age` takes no pointers and returns a scalar sample age.
         let age = unsafe { crate::ffi::get_ppm_age() }.ok_or(InputError::Unsupported)?;
         Ok(PpmSnapshot {
             value: PpmInput::new(decode_ratio(value)?),
@@ -186,11 +192,13 @@ impl FirmwareInputs {
 
     /// Return whether firmware currently asks applications to disable output.
     pub fn output_disabled(&self) -> Result<bool, InputError> {
+        // SAFETY: `app_is_output_disabled` takes no pointers and reads a firmware flag.
         unsafe { crate::ffi::app_is_output_disabled() }.ok_or(InputError::Unsupported)
     }
 
     /// Persist firmware backup data explicitly.
     pub fn store_backup(&self) -> Result<(), InputError> {
+        // SAFETY: `store_backup_data` takes no pointers and triggers firmware persistence.
         unsafe { crate::ffi::store_backup_data() }
             .ok_or(InputError::Unsupported)?
             .then_some(())
@@ -199,16 +207,19 @@ impl FirmwareInputs {
 
     /// Read the firmware motor-command timeout state.
     pub fn timeout(&self) -> Result<TimeoutSnapshot, InputError> {
+        // SAFETY: `timeout_has_timeout` takes no pointers and reads a firmware flag.
+        let timed_out = unsafe { crate::ffi::timeout_has_timeout() };
+        // SAFETY: `timeout_secs_since_update` takes no pointers and returns a scalar age.
+        let since_update = unsafe { crate::ffi::timeout_secs_since_update() };
         Ok(TimeoutSnapshot {
-            timed_out: unsafe { crate::ffi::timeout_has_timeout() },
-            since_update: TimeoutDuration::new(decode_age(unsafe {
-                crate::ffi::timeout_secs_since_update()
-            })?),
+            timed_out,
+            since_update: TimeoutDuration::new(decode_age(since_update)?),
         })
     }
 
     /// Refresh the firmware motor-command timeout.
     pub fn reset_timeout(&self) {
+        // SAFETY: `timeout_reset` takes no pointers and resets firmware's timeout counter.
         unsafe { crate::ffi::timeout_reset() }
     }
 
@@ -217,6 +228,7 @@ impl FirmwareInputs {
         SHUTDOWN_INHIBIT_LIVE
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| InputError::Busy)?;
+        // SAFETY: `shutdown_disable` takes a boolean scalar with no pointer preconditions.
         if unsafe { crate::ffi::shutdown_disable(true) }.is_none() {
             SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
             return Err(InputError::Unsupported);

@@ -66,6 +66,7 @@ pub struct Encoder {
 }
 
 /// Exclusive custom encoder callback registration.
+#[must_use = "dropping EncoderRegistration immediately disables the custom encoder callbacks"]
 pub struct EncoderRegistration<H: EncoderHandler> {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
@@ -93,6 +94,8 @@ impl Encoder {
             return Err(EncoderError::Busy);
         }
         active.store(true, Ordering::Release);
+        // SAFETY: `read::<H>`, `fault::<H>`, and `info::<H>` are static C ABI
+        // trampolines whose dispatch is gated by `active` before registration ends.
         let installed =
             unsafe { crate::ffi::encoder_set_custom_callbacks(read::<H>, fault::<H>, info::<H>) };
         if !installed {
@@ -117,6 +120,8 @@ impl<H: EncoderHandler> Drop for EncoderRegistration<H> {
 
         active.store(false, Ordering::Release);
         // Do not admit a second provider when firmware rejected the disable set.
+        // SAFETY: `disabled_read`, `disabled_fault`, and `disabled_info` are
+        // static fail-closed C ABI trampolines.
         let cleared = unsafe {
             crate::ffi::encoder_set_custom_callbacks(disabled_read, disabled_fault, disabled_info)
         };
@@ -142,6 +147,7 @@ unsafe extern "C" fn fault<H: EncoderHandler>() -> bool {
 
 unsafe extern "C" fn info<H: EncoderHandler>() -> *mut c_char {
     if !is_encoder_active() {
+        // SAFETY: `disabled_info` returns a pointer to a static empty C string.
         return unsafe { disabled_info() };
     }
     H::info().as_ptr().cast_mut()
@@ -200,11 +206,16 @@ mod tests {
     #[test]
     fn late_encoder_callbacks_after_drop_fail_closed() {
         ENCODER_ACTIVE.store(true, Ordering::Release);
+        // SAFETY: these unit tests invoke the static C ABI encoder trampolines directly.
         assert_eq!(unsafe { read::<Handler>() }, 12.0);
+        // SAFETY: `fault::<Handler>` has no pointer preconditions.
         assert!(!unsafe { fault::<Handler>() });
         ENCODER_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `read::<Handler>` fails closed when inactive.
         assert_eq!(unsafe { read::<Handler>() }, 0.0);
+        // SAFETY: `fault::<Handler>` fails closed when inactive.
         assert!(unsafe { fault::<Handler>() });
+        // SAFETY: `info::<Handler>` returns a static NUL-terminated C string.
         assert_eq!(unsafe { CStr::from_ptr(info::<Handler>()) }, c"");
     }
 }

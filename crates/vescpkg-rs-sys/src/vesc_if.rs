@@ -1,14 +1,5 @@
 //! Documented VESC firmware function-table slots used by Rust packages.
 
-#![expect(
-    clippy::missing_errors_doc,
-    clippy::must_use_candidate,
-    clippy::question_mark,
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "capability probes are a compact manifest-facing API"
-)]
-
 use crate::{c_vesc_if, image::NativeAddress};
 
 const PRESENCE_WORD_COUNT: usize = c_vesc_if::PRESENCE_WORD_COUNT;
@@ -71,26 +62,31 @@ impl VescIfManifestEntry {
     }
 
     /// Return the originating C declaration name from the pinned header.
+    #[must_use]
     pub const fn c_decl(self) -> &'static str {
         self.slot.name()
     }
 
     /// Return whether the entry is callable through a function pointer.
+    #[must_use]
     pub const fn kind(self) -> VescIfSlotKind {
         self.kind
     }
 
     /// Return the ABI family that owns this manifest entry.
+    #[must_use]
     pub const fn family(self) -> VescIfSlotFamily {
         VescIfSlotFamily::Stm32
     }
 
     /// Return the minimum ordered ABI profile containing this entry.
+    #[must_use]
     pub const fn since(self) -> Stm32AbiRevision {
         self.slot.minimum_revision()
     }
 
     /// Return whether this entry is nullable in the generated table.
+    #[must_use]
     pub const fn nullability(self) -> VescIfSlotNullability {
         match self.kind {
             VescIfSlotKind::Function => VescIfSlotNullability::NullableFunction,
@@ -99,11 +95,13 @@ impl VescIfManifestEntry {
     }
 
     /// Return the bindgen-rendered Rust type for this ABI table entry.
+    #[must_use]
     pub const fn signature(self) -> &'static str {
         self.signature
     }
 
     /// Return the raw safety class of this manifest entry.
+    #[must_use]
     pub const fn safety(self) -> VescIfSlotSafety {
         match self.kind {
             VescIfSlotKind::Function => VescIfSlotSafety::RawFunction,
@@ -153,10 +151,11 @@ impl VescIfPresence {
     pub fn from_words(words: &[u32]) -> Self {
         let mut bits = [0_u64; PRESENCE_WORD_COUNT];
         let limit = words.len().min(VescIfAbi::FIELD_COUNT);
+        let bounded = words.get(..limit).unwrap_or(words);
         for ((dest, &callable_mask), chunk) in bits
             .iter_mut()
             .zip(&c_vesc_if::CALLABLE_MASK)
-            .zip(words[..limit].chunks(64))
+            .zip(bounded.chunks(64))
         {
             let mut present = 0_u64;
             for (bit_index, &word) in chunk.iter().enumerate() {
@@ -231,7 +230,7 @@ impl VescIfPresence {
             let required = if word_index < full_words {
                 callable
             } else if word_index == full_words && trailing_bits != 0 {
-                callable & ((1_u64 << trailing_bits) - 1)
+                callable & (1_u64 << trailing_bits).wrapping_sub(1)
             } else {
                 break;
             };
@@ -346,6 +345,7 @@ pub struct VescIfCapability {
 
 impl VescIfCapability {
     /// Return the subsystem represented by this handle.
+    #[must_use]
     pub const fn subsystem(self) -> VescIfSubsystem {
         self.subsystem
     }
@@ -363,21 +363,28 @@ pub struct VescIfCapabilities {
 
 impl VescIfCapabilities {
     /// Construct named capabilities from one observed table snapshot.
+    #[must_use]
     pub const fn new(presence: VescIfPresence) -> Self {
         Self { presence }
     }
 
     /// Return the underlying observed presence snapshot for diagnostics.
+    #[must_use]
     pub const fn presence(self) -> VescIfPresence {
         self.presence
     }
 
     /// Return the descriptive revision inferred from observed pointers.
+    #[must_use]
     pub fn revision(self) -> Stm32AbiRevision {
         self.presence.revision()
     }
 
     /// Probe the complete motor telemetry read surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::MissingRequired`] if any motor telemetry slot is absent.
     pub fn motor_telemetry(self) -> Result<VescIfCapability, AbiError> {
         let checks = [
             VescIfAbi::MC_GET_RPM,
@@ -428,6 +435,10 @@ impl VescIfCapabilities {
     }
 
     /// Probe the complete motor command surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::MissingRequired`] if any motor command slot is absent.
     pub fn motor(self) -> Result<VescIfCapability, AbiError> {
         let checks = [
             VescIfAbi::MC_DCCAL_DONE,
@@ -470,23 +481,27 @@ impl VescIfCapabilities {
     }
 
     /// Probe controller input support as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if any controller input slot is absent.
     pub fn inputs(self) -> Result<VescIfCapability, AbiError> {
-        match self.inputs_slots(false) {
-            Ok(()) => Ok(VescIfCapability {
-                subsystem: VescIfSubsystem::Inputs,
-            }),
-            Err(error) => Err(error),
-        }
+        self.inputs_slots(false)?;
+        Ok(VescIfCapability {
+            subsystem: VescIfSubsystem::Inputs,
+        })
     }
 
     /// Require controller input support for a constructor that cannot operate without it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::MissingRequired`] if any controller input slot is absent.
     pub fn require_inputs(self) -> Result<VescIfCapability, AbiError> {
-        match self.inputs_slots(true) {
-            Ok(()) => Ok(VescIfCapability {
-                subsystem: VescIfSubsystem::Inputs,
-            }),
-            Err(error) => Err(error),
-        }
+        self.inputs_slots(true)?;
+        Ok(VescIfCapability {
+            subsystem: VescIfSubsystem::Inputs,
+        })
     }
 
     fn inputs_slots(self, required: bool) -> Result<(), AbiError> {
@@ -496,77 +511,102 @@ impl VescIfCapabilities {
             VescIfAbi::TIMEOUT_HAS_TIMEOUT,
             VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE,
         ];
-        let mut index = 0;
-        while index < checks.len() {
-            let result = if required {
-                self.presence.require("inputs", checks[index])
+        for &slot in &checks {
+            if required {
+                self.presence.require("inputs", slot)?;
             } else {
-                self.presence.optional("inputs", checks[index])
-            };
-            if let Err(error) = result {
-                return Err(error);
+                self.presence.optional("inputs", slot)?;
             }
-            index += 1;
         }
         Ok(())
     }
 
     /// Probe CAN support as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if CAN support is absent.
     pub fn can(self) -> Result<VescIfCapability, AbiError> {
         self.optional(VescIfSubsystem::Can, "CAN", VescIfAbi::CAN_TRANSMIT_SID)
     }
 
     /// Require CAN support for a constructor that cannot operate without it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::MissingRequired`] if CAN support is absent.
     pub fn require_can(self) -> Result<VescIfCapability, AbiError> {
         self.required(VescIfSubsystem::Can, "CAN", VescIfAbi::CAN_TRANSMIT_SID)
     }
 
     /// Probe NVM support as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if NVM support is absent.
     pub fn nvm(self) -> Result<VescIfCapability, AbiError> {
         self.optional(VescIfSubsystem::Nvm, "NVM", VescIfAbi::READ_NVM)
     }
 
     /// Probe FOC audio support as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if FOC audio support is absent.
     pub fn audio(self) -> Result<VescIfCapability, AbiError> {
         self.optional(VescIfSubsystem::Audio, "FOC audio", VescIfAbi::FOC_BEEP)
     }
 
     /// Probe UART support as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if UART support is absent.
     pub fn uart(self) -> Result<VescIfCapability, AbiError> {
         self.optional(VescIfSubsystem::Uart, "UART", VescIfAbi::UART_START)
     }
 
     /// Require settings support for a constructor that needs configuration access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::MissingRequired`] if any settings slot is absent.
     pub fn require_settings(self) -> Result<VescIfCapability, AbiError> {
-        match self.settings_slots(true) {
-            Ok(()) => Ok(VescIfCapability {
-                subsystem: VescIfSubsystem::Settings,
-            }),
-            Err(error) => Err(error),
-        }
+        self.settings_slots(true)?;
+        Ok(VescIfCapability {
+            subsystem: VescIfSubsystem::Settings,
+        })
     }
 
     /// Probe settings support when a package can operate without configuration access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if any settings slot is absent.
     pub fn settings(self) -> Result<VescIfCapability, AbiError> {
-        match self.settings_slots(false) {
-            Ok(()) => Ok(VescIfCapability {
-                subsystem: VescIfSubsystem::Settings,
-            }),
-            Err(error) => Err(error),
-        }
+        self.settings_slots(false)?;
+        Ok(VescIfCapability {
+            subsystem: VescIfSubsystem::Settings,
+        })
     }
 
     /// Probe the complete firmware IMU surface as an optional subsystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if any IMU slot is absent.
     pub fn imu(self) -> Result<VescIfCapability, AbiError> {
-        match self.imu_slots() {
-            Ok(()) => Ok(VescIfCapability {
-                subsystem: VescIfSubsystem::Imu,
-            }),
-            Err(error) => Err(error),
-        }
+        self.imu_slots()?;
+        Ok(VescIfCapability {
+            subsystem: VescIfSubsystem::Imu,
+        })
     }
 
     /// Probe the complete explicitly unsafe open-loop FOC surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError::Unsupported`] if any open-loop FOC slot is absent.
     pub fn advanced_foc(self) -> Result<VescIfCapability, AbiError> {
         let checks = [
             VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
@@ -574,12 +614,8 @@ impl VescIfCapabilities {
             VescIfAbi::FOC_SET_OPENLOOP_DUTY,
             VescIfAbi::FOC_SET_OPENLOOP_DUTY_PHASE,
         ];
-        let mut index = 0;
-        while index < checks.len() {
-            if let Err(error) = self.presence.optional("advanced FOC", checks[index]) {
-                return Err(error);
-            }
-            index += 1;
+        for &slot in &checks {
+            self.presence.optional("advanced FOC", slot)?;
         }
         Ok(VescIfCapability {
             subsystem: VescIfSubsystem::AdvancedFoc,
@@ -604,13 +640,8 @@ impl VescIfCapabilities {
             VescIfAbi::IMU_SET_YAW,
             VescIfAbi::IMU_SET_READ_CALLBACK,
         ];
-        let mut index = 0;
-        while index < checks.len() {
-            let result = self.presence.optional("IMU", checks[index]);
-            if let Err(error) = result {
-                return Err(error);
-            }
-            index += 1;
+        for &slot in &checks {
+            self.presence.optional("IMU", slot)?;
         }
         Ok(())
     }
@@ -623,17 +654,12 @@ impl VescIfCapabilities {
             VescIfAbi::SET_CFG_INT,
             VescIfAbi::STORE_CFG,
         ];
-        let mut index = 0;
-        while index < checks.len() {
-            let result = if required {
-                self.presence.require("settings", checks[index])
+        for &slot in &checks {
+            if required {
+                self.presence.require("settings", slot)?;
             } else {
-                self.presence.optional("settings", checks[index])
-            };
-            if let Err(error) = result {
-                return Err(error);
+                self.presence.optional("settings", slot)?;
             }
-            index += 1;
         }
         Ok(())
     }
@@ -644,10 +670,8 @@ impl VescIfCapabilities {
         capability: &'static str,
         slot: VescIfSlot,
     ) -> Result<VescIfCapability, AbiError> {
-        match self.presence.optional(capability, slot) {
-            Ok(()) => Ok(VescIfCapability { subsystem }),
-            Err(error) => Err(error),
-        }
+        self.presence.optional(capability, slot)?;
+        Ok(VescIfCapability { subsystem })
     }
 
     fn required(
@@ -656,15 +680,14 @@ impl VescIfCapabilities {
         capability: &'static str,
         slot: VescIfSlot,
     ) -> Result<VescIfCapability, AbiError> {
-        match self.presence.require(capability, slot) {
-            Ok(()) => Ok(VescIfCapability { subsystem }),
-            Err(error) => Err(error),
-        }
+        self.presence.require(capability, slot)?;
+        Ok(VescIfCapability { subsystem })
     }
 }
 
 impl AbiError {
     /// Return the human-readable capability name carried by this error.
+    #[must_use]
     pub const fn capability(self) -> &'static str {
         match self {
             Self::MissingRequired { capability, .. } | Self::Unsupported { capability, .. } => {
@@ -674,6 +697,7 @@ impl AbiError {
     }
 
     /// Return the manifest slot that was required or probed.
+    #[must_use]
     pub const fn slot(self) -> VescIfSlot {
         match self {
             Self::MissingRequired { slot, .. } | Self::Unsupported { slot, .. } => slot,
@@ -689,6 +713,7 @@ impl VescIfSlot {
     }
 
     /// Create a named slot with its source line in the pinned ABI header.
+    #[must_use]
     pub const fn with_header_line(name: &'static str, offset: usize, header_line: usize) -> Self {
         Self {
             name,
@@ -712,6 +737,7 @@ impl VescIfSlot {
     /// Return the 1-based line containing this slot in [`VescIfAbi::SOURCE_HEADER`].
     ///
     /// Hand-constructed slots created with [`Self::new`] have no source anchor and return zero.
+    #[must_use]
     pub const fn header_line(self) -> usize {
         self.header_line
     }
@@ -719,6 +745,7 @@ impl VescIfSlot {
     /// Return the minimum ordered ABI profile containing this slot.
     ///
     /// This is descriptive table-shape metadata. Actual slot presence remains authoritative.
+    #[must_use]
     pub const fn minimum_revision(self) -> Stm32AbiRevision {
         let index = self.slot_index();
         if index < VescIfAbi::BASE_SLOT_COUNT {

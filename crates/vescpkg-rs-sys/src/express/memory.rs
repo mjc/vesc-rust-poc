@@ -33,6 +33,11 @@ pub struct ExpressAllocation<'a> {
 
 impl<'a> ExpressAllocation<'a> {
     /// Allocate `len` uninitialized bytes from the Express firmware allocator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressAllocationError`] when `len` is zero, overflows `isize`,
+    /// the allocator slot is absent, or firmware returns null.
     pub fn new(runtime: ExpressRuntime<'a>, len: usize) -> Result<Self, ExpressAllocationError> {
         let Some(len) = NonZeroUsize::new(len) else {
             return Err(ExpressAllocationError::ZeroSize);
@@ -55,6 +60,10 @@ impl<'a> ExpressAllocation<'a> {
     }
 
     /// Allocate and zero-initialize `len` bytes from the Express firmware allocator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressAllocationError`] for the same failure modes as [`Self::new`].
     pub fn zeroed(runtime: ExpressRuntime<'a>, len: usize) -> Result<Self, ExpressAllocationError> {
         let mut allocation = Self::new(runtime, len)?;
         allocation.as_uninit_slice_mut().fill(MaybeUninit::new(0));
@@ -62,16 +71,19 @@ impl<'a> ExpressAllocation<'a> {
     }
 
     /// Return the allocation length.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len.get()
     }
 
     /// Return whether the allocation length is zero.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         false
     }
 
     /// Borrow the allocation as uninitialized byte storage.
+    #[must_use]
     pub fn as_uninit_slice_mut(&mut self) -> &mut [MaybeUninit<u8>] {
         // SAFETY: `self.pointer` is non-null and exclusively owned for `self.len`
         // bytes (`<= isize::MAX`), and `MaybeUninit<u8>` requires no initialization.
@@ -110,6 +122,7 @@ impl<'a> ExpressAllocation<'a> {
     /// Every byte in the allocation must have been initialized by the caller or
     /// firmware before this slice is created, and the allocation must remain
     /// exclusively owned by this handle for the returned borrow.
+    #[must_use]
     pub unsafe fn as_slice(&self) -> &[u8] {
         // SAFETY: `self.pointer` is valid for `self.len <= isize::MAX` bytes
         // and the caller guarantees every byte is initialized.
@@ -137,7 +150,8 @@ impl<'a> ExpressAllocation<'a> {
 
 impl Drop for ExpressAllocation<'_> {
     fn drop(&mut self) {
-        let _ = self.runtime.free(self.pointer.as_ptr().cast());
+        // SAFETY: `self.pointer` was allocated by `self.runtime.malloc` and is owned exclusively by `self`.
+        let _ = unsafe { self.runtime.free(self.pointer.as_ptr().cast()) };
     }
 }
 

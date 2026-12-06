@@ -59,7 +59,9 @@ impl ControllerInput {
     pub fn ppm(&self) -> (PpmInput, PpmAge) {
         // C map: Float Out Boy reads these VESC slots in
         // `third_party/float-out-boy/src/remote.c:39-42`.
-        let input = call_vesc_ffi!(get_ppm()).zip(call_vesc_ffi!(get_ppm_age()));
+        // SAFETY: `get_ppm` and `get_ppm_age` take no pointers and read scalar
+        // firmware PPM telemetry through `VESC_IF`.
+        let input = unsafe { crate::ffi::get_ppm() }.zip(unsafe { crate::ffi::get_ppm_age() });
         let (value, age) = input.unwrap_or((0.0, f32::INFINITY));
         (
             PpmInput::new(firmware_ratio(value)),
@@ -74,11 +76,15 @@ impl ControllerInput {
         // `third_party/float-out-boy/src/remote.c:43-48`.
         #[cfg(any(test, not(feature = "test-support")))]
         let (joystick_y, age) = {
-            let remote = call_vesc_ffi!(remote_state());
+            // SAFETY: `remote_state` takes no pointers and returns a value-copied
+            // firmware remote-state struct through `VESC_IF`.
+            let remote = unsafe { crate::ffi::remote_state() };
             (remote.js_y, remote.age_s)
         };
         #[cfg(all(not(test), feature = "test-support"))]
-        let (joystick_y, age) = call_vesc_ffi!(remote_state())
+        // SAFETY: `remote_state` takes no pointers and returns a value-copied
+        // remote-state snapshot from the test harness.
+        let (joystick_y, age) = unsafe { crate::ffi::remote_state() }
             .map_or((0.0, f32::INFINITY), |remote| (remote.js_y, remote.age_s));
         RemoteInput::new(
             JoystickY::new(firmware_ratio(joystick_y)),

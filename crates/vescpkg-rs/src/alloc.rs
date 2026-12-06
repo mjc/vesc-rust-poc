@@ -214,12 +214,16 @@ struct AllocationSizeOverflow;
 
 #[cfg(all(feature = "alloc", not(test)))]
 unsafe fn firmware_malloc(bytes: usize) -> *mut c_void {
-    call_vesc_ffi!(vesc_malloc(bytes))
+    // SAFETY: the caller invokes this only while the firmware `VESC_IF` table
+    // is live; `vesc_malloc` returns null or a firmware-heap block of `bytes`.
+    unsafe { crate::ffi::vesc_malloc(bytes) }
 }
 
 #[cfg(all(feature = "alloc", not(test)))]
 unsafe fn firmware_free(ptr: *mut c_void) {
-    call_vesc_ffi!(vesc_free(ptr));
+    // SAFETY: the caller guarantees `ptr` is null or an unfreed block returned
+    // by `firmware_malloc`.
+    unsafe { crate::ffi::vesc_free(ptr) };
 }
 
 #[cfg(all(feature = "alloc", test))]
@@ -472,6 +476,7 @@ mod tests {
         let user = aligned_user_ptr(raw, 64).expect("aligned pointer");
 
         assert_eq!(user.as_ptr().addr() % 64, 0);
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -483,6 +488,7 @@ mod tests {
         let user = aligned_user_ptr(raw, 16).expect("aligned pointer");
 
         assert_eq!(user.as_ptr().addr() % 16, 0);
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -493,6 +499,7 @@ mod tests {
         let raw = backing.as_mut_ptr();
         let user = aligned_user_ptr(raw, 1).expect("aligned pointer");
 
+        // SAFETY: `user` was returned by `aligned_user_ptr` inside `backing`.
         assert_eq!(unsafe { stored_original_ptr(user) }, raw.cast());
     }
 
@@ -508,12 +515,15 @@ mod tests {
         let heap = MockHeapGuard::new(0xaa);
         let layout = Layout::from_size_align(24, 32).expect("valid layout");
 
+        // SAFETY: `MockHeapGuard` is active and `layout` has non-zero size.
         let ptr = unsafe { VescAllocator.alloc_zeroed(layout) };
         assert!(!ptr.is_null());
         assert_eq!(ptr.addr() % 32, 0);
+        // SAFETY: `ptr` was allocated and zeroed for `layout.size()` bytes above.
         let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
         assert_eq!(bytes, &[0_u8; 24]);
 
+        // SAFETY: `ptr` was allocated by `VescAllocator` with `layout`.
         unsafe { VescAllocator.dealloc(ptr, layout) };
         assert_eq!(heap.live_count(), 0);
     }
@@ -524,29 +534,35 @@ mod tests {
         let heap = MockHeapGuard::new(0xcc);
         let initial_layout = Layout::from_size_align(8, 16).expect("valid layout");
 
+        // SAFETY: `MockHeapGuard` is active and `initial_layout` has non-zero size.
         let ptr = unsafe { VescAllocator.alloc(initial_layout) };
         assert!(!ptr.is_null());
         assert_eq!(ptr.addr() % 16, 0);
         let initial_data = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+        // SAFETY: `ptr` points to 8 exclusively owned writable bytes.
         unsafe { core::slice::from_raw_parts_mut(ptr, 8).copy_from_slice(&initial_data) };
 
         // Grow
+        // SAFETY: `ptr` was allocated by `VescAllocator` with `initial_layout`.
         let grown = unsafe { VescAllocator.realloc(ptr, initial_layout, 20) };
         assert!(!grown.is_null());
         assert_eq!(grown.addr() % 16, 0);
         assert_eq!(heap.live_count(), 1);
         assert_eq!(
+            // SAFETY: `grown` preserves the first 8 initialized bytes after realloc.
             unsafe { core::slice::from_raw_parts(grown, 8) },
             initial_data
         );
 
         // Shrink
         let grown_layout = Layout::from_size_align(20, 16).expect("valid layout");
+        // SAFETY: `grown` was returned by `VescAllocator::realloc` with `grown_layout`.
         let shrunk = unsafe { VescAllocator.realloc(grown, grown_layout, 5) };
         assert!(!shrunk.is_null());
         assert_eq!(shrunk.addr() % 16, 0);
         assert_eq!(heap.live_count(), 1);
         assert_eq!(
+            // SAFETY: `shrunk` preserves the first 5 initialized bytes after realloc.
             unsafe { core::slice::from_raw_parts(shrunk, 5) },
             &initial_data[..5]
         );
@@ -554,14 +570,17 @@ mod tests {
         // OOM during realloc leaves the original allocation live and intact.
         let shrunk_layout = Layout::from_size_align(5, 16).expect("valid layout");
         heap.fail_next_alloc();
+        // SAFETY: `shrunk` was returned by `VescAllocator::realloc` with `shrunk_layout`.
         let failed = unsafe { VescAllocator.realloc(shrunk, shrunk_layout, 64) };
         assert!(failed.is_null());
         assert_eq!(heap.live_count(), 1);
         assert_eq!(
+            // SAFETY: failed realloc leaves `shrunk` live with its 5 initialized bytes.
             unsafe { core::slice::from_raw_parts(shrunk, 5) },
             &initial_data[..5]
         );
 
+        // SAFETY: `shrunk` is still live with `shrunk_layout` and freed once here.
         unsafe { VescAllocator.dealloc(shrunk, shrunk_layout) };
         assert_eq!(heap.live_count(), 0);
     }
@@ -634,6 +653,7 @@ mod tests {
             drops: Rc::clone(&drops),
             value: 0x1234_5678,
         });
+        // SAFETY: `uninit.write(...)` initialized `DropCounter` immediately above.
         let boxed = unsafe { uninit.assume_init() };
         assert_eq!(boxed.value, 0x1234_5678);
         assert_eq!(drops.get(), 0);
@@ -642,6 +662,7 @@ mod tests {
 
         // Zeroed box provides all-zero bytes before assume_init.
         let zeroed = FallibleBox::<[u32; 4]>::try_new_zeroed().expect("zeroed allocation");
+        // SAFETY: all-zero bit patterns are valid for `[u32; 4]`.
         let zeroed = unsafe { zeroed.assume_init() };
         assert_eq!(*zeroed, [0_u32; 4]);
 
@@ -658,8 +679,10 @@ mod tests {
 
         // Zero-sized types work cleanly across all constructors.
         let zst_uninit = FallibleBox::<()>::try_new_uninit().expect("zst uninit");
+        // SAFETY: `()` is zero-sized and has no uninitialized bytes.
         let _ = unsafe { zst_uninit.assume_init() };
         let zst_zeroed = FallibleBox::<()>::try_new_zeroed().expect("zst zeroed");
+        // SAFETY: `()` is zero-sized and has no uninitialized bytes.
         let _ = unsafe { zst_zeroed.assume_init() };
         let _ = FallibleBox::try_init_with(|| ()).expect("zst init_with");
     }

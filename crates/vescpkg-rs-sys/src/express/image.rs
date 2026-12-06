@@ -40,11 +40,20 @@ pub struct ExpressNativeXipImage<'a> {
 
 impl<'a> ExpressNativeXipImage<'a> {
     /// Parse the XIP image shape accepted by the pinned Express loader.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressNativeXipError`] if the image is truncated or does not
+    /// begin with [`EXPRESS_NATIVE_LIB_MAGIC`].
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ExpressNativeXipError> {
         if bytes.len() < XIP_MIN_IMAGE_LEN {
             return Err(ExpressNativeXipError::Truncated);
         }
-        let magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let header: [u8; 4] = bytes
+            .get(..4)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or(ExpressNativeXipError::Truncated)?;
+        let magic = u32::from_be_bytes(header);
         if magic != EXPRESS_NATIVE_LIB_MAGIC {
             return Err(ExpressNativeXipError::InvalidMagic { found: magic });
         }
@@ -52,18 +61,21 @@ impl<'a> ExpressNativeXipImage<'a> {
     }
 
     /// Return the validated encoded image length.
+    #[must_use]
     pub const fn encoded_len(self) -> usize {
         self.bytes.len()
     }
 
     /// Return the entry offset used by the Express loader.
+    #[must_use]
     pub const fn entry_offset(self) -> usize {
         XIP_HEADER_LEN
     }
 
     /// Borrow the bytes after the magic and program-address header.
+    #[must_use]
     pub fn code(self) -> &'a [u8] {
-        &self.bytes[XIP_HEADER_LEN..]
+        self.bytes.get(XIP_HEADER_LEN..).unwrap_or(&[])
     }
 }
 
@@ -78,6 +90,11 @@ pub enum ExpressNativeImage<'a> {
 
 impl<'a> ExpressNativeImage<'a> {
     /// Parse the image format required by `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressNativeImageError`] if `bytes` fails validation for the
+    /// image format selected by `target`.
     pub fn parse(target: ExpressTarget, bytes: &'a [u8]) -> Result<Self, ExpressNativeImageError> {
         match target.native_load_kind() {
             ExpressNativeLoadKind::Xip => ExpressNativeXipImage::parse(bytes)
@@ -90,6 +107,7 @@ impl<'a> ExpressNativeImage<'a> {
     }
 
     /// Return the loader image kind selected by the target.
+    #[must_use]
     pub const fn load_kind(self) -> ExpressNativeLoadKind {
         match self {
             Self::Xip(_) => ExpressNativeLoadKind::Xip,
@@ -98,6 +116,7 @@ impl<'a> ExpressNativeImage<'a> {
     }
 
     /// Return the validated encoded image length.
+    #[must_use]
     pub const fn encoded_len(self) -> usize {
         match self {
             Self::Xip(image) => image.encoded_len(),
@@ -106,6 +125,7 @@ impl<'a> ExpressNativeImage<'a> {
     }
 
     /// Return the loader entry offset within the encoded image.
+    #[must_use]
     pub const fn entry_offset(self) -> usize {
         match self {
             Self::Xip(image) => image.entry_offset(),

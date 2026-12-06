@@ -146,7 +146,7 @@ fn package_stop_restores_shutdown_inhibition_before_next_guard() {
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
     assert!(!firmware.shutdown_disabled());
 
-    firmware
+    let _reacquired = firmware
         .inputs()
         .inhibit_shutdown()
         .expect("stop restored shutdown inhibition");

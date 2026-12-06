@@ -15,8 +15,8 @@
     clippy::too_many_lines
 )]
 
-use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_uchar, c_uint, c_void};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use crate::c_vesc_if;
 use crate::test_support::{empty_table, with_table};
@@ -46,99 +46,89 @@ use super::{
     vesc_thread_set_priority, wipe_nvm, write_nvm,
 };
 
-struct SyncCounter(Cell<usize>);
+struct SyncCounter(AtomicUsize);
 
 static LBM_STRING: [u8; 5] = *b"vesc\0";
 
-unsafe impl Sync for SyncCounter {}
-
 impl SyncCounter {
     const fn new() -> Self {
-        Self(Cell::new(0))
+        Self(AtomicUsize::new(0))
     }
 
     fn get(&self) -> usize {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     fn inc(&self) {
-        self.0.set(self.get() + 1);
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set(&self, value: usize) {
-        self.0.set(value);
+        self.0.store(value, Ordering::Relaxed);
     }
 }
 
-struct SyncI32(Cell<i32>);
-
-unsafe impl Sync for SyncI32 {}
+struct SyncI32(AtomicI32);
 
 impl SyncI32 {
     const fn new() -> Self {
-        Self(Cell::new(0))
+        Self(AtomicI32::new(0))
     }
 
     fn get(&self) -> i32 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     fn set(&self, value: i32) {
-        self.0.set(value);
+        self.0.store(value, Ordering::Relaxed);
     }
 }
 
-struct SyncU32(Cell<u32>);
-
-unsafe impl Sync for SyncU32 {}
+struct SyncU32(AtomicU32);
 
 impl SyncU32 {
     const fn new() -> Self {
-        Self(Cell::new(0))
+        Self(AtomicU32::new(0))
     }
 
     fn get(&self) -> u32 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     fn set(&self, value: u32) {
-        self.0.set(value);
+        self.0.store(value, Ordering::Relaxed);
     }
 }
 
-struct SyncF32(Cell<f32>);
-
-unsafe impl Sync for SyncF32 {}
+struct SyncF32(AtomicU32);
 
 impl SyncF32 {
     const fn new() -> Self {
-        Self(Cell::new(0.0))
+        Self(AtomicU32::new(0.0_f32.to_bits()))
     }
 
     fn get(&self) -> f32 {
-        self.0.get()
+        f32::from_bits(self.0.load(Ordering::Relaxed))
     }
 
     fn set(&self, value: f32) {
-        self.0.set(value);
+        self.0.store(value.to_bits(), Ordering::Relaxed);
     }
 }
 
-struct SyncBool(Cell<bool>);
-
-unsafe impl Sync for SyncBool {}
+struct SyncBool(AtomicBool);
 
 impl SyncBool {
     const fn new() -> Self {
-        Self(Cell::new(false))
+        Self(AtomicBool::new(false))
     }
 
     fn get(&self) -> bool {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     fn set(&self, value: bool) {
-        self.0.set(value);
+        self.0.store(value, Ordering::Relaxed);
     }
 }
 
@@ -615,7 +605,7 @@ extern "C" fn stub_mc_get_input_voltage_filtered() -> f32 {
     84.2
 }
 
-unsafe extern "C" fn stub_read_nvm(buffer: *mut u8, offset: c_uint, len: c_uint) -> bool {
+unsafe extern "C" fn stub_read_nvm(buffer: *mut u8, len: c_uint, address: c_uint) -> bool {
     let Some(buffer) = (unsafe { buffer.cast::<[u8; 4]>().as_mut() }) else {
         return false;
     };
@@ -623,15 +613,15 @@ unsafe extern "C" fn stub_read_nvm(buffer: *mut u8, offset: c_uint, len: c_uint)
         return false;
     }
     buffer.copy_from_slice(&[
-        offset as u8,
-        offset.wrapping_add(1) as u8,
-        offset.wrapping_add(2) as u8,
-        offset.wrapping_add(3) as u8,
+        address as u8,
+        address.wrapping_add(1) as u8,
+        address.wrapping_add(2) as u8,
+        address.wrapping_add(3) as u8,
     ]);
     true
 }
 
-unsafe extern "C" fn stub_write_nvm(_buffer: *mut u8, _offset: c_uint, len: c_uint) -> bool {
+unsafe extern "C" fn stub_write_nvm(_buffer: *mut u8, len: c_uint, _address: c_uint) -> bool {
     len != 0
 }
 
@@ -738,12 +728,12 @@ fn nvm_dispatch_reports_firmware_results_and_absence() {
     with_table(&table, || unsafe {
         let mut bytes = [0; 4];
         assert_eq!(
-            read_nvm(bytes.as_mut_ptr(), 7, bytes.len() as c_uint),
+            read_nvm(bytes.as_mut_ptr(), bytes.len() as c_uint, 7),
             Some(true)
         );
         assert_eq!(bytes, [7, 8, 9, 10]);
         assert_eq!(
-            write_nvm(bytes.as_mut_ptr(), 7, bytes.len() as c_uint),
+            write_nvm(bytes.as_mut_ptr(), bytes.len() as c_uint, 7),
             Some(true)
         );
         assert_eq!(wipe_nvm(), Some(true));
@@ -752,9 +742,9 @@ fn nvm_dispatch_reports_firmware_results_and_absence() {
     let table = populated_table();
     with_table(&table, || unsafe {
         let mut bytes = [0; 4];
-        assert_eq!(read_nvm(bytes.as_mut_ptr(), 0, bytes.len() as c_uint), None);
+        assert_eq!(read_nvm(bytes.as_mut_ptr(), bytes.len() as c_uint, 0), None);
         assert_eq!(
-            write_nvm(bytes.as_mut_ptr(), 0, bytes.len() as c_uint),
+            write_nvm(bytes.as_mut_ptr(), bytes.len() as c_uint, 0),
             None
         );
         assert_eq!(wipe_nvm(), None);

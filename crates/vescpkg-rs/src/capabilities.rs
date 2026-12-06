@@ -253,6 +253,7 @@ impl FirmwareSettings {
     /// Read a floating-point setting from live firmware state.
     #[must_use]
     pub fn get_float(self, setting: FirmwareFloatSetting) -> f32 {
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar enum ID.
         unsafe { ffi::get_cfg_float(setting.raw()) }
     }
 
@@ -266,6 +267,7 @@ impl FirmwareSettings {
         if !value.is_finite() {
             return Err(SettingsError::InvalidValue);
         }
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar ID and `value` is finite.
         unsafe { ffi::set_cfg_float(setting.raw(), value) }
             .then_some(())
             .ok_or(SettingsError::Rejected {
@@ -1122,6 +1124,7 @@ impl FirmwareSettings {
     /// Read an integer setting from live firmware state.
     #[must_use]
     pub fn get_int(self, setting: FirmwareIntSetting) -> i32 {
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar enum ID.
         unsafe { ffi::get_cfg_int(setting.raw()) }
     }
 
@@ -1183,6 +1186,8 @@ impl FirmwareSettings {
         if !setting.accepts(value) {
             return Err(SettingsError::InvalidValue);
         }
+        // SAFETY: `setting.raw()` is a validated `CFG_PARAM_*` scalar ID and
+        // `value` passed `setting.accepts(value)`.
         unsafe { ffi::set_cfg_int(setting.raw(), value) }
             .then_some(())
             .ok_or(SettingsError::Rejected {
@@ -1283,6 +1288,7 @@ impl FirmwareSettings {
 
     /// Persist all accepted setting writes in firmware storage.
     pub fn store(self, _effects: &crate::FirmwareEffects) -> Result<(), SettingsError> {
+        // SAFETY: `store_cfg` takes no pointers and persists firmware config through `VESC_IF`.
         unsafe { ffi::store_cfg() }
             .then_some(())
             .ok_or(SettingsError::Rejected {

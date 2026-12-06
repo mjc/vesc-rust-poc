@@ -56,6 +56,11 @@ pub(in crate::package) struct FirmwareImuMigration;
 pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     effects: &FirmwareEffects,
 ) -> FirmwareImuMigration {
+    const TARGET_PROPORTIONAL_GAIN: Option<vescpkg_rs::ImuMahonyProportionalGain> =
+        vescpkg_rs::ImuMahonyProportionalGain::try_new(0.2);
+    const TARGET_INTEGRAL_GAIN: Option<vescpkg_rs::ImuMahonyIntegralGain> =
+        vescpkg_rs::ImuMahonyIntegralGain::try_new(0.0);
+
     let settings = effects.settings();
     let Ok(gain) = settings.imu_mahony_proportional_gain() else {
         #[cfg(test)]
@@ -69,8 +74,14 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         #[cfg(not(test))]
         return FirmwareImuMigration;
     }
-    let proportional_gain = vescpkg_rs::ImuMahonyProportionalGain::new_const(0.2);
-    let integral_gain = vescpkg_rs::ImuMahonyIntegralGain::new_const(0.0);
+    let (Some(proportional_gain), Some(integral_gain)) =
+        (TARGET_PROPORTIONAL_GAIN, TARGET_INTEGRAL_GAIN)
+    else {
+        #[cfg(test)]
+        return FirmwareImuMigration::InvalidRead;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
+    };
     let proportional_failed = settings
         .set_imu_mahony_proportional_gain(effects, proportional_gain)
         .is_err();

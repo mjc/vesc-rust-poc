@@ -142,6 +142,7 @@ impl MotorControl {
     }
 
     /// Apply and consume one queued current request.
+    #[must_use]
     #[inline]
     pub fn apply_requested_current(&mut self, motor: &impl MotorOutput) -> bool {
         self.requested_current.take().is_some_and(|command| {
@@ -152,6 +153,7 @@ impl MotorControl {
     }
 
     /// Apply one shared package motor-control pass.
+    #[must_use]
     #[inline]
     pub fn apply(
         &mut self,

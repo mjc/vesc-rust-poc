@@ -147,7 +147,7 @@ fn firmware_audio_sample_table_lease_is_global() {
     ));
 
     drop(first);
-    audio
+    let _second = audio
         .set_sample_table(channel, &SECOND)
         .expect("channel released with its lease");
 }
@@ -165,7 +165,7 @@ fn firmware_audio_failed_sample_table_registration_releases_lease() {
     ));
 
     firmware.set_audio_available(true);
-    firmware
+    let _table = firmware
         .audio()
         .set_sample_table(channel, &SAMPLES)
         .expect("failed registration released the lease");
@@ -184,7 +184,7 @@ fn firmware_audio_requires_stop_slot_before_borrowing_sample_table() {
     ));
 
     firmware.set_audio_stop_available(true);
-    firmware
+    let _table = firmware
         .audio()
         .set_sample_table(channel, &SAMPLES)
         .expect("stop-capable audio table");
@@ -209,7 +209,7 @@ fn package_stop_releases_audio_table_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .audio()
         .set_sample_table(channel, &SAMPLES)
         .expect("stop released audio table");

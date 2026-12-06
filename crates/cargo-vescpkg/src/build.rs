@@ -35,7 +35,6 @@ const VESC_IMU_THREAD_STACK_BYTES: usize = 1024;
 const VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES: usize = 384;
 const VESC_IMU_CALLBACK_STACK_BUDGET: usize =
     VESC_IMU_THREAD_STACK_BYTES - VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES;
-const STATICLIB_LINKER_SCRIPT: &[u8] = include_bytes!("vescpkg-link.ld");
 const VESC_TARGET: &str = "thumbv7em-none-eabihf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -622,7 +621,7 @@ fn cargo_build(
     })?;
     let elf = match package.payload_kind {
         PayloadKind::Binary => payload,
-        PayloadKind::Staticlib => link_staticlib(&payload)?,
+        PayloadKind::Staticlib => link_staticlib(&payload, !package.audit_builtins)?,
     };
     Ok(CargoArtifacts { elf, out_dir })
 }
@@ -688,30 +687,21 @@ fn cargo_message_artifacts(
     (payload, out_dir)
 }
 
-fn link_staticlib(archive: &Path) -> Result<PathBuf, BuildError> {
+fn link_staticlib(archive: &Path, allow_marked_got: bool) -> Result<PathBuf, BuildError> {
     let elf = archive.with_extension("elf");
     let linker_script = archive.with_extension("vescpkg-link.ld");
-    fs::write(&linker_script, STATICLIB_LINKER_SCRIPT)?;
+    fs::write(&linker_script, vescpkg_build_support::LINKER_SCRIPT)?;
     let mut command = Command::new("arm-none-eabi-gcc");
-    command.args([
-        "-nostartfiles",
-        "-static",
-        "-mcpu=cortex-m4",
-        "-mthumb",
-        "-mfloat-abi=hard",
-        "-mfpu=fpv4-sp-d16",
-    ]);
+    command.args(vescpkg_build_support::ARM_COMPILER_FLAGS);
     command
         .arg(archive)
-        .args([
-            "-Wl,--emit-relocs",
-            "-Wl,--gc-sections",
-            "-Wl,--undefined=init",
-            "-T",
-        ])
-        .arg(linker_script)
-        .arg("-o")
-        .arg(&elf);
+        .args(vescpkg_build_support::ARM_LD_FLAGS);
+    if allow_marked_got {
+        // Non-strict staticlibs may emit marked `__vescpkg_image_offset_*` GOT
+        // entries validated immediately afterwards by `elf_audit`.
+        command.arg("-Wl,--defsym=__vescpkg_allow_got=1");
+    }
+    command.arg("-T").arg(linker_script).arg("-o").arg(&elf);
     command_output(&mut command)?;
     Ok(elf)
 }
@@ -1945,7 +1935,7 @@ mod tests {
             let candidate = manifest_dir.join(relative);
             if candidate.is_file() {
                 assert_eq!(
-                    super::STATICLIB_LINKER_SCRIPT,
+                    vescpkg_build_support::LINKER_SCRIPT,
                     std::fs::read(&candidate).expect("read canonical linker script")
                 );
             }

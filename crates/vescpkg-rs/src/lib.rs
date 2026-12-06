@@ -10,7 +10,16 @@
 #![no_std]
 #![forbid(unused_extern_crates)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::missing_safety_doc)]
+#![deny(clippy::missing_safety_doc, clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing
+    )
+)]
 #![cfg_attr(
     test,
     allow(
@@ -56,14 +65,6 @@ macro_rules! assert_f32_eq {
         let left: f32 = $left;
         let right: f32 = $right;
         assert_eq!(left.to_bits(), right.to_bits());
-    }};
-}
-
-macro_rules! call_vesc_ffi {
-    ($function:ident($($argument:expr),* $(,)?)) => {{
-        // SAFETY: `vescpkg-rs-sys` declares this function with the firmware's
-        // exact C ABI. The SDK wrapper supplies the required pointer lifetimes.
-        unsafe { crate::ffi::$function($($argument),*) }
     }};
 }
 

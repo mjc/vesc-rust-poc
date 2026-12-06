@@ -247,11 +247,13 @@ macro_rules! current_type {
             pub const ZERO: Self = Self(Current::ZERO);
 
             /// Wrap a generic current with VESC-domain meaning.
+            #[must_use]
             pub const fn new(current: Current) -> Self {
                 Self(current)
             }
 
             /// Return the typed current without erasing it to a primitive.
+            #[must_use]
             pub const fn current(self) -> Current {
                 self.0
             }
@@ -263,21 +265,25 @@ macro_rules! current_type {
             }
 
             /// Return true when this current is greater than zero.
+            #[must_use]
             pub const fn is_positive(self) -> bool {
                 self.0.is_positive()
             }
 
             /// Return true when this current is less than zero.
+            #[must_use]
             pub const fn is_negative(self) -> bool {
                 self.0.is_negative()
             }
 
             /// Return true when this current is exactly zero.
+            #[must_use]
             pub const fn is_zero(self) -> bool {
                 self.0.is_zero()
             }
 
             /// Return true when the wrapped current is finite.
+            #[must_use]
             pub const fn is_finite(self) -> bool {
                 self.0.as_amps().is_finite()
             }
@@ -340,11 +346,13 @@ macro_rules! voltage_type {
 
         impl $name {
             /// Wrap a generic voltage with VESC-domain meaning.
+            #[must_use]
             pub const fn new(voltage: Voltage) -> Self {
                 Self(voltage)
             }
 
             /// Return the typed voltage without erasing it to a primitive.
+            #[must_use]
             pub const fn voltage(self) -> Voltage {
                 self.0
             }
@@ -361,11 +369,13 @@ macro_rules! frequency_type {
 
         impl $name {
             /// Wrap a generic frequency with VESC-domain meaning.
+            #[must_use]
             pub const fn new(frequency: Frequency) -> Self {
                 Self(frequency)
             }
 
             /// Return the typed frequency without erasing it to a primitive.
+            #[must_use]
             pub const fn frequency(self) -> Frequency {
                 self.0
             }
@@ -382,11 +392,13 @@ macro_rules! sample_rate_type {
 
         impl $name {
             /// Wrap a generic sample rate with VESC-domain meaning.
+            #[must_use]
             pub const fn new(sample_rate: SampleRate) -> Self {
                 Self(sample_rate)
             }
 
             /// Return the typed sample rate without erasing it to a primitive.
+            #[must_use]
             pub const fn sample_rate(self) -> SampleRate {
                 self.0
             }
@@ -403,11 +415,13 @@ macro_rules! seconds_type {
 
         impl $name {
             /// Wrap VESC float seconds with motor-domain meaning.
+            #[must_use]
             pub const fn new(duration: VescSeconds) -> Self {
                 Self(duration)
             }
 
             /// Return the typed duration without erasing it to a primitive.
+            #[must_use]
             pub const fn duration(self) -> VescSeconds {
                 self.0
             }

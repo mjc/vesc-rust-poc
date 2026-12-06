@@ -91,7 +91,7 @@ fn package_stop_releases_command_reply_state_before_next_registration() {
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
     let mut packet = [2_u8];
-    firmware
+    let _reacquired = firmware
         .commands()
         .process::<Handler>(&mut packet)
         .expect("stop released command reply callback");

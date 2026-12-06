@@ -78,6 +78,7 @@ pub struct PacketCodec<H: PacketHandler> {
 }
 
 /// Active packet registration borrowing its codec and firmware-owned state.
+#[must_use = "dropping PacketRegistration immediately resets and unregisters the packet codec"]
 pub struct PacketRegistration<'a, H: PacketHandler> {
     codec: &'a mut PacketCodec<H>,
     registration: RegisteredCodec,
@@ -89,6 +90,7 @@ pub struct PacketRegistration<'a, H: PacketHandler> {
 /// [`PacketCodec::register_owned`] when a callback must outlive the startup
 /// stack frame.
 #[cfg(feature = "alloc")]
+#[must_use = "dropping OwnedPacketRegistration immediately resets and unregisters the packet codec"]
 pub struct OwnedPacketRegistration<H: PacketHandler> {
     codec: Box<PacketCodec<H>>,
     registration: RegisteredCodec,
@@ -148,6 +150,9 @@ impl<H: PacketHandler> PacketCodec<H> {
             return Err(PacketError::Busy);
         }
         active_flag.store(true, Ordering::Release);
+        // SAFETY: `self.state` is exclusively owned for the lifetime of the
+        // returned registration, and `packet_send`/`packet_process` are static
+        // C ABI trampolines gated by `active_flag`.
         let registered = unsafe {
             crate::ffi::packet_init(packet_send::<H>, packet_process::<H>, &raw mut self.state)
         };
@@ -208,6 +213,7 @@ impl<H: PacketHandler> Drop for OwnedPacketRegistration<H> {
 }
 
 fn process_byte(state: &mut PacketState, byte: u8) -> Result<(), PacketError> {
+    // SAFETY: `state` was initialized by `packet_init` and is exclusively borrowed here.
     unsafe { crate::ffi::packet_process_byte(byte, state) }
         .then_some(())
         .ok_or(PacketError::Unavailable)
@@ -221,6 +227,8 @@ fn send_packet(state: &mut PacketState, data: &[u8]) -> Result<(), PacketError> 
         return Err(PacketError::PacketTooLong);
     }
     let length = u32::try_from(data.len()).map_err(|_| PacketError::PacketTooLong)?;
+    // SAFETY: `data` points to `length` readable bytes and `state` is an
+    // initialized `PacketState` exclusively borrowed for this call.
     unsafe { crate::ffi::packet_send_packet(data.as_ptr().cast_mut(), length, state) }
         .then_some(())
         .ok_or(PacketError::Unavailable)
@@ -238,6 +246,8 @@ fn release(state: &mut PacketState, registration: &RegisteredCodec) {
     let (registered_flag, active_flag) = (&PACKET_CODEC_REGISTERED, &PACKET_CODEC_ACTIVE);
 
     active_flag.store(false, Ordering::Release);
+    // SAFETY: `state` is exclusively borrowed during registration drop and
+    // resetting it clears firmware framing state before releasing ownership.
     let _ = unsafe { crate::ffi::packet_reset(state) };
     registered_flag.store(false, Ordering::Release);
 }
@@ -253,6 +263,8 @@ unsafe extern "C" fn packet_send<H: PacketHandler>(data: *mut u8, len: u32) {
     if data.is_null() || len > PACKET_BUFFER_LEN {
         return;
     }
+    // SAFETY: firmware invokes `packet_send` with `data` pointing to `len`
+    // readable bytes inside `tx_buffer`; `data` is non-null and `len <= PACKET_BUFFER_LEN`.
     let data = unsafe { core::slice::from_raw_parts(data, len) };
     H::send(data);
 }
@@ -265,6 +277,8 @@ unsafe extern "C" fn packet_process<H: PacketHandler>(data: *mut u8, len: u32) {
     if data.is_null() || len > MAX_PACKET_BYTES {
         return;
     }
+    // SAFETY: firmware invokes `packet_process` with `data` pointing to `len`
+    // readable payload bytes; `data` is non-null and `len <= MAX_PACKET_BYTES`.
     let data = unsafe { core::slice::from_raw_parts(data, len) };
     H::process(data);
 }
@@ -322,11 +336,13 @@ mod tests {
         let (_lock, _reset) = lock_packet_tests();
         PACKET_CODEC_ACTIVE.store(true, Ordering::Release);
         let mut data = [1, 2];
+        // SAFETY: `data` points to `data.len()` readable bytes for these test calls.
         unsafe {
             packet_send::<Handler>(data.as_mut_ptr(), data.len() as u32);
             packet_process::<Handler>(data.as_mut_ptr(), data.len() as u32);
         }
         PACKET_CODEC_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `data` remains valid and both trampolines fail closed when inactive.
         unsafe {
             packet_send::<Handler>(data.as_mut_ptr(), data.len() as u32);
             packet_process::<Handler>(data.as_mut_ptr(), data.len() as u32);
@@ -343,25 +359,30 @@ mod tests {
         // A 512-byte payload frames to 3 header bytes + 512 payload + 2 CRC + 1 stop = 518 bytes.
         let mut framed_512 = [0xaa_u8; MAX_PACKET_BYTES + 6];
         assert_eq!(framed_512.len(), 518);
+        // SAFETY: `framed_512` is a live 518-byte buffer valid for this test call.
         unsafe { packet_send::<Handler>(framed_512.as_mut_ptr(), framed_512.len() as u32) };
         assert_eq!(SEND_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(LAST_SEND_LEN.load(Ordering::Relaxed), 518);
 
         // Exact buffer capacity (520) is accepted; one byte beyond is rejected.
         let mut oversized = [0xbb_u8; PACKET_BUFFER_LEN + 1];
+        // SAFETY: `oversized` has at least `PACKET_BUFFER_LEN` readable bytes.
         unsafe { packet_send::<Handler>(oversized.as_mut_ptr(), PACKET_BUFFER_LEN as u32) };
         assert_eq!(SEND_CALLS.load(Ordering::Relaxed), 2);
         assert_eq!(LAST_SEND_LEN.load(Ordering::Relaxed), PACKET_BUFFER_LEN);
 
+        // SAFETY: `oversized` is valid for its length and rejected by the bounds guard.
         unsafe { packet_send::<Handler>(oversized.as_mut_ptr(), oversized.len() as u32) };
         assert_eq!(SEND_CALLS.load(Ordering::Relaxed), 2);
 
         // Decoded payloads in `packet_process` remain bounded to `MAX_PACKET_BYTES` (512).
         let mut payload = [0xcc_u8; MAX_PACKET_BYTES + 1];
+        // SAFETY: `payload` has at least `MAX_PACKET_BYTES` readable bytes.
         unsafe { packet_process::<Handler>(payload.as_mut_ptr(), MAX_PACKET_BYTES as u32) };
         assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(LAST_PROCESS_LEN.load(Ordering::Relaxed), MAX_PACKET_BYTES);
 
+        // SAFETY: `payload` is valid for its length and rejected by the bounds guard.
         unsafe { packet_process::<Handler>(payload.as_mut_ptr(), payload.len() as u32) };
         assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 1);
     }

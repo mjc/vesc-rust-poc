@@ -11,11 +11,13 @@ macro_rules! ratio_type {
 
         impl $name {
             /// Wrap a generic ratio with VESC-domain meaning.
+            #[must_use]
             pub const fn new(ratio: Ratio) -> Self {
                 Self(ratio)
             }
 
             /// Return the typed ratio without erasing it to a primitive.
+            #[must_use]
             pub const fn ratio(self) -> Ratio {
                 self.0
             }
@@ -32,11 +34,13 @@ macro_rules! signed_ratio_type {
 
         impl $name {
             /// Wrap a generic signed ratio with VESC-domain meaning.
+            #[must_use]
             pub const fn new(ratio: SignedRatio) -> Self {
                 Self(ratio)
             }
 
             /// Return the typed signed ratio without erasing it to a primitive.
+            #[must_use]
             pub const fn ratio(self) -> SignedRatio {
                 self.0
             }

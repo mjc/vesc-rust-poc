@@ -236,46 +236,48 @@ struct PinHardware {
 
 #[cfg(any(test, target_arch = "arm"))]
 impl PinHardware {
-    const COMPACT: [CompactPinHardware; 5] = [
-        // B6: GPIOB, TIM4 CH1, DMA1 stream 0 (+0x10), flag shift 0
-        CompactPinHardware {
-            gpio_pin: 6,
-            timer_and_channel: 0x80,
-            dma_stream_offset: 0x10,
-            dma_flag_shift: 0,
-        },
-        // B7: GPIOB, TIM4 CH2, DMA1 stream 3 (+0x58), flag shift 22
-        CompactPinHardware {
-            gpio_pin: 7,
-            timer_and_channel: 0x80 | 1,
-            dma_stream_offset: 0x58,
-            dma_flag_shift: 22,
-        },
-        // C6: GPIOC, TIM3 CH1, DMA1 stream 4 (+0x70), flag shift 0
-        CompactPinHardware {
-            gpio_pin: 6,
-            timer_and_channel: 0,
-            dma_stream_offset: 0x70,
-            dma_flag_shift: 0,
-        },
-        // C7: GPIOC, TIM3 CH2, DMA1 stream 5 (+0x88), flag shift 6
-        CompactPinHardware {
-            gpio_pin: 7,
-            timer_and_channel: 1,
-            dma_stream_offset: 0x88,
-            dma_flag_shift: 6,
-        },
-        // C9: GPIOC, TIM3 CH4, DMA1 stream 2 (+0x40), flag shift 16
-        CompactPinHardware {
-            gpio_pin: 9,
-            timer_and_channel: 3,
-            dma_stream_offset: 0x40,
-            dma_flag_shift: 16,
-        },
-    ];
+    const fn compact_for_pin(pin: OutputPin) -> CompactPinHardware {
+        match pin {
+            // B6: GPIOB, TIM4 CH1, DMA1 stream 0 (+0x10), flag shift 0
+            OutputPin::B6 => CompactPinHardware {
+                gpio_pin: 6,
+                timer_and_channel: 0x80,
+                dma_stream_offset: 0x10,
+                dma_flag_shift: 0,
+            },
+            // B7: GPIOB, TIM4 CH2, DMA1 stream 3 (+0x58), flag shift 22
+            OutputPin::B7 => CompactPinHardware {
+                gpio_pin: 7,
+                timer_and_channel: 0x80 | 1,
+                dma_stream_offset: 0x58,
+                dma_flag_shift: 22,
+            },
+            // C6: GPIOC, TIM3 CH1, DMA1 stream 4 (+0x70), flag shift 0
+            OutputPin::C6 => CompactPinHardware {
+                gpio_pin: 6,
+                timer_and_channel: 0,
+                dma_stream_offset: 0x70,
+                dma_flag_shift: 0,
+            },
+            // C7: GPIOC, TIM3 CH2, DMA1 stream 5 (+0x88), flag shift 6
+            OutputPin::C7 => CompactPinHardware {
+                gpio_pin: 7,
+                timer_and_channel: 1,
+                dma_stream_offset: 0x88,
+                dma_flag_shift: 6,
+            },
+            // C9: GPIOC, TIM3 CH4, DMA1 stream 2 (+0x40), flag shift 16
+            OutputPin::C9 => CompactPinHardware {
+                gpio_pin: 9,
+                timer_and_channel: 3,
+                dma_stream_offset: 0x40,
+                dma_flag_shift: 16,
+            },
+        }
+    }
 
     const fn for_pin(pin: OutputPin) -> Self {
-        let compact = Self::COMPACT[pin as usize];
+        let compact = Self::compact_for_pin(pin);
         let is_tim4 = compact.timer_and_channel & 0x80 != 0;
         let channel = (compact.timer_and_channel & 0x03) as u32;
         let channel_usize = channel as usize;

@@ -108,11 +108,9 @@ impl Nvm {
     /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
     pub fn read(self, offset: NvmOffset, bytes: &mut [u8]) -> Result<(), NvmError> {
         let len = checked_len(offset, bytes.len(), self.capacity)?;
-        operation_result(call_vesc_ffi!(read_nvm(
-            bytes.as_mut_ptr(),
-            len,
-            offset.get()
-        )))
+        // SAFETY: `bytes` is a live writable buffer of `len` bytes for the
+        // duration of the firmware NVM read call.
+        operation_result(unsafe { crate::ffi::read_nvm(bytes.as_mut_ptr(), len, offset.get()) })
     }
 
     /// Write bytes beginning at `offset` from a caller buffer.
@@ -122,11 +120,12 @@ impl Nvm {
     /// Returns an error for an invalid range, unsupported firmware, or firmware failure.
     pub fn write(self, offset: NvmOffset, bytes: &[u8]) -> Result<(), NvmError> {
         let len = checked_len(offset, bytes.len(), self.capacity)?;
-        operation_result(call_vesc_ffi!(write_nvm(
-            bytes.as_ptr().cast_mut(),
-            len,
-            offset.get()
-        )))
+        // SAFETY: `bytes` is a live readable buffer of `len` bytes for the
+        // duration of the firmware NVM write call; VESC's C signature takes
+        // `*mut u8` without mutating the source buffer.
+        operation_result(unsafe {
+            crate::ffi::write_nvm(bytes.as_ptr().cast_mut(), len, offset.get())
+        })
     }
 
     /// Erase the complete firmware NVM region.
@@ -135,7 +134,8 @@ impl Nvm {
     ///
     /// Returns an error when NVM is unsupported or the firmware operation fails.
     pub fn wipe(self) -> Result<(), NvmError> {
-        operation_result(call_vesc_ffi!(wipe_nvm()))
+        // SAFETY: `wipe_nvm` takes no pointers and erases firmware NVM through `VESC_IF`.
+        operation_result(unsafe { crate::ffi::wipe_nvm() })
     }
 }
 

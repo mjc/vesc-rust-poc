@@ -442,6 +442,7 @@ impl TrailSessionInfoV1 {
     }
 
     /// Encode `[101, 46, ...]` into `out`, returning bytes written (`38`).
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -625,6 +626,7 @@ impl TrailTelemetryV1 {
     pub const RESPONSE_BYTES: usize = 188;
 
     /// Encode `[101, 47, ...]` into `out`, returning `Some(RESPONSE_BYTES)` (`188`).
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;
@@ -888,6 +890,7 @@ impl TrailTuningHeaderV1 {
     }
 
     /// Encode `[101, 42, ...]` into `out`, returning `Some(RESPONSE_BYTES)`.
+    #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::RESPONSE_BYTES {
             return None;

@@ -172,11 +172,14 @@ impl AxisMahony {
             |(accel_norm, measured_gravity)| {
                 let confidence =
                     self.accel_confidence(accel_norm, acceleration_smoothing, confidence_falloff);
-                let error = self.accel_error(measured_gravity);
-                let gains = self.feedback_gains(confidence);
-                core::array::from_fn(|axis| {
-                    gyro[axis] + AngularVelocity::from_radians_per_second(gains[axis] * error[axis])
-                })
+                let [gx, gy, gz] = gyro;
+                let [ex, ey, ez] = self.accel_error(measured_gravity);
+                let [kx, ky, kz] = self.feedback_gains(confidence);
+                [
+                    gx + AngularVelocity::from_radians_per_second(kx * ex),
+                    gy + AngularVelocity::from_radians_per_second(ky * ey),
+                    gz + AngularVelocity::from_radians_per_second(kz * ez),
+                ]
             },
         )
     }

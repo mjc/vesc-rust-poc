@@ -82,6 +82,7 @@ pub struct Commands {
 }
 
 /// RAII lease for a registered command reply callback.
+#[must_use = "dropping CommandReplyLease immediately unregisters the command reply callback"]
 pub struct CommandReplyLease<H: CommandReplyHandler> {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
@@ -99,8 +100,10 @@ impl Commands {
         packet: &mut [u8],
     ) -> Result<CommandReplyLease<H>, CommandError> {
         let _ = self;
-        Self::process_with(packet, |data, length, reply_fn| unsafe {
-            crate::ffi::commands_process_packet(data, length, reply_fn)
+        Self::process_with(packet, |data, length, reply_fn| {
+            // SAFETY: `data` points to `length` writable packet bytes for this
+            // call, and `reply_fn` is the relocated static C ABI trampoline.
+            unsafe { crate::ffi::commands_process_packet(data, length, reply_fn) }
         })
     }
 
@@ -180,7 +183,10 @@ impl<H: CommandReplyHandler> CommandReplyLease<H> {
 
 impl<H: CommandReplyHandler> Drop for CommandReplyLease<H> {
     fn drop(&mut self) {
-        self.release(|reply_fn| unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) });
+        self.release(|reply_fn| {
+            // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
+            unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }
+        });
     }
 }
 
@@ -193,6 +199,8 @@ unsafe extern "C" fn reply<H: CommandReplyHandler>(data: *mut u8, len: u32) {
     if data.is_null() || len > MAX_COMMAND_PACKET {
         return;
     }
+    // SAFETY: firmware invokes `reply` with `data` pointing to `len` readable
+    // bytes valid for this callback; `data` is non-null and `len <= MAX_COMMAND_PACKET`.
     H::reply(unsafe { core::slice::from_raw_parts(data, len) });
 }
 
@@ -253,8 +261,10 @@ mod tests {
         let (_lock, _reset) = lock_command_tests();
         COMMAND_REPLY_ACTIVE.store(true, Ordering::Release);
         let mut data = [1, 2, 3];
+        // SAFETY: `data` points to `data.len()` readable bytes for this test invocation.
         unsafe { reply::<Handler>(data.as_mut_ptr(), data.len() as u32) };
         COMMAND_REPLY_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `reply` fails closed when inactive while `data` remains valid.
         unsafe { reply::<Handler>(data.as_mut_ptr(), data.len() as u32) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
@@ -265,6 +275,7 @@ mod tests {
         let mut packet = [0x2a, 0x01, 0x02];
         let lease = Commands::process_with::<Handler>(&mut packet, |data, len, reply_fn| {
             // Firmware invokes the reply callback synchronously before returning.
+            // SAFETY: `data` points to `len` readable bytes from `packet` during this call.
             unsafe { reply_fn(data, len) };
             true
         })
@@ -289,11 +300,13 @@ mod tests {
         assert!(!COMMAND_REPLY_OWNED.load(Ordering::Acquire));
 
         // Late reply invocation after failure must fail closed.
+        // SAFETY: `packet` is valid for its length and `reply` fails closed when inactive.
         unsafe { reply::<Handler>(packet.as_mut_ptr(), packet.len() as u32) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
         // Ownership was released, so a subsequent call must succeed rather than return Busy.
         let lease = Commands::process_with::<Handler>(&mut packet, |data, len, reply_fn| {
+            // SAFETY: `data` points to `len` readable bytes from `packet` during this call.
             unsafe { reply_fn(data, len) };
             true
         })

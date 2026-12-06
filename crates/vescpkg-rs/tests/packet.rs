@@ -99,7 +99,7 @@ fn owned_packet_registration_survives_into_package_state_and_stops_cleanly() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    PacketCodec::<Handler>::new()
+    let _reacquired = PacketCodec::<Handler>::new()
         .register_owned()
         .expect("stop released owned packet registration");
 }

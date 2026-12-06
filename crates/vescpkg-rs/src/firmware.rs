@@ -104,11 +104,11 @@ impl AppDataReply<'_> {
     /// Returns [`AppDataReplyError::PayloadTooLarge`] when `bytes`
     /// exceeds VESC's 511-byte app-data limit.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), AppDataReplyError> {
-        if bytes.len() > MAX_APP_DATA_PAYLOAD_LEN {
+        let Some(destination) = self.buffer.bytes.get_mut(..bytes.len()) else {
             return Err(AppDataReplyError::PayloadTooLarge);
-        }
+        };
         let len = u16::try_from(bytes.len()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
-        self.buffer.bytes[..bytes.len()].copy_from_slice(bytes);
+        destination.copy_from_slice(bytes);
         self.buffer.len = Some(len);
         Ok(())
     }
@@ -487,7 +487,9 @@ pub(crate) fn invoke_stateful_app_data_handler_with_reply<T: AppDataHandler>(
     T::handle(&mut context, AppDataPacket::from_bytes(packet), &mut reply);
     let reply_len = buffer.as_bytes().map(|bytes| {
         let copied = bytes.len().min(reply_out.len());
-        reply_out[..copied].copy_from_slice(&bytes[..copied]);
+        if let (Some(dst), Some(src)) = (reply_out.get_mut(..copied), bytes.get(..copied)) {
+            dst.copy_from_slice(src);
+        }
         bytes.len()
     });
     Some((context.state_phase_count(), reply_len))
@@ -512,6 +514,8 @@ pub(crate) fn invoke_stateful_app_data_handler_with_phase_count<T: AppDataHandle
 /// `data` must be null with `len == 0` or point to `len` readable bytes that stay valid for this
 /// call.
 pub unsafe extern "C" fn app_data_handler<T: PackageAppDataCallback>(data: *mut u8, len: u32) {
+    // SAFETY: the caller guarantees `data` is null with `len == 0` or points
+    // to `len` readable bytes for the duration of this callback.
     let Some(packet) = (unsafe { app_data_packet(data, len) }) else {
         return;
     };
@@ -558,9 +562,13 @@ macro_rules! firmware_stateful_app_data_callback {
             #[doc = "Package-local firmware app-data callback."]
             #[inline(never)]
             pub unsafe extern "C" fn __vescpkg_app_data_callback(data: *mut u8, len: u32) {
+                // SAFETY: firmware invokes the registered app-data callback with
+                // `data` pointing to `len` readable bytes for this call.
                 unsafe { $crate::__macro_support::app_data_handler::<$callback>(data, len) };
             }
 
+            // SAFETY: `__vescpkg_app_data_callback` has the exact VESC app-data C ABI
+            // and is emitted inside this package image.
             unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
                 fn image_address() -> usize {
                     $crate::__vescpkg_sym_image_offset!(__vescpkg_app_data_callback);
@@ -575,6 +583,8 @@ macro_rules! firmware_stateful_app_data_callback {
 
                 #[cfg(target_arch = "arm")]
                 fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
+                    // SAFETY: `__firmware_package_state_ptr` recovers the live `Self::State`
+                    // installed by package startup in this image's ARG slot.
                     unsafe {
                         $crate::__macro_support::__package_state_access(
                             <Self::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -598,11 +608,15 @@ macro_rules! firmware_stateful_app_data_callback {
         #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $name(data: *mut u8, len: u32) {
+            // SAFETY: firmware invokes the registered app-data callback with
+            // `data` pointing to `len` readable bytes for this call.
             unsafe { $crate::__macro_support::app_data_handler::<$callback>(data, len) };
         }
 
         $crate::__vescpkg_image_offset!($name);
 
+        // SAFETY: `$name` has the exact VESC app-data C ABI and is emitted
+        // inside this package image.
         unsafe impl $crate::__macro_support::PackageAppDataCallback for $callback {
             fn image_address() -> usize {
                 $name as *const () as usize
@@ -616,6 +630,8 @@ macro_rules! firmware_stateful_app_data_callback {
 
             #[cfg(target_arch = "arm")]
             fn state_source() -> $crate::PackageStateAccess<'static, Self::State> {
+                // SAFETY: `__firmware_package_state_ptr` recovers the live `Self::State`
+                // installed by package startup in this image's ARG slot.
                 unsafe {
                     $crate::__macro_support::__package_state_access(
                         <Self::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -823,6 +839,8 @@ pub unsafe extern "C" fn stateful_custom_config_set<T, const LEN: usize>(buffer:
 where
     T: PackageCustomConfigCallback<LEN>,
 {
+    // SAFETY: firmware upholds its `set_cfg` contract that `buffer` points to
+    // `LEN` readable config bytes for the duration of this callback.
     unsafe { custom_config_payload::<LEN>(buffer) }.is_some_and(|payload| {
         let source = T::state_source();
         StatefulCallbackContext::begin(&source)
@@ -880,6 +898,7 @@ fn resolve_custom_config_get_callback(
     callback: crate::ffi::CustomConfigGet,
 ) -> crate::ffi::CustomConfigGet {
     let address = image.resolve_addr(callback as *const () as usize);
+    // SAFETY: `address` is the resolved address of `callback` with the same C ABI.
     unsafe { core::mem::transmute::<usize, crate::ffi::CustomConfigGet>(address) }
 }
 
@@ -889,6 +908,7 @@ fn resolve_custom_config_set_callback(
     callback: crate::ffi::CustomConfigSet,
 ) -> crate::ffi::CustomConfigSet {
     let address = image.resolve_addr(callback as *const () as usize);
+    // SAFETY: `address` is the resolved address of `callback` with the same C ABI.
     unsafe { core::mem::transmute::<usize, crate::ffi::CustomConfigSet>(address) }
 }
 
@@ -898,6 +918,7 @@ fn resolve_custom_config_xml_callback(
     callback: crate::ffi::CustomConfigXml,
 ) -> crate::ffi::CustomConfigXml {
     let address = image.resolve_addr(callback as *const () as usize);
+    // SAFETY: `address` is the resolved address of `callback` with the same C ABI.
     unsafe { core::mem::transmute::<usize, crate::ffi::CustomConfigXml>(address) }
 }
 
@@ -922,11 +943,15 @@ unsafe fn register_custom_config_callbacks_from_image<B>(
 ) where
     B: crate::bindings::CustomConfigBindings,
 {
-    bindings.register_custom_config_callbacks(
-        resolve_custom_config_get_callback(image, get_cfg),
-        resolve_custom_config_set_callback(image, set_cfg),
-        resolve_custom_config_xml_callback(image, get_cfg_xml),
-    );
+    // SAFETY: the caller guarantees that `image` owns all three callbacks and
+    // resolving them yields valid executable pointers for the registration lifetime.
+    unsafe {
+        bindings.register_custom_config_callbacks(
+            resolve_custom_config_get_callback(image, get_cfg),
+            resolve_custom_config_set_callback(image, set_cfg),
+            resolve_custom_config_xml_callback(image, get_cfg_xml),
+        );
+    }
 }
 
 /// Define package-local custom-config callback symbols backed by package state.
@@ -940,6 +965,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                 buffer: *mut u8,
                 is_default: bool,
             ) -> core::ffi::c_int {
+                // SAFETY: firmware invokes `get_cfg` with a writable `$len`-byte buffer.
                 unsafe {
                     <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::get(
                         buffer,
@@ -951,6 +977,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
             #[doc = "Package-local firmware custom-config set callback generated by `firmware_stateful_custom_config_callbacks!`."]
             #[inline(never)]
             pub unsafe extern "C" fn __vescpkg_custom_config_set(buffer: *mut u8) -> bool {
+                // SAFETY: firmware invokes `set_cfg` with a readable `$len`-byte buffer.
                 unsafe {
                     <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::set(
                         buffer,
@@ -963,6 +990,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
             pub unsafe extern "C" fn __vescpkg_custom_config_xml(
                 buffer: *mut *mut u8,
             ) -> core::ffi::c_int {
+                // SAFETY: firmware invokes `get_cfg_xml` with one writable pointer slot.
                 unsafe {
                     <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::xml(
                         buffer,
@@ -970,6 +998,8 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                 }
             }
 
+            // SAFETY: all three generated symbols match VESC's custom-config C ABI
+            // and are emitted inside this package image.
             unsafe impl $crate::__macro_support::PackageCustomConfigCallback<$len> for $callback {
                 #[cfg(target_arch = "arm")]
                 fn state_source() -> $crate::PackageStateAccess<
@@ -982,6 +1012,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                             <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
                         >,
                     > {
+                        // SAFETY: caller guarantees this image's loader ARG holds a live state value.
                         unsafe {
                             $crate::__macro_support::__firmware_package_state_ptr::<
                                 <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
@@ -991,6 +1022,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                         }
                     }
 
+                    // SAFETY: `package_state_ptr` resolves the live startup-installed state for this image.
                     unsafe {
                         $crate::__macro_support::__package_state_access(
                             <<$callback as $crate::StatefulCustomConfigCallback<$len>>::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -1020,6 +1052,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
             buffer: *mut u8,
             is_default: bool,
         ) -> core::ffi::c_int {
+            // SAFETY: firmware invokes `get_cfg` with a writable `$len`-byte buffer.
             unsafe {
                 <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::get(
                     buffer,
@@ -1034,6 +1067,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
         #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $set_name(buffer: *mut u8) -> bool {
+            // SAFETY: firmware invokes `set_cfg` with a readable `$len`-byte buffer.
             unsafe {
                 <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::set(
                     buffer,
@@ -1047,6 +1081,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
         #[cfg_attr(all(not(test), target_arch = "arm"), unsafe(no_mangle))]
         #[inline(never)]
         pub unsafe extern "C" fn $xml_name(buffer: *mut *mut u8) -> core::ffi::c_int {
+            // SAFETY: firmware invokes `get_cfg_xml` with one writable pointer slot.
             unsafe {
                 <$callback as $crate::__macro_support::PackageCustomConfigCallback<$len>>::xml(
                     buffer,
@@ -1056,6 +1091,8 @@ macro_rules! firmware_stateful_custom_config_callbacks {
 
         $crate::__vescpkg_image_offset!($xml_name);
 
+        // SAFETY: all three generated symbols match VESC's custom-config C ABI
+        // and are emitted inside this package image.
         unsafe impl $crate::__macro_support::PackageCustomConfigCallback<$len> for $callback {
             #[cfg(target_arch = "arm")]
             fn state_source() -> $crate::PackageStateAccess<
@@ -1068,6 +1105,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                         <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
                     >,
                 > {
+                    // SAFETY: caller guarantees this image's loader ARG holds a live state value.
                     unsafe {
                         $crate::__macro_support::__firmware_package_state_ptr::<
                             <$callback as $crate::StatefulCustomConfigCallback<$len>>::State,
@@ -1075,6 +1113,7 @@ macro_rules! firmware_stateful_custom_config_callbacks {
                     }
                 }
 
+                // SAFETY: `package_state_ptr` resolves the live startup-installed state for this image.
                 unsafe {
                     $crate::__macro_support::__package_state_access(
                         <<$callback as $crate::StatefulCustomConfigCallback<$len>>::State as $crate::PackageRuntimeState>::runtime_store(),
@@ -1160,8 +1199,10 @@ unsafe fn borrowed_slice<'a, T>(data: *const T, len: usize) -> Option<&'a [T]> {
 }
 
 unsafe fn mutable_bytes<'a>(data: *mut u8, len: usize) -> Option<MutablePacket<'a>> {
+    isize::try_from(len).ok()?;
     let data = NonNull::new(data)?;
-    // SAFETY: the caller guarantees exclusive access to `len` writable bytes.
+    // SAFETY: the caller guarantees exclusive access to `len` writable bytes;
+    // the length check above keeps the slice within `isize::MAX`.
     Some(MutablePacket(unsafe {
         core::slice::from_raw_parts_mut(data.as_ptr(), len)
     }))
@@ -1232,6 +1273,7 @@ mod tests {
         let prog_addr = crate::PackageProgramAddress::new(0x2000);
 
         assert!(
+            // SAFETY: `FakeAppDataBindings` returns `None` for unset ARG slots.
             unsafe {
                 crate::bindings::AppDataBindings::arg_state_ptr::<State>(&bindings, prog_addr)
             }
@@ -1253,10 +1295,12 @@ mod tests {
             .app_data_arg
             .set(ptr::from_mut(&mut state).cast::<c_void>() as usize);
 
+        // SAFETY: `app_data_arg` points to the live local `state` for this test.
         let mut state_ptr = unsafe {
             crate::bindings::AppDataBindings::arg_state_ptr::<State>(&bindings, prog_addr)
         }
         .expect("state");
+        // SAFETY: `state` is exclusively owned by this test and not aliased here.
         unsafe { state_ptr.as_mut() }.value = 9;
 
         assert_eq!(state, State { value: 9 });
@@ -1350,6 +1394,7 @@ mod tests {
         // that address/pointer plumbing typed as `PackageProgramAddress`,
         // `PackageArgument`, and finally package-owned `State`.
         assert!(
+            // SAFETY: mismatched `prog_addr` returns `None` from `FirmwareArgLookup`.
             unsafe {
                 crate::bindings::AppDataBindings::arg_state_ptr::<State>(
                     &bindings,
@@ -1358,9 +1403,11 @@ mod tests {
             }
             .is_none()
         );
+        // SAFETY: `FirmwareArgLookup` returns the live local `state` pointer for `program`.
         let mut state_ptr =
             unsafe { crate::bindings::AppDataBindings::arg_state_ptr::<State>(&bindings, program) }
                 .expect("package ARG state");
+        // SAFETY: `state` is exclusively owned by this test and not aliased here.
         unsafe { state_ptr.as_mut() }.value = 9;
 
         assert_eq!(state, State { value: 9 });
@@ -1369,22 +1416,28 @@ mod tests {
     #[test]
     fn custom_config_get_buffer_writes_payload_bytes() {
         let mut buffer = [0_u8; 3];
+        // SAFETY: `buffer` is an exclusively owned 3-byte array live for `output`.
         let mut output = unsafe { CustomConfigGetBuffer::new(buffer.as_mut_ptr(), buffer.len()) }
             .expect("config output");
 
         assert_eq!(output.write(ConfigBytes::new(b"abc")), 3);
         assert_eq!(&buffer, b"abc");
+        // SAFETY: null pointer is explicitly rejected without dereferencing.
         assert!(unsafe { CustomConfigGetBuffer::new(ptr::null_mut(), 3) }.is_none());
     }
 
     #[test]
     fn firmware_packet_and_array_helpers_reject_null() {
+        // SAFETY: zero-length `lbm_args` returns an empty slice without dereferencing null.
         assert_eq!(unsafe { lbm_args(ptr::null_mut(), 0) }, Some(&[][..]));
+        // SAFETY: null non-empty `lbm_args` returns `None` without dereferencing.
         assert!(unsafe { lbm_args(ptr::null_mut(), 1) }.is_none());
+        // SAFETY: null `firmware_array` returns `None` without dereferencing.
         assert!(unsafe { firmware_array::<f32, 3>(ptr::null()) }.is_none());
 
         let values = [1.0_f32, 2.0, 3.0];
         assert_eq!(
+            // SAFETY: `values` points to 3 initialized `f32` elements.
             unsafe { firmware_array::<f32, 3>(values.as_ptr()) },
             Some(values)
         );
@@ -1392,6 +1445,7 @@ mod tests {
 
     #[test]
     fn app_data_packet_accepts_empty_packet() {
+        // SAFETY: zero-length packet returns an empty slice without dereferencing null.
         let packet = unsafe { app_data_packet(ptr::null_mut(), 0) }.expect("empty packet is valid");
 
         assert_eq!(packet.as_bytes(), []);
@@ -1400,6 +1454,7 @@ mod tests {
     #[test]
     fn app_data_packet_accepts_nonempty_packet() {
         let mut bytes = [3_u8, 1, 4];
+        // SAFETY: `bytes` points to 3 readable bytes live for `packet`.
         let packet = unsafe {
             app_data_packet(
                 bytes.as_mut_ptr(),
@@ -1413,6 +1468,7 @@ mod tests {
 
     #[test]
     fn app_data_packet_rejects_null_nonempty_packet() {
+        // SAFETY: null non-empty packet returns `None` without dereferencing.
         assert!(unsafe { app_data_packet(ptr::null_mut(), 3) }.is_none());
     }
 
@@ -1455,6 +1511,7 @@ mod tests {
             effect_reentered: false,
             committed_after_effect: false,
         };
+        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
         assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let packet = AppDataPacket::from_bytes(&[101, 31]);
@@ -1495,6 +1552,7 @@ mod tests {
             effect_reentered: false,
             committed_after_effect: false,
         };
+        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
         assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let mut buffer = AppDataReplyBuffer::new();
@@ -1528,7 +1586,10 @@ mod tests {
     fn borrowed_slice_rejects_lengths_larger_than_isize() {
         let data = NonNull::<u8>::dangling().as_ptr();
 
+        // SAFETY: `len = usize::MAX` is rejected before creating any slice from `data`.
         assert!(unsafe { borrowed_slice(data, usize::MAX) }.is_none());
+        // SAFETY: `len = usize::MAX` is rejected before creating any mutable slice.
+        assert!(unsafe { mutable_bytes(NonNull::<u8>::dangling().as_ptr(), usize::MAX) }.is_none());
     }
 
     #[test]
@@ -1582,6 +1643,7 @@ mod tests {
             }
         }
 
+        // SAFETY: unit-test implementation provides dummy addresses never invoked by firmware.
         unsafe impl PackageCustomConfigCallback<3> for TestCustomConfig {
             fn image_addresses() -> (usize, usize, usize) {
                 (0, 0, 0)
@@ -1594,6 +1656,7 @@ mod tests {
         let set_cfg = stateful_custom_config_set::<TestCustomConfig, 3>;
         let get_cfg_xml = stateful_custom_config_xml::<TestCustomConfig, 3>;
 
+        // SAFETY: `FakeAppDataBindings` records the resolved pointers without invoking them.
         unsafe {
             register_custom_config_callbacks_from_image(
                 &bindings,
@@ -1674,6 +1737,7 @@ mod tests {
             }
         }
 
+        // SAFETY: unit-test implementation provides dummy addresses never invoked by firmware.
         unsafe impl PackageCustomConfigCallback<5> for TestCustomConfig {
             fn image_addresses() -> (usize, usize, usize) {
                 (0, 0, 0)
@@ -1685,36 +1749,43 @@ mod tests {
             effect_reentered: false,
             committed_after_effect: false,
         }));
+        // SAFETY: `state` is leaked and stays live until `SLOT.clear()` below.
         assert!(unsafe { SLOT.install(state) });
 
         let mut out = [0_u8; 5];
         assert_eq!(
+            // SAFETY: `out` points to 5 writable bytes for this trampoline call.
             unsafe { stateful_custom_config_get::<TestCustomConfig, 5>(out.as_mut_ptr(), true) },
             5
         );
         assert_eq!(out, [1, 2, 3, 4, 0]);
 
         assert_eq!(
+            // SAFETY: `out` points to 5 writable bytes for this trampoline call.
             unsafe { stateful_custom_config_get::<TestCustomConfig, 5>(out.as_mut_ptr(), false) },
             5
         );
         assert_eq!(out, [1, 2, 3, 4, 9]);
         assert_eq!(
+            // SAFETY: null buffer is rejected by `stateful_custom_config_get` without dereferencing.
             unsafe { stateful_custom_config_get::<TestCustomConfig, 5>(ptr::null_mut(), false) },
             0
         );
 
         let mut incoming = [1_u8, 2, 3, 4, 7];
+        // SAFETY: `incoming` points to 5 readable bytes for this trampoline call.
         assert!(unsafe {
             stateful_custom_config_set::<TestCustomConfig, 5>(incoming.as_mut_ptr())
         });
         assert_eq!(state.config.as_bytes(), &[1, 2, 3, 4, 7]);
         assert!(state.effect_reentered);
         assert!(state.committed_after_effect);
+        // SAFETY: null buffer is rejected by `stateful_custom_config_set` without dereferencing.
         assert!(!unsafe { stateful_custom_config_set::<TestCustomConfig, 5>(ptr::null_mut()) });
         assert_eq!(state.config.as_bytes(), &[1, 2, 3, 4, 7]);
 
         incoming[0] = 9;
+        // SAFETY: `incoming` points to 5 readable bytes for this trampoline call.
         assert!(!unsafe {
             stateful_custom_config_set::<TestCustomConfig, 5>(incoming.as_mut_ptr())
         });
@@ -1777,8 +1848,10 @@ mod tests {
             }
         }
 
+        // SAFETY: unit-test implementation returns the test `FALLBACK` state pointer.
         unsafe impl PackageCustomConfigCallback<5> for TestCustomConfig {
             fn state_source() -> PackageStateAccess<'static, Self::State> {
+                // SAFETY: `fallback_state` returns null or the leaked `runtime_state` below.
                 unsafe { crate::__macro_support::__package_state_access(&RUNTIME, fallback_state) }
             }
 
@@ -1795,17 +1868,20 @@ mod tests {
         let runtime_state = Box::leak(Box::new(State {
             config: CustomConfigImage::from_raw_bytes([1, 2, 3, 4, 9]),
         }));
+        // SAFETY: `runtime_state` is leaked and remains live until `RUNTIME.clear()` below.
         assert!(unsafe { RUNTIME.install(runtime_state) });
         FALLBACK.store(core::ptr::from_mut(runtime_state), Ordering::Release);
 
         let mut out = [0_u8; 5];
         assert_eq!(
+            // SAFETY: `out` points to 5 writable bytes for this trampoline call.
             unsafe { stateful_custom_config_get::<TestCustomConfig, 5>(out.as_mut_ptr(), false) },
             5
         );
         assert_eq!(out, [1, 2, 3, 4, 9]);
 
         let mut incoming = [1_u8, 2, 3, 4, 7];
+        // SAFETY: `incoming` points to 5 readable bytes for this trampoline call.
         assert!(unsafe {
             stateful_custom_config_set::<TestCustomConfig, 5>(incoming.as_mut_ptr())
         });
@@ -1813,9 +1889,11 @@ mod tests {
 
         RUNTIME.clear();
         assert_eq!(
+            // SAFETY: `out` points to 5 writable bytes; runtime is cleared so this returns 0.
             unsafe { stateful_custom_config_get::<TestCustomConfig, 5>(out.as_mut_ptr(), false) },
             0
         );
+        // SAFETY: null buffer is rejected without dereferencing.
         assert!(!unsafe { stateful_custom_config_set::<TestCustomConfig, 5>(ptr::null_mut()) });
 
         FALLBACK.store(ptr::null_mut(), Ordering::Release);

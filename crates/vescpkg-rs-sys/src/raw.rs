@@ -1,28 +1,4 @@
 #![cfg_attr(test, allow(dead_code))]
-#![expect(
-    clippy::pedantic,
-    clippy::as_conversions,
-    clippy::borrow_as_ptr,
-    clippy::cast_possible_truncation,
-    clippy::missing_safety_doc,
-    clippy::multiple_unsafe_ops_per_block,
-    clippy::undocumented_unsafe_blocks,
-    reason = "raw ABI wrappers mirror C entrypoints"
-)]
-#![cfg_attr(
-    not(all(target_arch = "arm", not(test))),
-    expect(
-        clippy::expect_used,
-        reason = "host and test builds trap missing required VESC_IF slots with expect"
-    )
-)]
-#![cfg_attr(
-    not(target_arch = "arm"),
-    expect(
-        clippy::useless_transmute,
-        reason = "the host ABI table is intentionally retyped from opaque function pointers"
-    )
-)]
 
 use crate::{AppDataHandler, ExtensionHandler, LbmValue, VescIfAbi, VescIfPresence, c_vesc_if};
 use core::ffi::{c_char, c_int, c_uchar, c_uint, c_void};
@@ -123,7 +99,12 @@ pub type VescIf = crate::bindgen::vesc_c_if;
     reason = "generated slot names preserve the C ABI surface"
 )]
 mod generated_slots {
-    use crate::bindgen::*;
+    use crate::bindgen::{
+        ATTITUDE_INFO, CFG_PARAM, HW_TYPE, PACKET_STATE_t, VESC_PIN, VESC_PIN_MODE, can_status_msg,
+        can_status_msg_2, can_status_msg_3, can_status_msg_4, can_status_msg_5, can_status_msg_6,
+        eeprom_var, gnss_data, lbm_cid, lbm_flat_value_t, lbm_int, lbm_uint, lbm_value, lib_mutex,
+        lib_semaphore, lib_thread, load_extension_fptr, mc_fault_code, remote_state, systime_t,
+    };
 
     include!(concat!(env!("OUT_DIR"), "/raw_slots.rs"));
 }
@@ -132,6 +113,7 @@ pub use generated_slots::*;
 
 impl VescIf {
     /// Inspect this host-side table without exposing its raw fields.
+    #[must_use]
     pub fn presence(&self) -> VescIfPresence {
         crate::c_vesc_if::presence(self)
     }
@@ -158,8 +140,12 @@ const _: () = {
 ///
 /// `message` must point to a readable, NUL-terminated C string for the duration
 /// of the firmware call.
+#[must_use]
 pub unsafe fn printf_data(message: *const c_char) -> bool {
-    unsafe { slots::printf() }.is_some_and(|printf| {
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+    let func = unsafe { slots::printf() };
+    func.is_some_and(|printf| {
+        // SAFETY: `printf` is a non-null firmware slot and `message` is a valid NUL-terminated C string.
         unsafe {
             printf(c"%s".as_ptr(), message);
         }
@@ -176,12 +162,14 @@ pub unsafe fn printf_data(message: *const c_char) -> bool {
 /// least `available_slots.min(VescIfAbi::FIELD_COUNT)` contiguous readable
 /// 32-bit ABI words whose provenance has been exposed (or valid mapped target
 /// memory on a 32-bit VESC target).
+#[must_use]
 pub unsafe fn vesc_if_presence_from(base: usize, available_slots: usize) -> VescIfPresence {
     let slot_count = core::cmp::min(available_slots, VescIfAbi::FIELD_COUNT);
     if slot_count == 0 {
         return VescIfPresence::empty();
     }
     let ptr = core::ptr::with_exposed_provenance::<u32>(base);
+    // SAFETY: caller guarantees `ptr` is 4-byte aligned and valid for `slot_count` readable `u32` words.
     let words = unsafe { core::slice::from_raw_parts(ptr, slot_count) };
     VescIfPresence::from_words(words)
 }
@@ -195,23 +183,33 @@ pub unsafe fn vesc_if_presence_from(base: usize, available_slots: usize) -> Vesc
 #[cfg(all(target_arch = "arm", not(test)))]
 #[must_use]
 pub unsafe fn vesc_if_presence() -> VescIfPresence {
+    // SAFETY: caller guarantees the firmware table at `VescIfAbi::BASE_ADDR` covers `FIELD_COUNT` slots.
     unsafe { vesc_if_presence_from(VescIfAbi::BASE_ADDR.0, VescIfAbi::FIELD_COUNT) }
 }
 
 #[cfg(not(all(target_arch = "arm", not(test))))]
+#[expect(
+    clippy::inline_always,
+    reason = "host and test table lookup should inline into each slot wrapper"
+)]
 #[inline(always)]
 unsafe fn vesc_if() -> *const VescIf {
     #[cfg(test)]
     if let Some(table) = crate::test_support::current_table() {
         return table;
     }
-    VescIfAbi::BASE_ADDR.0 as *const VescIf
+    core::ptr::with_exposed_provenance::<VescIf>(VescIfAbi::BASE_ADDR.0)
 }
 
 #[cfg(all(target_arch = "arm", not(test)))]
+#[expect(
+    clippy::inline_always,
+    reason = "ARM Thumb slot loads must inline to a single ldr instruction"
+)]
 #[inline(always)]
 unsafe fn load_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -> usize {
     let word: usize;
+    // SAFETY: caller guarantees `vesc_if + OFFSET` points to a readable 32-bit word in `VESC_IF`.
     unsafe {
         core::arch::asm!(
             "ldr {word}, [{vesc_if}, #{offset}]",
@@ -228,6 +226,7 @@ unsafe fn load_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -> usize {
 #[inline(never)]
 unsafe fn load_required_vesc_if_slot(slot_index: usize) -> usize {
     let word: usize;
+    // SAFETY: caller guarantees `VescIfAbi::BASE_ADDR + slot_index * 4` is a readable 32-bit word in `VESC_IF`.
     unsafe {
         core::arch::asm!(
             "ldr {word}, [{vesc_if}, {word}, lsl #2]",
@@ -243,9 +242,14 @@ unsafe fn load_required_vesc_if_slot(slot_index: usize) -> usize {
 }
 
 #[cfg(all(target_arch = "arm", not(test)))]
+#[expect(
+    clippy::inline_always,
+    reason = "required ARM Thumb slot loads must inline to preserve direct dispatch codegen"
+)]
 #[inline(always)]
 unsafe fn load_required_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -> usize {
     let word: usize;
+    // SAFETY: caller guarantees `vesc_if + OFFSET` points to a readable 32-bit word in `VESC_IF`.
     unsafe {
         core::arch::asm!(
             "ldr {word}, [{word}, #{offset}]",
@@ -264,7 +268,7 @@ unsafe fn load_required_vesc_if_word_from<const OFFSET: usize>(vesc_if: usize) -
 macro_rules! vesc_slot_word_from {
     ($vesc_if:expr, $name:ident) => {
         crate::raw::load_vesc_if_word_from::<{ core::mem::offset_of!(crate::raw::VescIf, $name) }>(
-            $vesc_if as usize,
+            $vesc_if,
         )
     };
 }
@@ -293,18 +297,42 @@ mod slots {
     #[cfg(not(all(target_arch = "arm", not(test))))]
     use super::{VescIf, vesc_if};
 
+    #[cfg(not(all(target_arch = "arm", not(test))))]
+    #[expect(
+        clippy::inline_always,
+        reason = "host ABI function pointer retyping should inline into each slot wrapper"
+    )]
+    #[inline(always)]
+    unsafe fn retype_fn<Src: Copy, Dst: Copy>(src: Src) -> Dst {
+        const {
+            assert!(
+                core::mem::size_of::<Src>() == core::mem::size_of::<Dst>()
+                    && core::mem::align_of::<Src>() == core::mem::align_of::<Dst>(),
+                "ABI function pointer types must have identical size and alignment"
+            );
+        }
+        // SAFETY: compile-time assertion guarantees identical size and alignment;
+        // caller guarantees `Src` and `Dst` are ABI-compatible C function pointers.
+        unsafe { core::mem::transmute_copy(&src) }
+    }
+
     macro_rules! word_slot {
         ($name:ident) => {
             #[inline(always)]
             pub(super) unsafe fn $name() -> usize {
                 #[cfg(all(target_arch = "arm", not(test)))]
-                unsafe {
-                    vesc_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name)
+                {
+                    // SAFETY: caller guarantees `VESC_IF` at `VescIfAbi::BASE_ADDR` is valid.
+                    unsafe { vesc_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name) }
                 }
 
                 #[cfg(not(all(target_arch = "arm", not(test))))]
-                unsafe {
-                    (*vesc_if()).$name as usize
+                {
+                    // SAFETY: caller guarantees the active host or test `VESC_IF` table is valid.
+                    let table = unsafe { vesc_if() };
+                    // SAFETY: `table` points to an initialized `VescIf` table for this read.
+                    let value = unsafe { (*table).$name };
+                    usize::try_from(value).unwrap_or_default()
                 }
             }
         };
@@ -315,17 +343,22 @@ mod slots {
             #[inline(always)]
             pub(super) unsafe fn $name() -> $fn_ty {
                 #[cfg(all(target_arch = "arm", not(test)))]
-                unsafe {
-                    let address = vesc_required_slot_word!($name);
-                    core::mem::transmute::<usize, $fn_ty>(address)
+                {
+                    // SAFETY: caller guarantees `VESC_IF` is valid and exposes this required slot.
+                    let address = unsafe { vesc_required_slot_word!($name) };
+                    // SAFETY: `load_required_vesc_if_*` verified `address != 0` and the slot matches `$fn_ty`.
+                    unsafe { core::mem::transmute::<usize, $fn_ty>(address) }
                 }
 
                 #[cfg(not(all(target_arch = "arm", not(test))))]
-                unsafe {
-                    let function = (*vesc_if())
-                        .$name
-                        .expect("required VESC_IF slot is unavailable");
-                    core::mem::transmute::<_, $fn_ty>(function)
+                {
+                    // SAFETY: caller guarantees the active host or test `VESC_IF` table is valid.
+                    let table = unsafe { vesc_if() };
+                    // SAFETY: `table` points to an initialized `VescIf` table for this read.
+                    let slot = unsafe { (*table).$name };
+                    let function = slot.expect("required VESC_IF slot is unavailable");
+                    // SAFETY: `function` is a non-null C function pointer with ABI-identical layout to `$fn_ty`.
+                    unsafe { retype_fn::<_, $fn_ty>(function) }
                 }
             }
         };
@@ -336,35 +369,48 @@ mod slots {
             #[inline(always)]
             pub(super) unsafe fn $name() -> Option<$fn_ty> {
                 #[cfg(all(target_arch = "arm", not(test)))]
-                unsafe {
-                    let address = vesc_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name);
+                {
+                    // SAFETY: caller guarantees `VESC_IF` at `VescIfAbi::BASE_ADDR` is valid.
+                    let address = unsafe { vesc_slot_word_from!(VescIfAbi::BASE_ADDR.0, $name) };
                     if address == 0 {
                         None
                     } else {
-                        Some(core::mem::transmute::<usize, $fn_ty>(address))
+                        // SAFETY: `address` is non-null and loaded from the matching C ABI slot.
+                        Some(unsafe { core::mem::transmute::<usize, $fn_ty>(address) })
                     }
                 }
 
                 #[cfg(not(all(target_arch = "arm", not(test))))]
-                unsafe {
-                    (*vesc_if())
-                        .$name
-                        .map(|function| core::mem::transmute::<_, $fn_ty>(function))
+                {
+                    // SAFETY: caller guarantees the active host or test `VESC_IF` table is valid.
+                    let table = unsafe { vesc_if() };
+                    // SAFETY: `table` points to an initialized `VescIf` table for this read.
+                    let slot = unsafe { (*table).$name };
+                    slot.map(|function| {
+                        // SAFETY: `function` is a non-null C function pointer with ABI-identical layout to `$fn_ty`.
+                        unsafe { retype_fn::<_, $fn_ty>(function) }
+                    })
                 }
             }
         };
     }
 
     #[cfg(all(target_arch = "arm", not(test)))]
+    #[expect(
+        clippy::inline_always,
+        reason = "startup extension loader inlines directly into the entry path"
+    )]
     #[inline(always)]
     pub(super) unsafe fn lbm_add_extension_from(
         vesc_if_base: usize,
     ) -> unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool {
+        // SAFETY: caller guarantees `vesc_if_base` points to the live firmware `VESC_IF` table.
         let address = unsafe {
             super::load_required_vesc_if_word_from::<
                 { core::mem::offset_of!(crate::raw::VescIf, lbm_add_extension) },
             >(vesc_if_base)
         };
+        // SAFETY: `load_required_vesc_if_word_from` verified `address != 0` and slot 0 is `lbm_add_extension`.
         unsafe {
             core::mem::transmute::<
                 usize,
@@ -374,16 +420,30 @@ mod slots {
     }
 
     #[cfg(not(all(target_arch = "arm", not(test))))]
+    #[expect(
+        clippy::inline_always,
+        reason = "startup extension loader inlines directly into the entry path"
+    )]
     #[inline(always)]
     pub(super) unsafe fn lbm_add_extension_from(
         vesc_if_base: usize,
     ) -> unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool {
         let table = if vesc_if_base == VescIfAbi::BASE_ADDR.0 {
+            // SAFETY: caller guarantees the active host or test `VESC_IF` table is valid.
             unsafe { vesc_if() }
         } else {
-            vesc_if_base as *const VescIf
+            core::ptr::with_exposed_provenance::<VescIf>(vesc_if_base)
         };
-        unsafe { (*table).lbm_add_extension }.expect("required VESC_IF slot is unavailable")
+        // SAFETY: `table` points to an initialized `VescIf` table for this read.
+        let slot = unsafe { (*table).lbm_add_extension };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::expect_used,
+                reason = "host and test builds trap missing required VESC_IF slots with expect"
+            )
+        )]
+        slot.expect("required VESC_IF slot is unavailable")
     }
 
     fn_slot!(lbm_dec_as_float as unsafe extern "C" fn(u32) -> f32);
@@ -697,18 +757,41 @@ mod slots {
     fn_slot!(ahrs_get_yaw as unsafe extern "C" fn(*const AttitudeInfo) -> f32);
 }
 
-macro_rules! required_slot {
-    ($name:ident) => {
-        slots::$name()
+macro_rules! call_required {
+    ($slot:ident $(, $arg:expr)* $(,)?) => {{
+        // SAFETY: caller guarantees the firmware `VESC_IF` table is valid and exposes this required slot.
+        let func = unsafe { slots::$slot() };
+        // SAFETY: `func` matches the pinned C ABI signature and caller upholds call preconditions.
+        unsafe { func($($arg),*) }
+    }};
+}
+
+macro_rules! call_optional {
+    ($slot:ident $(, $arg:expr)* $(,)?) => {{
+        // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+        let func = unsafe { slots::$slot() };
+        func.map(|func| {
+            // SAFETY: `func` was verified non-null and matches the pinned C ABI signature; caller upholds call preconditions.
+            unsafe { func($($arg),*) }
+        })
+    }};
+}
+
+macro_rules! call_optional_present {
+    ($slot:ident $(, $arg:expr)* $(,)?) => {
+        call_optional!($slot $(, $arg)*).is_some()
     };
 }
 
 /// # Safety
 ///
 /// `name` must point to a valid, NUL-terminated extension name and
-/// `handler` must use the firmware LispBM extension ABI.
+/// `handler` must use the firmware `LispBM` extension ABI.
+#[must_use]
 pub unsafe fn lbm_add_extension(name: *const c_char, handler: ExtensionHandler) -> bool {
-    unsafe { lbm_add_extension_with_table_base(VescIfAbi::BASE_ADDR.0 as u32, name, handler) }
+    let base = u32::try_from(VescIfAbi::BASE_ADDR.0).unwrap_or(0);
+    // SAFETY: `base` is `VescIfAbi::BASE_ADDR` and caller upholds `name`/`handler` preconditions.
+    unsafe { lbm_add_extension_with_table_base(base, name, handler) }
 }
 
 /// # Safety
@@ -716,196 +799,225 @@ pub unsafe fn lbm_add_extension(name: *const c_char, handler: ExtensionHandler) 
 /// `vesc_if_base` must be the firmware VESC function table address and
 /// `name`/`handler` must satisfy the same requirements as
 /// [`lbm_add_extension`].
+#[must_use]
+#[expect(
+    clippy::inline_always,
+    reason = "startup extension registration inlines directly into the entry path"
+)]
 #[inline(always)]
 pub unsafe fn lbm_add_extension_with_table_base(
     vesc_if_base: u32,
     name: *const c_char,
     handler: ExtensionHandler,
 ) -> bool {
-    let lbm_add_extension = unsafe { slots::lbm_add_extension_from(vesc_if_base as usize) };
-    unsafe { lbm_add_extension(name as *mut c_char, Some(handler)) }
+    let base = usize::try_from(vesc_if_base).unwrap_or(0);
+    // SAFETY: caller guarantees `vesc_if_base` is the live firmware `VESC_IF` base address.
+    let lbm_add_extension = unsafe { slots::lbm_add_extension_from(base) };
+    // SAFETY: `name` is a valid NUL-terminated C string and `handler` matches the firmware ABI.
+    unsafe { lbm_add_extension(name.cast_mut(), Some(handler)) }
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_dec_as_float(value: LbmValue) -> f32 {
-    unsafe { required_slot!(lbm_dec_as_float)(value.0) }
+    call_required!(lbm_dec_as_float, value.0)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_float(value: f32) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_enc_float)(value)) }
+    LbmValue(call_required!(lbm_enc_float, value))
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_dec_as_u32(value: LbmValue) -> u32 {
-    unsafe { required_slot!(lbm_dec_as_u32)(value.0) }
+    call_required!(lbm_dec_as_u32, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_dec_as_i32(value: LbmValue) -> i32 {
-    unsafe { required_slot!(lbm_dec_as_i32)(value.0) }
+    call_required!(lbm_dec_as_i32, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM character value supplied by the firmware.
+/// `value` must be a `LispBM` character value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_dec_char(value: LbmValue) -> u8 {
-    unsafe { required_slot!(lbm_dec_char)(value.0) }
+    call_required!(lbm_dec_char, value.0)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_i(value: i32) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_enc_i)(value)) }
+    LbmValue(call_required!(lbm_enc_i, value))
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_char(value: u8) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_enc_char)(value)) }
+    LbmValue(call_required!(lbm_enc_char, value))
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_u32(value: u32) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_enc_u32)(value)) }
+    LbmValue(call_required!(lbm_enc_u32, value))
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM string/byte-array value whose firmware-owned
+/// `value` must be a `LispBM` string/byte-array value whose firmware-owned
 /// storage remains valid for the duration of the call.
+#[must_use]
 pub unsafe fn lbm_dec_str(value: LbmValue) -> *mut c_char {
-    unsafe { required_slot!(lbm_dec_str)(value.0) }
+    call_required!(lbm_dec_str, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_is_number(value: LbmValue) -> bool {
-    unsafe { required_slot!(lbm_is_number)(value.0) }
+    call_required!(lbm_is_number, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_is_char(value: LbmValue) -> bool {
-    unsafe { required_slot!(lbm_is_char)(value.0) }
+    call_required!(lbm_is_char, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_is_symbol(value: LbmValue) -> bool {
-    unsafe { required_slot!(lbm_is_symbol)(value.0) }
+    call_required!(lbm_is_symbol, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_is_cons(value: LbmValue) -> bool {
-    unsafe { required_slot!(lbm_is_cons)(value.0) }
+    call_required!(lbm_is_cons, value.0)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM value supplied by the firmware.
+/// `value` must be a `LispBM` value supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_is_byte_array(value: LbmValue) -> bool {
-    unsafe { required_slot!(lbm_is_byte_array)(value.0) }
+    call_required!(lbm_is_byte_array, value.0)
 }
 
-/// Allocate a LispBM byte array through the firmware allocator.
+/// Allocate a `LispBM` byte array through the firmware allocator.
 ///
 /// # Safety
 ///
 /// `value` must be valid for one writable [`LbmValue`], and the firmware
 /// function table must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn lbm_create_byte_array(value: *mut LbmValue, len: u32) -> bool {
-    unsafe { required_slot!(lbm_create_byte_array)(value.cast(), len) }
+    call_required!(lbm_create_byte_array, value.cast(), len)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_cons(car: LbmValue, cdr: LbmValue) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_cons)(car.0, cdr.0)) }
+    LbmValue(call_required!(lbm_cons, car.0, cdr.0))
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM cons cell supplied by the firmware.
+/// `value` must be a `LispBM` cons cell supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_car(value: LbmValue) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_car)(value.0)) }
+    LbmValue(call_required!(lbm_car, value.0))
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM cons cell supplied by the firmware.
+/// `value` must be a `LispBM` cons cell supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_cdr(value: LbmValue) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_cdr)(value.0)) }
+    LbmValue(call_required!(lbm_cdr, value.0))
 }
 
 /// # Safety
 ///
-/// `value` must be a mutable LispBM list owned by the current evaluation.
+/// `value` must be a mutable `LispBM` list owned by the current evaluation.
+#[must_use]
 pub unsafe fn lbm_list_destructive_reverse(value: LbmValue) -> LbmValue {
-    unsafe { LbmValue(required_slot!(lbm_list_destructive_reverse)(value.0)) }
+    LbmValue(call_required!(lbm_list_destructive_reverse, value.0))
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_sym(symbol: u32) -> LbmValue {
-    unsafe { slots::lbm_enc_sym()(symbol) }
+    call_required!(lbm_enc_sym, symbol)
 }
 
 /// # Safety
 ///
-/// `value` must be a LispBM symbol supplied by the firmware.
+/// `value` must be a `LispBM` symbol supplied by the firmware.
+#[must_use]
 pub unsafe fn lbm_dec_sym(value: LbmValue) -> u32 {
-    unsafe { slots::lbm_dec_sym()(value) }
+    call_required!(lbm_dec_sym, value)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_send_message(context: u32, message: LbmValue) -> c_int {
-    unsafe { slots::lbm_send_message()(context, message) }
+    call_required!(lbm_send_message, context, message)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_get_current_cid() -> u32 {
-    unsafe { slots::lbm_get_current_cid()() }
+    call_required!(lbm_get_current_cid)
 }
 
 /// # Safety
 ///
-/// The current callback must be running in a blockable LispBM extension context.
+/// The current callback must be running in a blockable `LispBM` extension context.
 pub unsafe fn lbm_block_ctx_from_extension() {
-    unsafe { slots::lbm_block_ctx_from_extension()() }
+    call_required!(lbm_block_ctx_from_extension);
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must remain valid.
+#[must_use]
 pub unsafe fn lbm_unblock_ctx_unboxed(context: u32, value: LbmValue) -> Option<bool> {
-    optional_bool_call(
-        unsafe { slots::lbm_unblock_ctx_unboxed() },
-        |unblock| unsafe { unblock(context, value) },
-    )
+    call_optional!(lbm_unblock_ctx_unboxed, context, value)
 }
 
 /// Start an optional firmware 6.05 flat-value buffer.
@@ -913,10 +1025,9 @@ pub unsafe fn lbm_unblock_ctx_unboxed(context: u32, value: LbmValue) -> Option<b
 /// # Safety
 ///
 /// `value` must point to writable storage for one [`LbmFlatValue`].
+#[must_use]
 pub unsafe fn lbm_start_flatten(value: *mut LbmFlatValue, buffer_size: usize) -> Option<bool> {
-    optional_bool_call(unsafe { slots::lbm_start_flatten() }, |start| unsafe {
-        start(value, buffer_size)
-    })
+    call_optional!(lbm_start_flatten, value, buffer_size)
 }
 
 /// Finish an optional firmware 6.05 flat-value buffer.
@@ -924,10 +1035,9 @@ pub unsafe fn lbm_start_flatten(value: *mut LbmFlatValue, buffer_size: usize) ->
 /// # Safety
 ///
 /// `value` must be a buffer previously initialized by `lbm_start_flatten`.
+#[must_use]
 pub unsafe fn lbm_finish_flatten(value: *mut LbmFlatValue) -> Option<bool> {
-    optional_bool_call(unsafe { slots::lbm_finish_flatten() }, |finish| unsafe {
-        finish(value)
-    })
+    call_optional!(lbm_finish_flatten, value)
 }
 
 macro_rules! flat_value_bool_call {
@@ -938,10 +1048,9 @@ macro_rules! flat_value_bool_call {
         ///
         /// `value` must be a live buffer initialized by `lbm_start_flatten` and
         /// each argument must remain valid for the duration of the call.
+        #[must_use]
         pub unsafe fn $name(value: *mut LbmFlatValue, $($arg: $ty),*) -> Option<bool> {
-            optional_bool_call(unsafe { slots::$slot() }, |build| unsafe {
-                build(value, $($arg),*)
-            })
+            call_optional!($slot, value $(, $arg)*)
         }
     };
 }
@@ -960,8 +1069,9 @@ flat_value_bool_call!(f_float, f_float, number: f32);
 /// # Safety
 ///
 /// `value` must be a live buffer initialized by `lbm_start_flatten`.
+#[must_use]
 pub unsafe fn f_cons(value: *mut LbmFlatValue) -> Option<bool> {
-    optional_bool_call(unsafe { slots::f_cons() }, |build| unsafe { build(value) })
+    call_optional!(f_cons, value)
 }
 
 /// Unblock a context with an optional firmware 6.05 flat value.
@@ -969,31 +1079,39 @@ pub unsafe fn f_cons(value: *mut LbmFlatValue) -> Option<bool> {
 /// # Safety
 ///
 /// `value` must be a finished buffer initialized by `lbm_start_flatten`.
+#[must_use]
 pub unsafe fn lbm_unblock_ctx(context: u32, value: *mut LbmFlatValue) -> Option<bool> {
-    optional_bool_call(unsafe { slots::lbm_unblock_ctx() }, |unblock| unsafe {
-        unblock(context, value)
-    })
+    call_optional!(lbm_unblock_ctx, context, value)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_sym_nil() -> LbmValue {
-    unsafe { LbmValue(slots::lbm_enc_sym_nil() as u32) }
+    // SAFETY: caller guarantees `VESC_IF` is valid for reading scalar symbol words.
+    let raw = unsafe { slots::lbm_enc_sym_nil() };
+    LbmValue(u32::try_from(raw).unwrap_or(0))
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_sym_true() -> LbmValue {
-    unsafe { LbmValue(slots::lbm_enc_sym_true() as u32) }
+    // SAFETY: caller guarantees `VESC_IF` is valid for reading scalar symbol words.
+    let raw = unsafe { slots::lbm_enc_sym_true() };
+    LbmValue(u32::try_from(raw).unwrap_or(0))
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_sym_eerror() -> LbmValue {
-    unsafe { LbmValue(slots::lbm_enc_sym_eerror() as u32) }
+    // SAFETY: caller guarantees `VESC_IF` is valid for reading scalar symbol words.
+    let raw = unsafe { slots::lbm_enc_sym_eerror() };
+    LbmValue(u32::try_from(raw).unwrap_or(0))
 }
 
 /// Read one native-endian word from the package custom-EEPROM range.
@@ -1002,8 +1120,9 @@ pub unsafe fn lbm_enc_sym_eerror() -> LbmValue {
 ///
 /// `word` must be valid for one `u32` write and the firmware function table
 /// must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn read_eeprom_word(word: *mut u32, address: c_int) -> bool {
-    unsafe { required_slot!(read_eeprom_var)(word.cast(), address) }
+    call_required!(read_eeprom_var, word.cast(), address)
 }
 
 /// Write one native-endian word to the package custom-EEPROM range.
@@ -1012,8 +1131,9 @@ pub unsafe fn read_eeprom_word(word: *mut u32, address: c_int) -> bool {
 ///
 /// `word` must be valid for one `u32` read and the firmware function table
 /// must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn store_eeprom_word(word: *mut u32, address: c_int) -> bool {
-    unsafe { required_slot!(store_eeprom_var)(word.cast(), address) }
+    call_required!(store_eeprom_var, word.cast(), address)
 }
 
 /// Read a byte range from firmware NVM when the optional slot is present.
@@ -1025,10 +1145,9 @@ pub unsafe fn store_eeprom_word(word: *mut u32, address: c_int) -> bool {
 ///
 /// `buffer` must be valid for `len` writable bytes, and the firmware function
 /// table must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn read_nvm(buffer: *mut u8, len: c_uint, address: c_uint) -> Option<bool> {
-    optional_bool_call(unsafe { slots::read_nvm() }, |read| unsafe {
-        read(buffer, len, address)
-    })
+    call_optional!(read_nvm, buffer, len, address)
 }
 
 /// Write a byte range to firmware NVM when the optional slot is present.
@@ -1040,10 +1159,9 @@ pub unsafe fn read_nvm(buffer: *mut u8, len: c_uint, address: c_uint) -> Option<
 ///
 /// `buffer` must be valid for `len` readable bytes, and the firmware function
 /// table must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn write_nvm(buffer: *mut u8, len: c_uint, address: c_uint) -> Option<bool> {
-    optional_bool_call(unsafe { slots::write_nvm() }, |write| unsafe {
-        write(buffer, len, address)
-    })
+    call_optional!(write_nvm, buffer, len, address)
 }
 
 /// Wipe firmware NVM when the optional slot is present.
@@ -1054,12 +1172,9 @@ pub unsafe fn write_nvm(buffer: *mut u8, len: c_uint, address: c_uint) -> Option
 /// # Safety
 ///
 /// The firmware function table must remain valid for the duration of the call.
+#[must_use]
 pub unsafe fn wipe_nvm() -> Option<bool> {
-    optional_bool_call(unsafe { slots::wipe_nvm() }, |wipe| unsafe { wipe() })
-}
-
-fn optional_bool_call<F>(loader: Option<F>, invoke: impl FnOnce(F) -> bool) -> Option<bool> {
-    loader.map(invoke)
+    call_optional!(wipe_nvm)
 }
 
 /// Register the firmware app-data callback using the float-out-boy/C ABI.
@@ -1067,12 +1182,14 @@ fn optional_bool_call<F>(loader: Option<F>, invoke: impl FnOnce(F) -> bool) -> O
 /// # Safety
 ///
 /// `handler` must remain valid until replaced or cleared by a later firmware call.
+#[must_use]
 pub unsafe fn vesc_set_app_data_handler(handler: AppDataHandler) -> bool {
+    // SAFETY: caller guarantees `handler` remains valid while registered.
     unsafe { vesc_set_app_data_handler_slot(Some(handler)) }
 }
 
 unsafe fn vesc_set_app_data_handler_slot(handler: Option<AppDataHandler>) -> bool {
-    unsafe { required_slot!(set_app_data_handler)(handler) }
+    call_required!(set_app_data_handler, handler)
 }
 
 /// Clear the firmware app-data callback.
@@ -1082,6 +1199,7 @@ unsafe fn vesc_set_app_data_handler_slot(handler: Option<AppDataHandler>) -> boo
 /// Must only be called when the firmware `VESC_IF` table is valid, same as
 /// [`vesc_set_app_data_handler`].
 pub unsafe fn vesc_clear_app_data_handler() {
+    // SAFETY: clearing the handler passes `None` and requires only a valid `VESC_IF` table.
     let _ = unsafe { vesc_set_app_data_handler_slot(None) };
 }
 
@@ -1095,11 +1213,12 @@ pub unsafe fn vesc_clear_app_data_handler() {
 ///
 /// `handler` must remain valid until replaced or cleared by a later firmware call.
 pub unsafe fn vesc_set_imu_read_callback(handler: ImuReadCallback) {
+    // SAFETY: caller guarantees `handler` remains valid while registered.
     unsafe { vesc_set_imu_read_callback_slot(Some(handler)) }
 }
 
 unsafe fn vesc_set_imu_read_callback_slot(handler: Option<ImuReadCallback>) {
-    unsafe { required_slot!(imu_set_read_callback)(handler) }
+    call_required!(imu_set_read_callback, handler);
 }
 
 /// Clear the firmware IMU read callback.
@@ -1112,6 +1231,7 @@ unsafe fn vesc_set_imu_read_callback_slot(handler: Option<ImuReadCallback>) {
 /// Must only be called when the firmware `VESC_IF` table is valid, same as
 /// [`vesc_set_imu_read_callback`].
 pub unsafe fn vesc_clear_imu_read_callback() {
+    // SAFETY: clearing the callback passes `None` and requires only a valid `VESC_IF` table.
     unsafe { vesc_set_imu_read_callback_slot(None) }
 }
 
@@ -1125,7 +1245,7 @@ pub unsafe fn vesc_clear_imu_read_callback() {
 ///
 /// `quaternions` must point to four writable `f32` values.
 pub unsafe fn vesc_imu_get_quaternions(quaternions: *mut f32) {
-    unsafe { required_slot!(imu_get_quaternions)(quaternions) }
+    call_required!(imu_get_quaternions, quaternions);
 }
 
 /// Register firmware custom-config callbacks using the Float Out Boy/VESC ABI.
@@ -1143,9 +1263,12 @@ pub unsafe fn conf_custom_add_config(
     set_cfg: CustomConfigSet,
     get_cfg_xml: CustomConfigXml,
 ) {
-    unsafe {
-        required_slot!(conf_custom_add_config)(Some(get_cfg), Some(set_cfg), Some(get_cfg_xml))
-    }
+    call_required!(
+        conf_custom_add_config,
+        Some(get_cfg),
+        Some(set_cfg),
+        Some(get_cfg_xml)
+    );
 }
 
 /// Clear firmware custom-config callbacks.
@@ -1157,7 +1280,7 @@ pub unsafe fn conf_custom_add_config(
 ///
 /// Must only be called while the firmware `VESC_IF` table is valid.
 pub unsafe fn conf_custom_clear_configs() {
-    unsafe { required_slot!(conf_custom_clear_configs)() }
+    call_required!(conf_custom_clear_configs);
 }
 
 /// Allocate and initialize a firmware mutex.
@@ -1168,8 +1291,9 @@ pub unsafe fn conf_custom_clear_configs() {
 /// # Safety
 ///
 /// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn vesc_mutex_create() -> LibMutex {
-    unsafe { slots::mutex_create() }.map_or(core::ptr::null_mut(), |create| unsafe { create() })
+    call_optional!(mutex_create).unwrap_or_else(core::ptr::null_mut)
 }
 
 /// Lock a firmware mutex, blocking the current firmware thread.
@@ -1179,7 +1303,7 @@ pub unsafe fn vesc_mutex_create() -> LibMutex {
 /// `mutex` must be a live handle returned by [`vesc_mutex_create`]. The mutex
 /// is non-recursive and must not already be owned by the current thread.
 pub unsafe fn vesc_mutex_lock(mutex: LibMutex) {
-    unsafe { required_slot!(mutex_lock)(mutex) };
+    call_required!(mutex_lock, mutex);
 }
 
 /// Unlock a firmware mutex owned by the current firmware thread.
@@ -1189,7 +1313,7 @@ pub unsafe fn vesc_mutex_lock(mutex: LibMutex) {
 /// `mutex` must be a live handle returned by [`vesc_mutex_create`] and locked
 /// by the current thread.
 pub unsafe fn vesc_mutex_unlock(mutex: LibMutex) {
-    unsafe { required_slot!(mutex_unlock)(mutex) };
+    call_required!(mutex_unlock, mutex);
 }
 
 /// Allocate and initialize a firmware semaphore, returning null when the slot
@@ -1199,8 +1323,9 @@ pub unsafe fn vesc_mutex_unlock(mutex: LibMutex) {
 ///
 /// The firmware function table must be valid; the returned handle must be
 /// released with [`vesc_free`].
+#[must_use]
 pub unsafe fn vesc_sem_create() -> *mut c_void {
-    unsafe { slots::sem_create() }.map_or(core::ptr::null_mut(), |create| unsafe { create() })
+    call_optional!(sem_create).unwrap_or_else(core::ptr::null_mut)
 }
 
 /// Block until a firmware semaphore is signaled.
@@ -1209,7 +1334,7 @@ pub unsafe fn vesc_sem_create() -> *mut c_void {
 ///
 /// `semaphore` must be a live handle returned by [`vesc_sem_create`].
 pub unsafe fn vesc_sem_wait(semaphore: *mut c_void) {
-    unsafe { required_slot!(sem_wait)(semaphore) };
+    call_required!(sem_wait, semaphore);
 }
 
 /// Signal a firmware semaphore.
@@ -1218,7 +1343,7 @@ pub unsafe fn vesc_sem_wait(semaphore: *mut c_void) {
 ///
 /// `semaphore` must be a live handle returned by [`vesc_sem_create`].
 pub unsafe fn vesc_sem_signal(semaphore: *mut c_void) {
-    unsafe { required_slot!(sem_signal)(semaphore) };
+    call_required!(sem_signal, semaphore);
 }
 
 /// Wait for a firmware semaphore for at most `ticks` system ticks.
@@ -1226,8 +1351,9 @@ pub unsafe fn vesc_sem_signal(semaphore: *mut c_void) {
 /// # Safety
 ///
 /// `semaphore` must be a live handle returned by [`vesc_sem_create`].
+#[must_use]
 pub unsafe fn vesc_sem_wait_to(semaphore: *mut c_void, ticks: u32) -> bool {
-    unsafe { required_slot!(sem_wait_to)(semaphore, ticks) }
+    call_required!(sem_wait_to, semaphore, ticks)
 }
 
 /// Reset a firmware semaphore to its unsignaled state.
@@ -1236,18 +1362,19 @@ pub unsafe fn vesc_sem_wait_to(semaphore: *mut c_void, ticks: u32) -> bool {
 ///
 /// `semaphore` must be a live handle returned by [`vesc_sem_create`].
 pub unsafe fn vesc_sem_reset(semaphore: *mut c_void) {
-    unsafe { required_slot!(sem_reset)(semaphore) };
+    call_required!(sem_reset, semaphore);
 }
 
-/// Allocate memory from the firmware LispBM reserve heap.
+/// Allocate memory from the firmware `LispBM` reserve heap.
 ///
 /// # Safety
 ///
 /// The caller must check for null. A non-null returned pointer belongs to the
-/// firmware/LispBM reserve heap and must be freed with [`vesc_free`] when no
+/// firmware/`LispBM` reserve heap and must be freed with [`vesc_free`] when no
 /// longer used.
+#[must_use]
 pub unsafe fn vesc_malloc(bytes: usize) -> *mut c_void {
-    unsafe { required_slot!(malloc)(bytes) }
+    call_required!(malloc, bytes)
 }
 
 /// Free memory previously allocated by [`vesc_malloc`].
@@ -1257,9 +1384,7 @@ pub unsafe fn vesc_malloc(bytes: usize) -> *mut c_void {
 /// `ptr` must be null or a pointer returned by the firmware allocator, and it
 /// must not already have been freed.
 pub unsafe fn vesc_free(ptr: *mut c_void) {
-    unsafe {
-        required_slot!(free)(ptr);
-    }
+    call_required!(free, ptr);
 }
 
 /// Spawn a firmware package thread.
@@ -1272,13 +1397,14 @@ pub unsafe fn vesc_free(ptr: *mut c_void) {
 ///
 /// `entry` and `name` must remain valid for the firmware call, and `arg` must
 /// point to state that lives until the spawned thread terminates.
+#[must_use]
 pub unsafe fn vesc_spawn(
     entry: unsafe extern "C" fn(*mut c_void),
     stack_bytes: usize,
     name: *const c_char,
     arg: *mut c_void,
 ) -> LibThread {
-    unsafe { required_slot!(spawn)(entry, stack_bytes, name, arg) }
+    call_required!(spawn, entry, stack_bytes, name, arg)
 }
 
 /// Sleep the current firmware package thread for a number of microseconds.
@@ -1291,7 +1417,7 @@ pub unsafe fn vesc_spawn(
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn vesc_sleep_us(micros: u32) {
-    unsafe { required_slot!(sleep_us)(micros) };
+    call_required!(sleep_us, micros);
 }
 
 /// Set the current firmware package thread priority when the slot is present.
@@ -1303,11 +1429,11 @@ pub unsafe fn vesc_sleep_us(micros: u32) {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn vesc_thread_set_priority(priority: c_int) -> bool {
-    unsafe { slots::thread_set_priority() }
-        .map(|func| unsafe { func(priority) })
-        .is_some()
+    call_optional_present!(thread_set_priority, priority)
 }
+
 /// Ask a firmware package thread to terminate.
 ///
 /// Float Out Boy v1.2.1 mirrors this VESC ABI slot from
@@ -1318,9 +1444,7 @@ pub unsafe fn vesc_thread_set_priority(priority: c_int) -> bool {
 ///
 /// `thread` must be null or a thread handle returned by [`vesc_spawn`].
 pub unsafe fn vesc_request_terminate(thread: LibThread) {
-    unsafe {
-        required_slot!(request_terminate)(thread);
-    }
+    call_required!(request_terminate, thread);
 }
 
 /// Return whether the current firmware package thread should terminate.
@@ -1332,8 +1456,9 @@ pub unsafe fn vesc_request_terminate(thread: LibThread) {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn vesc_should_terminate() -> bool {
-    unsafe { required_slot!(should_terminate)() }
+    call_required!(should_terminate)
 }
 
 /// Return the firmware-owned mutable `lib_info.arg` slot for a loaded native library.
@@ -1341,8 +1466,9 @@ pub unsafe fn vesc_should_terminate() -> bool {
 /// # Safety
 ///
 /// `prog_addr` must be the native library base address passed by the VESC loader.
+#[must_use]
 pub unsafe fn vesc_get_arg(prog_addr: u32) -> *mut *mut c_void {
-    unsafe { required_slot!(get_arg)(prog_addr) }
+    call_required!(get_arg, prog_addr)
 }
 
 /// Transmit one bounded standard CAN frame when the optional slot is present.
@@ -1350,18 +1476,31 @@ pub unsafe fn vesc_get_arg(prog_addr: u32) -> *mut *mut c_void {
 /// # Safety
 ///
 /// `data` must point to `len` readable bytes for the duration of the call.
+#[must_use]
 pub unsafe fn can_transmit_sid(id: u32, data: *const u8, len: u8) -> Option<()> {
-    unsafe { slots::can_transmit_sid() }.map(|transmit| unsafe { transmit(id, data, len) })
+    call_optional!(can_transmit_sid, id, data, len)
 }
 
 /// Install or clear the standard-ID CAN receiver callback.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid, and any non-null `callback` must
+/// remain valid until cleared or replaced.
+#[must_use]
 pub unsafe fn can_set_sid_callback(callback: Option<CanReceiverCallback>) -> Option<()> {
-    unsafe { slots::can_set_sid_cb() }.map(|set| unsafe { set(callback) })
+    call_optional!(can_set_sid_cb, callback)
 }
 
 /// Install or clear the extended-ID CAN receiver callback.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid, and any non-null `callback` must
+/// remain valid until cleared or replaced.
+#[must_use]
 pub unsafe fn can_set_eid_callback(callback: Option<CanReceiverCallback>) -> Option<()> {
-    unsafe { slots::can_set_eid_cb() }.map(|set| unsafe { set(callback) })
+    call_optional!(can_set_eid_cb, callback)
 }
 
 /// Transmit one bounded extended CAN frame when the optional slot is present.
@@ -1369,71 +1508,132 @@ pub unsafe fn can_set_eid_callback(callback: Option<CanReceiverCallback>) -> Opt
 /// # Safety
 ///
 /// `data` must point to `len` readable bytes for the duration of the call.
+#[must_use]
 pub unsafe fn can_transmit_eid(id: u32, data: *const u8, len: u8) -> Option<()> {
-    unsafe { slots::can_transmit_eid() }.map(|transmit| unsafe { transmit(id, data, len) })
+    call_optional!(can_transmit_eid, id, data, len)
 }
 
 /// Send a remote motor duty command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_duty(controller: u8, duty: f32) -> Option<()> {
-    unsafe { slots::can_set_duty() }.map(|set| unsafe { set(controller, duty) })
+    call_optional!(can_set_duty, controller, duty)
 }
 
 /// Ping one remote controller and copy its reported hardware type.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_ping(controller: u8) -> Option<(bool, crate::HardwareType)> {
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
     let ping = unsafe { slots::can_ping() }?;
     let mut hardware = crate::HardwareType(0);
-    let ok = unsafe { ping(controller, &mut hardware) };
+    // SAFETY: `ping` is a non-null firmware slot and `&raw mut hardware` is writable storage for one `HardwareType`.
+    let ok = unsafe { ping(controller, &raw mut hardware) };
     Some((ok, hardware))
 }
 
 /// Send a remote motor current command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current(controller: u8, current: f32) -> Option<()> {
-    unsafe { slots::can_set_current() }.map(|set| unsafe { set(controller, current) })
+    call_optional!(can_set_current, controller, current)
 }
 
 /// Send a remote motor relative-current command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current_rel(controller: u8, current: f32) -> Option<()> {
-    unsafe { slots::can_set_current_rel() }.map(|set| unsafe { set(controller, current) })
+    call_optional!(can_set_current_rel, controller, current)
 }
 
 /// Send a remote motor relative-current command with an off-delay when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current_rel_off_delay(
     controller: u8,
     current: f32,
     delay_seconds: f32,
 ) -> Option<()> {
-    unsafe { slots::can_set_current_rel_off_delay() }
-        .map(|set| unsafe { set(controller, current, delay_seconds) })
+    call_optional!(
+        can_set_current_rel_off_delay,
+        controller,
+        current,
+        delay_seconds
+    )
 }
 
 /// Send a remote motor brake-current command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current_brake(controller: u8, current: f32) -> Option<()> {
-    unsafe { slots::can_set_current_brake() }.map(|set| unsafe { set(controller, current) })
+    call_optional!(can_set_current_brake, controller, current)
 }
 
 /// Send a remote motor relative brake-current command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current_brake_rel(controller: u8, current: f32) -> Option<()> {
-    unsafe { slots::can_set_current_brake_rel() }.map(|set| unsafe { set(controller, current) })
+    call_optional!(can_set_current_brake_rel, controller, current)
 }
 
 /// Send a remote motor current command with an off-delay when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_current_off_delay(
     controller: u8,
     current: f32,
     delay_seconds: f32,
 ) -> Option<()> {
-    unsafe { slots::can_set_current_off_delay() }
-        .map(|set| unsafe { set(controller, current, delay_seconds) })
+    call_optional!(
+        can_set_current_off_delay,
+        controller,
+        current,
+        delay_seconds
+    )
 }
 
 /// Send a remote motor electrical-speed command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_rpm(controller: u8, rpm: f32) -> Option<()> {
-    unsafe { slots::can_set_rpm() }.map(|set| unsafe { set(controller, rpm) })
+    call_optional!(can_set_rpm, controller, rpm)
 }
 
 /// Send a remote motor position command when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn can_set_pos(controller: u8, position: f32) -> Option<()> {
-    unsafe { slots::can_set_pos() }.map(|set| unsafe { set(controller, position) })
+    call_optional!(can_set_pos, controller, position)
 }
 
 /// Copy a firmware-owned record using a volatile read, returning `None` when
@@ -1453,6 +1653,7 @@ unsafe fn copy_firmware_record<T: Copy>(record: *const T) -> Option<T> {
     if record.is_null() {
         return None;
     }
+    // SAFETY: caller guarantees non-null `record` is aligned, initialized, and readable.
     Some(unsafe { core::ptr::read_volatile(record) })
 }
 
@@ -1467,9 +1668,14 @@ macro_rules! copy_optional_status {
         /// firmware must remain valid, aligned, and initialized for the
         /// duration of this call. Concurrent firmware updates can cause torn
         /// multi-word snapshots unless synchronized externally.
+        #[must_use]
         pub unsafe fn $wrapper(index: c_int) -> Option<$status> {
-            let loader = unsafe { slots::$slot()? };
-            unsafe { copy_firmware_record(loader(index)) }
+            // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+            let loader = unsafe { slots::$slot() }?;
+            // SAFETY: `loader` is a non-null firmware CAN status lookup slot.
+            let record = unsafe { loader(index) };
+            // SAFETY: caller guarantees any non-null record returned by firmware is valid and aligned.
+            unsafe { copy_firmware_record(record) }
         }
     };
 }
@@ -1516,9 +1722,14 @@ copy_optional_status!(can_status_msg_6_id, can_get_status_msg_6_id, CanStatusMsg
 /// returned by firmware must remain valid, aligned, and initialized for the
 /// duration of this call. Concurrent firmware updates can cause torn
 /// multi-word snapshots unless synchronized externally.
+#[must_use]
 pub unsafe fn gnss_snapshot() -> Option<GnssData> {
-    let loader = unsafe { slots::mc_gnss()? };
-    unsafe { copy_firmware_record(loader()) }
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+    let loader = unsafe { slots::mc_gnss() }?;
+    // SAFETY: `loader` is a non-null firmware GNSS accessor slot.
+    let record = unsafe { loader() };
+    // SAFETY: caller guarantees any non-null GNSS record returned by firmware is valid and aligned.
+    unsafe { copy_firmware_record(record) }
 }
 
 /// Copy the current remote-control state returned by firmware.
@@ -1526,28 +1737,49 @@ pub unsafe fn gnss_snapshot() -> Option<GnssData> {
 /// # Safety
 ///
 /// The VESC function table must be valid for the duration of this call.
+#[must_use]
 pub unsafe fn remote_state() -> RemoteState {
-    unsafe { required_slot!(get_remote_state)() }
+    call_required!(get_remote_state)
 }
 
 /// Read the decoded PPM input when the optional slot is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn get_ppm() -> Option<f32> {
-    unsafe { slots::get_ppm() }.map(|read| unsafe { read() })
+    call_optional!(get_ppm)
 }
 
 /// Read the age of the latest decoded PPM input when supported.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn get_ppm_age() -> Option<f32> {
-    unsafe { slots::get_ppm_age() }.map(|read| unsafe { read() })
+    call_optional!(get_ppm_age)
 }
 
 /// Read whether firmware currently asks applications to disable output.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn app_is_output_disabled() -> Option<bool> {
-    unsafe { slots::app_is_output_disabled() }.map(|read| unsafe { read() })
+    call_optional!(app_is_output_disabled)
 }
 
 /// Persist firmware backup data when the optional capability is present.
+///
+/// # Safety
+///
+/// The firmware `VESC_IF` table must be valid.
+#[must_use]
 pub unsafe fn store_backup_data() -> Option<bool> {
-    unsafe { slots::store_backup_data() }.map(|store| unsafe { store() })
+    call_optional!(store_backup_data)
 }
 
 /// Return the active motor fault code, or zero for no fault.
@@ -1555,23 +1787,40 @@ pub unsafe fn store_backup_data() -> Option<bool> {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_fault() -> crate::FaultCode {
-    unsafe { required_slot!(mc_get_fault)() }
+    call_required!(mc_get_fault)
 }
 
 /// Return the active motor-control thread index.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_motor_thread() -> c_int {
-    unsafe { slots::mc_get_motor_thread()() }
+    call_required!(mc_get_motor_thread)
 }
 
 /// Return whether firmware DC calibration has completed.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_dccal_done() -> bool {
-    unsafe { slots::mc_dccal_done()() }
+    call_required!(mc_dccal_done)
 }
 
 /// Return the firmware fault description pointer.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. The returned
+/// pointer borrows firmware-owned static string storage.
+#[must_use]
 pub unsafe fn mc_fault_to_string(code: crate::FaultCode) -> *const c_char {
-    unsafe { required_slot!(mc_fault_to_string)(code) }
+    call_required!(mc_fault_to_string, code)
 }
 
 /// Return the current motor electrical RPM.
@@ -1583,8 +1832,9 @@ pub unsafe fn mc_fault_to_string(code: crate::FaultCode) -> *const c_char {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_rpm() -> f32 {
-    unsafe { required_slot!(mc_get_rpm)() }
+    call_required!(mc_get_rpm)
 }
 
 /// Return firmware-calculated vehicle speed in meters per second.
@@ -1596,8 +1846,9 @@ pub unsafe fn mc_get_rpm() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_speed() -> f32 {
-    unsafe { required_slot!(mc_get_speed)() }
+    call_required!(mc_get_speed)
 }
 
 /// Return filtered total motor current.
@@ -1609,13 +1860,19 @@ pub unsafe fn mc_get_speed() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current_filtered() -> f32 {
-    unsafe { required_slot!(mc_get_tot_current_filtered)() }
+    call_required!(mc_get_tot_current_filtered)
 }
 
 /// Return the instantaneous total motor current.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current() -> f32 {
-    unsafe { slots::mc_get_tot_current()() }
+    call_required!(mc_get_tot_current)
 }
 
 /// Return direction-adjusted filtered motor current.
@@ -1627,13 +1884,19 @@ pub unsafe fn mc_get_tot_current() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current_directional_filtered() -> f32 {
-    unsafe { required_slot!(mc_get_tot_current_directional_filtered)() }
+    call_required!(mc_get_tot_current_directional_filtered)
 }
 
 /// Return the instantaneous total motor current with motor direction applied.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current_directional() -> f32 {
-    unsafe { slots::mc_get_tot_current_directional()() }
+    call_required!(mc_get_tot_current_directional)
 }
 
 /// Return filtered input/battery current.
@@ -1645,13 +1908,19 @@ pub unsafe fn mc_get_tot_current_directional() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current_in_filtered() -> f32 {
-    unsafe { required_slot!(mc_get_tot_current_in_filtered)() }
+    call_required!(mc_get_tot_current_in_filtered)
 }
 
 /// Return the instantaneous battery/input current.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tot_current_in() -> f32 {
-    unsafe { slots::mc_get_tot_current_in()() }
+    call_required!(mc_get_tot_current_in)
 }
 
 /// Read a firmware motor configuration float by `CFG_PARAM_*` id.
@@ -1664,8 +1933,9 @@ pub unsafe fn mc_get_tot_current_in() -> f32 {
 ///
 /// The firmware VESC function table must be valid and `param` must be a valid
 /// firmware configuration parameter id for a float-valued setting.
+#[must_use]
 pub unsafe fn get_cfg_float(param: c_int) -> f32 {
-    unsafe { required_slot!(get_cfg_float)(param as c_uint) }
+    call_required!(get_cfg_float, param.cast_unsigned())
 }
 
 /// Read a firmware motor configuration integer by `CFG_PARAM_*` id.
@@ -1678,8 +1948,9 @@ pub unsafe fn get_cfg_float(param: c_int) -> f32 {
 ///
 /// The firmware VESC function table must be valid and `param` must be a valid
 /// firmware configuration parameter id for an integer-valued setting.
+#[must_use]
 pub unsafe fn get_cfg_int(param: c_int) -> c_int {
-    unsafe { required_slot!(get_cfg_int)(param as c_uint) }
+    call_required!(get_cfg_int, param.cast_unsigned())
 }
 
 /// Reset the firmware motor-command safety timeout.
@@ -1692,17 +1963,27 @@ pub unsafe fn get_cfg_int(param: c_int) -> c_int {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn timeout_reset() {
-    unsafe { required_slot!(timeout_reset)() }
+    call_required!(timeout_reset);
 }
 
 /// Return whether the firmware command timeout is active.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn timeout_has_timeout() -> bool {
-    unsafe { slots::timeout_has_timeout()() }
+    call_required!(timeout_has_timeout)
 }
 
 /// Return seconds since the firmware command timeout was last refreshed.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn timeout_secs_since_update() -> f32 {
-    unsafe { slots::timeout_secs_since_update()() }
+    call_required!(timeout_secs_since_update)
 }
 
 /// Keep current control enabled after a current command.
@@ -1715,19 +1996,27 @@ pub unsafe fn timeout_secs_since_update() -> f32 {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_current_off_delay(seconds: f32) {
-    unsafe { required_slot!(mc_set_current_off_delay)(seconds) }
+    call_required!(mc_set_current_off_delay, seconds);
 }
 
 /// Select the active firmware motor-control thread.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_select_motor_thread(motor: c_int) {
-    unsafe { slots::mc_select_motor_thread()(motor) }
+    call_required!(mc_select_motor_thread, motor);
 }
 
 /// Install or clear a PWM callback when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and any non-null `callback` must
+/// remain valid and ISR-safe until cleared or replaced.
+#[must_use]
 pub unsafe fn mc_set_pwm_callback(callback: Option<PwmCallback>) -> bool {
-    unsafe { slots::mc_set_pwm_callback() }
-        .map(|set| unsafe { set(callback) })
-        .is_some()
+    call_optional_present!(mc_set_pwm_callback, callback)
 }
 
 /// Set the motor current command in amps.
@@ -1740,27 +2029,43 @@ pub unsafe fn mc_set_pwm_callback(callback: Option<PwmCallback>) -> bool {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_current(amps: f32) {
-    unsafe { required_slot!(mc_set_current)(amps) }
+    call_required!(mc_set_current, amps);
 }
 
 /// Set relative motor current.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_current_rel(ratio: f32) {
-    unsafe { slots::mc_set_current_rel()(ratio) }
+    call_required!(mc_set_current_rel, ratio);
 }
 
 /// Set relative braking current.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_brake_current_rel(ratio: f32) {
-    unsafe { slots::mc_set_brake_current_rel()(ratio) }
+    call_required!(mc_set_brake_current_rel, ratio);
 }
 
 /// Set the firmware PID speed target in electrical RPM.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_pid_speed(rpm: f32) {
-    unsafe { slots::mc_set_pid_speed()(rpm) }
+    call_required!(mc_set_pid_speed, rpm);
 }
 
 /// Set the firmware PID position target in electrical degrees.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_pid_pos(position: f32) {
-    unsafe { slots::mc_set_pid_pos()(position) }
+    call_required!(mc_set_pid_pos, position);
 }
 
 /// Set the motor duty-cycle command.
@@ -1773,12 +2078,16 @@ pub unsafe fn mc_set_pid_pos(position: f32) {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_duty(duty_cycle: f32) {
-    unsafe { required_slot!(mc_set_duty)(duty_cycle) }
+    call_required!(mc_set_duty, duty_cycle);
 }
 
 /// Set the motor duty-cycle command without ramping.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_duty_noramp(duty_cycle: f32) {
-    unsafe { slots::mc_set_duty_noramp()(duty_cycle) }
+    call_required!(mc_set_duty_noramp, duty_cycle);
 }
 
 /// Set the motor brake current command in amps.
@@ -1791,42 +2100,74 @@ pub unsafe fn mc_set_duty_noramp(duty_cycle: f32) {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_brake_current(amps: f32) {
-    unsafe { required_slot!(mc_set_brake_current)(amps) }
+    call_required!(mc_set_brake_current, amps);
 }
 
 /// Set the motor handbrake current.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_handbrake(amps: f32) {
-    unsafe { slots::mc_set_handbrake()(amps) }
+    call_required!(mc_set_handbrake, amps);
 }
 
 /// Set the motor relative handbrake command.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_handbrake_rel(ratio: f32) {
-    unsafe { slots::mc_set_handbrake_rel()(ratio) }
+    call_required!(mc_set_handbrake_rel, ratio);
 }
 
 /// Read the relative motor tachometer, optionally resetting it.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tachometer_value(reset: bool) -> c_int {
-    unsafe { slots::mc_get_tachometer_value()(reset) }
+    call_required!(mc_get_tachometer_value, reset)
 }
 
 /// Read the absolute motor tachometer, optionally resetting it.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_tachometer_abs_value(reset: bool) -> c_int {
-    unsafe { slots::mc_get_tachometer_abs_value()(reset) }
+    call_required!(mc_get_tachometer_abs_value, reset)
 }
 
 /// Return the configured PID position setpoint in degrees.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_pid_pos_set() -> f32 {
-    unsafe { slots::mc_get_pid_pos_set()() }
+    call_required!(mc_get_pid_pos_set)
 }
 
 /// Return the current PID position in degrees.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_pid_pos_now() -> f32 {
-    unsafe { slots::mc_get_pid_pos_now()() }
+    call_required!(mc_get_pid_pos_now)
 }
 
 /// Update the PID position offset, optionally persisting it in firmware.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_update_pid_pos_offset(angle_now: f32, store: bool) {
-    unsafe { slots::mc_update_pid_pos_offset()(angle_now, store) }
+    call_required!(mc_update_pid_pos_offset, angle_now, store);
 }
 
 /// Read the average motor power statistic.
@@ -1835,8 +2176,9 @@ pub unsafe fn mc_update_pid_pos_offset(angle_now: f32, store: bool) {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
 /// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_power_avg() -> f32 {
-    unsafe { slots::mc_stat_power_avg()() }
+    call_required!(mc_stat_power_avg)
 }
 
 /// Read the peak motor power statistic.
@@ -1845,48 +2187,97 @@ pub unsafe fn mc_stat_power_avg() -> f32 {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
 /// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_power_max() -> f32 {
-    unsafe { slots::mc_stat_power_max()() }
+    call_required!(mc_stat_power_max)
 }
 
 /// Read the average vehicle speed statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_speed_avg() -> f32 {
-    unsafe { slots::mc_stat_speed_avg()() }
+    call_required!(mc_stat_speed_avg)
 }
 
 /// Read the peak vehicle speed statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_speed_max() -> f32 {
-    unsafe { slots::mc_stat_speed_max()() }
+    call_required!(mc_stat_speed_max)
 }
 
 /// Read the average motor current statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_current_avg() -> f32 {
-    unsafe { slots::mc_stat_current_avg()() }
+    call_required!(mc_stat_current_avg)
 }
 
 /// Read the peak motor current statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_current_max() -> f32 {
-    unsafe { slots::mc_stat_current_max()() }
+    call_required!(mc_stat_current_max)
 }
 
 /// Read the average MOSFET temperature statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_temp_mosfet_avg() -> f32 {
-    unsafe { slots::mc_stat_temp_mosfet_avg()() }
+    call_required!(mc_stat_temp_mosfet_avg)
 }
 
 /// Read the peak MOSFET temperature statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_temp_mosfet_max() -> f32 {
-    unsafe { slots::mc_stat_temp_mosfet_max()() }
+    call_required!(mc_stat_temp_mosfet_max)
 }
 
 /// Read the average motor temperature statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_temp_motor_avg() -> f32 {
-    unsafe { slots::mc_stat_temp_motor_avg()() }
+    call_required!(mc_stat_temp_motor_avg)
 }
 
 /// Read the peak motor temperature statistic.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
+/// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_temp_motor_max() -> f32 {
-    unsafe { slots::mc_stat_temp_motor_max()() }
+    call_required!(mc_stat_temp_motor_max)
 }
 
 /// Read the elapsed motor-statistics count time in seconds.
@@ -1895,8 +2286,9 @@ pub unsafe fn mc_stat_temp_motor_max() -> f32 {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
 /// the motor-statistics slot.
+#[must_use]
 pub unsafe fn mc_stat_count_time() -> f32 {
-    unsafe { slots::mc_stat_count_time()() }
+    call_required!(mc_stat_count_time)
 }
 
 /// Reset motor power and related statistics.
@@ -1906,22 +2298,36 @@ pub unsafe fn mc_stat_count_time() -> f32 {
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid and contain
 /// the motor-statistics slot.
 pub unsafe fn mc_stat_reset() {
-    unsafe { slots::mc_stat_reset()() }
+    call_required!(mc_stat_reset);
 }
 
 /// Read the motor control sampling frequency.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_sampling_frequency_now() -> f32 {
-    unsafe { slots::mc_get_sampling_frequency_now()() }
+    call_required!(mc_get_sampling_frequency_now)
 }
 
 /// Release motor control ownership.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_release_motor() {
-    unsafe { slots::mc_release_motor()() }
+    call_required!(mc_release_motor);
 }
 
 /// Wait until motor control ownership has been released.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_wait_for_motor_release(timeout: f32) -> bool {
-    unsafe { slots::mc_wait_for_motor_release()(timeout) }
+    call_required!(mc_wait_for_motor_release, timeout)
 }
 
 /// Return the current duty cycle.
@@ -1933,8 +2339,9 @@ pub unsafe fn mc_wait_for_motor_release(timeout: f32) -> bool {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_duty_cycle_now() -> f32 {
-    unsafe { required_slot!(mc_get_duty_cycle_now)() }
+    call_required!(mc_get_duty_cycle_now)
 }
 
 /// Return FOC d-axis Id current when the firmware slot is present.
@@ -1946,237 +2353,381 @@ pub unsafe fn mc_get_duty_cycle_now() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_get_id() -> Option<f32> {
-    unsafe { slots::foc_get_id() }.map(|func| unsafe { func() })
+    call_optional!(foc_get_id)
 }
 
 /// Return FOC q-axis Iq current when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_get_iq() -> Option<f32> {
-    unsafe { slots::foc_get_iq() }.map(|func| unsafe { func() })
+    call_optional!(foc_get_iq)
 }
 
 /// Return FOC d-axis Vd voltage when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_get_vd() -> Option<f32> {
-    unsafe { slots::foc_get_vd() }.map(|func| unsafe { func() })
+    call_optional!(foc_get_vd)
 }
 
 /// Return FOC q-axis Vq voltage when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_get_vq() -> Option<f32> {
-    unsafe { slots::foc_get_vq() }.map(|func| unsafe { func() })
+    call_optional!(foc_get_vq)
 }
 
 /// Apply open-loop current at electrical speed when the slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. Open-loop
+/// FOC commands bypass normal closed-loop current protection.
+#[must_use]
 pub unsafe fn foc_set_openloop_current(current: f32, rpm: f32) -> bool {
-    unsafe { slots::foc_set_openloop_current() }
-        .map(|func| unsafe { func(current, rpm) })
-        .is_some()
+    call_optional_present!(foc_set_openloop_current, current, rpm)
 }
 
 /// Apply open-loop current at electrical phase when the slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. Open-loop
+/// FOC commands bypass normal closed-loop current protection.
+#[must_use]
 pub unsafe fn foc_set_openloop_phase(current: f32, phase: f32) -> bool {
-    unsafe { slots::foc_set_openloop_phase() }
-        .map(|func| unsafe { func(current, phase) })
-        .is_some()
+    call_optional_present!(foc_set_openloop_phase, current, phase)
 }
 
 /// Apply open-loop duty at electrical speed when the slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. Open-loop
+/// FOC commands bypass normal closed-loop current protection.
+#[must_use]
 pub unsafe fn foc_set_openloop_duty(duty: f32, rpm: f32) -> bool {
-    unsafe { slots::foc_set_openloop_duty() }
-        .map(|func| unsafe { func(duty, rpm) })
-        .is_some()
+    call_optional_present!(foc_set_openloop_duty, duty, rpm)
 }
 
 /// Apply open-loop duty at electrical phase when the slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. Open-loop
+/// FOC commands bypass normal closed-loop current protection.
+#[must_use]
 pub unsafe fn foc_set_openloop_duty_phase(duty: f32, phase: f32) -> bool {
-    unsafe { slots::foc_set_openloop_duty_phase() }
-        .map(|func| unsafe { func(duty, phase) })
-        .is_some()
+    call_optional_present!(foc_set_openloop_duty_phase, duty, phase)
 }
 
 /// Set the firmware 7.00 field-weakening current override when the slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_set_fw_override(current: f32) -> bool {
-    unsafe { slots::foc_set_fw_override() }
-        .map(|func| unsafe { func(current) })
-        .is_some()
+    call_optional_present!(foc_set_fw_override, current)
 }
 
 /// Trigger a FOC audio beep when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_beep(frequency: f32, duration: f32, voltage: f32) -> Option<bool> {
-    unsafe { slots::foc_beep() }.map(|func| unsafe { func(frequency, duration, voltage) })
+    call_optional!(foc_beep, frequency, duration, voltage)
 }
 
 /// Play a FOC audio tone on a channel when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_play_tone(channel: c_int, frequency: f32, voltage: f32) -> Option<bool> {
-    unsafe { slots::foc_play_tone() }.map(|func| unsafe { func(channel, frequency, voltage) })
+    call_optional!(foc_play_tone, channel, frequency, voltage)
 }
 
 /// Stop FOC audio when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_stop_audio(reset: bool) -> bool {
-    unsafe { slots::foc_stop_audio() }
-        .map(|func| unsafe { func(reset) })
-        .is_some()
+    call_optional_present!(foc_stop_audio, reset)
 }
 
 /// Return whether the FOC audio stop slot is present without invoking it.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_stop_audio_available() -> bool {
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
     unsafe { slots::foc_stop_audio() }.is_some()
 }
 
 /// Install a FOC audio sample table when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid. If `samples` is non-null, it must
+/// point to at least `length` readable `f32` samples that remain valid until
+/// replaced or audio is stopped.
+#[must_use]
 pub unsafe fn foc_set_audio_sample_table(
     channel: c_int,
     samples: *const f32,
     length: c_int,
 ) -> Option<bool> {
-    unsafe { slots::foc_set_audio_sample_table() }
-        .map(|func| unsafe { func(channel, samples, length) })
+    call_optional!(foc_set_audio_sample_table, channel, samples, length)
 }
 
 /// Return the firmware-owned FOC audio sample table pointer when present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn foc_get_audio_sample_table(channel: c_int) -> Option<*const f32> {
-    unsafe { slots::foc_get_audio_sample_table() }.map(|func| unsafe { func(channel) })
+    call_optional!(foc_get_audio_sample_table, channel)
 }
 
 /// Play signed FOC audio samples when the firmware slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `samples` must point to at least
+/// `length` readable `i8` values for the duration required by firmware.
+#[must_use]
 pub unsafe fn foc_play_audio_samples(
     samples: *const i8,
     length: c_int,
     sample_rate: f32,
     voltage: f32,
 ) -> Option<bool> {
-    unsafe { slots::foc_play_audio_samples() }
-        .map(|func| unsafe { func(samples, length, sample_rate, voltage) })
+    call_optional!(
+        foc_play_audio_samples,
+        samples,
+        length,
+        sample_rate,
+        voltage
+    )
 }
 
 /// Start the optional UART peripheral.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn uart_start(baudrate: u32, half_duplex: bool) -> Option<bool> {
-    unsafe { slots::uart_start() }.map(|func| unsafe { func(baudrate, half_duplex) })
+    call_optional!(uart_start, baudrate, half_duplex)
 }
 
 /// Write bytes through the optional UART peripheral.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `data` must point to at least
+/// `size` readable bytes for the duration of the call.
+#[must_use]
 pub unsafe fn uart_write(data: *const u8, size: u32) -> Option<bool> {
-    unsafe { slots::uart_write() }.map(|func| unsafe { func(data, size) })
+    call_optional!(uart_write, data, size)
 }
 
 /// Read one byte from the optional UART peripheral, or report no byte.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn uart_read() -> Option<i32> {
-    unsafe { slots::uart_read() }.map(|func| unsafe { func() })
+    call_optional!(uart_read)
 }
 
 /// Initialize packet framing state when the optional packet slots are present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `state` must point to writable
+/// storage for one [`PacketState`], and `send`/`process` must remain valid
+/// while `state` is in use.
+#[must_use]
 pub unsafe fn packet_init(
     send: PacketSendCallback,
     process: PacketProcessCallback,
     state: *mut PacketState,
 ) -> bool {
-    unsafe { slots::packet_init() }
-        .map(|func| unsafe { func(send, process, state) })
-        .is_some()
+    call_optional_present!(packet_init, send, process, state)
 }
 
 /// Reset packet framing state when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `state` must point to a valid
+/// [`PacketState`] initialized by [`packet_init`].
 pub unsafe fn packet_reset(state: *mut PacketState) -> bool {
-    unsafe { slots::packet_reset() }
-        .map(|func| unsafe { func(state) })
-        .is_some()
+    call_optional_present!(packet_reset, state)
 }
 
 /// Feed one byte into packet framing state when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `state` must point to a valid
+/// [`PacketState`] initialized by [`packet_init`].
 pub unsafe fn packet_process_byte(byte: u8, state: *mut PacketState) -> bool {
-    unsafe { slots::packet_process_byte() }
-        .map(|func| unsafe { func(byte, state) })
-        .is_some()
+    call_optional_present!(packet_process_byte, byte, state)
 }
 
 /// Send a packet through packet framing state when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `data` must point to `len` readable
+/// bytes, and `state` must point to a valid [`PacketState`] initialized by
+/// [`packet_init`].
 pub unsafe fn packet_send_packet(data: *mut c_uchar, len: c_uint, state: *mut PacketState) -> bool {
-    unsafe { slots::packet_send_packet() }
-        .map(|func| unsafe { func(data, len, state) })
-        .is_some()
+    call_optional_present!(packet_send_packet, data, len, state)
 }
 
 /// Process one command packet and register its reply callback when present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `data` must point to `len` valid
+/// bytes for the duration of the call, and `reply` must remain valid until
+/// unregistered.
 pub unsafe fn commands_process_packet(
     data: *mut c_uchar,
     len: c_uint,
     reply: ReplyCallback,
 ) -> bool {
-    unsafe { slots::commands_process_packet() }
-        .map(|func| unsafe { func(data, len, reply) })
-        .is_some()
+    call_optional_present!(commands_process_packet, data, len, reply)
 }
 
 /// Unregister a command reply callback when the cleanup slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn commands_unregister_reply_func(reply: ReplyCallback) -> bool {
-    unsafe { slots::commands_unregister_reply_func() }
-        .map(|func| unsafe { func(reply) })
-        .is_some()
+    call_optional_present!(commands_unregister_reply_func, reply)
 }
 
 /// Initialize optional firmware plotting output.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `title` and `channel` must point
+/// to valid NUL-terminated C strings.
+#[must_use]
 pub unsafe fn plot_init(title: *const c_char, channel: *const c_char) -> bool {
-    unsafe { slots::plot_init() }
-        .map(|func| unsafe { func(title, channel) })
-        .is_some()
+    call_optional_present!(plot_init, title, channel)
 }
 
 /// Add a named graph to optional firmware plotting output.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `name` must point to a valid
+/// NUL-terminated C string.
+#[must_use]
 pub unsafe fn plot_add_graph(name: *const c_char) -> bool {
-    unsafe { slots::plot_add_graph() }
-        .map(|func| unsafe { func(name) })
-        .is_some()
+    call_optional_present!(plot_add_graph, name)
 }
 
 /// Select a graph in optional firmware plotting output.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn plot_set_graph(index: c_int) -> bool {
-    unsafe { slots::plot_set_graph() }
-        .map(|func| unsafe { func(index) })
-        .is_some()
+    call_optional_present!(plot_set_graph, index)
 }
 
 /// Send one point to optional firmware plotting output.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn plot_send_points(x: f32, y: f32) -> bool {
-    unsafe { slots::plot_send_points() }
-        .map(|func| unsafe { func(x, y) })
-        .is_some()
+    call_optional_present!(plot_send_points, x, y)
 }
 
 /// Register an optional terminal command callback.
+///
+/// # Safety
+///
+/// The VESC function table must be valid; `command`, `help`, `arg_names` must
+/// point to valid NUL-terminated C strings (or null where permitted by firmware)
+/// that remain valid alongside `callback` until unregistered.
 pub unsafe fn terminal_register_command_callback(
     command: *const c_char,
     help: *const c_char,
     arg_names: *const c_char,
     callback: TerminalCallback,
 ) -> bool {
-    unsafe { slots::terminal_register_command_callback() }
-        .map(|func| unsafe { func(command, help, arg_names, callback) })
-        .is_some()
+    call_optional_present!(
+        terminal_register_command_callback,
+        command,
+        help,
+        arg_names,
+        callback
+    )
 }
 
 /// Unregister an optional terminal command callback.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn terminal_unregister_callback(callback: TerminalCallback) -> bool {
-    unsafe { slots::terminal_unregister_callback() }
-        .map(|func| unsafe { func(callback) })
-        .is_some()
+    call_optional_present!(terminal_unregister_callback, callback)
 }
 
 /// Install optional custom encoder callbacks.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `read`, `fault`, and `info` must
+/// remain valid until replaced or package teardown.
 pub unsafe fn encoder_set_custom_callbacks(
     read: EncoderReadCallback,
     fault: EncoderFaultCallback,
     info: EncoderInfoCallback,
 ) -> bool {
-    unsafe { slots::encoder_set_custom_callbacks() }
-        .map(|func| unsafe { func(read, fault, info) })
-        .is_some()
+    call_optional_present!(encoder_set_custom_callbacks, read, fault, info)
 }
+
 /// Return the filtered input/battery voltage.
 ///
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_input_voltage_filtered() -> f32 {
-    unsafe { required_slot!(mc_get_input_voltage_filtered)() }
+    call_required!(mc_get_input_voltage_filtered)
 }
 
 /// Return the discharged amp-hours counter.
@@ -2184,8 +2735,9 @@ pub unsafe fn mc_get_input_voltage_filtered() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_amp_hours(reset: bool) -> f32 {
-    unsafe { required_slot!(mc_get_amp_hours)(reset) }
+    call_required!(mc_get_amp_hours, reset)
 }
 
 /// Return the charged amp-hours counter.
@@ -2193,8 +2745,9 @@ pub unsafe fn mc_get_amp_hours(reset: bool) -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_amp_hours_charged(reset: bool) -> f32 {
-    unsafe { required_slot!(mc_get_amp_hours_charged)(reset) }
+    call_required!(mc_get_amp_hours_charged, reset)
 }
 
 /// Return the discharged watt-hours counter.
@@ -2202,8 +2755,9 @@ pub unsafe fn mc_get_amp_hours_charged(reset: bool) -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_watt_hours(reset: bool) -> f32 {
-    unsafe { required_slot!(mc_get_watt_hours)(reset) }
+    call_required!(mc_get_watt_hours, reset)
 }
 
 /// Return the charged watt-hours counter.
@@ -2211,8 +2765,9 @@ pub unsafe fn mc_get_watt_hours(reset: bool) -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_watt_hours_charged(reset: bool) -> f32 {
-    unsafe { required_slot!(mc_get_watt_hours_charged)(reset) }
+    call_required!(mc_get_watt_hours_charged, reset)
 }
 
 /// Return the estimated battery level as a ratio.
@@ -2221,8 +2776,9 @@ pub unsafe fn mc_get_watt_hours_charged(reset: bool) -> f32 {
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. If
 /// `wh_left` is not null, it must be valid for firmware to write one `f32`.
+#[must_use]
 pub unsafe fn mc_get_battery_level(wh_left: *mut f32) -> f32 {
-    unsafe { required_slot!(mc_get_battery_level)(wh_left) }
+    call_required!(mc_get_battery_level, wh_left)
 }
 
 /// Return the absolute motor distance in meters.
@@ -2230,13 +2786,19 @@ pub unsafe fn mc_get_battery_level(wh_left: *mut f32) -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_distance_abs() -> f32 {
-    unsafe { required_slot!(mc_get_distance_abs)() }
+    call_required!(mc_get_distance_abs)
 }
 
 /// Return signed motor distance in meters.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_distance() -> f32 {
-    unsafe { slots::mc_get_distance()() }
+    call_required!(mc_get_distance)
 }
 
 /// Return the odometer distance in meters.
@@ -2244,13 +2806,18 @@ pub unsafe fn mc_get_distance() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_get_odometer() -> u64 {
-    unsafe { required_slot!(mc_get_odometer)() }
+    call_required!(mc_get_odometer)
 }
 
 /// Set the firmware odometer distance in meters.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn mc_set_odometer(meters: u64) {
-    unsafe { slots::mc_set_odometer()(meters) }
+    call_required!(mc_set_odometer, meters);
 }
 
 /// Return the filtered MOSFET/FET temperature in degrees Celsius.
@@ -2258,8 +2825,9 @@ pub unsafe fn mc_set_odometer(meters: u64) {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_temp_fet_filtered() -> f32 {
-    unsafe { required_slot!(mc_temp_fet_filtered)() }
+    call_required!(mc_temp_fet_filtered)
 }
 
 /// Return the filtered motor temperature in degrees Celsius.
@@ -2267,8 +2835,9 @@ pub unsafe fn mc_temp_fet_filtered() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_temp_motor_filtered() -> f32 {
-    unsafe { required_slot!(mc_temp_motor_filtered)() }
+    call_required!(mc_temp_motor_filtered)
 }
 
 /// Return whether firmware IMU startup has completed.
@@ -2280,8 +2849,9 @@ pub unsafe fn mc_temp_motor_filtered() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn imu_startup_done() -> bool {
-    unsafe { required_slot!(imu_startup_done)() }
+    call_required!(imu_startup_done)
 }
 
 /// Return firmware IMU roll in radians.
@@ -2292,8 +2862,9 @@ pub unsafe fn imu_startup_done() -> bool {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn imu_get_roll() -> f32 {
-    unsafe { required_slot!(imu_get_roll)() }
+    call_required!(imu_get_roll)
 }
 
 /// Return firmware IMU pitch in radians.
@@ -2304,8 +2875,9 @@ pub unsafe fn imu_get_roll() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn imu_get_pitch() -> f32 {
-    unsafe { required_slot!(imu_get_pitch)() }
+    call_required!(imu_get_pitch)
 }
 
 /// Return firmware IMU yaw in radians.
@@ -2316,18 +2888,28 @@ pub unsafe fn imu_get_pitch() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn imu_get_yaw() -> f32 {
-    unsafe { required_slot!(imu_get_yaw)() }
+    call_required!(imu_get_yaw)
 }
 
 /// Set firmware IMU yaw in degrees.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_set_yaw(yaw_degrees: f32) {
-    unsafe { slots::imu_set_yaw()(yaw_degrees) }
+    call_required!(imu_set_yaw, yaw_degrees);
 }
 
 /// Write firmware IMU acceleration axes in g into `xyz`.
+///
+/// # Safety
+///
+/// `xyz` must point to three writable `f32` values, and the VESC function
+/// table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_get_accel(xyz: *mut f32) {
-    unsafe { slots::imu_get_accel()(xyz) }
+    call_required!(imu_get_accel, xyz);
 }
 
 /// Write firmware IMU gyro axes in degrees/sec into `xyz`.
@@ -2340,27 +2922,47 @@ pub unsafe fn imu_get_accel(xyz: *mut f32) {
 /// `xyz` must point to three writable `f32` values, and the VESC function
 /// table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_get_gyro(xyz: *mut f32) {
-    unsafe { required_slot!(imu_get_gyro)(xyz) }
+    call_required!(imu_get_gyro, xyz);
 }
 
 /// Write firmware IMU magnetic-field axes in microteslas into `xyz`.
+///
+/// # Safety
+///
+/// `xyz` must point to three writable `f32` values, and the VESC function
+/// table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_get_mag(xyz: *mut f32) {
-    unsafe { slots::imu_get_mag()(xyz) }
+    call_required!(imu_get_mag, xyz);
 }
 
 /// Derotate a three-axis IMU vector into the firmware frame.
+///
+/// # Safety
+///
+/// `input` must point to three readable `f32` values, `output` must point to
+/// three writable `f32` values, and the VESC function table must be valid.
 pub unsafe fn imu_derotate(input: *const f32, output: *mut f32) {
-    unsafe { slots::imu_derotate()(input, output) }
+    call_required!(imu_derotate, input, output);
 }
 
 /// Write derotated firmware IMU acceleration axes in g into `xyz`.
+///
+/// # Safety
+///
+/// `xyz` must point to three writable `f32` values, and the VESC function
+/// table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_get_accel_derotated(xyz: *mut f32) {
-    unsafe { slots::imu_get_accel_derotated()(xyz) }
+    call_required!(imu_get_accel_derotated, xyz);
 }
 
 /// Write derotated firmware IMU gyro axes in degrees/sec into `xyz`.
+///
+/// # Safety
+///
+/// `xyz` must point to three writable `f32` values, and the VESC function
+/// table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn imu_get_gyro_derotated(xyz: *mut f32) {
-    unsafe { slots::imu_get_gyro_derotated()(xyz) }
+    call_required!(imu_get_gyro_derotated, xyz);
 }
 
 /// # Safety
@@ -2368,22 +2970,36 @@ pub unsafe fn imu_get_gyro_derotated(xyz: *mut f32) {
 /// `data` must point to at least `len` bytes that remain valid for the
 /// duration of the firmware call.
 pub unsafe fn vesc_send_app_data(data: *const u8, len: u32) {
-    unsafe {
-        required_slot!(send_app_data)(data as *mut c_uchar, len);
-    }
+    call_required!(send_app_data, data.cast_mut(), len);
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn vesc_system_time_ticks() -> u32 {
-    unsafe {
-        if let Some(system_time_ticks) = slots::system_time_ticks() {
-            system_time_ticks()
-        } else {
-            // Legacy VESC tables expose seconds only. The firmware system tick
-            // is 100 microseconds (10 kHz), matching chVTGetSystemTimeX().
-            (required_slot!(system_time)() * 10_000.0) as u32
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid.
+    if let Some(system_time_ticks) = unsafe { slots::system_time_ticks() } {
+        // SAFETY: `system_time_ticks` is a non-null firmware slot taking no arguments.
+        unsafe { system_time_ticks() }
+    } else {
+        // Legacy VESC tables expose seconds only. The firmware system tick
+        // is 100 microseconds (10 kHz), matching chVTGetSystemTimeX().
+        let seconds = call_required!(system_time);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::as_conversions,
+                reason = "converting firmware uptime seconds to 10 kHz ticks matches legacy C behavior"
+            )
+        )]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "firmware uptime seconds are non-negative and saturate on overflow in Rust"
+        )]
+        {
+            (seconds * 10_000.0) as u32
         }
     }
 }
@@ -2393,8 +3009,9 @@ pub unsafe fn vesc_system_time_ticks() -> u32 {
 /// # Safety
 ///
 /// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid.
+#[must_use]
 pub unsafe fn vesc_system_time_seconds() -> f32 {
-    unsafe { required_slot!(system_time)() }
+    call_required!(system_time)
 }
 
 /// Return the age of a firmware system timestamp in floating-point seconds.
@@ -2402,8 +3019,9 @@ pub unsafe fn vesc_system_time_seconds() -> f32 {
 /// # Safety
 ///
 /// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid.
+#[must_use]
 pub unsafe fn vesc_timestamp_age_seconds(timestamp: u32) -> f32 {
-    unsafe { required_slot!(ts_to_age_s)(timestamp) }
+    call_required!(ts_to_age_s, timestamp)
 }
 
 /// Return the current high-resolution firmware timer instant.
@@ -2411,8 +3029,9 @@ pub unsafe fn vesc_timestamp_age_seconds(timestamp: u32) -> f32 {
 /// # Safety
 ///
 /// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid.
+#[must_use]
 pub unsafe fn vesc_timer_time_now() -> u32 {
-    unsafe { required_slot!(timer_time_now)() }
+    call_required!(timer_time_now)
 }
 
 /// Return high-resolution elapsed time in floating-point seconds.
@@ -2420,189 +3039,349 @@ pub unsafe fn vesc_timer_time_now() -> u32 {
 /// # Safety
 ///
 /// The VESC function table at [`VescIfAbi::BASE_ADDR`] must be valid.
+#[must_use]
 pub unsafe fn vesc_timer_seconds_elapsed_since(timestamp: u32) -> f32 {
-    unsafe { required_slot!(timer_seconds_elapsed_since)(timestamp) }
+    call_required!(timer_seconds_elapsed_since, timestamp)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn io_set_mode(pin: crate::VescPin, mode: crate::VescPinMode) -> bool {
-    unsafe { required_slot!(io_set_mode)(pin.0, mode.0) }
+    call_required!(io_set_mode, pin.0, mode.0)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn io_write(pin: crate::VescPin, level: i32) -> bool {
-    unsafe { required_slot!(io_write)(pin.0, level) }
+    call_required!(io_write, pin.0, level)
 }
 
 /// # Safety
 ///
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn io_read(pin: crate::VescPin) -> bool {
-    unsafe { required_slot!(io_read)(pin.0) }
+    call_required!(io_read, pin.0)
 }
 
 /// # Safety
 ///
 /// The VESC slot is declared in `lispBM/c_libs/vesc_c_if.h:396`.
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
+#[expect(
+    clippy::inline_always,
+    reason = "hot-path analog pin reads inline directly into footpad sampling loops"
+)]
 #[inline(always)]
 pub unsafe fn io_read_analog(pin: crate::VescPin) -> f32 {
-    unsafe { required_slot!(io_read_analog)(pin.0) }
+    call_required!(io_read_analog, pin.0)
 }
 
 /// # Safety
 ///
 /// The VESC slot is declared in `lispBM/c_libs/vesc_c_if.h:396`.
 /// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
+#[expect(
+    clippy::inline_always,
+    reason = "hot-path analog pin pair reads inline directly into footpad sampling loops"
+)]
 #[inline(always)]
 pub unsafe fn io_read_analog_pair(first: crate::VescPin, second: crate::VescPin) -> (f32, f32) {
-    let read = unsafe { required_slot!(io_read_analog) };
-    (unsafe { read(first.0) }, unsafe { read(second.0) })
+    // SAFETY: caller guarantees the firmware `VESC_IF` table is valid and exposes `io_read_analog`.
+    let read = unsafe { slots::io_read_analog() };
+    // SAFETY: `read` is a validated firmware slot taking a scalar pin identifier.
+    let first_voltage = unsafe { read(first.0) };
+    // SAFETY: `read` is a validated firmware slot taking a scalar pin identifier.
+    let second_voltage = unsafe { read(second.0) };
+    (first_voltage, second_voltage)
 }
 
-/// Set the LispBM error reason string.
+/// Set the `LispBM` error reason string.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `reason` must point to a valid
+/// writable NUL-terminated C string.
 pub unsafe fn lbm_set_error_reason(reason: *mut c_char) -> c_int {
-    unsafe { slots::lbm_set_error_reason()(reason) }
+    call_required!(lbm_set_error_reason, reason)
 }
 
-/// Pause LispBM evaluation while retaining the requested free-cell budget.
+/// Pause `LispBM` evaluation while retaining the requested free-cell budget.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn lbm_pause_eval_with_gc(num_free: u32) {
-    unsafe { slots::lbm_pause_eval_with_gc()(num_free) }
+    call_required!(lbm_pause_eval_with_gc, num_free);
 }
 
-/// Continue a previously paused LispBM evaluation.
+/// Continue a previously paused `LispBM` evaluation.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn lbm_continue_eval() {
-    unsafe { slots::lbm_continue_eval()() }
+    call_required!(lbm_continue_eval);
 }
 
-/// Return whether LispBM evaluation is paused.
+/// Return whether `LispBM` evaluation is paused.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_eval_is_paused() -> bool {
-    unsafe { slots::lbm_eval_is_paused()() }
+    call_required!(lbm_eval_is_paused)
 }
 
-/// Add a constant LispBM symbol and write its numeric identifier.
+/// Add a constant `LispBM` symbol and write its numeric identifier.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `name` must point to a valid
+/// NUL-terminated C string, and `symbol` must be writable for one `u32`.
 pub unsafe fn lbm_add_symbol_const(name: *mut c_char, symbol: *mut u32) -> c_int {
-    unsafe { slots::lbm_add_symbol_const()(name, symbol) }
+    call_required!(lbm_add_symbol_const, name, symbol)
 }
 
-/// Look up a LispBM symbol by name and write its numeric identifier.
+/// Look up a `LispBM` symbol by name and write its numeric identifier.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `name` must point to a valid
+/// NUL-terminated C string, and `symbol` must be writable for one `u32`.
 pub unsafe fn lbm_get_symbol_by_name(name: *mut c_char, symbol: *mut u32) -> c_int {
-    unsafe { slots::lbm_get_symbol_by_name()(name, symbol) }
+    call_required!(lbm_get_symbol_by_name, name, symbol)
 }
 
-/// Encode an unsigned LispBM integer.
+/// Encode an unsigned `LispBM` integer.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_u(value: u32) -> LbmValue {
-    unsafe { slots::lbm_enc_u()(value) }
+    call_required!(lbm_enc_u, value)
 }
 
-/// Encode a signed 32-bit LispBM integer.
+/// Encode a signed 32-bit `LispBM` integer.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_enc_i32(value: i32) -> LbmValue {
-    unsafe { slots::lbm_enc_i32()(value) }
+    call_required!(lbm_enc_i32, value)
 }
 
-/// Test whether a LispBM symbol is `nil`.
+/// Test whether a `LispBM` symbol is `nil`.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_is_symbol_nil(symbol: u32) -> bool {
-    unsafe { slots::lbm_is_symbol_nil()(symbol) }
+    call_required!(lbm_is_symbol_nil, symbol)
 }
 
-/// Test whether a LispBM symbol is `true`.
+/// Test whether a `LispBM` symbol is `true`.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn lbm_is_symbol_true(symbol: u32) -> bool {
-    unsafe { slots::lbm_is_symbol_true()(symbol) }
+    call_required!(lbm_is_symbol_true, symbol)
 }
 
-/// Append a signed native integer to a LispBM flat value when available.
+/// Append a signed native integer to a `LispBM` flat value when available.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `value` must point to a live
+/// buffer initialized by [`lbm_start_flatten`].
+#[must_use]
 pub unsafe fn f_i(value: *mut LbmFlatValue, integer: i32) -> Option<bool> {
-    unsafe { slots::f_i() }.map(|encode| unsafe { encode(value, integer) })
+    call_optional!(f_i, value, integer)
 }
 
 /// Sleep for a firmware millisecond interval.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn sleep_ms(milliseconds: u32) {
-    unsafe { slots::sleep_ms()(milliseconds) }
+    call_required!(sleep_ms, milliseconds);
 }
 
 /// Return firmware uptime in seconds.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn system_time() -> f32 {
-    unsafe { slots::system_time()() }
+    call_required!(system_time)
 }
 
 /// Convert a firmware timestamp to age in seconds.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn ts_to_age_s(timestamp: u32) -> f32 {
-    unsafe { slots::ts_to_age_s()(timestamp) }
+    call_required!(ts_to_age_s, timestamp)
 }
 
 /// Allocate firmware-owned memory.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. Any
+/// non-null pointer returned must eventually be freed with [`free`].
+#[must_use]
 pub unsafe fn malloc(bytes: usize) -> *mut c_void {
-    unsafe { slots::malloc()(bytes) }
+    call_required!(malloc, bytes)
 }
 
 /// Free memory allocated by [`malloc`].
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `pointer` must be null or a live
+/// allocation returned by firmware [`malloc`] that has not already been freed.
 pub unsafe fn free(pointer: *mut c_void) {
-    unsafe { slots::free()(pointer) }
+    call_required!(free, pointer);
 }
 
 /// Spawn a firmware thread.
+///
+/// # Safety
+///
+/// The VESC function table must be valid; `entry`, `name`, and `argument` must
+/// satisfy the firmware thread-spawn lifetime and ABI contract.
+#[must_use]
 pub unsafe fn spawn(
     entry: unsafe extern "C" fn(*mut c_void),
     stack_bytes: usize,
     name: *const c_char,
     argument: *mut c_void,
 ) -> *mut c_void {
-    unsafe { slots::spawn()(entry, stack_bytes, name, argument) }
+    call_required!(spawn, entry, stack_bytes, name, argument)
 }
 
 /// Request termination of a firmware thread.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `thread` must be null or a live
+/// thread handle returned by [`spawn`].
 pub unsafe fn request_terminate(thread: *mut c_void) {
-    unsafe { slots::request_terminate()(thread) }
+    call_required!(request_terminate, thread);
 }
 
 /// Return whether the current firmware thread should terminate.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn should_terminate() -> bool {
-    unsafe { slots::should_terminate()() }
+    call_required!(should_terminate)
 }
 
 /// Return the package argument pointer for a program address.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `program_address` must be the
+/// native library base address passed by the VESC loader.
+#[must_use]
 pub unsafe fn get_arg(program_address: u32) -> *mut *mut c_void {
-    unsafe { slots::get_arg()(program_address) }
+    call_required!(get_arg, program_address)
 }
 
 /// Configure a low-level STM32 GPIO pad.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `gpio` must be a valid STM32
+/// GPIO port pointer for `pin`.
 pub unsafe fn set_pad_mode(gpio: *mut c_void, pin: u32, mode: u32) {
-    unsafe { slots::set_pad_mode()(gpio, pin, mode) }
+    call_required!(set_pad_mode, gpio, pin, mode);
 }
 
 /// Set a low-level STM32 GPIO pad.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `gpio` must be a valid STM32
+/// GPIO port pointer for `pin`.
 pub unsafe fn set_pad(gpio: *mut c_void, pin: u32) {
-    unsafe { slots::set_pad()(gpio, pin) }
+    call_required!(set_pad, gpio, pin);
 }
 
 /// Clear a low-level STM32 GPIO pad.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `gpio` must be a valid STM32
+/// GPIO port pointer for `pin`.
 pub unsafe fn clear_pad(gpio: *mut c_void, pin: u32) {
-    unsafe { slots::clear_pad()(gpio, pin) }
+    call_required!(clear_pad, gpio, pin);
 }
 
 /// Resolve a VESC pin to its low-level GPIO port and pin number.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `gpio` must be writable for one
+/// `*mut c_void`, and `st_pin` must be writable for one `u32`.
+#[must_use]
 pub unsafe fn io_get_st_pin(pin: crate::VescPin, gpio: *mut *mut c_void, st_pin: *mut u32) -> bool {
-    unsafe { slots::io_get_st_pin()(pin.0, gpio, st_pin) }
+    call_required!(io_get_st_pin, pin.0, gpio, st_pin)
 }
 
 /// Copy the base CAN status record selected by index.
+///
+/// # Safety
+///
+/// See [`can_status_msg_index`].
+#[must_use]
 pub unsafe fn can_get_status_msg_index(index: c_int) -> Option<CanStatusMsg> {
+    // SAFETY: caller upholds `can_status_msg_index`'s table and record preconditions.
     unsafe { can_status_msg_index(index) }
 }
 
 /// Copy the base CAN status record selected by controller ID.
+///
+/// # Safety
+///
+/// See [`can_status_msg_id`].
+#[must_use]
 pub unsafe fn can_get_status_msg_id(id: c_int) -> Option<CanStatusMsg> {
+    // SAFETY: caller upholds `can_status_msg_id`'s table and record preconditions.
     unsafe { can_status_msg_id(id) }
 }
 
 macro_rules! can_status_alias {
     ($name:ident, $source:ident, $status:ty, $doc:literal) => {
         #[doc = $doc]
+        ///
+        /// # Safety
+        ///
+        /// The VESC function table and any non-null record returned by firmware
+        /// must remain valid, aligned, and initialized for the duration of the call.
+        #[must_use]
         pub unsafe fn $name(index_or_id: c_int) -> Option<$status> {
+            // SAFETY: caller upholds the underlying CAN status reader's preconditions.
             unsafe { $source(index_or_id) }
         }
     };
@@ -2670,251 +3449,499 @@ can_status_alias!(
 );
 
 /// Send a raw CAN buffer when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `data` must point to `len`
+/// readable bytes for the duration of the call.
 pub unsafe fn can_send_buffer(controller: u8, data: *mut u8, len: c_uint, send: u8) -> Option<()> {
-    unsafe { slots::can_send_buffer() }
-        .map(|send_buffer| unsafe { send_buffer(controller, data, len, send) })
+    call_optional!(can_send_buffer, controller, data, len, send)
 }
 
 /// Install the standard-ID CAN callback through the manifest-named shim.
+///
+/// # Safety
+///
+/// See [`can_set_sid_callback`].
+#[must_use]
 pub unsafe fn can_set_sid_cb(callback: Option<CanReceiverCallback>) -> Option<()> {
+    // SAFETY: caller upholds `can_set_sid_callback`'s preconditions.
     unsafe { can_set_sid_callback(callback) }
 }
 
 /// Install the extended-ID CAN callback through the manifest-named shim.
+///
+/// # Safety
+///
+/// See [`can_set_eid_callback`].
+#[must_use]
 pub unsafe fn can_set_eid_cb(callback: Option<CanReceiverCallback>) -> Option<()> {
+    // SAFETY: caller upholds `can_set_eid_callback`'s preconditions.
     unsafe { can_set_eid_callback(callback) }
 }
 
 /// Copy the current remote-control state.
+///
+/// # Safety
+///
+/// See [`remote_state`].
+#[must_use]
 pub unsafe fn get_remote_state() -> RemoteState {
+    // SAFETY: caller upholds `remote_state`'s preconditions.
     unsafe { remote_state() }
 }
 
 /// Copy the current firmware GNSS record when the optional slot is available.
+///
+/// # Safety
+///
+/// See [`gnss_snapshot`].
+#[must_use]
 pub unsafe fn mc_gnss() -> Option<GnssData> {
+    // SAFETY: caller upholds `gnss_snapshot`'s preconditions.
     unsafe { gnss_snapshot() }
 }
 
 /// Return the currently selected motor-control thread.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_motor_now() -> c_int {
-    unsafe { slots::mc_motor_now()() }
+    call_required!(mc_motor_now)
 }
 
 /// Set the motor tachometer and return the firmware result.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn mc_set_tachometer_value(steps: c_int) -> c_int {
-    unsafe { slots::mc_set_tachometer_value()(steps) }
+    call_required!(mc_set_tachometer_value, steps)
 }
 
 /// Read one firmware EEPROM word through the manifest-named shim.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `word` must point to writable
+/// storage for one [`EepromVar`].
+#[must_use]
 pub unsafe fn read_eeprom_var(word: *mut EepromVar, address: c_int) -> bool {
-    unsafe { slots::read_eeprom_var()(word, address) }
+    call_required!(read_eeprom_var, word, address)
 }
 
 /// Store one firmware EEPROM word through the manifest-named shim.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `word` must point to readable
+/// storage for one [`EepromVar`].
+#[must_use]
 pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: c_int) -> bool {
-    unsafe { slots::store_eeprom_var()(word, address) }
+    call_required!(store_eeprom_var, word, address)
 }
 
 /// Install or clear the firmware application-data callback.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and any non-null `callback` must
+/// remain valid until cleared or replaced.
+#[must_use]
 pub unsafe fn set_app_data_handler(callback: Option<AppDataHandler>) -> bool {
-    unsafe { slots::set_app_data_handler()(callback) }
+    call_required!(set_app_data_handler, callback)
 }
 
 /// Send an application-data payload through the firmware slot.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `data` must point to at least
+/// `len` readable bytes for the duration of the call.
 pub unsafe fn send_app_data(data: *mut c_uchar, len: u32) {
-    unsafe { slots::send_app_data()(data, len) }
+    call_required!(send_app_data, data, len);
 }
 
 /// Set a floating-point configuration parameter.
 ///
 /// The parameter ids and setter slot come from `vesc_pkg_lib/vesc_c_if.h:558`;
 /// callers should prefer the typed `vescpkg-rs::FirmwareSettings` wrapper.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `parameter` must be a valid
+/// firmware float configuration parameter identifier.
+#[must_use]
 pub unsafe fn set_cfg_float(parameter: c_int, value: f32) -> bool {
-    unsafe { slots::set_cfg_float()(parameter, value) }
+    call_required!(set_cfg_float, parameter, value)
 }
 
 /// Set an integer configuration parameter.
 ///
 /// The parameter ids and setter slot come from `vesc_pkg_lib/vesc_c_if.h:559`;
 /// callers should prefer the typed `vescpkg-rs::FirmwareSettings` wrapper.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `parameter` must be a valid
+/// firmware integer configuration parameter identifier.
+#[must_use]
 pub unsafe fn set_cfg_int(parameter: c_int, value: c_int) -> bool {
-    unsafe { slots::set_cfg_int()(parameter, value) }
+    call_required!(set_cfg_int, parameter, value)
 }
 
 /// Persist firmware configuration changes.
 ///
 /// This forwards the `store_cfg` slot at `vesc_pkg_lib/vesc_c_if.h:560`.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn store_cfg() -> bool {
-    unsafe { slots::store_cfg()() }
+    call_required!(store_cfg)
 }
 
-/// Resolve a LispBM symbol to its STM32 GPIO port and pin.
+/// Resolve a `LispBM` symbol to its STM32 GPIO port and pin.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `gpio` must be writable for one
+/// `*mut c_void`, and `pin` must be writable for one `u32`.
+#[must_use]
 pub unsafe fn lbm_symbol_to_io(symbol: u32, gpio: *mut *mut c_void, pin: *mut u32) -> bool {
-    unsafe { slots::lbm_symbol_to_io()(symbol, gpio, pin) }
+    call_required!(lbm_symbol_to_io, symbol, gpio, pin)
 }
 
 /// Allocate a firmware mutex handle.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. A non-null
+/// returned handle must eventually be released with [`free`].
+#[must_use]
 pub unsafe fn mutex_create() -> *mut c_void {
-    unsafe { slots::mutex_create() }.map_or(core::ptr::null_mut(), |create| unsafe { create() })
+    call_optional!(mutex_create).unwrap_or_else(core::ptr::null_mut)
 }
 
 /// Lock a firmware mutex.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `mutex` must be a live handle
+/// returned by [`mutex_create`] and not already locked by the current thread.
 pub unsafe fn mutex_lock(mutex: *mut c_void) {
-    unsafe { slots::mutex_lock()(mutex) }
+    call_required!(mutex_lock, mutex);
 }
 
 /// Unlock a firmware mutex.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `mutex` must be a live handle
+/// currently locked by the calling thread.
 pub unsafe fn mutex_unlock(mutex: *mut c_void) {
-    unsafe { slots::mutex_unlock()(mutex) }
+    call_required!(mutex_unlock, mutex);
 }
 
 /// Allocate a firmware semaphore handle.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid. A non-null
+/// returned handle must eventually be released with [`free`].
+#[must_use]
 pub unsafe fn sem_create() -> *mut c_void {
-    unsafe { slots::sem_create() }.map_or(core::ptr::null_mut(), |create| unsafe { create() })
+    call_optional!(sem_create).unwrap_or_else(core::ptr::null_mut)
 }
 
 /// Wait on a firmware semaphore.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `semaphore` must be a live handle
+/// returned by [`sem_create`].
 pub unsafe fn sem_wait(semaphore: *mut c_void) {
-    unsafe { slots::sem_wait()(semaphore) }
+    call_required!(sem_wait, semaphore);
 }
 
 /// Signal a firmware semaphore.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `semaphore` must be a live handle
+/// returned by [`sem_create`].
 pub unsafe fn sem_signal(semaphore: *mut c_void) {
-    unsafe { slots::sem_signal()(semaphore) }
+    call_required!(sem_signal, semaphore);
 }
 
 /// Wait on a firmware semaphore with a tick timeout.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `semaphore` must be a live handle
+/// returned by [`sem_create`].
+#[must_use]
 pub unsafe fn sem_wait_to(semaphore: *mut c_void, ticks: u32) -> bool {
-    unsafe { slots::sem_wait_to()(semaphore, ticks) }
+    call_required!(sem_wait_to, semaphore, ticks)
 }
 
 /// Reset a firmware semaphore.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `semaphore` must be a live handle
+/// returned by [`sem_create`].
 pub unsafe fn sem_reset(semaphore: *mut c_void) {
-    unsafe { slots::sem_reset()(semaphore) }
+    call_required!(sem_reset, semaphore);
 }
 
 /// Return high-resolution elapsed seconds from the firmware timer.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn timer_seconds_elapsed_since(timestamp: u32) -> f32 {
-    unsafe { slots::timer_seconds_elapsed_since()(timestamp) }
+    call_required!(timer_seconds_elapsed_since, timestamp)
 }
 
 /// Return the current high-resolution firmware timer tick value.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn timer_time_now() -> u32 {
-    unsafe { slots::timer_time_now()() }
+    call_required!(timer_time_now)
 }
 
 /// Sleep for a high-resolution firmware timer interval.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn timer_sleep(seconds: f32) {
-    unsafe { slots::timer_sleep()(seconds) }
+    call_required!(timer_sleep, seconds);
 }
 
 /// Lock the firmware system lock.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and calls must obey `ChibiOS` system
+/// lock nesting and ISR rules.
 pub unsafe fn sys_lock() {
-    unsafe { slots::sys_lock()() }
+    call_required!(sys_lock);
 }
 
 /// Unlock the firmware system lock.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and the firmware system lock must
+/// currently be held by the caller.
 pub unsafe fn sys_unlock() {
-    unsafe { slots::sys_unlock()() }
+    call_required!(sys_unlock);
 }
 
 /// Set the current thread priority when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn thread_set_priority(priority: c_int) -> Option<()> {
-    unsafe { slots::thread_set_priority() }.map(|set| unsafe { set(priority) })
+    call_optional!(thread_set_priority, priority)
 }
 
 /// Return system time ticks when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn system_time_ticks() -> Option<u32> {
-    unsafe { slots::system_time_ticks() }.map(|read| unsafe { read() })
+    call_optional!(system_time_ticks)
 }
 
 /// Sleep for system ticks when the optional slot is present.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn sleep_ticks(ticks: u32) -> Option<()> {
-    unsafe { slots::sleep_ticks() }.map(|sleep| unsafe { sleep(ticks) })
+    call_optional!(sleep_ticks, ticks)
 }
 
 /// Disable or re-enable automatic shutdown when supported.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
+#[must_use]
 pub unsafe fn shutdown_disable(disable: bool) -> Option<()> {
-    unsafe { slots::shutdown_disable() }.map(|set| unsafe { set(disable) })
+    call_optional!(shutdown_disable, disable)
 }
 
 /// Sleep for firmware microseconds through the manifest-named shim.
+///
+/// # Safety
+///
+/// The VESC function table at `VescIfAbi::BASE_ADDR` must be valid.
 pub unsafe fn sleep_us(microseconds: u32) {
-    unsafe { slots::sleep_us()(microseconds) }
+    call_required!(sleep_us, microseconds);
 }
 
 /// Write roll, pitch, and yaw radians into `rpy`.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `rpy` must point to three
+/// writable `f32` values.
 pub unsafe fn imu_get_rpy(rpy: *mut f32) {
-    unsafe { slots::imu_get_rpy()(rpy) }
+    call_required!(imu_get_rpy, rpy);
 }
 
 /// Write the firmware quaternion into four consecutive floats.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `quaternions` must point to four
+/// writable `f32` values.
 pub unsafe fn imu_get_quaternions(quaternions: *mut f32) {
-    unsafe { slots::imu_get_quaternions()(quaternions) }
+    call_required!(imu_get_quaternions, quaternions);
 }
 
 /// Write firmware IMU calibration values for the requested yaw.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `calibration` must point to
+/// writable calibration storage expected by firmware.
 pub unsafe fn imu_get_calibration(yaw: f32, calibration: *mut f32) {
-    unsafe { slots::imu_get_calibration()(yaw, calibration) }
+    call_required!(imu_get_calibration, yaw, calibration);
 }
 
 /// Install or clear the firmware IMU read callback.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and any non-null `callback` must
+/// remain valid until cleared or replaced.
 pub unsafe fn imu_set_read_callback(callback: Option<ImuReadCallback>) {
-    unsafe { slots::imu_set_read_callback()(callback) }
+    call_required!(imu_set_read_callback, callback);
 }
 
 /// Initialize a firmware AHRS attitude state.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `attitude` must point to writable
+/// storage for one [`AttitudeInfo`].
 pub unsafe fn ahrs_init_attitude_info(attitude: *mut AttitudeInfo) {
-    unsafe { slots::ahrs_init_attitude_info()(attitude) }
+    call_required!(ahrs_init_attitude_info, attitude);
 }
 
 /// Set initial firmware AHRS orientation from acceleration and magnetic vectors.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `acceleration` and `magnetic` must
+/// point to three readable `f32` values each, and `attitude` must point to an
+/// initialized writable [`AttitudeInfo`].
 pub unsafe fn ahrs_update_initial_orientation(
     acceleration: *const f32,
     magnetic: *const f32,
     attitude: *mut AttitudeInfo,
 ) {
-    unsafe { slots::ahrs_update_initial_orientation()(acceleration, magnetic, attitude) }
+    call_required!(
+        ahrs_update_initial_orientation,
+        acceleration,
+        magnetic,
+        attitude
+    );
 }
 
 /// Apply one firmware Mahony AHRS update.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `gyro` and `acceleration` must point
+/// to three readable `f32` values each, and `attitude` must point to an
+/// initialized writable [`AttitudeInfo`].
 pub unsafe fn ahrs_update_mahony_imu(
     gyro: *const f32,
     acceleration: *const f32,
     dt: f32,
     attitude: *mut AttitudeInfo,
 ) {
-    unsafe { slots::ahrs_update_mahony_imu()(gyro, acceleration, dt, attitude) }
+    call_required!(ahrs_update_mahony_imu, gyro, acceleration, dt, attitude);
 }
 
 /// Apply one firmware Madgwick AHRS update.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, `gyro` and `acceleration` must point
+/// to three readable `f32` values each, and `attitude` must point to an
+/// initialized writable [`AttitudeInfo`].
 pub unsafe fn ahrs_update_madgwick_imu(
     gyro: *const f32,
     acceleration: *const f32,
     dt: f32,
     attitude: *mut AttitudeInfo,
 ) {
-    unsafe { slots::ahrs_update_madgwick_imu()(gyro, acceleration, dt, attitude) }
+    call_required!(ahrs_update_madgwick_imu, gyro, acceleration, dt, attitude);
 }
 
 /// Read firmware AHRS roll from an initialized attitude state.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `attitude` must point to an
+/// initialized readable [`AttitudeInfo`].
+#[must_use]
 pub unsafe fn ahrs_get_roll(attitude: *const AttitudeInfo) -> f32 {
-    unsafe { slots::ahrs_get_roll()(attitude) }
+    call_required!(ahrs_get_roll, attitude)
 }
 
 /// Read firmware AHRS pitch from an initialized attitude state.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `attitude` must point to an
+/// initialized readable [`AttitudeInfo`].
+#[must_use]
 pub unsafe fn ahrs_get_pitch(attitude: *const AttitudeInfo) -> f32 {
-    unsafe { slots::ahrs_get_pitch()(attitude) }
+    call_required!(ahrs_get_pitch, attitude)
 }
 
 /// Read firmware AHRS yaw from an initialized attitude state.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `attitude` must point to an
+/// initialized readable [`AttitudeInfo`].
+#[must_use]
 pub unsafe fn ahrs_get_yaw(attitude: *const AttitudeInfo) -> f32 {
-    unsafe { slots::ahrs_get_yaw()(attitude) }
+    call_required!(ahrs_get_yaw, attitude)
 }
 
 /// Call firmware `printf` with a format string that takes no variadic values.
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `format` must point to a valid
+/// NUL-terminated format string containing no format specifiers expecting
+/// variadic arguments.
+#[must_use]
 pub unsafe fn printf(format: *const c_char) -> Option<c_int> {
-    unsafe { slots::printf() }.map(|printf| unsafe { printf(format) })
+    call_optional!(printf, format)
 }
 
 macro_rules! assert_raw_callable_shims {

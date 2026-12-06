@@ -60,6 +60,7 @@ pub struct FocAudio {
 }
 
 /// Lease tracking an active static FOC audio sample table until stopped on drop.
+#[must_use = "dropping FocAudioSampleTable immediately stops and clears the firmware audio table"]
 pub struct FocAudioSampleTable {
     audio: FocAudio,
     _samples: &'static [f32],
@@ -80,6 +81,7 @@ impl FocAudio {
         let frequency = positive(frequency.frequency().as_hertz())?;
         let duration = positive(duration.duration().as_seconds())?;
         let voltage = nonnegative(voltage.voltage().as_volts())?;
+        // SAFETY: `frequency`, `duration`, and `voltage` are validated finite scalars.
         command_result(unsafe { crate::ffi::foc_beep(frequency, duration, voltage) })
     }
 
@@ -92,6 +94,7 @@ impl FocAudio {
     ) -> Result<(), FocAudioError> {
         let frequency = positive(frequency.frequency().as_hertz())?;
         let voltage = nonnegative(voltage.voltage().as_volts())?;
+        // SAFETY: `channel`, `frequency`, and `voltage` are validated scalars.
         command_result(unsafe {
             crate::ffi::foc_play_tone(c_int::from(channel.as_u8()), frequency, voltage)
         })
@@ -99,6 +102,7 @@ impl FocAudio {
 
     /// Stop active FOC audio output with an explicit reset policy.
     pub fn stop(&self, mode: FocAudioStopMode) -> Result<(), FocAudioError> {
+        // SAFETY: `foc_stop_audio` takes a boolean scalar with no pointer preconditions.
         unsafe { crate::ffi::foc_stop_audio(mode.resets()) }
             .then_some(())
             .ok_or(FocAudioError::Unavailable)
@@ -120,6 +124,8 @@ impl FocAudio {
         }
         let sample_rate = positive(sample_rate.sample_rate().as_hertz())?;
         let voltage = nonnegative(voltage.voltage().as_volts())?;
+        // SAFETY: `samples` is a non-empty `'static` slice of `length` `i8`
+        // values that stays valid while firmware plays it asynchronously.
         command_result(unsafe {
             crate::ffi::foc_play_audio_samples(samples.as_ptr(), length, sample_rate, voltage)
         })
@@ -138,6 +144,7 @@ impl FocAudio {
         if samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
             return Err(FocAudioError::InvalidParameter);
         }
+        // SAFETY: `foc_stop_audio_available` probes function-table slot presence with no pointers.
         if !unsafe { crate::ffi::foc_stop_audio_available() } {
             return Err(FocAudioError::Unavailable);
         }
@@ -147,6 +154,8 @@ impl FocAudio {
         {
             return Err(FocAudioError::Busy);
         }
+        // SAFETY: `samples` is a non-empty `'static` slice of `length` finite
+        // `f32` values, and `AUDIO_SAMPLE_TABLE_LEASE` serializes table ownership.
         match unsafe {
             crate::ffi::foc_set_audio_sample_table(
                 c_int::from(channel.as_u8()),
@@ -179,6 +188,8 @@ impl FocAudio {
     /// without separately knowing the table length.
     #[must_use]
     pub unsafe fn sample_table_ptr(&self, channel: AudioChannel) -> Option<NonNull<f32>> {
+        // SAFETY: `channel` is a validated audio channel index; the caller is
+        // responsible for not dereferencing the returned pointer after its lease ends.
         unsafe { crate::ffi::foc_get_audio_sample_table(c_int::from(channel.as_u8())) }
             .and_then(|pointer| NonNull::new(pointer.cast_mut()))
     }

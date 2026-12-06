@@ -375,6 +375,7 @@ impl FirmwareTest {
     /// This bypasses the public typed write boundary so dependent packages can
     /// characterize malformed firmware values.
     pub fn set_raw_float_setting(&self, setting: crate::FirmwareFloatSetting, value: f32) {
+        // SAFETY: `set_cfg_float` updates atomic fake firmware state using a scalar ID and float.
         let _ = unsafe { crate::test_ffi::set_cfg_float(setting.raw(), value) };
     }
 
@@ -1356,6 +1357,7 @@ mod tests {
         let accepting = FakeBindings::default();
         let rejecting = FakeBindings::rejecting();
 
+        // SAFETY: static C string literals and stub handler satisfy `FakeBindings::add_extension`.
         unsafe {
             assert!(accepting.add_extension(
                 c"ext-a".as_ptr(),
@@ -1377,6 +1379,7 @@ mod tests {
         let bindings = FakeAppDataBindings::with_ticks(999);
 
         assert_eq!(bindings.system_time_ticks(), 999);
+        // SAFETY: `handler` is a static C ABI fn and `[1_u8, 2]` is live for `send_app_data`.
         unsafe {
             assert!(bindings.set_app_data_handler(handler));
             bindings.send_app_data([1_u8, 2].as_ptr(), 2);
@@ -1404,6 +1407,7 @@ mod tests {
         }
 
         let bindings = FakeAppDataBindings::new();
+        // SAFETY: all three static C ABI stubs satisfy `FakeAppDataBindings`'s contract.
         unsafe {
             // Float Out Boy v1.2.1 registers these three callbacks at `src/main.c:2456`;
             // the VESC function-table slots are declared in
@@ -1420,6 +1424,7 @@ mod tests {
     fn fake_app_data_bindings_track_imu_read_callback_registration() {
         let bindings = FakeAppDataBindings::new();
 
+        // SAFETY: `stubs::imu_read_callback` is a static C ABI fn matching `ImuReadCallback`.
         unsafe {
             // Float Out Boy v1.2.1 registers `imu_ref_callback` at `src/main.c:2455`
             // and clears it during stop at `src/main.c:2401`.
@@ -1429,6 +1434,7 @@ mod tests {
             bindings.last_imu_read_callback.get(),
             stubs::imu_read_callback as *const () as usize
         );
+        // SAFETY: clears the callback registered on the fake bindings above.
         unsafe {
             bindings.clear_imu_read_callback();
         }
@@ -1439,6 +1445,7 @@ mod tests {
 
     #[test]
     fn stub_handlers_are_callable() {
+        // SAFETY: test stubs ignore null pointers with zero lengths.
         unsafe {
             stubs::extension_handler(core::ptr::null_mut(), 0);
             stubs::stop_handler(core::ptr::null_mut());

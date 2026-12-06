@@ -576,6 +576,7 @@ pub struct CanRemoteMotor<'a> {
 }
 
 /// Owns one CAN receiver registration and unregisters it on drop.
+#[must_use = "dropping CanReceiverGuard immediately unregisters the CAN receive callback"]
 pub struct CanReceiverGuard {
     extended: bool,
     #[cfg(target_arch = "arm")]
@@ -599,8 +600,10 @@ impl Drop for CanReceiverGuard {
 
         active.store(false, Ordering::Release);
         let cleared = if self.extended {
+            // SAFETY: passing `None` clears the firmware's extended-ID CAN receive callback slot.
             unsafe { crate::ffi::can_set_eid_callback(None) }
         } else {
+            // SAFETY: passing `None` clears the firmware's standard-ID CAN receive callback slot.
             unsafe { crate::ffi::can_set_sid_callback(None) }
         };
         if cleared.is_some() {
@@ -657,6 +660,8 @@ impl CanBus {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| CanError::ReceiverBusy)?;
         active.store(true, Ordering::Release);
+        // SAFETY: `callback` obeys VESC's CAN receiver C ABI and remains valid
+        // until the returned guard clears it on drop.
         if unsafe { crate::ffi::can_set_sid_callback(Some(callback)) }.is_none() {
             active.store(false, Ordering::Release);
             registered.store(false, Ordering::Release);
@@ -703,6 +708,8 @@ impl CanBus {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| CanError::ReceiverBusy)?;
         active.store(true, Ordering::Release);
+        // SAFETY: `callback` obeys VESC's CAN receiver C ABI and remains valid
+        // until the returned guard clears it on drop.
         if unsafe { crate::ffi::can_set_eid_callback(Some(callback)) }.is_none() {
             active.store(false, Ordering::Release);
             registered.store(false, Ordering::Release);
@@ -717,6 +724,7 @@ impl CanBus {
 
     /// Ping a remote controller and return its reported hardware family.
     pub fn ping(&self, controller: CanControllerId) -> Result<CanHardwareType, CanError> {
+        // SAFETY: `can_ping` takes a scalar controller ID and returns a value-copied result.
         let (ok, hardware) =
             unsafe { crate::ffi::can_ping(controller.as_u8()) }.ok_or(CanError::Unsupported)?;
         ok.then(|| CanHardwareType::from_raw(hardware.0))
@@ -728,6 +736,7 @@ impl CanBus {
         let len = CanPayloadLen::try_new(u8::try_from(payload.len()).unwrap_or(u8::MAX))
             .map_err(|_| CanError::PayloadTooLong)?
             .as_u8();
+        // SAFETY: `payload` points to `len` readable bytes (<= 8) for this call.
         (unsafe { crate::ffi::can_transmit_sid(u32::from(id.as_u16()), payload.as_ptr(), len) }
             .is_some())
         .then_some(())
@@ -739,6 +748,7 @@ impl CanBus {
         let len = CanPayloadLen::try_new(u8::try_from(payload.len()).unwrap_or(u8::MAX))
             .map_err(|_| CanError::PayloadTooLong)?
             .as_u8();
+        // SAFETY: `payload` points to `len` readable bytes (<= 8) for this call.
         (unsafe { crate::ffi::can_transmit_eid(id.as_u32(), payload.as_ptr(), len) }.is_some())
             .then_some(())
             .ok_or(CanError::Unsupported)
@@ -752,6 +762,7 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let amps = current.current().as_amps();
         ensure_finite(amps)?;
+        // SAFETY: `controller` and `amps` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current(controller.as_u8(), amps) }
             .ok_or(CanError::Unsupported)
     }
@@ -764,6 +775,7 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
         ensure_finite(ratio)?;
+        // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current_rel(controller.as_u8(), ratio) }
             .ok_or(CanError::Unsupported)
     }
@@ -772,6 +784,7 @@ impl CanBus {
     pub fn set_duty(&self, controller: CanControllerId, duty: DutyCycle) -> Result<(), CanError> {
         let ratio = duty.ratio().as_ratio();
         ensure_finite(ratio)?;
+        // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_duty(controller.as_u8(), ratio) }.ok_or(CanError::Unsupported)
     }
 
@@ -783,6 +796,7 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let erpm = rpm.rpm().as_revolutions_per_minute();
         ensure_finite(erpm)?;
+        // SAFETY: `controller` and `erpm` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_rpm(controller.as_u8(), erpm) }.ok_or(CanError::Unsupported)
     }
 
@@ -797,6 +811,7 @@ impl CanBus {
         let delay_seconds = delay.duration().as_seconds();
         ensure_finite(ratio)?;
         ensure_finite(delay_seconds)?;
+        // SAFETY: `controller`, `ratio`, and `delay_seconds` are validated scalars.
         unsafe {
             crate::ffi::can_set_current_rel_off_delay(controller.as_u8(), ratio, delay_seconds)
         }
@@ -811,6 +826,7 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let amps = current.current().as_amps();
         ensure_finite(amps)?;
+        // SAFETY: `controller` and `amps` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current_brake(controller.as_u8(), amps) }
             .ok_or(CanError::Unsupported)
     }
@@ -823,6 +839,7 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
         ensure_finite(ratio)?;
+        // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current_brake_rel(controller.as_u8(), ratio) }
             .ok_or(CanError::Unsupported)
     }
@@ -838,6 +855,7 @@ impl CanBus {
         let delay_seconds = delay.duration().as_seconds();
         ensure_finite(amps)?;
         ensure_finite(delay_seconds)?;
+        // SAFETY: `controller`, `amps`, and `delay_seconds` are validated scalars.
         unsafe { crate::ffi::can_set_current_off_delay(controller.as_u8(), amps, delay_seconds) }
             .ok_or(CanError::Unsupported)
     }
@@ -850,12 +868,14 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let degrees = position.angle().as_degrees();
         ensure_finite(degrees)?;
+        // SAFETY: `controller` and `degrees` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_pos(controller.as_u8(), degrees) }.ok_or(CanError::Unsupported)
     }
 
     /// Copy the primary status record for one remote controller.
     #[must_use]
     pub fn status(&self, controller: CanControllerId) -> Option<CanStatus> {
+        // SAFETY: `can_status_msg_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus {
             controller,
@@ -869,6 +889,7 @@ impl CanBus {
     /// Copy CAN status message 2 for one remote controller.
     #[must_use]
     pub fn status2(&self, controller: CanControllerId) -> Option<CanStatus2> {
+        // SAFETY: `can_status_msg_2_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_2_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus2 {
             controller,
@@ -881,6 +902,7 @@ impl CanBus {
     /// Copy CAN status message 3 for one remote controller.
     #[must_use]
     pub fn status3(&self, controller: CanControllerId) -> Option<CanStatus3> {
+        // SAFETY: `can_status_msg_3_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_3_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus3 {
             controller,
@@ -897,6 +919,7 @@ impl CanBus {
     /// Copy CAN status message 4 for one remote controller.
     #[must_use]
     pub fn status4(&self, controller: CanControllerId) -> Option<CanStatus4> {
+        // SAFETY: `can_status_msg_4_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_4_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus4 {
             controller,
@@ -915,6 +938,7 @@ impl CanBus {
     /// Copy CAN status message 5 for one remote controller.
     #[must_use]
     pub fn status5(&self, controller: CanControllerId) -> Option<CanStatus5> {
+        // SAFETY: `can_status_msg_5_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_5_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus5 {
             controller,
@@ -929,6 +953,7 @@ impl CanBus {
     /// Copy CAN status message 6 for one remote controller.
     #[must_use]
     pub fn status6(&self, controller: CanControllerId) -> Option<CanStatus6> {
+        // SAFETY: `can_status_msg_6_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_status_msg_6_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus6 {
             controller,
@@ -1084,6 +1109,8 @@ fn dispatch_receiver<H: CanReceiverHandler + 'static>(
         }
 
         core::ptr::NonNull::new(data).is_some_and(|data| {
+            // SAFETY: firmware invokes the CAN callback with `data` pointing to
+            // `len` readable bytes (<= 8) valid for the duration of this call.
             let payload =
                 unsafe { core::slice::from_raw_parts(data.as_ptr(), usize::from(length.as_u8())) };
             H::receive(id, payload)
@@ -1130,13 +1157,17 @@ mod tests {
         SID_RECEIVER_ACTIVE.store(true, Ordering::Release);
         EID_RECEIVER_ACTIVE.store(true, Ordering::Release);
         let mut standard = [1, 2, 3];
+        // SAFETY: `standard` points to 3 readable bytes valid for these test calls.
         assert!(unsafe {
             standard_receiver::<StandardHandler>(0x123, standard.as_mut_ptr(), standard.len() as u8)
         });
+        // SAFETY: `standard` is valid; out-of-range standard ID is rejected before slicing.
         assert!(!unsafe { standard_receiver::<StandardHandler>(0x800, standard.as_mut_ptr(), 3) });
+        // SAFETY: null non-empty payload is rejected without dereferencing.
         assert!(!unsafe { standard_receiver::<StandardHandler>(0x123, core::ptr::null_mut(), 1) });
 
         let mut extended = [4, 5];
+        // SAFETY: `extended` points to 2 readable bytes valid for this test call.
         assert!(unsafe {
             extended_receiver::<ExtendedHandler>(
                 0x12_3456,
@@ -1144,6 +1175,7 @@ mod tests {
                 extended.len() as u8,
             )
         });
+        // SAFETY: oversized CAN length `9` is rejected before dereferencing `extended`.
         assert!(!unsafe {
             extended_receiver::<ExtendedHandler>(0x12_3456, extended.as_mut_ptr(), 9)
         });
@@ -1155,6 +1187,7 @@ mod tests {
         assert_eq!(extended_id.as_u32(), 0x12_3456);
         assert!(extended_id.is_extended());
         SID_RECEIVER_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `standard` is valid and `standard_receiver` fails closed when inactive.
         assert!(!unsafe { standard_receiver::<StandardHandler>(0x123, standard.as_mut_ptr(), 3) });
         SID_RECEIVER_ACTIVE.store(false, Ordering::Release);
         EID_RECEIVER_ACTIVE.store(false, Ordering::Release);

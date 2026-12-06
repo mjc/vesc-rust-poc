@@ -445,6 +445,8 @@ pub(crate) unsafe fn firmware_runtime_untyped_data_recorder_claimed(
 
 #[cfg(target_arch = "arm")]
 pub(crate) unsafe fn reset_firmware_runtime_gpio_leases<T: 'static>(state: NonNull<T>) {
+    // SAFETY: the caller supplies the live package state allocated with a
+    // `FirmwareRuntime` backlink immediately before `T`.
     if let Some(leases) = unsafe { firmware_runtime_gpio_leases(state) } {
         leases.store(0, Ordering::Release);
     }
@@ -477,7 +479,9 @@ pub(crate) fn current_callback_flags() -> Option<&'static CallbackFlags> {
     // SAFETY: `package_start!` emits `__vescpkg_program_address` in every ARM
     // native package image.
     let prog_addr = unsafe { __vescpkg_program_address() };
-    let slot = call_vesc_ffi!(vesc_get_arg(prog_addr));
+    // SAFETY: `prog_addr` is this loaded package's base address; `vesc_get_arg`
+    // returns null or the loader's argument pointer slot for this package.
+    let slot = unsafe { crate::ffi::vesc_get_arg(prog_addr) };
     // SAFETY: a non-null slot is loader-owned storage for one pointer; reading
     // copies the pointer value without taking ownership of the slot.
     let arg = unsafe { NonNull::new(slot)?.as_ptr().read() };
@@ -1288,6 +1292,7 @@ impl<T: Send + 'static> PackageStateStore<T> {
             }
             &self.callbacks
         };
+        // SAFETY: `_borrow` holds the exclusive runtime borrow for `self.callbacks`.
         core::mem::take(unsafe { &mut *callbacks.get() })
     }
 
@@ -1621,8 +1626,10 @@ mod tests {
         let words = bytes.div_ceil(core::mem::size_of::<usize>());
         let mut backing = std::vec![0usize; words];
         let allocation = NonNull::new(backing.as_mut_ptr().cast()).expect("allocation");
+        // SAFETY: `backing` is sized by `firmware_runtime_allocation_size::<State>()`.
         let state = unsafe { firmware_runtime_state_pointer::<State>(allocation) };
         let runtime = allocation.cast::<FirmwareRuntime>();
+        // SAFETY: `runtime` points to aligned uninitialized storage inside `backing`.
         unsafe {
             runtime.as_ptr().write(FirmwareRuntime {
                 magic: RUNTIME_MAGIC,
@@ -1641,6 +1648,7 @@ mod tests {
             });
         }
 
+        // SAFETY: `state` has a valid `FirmwareRuntime` backlink written immediately above.
         assert!(unsafe { firmware_runtime_from_state(state.cast::<WrongState>()) }.is_none());
     }
 
@@ -1650,8 +1658,10 @@ mod tests {
         let words = bytes.div_ceil(core::mem::size_of::<usize>());
         let mut backing = std::vec![0usize; words];
         let allocation = NonNull::new(backing.as_mut_ptr().cast()).expect("allocation");
+        // SAFETY: `backing` is sized by `firmware_runtime_allocation_size::<State>()`.
         let state = unsafe { firmware_runtime_state_pointer::<State>(allocation) };
         let runtime = allocation.cast::<FirmwareRuntime>();
+        // SAFETY: `runtime` points to aligned uninitialized storage inside `backing`.
         unsafe {
             runtime.as_ptr().write(FirmwareRuntime {
                 magic: RUNTIME_MAGIC,
@@ -1669,11 +1679,13 @@ mod tests {
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
         }
+        // SAFETY: `runtime` was initialized immediately above and stays live for this test.
         let runtime = unsafe { runtime.as_ref() };
 
         finish_firmware_runtime(runtime);
 
         assert_eq!(runtime.phase.load(Ordering::Acquire), STOPPED);
+        // SAFETY: `state` has a valid `FirmwareRuntime` backlink inside `backing`.
         assert!(unsafe { firmware_runtime_from_state(state) }.is_some());
         assert!(
             PackageStateStore::<State>::running_firmware(ExpectedState::Exact(state)).is_none()
@@ -1686,8 +1698,10 @@ mod tests {
         let words = bytes.div_ceil(core::mem::size_of::<usize>());
         let mut backing = std::vec![0usize; words];
         let allocation = NonNull::new(backing.as_mut_ptr().cast()).expect("allocation");
+        // SAFETY: `backing` is sized by `firmware_runtime_allocation_size::<State>()`.
         let state = unsafe { firmware_runtime_state_pointer::<State>(allocation) };
         let runtime = allocation.cast::<FirmwareRuntime>();
+        // SAFETY: `runtime` points to aligned uninitialized storage inside `backing`.
         unsafe {
             runtime.as_ptr().write(FirmwareRuntime {
                 magic: RUNTIME_MAGIC,
@@ -1705,12 +1719,14 @@ mod tests {
                 callbacks: UnsafeCell::new(super::CallbackRegistrations::default()),
             });
         }
+        // SAFETY: `runtime` was initialized immediately above and outlives the joined thread.
         let runtime = unsafe { runtime.as_ref() };
         let state_address = state.as_ptr() as usize;
         let (resolved_tx, resolved_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
         let callback = std::thread::spawn(move || {
             let state = NonNull::new(state_address as *mut State).expect("state");
+            // SAFETY: `backing` stays live on the parent thread until `callback.join()`.
             let runtime = unsafe { firmware_runtime_from_state(state) }.expect("runtime");
             resolved_tx.send(()).expect("resolved");
             resume_rx.recv().expect("resume");
@@ -1732,6 +1748,7 @@ mod tests {
         let state = Box::leak(Box::new(State { value: 1 }));
 
         assert!(!slot.is_installed());
+        // SAFETY: test `state` is leaked and remains live for the slot lifetime.
         assert!(unsafe { slot.install(state) });
         assert_eq!(slot.with(|state| state.value), Some(1));
         assert_eq!(slot.with_mut(|state| state.value += 10), Some(()));
@@ -1747,7 +1764,9 @@ mod tests {
         let first = Box::leak(Box::new(State { value: 1 }));
         let second = Box::leak(Box::new(State { value: 2 }));
 
+        // SAFETY: `first` is leaked and remains live until `slot.clear()`.
         assert!(unsafe { slot.install(first) });
+        // SAFETY: `second` is leaked; duplicate install returns `false`.
         assert!(!unsafe { slot.install(second) });
         assert_eq!(slot.with(|state| state.value), Some(1));
 
@@ -1758,6 +1777,7 @@ mod tests {
     fn contended_state_access_waits_without_dropping_mutation() {
         let slot: &'static PackageStateStore<State> = Box::leak(Box::new(PackageStateStore::new()));
         let state = Box::leak(Box::new(State { value: 1 }));
+        // SAFETY: test `state` is leaked and remains live for the slot lifetime.
         assert!(unsafe { slot.install(state) });
         let (first_entered_tx, first_entered_rx) = std::sync::mpsc::channel();
         let (release_first_tx, release_first_rx) = std::sync::mpsc::channel();
@@ -1797,6 +1817,7 @@ mod tests {
     fn clear_waits_for_every_admitted_state_access() {
         let slot: &'static PackageStateStore<State> = Box::leak(Box::new(PackageStateStore::new()));
         let state = Box::leak(Box::new(State { value: 0 }));
+        // SAFETY: test `state` is leaked and remains live for the slot lifetime.
         assert!(unsafe { slot.install(state) });
         let admitted = slot.enter().unwrap();
         let (clear_done_tx, clear_done_rx) = std::sync::mpsc::channel();
@@ -1825,6 +1846,7 @@ mod tests {
         let slot: &'static PackageStateStore<State> = Box::leak(Box::new(PackageStateStore::new()));
         let state = Box::leak(Box::new(State { value: 0 }));
         let state_ptr = NonNull::from(&mut *state);
+        // SAFETY: test `state` is leaked and remains live for the slot lifetime.
         assert!(unsafe { slot.install(state) });
         let mut callback = PackageStateAccess::from_store(slot)
             .begin_callback()
@@ -1867,6 +1889,7 @@ mod tests {
         let slot: &'static PackageStateStore<State> = Box::leak(Box::new(PackageStateStore::new()));
         let state = Box::leak(Box::new(State { value: 0 }));
         let state_ptr = NonNull::from(&mut *state);
+        // SAFETY: `state` is leaked and outlives the `stop` thread.
         assert!(unsafe { slot.install_owned(state, state_ptr.cast()) });
         assert!(slot.begin_stop(state_ptr));
         let (stop_done_tx, stop_done_rx) = std::sync::mpsc::channel();
@@ -1893,13 +1916,16 @@ mod tests {
         let slot = PackageStateStore::new();
         let state = Box::leak(Box::new(State { value: 0 }));
         let state_ptr = NonNull::from(&mut *state);
+        // SAFETY: test `state` is leaked and remains live for the slot lifetime.
         assert!(unsafe { slot.install(state) });
         let mut first_token = 0_u8;
         let mut second_token = 0_u8;
+        // SAFETY: non-null synthetic thread handle token used only for test bookkeeping.
         let first = unsafe {
             crate::thread::ThreadHandle::from_firmware(core::ptr::from_mut(&mut first_token).cast())
         }
         .unwrap();
+        // SAFETY: non-null synthetic thread handle token used only for test bookkeeping.
         let second = unsafe {
             crate::thread::ThreadHandle::from_firmware(
                 core::ptr::from_mut(&mut second_token).cast(),
@@ -1922,12 +1948,14 @@ mod tests {
     #[test]
     fn firmware_state_source_requires_installed_pointer_identity() {
         let runtime = PackageStateStore::new();
+        // SAFETY: `fallback` returns null or a leaked `State` pointer in this test.
         let mut source = unsafe { PackageStateAccess::with_firmware_fallback(&runtime, fallback) };
         let runtime_state = Box::leak(Box::new(State { value: 11 }));
         let other_state = Box::leak(Box::new(State { value: 22 }));
 
         FALLBACK.store(other_state, Ordering::Release);
         assert_eq!(source.with(|state| state.value), None);
+        // SAFETY: `runtime_state` is leaked and remains live until `runtime.clear()`.
         assert!(unsafe { runtime.install(runtime_state) });
         assert_eq!(source.with(|state| state.value), None);
         FALLBACK.store(runtime_state, Ordering::Release);
@@ -1959,6 +1987,7 @@ mod tests {
         for _ in 0..2_000 {
             let mut state = State { value: 42 };
             let ptr = NonNull::from(&mut state);
+            // SAFETY: `state` stays live on the stack until `slot.clear()` drains readers.
             assert!(unsafe { slot.install_owned(&mut state, ptr.cast()) });
             assert!(slot.finish_start(ptr, true));
             slot.clear();
@@ -1974,6 +2003,7 @@ mod tests {
         let runtime = PackageStateStore::new();
         let state = Box::leak(Box::new(State { value: 0 }));
         let state_ptr = NonNull::from(&mut *state);
+        // SAFETY: `state` is leaked and remains live until `runtime.clear()`.
         assert!(unsafe { runtime.install(state) });
         assert!(runtime.record_app_data_callback(state_ptr));
         assert!(runtime.record_imu_callback(state_ptr));
@@ -2000,6 +2030,7 @@ mod tests {
         let foreign = Box::leak(Box::new(State { value: 0 }));
         let installed_id = NonNull::from(&mut *installed);
         let foreign_id = NonNull::from(&mut *foreign);
+        // SAFETY: `installed` is leaked and remains live until `runtime.clear()`.
         assert!(unsafe { runtime.install(installed) });
 
         assert!(!runtime.begin_stop(foreign_id));

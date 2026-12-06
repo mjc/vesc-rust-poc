@@ -76,6 +76,7 @@ impl NativeImage {
     }
 
     /// Rebase a raw pointer into the native image address space.
+    #[must_use]
     pub fn rebase_ptr<T>(self, ptr: *const T) -> *const T {
         core::ptr::with_exposed_provenance(self.rebase_addr(ptr.addr()))
     }

@@ -266,7 +266,7 @@ fn package_stop_releases_standard_can_receiver_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .can()
         .register_standard_receiver::<ReceiverHandler>()
         .expect("stop released standard CAN receiver");
@@ -289,7 +289,7 @@ fn package_stop_releases_extended_can_receiver_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .can()
         .register_extended_receiver::<ReceiverHandler>()
         .expect("stop released extended CAN receiver");

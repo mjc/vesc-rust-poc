@@ -11,11 +11,13 @@ macro_rules! latitude_type {
 
         impl $name {
             /// Wrap a generic latitude with GNSS-domain meaning.
+            #[must_use]
             pub const fn new(latitude: Latitude) -> Self {
                 Self(latitude)
             }
 
             /// Return the typed latitude without erasing it to a primitive.
+            #[must_use]
             pub const fn latitude(self) -> Latitude {
                 self.0
             }
@@ -32,11 +34,13 @@ macro_rules! longitude_type {
 
         impl $name {
             /// Wrap a generic longitude with GNSS-domain meaning.
+            #[must_use]
             pub const fn new(longitude: Longitude) -> Self {
                 Self(longitude)
             }
 
             /// Return the typed longitude without erasing it to a primitive.
+            #[must_use]
             pub const fn longitude(self) -> Longitude {
                 self.0
             }
@@ -53,11 +57,13 @@ macro_rules! altitude_type {
 
         impl $name {
             /// Wrap a generic height with GNSS-domain meaning.
+            #[must_use]
             pub const fn new(altitude: Height) -> Self {
                 Self(altitude)
             }
 
             /// Return the typed altitude without erasing it to a primitive.
+            #[must_use]
             pub const fn altitude(self) -> Height {
                 self.0
             }
@@ -74,11 +80,13 @@ macro_rules! speed_type {
 
         impl $name {
             /// Wrap a generic speed with GNSS-domain meaning.
+            #[must_use]
             pub const fn new(speed: Speed) -> Self {
                 Self(speed)
             }
 
             /// Return the typed speed without erasing it to a primitive.
+            #[must_use]
             pub const fn speed(self) -> Speed {
                 self.0
             }

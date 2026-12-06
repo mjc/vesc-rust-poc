@@ -56,6 +56,8 @@ impl AdvancedFoc {
         let erpm = speed.rpm().as_revolutions_per_minute();
         ensure_finite(amps)?;
         ensure_finite(erpm)?;
+        // SAFETY: `amps` and `erpm` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop current control.
         unsafe { crate::ffi::foc_set_openloop_current(amps, erpm) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)
@@ -77,6 +79,8 @@ impl AdvancedFoc {
         let degrees = phase.angle().as_degrees();
         ensure_finite(amps)?;
         ensure_finite(degrees)?;
+        // SAFETY: `amps` and `degrees` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop phase control.
         unsafe { crate::ffi::foc_set_openloop_phase(amps, degrees) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)
@@ -98,6 +102,8 @@ impl AdvancedFoc {
         let erpm = speed.rpm().as_revolutions_per_minute();
         ensure_finite(ratio)?;
         ensure_finite(erpm)?;
+        // SAFETY: `ratio` and `erpm` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop duty control.
         unsafe { crate::ffi::foc_set_openloop_duty(ratio, erpm) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)
@@ -119,6 +125,8 @@ impl AdvancedFoc {
         let degrees = phase.angle().as_degrees();
         ensure_finite(ratio)?;
         ensure_finite(degrees)?;
+        // SAFETY: `ratio` and `degrees` are finite scalars and the caller accepts
+        // the physical-safety contract of open-loop duty-phase control.
         unsafe { crate::ffi::foc_set_openloop_duty_phase(ratio, degrees) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)
@@ -136,6 +144,8 @@ impl AdvancedFoc {
     ) -> Result<(), AdvancedFocError> {
         let amps = current.as_amps();
         ensure_finite(amps)?;
+        // SAFETY: `amps` is a finite scalar and the caller accepts the
+        // physical-safety contract of field-weakening override.
         unsafe { crate::ffi::foc_set_fw_override(amps) }
             .then_some(())
             .ok_or(AdvancedFocError::Unavailable)

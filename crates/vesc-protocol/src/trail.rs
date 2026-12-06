@@ -516,6 +516,7 @@ impl TrailConfigV1 {
     /// Encode this configuration into `out` (must be at least `Self::BYTES` bytes).
     ///
     /// Returns `Some(Self::BYTES)` on success or `None` if `out` is too short.
+    #[must_use]
     pub fn encode_into(&self, out: &mut [u8]) -> Option<usize> {
         if out.len() < Self::BYTES {
             return None;
@@ -923,6 +924,7 @@ pub fn encode_set_trail_config_request(
 }
 
 /// Encode a `GetTrailConfig` response into `out` (`GET_RESPONSE_BYTES`), returning written bytes.
+#[must_use]
 pub fn encode_get_trail_config_response_into(
     config: &TrailConfigV1,
     out: &mut [u8],
@@ -963,6 +965,7 @@ pub fn decode_get_trail_config_response(
 }
 
 /// Encode a `SetTrailConfig` acknowledgement response into `out`, returning written bytes.
+#[must_use]
 pub fn encode_set_trail_config_response_into(
     status: TrailConfigAckStatus,
     config: &TrailConfigV1,

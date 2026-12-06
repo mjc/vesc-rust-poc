@@ -86,11 +86,15 @@ impl<'a> Iterator for TerminalArgs<'a> {
         if self.index >= self.length || self.argv.is_null() {
             return None;
         }
+        // SAFETY: `callback` constructs `TerminalArgs` from firmware's `argv`
+        // array of length `self.length`, and `self.index < self.length`.
         let pointer = unsafe { *self.argv.add(self.index) };
         self.index += 1;
         if pointer.is_null() {
             return None;
         }
+        // SAFETY: non-null `argv` entries supplied by firmware are NUL-terminated
+        // C strings valid for the duration of the terminal callback.
         Some(unsafe { CStr::from_ptr(pointer) })
     }
 }
@@ -102,6 +106,7 @@ pub struct Terminal {
 }
 
 /// Exclusive terminal callback registration.
+#[must_use = "dropping TerminalRegistration immediately unregisters the terminal command"]
 pub struct TerminalRegistration<H: TerminalHandler> {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
@@ -137,6 +142,8 @@ impl Terminal {
             return Err(TerminalError::Busy);
         }
         active.store(true, Ordering::Release);
+        // SAFETY: `command`, `help`, and `arg_names` are `'static` NUL-terminated
+        // C strings, and `resolved_callback::<H>()` is a relocated static C ABI trampoline.
         let registered = unsafe {
             crate::ffi::terminal_register_command_callback(
                 command.as_ptr(),
@@ -168,6 +175,8 @@ impl<H: TerminalHandler> Drop for TerminalRegistration<H> {
         active.store(false, Ordering::Release);
         // A failed unregister leaves the provider callback live, so fail closed
         // instead of allowing a later registration to replace it.
+        // SAFETY: `resolved_callback::<H>()` matches the function pointer
+        // previously registered with firmware.
         if unsafe { crate::ffi::terminal_unregister_callback(resolved_callback::<H>()) } {
             owned.store(false, Ordering::Release);
         }
@@ -232,8 +241,10 @@ mod tests {
     fn late_terminal_callback_after_drop_fails_closed() {
         CALLS.store(0, Ordering::Relaxed);
         TERMINAL_ACTIVE.store(true, Ordering::Release);
+        // SAFETY: `arg_count == 0` so `callback` never dereferences the null `argv`.
         unsafe { callback::<Handler>(0, core::ptr::null()) };
         TERMINAL_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `callback` fails closed when inactive and `arg_count == 0`.
         unsafe { callback::<Handler>(0, core::ptr::null()) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }

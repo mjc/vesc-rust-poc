@@ -70,7 +70,7 @@ fn package_stop_releases_terminal_state_before_next_registration() {
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
 
-    firmware
+    let _reacquired = firmware
         .terminal()
         .register::<Handler>(c"sdk", c"SDK command", c"arg")
         .expect("stop released terminal callback");

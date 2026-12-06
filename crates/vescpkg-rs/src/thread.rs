@@ -379,6 +379,8 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
     /// Build a thread context backed by the live VESC package ABI.
     #[cfg(all(not(test), target_arch = "arm"))]
     fn from_entry(state: NonNull<S>) -> Self {
+        // SAFETY: `state` is the live package state allocated with a
+        // `FirmwareRuntime` header immediately preceding `S`.
         let gpio_leases = unsafe { crate::runtime::firmware_runtime_gpio_leases(state) };
         Self { state, gpio_leases }
     }
@@ -668,6 +670,13 @@ impl ThreadWorkingAreaSize {
     ///
     /// Panics if `bytes` is smaller than 416 bytes or not a multiple of 8 bytes.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::panic,
+            reason = "compile-time validated constant constructor; runtime callers use try_from_bytes"
+        )
+    )]
     pub const fn new_const(bytes: usize) -> Self {
         match Self::try_from_bytes(bytes) {
             Ok(size) => size,
@@ -931,23 +940,33 @@ impl ThreadBindings for RealThreadBindings {
         name: *const c_char,
         arg: *mut c_void,
     ) -> *mut c_void {
-        call_vesc_ffi!(vesc_spawn(entry, stack_bytes, name, arg))
+        // SAFETY: the caller guarantees `entry`, `name`, and `arg` satisfy
+        // VESC's `spawn` C ABI contract for the spawned thread's lifetime.
+        unsafe { crate::ffi::vesc_spawn(entry, stack_bytes, name, arg) }
     }
 
     fn request_terminate(&self, thread: ThreadHandle) {
-        call_vesc_ffi!(vesc_request_terminate(thread.as_ptr()));
+        // SAFETY: `thread` is a live handle returned by `vesc_spawn` and owned
+        // by the caller's `FirmwareThread`.
+        unsafe { crate::ffi::vesc_request_terminate(thread.as_ptr()) };
     }
 
     fn should_terminate(&self) -> bool {
-        call_vesc_ffi!(vesc_should_terminate())
+        // SAFETY: `vesc_should_terminate` takes no pointers and queries the
+        // current firmware thread's termination flag.
+        unsafe { crate::ffi::vesc_should_terminate() }
     }
 
     fn sleep_us(&self, micros: u32) {
-        call_vesc_ffi!(vesc_sleep_us(micros));
+        // SAFETY: `vesc_sleep_us` takes a scalar microsecond duration with no
+        // pointer preconditions.
+        unsafe { crate::ffi::vesc_sleep_us(micros) };
     }
 
     fn set_priority(&self, priority: ThreadPriority) -> bool {
-        call_vesc_ffi!(vesc_thread_set_priority(priority.as_i8().into()))
+        // SAFETY: `vesc_thread_set_priority` takes a validated scalar priority
+        // with no pointer preconditions.
+        unsafe { crate::ffi::vesc_thread_set_priority(priority.as_i8().into()) }
     }
 }
 
@@ -1510,6 +1529,7 @@ mod tests {
         RUN_CALLS.store(0, Ordering::SeqCst);
         OBSERVED_STATE.store(0, Ordering::SeqCst);
 
+        // SAFETY: null `arg` causes `firmware_thread_entry` to return without dereferencing.
         unsafe { firmware_thread_entry::<RecordingThread>(core::ptr::null_mut()) };
 
         assert_eq!(RUN_CALLS.load(Ordering::SeqCst), 0);
@@ -1522,8 +1542,10 @@ mod tests {
         RUN_CALLS.store(0, Ordering::SeqCst);
         OBSERVED_STATE.store(0, Ordering::SeqCst);
         let state = Box::leak(Box::new(ThreadState(41)));
+        // SAFETY: `state` is leaked and remains live until `THREAD_STATE.clear()`.
         assert!(unsafe { THREAD_STATE.install(state) });
 
+        // SAFETY: `state` is the installed live `ThreadState` matching `RecordingThread`.
         unsafe {
             firmware_thread_entry::<RecordingThread>(core::ptr::from_mut(state).cast::<c_void>());
         }
@@ -1540,6 +1562,7 @@ mod tests {
         RUN_CALLS.store(0, Ordering::SeqCst);
         OBSERVED_STATE.store(0, Ordering::SeqCst);
 
+        // SAFETY: `stateless_firmware_thread_entry` ignores its raw argument pointer.
         unsafe {
             stateless_firmware_thread_entry::<RecordingStatelessThread>(core::ptr::null_mut());
         };
@@ -1554,6 +1577,7 @@ mod tests {
         RUN_CALLS.store(0, Ordering::SeqCst);
         OBSERVED_STATE.store(0, Ordering::SeqCst);
 
+        // SAFETY: `stateless_firmware_thread_entry` never dereferences its raw argument.
         unsafe {
             stateless_firmware_thread_entry::<RecordingStatelessThread>(
                 core::ptr::without_provenance_mut::<c_void>(0x1234),
@@ -1629,10 +1653,10 @@ mod tests {
         assert_eq!(bindings.spawn_entries.get(), entries);
         assert_eq!(bindings.spawn_stacks.get(), [1_536, 1_024, 768]);
         assert_eq!(
-            bindings
-                .spawn_names
-                .get()
-                .map(|name| unsafe { CStr::from_ptr(name) }),
+            bindings.spawn_names.get().map(|name| {
+                // SAFETY: `spawn_names` records the static NUL-terminated `ThreadName` pointers.
+                unsafe { CStr::from_ptr(name) }
+            }),
             [
                 first_name.as_cstr(),
                 second_name.as_cstr(),

@@ -56,6 +56,7 @@ pub trait PwmCallbackHandler {
 }
 
 /// Exclusive ownership of the installed PWM callback.
+#[must_use = "dropping PwmCallbackLease immediately unregisters the PWM callback"]
 pub struct PwmCallbackLease {
     lease: RegisteredLease,
 }
@@ -90,6 +91,7 @@ impl Drop for PwmCallbackLease {
 }
 
 /// Exclusive ownership of a typed PWM callback.
+#[must_use = "dropping TypedPwmCallbackLease immediately unregisters the PWM callback"]
 pub struct TypedPwmCallbackLease<H: PwmCallbackHandler> {
     lease: RegisteredLease,
     _handler: PhantomData<fn() -> H>,
@@ -119,6 +121,7 @@ fn release_pwm_callback(lease: &RegisteredLease) {
 
     active.store(false, Ordering::Release);
     // Retain ownership if the callback cannot be cleared from firmware.
+    // SAFETY: passing `None` clears the firmware's PWM callback slot.
     if unsafe { crate::ffi::mc_set_pwm_callback(None) } {
         registered.store(false, Ordering::Release);
     }
@@ -139,6 +142,8 @@ fn register_impl(callback: PwmCallback) -> Result<RegisteredLease, PwmCallbackEr
         return Err(PwmCallbackError::AlreadyRegistered);
     }
     active.store(true, Ordering::Release);
+    // SAFETY: `callback` obeys VESC's PWM callback C ABI and remains valid until
+    // the returned lease clears it on drop.
     if unsafe { crate::ffi::mc_set_pwm_callback(Some(callback)) } {
         return Ok(RegisteredLease {
             #[cfg(target_arch = "arm")]
@@ -175,8 +180,10 @@ mod tests {
     fn typed_pwm_callback_fails_closed_after_drop() {
         CALLS.store(0, Ordering::Relaxed);
         PWM_CALLBACK_ACTIVE.store(true, Ordering::Release);
+        // SAFETY: `typed_callback::<Handler>` is a static C ABI trampoline with no pointer args.
         unsafe { typed_callback::<Handler>() };
         PWM_CALLBACK_ACTIVE.store(false, Ordering::Release);
+        // SAFETY: `typed_callback::<Handler>` fails closed when inactive.
         unsafe { typed_callback::<Handler>() };
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }

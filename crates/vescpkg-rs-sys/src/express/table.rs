@@ -5,7 +5,7 @@ use super::types::{EXPRESS_C_IF_VERSION, EXPRESS_IF_SLOT_COUNT, ExpressAddress, 
 /// Whether a pinned Express slot is a scalar word or a nullable function slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpressSlotKind {
-    /// Interface version or LispBM symbol constant stored inline.
+    /// Interface version or `LispBM` symbol constant stored inline.
     Scalar,
     /// Function pointer represented as a target word and allowed to be null on
     /// older firmware.
@@ -191,11 +191,20 @@ impl ExpressSlot {
     ];
 
     /// Return the ABI index of this named slot.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::as_conversions,
+            reason = "ExpressSlot is repr(usize) with explicit ABI discriminants"
+        )
+    )]
     pub const fn index(self) -> usize {
         self as usize
     }
 
     /// Return the originating C declaration name for this slot.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::IfVersion => "if_version",
@@ -282,6 +291,7 @@ impl ExpressSlot {
     }
 
     /// Return the pinned ABI kind for this slot.
+    #[must_use]
     pub const fn kind(self) -> ExpressSlotKind {
         match self {
             Self::IfVersion
@@ -295,17 +305,21 @@ impl ExpressSlot {
     }
 
     /// Return whether this slot contains a nullable function pointer.
+    #[must_use]
     pub const fn is_callable(self) -> bool {
         matches!(self.kind(), ExpressSlotKind::Function)
     }
 }
 
 /// Return the pinned kind of an Express slot, if it is in the v1 table.
+#[must_use]
 pub const fn express_slot_kind(index: usize) -> Option<ExpressSlotKind> {
-    if index < EXPRESS_IF_SLOT_COUNT {
-        Some(ExpressSlot::ALL[index].kind())
-    } else {
-        None
+    if index >= EXPRESS_IF_SLOT_COUNT {
+        return None;
+    }
+    match index {
+        0 | 38 | 39 | 40 | 41 | 42 => Some(ExpressSlotKind::Scalar),
+        _ => Some(ExpressSlotKind::Function),
     }
 }
 
@@ -320,46 +334,61 @@ impl<'a> ExpressTable<'a> {
     ///
     /// A shorter table is valid for an older Express firmware: appended
     /// function slots are absent rather than shifted or reinterpreted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressTableError::Empty`] if `words` is empty, or
+    /// [`ExpressTableError::VersionMismatch`] if slot 0 does not match
+    /// [`EXPRESS_C_IF_VERSION`].
     pub const fn load(words: &'a [u32]) -> Result<Self, ExpressTableError> {
-        if words.is_empty() {
+        let Some(&version) = words.first() else {
             return Err(ExpressTableError::Empty);
-        }
-        if words[0] != EXPRESS_C_IF_VERSION {
+        };
+        if version != EXPRESS_C_IF_VERSION {
             return Err(ExpressTableError::VersionMismatch {
                 expected: EXPRESS_C_IF_VERSION,
-                found: words[0],
+                found: version,
             });
         }
         Ok(Self { words })
     }
 
     /// Return the validated interface version.
+    #[must_use]
     pub const fn version(self) -> u32 {
-        self.words[0]
+        match self.words.first() {
+            Some(&version) => version,
+            None => 0,
+        }
     }
 
     /// Return the number of words exposed by this firmware table.
+    #[must_use]
     pub const fn len(self) -> usize {
         self.words.len()
     }
 
     /// Return whether the firmware exposed no table words.
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.words.is_empty()
     }
 
     /// Return a raw word when the firmware exposes that appended slot.
+    #[must_use]
     pub fn word(self, index: usize) -> Option<ExpressWord> {
         self.words.get(index).map(|word| ExpressWord::new(*word))
     }
 
     /// Return a raw word from a named Express slot.
+    #[must_use]
     pub fn word_at(self, slot: ExpressSlot) -> Option<ExpressWord> {
         self.word(slot.index())
     }
 
     /// Return a non-null function address without converting it to a host
     /// pointer or making a call through an unverified ABI.
+    #[must_use]
     pub fn function_address(self, index: usize) -> Option<ExpressAddress> {
         if !matches!(express_slot_kind(index), Some(ExpressSlotKind::Function)) {
             return None;
@@ -372,11 +401,13 @@ impl<'a> ExpressTable<'a> {
 
     /// Return a named Express function slot when firmware exposes it and it is
     /// non-null.
+    #[must_use]
     pub fn function_address_at(self, slot: ExpressSlot) -> Option<ExpressAddress> {
         self.function_address(slot.index())
     }
 
     /// Return whether all slots in the pinned v1 table are present.
+    #[must_use]
     pub const fn is_complete(self) -> bool {
         self.words.len() >= EXPRESS_IF_SLOT_COUNT
     }

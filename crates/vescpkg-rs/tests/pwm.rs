@@ -30,7 +30,8 @@ fn typed_pwm_registration_is_exclusive_and_released_on_drop() {
     let first = PwmCallbackLease::register_typed::<Handler>().expect("typed PWM callback");
     assert!(PwmCallbackLease::register_typed::<Handler>().is_err());
     drop(first);
-    PwmCallbackLease::register_typed::<Handler>().expect("released typed PWM callback");
+    let _second =
+        PwmCallbackLease::register_typed::<Handler>().expect("released typed PWM callback");
 }
 
 #[test]
@@ -46,5 +47,6 @@ fn package_stop_releases_typed_pwm_state_before_next_registration() {
         .expect("package state");
     assert!(start.finish_start(true));
     assert!(vescpkg_rs::test_support::stop_package(&mut info));
-    PwmCallbackLease::register_typed::<Handler>().expect("stop released typed PWM callback");
+    let _reacquired =
+        PwmCallbackLease::register_typed::<Handler>().expect("stop released typed PWM callback");
 }

@@ -89,9 +89,11 @@ pub trait FixedRecordStorage {
     }
 
     /// Copy a complete checked range into storage.
+    #[must_use]
     fn write(&mut self, offset: usize, bytes: &[u8]) -> bool;
 
     /// Copy a complete checked range out of storage.
+    #[must_use]
     fn read(&self, offset: usize, bytes: &mut [u8]) -> bool;
 }
 
@@ -210,6 +212,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
     }
 
     /// Copy one oldest-first logical record directly into caller-owned storage.
+    #[must_use]
     pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
         let capacity = self.capacity();
         let Some(offset) = self
@@ -353,6 +356,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     }
 
     /// Copy one oldest-first logical record directly into caller-owned storage.
+    #[must_use]
     pub fn read_into(&self, index: usize, dst: &mut [u8; RECORD_SIZE]) -> bool {
         self.records.read_into(index, dst)
     }
@@ -521,6 +525,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     }
 
     /// Apply one standard recorder request and return the package-specific reply action.
+    #[must_use]
     pub fn handle_request(&mut self, payload: &[u8]) -> DataRecorderReply {
         let control = matches!(payload, [1, _, ..]);
         if !self.has_capability() && !control {
@@ -852,6 +857,7 @@ impl FirmwareDataRecorderBuffer {
     }
 
     /// Copy bytes into the reserved region when the complete range is valid.
+    #[must_use]
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -872,6 +878,7 @@ impl FirmwareDataRecorderBuffer {
     }
 
     /// Copy bytes from the reserved region when the complete range is valid.
+    #[must_use]
     pub fn read(&self, offset: usize, bytes: &mut [u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
             return false;
@@ -972,6 +979,7 @@ mod tests {
                 .expect("test descriptor");
 
         assert!(
+            // SAFETY: null pointer is explicitly rejected before dereferencing.
             unsafe {
                 FirmwareDataRecorderBuffer::from_descriptor_and_address(
                     descriptor,
@@ -982,6 +990,7 @@ mod tests {
             .is_none()
         );
 
+        // SAFETY: `storage` is an exclusively owned 16-byte buffer matching `descriptor`.
         let first = unsafe {
             FirmwareDataRecorderBuffer::from_descriptor_and_address(
                 descriptor,
@@ -991,6 +1000,7 @@ mod tests {
         }
         .expect("first recorder claim");
         assert!(
+            // SAFETY: `TEST_CLAIM` is already held by `first`, so this returns `None` without aliasing.
             unsafe {
                 FirmwareDataRecorderBuffer::from_descriptor_and_address(
                     descriptor,
@@ -1002,6 +1012,7 @@ mod tests {
         );
 
         drop(first);
+        // SAFETY: `first` was dropped, releasing `TEST_CLAIM`, and `storage` remains live.
         let second = unsafe {
             FirmwareDataRecorderBuffer::from_descriptor_and_address(
                 descriptor,

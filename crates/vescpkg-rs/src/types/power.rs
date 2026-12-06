@@ -11,11 +11,13 @@ macro_rules! power_type {
 
         impl $name {
             /// Wrap a generic power value with VESC-domain meaning.
+            #[must_use]
             pub const fn new(power: Power) -> Self {
                 Self(power)
             }
 
             /// Return the typed power without erasing it to a primitive.
+            #[must_use]
             pub const fn power(self) -> Power {
                 self.0
             }

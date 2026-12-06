@@ -55,7 +55,7 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
     /// Return the bytes currently buffered, excluding the C terminator.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        self.bytes.get(..self.len).unwrap_or(&self.bytes)
     }
 
     /// Return whether input exceeded the fixed message capacity.
@@ -72,15 +72,17 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
                 self.interior_nul = true;
                 continue;
             }
-            if self.len < limit {
-                self.bytes[self.len] = byte;
+            if self.len < limit
+                && let Some(slot) = self.bytes.get_mut(self.len)
+            {
+                *slot = byte;
                 self.len += 1;
             } else {
                 self.truncated = true;
             }
         }
-        if CAPACITY != 0 {
-            self.bytes[self.len.min(CAPACITY - 1)] = 0;
+        if let Some(terminator) = self.bytes.get_mut(self.len.min(limit)) {
+            *terminator = 0;
         }
     }
 
@@ -92,7 +94,9 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
             b'0' + value % 10,
         ];
         let first = usize::from(value < 100) + usize::from(value < 10);
-        self.write_bytes(&digits[first..]);
+        if let Some(slice) = digits.get(first..) {
+            self.write_bytes(slice);
+        }
     }
 
     /// Append one unsigned 32-bit integer as allocation-free base-10 ASCII.
@@ -100,14 +104,18 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
         let mut buf = [0_u8; 10];
         let mut pos = buf.len();
         loop {
-            pos -= 1;
-            buf[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+            pos = pos.saturating_sub(1);
+            if let Some(slot) = buf.get_mut(pos) {
+                *slot = b'0' + u8::try_from(value % 10).unwrap_or(0);
+            }
             value /= 10;
             if value == 0 {
                 break;
             }
         }
-        self.write_bytes(&buf[pos..]);
+        if let Some(slice) = buf.get(pos..) {
+            self.write_bytes(slice);
+        }
     }
 
     /// Append one signed 32-bit integer as allocation-free base-10 ASCII.

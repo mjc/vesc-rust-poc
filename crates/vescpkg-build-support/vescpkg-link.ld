@@ -73,3 +73,6 @@ SECTIONS
         *(.note*)
     }
 }
+
+PROVIDE(__vescpkg_allow_got = 0);
+ASSERT(__vescpkg_allow_got != 0 || SIZEOF(.got) == 0, "VESC packages must not emit a .got");

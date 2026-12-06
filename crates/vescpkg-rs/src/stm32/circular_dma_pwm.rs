@@ -262,6 +262,8 @@ impl Stm32F4CircularDmaPwm {
         timer_period: u32,
         words: &mut [u16],
     ) -> bool {
+        // SAFETY: the caller guarantees `self.0.gpio` and `self.0.gpio_pin`
+        // refer to an exclusively owned live STM32F4 GPIO pad.
         let Some(pad) = (unsafe { self.pad() }) else {
             return false;
         };

@@ -6,17 +6,6 @@
 //! loader. Typed callable wrappers can build on this boundary without mixing
 //! slot order or target pointers with STM32.
 
-#![expect(
-    clippy::pedantic,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::borrow_as_ptr,
-    clippy::cast_possible_truncation,
-    clippy::indexing_slicing,
-    clippy::undocumented_unsafe_blocks,
-    reason = "Express ABI glue mirrors the pinned native C surface"
-)]
-
 mod container;
 mod flat;
 mod functions;
@@ -233,7 +222,7 @@ mod tests {
             arg: core::ptr::null_mut(),
             base_addr: 0x1000,
         };
-        assert!(!unsafe { init(&mut missing_stop) });
+        assert!(!unsafe { init(&raw mut missing_stop) });
         assert!(missing_stop.stop_fun.is_none());
 
         let mut info = ExpressLibInfo {
@@ -241,7 +230,7 @@ mod tests {
             arg: core::ptr::null_mut(),
             base_addr: 0x2000,
         };
-        assert!(unsafe { init(&mut info) });
+        assert!(unsafe { init(&raw mut info) });
         assert!(info.stop_fun.is_some());
     }
 
@@ -313,6 +302,13 @@ mod tests {
             })
         );
         let runtime = unsafe { ExpressRuntime::from_interface(interface) };
+        assert_runtime_and_lisp_slots_report_unavailable(interface, runtime);
+    }
+
+    fn assert_runtime_and_lisp_slots_report_unavailable(
+        interface: ExpressInterface<'_>,
+        runtime: ExpressRuntime<'_>,
+    ) {
         assert_eq!(
             runtime.system_time(),
             Err(ExpressCallError {
@@ -363,6 +359,10 @@ mod tests {
                 slot: ExpressSlot::GetArg
             })
         );
+        assert_lisp_slots_report_unavailable(interface);
+    }
+
+    fn assert_lisp_slots_report_unavailable(interface: ExpressInterface<'_>) {
         let lisp = unsafe { ExpressLisp::from_interface(interface) };
         assert_eq!(
             lisp.enc_i(1),

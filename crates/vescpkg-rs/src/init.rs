@@ -27,6 +27,7 @@ fn align_state_pointer<T>(
         .as_ptr()
         .map_addr(|address| (address + align - 1) & !(align - 1))
         .cast::<T>();
+    // SAFETY: `allocation` is non-null and rounding up to `align` stays non-null.
     unsafe { core::ptr::NonNull::new_unchecked(aligned) }
 }
 
@@ -64,6 +65,8 @@ unsafe fn quiesce_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
     crate::runtime::release_callback_registrations();
     crate::gpio::reset_leases();
     #[cfg(target_arch = "arm")]
+    // SAFETY: the caller supplies the live package state pointer allocated with
+    // a `FirmwareRuntime` header immediately preceding `T`.
     unsafe {
         crate::runtime::reset_firmware_runtime_gpio_leases(state);
         crate::runtime::disable_firmware_runtime_callback_dispatch(state);
@@ -491,7 +494,9 @@ impl<'info> PackageStart<'info> {
             let (mut state_ptr, allocation) = {
                 let bytes =
                     state_allocation_size::<T>().ok_or(PackageStartError::AllocationFailed)?;
-                let allocation = core::ptr::NonNull::new(call_vesc_ffi!(vesc_malloc(bytes)))
+                // SAFETY: `VESC_IF` is live during package startup; `vesc_malloc`
+                // returns null or an owned block of `bytes` bytes.
+                let allocation = core::ptr::NonNull::new(unsafe { crate::ffi::vesc_malloc(bytes) })
                     .ok_or(PackageStartError::AllocationFailed)?;
                 let state = align_state_pointer::<T>(allocation);
                 // SAFETY: the aligned allocation has space for one uninitialized `T`.
@@ -528,7 +533,9 @@ impl<'info> PackageStart<'info> {
                 {
                     // SAFETY: installation failed before publishing the initialized state.
                     unsafe { state_ptr.drop_in_place() };
-                    call_vesc_ffi!(vesc_free(allocation.as_ptr()));
+                    // SAFETY: `allocation` was returned by `vesc_malloc` above
+                    // and was not published to any firmware callback.
+                    unsafe { crate::ffi::vesc_free(allocation.as_ptr()) };
                 }
                 return Err(PackageStartError::StateAlreadyInstalled);
             }
@@ -574,6 +581,7 @@ impl<'info> PackageStart<'info> {
             let arg = info.arg;
             if let Some(stop) = info.stop_fun.take() {
                 // SAFETY: the loader stored this stop function together with its `ARG`.
+                // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
                 unsafe { stop(arg) };
             }
         }
@@ -706,7 +714,12 @@ impl<'info> PackageStart<'info> {
         let xml =
             unsafe { core::mem::transmute::<usize, ffi::CustomConfigXml>(image.resolve_addr(xml)) };
         let callbacks = (get, set, xml);
-        bindings.register_custom_config_callbacks(callbacks.0, callbacks.1, callbacks.2);
+        // SAFETY: `VESC_IF` is live during package startup, and all three
+        // callbacks are resolved package-local C ABI functions kept live until
+        // package stop clears them.
+        unsafe {
+            bindings.register_custom_config_callbacks(callbacks.0, callbacks.1, callbacks.2);
+        }
         if recorder.record_custom_config() {
             Ok(())
         } else {
@@ -805,7 +818,10 @@ impl<'info> PackageStart<'info> {
         let address = image.resolve_addr(T::image_address());
         // SAFETY: the callback trait supplies an address with the IMU callback C ABI.
         let callback = unsafe { core::mem::transmute::<usize, ffi::ImuReadCallback>(address) };
-        bindings.set_imu_read_callback_handler(callback);
+        // SAFETY: `VESC_IF` is live during package startup, and `callback` is
+        // a resolved package-local C ABI function kept live until package stop
+        // clears it.
+        unsafe { bindings.set_imu_read_callback_handler(callback) };
         if recorder.record_imu() {
             Ok(())
         } else {
@@ -1109,6 +1125,8 @@ macro_rules! package_start {
         #[inline(never)]
         #[cfg_attr(not(test), unsafe(no_mangle))]
         extern "C" fn package_lib_init(info: *mut $crate::__macro_support::LoaderInfo) -> bool {
+            // SAFETY: firmware invokes `init` with null or an exclusively
+            // borrowed `LoaderInfo` valid for the package startup call.
             let mut start = unsafe { $crate::__macro_support::__package_start_from_raw(info) };
             let invoke = $invoke;
             let started = invoke(&mut start);
@@ -1346,6 +1364,7 @@ mod tests {
         }
     }
 
+    // SAFETY: `stubs::imu_read_callback` has the exact VESC IMU callback C ABI.
     unsafe impl crate::__macro_support::PackageImuReadCallback for TestPackageImuRead {
         fn image_address() -> usize {
             crate::test_support::stubs::imu_read_callback as *const () as usize
@@ -1362,6 +1381,7 @@ mod tests {
         }
     }
 
+    // SAFETY: `stubs::imu_read_callback` has the exact VESC IMU callback C ABI.
     unsafe impl crate::__macro_support::PackageImuReadCallback for WrongPackageImuRead {
         fn image_address() -> usize {
             crate::test_support::stubs::imu_read_callback as *const () as usize
@@ -1393,6 +1413,7 @@ mod tests {
         assert_eq!(init_for_tests(&raw mut info), Ok(()));
 
         let stop_fun = info.stop_fun.expect("stop hook");
+        // SAFETY: `stop_fun` and `info.arg` were installed by `init_for_tests`.
         unsafe {
             stop_fun(info.arg);
         }
@@ -1446,7 +1467,9 @@ mod tests {
             .expect("owned state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
 
         assert_eq!(OWNED_STATE_STOPS.load(Ordering::Relaxed), 1);
@@ -1497,6 +1520,7 @@ mod tests {
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
 
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
 
         assert_eq!(RETAINED_STATE_DROPS.load(Ordering::Relaxed), 0);
@@ -1523,6 +1547,7 @@ mod tests {
             RETAINED_STATE.with_expected(crate::runtime::ExpectedState::Any, |_| ()),
             Some(())
         );
+        // SAFETY: `replacement_stop` and `replacement_arg` were installed immediately above.
         unsafe { replacement_stop(replacement_arg) };
         assert_eq!(
             RETAINED_STATE.with_expected(crate::runtime::ExpectedState::Any, |_| ()),
@@ -1553,6 +1578,7 @@ mod tests {
         let stop = start.raw_info_mut().unwrap().stop_fun.unwrap();
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -1620,6 +1646,7 @@ mod tests {
             .expect("first stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
 
         info.stop_fun = None;
@@ -1666,6 +1693,7 @@ mod tests {
             assert!(start.finish_start(true));
             stop
         };
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -1756,6 +1784,7 @@ mod tests {
             }
         }
 
+        // SAFETY: `handler` has the exact VESC app-data C ABI.
         unsafe impl crate::__macro_support::PackageAppDataCallback for Callback {
             fn image_address() -> usize {
                 handler as *const () as usize
@@ -1820,6 +1849,7 @@ mod tests {
             .expect("second config state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -1848,6 +1878,7 @@ mod tests {
             }
         }
 
+        // SAFETY: `handler` has the exact VESC app-data C ABI.
         unsafe impl crate::__macro_support::PackageAppDataCallback for Callback {
             fn image_address() -> usize {
                 handler as *const () as usize
@@ -1882,6 +1913,7 @@ mod tests {
             .expect("app-data state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
 
         let mut reloaded_info = ffi::LibInfo {
@@ -1901,6 +1933,7 @@ mod tests {
             .expect("reloaded app-data stop hook");
         let arg = reloaded.raw_info_mut().unwrap().arg;
         assert!(reloaded.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -1927,6 +1960,7 @@ mod tests {
             }
         }
 
+        // SAFETY: synthetic address used only with `FakeAppDataBindings`, never invoked.
         unsafe impl crate::__macro_support::PackageAppDataCallback for Callback {
             fn image_address() -> usize {
                 0x200
@@ -1958,6 +1992,7 @@ mod tests {
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(!start.finish_start(true));
         STATE.finish_stop(state_ptr);
+        // SAFETY: `arg` was boxed by `install_runtime_state` and detached by `finish_stop`.
         drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(arg.cast::<State>()) });
         let _ = stop;
     }
@@ -2034,6 +2069,7 @@ mod tests {
             .expect("custom-config state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -2132,6 +2168,7 @@ mod tests {
             .expect("IMU state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -2152,6 +2189,7 @@ mod tests {
             }
         }
 
+        // SAFETY: `handler` has the exact VESC app-data C ABI.
         unsafe impl crate::__macro_support::PackageAppDataCallback for WrongAppDataCallback {
             fn image_address() -> usize {
                 handler as *const () as usize
@@ -2183,12 +2221,14 @@ mod tests {
             .expect("registration state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
     #[test]
     fn package_start_rejects_imu_callback_without_loader_metadata() {
         let bindings = FakeAppDataBindings::new();
+        // SAFETY: `PackageStart::from_raw` explicitly accepts null loader metadata.
         let mut start = unsafe { super::PackageStart::from_raw(core::ptr::null_mut()) };
 
         assert_eq!(
@@ -2353,6 +2393,7 @@ mod tests {
             .expect("extension state stop hook");
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 
@@ -2468,6 +2509,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bindings = FakeAppDataBindings::new();
+        // SAFETY: `PackageStart::from_raw` explicitly accepts null loader metadata.
         let mut unretained = unsafe { super::PackageStart::from_raw(core::ptr::null_mut()) };
         assert_eq!(
             unretained.register_app_data_with_bindings::<AppDataA, _>(&bindings),
@@ -2509,6 +2551,7 @@ mod tests {
         let stop = start.raw_info_mut().unwrap().stop_fun.unwrap();
         let arg = start.raw_info_mut().unwrap().arg;
         assert!(start.finish_start(true));
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
         unsafe { stop(arg) };
     }
 

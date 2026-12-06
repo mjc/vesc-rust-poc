@@ -83,6 +83,7 @@ macro_rules! nonzero_u32_token {
             }
 
             /// Encode the token for the firmware boundary.
+            #[must_use]
             pub const fn as_u32(self) -> u32 {
                 self.0
             }
@@ -96,6 +97,7 @@ macro_rules! nonzero_u32_token {
 
         impl $error {
             /// Return the rejected value.
+            #[must_use]
             pub const fn value(self) -> u32 {
                 self.value
             }

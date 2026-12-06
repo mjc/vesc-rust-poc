@@ -414,21 +414,23 @@ fn generated_raw_slots(slots: &[SlotDeclaration]) -> String {
             slot.c_name
         )
         .expect("write generated raw resolver docs");
-        rust.push_str("///\n/// # Safety\n/// The returned pointer must be called only with the exact ABI contract in the manifest.\n");
+        rust.push_str("///\n/// # Safety\n/// The firmware `VESC_IF` table must be valid, and the returned pointer must be called only with the exact ABI contract in the manifest.\n");
         writeln!(
             rust,
-            "#[inline(always)]\npub unsafe fn resolve_{}() -> {} {{",
+            "#[must_use]\n#[expect(clippy::inline_always, reason = \"slot resolvers lower directly to a single VESC_IF table load\")]\n#[inline(always)]\npub unsafe fn resolve_{}() -> {} {{",
             slot.c_name, slot.signature
         )
         .expect("write generated raw resolver");
         rust.push_str("    #[cfg(all(target_arch = \"arm\", not(test)))]\n");
         rust.push_str("    {\n");
+        rust.push_str("        // SAFETY: caller guarantees `VescIfAbi::BASE_ADDR` points to the valid firmware table.\n");
         writeln!(
             rust,
             "        let address = unsafe {{ super::load_vesc_if_word_from::<{}>(crate::VescIfAbi::BASE_ADDR.0) }};",
             slot.index * 4
         )
         .expect("write generated ARM resolver");
+        rust.push_str("        // SAFETY: the 32-bit target ABI table word matches the nullable C function pointer layout.\n");
         writeln!(
             rust,
             "        unsafe {{ core::mem::transmute::<usize, {}>(address) }}",
@@ -438,12 +440,11 @@ fn generated_raw_slots(slots: &[SlotDeclaration]) -> String {
         rust.push_str("    }\n");
         rust.push_str("    #[cfg(not(all(target_arch = \"arm\", not(test))))]\n");
         rust.push_str("    {\n");
-        writeln!(
-            rust,
-            "        unsafe {{ (*super::vesc_if()).{} }}",
-            slot.c_name
-        )
-        .expect("write generated host resolver");
+        rust.push_str("        // SAFETY: caller guarantees the active host or test `VESC_IF` table pointer is valid.\n");
+        rust.push_str("        let table = unsafe { super::vesc_if() };\n");
+        rust.push_str("        // SAFETY: `table` points to an initialized `VescIf` table for the duration of this read.\n");
+        writeln!(rust, "        unsafe {{ (*table).{} }}", slot.c_name)
+            .expect("write generated host resolver");
         rust.push_str("    }\n");
         rust.push_str("}\n\n");
     }

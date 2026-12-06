@@ -61,6 +61,7 @@ pub unsafe fn io_set_mode(_pin: VescPin, _mode: VescPinMode) -> bool {
 static STM32_GPIO: u8 = 0;
 
 pub unsafe fn io_get_st_pin(pin: VescPin, gpio: *mut *mut c_void, st_pin: *mut u32) -> bool {
+    // SAFETY: the caller guarantees non-null `gpio` and `st_pin` are valid, aligned output pointers.
     let (Some(gpio), Some(st_pin)) = (unsafe { gpio.as_mut() }, unsafe { st_pin.as_mut() }) else {
         return false;
     };
@@ -810,9 +811,11 @@ pub unsafe fn lbm_get_symbol_by_name(name: *mut c_char, symbol: *mut u32) -> c_i
     if name.is_null() || symbol.is_null() {
         return 0;
     }
+    // SAFETY: the caller guarantees `name` is a valid NUL-terminated C string.
     if unsafe { CStr::from_ptr(name) }.to_bytes() == b"missing" {
         return 0;
     }
+    // SAFETY: `symbol` was checked non-null and the caller guarantees it is writable.
     unsafe { *symbol = 7 };
     1
 }
@@ -852,6 +855,7 @@ pub unsafe fn lbm_unblock_ctx_unboxed(_context: u32, _value: LbmValue) -> Option
 }
 
 pub unsafe fn lbm_start_flatten(value: *mut LbmFlatValue, buffer_size: usize) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to a writable `LbmFlatValue`.
     let value = unsafe { value.as_mut()? };
     if buffer_size > FLAT_BUFFER.len() {
         return Some(false);
@@ -867,6 +871,7 @@ pub unsafe fn lbm_finish_flatten(_value: *mut LbmFlatValue) -> Option<bool> {
 }
 
 pub unsafe fn f_i64(value: *mut LbmFlatValue, _number: i64) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(9);
         true
@@ -874,6 +879,7 @@ pub unsafe fn f_i64(value: *mut LbmFlatValue, _number: i64) -> Option<bool> {
 }
 
 pub unsafe fn f_cons(value: *mut LbmFlatValue) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(1);
         true
@@ -881,6 +887,7 @@ pub unsafe fn f_cons(value: *mut LbmFlatValue) -> Option<bool> {
 }
 
 pub unsafe fn f_sym(value: *mut LbmFlatValue, _symbol: u32) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(5);
         true
@@ -888,6 +895,7 @@ pub unsafe fn f_sym(value: *mut LbmFlatValue, _symbol: u32) -> Option<bool> {
 }
 
 pub unsafe fn f_b(value: *mut LbmFlatValue, _byte: u8) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(2);
         true
@@ -895,6 +903,7 @@ pub unsafe fn f_b(value: *mut LbmFlatValue, _byte: u8) -> Option<bool> {
 }
 
 pub unsafe fn f_i32(value: *mut LbmFlatValue, _number: i32) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(5);
         true
@@ -902,6 +911,7 @@ pub unsafe fn f_i32(value: *mut LbmFlatValue, _number: i32) -> Option<bool> {
 }
 
 pub unsafe fn f_i(value: *mut LbmFlatValue, _number: i32) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(5);
         true
@@ -909,6 +919,7 @@ pub unsafe fn f_i(value: *mut LbmFlatValue, _number: i32) -> Option<bool> {
 }
 
 pub unsafe fn f_u32(value: *mut LbmFlatValue, _number: u32) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(5);
         true
@@ -916,6 +927,7 @@ pub unsafe fn f_u32(value: *mut LbmFlatValue, _number: u32) -> Option<bool> {
 }
 
 pub unsafe fn f_float(value: *mut LbmFlatValue, _number: f32) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(5);
         true
@@ -923,6 +935,7 @@ pub unsafe fn f_float(value: *mut LbmFlatValue, _number: f32) -> Option<bool> {
 }
 
 pub unsafe fn f_u64(value: *mut LbmFlatValue, _number: u64) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(9);
         true
@@ -930,6 +943,7 @@ pub unsafe fn f_u64(value: *mut LbmFlatValue, _number: u64) -> Option<bool> {
 }
 
 pub unsafe fn f_lbm_array(value: *mut LbmFlatValue, count: u32, _data: *mut u8) -> Option<bool> {
+    // SAFETY: the caller guarantees `value` is null or points to an exclusively borrowed `LbmFlatValue`.
     unsafe { value.as_mut() }.map(|value| {
         value.buf_pos = value.buf_pos.saturating_add(count);
         true
@@ -1556,7 +1570,9 @@ pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
     for (available, slots) in gated_slots {
         if !available {
             for slot in slots {
-                words[slot.slot_index()] = 0;
+                if let Some(entry) = words.get_mut(slot.slot_index()) {
+                    *entry = 0;
+                }
             }
         }
     }
@@ -1934,7 +1950,10 @@ pub unsafe fn set_cfg_float(param: i32, value: f32) -> bool {
     let result_index = CONFIG_FLOAT_WRITE_RESULT_INDEX.fetch_add(1, Ordering::Relaxed);
     let scripted_result_count = CONFIG_FLOAT_WRITE_RESULT_COUNT.load(Ordering::Relaxed);
     let write_ok = if result_index < scripted_result_count {
-        CONFIG_FLOAT_WRITE_RESULTS[result_index].load(Ordering::Relaxed)
+        CONFIG_FLOAT_WRITE_RESULTS.get(result_index).map_or_else(
+            || CONFIG_WRITE_OK.load(Ordering::Relaxed),
+            |flag| flag.load(Ordering::Relaxed),
+        )
     } else {
         CONFIG_WRITE_OK.load(Ordering::Relaxed)
     };
@@ -2285,6 +2304,7 @@ pub unsafe fn mc_get_watt_hours_charged(reset: bool) -> f32 {
 }
 
 pub unsafe fn mc_get_battery_level(wh_left: *mut f32) -> f32 {
+    // SAFETY: the caller guarantees `wh_left` is null or points to a writable `f32`.
     if let Some(wh_left) = unsafe { wh_left.as_mut() } {
         *wh_left = load(&BATTERY_WATT_HOURS_REMAINING);
     }
@@ -2371,12 +2391,14 @@ pub unsafe fn imu_get_roll() -> f32 {
 }
 
 pub unsafe fn imu_get_rpy(values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
         *values = [load(&IMU_ROLL), load(&IMU_PITCH), load(&IMU_YAW)];
     }
 }
 
 pub unsafe fn imu_get_calibration(_yaw: f32, values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to nine writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 9]>().as_mut() } {
         *values = if IMU_CALIBRATION_VALID.load(Ordering::Relaxed) {
             [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
@@ -2399,6 +2421,7 @@ pub unsafe fn imu_set_yaw(yaw_degrees: f32) {
 }
 
 pub unsafe fn imu_get_accel(values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
         *values = [1.0, 2.0, 3.0];
     }
@@ -2415,24 +2438,28 @@ pub unsafe fn imu_get_gyro(values: *mut f32) {
 }
 
 pub unsafe fn imu_get_mag(values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
         *values = [10.0, 20.0, 30.0];
     }
 }
 
 pub unsafe fn imu_derotate(_input: *const f32, output: *mut f32) {
+    // SAFETY: the caller guarantees `output` is null or points to three writable floats.
     if let Some(output) = unsafe { output.cast::<[f32; 3]>().as_mut() } {
         *output = [4.0, 5.0, 6.0];
     }
 }
 
 pub unsafe fn imu_get_accel_derotated(values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
         *values = [4.0, 5.0, 6.0];
     }
 }
 
 pub unsafe fn imu_get_gyro_derotated(values: *mut f32) {
+    // SAFETY: the caller guarantees `values` is null or points to three writable floats.
     if let Some(values) = unsafe { values.cast::<[f32; 3]>().as_mut() } {
         *values = [7.0, 8.0, 9.0];
     }
@@ -2454,6 +2481,7 @@ pub unsafe fn imu_set_read_callback(
 }
 
 pub unsafe fn ahrs_init_attitude_info(attitude: *mut AttitudeInfo) {
+    // SAFETY: the caller guarantees `attitude` is null or points to a writable `AttitudeInfo`.
     let Some(attitude) = (unsafe { attitude.as_mut() }) else {
         return;
     };
@@ -2479,6 +2507,7 @@ pub unsafe fn ahrs_update_initial_orientation(
     _magnetic: *const f32,
     attitude: *mut AttitudeInfo,
 ) {
+    // SAFETY: the caller guarantees `attitude` is null or points to a writable `AttitudeInfo`.
     let Some(attitude) = (unsafe { attitude.as_mut() }) else {
         return;
     };
@@ -2495,9 +2524,11 @@ pub unsafe fn ahrs_update_mahony_imu(
     dt: f32,
     attitude: *mut AttitudeInfo,
 ) {
+    // SAFETY: the caller guarantees `attitude` is null or points to a writable `AttitudeInfo`.
     let Some(attitude) = (unsafe { attitude.as_mut() }) else {
         return;
     };
+    // SAFETY: the caller guarantees `gyro` is null or points to three readable floats.
     let gyro = unsafe { gyro.cast::<[f32; 3]>().as_ref() }
         .copied()
         .unwrap_or([0.0; 3]);
@@ -2513,20 +2544,24 @@ pub unsafe fn ahrs_update_madgwick_imu(
     _dt: f32,
     attitude: *mut AttitudeInfo,
 ) {
+    // SAFETY: the caller guarantees `attitude` is null or points to a writable `AttitudeInfo`.
     if let Some(attitude) = unsafe { attitude.as_mut() } {
         attitude.beta = 0.2;
     }
 }
 
 pub unsafe fn ahrs_get_roll(attitude: *const AttitudeInfo) -> f32 {
+    // SAFETY: the caller guarantees `attitude` is null or points to a readable `AttitudeInfo`.
     unsafe { attitude.as_ref() }.map_or(0.0, |attitude| attitude.q1)
 }
 
 pub unsafe fn ahrs_get_pitch(attitude: *const AttitudeInfo) -> f32 {
+    // SAFETY: the caller guarantees `attitude` is null or points to a readable `AttitudeInfo`.
     unsafe { attitude.as_ref() }.map_or(0.0, |attitude| attitude.q2)
 }
 
 pub unsafe fn ahrs_get_yaw(attitude: *const AttitudeInfo) -> f32 {
+    // SAFETY: the caller guarantees `attitude` is null or points to a readable `AttitudeInfo`.
     unsafe { attitude.as_ref() }.map_or(0.0, |attitude| attitude.q3)
 }
 

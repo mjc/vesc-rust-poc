@@ -45,6 +45,8 @@ impl LbmBindings for NumericBindings {
 const EXT_HOST_TEST_PROBE_NAME: crate::ExtensionName = crate::extension_name!("ext-c-probe-v12");
 
 fn handler_at_offset(offset: usize) -> ExtensionHandler {
+    // SAFETY: host test synthesizes a non-zero synthetic offset for `NativeImage`
+    // resolution tests and never invokes the resulting function pointer.
     unsafe { core::mem::transmute(offset) }
 }
 
@@ -104,8 +106,8 @@ fn register_extension_from_image_reports_outcome(
         base_addr,
     };
 
-    // SAFETY: test metadata models a loaded image that owns the extension handler.
     let image = NativeImage::from_info(&info);
+    // SAFETY: test metadata models a loaded image that owns the extension handler.
     let result = unsafe { lifecycle.register_extension_from_image(image, descriptor) };
 
     match mode {
@@ -281,6 +283,7 @@ fn register_extensions_from_image_registers_each_descriptor() {
         ExtensionDescriptor::from_handler(crate::extension_name!("ext-rust-b"), stub_handler);
 
     assert_eq!(
+        // SAFETY: `FakeBindings` records resolved addresses without invoking them.
         unsafe { lifecycle.register_extensions_from_image(image, [first, second]) },
         crate::ExtensionRegistration::new(2, 2)
     );
@@ -297,6 +300,7 @@ fn extension_batch_reports_partial_registration_without_short_circuiting() {
     let second =
         ExtensionDescriptor::from_handler(crate::extension_name!("ext-rust-b"), stub_handler);
 
+    // SAFETY: `FakeBindings` records resolved addresses without invoking them.
     let registration = unsafe { lifecycle.register_extensions_from_image(image, [first, second]) };
 
     assert_eq!(registration, crate::ExtensionRegistration::new(2, 1));
@@ -317,6 +321,7 @@ fn registers_an_extension_through_the_lifecycle_helper() {
 
     let image = NativeImage::from_info(&info);
     assert_eq!(
+        // SAFETY: `FakeBindings` records the resolved handler without invoking it.
         unsafe { lifecycle.register_extension_from_image(image, descriptor) },
         Ok(())
     );

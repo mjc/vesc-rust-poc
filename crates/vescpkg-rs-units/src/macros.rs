@@ -10,11 +10,13 @@ macro_rules! scalar_unit {
             pub const ZERO: Self = Self(0.0);
 
             #[doc = concat!("Create a value from ", $unit, ".")]
+            #[must_use]
             pub const fn $from(value: f32) -> Self {
                 Self(value)
             }
 
             #[doc = concat!("Return this value in ", $unit, ".")]
+            #[must_use]
             pub const fn $as(self) -> f32 {
                 self.0
             }
@@ -33,26 +35,31 @@ macro_rules! scalar_unit {
             }
 
             /// Return -1.0 for negative values and 1.0 otherwise, matching VESC `SIGN`.
+            #[must_use]
             pub const fn signum(self) -> f32 {
                 if self.0 < 0.0 { -1.0 } else { 1.0 }
             }
 
             /// Return true when this value is greater than zero.
+            #[must_use]
             pub const fn is_positive(self) -> bool {
                 self.0 > 0.0
             }
 
             /// Return true when this value is less than zero.
+            #[must_use]
             pub const fn is_negative(self) -> bool {
                 self.0 < 0.0
             }
 
             /// Return true when this value is exactly zero.
+            #[must_use]
             pub const fn is_zero(self) -> bool {
                 self.0 == 0.0
             }
 
             /// Return true when this value is greater than another same-unit value.
+            #[must_use]
             #[inline(always)]
             pub const fn is_greater_than(self, other: Self) -> bool {
                 self.0 > other.0
@@ -142,11 +149,13 @@ macro_rules! scalar_unit_f64 {
 
         impl $name {
             #[doc = concat!("Create a value from ", $unit, ".")]
+            #[must_use]
             pub const fn $from(value: f64) -> Self {
                 Self(value)
             }
 
             #[doc = concat!("Return this value in ", $unit, ".")]
+            #[must_use]
             pub const fn $as(self) -> f64 {
                 self.0
             }
@@ -163,11 +172,13 @@ macro_rules! scalar_int_unit {
 
         impl $name {
             #[doc = concat!("Create a value from ", $unit, ".")]
+            #[must_use]
             pub const fn $from(value: $storage) -> Self {
                 Self(value)
             }
 
             #[doc = concat!("Return this value in ", $unit, ".")]
+            #[must_use]
             pub const fn $as(self) -> $storage {
                 self.0
             }
@@ -208,11 +219,13 @@ macro_rules! bounded_unit {
             /// clamped so an accidentally runtime-supplied value cannot panic an
             /// embedded package. Use the checked constructor when the caller needs
             /// to distinguish invalid input.
+            #[must_use]
             pub const fn $from_const(value: f32) -> Self {
                 Self::clamped(value)
             }
 
             #[doc = concat!("Clamp a primitive value into the valid ", $unit, " range.")]
+            #[must_use]
             pub const fn clamped(value: f32) -> Self {
                 if value.is_nan() || value < Self::MIN {
                     Self(Self::MIN)
@@ -224,6 +237,7 @@ macro_rules! bounded_unit {
             }
 
             #[doc = concat!("Return this value in ", $unit, ".")]
+            #[must_use]
             pub const fn $as(self) -> f32 {
                 self.0
             }
