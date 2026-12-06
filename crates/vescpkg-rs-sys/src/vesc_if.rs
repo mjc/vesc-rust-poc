@@ -11,7 +11,7 @@
 
 use crate::{c_vesc_if, image::NativeAddress};
 
-const PRESENCE_WORD_COUNT: usize = c_vesc_if::FIELD_COUNT.div_ceil(64);
+const PRESENCE_WORD_COUNT: usize = c_vesc_if::PRESENCE_WORD_COUNT;
 
 /// One entry in the VESC firmware function table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,17 +151,23 @@ impl VescIfPresence {
     /// Inspect 32-bit target table words, preserving holes and scalar entries.
     #[must_use]
     pub fn from_words(words: &[u32]) -> Self {
-        let mut presence = Self::empty();
-        for (index, entry) in VescIfAbi::ALL_ENTRIES.iter().enumerate() {
-            let Some(word) = words.get(index) else {
-                continue;
-            };
-            if entry.is_callable() && *word == 0 {
-                continue;
+        let mut bits = [0_u64; PRESENCE_WORD_COUNT];
+        let limit = words.len().min(VescIfAbi::FIELD_COUNT);
+        for ((dest, &callable_mask), chunk) in bits
+            .iter_mut()
+            .zip(&c_vesc_if::CALLABLE_MASK)
+            .zip(words[..limit].chunks(64))
+        {
+            let mut present = 0_u64;
+            for (bit_index, &word) in chunk.iter().enumerate() {
+                let bit = 1_u64 << bit_index;
+                if word != 0 || (callable_mask & bit) == 0 {
+                    present |= bit;
+                }
             }
-            presence.set(index);
+            *dest = present;
         }
-        presence
+        Self { bits }
     }
 
     /// Return whether a slot was observed as present.
@@ -211,16 +217,29 @@ impl VescIfPresence {
     /// Return whether every callable slot in a revision profile is present.
     #[must_use]
     pub fn supports_revision(self, revision: Stm32AbiRevision) -> bool {
-        revision.minimum_slot_count().is_some_and(|slot_count| {
-            VescIfAbi::ALL_ENTRIES
-                .get(..slot_count)
-                .is_some_and(|entries| {
-                    entries
-                        .iter()
-                        .enumerate()
-                        .all(|(index, entry)| !entry.is_callable() || self.contains_index(index))
-                })
-        })
+        let Some(slot_count) = revision.minimum_slot_count() else {
+            return false;
+        };
+        if slot_count > VescIfAbi::FIELD_COUNT {
+            return false;
+        }
+        let full_words = slot_count / 64;
+        let trailing_bits = slot_count % 64;
+        for (word_index, (&present, &callable)) in
+            self.bits.iter().zip(&c_vesc_if::CALLABLE_MASK).enumerate()
+        {
+            let required = if word_index < full_words {
+                callable
+            } else if word_index == full_words && trailing_bits != 0 {
+                callable & ((1_u64 << trailing_bits) - 1)
+            } else {
+                break;
+            };
+            if (present & required) != required {
+                return false;
+            }
+        }
+        true
     }
 
     /// Infer the strongest descriptive profile supported by observed presence.

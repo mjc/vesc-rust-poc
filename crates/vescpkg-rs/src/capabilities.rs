@@ -228,7 +228,10 @@ pub enum SettingsError {
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(any(test, feature = "fmt"))]
             Self::Rejected { operation } => write!(formatter, "firmware rejected {operation}"),
+            #[cfg(not(any(test, feature = "fmt")))]
+            Self::Rejected { .. } => formatter.write_str("firmware rejected setting operation"),
             Self::InvalidValue => formatter.write_str("setting value is invalid"),
         }
     }

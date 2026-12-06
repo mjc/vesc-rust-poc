@@ -48,7 +48,14 @@ impl ThreadPriorityError {
 
 impl core::fmt::Display for ThreadPriorityError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "thread priority {} is outside -5..=5", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "thread priority {} is outside -5..=5", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("thread priority is outside -5..=5")
+        }
     }
 }
 
@@ -96,7 +103,7 @@ macro_rules! nonzero_u32_token {
 
         impl core::fmt::Display for $error {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                write!(f, "{} must be non-zero", stringify!($name))
+                f.write_str(concat!(stringify!($name), " must be non-zero"))
             }
         }
 

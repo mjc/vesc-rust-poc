@@ -465,7 +465,14 @@ impl AudioChannelError {
 
 impl core::fmt::Display for AudioChannelError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "audio channel {} is outside 0..=3", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "audio channel {} is outside 0..=3", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("audio channel is outside 0..=3")
+        }
     }
 }
 
@@ -743,11 +750,18 @@ pub struct MotorSelectionError(pub i32);
 
 impl core::fmt::Display for MotorSelectionError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            formatter,
-            "motor selection {} is outside the firmware range 0..=2",
-            self.0
-        )
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(
+                formatter,
+                "motor selection {} is outside the firmware range 0..=2",
+                self.0
+            )
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            formatter.write_str("motor selection is outside the firmware range 0..=2")
+        }
     }
 }
 

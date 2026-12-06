@@ -62,6 +62,20 @@ pub enum BeepResponseError {
     UnknownStatus,
 }
 
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for BeepResponseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLength => "invalid beep response length",
+            Self::UnexpectedCommand => "unexpected beep response command",
+            Self::UnknownStatus => "unknown beep response status",
+        })
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for BeepResponseError {}
+
 /// Encode the fixed short-beep request.
 #[must_use]
 pub const fn encode_beep_command() -> [u8; 1] {

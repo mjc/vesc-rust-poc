@@ -29,13 +29,17 @@
     )
 )]
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "panic-halt"))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {
         core::hint::spin_loop();
     }
 }
+
+#[cfg(all(target_arch = "arm", feature = "global-allocator"))]
+#[global_allocator]
+static VESC_GLOBAL_ALLOCATOR: VescAllocator = VescAllocator;
 
 #[cfg(any(
     feature = "alloc",
@@ -119,7 +123,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, exp, floor, pow, remainder, round, sin, sqrt, tan, tanh};
+pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 /// Explicitly unsafe STM32 pad/port access, separate from leased abstract GPIO.

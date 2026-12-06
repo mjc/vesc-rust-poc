@@ -240,7 +240,7 @@ pub fn run_fob_trail_log_probe(
             .map_err(DeployError::Transport)?;
         let session_info = TrailSessionInfoV1::decode_response(&session_raw).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid Trail Feel session info response: {error:?}"
+                "invalid Trail Feel session info response: {error}"
             )))
         })?;
 
@@ -255,7 +255,7 @@ pub fn run_fob_trail_log_probe(
                 .map_err(DeployError::Transport)?;
             let telemetry = TrailTelemetryV1::decode_response(&response).map_err(|error| {
                 DeployError::Transport(PackageInstallError::Device(format!(
-                    "invalid Trail Feel telemetry response: {error:?}"
+                    "invalid Trail Feel telemetry response: {error}"
                 )))
             })?;
             samples.push(FobTrailLogSample::new(started.elapsed(), telemetry));
@@ -383,7 +383,7 @@ pub fn decode_trail_tuning_data_page(
     for chunk in payload.chunks_exact(TRAIL_TUNING_SAMPLE_BYTES) {
         let sample = TrailTuningSampleV1::decode(chunk).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid TrailTuning sample: {error:?}"
+                "invalid TrailTuning sample: {error}"
             )))
         })?;
         decoded.push(sample);
@@ -416,7 +416,7 @@ pub fn run_fob_trail_dump_probe(
             .map_err(DeployError::Transport)?;
         let session_info = TrailSessionInfoV1::decode_response(&session_raw).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid TrailSessionInfo response: {error:?}"
+                "invalid TrailSessionInfo response: {error}"
             )))
         })?;
 
@@ -429,7 +429,7 @@ pub fn run_fob_trail_dump_probe(
                 .map_err(DeployError::Transport)?;
             let profile = decode_data_recorder_profile_ack(&ack_raw).map_err(|error| {
                 DeployError::Transport(PackageInstallError::Device(format!(
-                    "device rejected TrailTuning recorder profile: {error:?}"
+                    "device rejected TrailTuning recorder profile: {error}"
                 )))
             })?;
             if profile != DataRecorderProfile::TrailTuning {
@@ -492,7 +492,7 @@ pub fn run_fob_trail_dump_probe(
             .map_err(DeployError::Transport)?;
         let header = TrailTuningHeaderV1::decode_response(&header_raw).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid TrailTuning recorder header (arm with `fob-trail-dump --arm` first?): {error:?}"
+                "invalid TrailTuning recorder header (arm with `fob-trail-dump --arm` first?): {error}"
             )))
         })?;
         let target_count = usize::try_from(header.sample_count).unwrap_or(usize::MAX);
@@ -563,7 +563,7 @@ pub fn run_fob_trail_restore_compact(
             .map_err(DeployError::Transport)?;
         let profile = decode_data_recorder_profile_ack(&ack_raw).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "device rejected Compact recorder profile: {error:?}"
+                "device rejected Compact recorder profile: {error}"
             )))
         })?;
         if profile != DataRecorderProfile::Compact {
@@ -599,7 +599,7 @@ pub fn run_fob_trail_config_get(
             .map_err(DeployError::Transport)?;
         let config = decode_get_trail_config_response(&response).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid Trail Feel config response: {error:?}"
+                "invalid Trail Feel config response: {error}"
             )))
         })?;
         Ok(FobTrailConfigProbeReport {
@@ -635,7 +635,7 @@ pub fn run_fob_trail_config_update(
             .map_err(DeployError::Transport)?;
         let current = decode_get_trail_config_response(&current_resp).map_err(|error| {
             DeployError::Transport(PackageInstallError::Device(format!(
-                "invalid Trail Feel config response: {error:?}"
+                "invalid Trail Feel config response: {error}"
             )))
         })?;
         let next = update(current)
@@ -649,7 +649,7 @@ pub fn run_fob_trail_config_update(
         let (ack_status, active) =
             decode_set_trail_config_response(&set_resp).map_err(|error| {
                 DeployError::Transport(PackageInstallError::Device(format!(
-                    "invalid Trail Feel config ack response: {error:?}"
+                    "invalid Trail Feel config ack response: {error}"
                 )))
             })?;
         Ok(FobTrailConfigProbeReport {

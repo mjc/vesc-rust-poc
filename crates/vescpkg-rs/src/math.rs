@@ -45,9 +45,13 @@ pub fn pow(base: f32, exponent: f32) -> f32 {
     libm::powf(base, exponent)
 }
 
-/// Computes the IEEE remainder after division for single-precision inputs.
+/// Computes the floating-point remainder after truncated division (`fmodf`) for
+/// single-precision inputs.
+///
+/// This matches C `fmodf` / `libm::fmodf` (quotient truncated toward zero; result
+/// carries the sign of `x`), not IEEE 754 `remainderf` (round-to-nearest quotient).
 #[must_use]
-pub fn remainder(x: f32, modulus: f32) -> f32 {
+pub fn fmod(x: f32, modulus: f32) -> f32 {
     let sx = x.to_bits() & 0x8000_0000;
     let ax = x.to_bits() & 0x7fff_ffff;
     let ay = modulus.to_bits() & 0x7fff_ffff;
@@ -117,24 +121,44 @@ pub fn tan(x: f32) -> f32 {
     libm::tanf(x)
 }
 
+#[cfg(all(
+    target_arch = "arm",
+    target_abi = "eabihf",
+    not(target_feature = "vfp2")
+))]
+#[unsafe(naked)]
+extern "C" fn vsqrt_f32(_x: f32) -> f32 {
+    // SAFETY: `thumbv7em-none-eabihf` uses the `aapcs-vfp` ABI, passing and
+    // returning `f32` in `s0`. Using `naked_asm!` keeps the value in `s0`
+    // without a GPR<->FPU `vmov` bounce while staying compatible with Rust
+    // toolchains (MSRV 1.89..1.96) where `inout(sreg)` requires `vfp2`.
+    core::arch::naked_asm!(".fpu fpv4-sp-d16", "vsqrt.f32 s0, s0", "bx lr");
+}
+
 /// Computes square root for a single-precision input.
+#[inline]
 #[must_use]
 pub fn sqrt(x: f32) -> f32 {
-    #[cfg(all(target_arch = "arm", target_abi = "eabihf"))]
+    #[cfg(all(target_arch = "arm", target_abi = "eabihf", target_feature = "vfp2"))]
     {
-        // SAFETY: `vsqrt.f32` reads and writes only the supplied scalar register.
-        let mut result = x.to_bits();
+        let mut value = x;
+        // SAFETY: `vsqrt.f32` reads and writes only the supplied single-precision FPU register.
         unsafe {
             core::arch::asm!(
-                "vmov s0, {0}",
-                "vsqrt.f32 s0, s0",
-                "vmov {0}, s0",
-                inout(reg) result,
-                out("s0") _,
-                options(pure, nomem, nostack)
+                "vsqrt.f32 {0}, {0}",
+                inout(sreg) value,
+                options(pure, nomem, nostack, preserves_flags),
             );
-        };
-        f32::from_bits(result)
+        }
+        value
+    }
+    #[cfg(all(
+        target_arch = "arm",
+        target_abi = "eabihf",
+        not(target_feature = "vfp2")
+    ))]
+    {
+        vsqrt_f32(x)
     }
     #[cfg(not(all(target_arch = "arm", target_abi = "eabihf")))]
     libm::sqrtf(x)
@@ -142,7 +166,7 @@ pub fn sqrt(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{asin, cos, exp, floor, pow, remainder, round, sin, sqrt, tan, tanh};
+    use super::{asin, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 
     fn approx_eq(left: f32, right: f32) {
         assert!(
@@ -184,7 +208,7 @@ mod tests {
         for value in [-2.5, -1.0, -0.5, 0.0, 0.5, 1.0, 2.5] {
             assert_eq!(round(value), libm::roundf(value));
             assert_eq!(floor(value), libm::floorf(value));
-            assert_eq!(remainder(value, 2.0), libm::fmodf(value, 2.0));
+            assert_eq!(fmod(value, 2.0), libm::fmodf(value, 2.0));
         }
         assert_eq!(pow(0.5, 3.2), libm::powf(0.5, 3.2));
     }
@@ -271,7 +295,7 @@ mod tests {
         ];
         for value in values {
             for modulus in moduli {
-                let actual = remainder(value, modulus);
+                let actual = fmod(value, modulus);
                 let reference = libm::fmodf(value, modulus);
                 if reference.is_nan() {
                     assert!(actual.is_nan(), "x={value:?}, y={modulus:?}");

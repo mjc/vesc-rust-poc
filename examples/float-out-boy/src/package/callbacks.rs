@@ -47,18 +47,22 @@ fn log_float_out_boy_command_header_error(
     effects: &vescpkg_rs::FirmwareEffects,
     error: FloatOutBoyCommandHeaderError,
 ) {
-    let mut log = vescpkg_rs::FirmwareLog::<64>::new();
     match error {
         FloatOutBoyCommandHeaderError::Truncated(len) => {
-            log.write_bytes(b"Received command data too short: ");
-            log.write_bytes(if len == 0 { b"0 bytes." } else { b"1 byte." });
+            let message = if len == 0 {
+                c"Received command data too short: 0 bytes."
+            } else {
+                c"Received command data too short: 1 byte."
+            };
+            let _ = effects.log_cstr(message);
         }
         FloatOutBoyCommandHeaderError::InvalidPackageId(package_id) => {
+            let mut log = vescpkg_rs::FirmwareLog::<32>::new();
             log.write_bytes(b"Invalid Package ID: ");
             log.write_u8_decimal(package_id);
+            let _ = log.flush(effects);
         }
     }
-    let _ = log.flush(effects);
 }
 
 fn finish_restored_config(

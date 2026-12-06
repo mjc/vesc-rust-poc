@@ -1,4 +1,5 @@
 use super::{Frame, InvalidWireCommand, WireCommand, WireVersion};
+#[cfg(any(test, feature = "fmt"))]
 use core::fmt;
 
 /// Wire protocol version used by loopback frames.
@@ -43,6 +44,7 @@ pub enum LoopbackError {
     },
 }
 
+#[cfg(any(test, feature = "fmt"))]
 impl fmt::Display for LoopbackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -67,6 +69,9 @@ impl fmt::Display for LoopbackError {
         }
     }
 }
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for LoopbackError {}
 
 /// Borrowed loopback packet wrapper used by the shared wire protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]

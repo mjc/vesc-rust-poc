@@ -748,11 +748,18 @@ impl LispIntegerError {
 
 impl core::fmt::Display for LispIntegerError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "{} is outside LispBM's immediate integer range",
-            self.value
-        )
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(
+                f,
+                "{} is outside LispBM's immediate integer range",
+                self.value
+            )
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("value is outside LispBM's immediate integer range")
+        }
     }
 }
 

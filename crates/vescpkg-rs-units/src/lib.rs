@@ -172,7 +172,14 @@ impl BoundedUnitError {
 
 impl core::fmt::Display for BoundedUnitError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{} is outside {}..={}", self.value, self.min, self.max)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "{} is outside {}..={}", self.value, self.min, self.max)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("value is outside unit bounds")
+        }
     }
 }
 

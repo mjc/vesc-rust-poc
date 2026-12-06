@@ -1411,7 +1411,14 @@ impl GearRatioError {
 
 impl core::fmt::Display for GearRatioError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{} is not a finite positive gear ratio", self.value)
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(f, "{} is not a finite positive gear ratio", self.value)
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            f.write_str("gear ratio must be finite and positive")
+        }
     }
 }
 

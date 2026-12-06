@@ -245,7 +245,31 @@ fn generated_rust(slots: &[SlotDeclaration]) -> String {
         slot_index(slots, "foc_set_fw_override")
     )
     .expect("write generated Rust");
-    rust.push('\n');
+    let presence_word_count = slots.len().div_ceil(64);
+    let mut callable_mask = vec![0_u64; presence_word_count];
+    for slot in slots {
+        if matches!(slot.kind, SlotKind::Function) {
+            callable_mask[slot.index / 64] |= 1_u64 << (slot.index % 64);
+        }
+    }
+    writeln!(
+        rust,
+        "pub(crate) const PRESENCE_WORD_COUNT: usize = {presence_word_count};"
+    )
+    .expect("write generated Rust");
+    rust.push_str("pub(crate) const CALLABLE_MASK: [u64; PRESENCE_WORD_COUNT] = [\n");
+    for word in callable_mask {
+        writeln!(
+            rust,
+            "    0x{:04x}_{:04x}_{:04x}_{:04x},",
+            (word >> 48) & 0xffff,
+            (word >> 32) & 0xffff,
+            (word >> 16) & 0xffff,
+            word & 0xffff
+        )
+        .expect("write generated Rust");
+    }
+    rust.push_str("];\n\n");
     rust.push_str("pub(crate) const ALL_ENTRIES: [crate::VescIfManifestEntry; FIELD_COUNT] = [\n");
     for slot in slots {
         writeln!(

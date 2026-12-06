@@ -15,7 +15,7 @@ use core::alloc::{GlobalAlloc, Layout};
 #[cfg(feature = "alloc")]
 use core::ffi::c_void;
 #[cfg(feature = "alloc")]
-use core::mem::size_of;
+use core::mem::{ManuallyDrop, MaybeUninit, size_of};
 #[cfg(feature = "alloc")]
 use core::ops::{Deref, DerefMut};
 #[cfg(feature = "alloc")]
@@ -23,7 +23,7 @@ use core::ptr;
 #[cfg(feature = "alloc")]
 use core::ptr::NonNull;
 #[cfg(feature = "alloc")]
-use rust_alloc::alloc::{alloc, dealloc};
+use rust_alloc::alloc::{alloc, alloc_zeroed, dealloc};
 
 #[cfg(feature = "alloc")]
 const HEADER_BYTES: usize = size_of::<*mut c_void>();
@@ -104,21 +104,68 @@ impl<T> FallibleBox<T> {
     ///
     /// Returns the original value when the global allocator cannot reserve its slot.
     pub fn try_new(value: T) -> Result<Self, T> {
-        let layout = Layout::new::<T>();
-        let pointer: NonNull<T> = if layout.size() == 0 {
+        let Some(mut uninit) = Self::try_new_uninit() else {
+            return Err(value);
+        };
+        uninit.write(value);
+        // SAFETY: `uninit.write(value)` initialized the slot completely.
+        Ok(unsafe { uninit.assume_init() })
+    }
+
+    /// Allocate an uninitialized heap slot without staging `T` on the stack first.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    #[must_use]
+    pub fn try_new_uninit() -> Option<FallibleBox<MaybeUninit<T>>> {
+        let layout = Layout::new::<MaybeUninit<T>>();
+        let pointer: NonNull<MaybeUninit<T>> = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            // SAFETY: `layout` is non-zero and valid for one `T`; null is
-            // converted to allocation failure before the value is moved.
-            let Some(pointer) = NonNull::new(unsafe { alloc(layout) }) else {
-                return Err(value);
-            };
-            pointer.cast()
+            // SAFETY: `layout` is non-zero and valid for one `MaybeUninit<T>`.
+            NonNull::new(unsafe { alloc(layout) })?.cast()
         };
-        // SAFETY: `pointer` names the live, aligned slot exclusively owned by
-        // the returned box and is initialized exactly once here.
-        unsafe { pointer.as_ptr().write(value) };
-        Ok(Self { pointer })
+        Some(FallibleBox { pointer })
+    }
+
+    /// Allocate a zero-initialized heap slot without staging `T` on the stack first.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    #[must_use]
+    pub fn try_new_zeroed() -> Option<FallibleBox<MaybeUninit<T>>> {
+        let layout = Layout::new::<MaybeUninit<T>>();
+        let pointer: NonNull<MaybeUninit<T>> = if layout.size() == 0 {
+            NonNull::dangling()
+        } else {
+            // SAFETY: `layout` is non-zero and valid for one `MaybeUninit<T>`.
+            NonNull::new(unsafe { alloc_zeroed(layout) })?.cast()
+        };
+        Some(FallibleBox { pointer })
+    }
+
+    /// Allocate a heap slot and populate it using `init`.
+    ///
+    /// Returns `None` when the global allocator cannot reserve memory for `T`.
+    pub fn try_init_with(init: impl FnOnce() -> T) -> Option<Self> {
+        let mut uninit = Self::try_new_uninit()?;
+        uninit.write(init());
+        // SAFETY: `uninit.write(...)` initialized the slot completely.
+        Some(unsafe { uninit.assume_init() })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T> FallibleBox<MaybeUninit<T>> {
+    /// Convert an initialized slot into an owned [`FallibleBox<T>`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must have fully initialized the value stored in this box
+    /// before calling `assume_init`.
+    #[must_use]
+    pub unsafe fn assume_init(self) -> FallibleBox<T> {
+        let this = ManuallyDrop::new(self);
+        let pointer: NonNull<T> = this.pointer.cast();
+        FallibleBox { pointer }
     }
 }
 
@@ -557,5 +604,63 @@ mod tests {
             core::mem::size_of::<Option<super::FallibleBox<u32>>>(),
             core::mem::size_of::<*mut u32>()
         );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fallible_box_uninit_zeroed_and_init_with_manage_lifetime_correctly() {
+        use std::{cell::Cell, rc::Rc};
+
+        #[derive(Debug)]
+        struct DropCounter {
+            drops: Rc<Cell<u8>>,
+            value: u32,
+        }
+
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get().saturating_add(1));
+            }
+        }
+
+        // Uninit box dropped before assume_init must not run inner Drop.
+        let uninit = FallibleBox::<DropCounter>::try_new_uninit().expect("uninit allocation");
+        drop(uninit);
+
+        // Uninit -> write -> assume_init drops the initialized value exactly once.
+        let drops = Rc::new(Cell::new(0));
+        let mut uninit = FallibleBox::<DropCounter>::try_new_uninit().expect("uninit allocation");
+        uninit.write(DropCounter {
+            drops: Rc::clone(&drops),
+            value: 0x1234_5678,
+        });
+        let boxed = unsafe { uninit.assume_init() };
+        assert_eq!(boxed.value, 0x1234_5678);
+        assert_eq!(drops.get(), 0);
+        drop(boxed);
+        assert_eq!(drops.get(), 1);
+
+        // Zeroed box provides all-zero bytes before assume_init.
+        let zeroed = FallibleBox::<[u32; 4]>::try_new_zeroed().expect("zeroed allocation");
+        let zeroed = unsafe { zeroed.assume_init() };
+        assert_eq!(*zeroed, [0_u32; 4]);
+
+        // Safe try_init_with initializes and drops once.
+        let init_drops = Rc::new(Cell::new(0));
+        let built = FallibleBox::try_init_with(|| DropCounter {
+            drops: Rc::clone(&init_drops),
+            value: 99,
+        })
+        .expect("init_with allocation");
+        assert_eq!(built.value, 99);
+        drop(built);
+        assert_eq!(init_drops.get(), 1);
+
+        // Zero-sized types work cleanly across all constructors.
+        let zst_uninit = FallibleBox::<()>::try_new_uninit().expect("zst uninit");
+        let _ = unsafe { zst_uninit.assume_init() };
+        let zst_zeroed = FallibleBox::<()>::try_new_zeroed().expect("zst zeroed");
+        let _ = unsafe { zst_zeroed.assume_init() };
+        let _ = FallibleBox::try_init_with(|| ()).expect("zst init_with");
     }
 }

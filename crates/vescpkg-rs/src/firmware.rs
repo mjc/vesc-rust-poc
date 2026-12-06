@@ -307,6 +307,24 @@ impl FirmwareEffects {
     pub const fn settings(&self) -> crate::FirmwareSettings {
         crate::FirmwareSettings::new()
     }
+
+    /// Send a NUL-terminated C string directly through firmware's constant `%s` path.
+    ///
+    /// Static C-string literals (such as `c"saved"`) bypass stack buffering and byte copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LogError::Unsupported`] when the target firmware does not expose its
+    /// logging slot.
+    pub fn log_cstr(&self, message: &core::ffi::CStr) -> Result<(), crate::LogError> {
+        // SAFETY: `CStr` guarantees a readable, NUL-terminated C string for this call.
+        let sent = unsafe { crate::ffi::printf_data(message.as_ptr()) };
+        if sent {
+            Ok(())
+        } else {
+            Err(crate::LogError::Unsupported)
+        }
+    }
 }
 
 /// One admitted firmware callback with short, exclusive package-state phases.

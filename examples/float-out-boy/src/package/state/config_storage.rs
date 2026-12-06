@@ -16,37 +16,20 @@ pub(super) enum ConfigEepromReadState {
 pub(super) type DeferredConfigPersistence = vescpkg_rs::DeferredPersistence<FloatOutBoyConfigImage>;
 pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfigLoadOutcome;
 
-// Startup fallback logging is reachable from `package_lib_init`; an extra call
-// frame would exceed the firmware's 2 KiB Lisp evaluator stack.
-#[expect(
-    clippy::inline_always,
-    reason = "the package builder directly proves this firmware stack constraint"
-)]
-#[inline(always)]
-fn log_config_message(effects: &FirmwareEffects, message: &[u8]) {
-    let mut log = vescpkg_rs::FirmwareLog::<16>::new();
-    log.write_bytes(message);
-    let _ = log.flush(effects);
-}
-
 fn log_config_load_fallback(effects: &FirmwareEffects, outcome: FloatOutBoyConfigLoadOutcome) {
     let message = match outcome {
-        FloatOutBoyConfigLoadOutcome::DefaultAfterReadFailure => b"read fail".as_slice(),
-        FloatOutBoyConfigLoadOutcome::DefaultAfterInvalidImage => b"invalid".as_slice(),
+        FloatOutBoyConfigLoadOutcome::DefaultAfterReadFailure => c"read fail",
+        FloatOutBoyConfigLoadOutcome::DefaultAfterInvalidImage => c"invalid",
         FloatOutBoyConfigLoadOutcome::NotAttempted | FloatOutBoyConfigLoadOutcome::Persisted => {
             return;
         }
     };
-    log_config_message(effects, message);
+    let _ = effects.log_cstr(message);
 }
 
 fn log_config_store_result(effects: &FirmwareEffects, stored: bool) {
-    let message = if stored {
-        b"saved".as_slice()
-    } else {
-        b"save fail".as_slice()
-    };
-    log_config_message(effects, message);
+    let message = if stored { c"saved" } else { c"save fail" };
+    let _ = effects.log_cstr(message);
 }
 
 #[cfg(test)]

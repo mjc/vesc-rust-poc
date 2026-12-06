@@ -15,7 +15,7 @@ workspace = true
 
 [dependencies]
 vesc-protocol = { path = "../../crates/vesc-protocol" }
-vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["alloc"] }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["global-allocator"] }
 
 [dev-dependencies]
 vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["test-support"] }

@@ -95,6 +95,46 @@ impl<const CAPACITY: usize> FirmwareLog<CAPACITY> {
         self.write_bytes(&digits[first..]);
     }
 
+    /// Append one unsigned 32-bit integer as allocation-free base-10 ASCII.
+    pub fn write_u32(&mut self, mut value: u32) {
+        let mut buf = [0_u8; 10];
+        let mut pos = buf.len();
+        loop {
+            pos -= 1;
+            buf[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        self.write_bytes(&buf[pos..]);
+    }
+
+    /// Append one signed 32-bit integer as allocation-free base-10 ASCII.
+    pub fn write_i32(&mut self, value: i32) {
+        if value < 0 {
+            self.write_bytes(b"-");
+        }
+        self.write_u32(value.unsigned_abs());
+    }
+
+    /// Append one unsigned 32-bit integer as allocation-free lowercase `0x`-prefixed hexadecimal.
+    pub fn write_hex(&mut self, value: u32) {
+        let mut buf = [0_u8; 10];
+        buf[0] = b'0';
+        buf[1] = b'x';
+        for (index, slot) in buf[2..].iter_mut().enumerate() {
+            let shift = 28 - (index * 4);
+            let nibble = u8::try_from((value >> shift) & 0x0f).unwrap_or(0);
+            *slot = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+        }
+        self.write_bytes(&buf);
+    }
+
     /// Send the complete message through firmware's constant `%s` path.
     pub fn flush(&self, _effects: &crate::FirmwareEffects) -> Result<usize, LogError> {
         if self.truncated {

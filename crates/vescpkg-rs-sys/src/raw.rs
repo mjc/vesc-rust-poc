@@ -4,11 +4,17 @@
     clippy::as_conversions,
     clippy::borrow_as_ptr,
     clippy::cast_possible_truncation,
-    clippy::expect_used,
     clippy::missing_safety_doc,
     clippy::multiple_unsafe_ops_per_block,
     clippy::undocumented_unsafe_blocks,
     reason = "raw ABI wrappers mirror C entrypoints"
+)]
+#![cfg_attr(
+    not(all(target_arch = "arm", not(test))),
+    expect(
+        clippy::expect_used,
+        reason = "host and test builds trap missing required VESC_IF slots with expect"
+    )
 )]
 #![cfg_attr(
     not(target_arch = "arm"),
@@ -154,9 +160,8 @@ const _: () = {
 /// of the firmware call.
 pub unsafe fn printf_data(message: *const c_char) -> bool {
     unsafe { slots::printf() }.is_some_and(|printf| {
-        static FORMAT: &[u8] = b"%s\0";
         unsafe {
-            printf(FORMAT.as_ptr().cast(), message);
+            printf(c"%s".as_ptr(), message);
         }
         true
     })
@@ -354,17 +359,17 @@ mod slots {
     #[inline(always)]
     pub(super) unsafe fn lbm_add_extension_from(
         vesc_if_base: usize,
-    ) -> Option<unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool> {
-        let address = unsafe { vesc_slot_word_from!(vesc_if_base, lbm_add_extension) };
-        if address == 0 {
-            None
-        } else {
-            Some(unsafe {
-                core::mem::transmute::<
-                    usize,
-                    unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool,
-                >(address)
-            })
+    ) -> unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool {
+        let address = unsafe {
+            super::load_required_vesc_if_word_from::<
+                { core::mem::offset_of!(crate::raw::VescIf, lbm_add_extension) },
+            >(vesc_if_base)
+        };
+        unsafe {
+            core::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool,
+            >(address)
         }
     }
 
@@ -372,13 +377,13 @@ mod slots {
     #[inline(always)]
     pub(super) unsafe fn lbm_add_extension_from(
         vesc_if_base: usize,
-    ) -> Option<unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool> {
+    ) -> unsafe extern "C" fn(*mut c_char, crate::bindgen::extension_fptr) -> bool {
         let table = if vesc_if_base == VescIfAbi::BASE_ADDR.0 {
             unsafe { vesc_if() }
         } else {
             vesc_if_base as *const VescIf
         };
-        unsafe { (*table).lbm_add_extension }
+        unsafe { (*table).lbm_add_extension }.expect("required VESC_IF slot is unavailable")
     }
 
     fn_slot!(lbm_dec_as_float as unsafe extern "C" fn(u32) -> f32);
@@ -692,11 +697,6 @@ mod slots {
     fn_slot!(ahrs_get_yaw as unsafe extern "C" fn(*const AttitudeInfo) -> f32);
 }
 
-#[track_caller]
-fn required_slot<T>(slot: Option<T>) -> T {
-    slot.expect("required VESC_IF slot is unavailable")
-}
-
 macro_rules! required_slot {
     ($name:ident) => {
         slots::$name()
@@ -722,8 +722,7 @@ pub unsafe fn lbm_add_extension_with_table_base(
     name: *const c_char,
     handler: ExtensionHandler,
 ) -> bool {
-    let slot = unsafe { slots::lbm_add_extension_from(vesc_if_base as usize) };
-    let lbm_add_extension = required_slot(slot);
+    let lbm_add_extension = unsafe { slots::lbm_add_extension_from(vesc_if_base as usize) };
     unsafe { lbm_add_extension(name as *mut c_char, Some(handler)) }
 }
 

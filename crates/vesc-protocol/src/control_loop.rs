@@ -20,6 +20,21 @@ pub enum CommandError {
     UnexpectedResponse,
 }
 
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownCommand => "unknown control-loop command",
+            Self::InvalidLength => "invalid control-loop frame length",
+            Self::ResponseTooShort => "control-loop response buffer too short",
+            Self::UnexpectedResponse => "unexpected control-loop response command",
+        })
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for CommandError {}
+
 /// Owned status returned by the control-loop example's wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlLoopStatus {

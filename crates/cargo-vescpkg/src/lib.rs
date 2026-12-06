@@ -585,7 +585,7 @@ fn apply_trail_config_patch(
         next.torque_constant_nm_per_a = 1.5 * 0.5 * f32::from(poles) * flux_wb * gear;
     }
     next.validate()
-        .map_err(|error| format!("invalid Trail Feel config parameter: {error:?}"))?;
+        .map_err(|error| format!("invalid Trail Feel config parameter: {error}"))?;
     Ok(next)
 }
 
