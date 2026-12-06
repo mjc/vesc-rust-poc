@@ -405,9 +405,9 @@ pub fn install_package_with_options<T: PackageInstallTransport>(
             ],
             true,
         ),
-        None if options.skip_qml && package.qml_app_ui.is_some() => match transport.has_qml_app() {
+        None if options.skip_qml => match transport.has_qml_app() {
             Ok(true) => (attempt, [None, None], true),
-            Ok(false) => (
+            Ok(false) if package.qml_app_ui.is_some() => (
                 attempt.fail(PackageInstallError::Device(
                     "cannot --skip-qml: target does not currently have a QML App UI installed"
                         .to_owned(),
@@ -415,10 +415,11 @@ pub fn install_package_with_options<T: PackageInstallTransport>(
                 [None, None],
                 true,
             ),
+            Ok(false) => (attempt, [None, None], false),
             Err(error) => (
                 attempt.fail(step_error("read QML App UI state", error)),
                 [None, None],
-                true,
+                package.qml_app_ui.is_some(),
             ),
         },
         None => match transport.has_qml_app() {
@@ -553,8 +554,10 @@ mod tests {
         reject_erase_lisp: Cell<bool>,
         reject_set_running_true: Cell<bool>,
         fail_set_running_true_io: Cell<bool>,
+        fail_has_qml_app: Cell<bool>,
         qml_app_present: Cell<bool>,
         hide_qml_app: Cell<bool>,
+        hide_qml_on_reload: Cell<bool>,
         steps: RefCell<Vec<PackageInstallStep>>,
     }
 
@@ -568,13 +571,24 @@ mod tests {
         fn fail_set_running_true_io(&self) {
             self.fail_set_running_true_io.set(true);
         }
+        fn fail_has_qml_app(&self) {
+            self.fail_has_qml_app.set(true);
+        }
         fn hide_qml_app(&self) {
             self.hide_qml_app.set(true);
+        }
+        fn hide_qml_on_reload(&self) {
+            self.hide_qml_on_reload.set(true);
         }
     }
 
     impl PackageInstallTransport for FakePackageInstallTransport {
         fn has_qml_app(&self) -> Result<bool, PackageInstallError> {
+            if self.fail_has_qml_app.get() {
+                return Err(PackageInstallError::Device(
+                    "failed to read firmware state".to_owned(),
+                ));
+            }
             Ok(self.qml_app_present.get() && !self.hide_qml_app.get())
         }
 
@@ -636,6 +650,9 @@ mod tests {
             self.steps
                 .borrow_mut()
                 .push(PackageInstallStep::ReloadFirmware);
+            if self.hide_qml_on_reload.get() {
+                self.qml_app_present.set(false);
+            }
             Ok(())
         }
     }
@@ -939,6 +956,87 @@ mod tests {
         assert_eq!(
             &*transport.steps.borrow(),
             &[PackageInstallStep::ReloadFirmware]
+        );
+    }
+
+    #[test]
+    fn skip_qml_preserves_existing_device_qml_for_lisp_only_package() {
+        let mut data = Vec::new();
+        write_string(&mut data, "VESC Packet");
+        write_field(&mut data, "name", b"Lisp only package");
+        write_field(
+            &mut data,
+            "lispData",
+            b"(load-native-lib \"src/package_lib.bin\")\n",
+        );
+        let package = decode_package(&q_compress(&data)).expect("lisp-only package");
+        let transport = FakePackageInstallTransport::default();
+        transport.qml_app_present.set(true);
+
+        let report = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect("skip_qml should preserve existing device QML for lisp-only package");
+
+        assert_eq!(
+            report.steps,
+            vec![
+                PackageInstallStep::EraseLisp {
+                    bytes: package.lisp_data.len() + 100,
+                },
+                PackageInstallStep::UploadLisp {
+                    bytes: package.lisp_data.len(),
+                },
+                PackageInstallStep::SetRunning { running: true },
+                PackageInstallStep::ReloadFirmware,
+            ]
+        );
+    }
+
+    #[test]
+    fn skip_qml_propagates_has_qml_app_errors_before_erasing_lisp() {
+        let package = decode_package(&build_package_bytes()).expect("package");
+        let transport = FakePackageInstallTransport::default();
+        transport.fail_has_qml_app();
+
+        let error = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect_err("has_qml_app error must abort before Lisp erase");
+
+        assert!(
+            error.to_string().contains("read QML App UI state"),
+            "{error}"
+        );
+        assert_eq!(
+            &*transport.steps.borrow(),
+            &[PackageInstallStep::ReloadFirmware]
+        );
+    }
+
+    #[test]
+    fn skip_qml_rejects_when_existing_qml_disappears_after_reload() {
+        let package = decode_package(&build_package_bytes()).expect("package");
+        let transport = FakePackageInstallTransport::default();
+        transport.qml_app_present.set(true);
+        transport.hide_qml_on_reload();
+
+        let error = install_package_with_options(
+            &package,
+            &transport,
+            PackageInstallOptions { skip_qml: true },
+        )
+        .expect_err("missing QML after reload must fail verification");
+
+        assert!(
+            error
+                .to_string()
+                .contains("not present after firmware reload"),
+            "{error}"
         );
     }
 

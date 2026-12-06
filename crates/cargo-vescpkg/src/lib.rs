@@ -1000,6 +1000,30 @@ mod tests {
                 skip_qml: false,
             })
         );
+        assert_eq!(
+            parse_args([
+                "cargo-vescpkg",
+                "control-loop-deploy",
+                "-p",
+                "vesc-example-control-loop-smoke",
+                "--skip-qml",
+            ])
+            .expect("control-loop-deploy skip-qml"),
+            Command::ControlLoopDeploy(DeployArgs {
+                build: BuildArgs {
+                    package: "vesc-example-control-loop-smoke".to_owned(),
+                    manifest_path: None,
+                    target: "thumbv7em-none-eabihf".to_owned(),
+                    profile: "release".to_owned(),
+                    features: None,
+                },
+                device: DeviceArgs {
+                    device_name: None,
+                    address: None,
+                },
+                skip_qml: true,
+            })
+        );
     }
 
     #[test]
@@ -1120,6 +1144,30 @@ mod tests {
                     address: None,
                 },
                 skip_qml: false,
+            })
+        );
+        assert_eq!(
+            parse_args([
+                "cargo-vescpkg",
+                "deploy",
+                "-p",
+                "vesc-example-loopback",
+                "--skip-qml",
+            ])
+            .expect("deploy skip-qml"),
+            Command::Deploy(DeployArgs {
+                build: BuildArgs {
+                    package: "vesc-example-loopback".to_owned(),
+                    manifest_path: None,
+                    target: "thumbv7em-none-eabihf".to_owned(),
+                    profile: "release".to_owned(),
+                    features: None,
+                },
+                device: DeviceArgs {
+                    device_name: None,
+                    address: None,
+                },
+                skip_qml: true,
             })
         );
     }

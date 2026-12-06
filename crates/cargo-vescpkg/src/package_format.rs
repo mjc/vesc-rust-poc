@@ -586,54 +586,91 @@ fn pack_lisp_imports_with_options(
     Ok(packed)
 }
 
-/// Strips `;` comments and redundant whitespace outside string literals.
+/// Strips `;` comments and redundant whitespace outside string and LispBM character literals.
 pub(crate) fn compact_lisp_source(source: &str) -> String {
     let mut compacted = String::with_capacity(source.len());
-    for line in source.lines() {
-        let mut out_line = String::with_capacity(line.len());
-        let mut in_string = false;
-        let mut escaped = false;
-        let mut pending_space = false;
+    let mut chars = source.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+    let mut pending_newline = false;
+    let mut pending_space = false;
 
-        for ch in line.chars() {
-            if in_string {
-                out_line.push(ch);
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    in_string = false;
-                }
-                continue;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            compacted.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
             }
+            continue;
+        }
 
-            if ch == ';' {
-                break;
-            }
-            if ch.is_whitespace() {
-                if !out_line.is_empty() && !out_line.ends_with(['(', '{']) {
-                    pending_space = true;
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+                if !compacted.is_empty() && !compacted.ends_with('\n') {
+                    pending_newline = true;
                 }
-                continue;
+                pending_space = false;
             }
-            if pending_space && !matches!(ch, ')' | '}') {
-                out_line.push(' ');
+            continue;
+        }
+
+        if ch == ';' {
+            in_comment = true;
+            pending_space = false;
+            continue;
+        }
+
+        if ch == '\n' {
+            if !compacted.is_empty() && !compacted.ends_with('\n') {
+                pending_newline = true;
             }
             pending_space = false;
-            if ch == '"' {
-                in_string = true;
-            }
-            out_line.push(ch);
+            continue;
         }
 
-        if !out_line.is_empty() {
-            if !compacted.is_empty() {
-                compacted.push('\n');
+        if ch.is_whitespace() {
+            if !compacted.is_empty() && !pending_newline && !compacted.ends_with(['(', '{', '\n']) {
+                pending_space = true;
             }
-            compacted.push_str(&out_line);
+            continue;
         }
+
+        if pending_newline {
+            compacted.push('\n');
+            pending_newline = false;
+        } else if pending_space && !matches!(ch, ')' | '}') {
+            compacted.push(' ');
+        }
+        pending_space = false;
+
+        // LispBM character literals (`\#c` or `\#\n`, see tokpar.c:253-289) may
+        // embed `;`, `"`, or whitespace verbatim without altering parser state.
+        if ch == '\\' && chars.peek() == Some(&'#') {
+            compacted.push(ch);
+            compacted.push(chars.next().expect("peeked '#'"));
+            if let Some(literal) = chars.next() {
+                compacted.push(literal);
+                if literal == '\\'
+                    && let Some(escaped_literal) = chars.next()
+                {
+                    compacted.push(escaped_literal);
+                }
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+        }
+        compacted.push(ch);
     }
+
     compacted
 }
 
@@ -1086,12 +1123,24 @@ property string pkgName: "/* New */"
 (defun demo () {\n\
     ; indented comment\n\
     (print   \"keep ; comment and   spaces \\\"here\\\"\")  ; trailing comment\n\
+    (print \"first line\n\
+;second line inside multiline string\n\n\
+  third line\")\n\
+    (list \\#; \\#\" \\#  \\#\\\\)\n\
     (var x   (+  1   2 ))\n\
 })\n";
         assert_eq!(
             compact_lisp_source(source),
-            "(defun demo () {\n(print \"keep ; comment and   spaces \\\"here\\\"\")\n(var x (+ 1 2))\n})"
+            "(defun demo () {\n\
+(print \"keep ; comment and   spaces \\\"here\\\"\")\n\
+(print \"first line\n\
+;second line inside multiline string\n\n\
+  third line\")\n\
+(list \\#; \\#\" \\#  \\#\\\\)\n\
+(var x (+ 1 2))\n\
+})"
         );
+        assert_eq!(compact_lisp_source("; only a comment\n   ; another\n"), "");
     }
 
     #[test]
@@ -1101,12 +1150,17 @@ property string pkgName: "/* New */"
         fs::write(root.path().join("asset.bin"), &binary_asset).unwrap();
         fs::write(
             root.path().join("helper.lisp"),
-            "; comment\n(define   x   42)\n",
+            "; comment\n(define   x   42)\n(define y \"multi\n;keep\")\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("extra.lbm"),
+            "; comment\n(list \\#; \\#\"  1)\n",
         )
         .unwrap();
         fs::write(
             root.path().join("main.lisp"),
-            "; comment\n(import \"asset.bin\" 'asset)\n(import \"helper.lisp\" 'helper)\n",
+            "; comment\n(import \"asset.bin\" 'asset)\n(import \"helper.lisp\" 'helper)\n(import \"extra.lbm\" 'extra)\n",
         )
         .unwrap();
 
@@ -1131,8 +1185,14 @@ property string pkgName: "/* New */"
         assert!(
             decoded
                 .lisp_data
-                .windows(b"(define x 42)".len())
-                .any(|w| w == b"(define x 42)")
+                .windows(b"(define x 42)\n(define y \"multi\n;keep\")".len())
+                .any(|w| w == b"(define x 42)\n(define y \"multi\n;keep\")")
+        );
+        assert!(
+            decoded
+                .lisp_data
+                .windows(b"(list \\#; \\#\" 1)".len())
+                .any(|w| w == b"(list \\#; \\#\" 1)")
         );
     }
 }

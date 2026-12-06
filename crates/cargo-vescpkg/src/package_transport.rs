@@ -10,7 +10,7 @@ use btleplug::api::{
     Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, WriteType,
 };
 use btleplug::platform::{Manager, Peripheral, PeripheralId};
-use futures_util::future::{Either, select, try_join_all};
+use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt};
 use indicatif::{ProgressBar, ProgressStyle};
 use tokio::runtime::{Builder, Runtime};
@@ -44,8 +44,10 @@ const ERASE_ATTEMPTS: usize = 2;
 // Source: third_party/vesc_tool/codeloader.cpp:402-408 and 759-765
 // lispUpload()/qmlUpload() wait 1000 ms per chunk write acknowledgement.
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
-// Overall packet ceiling for batched CoreBluetooth/BLE UART writes so advancing
-// low-MTU writes succeed while stalled queues or idle power-offs fail fast.
+// Per-chunk CoreBluetooth/BLE UART write timeout plus an overall packet ceiling
+// so advancing low-MTU writes succeed while stalled queues or idle power-offs
+// fail fast instead of hanging indefinitely.
+const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(2);
 const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(8);
 // Largest chunk that keeps 1 command byte + 4 offset bytes + chunk payload
 // (512 B) inside VESC's PACKET_MAX_PL_LEN (512 B).
@@ -808,9 +810,15 @@ impl BtlePackageInstallTransport {
             FW_VERSION_OPEN_ATTEMPTS,
             FW_VERSION_OPEN_RETRY_DELAY,
         )?;
-        // CoreBluetooth updates MTU asynchronously without a delegate callback; if an ATT MTU
-        // exchange finished during preflight, re-discovering refreshes peripheral.mtu().
-        if session.peripheral.mtu() <= BLE_DEFAULT_MTU {
+        // CoreBluetooth and BlueZ can finalize ATT MTU exchange asynchronously after
+        // initial service discovery; re-discovering refreshes peripheral.mtu().
+        // WinRT tracks MTU via MaxPduSizeChanged and does not need rediscovery.
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "linux"
+        )) && session.peripheral.mtu() <= BLE_DEFAULT_MTU
+        {
             let peripheral = &session.peripheral;
             let _ = self.runtime.block_on(time::timeout(
                 MTU_REFRESH_TIMEOUT,
@@ -1135,7 +1143,12 @@ async fn open_session(target: LoopbackTarget) -> Result<VescSession, PackageInst
         .await
         .map_err(|_| PackageInstallError::Device("missing BLE TX characteristic".to_owned()))?;
 
-    if peripheral.mtu() <= BLE_DEFAULT_MTU {
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux"
+    )) && peripheral.mtu() <= BLE_DEFAULT_MTU
+    {
         let _ = time::timeout(MTU_REFRESH_TIMEOUT, peripheral.discover_services()).await;
     }
 
@@ -1200,23 +1213,24 @@ async fn write_ble_uart_packet(
     rx_char: &Characteristic,
     packet: &[u8],
 ) -> Result<(), PackageInstallError> {
-    const WRITE_PIPELINE_BATCH: usize = 64;
     let chunk_size = ble_write_chunk_size(peripheral.mtu());
-    let chunks: Vec<&[u8]> = ble_write_chunks_for_size(packet, chunk_size).collect();
+    // Send chunks sequentially so btleplug backends (CoreBluetooth's
+    // write_without_response_queue vs immediate sends, BlueZ D-Bus, WinRT) cannot
+    // reorder fragments within a VESC UART frame.
     time::timeout(WRITE_PACKET_TIMEOUT, async {
-        // Queue each batch concurrently so CoreBluetooth fills its TX buffer in
-        // FIFO order instead of round-tripping across Tokio between 20-byte writes.
-        for batch in chunks.chunks(WRITE_PIPELINE_BATCH) {
-            let writes = batch
-                .iter()
-                .map(|chunk| peripheral.write(rx_char, chunk, WriteType::WithoutResponse));
-            try_join_all(writes).await?;
+        for chunk in ble_write_chunks_for_size(packet, chunk_size) {
+            time::timeout(
+                WRITE_CHUNK_TIMEOUT,
+                peripheral.write(rx_char, chunk, WriteType::WithoutResponse),
+            )
+            .await
+            .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
+            .map_err(|_| PackageInstallError::Device("failed to write a BLE command".to_owned()))?;
         }
-        Ok::<(), btleplug::Error>(())
+        Ok(())
     })
     .await
     .map_err(|_| PackageInstallError::Device("timed out writing a BLE command".to_owned()))?
-    .map_err(|_| PackageInstallError::Device("failed to write a BLE command".to_owned()))
 }
 
 fn ble_write_chunk_size(att_mtu: u16) -> usize {
