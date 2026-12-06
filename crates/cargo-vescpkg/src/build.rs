@@ -452,6 +452,53 @@ pub(crate) fn audit_built_package_elf(
     Ok(elf_path)
 }
 
+/// Cargo-produced ELF, flat native payload, and `.vescpkg` paths for one package.
+#[derive(Debug, Clone)]
+pub(crate) struct PackageArtifactPaths {
+    pub(crate) package_name: String,
+    pub(crate) display_name: String,
+    pub(crate) elf_path: PathBuf,
+    pub(crate) flat_bin_path: PathBuf,
+    pub(crate) vescpkg_path: PathBuf,
+}
+
+pub(crate) fn resolve_package_artifacts(
+    root: &Path,
+    options: &BuildOptions,
+    build_first: bool,
+) -> Result<PackageArtifactPaths, BuildError> {
+    validate_target(&options.target)?;
+    if build_first {
+        let _ = build_package(root, options)?;
+    }
+    let metadata = cargo_metadata(root, options)?;
+    let package = select_package(&metadata, &options.package)?;
+    let target_dir = metadata_target_dir(&metadata)?;
+    let profile_dir = match options.profile.as_str() {
+        "dev" | "test" => "debug",
+        "bench" => "release",
+        other => other,
+    };
+    let elf_name = match package.payload_kind {
+        PayloadKind::Binary => package.target_name.clone(),
+        PayloadKind::Staticlib => format!("lib{}.elf", package.target_name.replace('-', "_")),
+    };
+    let elf_path = target_dir
+        .join(&options.target)
+        .join(profile_dir)
+        .join(elf_name);
+    let package_slug = package_slug(&package.display_name);
+    let artifact_name = format!("{package_slug}-{}", package.version);
+    let output_dir = target_dir.join("vescpkg").join(&artifact_name);
+    Ok(PackageArtifactPaths {
+        package_name: package.name,
+        display_name: package.display_name,
+        elf_path,
+        flat_bin_path: output_dir.join("src/package_lib.bin"),
+        vescpkg_path: output_dir.join(format!("{artifact_name}.vescpkg")),
+    })
+}
+
 fn metadata_target_dir(metadata: &Value) -> Result<PathBuf, BuildError> {
     metadata["target_directory"]
         .as_str()

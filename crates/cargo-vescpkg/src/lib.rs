@@ -12,6 +12,7 @@ mod elf_audit;
 mod package;
 mod package_format;
 mod package_wire;
+mod size_report;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -30,6 +31,8 @@ enum Command {
     Build(BuildArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
+    #[command(name = "size-report")]
+    SizeReport(SizeReportArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
@@ -265,6 +268,38 @@ struct ElfAuditArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct SizeReportArgs {
+    #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
+    package: String,
+    #[arg(long)]
+    manifest_path: Option<PathBuf>,
+    #[arg(long, default_value = "thumbv7em-none-eabihf")]
+    target: String,
+    #[arg(long, default_value = "release")]
+    profile: String,
+    #[arg(long)]
+    features: Option<String>,
+    /// Build the package before collecting size metrics.
+    #[arg(long)]
+    build: bool,
+    /// Inspect an explicit ARM ELF32 file directly instead of resolving via Cargo metadata.
+    #[arg(long)]
+    elf: Option<PathBuf>,
+    /// Inspect an explicit `.vescpkg` file directly instead of resolving via Cargo metadata.
+    #[arg(long)]
+    vescpkg: Option<PathBuf>,
+    /// Compare against a supplied upstream `.vescpkg` archive without rebuilding upstream.
+    #[arg(long, value_name = "PATH")]
+    compare: Option<PathBuf>,
+    /// Number of largest loaded symbols to display.
+    #[arg(long, default_value = "20")]
+    top: usize,
+    /// Emit machine-readable JSON instead of text tables.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackagePackArgs {
     descriptor_path: PathBuf,
     #[arg(short = 'o', long)]
@@ -309,6 +344,7 @@ where
     match parse_args(args) {
         Ok(Command::Build(args)) => run_build(args),
         Ok(Command::ElfAudit(args)) => run_elf_audit(&args),
+        Ok(Command::SizeReport(args)) => run_size_report(&args),
         Ok(Command::PackagePack(command)) => run_package_pack(&command),
         Ok(Command::AudioBeep(command)) => run_audio_beep(command),
         Ok(Command::Probe(command)) => run_probe(command),
@@ -1133,6 +1169,79 @@ fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
         }
         Err(error) => {
             eprintln!("elf-audit failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_size_report(args: &SizeReportArgs) -> ExitCode {
+    let request = if args.elf.is_some() || args.vescpkg.is_some() {
+        let label = args
+            .vescpkg
+            .as_deref()
+            .or(args.elf.as_deref())
+            .and_then(Path::file_name)
+            .map_or_else(
+                || args.package.clone(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        size_report::SizeReportRequest {
+            label,
+            elf_path: args.elf.clone(),
+            flat_bin_path: None,
+            vescpkg_path: args.vescpkg.clone(),
+            compare_vescpkg_path: args.compare.clone(),
+            top_symbols_limit: args.top,
+        }
+    } else {
+        let root = match std::env::current_dir() {
+            Ok(root) => root,
+            Err(error) => {
+                eprintln!("size-report failed: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let options = build::BuildOptions {
+            package: args.package.clone(),
+            manifest_path: args.manifest_path.clone(),
+            target: args.target.clone(),
+            profile: args.profile.clone(),
+            features: args.features.clone(),
+        };
+        let paths = match build::resolve_package_artifacts(&root, &options, args.build) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("size-report failed: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        size_report::SizeReportRequest {
+            label: format!("{} ({})", paths.display_name, paths.package_name),
+            elf_path: Some(paths.elf_path),
+            flat_bin_path: Some(paths.flat_bin_path),
+            vescpkg_path: Some(paths.vescpkg_path),
+            compare_vescpkg_path: args.compare.clone(),
+            top_symbols_limit: args.top,
+        }
+    };
+
+    match size_report::generate_size_report(&request) {
+        Ok(report) => {
+            if args.json {
+                match serde_json::to_string_pretty(&size_report::report_to_json(&report)) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(error) => {
+                        eprintln!("size-report JSON serialization failed: {error}");
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                print!("{}", size_report::format_text_report(&report));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("size-report failed: {error}");
             ExitCode::from(1)
         }
     }
@@ -2170,5 +2279,32 @@ mod tests {
             )),
             std::process::ExitCode::SUCCESS
         );
+    }
+
+    #[test]
+    fn parse_args_supports_size_report_options() {
+        let Command::SizeReport(args) = parse_args([
+            "cargo-vescpkg",
+            "size-report",
+            "-p",
+            "vesc-example-float-out-boy",
+            "--build",
+            "--compare",
+            "upstream-refloat.vescpkg",
+            "--top",
+            "15",
+            "--json",
+        ])
+        .expect("size-report flags parse") else {
+            panic!("expected SizeReport command");
+        };
+        assert_eq!(args.package, "vesc-example-float-out-boy");
+        assert!(args.build);
+        assert_eq!(
+            args.compare,
+            Some(PathBuf::from("upstream-refloat.vescpkg"))
+        );
+        assert_eq!(args.top, 15);
+        assert!(args.json);
     }
 }
