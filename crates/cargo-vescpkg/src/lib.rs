@@ -1185,12 +1185,15 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
                 || args.package.clone(),
                 |n| n.to_string_lossy().into_owned(),
             );
+        let vescpkg = match args.vescpkg.clone() {
+            Some(path) => size_report::VescpkgInput::Required(path),
+            None => size_report::VescpkgInput::None,
+        };
         size_report::SizeReportRequest {
             label,
             elf_path: args.elf.clone(),
             flat_bin_path: None,
-            vescpkg_path: args.vescpkg.clone(),
-            vescpkg_required: args.vescpkg.is_some() || args.compare.is_some(),
+            vescpkg,
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
         }
@@ -1216,12 +1219,16 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
+        let vescpkg = if args.compare.is_some() {
+            size_report::VescpkgInput::Required(paths.vescpkg_path)
+        } else {
+            size_report::VescpkgInput::Optional(paths.vescpkg_path)
+        };
         size_report::SizeReportRequest {
             label: format!("{} ({})", paths.display_name, paths.package_name),
             elf_path: Some(paths.elf_path),
             flat_bin_path: Some(paths.flat_bin_path),
-            vescpkg_path: Some(paths.vescpkg_path),
-            vescpkg_required: args.compare.is_some(),
+            vescpkg,
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
         }

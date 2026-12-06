@@ -1818,10 +1818,10 @@ fn is_forbidden_leaf(name: &str) -> bool {
 }
 
 fn is_arm_mapping_symbol(name: &str) -> bool {
-    matches!(name, "$a" | "$t" | "$d")
-        || name.starts_with("$a.")
-        || name.starts_with("$t.")
-        || name.starts_with("$d.")
+    match name {
+        "$a" | "$t" | "$d" => true,
+        _ => name.starts_with("$a.") || name.starts_with("$t.") || name.starts_with("$d."),
+    }
 }
 
 fn prefer_symbol_alias(

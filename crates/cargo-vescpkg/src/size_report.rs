@@ -243,6 +243,17 @@ pub struct SizeReport {
     pub comparison: Option<UpstreamComparison>,
 }
 
+/// How a `.vescpkg` archive path should be resolved for a [`SizeReportRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VescpkgInput {
+    /// Do not inspect a `.vescpkg` archive.
+    None,
+    /// Inspect the archive if it exists on disk; ignore if absent.
+    Optional(PathBuf),
+    /// Require the archive to exist on disk and fail if missing.
+    Required(PathBuf),
+}
+
 /// Inputs for building a [`SizeReport`] from on-disk artifacts.
 #[derive(Debug, Clone)]
 pub struct SizeReportRequest {
@@ -252,10 +263,8 @@ pub struct SizeReportRequest {
     pub elf_path: Option<PathBuf>,
     /// Path to the flattened `src/package_lib.bin`, if available.
     pub flat_bin_path: Option<PathBuf>,
-    /// Path to the built `.vescpkg` archive, if available.
-    pub vescpkg_path: Option<PathBuf>,
-    /// Whether `vescpkg_path` must exist (for example when passed explicitly or with `--compare`).
-    pub vescpkg_required: bool,
+    /// `.vescpkg` archive resolution policy for this report.
+    pub vescpkg: VescpkgInput,
     /// Optional path to an upstream `.vescpkg` archive for side-by-side comparison.
     pub compare_vescpkg_path: Option<PathBuf>,
     /// Maximum number of top symbols to include.
@@ -473,12 +482,20 @@ pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>)
         if payload_start < table_end {
             return (source_bytes, Vec::new());
         }
-        let payload_bytes = if stored_bytes > 0 && lisp_data[payload_end - 1] == 0 {
+        let payload_bytes = if stored_bytes > 0
+            && payload_end
+                .checked_sub(1)
+                .and_then(|idx| lisp_data.get(idx))
+                == Some(&0)
+        {
             stored_bytes - 1
         } else {
             stored_bytes
         };
-        let payload_slice = &lisp_data[payload_start..payload_start + payload_bytes];
+        let Some(payload_slice) = lisp_data.get(payload_start..payload_start + payload_bytes)
+        else {
+            return (source_bytes, Vec::new());
+        };
         imports.push(LispImportSize {
             tag: tag.to_owned(),
             stored_bytes,
@@ -548,10 +565,13 @@ pub fn inspect_vescpkg_path(path: &Path) -> Result<PackageSizeSummary, String> {
 }
 
 fn is_double_soft_float_leaf(token: &str, allow_bare: bool) -> bool {
+    const AEABI_TO_DOUBLE: &[&str] = &["f2d", "h2d", "i2d", "ui2d", "l2d", "ul2d"];
+    const DOUBLE_BINARY_OPS: &[&str] = &[
+        "add", "sub", "mul", "div", "neg", "cmp", "eq", "ne", "lt", "le", "gt", "ge", "unord",
+        "powi",
+    ];
     if let Some(rest) = token.strip_prefix("__aeabi_") {
-        return rest.starts_with('d')
-            || rest.starts_with("cd")
-            || matches!(rest, "f2d" | "h2d" | "i2d" | "ui2d" | "l2d" | "ul2d");
+        return rest.starts_with('d') || rest.starts_with("cd") || AEABI_TO_DOUBLE.contains(&rest);
     }
     if !allow_bare && !token.starts_with("__") {
         return false;
@@ -559,23 +579,7 @@ fn is_double_soft_float_leaf(token: &str, allow_bare: bool) -> bool {
     let bare = token.trim_start_matches('_');
     if let Some((op, tail)) = bare.split_once("df")
         && (tail.starts_with('2') || tail.starts_with('3'))
-        && matches!(
-            op,
-            "add"
-                | "sub"
-                | "mul"
-                | "div"
-                | "neg"
-                | "cmp"
-                | "eq"
-                | "ne"
-                | "lt"
-                | "le"
-                | "gt"
-                | "ge"
-                | "unord"
-                | "powi"
-        )
+        && DOUBLE_BINARY_OPS.contains(&op)
     {
         return true;
     }
@@ -635,29 +639,29 @@ fn is_default_config_symbol(symbol: &ElfLoadedSymbol) -> bool {
 }
 
 fn is_math_or_builtin_symbol(raw: &str, demangled: &str) -> bool {
+    const KNOWN_BUILTINS: &[&str] = &[
+        "memcpy",
+        "memmove",
+        "memset",
+        "memcmp",
+        "bcmp",
+        "sqrtf",
+        "powf",
+        "sinf",
+        "cosf",
+        "tanf",
+        "asinf",
+        "atan2f",
+        "expf",
+        "fmodf",
+        "u64_div_rem",
+        "__udivmoddi4",
+        "RSQRT_TAB",
+    ];
     let raw_stem = raw.split('.').next().unwrap_or(raw);
     if raw_stem.starts_with("__aeabi_")
         || raw_stem.starts_with("___")
-        || matches!(
-            raw_stem,
-            "memcpy"
-                | "memmove"
-                | "memset"
-                | "memcmp"
-                | "bcmp"
-                | "sqrtf"
-                | "powf"
-                | "sinf"
-                | "cosf"
-                | "tanf"
-                | "asinf"
-                | "atan2f"
-                | "expf"
-                | "fmodf"
-                | "u64_div_rem"
-                | "__udivmoddi4"
-                | "RSQRT_TAB"
-        )
+        || KNOWN_BUILTINS.contains(&raw_stem)
     {
         return true;
     }
@@ -689,12 +693,18 @@ fn is_thread_or_callback_symbol(symbol: &ElfLoadedSymbol) -> bool {
 }
 
 fn is_loader_or_runtime_shim(raw: &str, demangled: &str, section: &str) -> bool {
-    if matches!(section, ".program_ptr" | ".init_fun" | ".program_address")
-        || matches!(raw, "init" | "prog_ptr" | "package_lib_init" | "stop_fun")
-        || matches!(
-            demangled,
-            "init" | "prog_ptr" | "package_lib_init" | "stop_fun" | "__vescpkg_program_address"
-        )
+    const LOADER_SECTIONS: &[&str] = &[".program_ptr", ".init_fun", ".program_address"];
+    const LOADER_RAW_NAMES: &[&str] = &["init", "prog_ptr", "package_lib_init", "stop_fun"];
+    const LOADER_DEMANGLED_NAMES: &[&str] = &[
+        "init",
+        "prog_ptr",
+        "package_lib_init",
+        "stop_fun",
+        "__vescpkg_program_address",
+    ];
+    if LOADER_SECTIONS.contains(&section)
+        || LOADER_RAW_NAMES.contains(&raw)
+        || LOADER_DEMANGLED_NAMES.contains(&demangled)
     {
         return true;
     }
@@ -783,28 +793,12 @@ fn parse_disassembly_call_graph(report: &str) -> Vec<DisasmNode> {
             .strip_suffix(".w")
             .or_else(|| mnemonic.strip_suffix(".n"))
             .unwrap_or(mnemonic);
+        const TAIL_BRANCHES: &[&str] = &[
+            "b", "beq", "bne", "bcs", "bhs", "bcc", "blo", "bmi", "bpl", "bvs", "bvc", "bhi",
+            "bls", "bge", "blt", "bgt", "ble", "cbz", "cbnz",
+        ];
         let is_call = base == "bl";
-        let is_tail_branch = matches!(
-            base,
-            "b" | "beq"
-                | "bne"
-                | "bcs"
-                | "bhs"
-                | "bcc"
-                | "blo"
-                | "bmi"
-                | "bpl"
-                | "bvs"
-                | "bvc"
-                | "bhi"
-                | "bls"
-                | "bge"
-                | "blt"
-                | "bgt"
-                | "ble"
-                | "cbz"
-                | "cbnz"
-        );
+        let is_tail_branch = TAIL_BRANCHES.contains(&base);
         if !(is_call || is_tail_branch) {
             continue;
         }
@@ -818,10 +812,9 @@ fn parse_disassembly_call_graph(report: &str) -> Vec<DisasmNode> {
         if is_tail_branch && raw_target.contains("+0x") {
             continue;
         }
-        let target_idx = if matches!(base, "cbz" | "cbnz") {
-            mnemonic_index + 2
-        } else {
-            mnemonic_index + 1
+        let target_idx = match base {
+            "cbz" | "cbnz" => mnemonic_index + 2,
+            _ => mnemonic_index + 1,
         };
         let target_addr = fields
             .get(target_idx)
@@ -841,7 +834,7 @@ fn parse_disassembly_call_graph(report: &str) -> Vec<DisasmNode> {
 fn instruction_mnemonic<'a>(fields: &[&'a str]) -> Option<(usize, &'a str)> {
     let mut index = 1;
     while let Some(field) = fields.get(index) {
-        if matches!(field.len(), 2 | 4 | 8) && field.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if [2, 4, 8].contains(&field.len()) && field.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             index += 1;
             continue;
         }
@@ -985,7 +978,9 @@ fn trace_double_float_call_paths(
                     break;
                 }
                 expanded += 1;
-                let current_node = &disasm_nodes[*path.last().expect("non-empty caller path")];
+                let Some(current_node) = path.last().and_then(|&idx| disasm_nodes.get(idx)) else {
+                    continue;
+                };
                 let parents = graph.parents(current_node.address, &[current_node.name.as_str()]);
                 if parents.is_empty() || path.len() + 1 >= MAX_CHAIN_LEN {
                     let forward = graph.format_chain(&path, leaf_name);
@@ -1261,12 +1256,22 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
         }
         _ => None,
     };
-    let package = match request.vescpkg_path.as_ref() {
-        Some(path) if path.is_file() => Some(inspect_vescpkg_path(path)?),
-        Some(path) if request.vescpkg_required || request.elf_path.is_none() => {
-            return Err(format!("package archive `{}` not found", path.display()));
+    let package = match &request.vescpkg {
+        VescpkgInput::None => None,
+        VescpkgInput::Optional(path) => {
+            if path.is_file() {
+                Some(inspect_vescpkg_path(path)?)
+            } else {
+                None
+            }
         }
-        _ => None,
+        VescpkgInput::Required(path) => {
+            if path.is_file() {
+                Some(inspect_vescpkg_path(path)?)
+            } else {
+                return Err(format!("package archive `{}` not found", path.display()));
+            }
+        }
     };
     let compare = match request.compare_vescpkg_path.as_ref() {
         Some(path) => {
@@ -1899,8 +1904,7 @@ mod tests {
             label: "elf-only-compare".to_owned(),
             elf_path: Some(elf_path.clone()),
             flat_bin_path: None,
-            vescpkg_path: None,
-            vescpkg_required: true,
+            vescpkg: VescpkgInput::None,
             compare_vescpkg_path: Some(upstream_path.clone()),
             top_symbols_limit: 10,
         })
@@ -1912,8 +1916,7 @@ mod tests {
             label: "missing-pkg".to_owned(),
             elf_path: Some(elf_path.clone()),
             flat_bin_path: None,
-            vescpkg_path: Some(dir.path().join("missing.vescpkg")),
-            vescpkg_required: true,
+            vescpkg: VescpkgInput::Required(dir.path().join("missing.vescpkg")),
             compare_vescpkg_path: None,
             top_symbols_limit: 10,
         })
@@ -1928,8 +1931,7 @@ mod tests {
             label: "optional-pkg".to_owned(),
             elf_path: Some(elf_path),
             flat_bin_path: None,
-            vescpkg_path: Some(dir.path().join("missing.vescpkg")),
-            vescpkg_required: false,
+            vescpkg: VescpkgInput::Optional(dir.path().join("missing.vescpkg")),
             compare_vescpkg_path: None,
             top_symbols_limit: 10,
         })

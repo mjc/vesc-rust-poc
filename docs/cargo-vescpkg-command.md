@@ -67,7 +67,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 ## Host-only build
 
 ```console
-cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
+cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 ```
 
 Build options:
@@ -229,7 +229,7 @@ parity—before touching Lisp flash.
 Build and install in one command:
 
 ```console
-cargo run -p cargo-vescpkg -- deploy -p vesc-example-float-out-boy --device "VESC BLE UART"
+cargo run -p cargo-vescpkg -- deploy -p vesc-example-loopback --device "VESC BLE UART"
 ```
 
 > **Warning:** `deploy` performs the same controller mutation as
