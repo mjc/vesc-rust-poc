@@ -997,3 +997,113 @@ requires_copy::<FirmwareMotorTelemetry>();
 requires_copy::<FirmwareMotorOutput>();
 requires_copy::<FirmwareThreadControl>();
 ```
+
+`UartSession` is `!Sync`, and `Stm32Pad` / `Stm32F4CircularDmaPwm` are non-`Copy` / non-`Clone`:
+
+```compile_fail
+fn requires_sync<T: Sync>() {}
+requires_sync::<vescpkg_rs::UartSession>();
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::stm32::Stm32Pad>();
+```
+
+```compile_fail
+fn requires_clone<T: Clone>() {}
+requires_clone::<vescpkg_rs::stm32::Stm32Pad>();
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::stm32::Stm32F4CircularDmaPwm>();
+```
+
+```compile_fail
+fn requires_clone<T: Clone>() {}
+requires_clone::<vescpkg_rs::stm32::Stm32F4CircularDmaPwm>();
+```
+
+Digital GPIO mode typestates prevent unconfigured or mismatched reads and writes, and analog leases configure analog mode on acquisition:
+
+```compile_fail
+use vescpkg_rs::{DigitalPin, Gpio};
+
+fn read_unconfigured(gpio: &Gpio) {
+    let pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap();
+    let _ = pin.read();
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalOutputLevel, DigitalPin, Gpio};
+
+fn write_unconfigured(gpio: &Gpio) {
+    let mut pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap();
+    let _ = pin.write(DigitalOutputLevel::High);
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalOutputLevel, DigitalPin, Gpio, GpioMode};
+
+fn write_input(gpio: &Gpio) {
+    let mut pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap().into_input(GpioMode::Input).unwrap();
+    let _ = pin.write(DigitalOutputLevel::High);
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DigitalPin, Gpio, GpioMode};
+
+fn read_output(gpio: &Gpio) {
+    let pin = gpio.acquire_digital(DigitalPin::HW_1).unwrap().into_output(GpioMode::Output).unwrap();
+    let _ = pin.read();
+}
+```
+
+```compile_fail
+use vescpkg_rs::{AnalogPin, Gpio, GpioMode};
+
+fn reconfigure_analog(gpio: &Gpio) {
+    let pin = gpio.acquire_analog(AnalogPin::ADC1).unwrap();
+    let _ = pin.set_mode(GpioMode::Analog);
+}
+```
+
+`LispFlatValueBuilder` must be finished before `unblock_flat`, finished `LispFlatValue` rejects appends, and `LispCtx` is `!Send + !Sync` and callback-scoped:
+
+```compile_fail
+use vescpkg_rs::{LispContextId, LispFlatValueBuilder, LispProcess};
+
+fn unblock_unfinished(builder: LispFlatValueBuilder) {
+    let _ = LispProcess::unblock_flat(LispContextId::new(1), builder);
+}
+```
+
+```compile_fail
+use vescpkg_rs::LispFlatValue;
+
+fn append_finished(mut flat: LispFlatValue) {
+    let _ = flat.push_i32(1);
+}
+```
+
+```compile_fail
+fn requires_send<T: Send>() {}
+requires_send::<vescpkg_rs::LispCtx<'_>>();
+```
+
+```compile_fail
+fn requires_sync<T: Sync>() {}
+requires_sync::<vescpkg_rs::LispCtx<'_>>();
+```
+
+```compile_fail
+use vescpkg_rs::{LispArgs, LispCtx};
+
+fn escape_ctx<'a>(args: LispArgs<'a>) -> LispCtx<'a> {
+    args.ctx()
+}
+```

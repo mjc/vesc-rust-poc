@@ -1,9 +1,9 @@
-use super::ExtBms;
+use super::ext_bms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 use crate::package::test_support::sample_all_data_payloads;
 use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
 use vescpkg_rs::{BmsFaults, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
-use vescpkg_rs::{LispArgs, LispValue, StatefulLbmExtension, TimestampTicks, VescSeconds, Voltage};
+use vescpkg_rs::{LispArgs, LispValue, TimestampTicks, VescSeconds, Voltage};
 
 fn sample() -> BmsSample {
     BmsSample::new(
@@ -239,7 +239,7 @@ fn ext_bms_returns_nil_when_bms_integration_is_disabled() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let args = LispArgs::empty();
     let nil = LispValue::nil();
-    let value = ExtBms::call(&mut state, args);
+    let value = ext_bms(&mut state, args);
 
     assert_eq!(value, nil);
 }
@@ -248,7 +248,7 @@ fn ext_bms_returns_nil_when_bms_integration_is_disabled() {
 fn ext_bms_returns_true_when_bms_integration_is_enabled() {
     let mut state = enabled_state();
 
-    let value = ExtBms::call(&mut state, LispArgs::empty());
+    let value = ext_bms(&mut state, LispArgs::empty());
 
     assert_eq!(value, LispValue::true_value());
 }
@@ -258,7 +258,7 @@ fn ext_bms_complete_sample_replaces_every_field_atomically() {
     let mut state = enabled_state();
     let values = encoded_sample();
 
-    let value = ExtBms::call(&mut state, LispArgs::from_values(&values));
+    let value = ext_bms(&mut state, LispArgs::from_values(&values));
 
     assert_eq!(value, LispValue::true_value());
     assert_eq!(state.bms_sample_for_test(), decoded_integer_sample());
@@ -271,7 +271,7 @@ fn ext_bms_short_calls_do_not_partially_replace_the_sample() {
         let mut state = enabled_state();
         let before = state.bms_sample_for_test();
 
-        let value = ExtBms::call(&mut state, LispArgs::from_values(&values[..len]));
+        let value = ext_bms(&mut state, LispArgs::from_values(&values[..len]));
 
         assert_eq!(value, LispValue::true_value());
         assert_eq!(state.bms_sample_for_test(), before, "argument count {len}");
@@ -285,7 +285,7 @@ fn ext_bms_ignores_extra_arguments_like_refloat() {
     let mut values = [LispValue::nil(); 7];
     values[..6].copy_from_slice(&sample_values);
 
-    let value = ExtBms::call(&mut state, LispArgs::from_values(&values));
+    let value = ext_bms(&mut state, LispArgs::from_values(&values));
 
     assert_eq!(value, LispValue::true_value());
     assert_eq!(state.bms_sample_for_test(), decoded_integer_sample());
@@ -331,7 +331,7 @@ fn ext_bms_invalid_type_leaves_the_sample_unchanged() {
     let mut values = encoded_sample();
     values[0] = LispValue::nil();
 
-    let value = ExtBms::call(&mut state, LispArgs::from_values(&values));
+    let value = ext_bms(&mut state, LispArgs::from_values(&values));
 
     assert_eq!(value, LispValue::true_value());
     assert_eq!(state.bms_sample_for_test(), before);
@@ -343,7 +343,7 @@ fn ext_bms_disabled_complete_call_does_not_replace_the_sample() {
     let before = state.bms_sample_for_test();
     let values = encoded_sample();
 
-    let value = ExtBms::call(&mut state, LispArgs::from_values(&values));
+    let value = ext_bms(&mut state, LispArgs::from_values(&values));
 
     assert_eq!(value, LispValue::nil());
     assert_eq!(state.bms_sample_for_test(), before);
@@ -354,7 +354,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     let mut state = enabled_state();
     let values = encoded_sample();
     assert_eq!(
-        ExtBms::call(&mut state, LispArgs::from_values(&values)),
+        ext_bms(&mut state, LispArgs::from_values(&values)),
         LispValue::true_value()
     );
     let recorded = state.bms_sample_for_test();
@@ -363,10 +363,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
-    assert_eq!(
-        ExtBms::call(&mut state, LispArgs::empty()),
-        LispValue::nil()
-    );
+    assert_eq!(ext_bms(&mut state, LispArgs::empty()), LispValue::nil());
     assert_eq!(state.bms_sample_for_test(), recorded);
 
     config[271] = 1;
@@ -374,7 +371,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
         &mut state, &config
     ));
     assert_eq!(
-        ExtBms::call(&mut state, LispArgs::empty()),
+        ext_bms(&mut state, LispArgs::empty()),
         LispValue::true_value()
     );
     assert_eq!(state.bms_sample_for_test(), recorded);

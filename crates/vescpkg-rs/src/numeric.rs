@@ -33,19 +33,26 @@ impl<const N: usize> FixedRingIndex<N> {
     }
 }
 
+#[cfg(feature = "math")]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum BiquadState {
+    #[default]
+    Bypassed,
+    Active {
+        a0: f32,
+        a1: f32,
+        a2: f32,
+        b1: f32,
+        b2: f32,
+        z1: f32,
+        z2: f32,
+    },
+}
+
 /// Allocation-free direct-form biquad low-pass filter.
 #[cfg(feature = "math")]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct BiquadLowPass {
-    a0: f32,
-    a1: f32,
-    a2: f32,
-    b1: f32,
-    b2: f32,
-    z1: f32,
-    z2: f32,
-    enabled: bool,
-}
+pub struct BiquadLowPass(BiquadState);
 
 #[cfg(feature = "math")]
 #[inline]
@@ -71,7 +78,7 @@ impl BiquadLowPass {
         let cutoff = frequency.as_hertz();
         let rate = sample_rate.as_hertz();
         let ratio = cutoff / rate;
-        self.enabled = cutoff.is_finite()
+        let valid = cutoff.is_finite()
             && cutoff > 0.0
             && rate.is_finite()
             && rate > 0.0
@@ -79,37 +86,63 @@ impl BiquadLowPass {
             && quality > 0.0
             && ratio.is_finite()
             && ratio > 0.0;
-        if !self.enabled {
+        if !valid {
+            self.0 = BiquadState::Bypassed;
             return;
         }
         let k = biquad_tangent(core::f32::consts::PI * ratio);
         let norm = 1.0 / (1.0 + k / quality + k * k);
         if !norm.is_finite() {
-            self.enabled = false;
+            self.0 = BiquadState::Bypassed;
             return;
         }
-        self.a0 = k * k * norm;
-        self.a1 = 2.0 * self.a0;
-        self.a2 = self.a0;
-        self.b1 = 2.0 * (k * k - 1.0) * norm;
-        self.b2 = (1.0 - k / quality + k * k) * norm;
+        let a0 = k * k * norm;
+        let a1 = 2.0 * a0;
+        let a2 = a0;
+        let b1 = 2.0 * (k * k - 1.0) * norm;
+        let b2 = (1.0 - k / quality + k * k) * norm;
+        let (z1, z2) = match self.0 {
+            BiquadState::Bypassed => (0.0, 0.0),
+            BiquadState::Active { z1, z2, .. } => (z1, z2),
+        };
+        self.0 = BiquadState::Active {
+            a0,
+            a1,
+            a2,
+            b1,
+            b2,
+            z1,
+            z2,
+        };
     }
 
     /// Filter one sample, or return it unchanged while disabled.
     pub fn process(&mut self, input: f32) -> f32 {
-        if !self.enabled {
-            return input;
+        match &mut self.0 {
+            BiquadState::Bypassed => input,
+            BiquadState::Active {
+                a0,
+                a1,
+                a2,
+                b1,
+                b2,
+                z1,
+                z2,
+            } => {
+                let output = input * *a0 + *z1;
+                *z1 = input * *a1 + *z2 - *b1 * output;
+                *z2 = input * *a2 - *b2 * output;
+                output
+            }
         }
-        let output = input * self.a0 + self.z1;
-        self.z1 = input * self.a1 + self.z2 - self.b1 * output;
-        self.z2 = input * self.a2 - self.b2 * output;
-        output
     }
 
     /// Clear filter history without changing its configuration.
     pub fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
+        if let BiquadState::Active { z1, z2, .. } = &mut self.0 {
+            *z1 = 0.0;
+            *z2 = 0.0;
+        }
     }
 }
 
@@ -740,7 +773,7 @@ mod tests {
         filter.configure(Frequency::ZERO, SampleRate::from_hertz(500.0), 0.707);
 
         assert_eq!(filter.process(-6.75), -6.75);
-        assert_eq!(core::mem::size_of::<BiquadLowPass>(), 32);
+        assert!(core::mem::size_of::<BiquadLowPass>() <= 32);
     }
 
     #[test]

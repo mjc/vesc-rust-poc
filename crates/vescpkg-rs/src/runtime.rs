@@ -1221,6 +1221,15 @@ pub(crate) fn current_callback_flags() -> Option<&'static CallbackFlags> {
         .then_some(&header.callback_flags)
 }
 
+#[cfg(all(not(test), target_arch = "arm"))]
+pub(crate) fn current_gpio_leases() -> Option<&'static AtomicU32> {
+    let header = current_firmware_header()?;
+    header
+        .lifecycle
+        .is_admitting()
+        .then_some(&header.gpio_leases)
+}
+
 #[cfg(all(not(test), target_arch = "arm", feature = "alloc"))]
 pub(crate) fn current_ws2812_leases() -> Option<&'static AtomicU8> {
     let header = current_firmware_header()?;

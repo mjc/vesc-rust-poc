@@ -123,7 +123,7 @@ fn encode(
     renderer: &FloatOutBoyLedRenderer,
     pulses: &mut [u16],
 ) -> bool {
-    let mut pulse_index = 0;
+    let mut pulse_index = 0_usize;
     for_each_ordered_strip(hardware, |role, strip| {
         let frame = frame_for(renderer, role);
         for pixel_index in 0..usize::from(strip.count) {
@@ -132,9 +132,12 @@ fn encode(
             };
             let (channels, channel_count) = pixel.physical_channels(strip.color_order);
             for channel in channels.into_iter().take(channel_count) {
-                if !vescpkg_rs::stm32::ws2812::encode_byte(pulses, &mut pulse_index, channel) {
+                let next_index = pulse_index.saturating_add(8);
+                let Some(dst) = pulses.get_mut(pulse_index..next_index) else {
                     return false;
-                }
+                };
+                dst.copy_from_slice(&vescpkg_rs::stm32::ws2812::encode_byte(channel));
+                pulse_index = next_index;
             }
         }
         true

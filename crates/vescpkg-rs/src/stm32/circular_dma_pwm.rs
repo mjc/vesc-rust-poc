@@ -17,7 +17,7 @@ use core::{
 /// Host builds retain inline storage for deterministic tests. ARM builds
 /// acquire exactly the requested firmware allocation.
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 #[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy))]
 pub struct DmaHalfWordStorage<const N: usize> {
     #[cfg(not(target_arch = "arm"))]
@@ -112,6 +112,22 @@ impl<const N: usize> DmaHalfWordStorage<N> {
         }
         self.len = 0;
     }
+
+    /// Retain any prepared ARM allocation permanently without freeing it.
+    pub fn retain(&mut self) {
+        #[cfg(all(feature = "alloc", target_arch = "arm"))]
+        if let Some(words) = self.words.take() {
+            words.retain();
+        }
+        self.len = 0;
+    }
+}
+
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+impl<const N: usize> PartialEq for DmaHalfWordStorage<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
 }
 
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
@@ -122,8 +138,11 @@ impl<const N: usize> Default for DmaHalfWordStorage<N> {
 }
 
 /// Firmware-allocated half-word storage whose release is controlled by a DMA owner.
+///
+/// Dropping this buffer frees the underlying VESC heap allocation automatically;
+/// call [`Self::retain`] when hardware teardown could not confirm DMA stopped.
 #[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct DmaHalfWordBuffer {
     pointer: NonNull<u16>,
     layout: Layout,
@@ -186,8 +205,28 @@ impl DmaHalfWordBuffer {
 
     /// Release this allocation after the owning DMA stream has stopped.
     pub fn release(self) {
+        drop(self);
+    }
+
+    /// Retain this allocation permanently without freeing it when DMA shutdown
+    /// could not be confirmed.
+    #[cfg_attr(
+        not(target_arch = "arm"),
+        allow(
+            dead_code,
+            reason = "DmaHalfWordStorage::retain calls this only on ARM targets"
+        )
+    )]
+    pub fn retain(self) {
+        let _ = core::mem::ManuallyDrop::new(self);
+    }
+}
+
+#[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
+impl Drop for DmaHalfWordBuffer {
+    fn drop(&mut self) {
         // SAFETY: `pointer` came from `VescAllocator` with `self.layout`;
-        // consuming ownership prevents a second release.
+        // `Drop` runs at most once unless suppressed by `retain()`.
         unsafe { crate::VescAllocator.dealloc(self.pointer.cast::<u8>().as_ptr(), self.layout) };
     }
 }
@@ -223,7 +262,7 @@ pub struct Stm32F4CircularDmaPwmConfig {
 }
 
 /// Explicitly unsafe owner facade for an STM32F4 circular timer/DMA PWM stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Stm32F4CircularDmaPwm(Stm32F4CircularDmaPwmConfig);
 
 impl Stm32F4CircularDmaPwm {
@@ -235,13 +274,13 @@ impl Stm32F4CircularDmaPwm {
 
     /// Return the retained peripheral map.
     #[must_use]
-    pub const fn config(self) -> Stm32F4CircularDmaPwmConfig {
+    pub const fn config(&self) -> Stm32F4CircularDmaPwmConfig {
         self.0
     }
 
     /// Return the DMA1 `(ISR, IFCR)` register pair for this stream's index.
     #[cfg(any(test, target_arch = "arm"))]
-    pub(crate) const fn dma_interrupt_registers(self) -> Option<(usize, usize)> {
+    pub(crate) const fn dma_interrupt_registers(&self) -> Option<(usize, usize)> {
         dma1_interrupt_registers(self.0.dma_stream)
     }
 
@@ -256,7 +295,7 @@ impl Stm32F4CircularDmaPwm {
     #[cfg(target_arch = "arm")]
     #[must_use]
     pub unsafe fn setup(
-        self,
+        &mut self,
         active_pad_mode: u32,
         inactive_pad_mode: u32,
         timer_period: u32,
@@ -264,7 +303,7 @@ impl Stm32F4CircularDmaPwm {
     ) -> bool {
         // SAFETY: the caller guarantees `self.0.gpio` and `self.0.gpio_pin`
         // refer to an exclusively owned live STM32F4 GPIO pad.
-        let Some(pad) = (unsafe { self.pad() }) else {
+        let Some(mut pad) = (unsafe { self.pad() }) else {
             return false;
         };
         let Some(buffer_address) = u32::try_from(words.as_mut_ptr().addr()).ok() else {
@@ -290,12 +329,12 @@ impl Stm32F4CircularDmaPwm {
         // valid, aligned STM32F4 GPIO, timer, RCC, and DMA1 registers, and that
         // `words` stays live and immutable while DMA is enabled.
         unsafe {
-            set_pad_mode(pad, active_pad_mode);
+            set_pad_mode(&mut pad, active_pad_mode);
             self.reset_timer();
             Self::enable_dma1_clock();
             write_peripheral_bit(RCC_APB1ENR, rcc_apb1_bit, true);
             if !self.disable_dma_stream() {
-                set_pad_mode(pad, inactive_pad_mode);
+                set_pad_mode(&mut pad, inactive_pad_mode);
                 return false;
             }
             write(register(config.dma_stream, DMA_STREAM_M1AR), 0);
@@ -332,7 +371,7 @@ impl Stm32F4CircularDmaPwm {
     /// keep the source buffer allocated even when this returns `false`.
     #[cfg(target_arch = "arm")]
     #[must_use]
-    pub unsafe fn quiesce(self) -> bool {
+    pub unsafe fn quiesce(&mut self) -> bool {
         let config = self.0;
         let Some((isr, _)) = self.dma_interrupt_registers() else {
             return false;
@@ -362,7 +401,7 @@ impl Stm32F4CircularDmaPwm {
     /// next successful quiesce or teardown.
     #[cfg(target_arch = "arm")]
     #[must_use]
-    pub unsafe fn restart(self, words: &[u16]) -> bool {
+    pub unsafe fn restart(&mut self, words: &[u16]) -> bool {
         let Some(buffer_address) = u32::try_from(words.as_ptr().addr()).ok() else {
             return false;
         };
@@ -397,7 +436,7 @@ impl Stm32F4CircularDmaPwm {
     /// live because DMA shutdown could not be confirmed.
     #[cfg(target_arch = "arm")]
     #[must_use]
-    pub unsafe fn teardown(self, inactive_pad_mode: u32) -> bool {
+    pub unsafe fn teardown(&mut self, inactive_pad_mode: u32) -> bool {
         let config = self.0;
         // SAFETY: the public `teardown` contract guarantees valid, exclusively
         // owned GPIO, timer, RCC, and DMA1 registers for the live stream.
@@ -408,8 +447,8 @@ impl Stm32F4CircularDmaPwm {
             });
             let stopped = self.disable_dma_stream();
             self.reset_timer();
-            if let Some(pad) = self.pad() {
-                set_pad_mode(pad, inactive_pad_mode);
+            if let Some(mut pad) = self.pad() {
+                set_pad_mode(&mut pad, inactive_pad_mode);
             }
             stopped
         }
@@ -440,7 +479,7 @@ impl Stm32F4CircularDmaPwm {
     /// `self.0.gpio` and `self.0.gpio_pin` must identify a valid, exclusively
     /// owned STM32F4 GPIO port and pad.
     #[cfg(target_arch = "arm")]
-    unsafe fn pad(self) -> Option<super::Stm32Pad> {
+    unsafe fn pad(&self) -> Option<super::Stm32Pad> {
         let config = self.0;
         let gpio = ptr::without_provenance_mut::<c_void>(config.gpio);
         // SAFETY: the caller guarantees a valid, exclusively owned GPIO
@@ -454,7 +493,7 @@ impl Stm32F4CircularDmaPwm {
     ///
     /// `self.0` must describe a valid, exclusively owned, clock-enabled STM32F4 timer.
     #[cfg(target_arch = "arm")]
-    unsafe fn initialize_timer(self, period: u32) {
+    unsafe fn initialize_timer(&self, period: u32) {
         let config = self.0;
         // SAFETY: the caller guarantees exclusive ownership of the configured timer registers.
         unsafe {
@@ -480,7 +519,7 @@ impl Stm32F4CircularDmaPwm {
     /// `self.0.rcc_apb1_peripheral` must identify the caller's exclusively owned
     /// APB1 timer reset bit on STM32F4 hardware.
     #[cfg(target_arch = "arm")]
-    unsafe fn reset_timer(self) {
+    unsafe fn reset_timer(&self) {
         if let Some(bit) = single_bit_index(self.0.rcc_apb1_peripheral) {
             // SAFETY: the caller owns this APB1 timer reset bit, and bit-band
             // writes update only that bit without racing neighboring RCC bits.
@@ -498,7 +537,7 @@ impl Stm32F4CircularDmaPwm {
     /// `self.0.dma_stream` must point to a valid, exclusively owned, clock-enabled
     /// STM32F4 DMA1 stream.
     #[cfg(target_arch = "arm")]
-    unsafe fn disable_dma_stream(self) -> bool {
+    unsafe fn disable_dma_stream(&self) -> bool {
         let control = register(self.0.dma_stream, DMA_STREAM_CR);
         // SAFETY: the caller guarantees exclusive ownership of this DMA1 stream.
         unsafe {
@@ -521,7 +560,7 @@ impl Stm32F4CircularDmaPwm {
     /// `self.0.dma_stream` and `self.0.dma_flag_shift` must describe a valid,
     /// exclusively owned, clock-enabled STM32F4 DMA1 stream.
     #[cfg(target_arch = "arm")]
-    unsafe fn clear_dma_flags(self, flags: u32) {
+    unsafe fn clear_dma_flags(&self, flags: u32) {
         if let Some((_, ifcr)) = self.dma_interrupt_registers() {
             // SAFETY: `ifcr` is `DMA1_LIFCR` or `DMA1_HIFCR` for this stream, and
             // writing clear bits only affects this exclusively owned stream.
@@ -722,7 +761,7 @@ const fn register(base: usize, offset: usize) -> usize {
 ///
 /// `pad` must be exclusively owned and `mode` must be a valid STM32 pin mode.
 #[cfg(target_arch = "arm")]
-unsafe fn set_pad_mode(pad: super::Stm32Pad, mode: u32) {
+unsafe fn set_pad_mode(pad: &mut super::Stm32Pad, mode: u32) {
     // SAFETY: the caller guarantees exclusive pad ownership and a valid mode.
     unsafe { pad.set_mode(mode) };
 }

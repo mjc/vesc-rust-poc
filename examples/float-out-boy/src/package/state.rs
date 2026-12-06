@@ -68,7 +68,9 @@ mod tuning;
 #[cfg(test)]
 mod tuning_tests;
 
-pub(in crate::package) use alerts::{ALERTS_RESPONSE_CAPACITY, encode_alerts_list};
+#[cfg(test)]
+use alerts::ALERTS_RESPONSE_CAPACITY;
+pub(in crate::package) use alerts::encode_alerts_list;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
@@ -1535,13 +1537,9 @@ impl FloatOutBoyPackageState {
             FloatOutBoyAppDataCommand::Remote => self.handle_remote_command(now(), payload),
             FloatOutBoyAppDataCommand::AlertsList => {
                 let mut scratch = [0_u8; ALERTS_RESPONSE_CAPACITY];
-                let len = alerts::encode_alerts_list(
-                    &self.alert_tracker,
-                    telemetry,
-                    payload,
-                    &mut scratch,
-                );
-                reply(scratch.get(..len).unwrap_or(&scratch))
+                let mut writer = vescpkg_rs::PacketWriter::new(&mut scratch);
+                alerts::encode_alerts_list(&self.alert_tracker, telemetry, payload, &mut writer);
+                reply(writer.written())
             }
             FloatOutBoyAppDataCommand::AlertsControl => {
                 self.handle_alerts_control(payload);

@@ -114,6 +114,133 @@ impl AppDataReplyBuffer {
     }
 }
 
+/// Outcome of staging a conditional app-data reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppDataReplyOutcome {
+    /// A reply payload was staged for transmission.
+    Staged,
+    /// The handler chose not to emit a reply.
+    NoReply,
+}
+
+/// Bounded byte cursor for staging a variable-length packet into a mutable buffer.
+pub struct PacketWriter<'a> {
+    bytes: &'a mut [u8],
+    len: usize,
+    overflowed: bool,
+}
+
+impl<'a> PacketWriter<'a> {
+    /// Start writing at offset zero of `bytes`.
+    #[must_use]
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self {
+            bytes,
+            len: 0,
+            overflowed: false,
+        }
+    }
+
+    /// Return total capacity of the backing buffer in bytes.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Return the number of bytes written so far.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Return whether no bytes have been written yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Return how many bytes remain before reaching capacity.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.len)
+    }
+
+    /// Return whether any write attempted to exceed the backing buffer capacity.
+    #[must_use]
+    pub const fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Borrow the slice of bytes written so far.
+    #[must_use]
+    pub fn written(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(self.bytes)
+    }
+
+    /// Append one byte if space remains, returning `false` on overflow.
+    pub fn push_u8(&mut self, value: u8) -> bool {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = value;
+            self.len = self.len.saturating_add(1);
+            true
+        } else {
+            self.overflowed = true;
+            false
+        }
+    }
+
+    /// Append as many bytes from `values` as fit, returning `false` on truncation.
+    pub fn extend_from_slice(&mut self, values: &[u8]) -> bool {
+        let Some(tail) = self.bytes.get_mut(self.len..) else {
+            self.overflowed = true;
+            return false;
+        };
+        let count = values.len().min(tail.len());
+        if let (Some(dst), Some(src)) = (tail.get_mut(..count), values.get(..count)) {
+            dst.copy_from_slice(src);
+        }
+        self.len = self.len.saturating_add(count);
+        if count < values.len() {
+            self.overflowed = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Append a big-endian `u16`.
+    pub fn push_u16_be(&mut self, value: u16) -> bool {
+        self.extend_from_slice(&value.to_be_bytes())
+    }
+
+    /// Append a little-endian `u16`.
+    pub fn push_u16_le(&mut self, value: u16) -> bool {
+        self.extend_from_slice(&value.to_le_bytes())
+    }
+
+    /// Append a big-endian `u32`.
+    pub fn push_u32_be(&mut self, value: u32) -> bool {
+        self.extend_from_slice(&value.to_be_bytes())
+    }
+
+    /// Append a little-endian `u32`.
+    pub fn push_u32_le(&mut self, value: u32) -> bool {
+        self.extend_from_slice(&value.to_le_bytes())
+    }
+
+    /// Overwrite an already-written byte at `index`, returning `false` if out of bounds.
+    pub fn set_u8(&mut self, index: usize, value: u8) -> bool {
+        if index < self.len
+            && let Some(slot) = self.bytes.get_mut(index)
+        {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Callback-scoped writer for one app-data reply.
 ///
 /// Package code can stage reply bytes through this capability but cannot
@@ -168,20 +295,61 @@ impl AppDataReply<'_> {
         Some(operation(scratch))
     }
 
-    /// Stage a variable-length response directly in a fixed-capacity app-data scratch array.
+    /// Stage a variable-length response directly into runtime-owned storage using [`PacketWriter`].
     ///
-    /// Returns `Ok(true)` when `fill` returns `Some(len)` within `LEN`, `Ok(false)` when `fill`
-    /// produces no reply, and `Err(AppDataReplyError::SliceOutOfBounds)` when `len > LEN` or `LEN`
-    /// exceeds the firmware app-data buffer.
+    /// Clears any previously staged reply before invoking `fill`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::PayloadTooLarge`] when writes overflow the 511-byte
+    /// app-data limit.
+    pub fn write_with(
+        &mut self,
+        fill: impl FnOnce(&mut PacketWriter<'_>),
+    ) -> Result<(), AppDataReplyError> {
+        self.write_with_outcome(|writer| {
+            fill(writer);
+            AppDataReplyOutcome::Staged
+        })
+        .map(|_| ())
+    }
+
+    /// Conditionally stage a variable-length response using [`PacketWriter`].
+    ///
+    /// Clears any previously staged reply before invoking `fill`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::PayloadTooLarge`] when staging is requested
+    /// after writes overflowed the 511-byte app-data limit.
+    pub fn write_with_outcome(
+        &mut self,
+        fill: impl FnOnce(&mut PacketWriter<'_>) -> AppDataReplyOutcome,
+    ) -> Result<AppDataReplyOutcome, AppDataReplyError> {
+        self.buffer.len = None;
+        let mut writer = PacketWriter::new(&mut self.buffer.bytes);
+        let outcome = fill(&mut writer);
+        if matches!(outcome, AppDataReplyOutcome::NoReply) {
+            return Ok(AppDataReplyOutcome::NoReply);
+        }
+        if writer.overflowed() {
+            return Err(AppDataReplyError::PayloadTooLarge);
+        }
+        let len = u16::try_from(writer.len()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
+        self.buffer.len = Some(len);
+        Ok(AppDataReplyOutcome::Staged)
+    }
+
+    /// Stage a variable-length response directly in a fixed-capacity app-data scratch array.
     ///
     /// # Errors
     ///
     /// Returns [`AppDataReplyError::SliceOutOfBounds`] when `LEN` or the written length exceeds the
-    /// scratch buffer.
+    /// scratch buffer, or [`AppDataReplyError::PayloadTooLarge`] when `len` exceeds 511 bytes.
     pub fn write_with_scratch<const LEN: usize>(
         &mut self,
         fill: impl FnOnce(&mut [u8; LEN]) -> Option<usize>,
-    ) -> Result<bool, AppDataReplyError> {
+    ) -> Result<AppDataReplyOutcome, AppDataReplyError> {
         let Some(scratch) = self
             .buffer
             .bytes
@@ -193,7 +361,7 @@ impl AppDataReply<'_> {
         // Invalidate any previously staged reply before letting the caller write into `scratch`.
         self.buffer.len = None;
         let Some(len) = fill(scratch) else {
-            return Ok(false);
+            return Ok(AppDataReplyOutcome::NoReply);
         };
         if len > LEN {
             return Err(AppDataReplyError::SliceOutOfBounds);
@@ -203,7 +371,7 @@ impl AppDataReply<'_> {
         }
         let len = u16::try_from(len).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
         self.buffer.len = Some(len);
-        Ok(true)
+        Ok(AppDataReplyOutcome::Staged)
     }
 }
 
@@ -1950,7 +2118,10 @@ mod tests {
         let mut buffer = AppDataReplyBuffer::new();
         {
             let mut reply = AppDataReply::new(&mut buffer);
-            assert_eq!(reply.write_with_scratch::<4>(|_| None), Ok(false));
+            assert_eq!(
+                reply.write_with_scratch::<4>(|_| None),
+                Ok(AppDataReplyOutcome::NoReply)
+            );
             assert_eq!(
                 reply.write_with_scratch::<4>(|_| Some(5)),
                 Err(AppDataReplyError::SliceOutOfBounds)
@@ -1964,14 +2135,14 @@ mod tests {
                     scratch[..3].copy_from_slice(&[7, 8, 9]);
                     Some(3)
                 }),
-                Ok(true)
+                Ok(AppDataReplyOutcome::Staged)
             );
             assert_eq!(
                 reply.write_with_scratch::<4>(|scratch| {
                     scratch[0] = 0;
                     None
                 }),
-                Ok(false)
+                Ok(AppDataReplyOutcome::NoReply)
             );
         }
         assert_eq!(buffer.as_bytes(), None);
@@ -1983,9 +2154,40 @@ mod tests {
                     scratch[..3].copy_from_slice(&[7, 8, 9]);
                     Some(3)
                 }),
-                Ok(true)
+                Ok(AppDataReplyOutcome::Staged)
             );
         }
         assert_eq!(buffer.as_bytes(), Some(&[7, 8, 9][..]));
+    }
+
+    #[test]
+    fn app_data_reply_write_with_packet_writer_stages_and_detects_overflow() {
+        let mut buffer = AppDataReplyBuffer::new();
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(
+                reply.write_with(|writer| {
+                    assert!(writer.push_u8(101));
+                    let count_idx = writer.len();
+                    assert!(writer.push_u8(0));
+                    assert!(writer.push_u32_be(0x0102_0304));
+                    assert!(writer.set_u8(count_idx, 9));
+                }),
+                Ok(())
+            );
+        }
+        assert_eq!(buffer.as_bytes(), Some(&[101, 9, 1, 2, 3, 4][..]));
+
+        {
+            let mut reply = AppDataReply::new(&mut buffer);
+            assert_eq!(
+                reply.write_with(|writer| {
+                    assert!(writer.extend_from_slice(&[1; MAX_APP_DATA_PAYLOAD_LEN]));
+                    assert!(!writer.push_u8(2));
+                }),
+                Err(AppDataReplyError::PayloadTooLarge)
+            );
+        }
+        assert_eq!(buffer.as_bytes(), None);
     }
 }

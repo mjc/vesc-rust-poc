@@ -429,10 +429,8 @@ fn handle_phased_alerts_list_packet(
 ) -> bool {
     let history = context.with_state(FloatOutBoyPackageState::alert_tracker_snapshot);
     reply
-        .write_with_scratch::<{ super::state::ALERTS_RESPONSE_CAPACITY }>(|scratch| {
-            Some(super::state::encode_alerts_list(
-                &history, telemetry, payload, scratch,
-            ))
+        .write_with(|writer| {
+            super::state::encode_alerts_list(&history, telemetry, payload, writer);
         })
         .is_ok()
 }

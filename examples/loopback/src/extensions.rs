@@ -15,17 +15,14 @@ const EXT_TEST_NAME: ExtensionName = vescpkg_rs::extension_name!("ext-test");
 pub const PACKAGE_EXTENSION_NAMES: [ExtensionName; 2] = [EXT_RUST_PROBE_DIAG_NAME, EXT_TEST_NAME];
 
 fn rust_probe_diag(_args: LispArgs<'_>) -> LispValue {
-    LispValue::try_from(42).unwrap_or_else(|_| LispValue::nil())
+    LispValue::from(42_i16)
 }
 
 /// Port of the official `c_libs/examples/extension` `LispBM` callback.
 fn official_ext_test(args: LispArgs<'_>) -> LispValue {
-    (args.len() == 1)
-        .then(|| args.get(0))
-        .flatten()
-        .and_then(LispValue::decode_number_as_i32)
-        .and_then(|value| value.checked_mul(3))
-        .and_then(|value| LispValue::try_from(value).ok())
+    args.extract::<(i32,)>()
+        .and_then(|(value,)| value.checked_mul(3))
+        .and_then(|value| LispValue::try_from_immediate_i28(value).ok())
         .unwrap_or_else(LispValue::error_value)
 }
 
@@ -45,7 +42,7 @@ pub(crate) fn rust_add(a: i32, b: i32) -> i32 {
 
 #[cfg(all(test, feature = "test-support"))]
 fn rust_add_extension_value() -> LispValue {
-    LispValue::try_from(rust_add(20, 22)).expect("42 fits the LispBM immediate integer")
+    LispValue::from(i16::try_from(rust_add(20, 22)).expect("42 fits in i16"))
 }
 
 #[cfg(all(test, feature = "test-support"))]
