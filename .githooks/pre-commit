@@ -3,13 +3,31 @@ set -eu
 
 repo_root=$(git rev-parse --show-toplevel)
 
+run_quiet() {
+	if [ "${XTASK_VERBOSE-0}" = "1" ]; then
+		exec "$@"
+	fi
+
+	log_file=$(mktemp "${TMPDIR:-/tmp}/vesc-pre-commit.XXXXXX.log")
+	if "$@" >"$log_file" 2>&1; then
+		lines=$(wc -l <"$log_file" | tr -d ' ')
+		rm -f "$log_file"
+		printf 'pre-commit OK (%s lines suppressed; set XTASK_VERBOSE=1 for full output)\n' "$lines"
+		exit 0
+	fi
+	rc=$?
+	printf 'pre-commit FAILED (exit %s; full log: %s)\n' "$rc" "$log_file" >&2
+	tail -n 120 "$log_file" >&2
+	exit "$rc"
+}
+
 if [ "${DEVENV_ROOT-}" = "$repo_root" ]; then
-	exec cargo xtask pre-commit
+	run_quiet cargo xtask pre-commit
 fi
 
 if command -v devenv >/dev/null 2>&1 && [ -f "$repo_root/devenv.nix" ]; then
 	cd "$repo_root"
-	exec devenv tasks run repo:check-full
+	run_quiet devenv tasks run repo:check-full
 fi
 
 printf '%s\n' 'Run this hook inside the repository devenv (`devenv shell`).' >&2
