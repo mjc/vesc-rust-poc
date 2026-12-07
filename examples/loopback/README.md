@@ -35,14 +35,14 @@ package response, and changes no stored configuration. It is physical motor
 output, so keep the wheel clear and restore the prior package after the focused
 check.
 
-Build the package ELF:
+Build the optional package ELF:
 
 ```bash
 cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 ```
 
-Run the full workspace checks (including symbol audit against this artifact):
+Run host workspace tests (which include `vesc-example-loopback` unit tests):
 
 ```bash
-cargo xtask check
+cargo test --workspace
 ```

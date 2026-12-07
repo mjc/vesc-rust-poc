@@ -1,8 +1,11 @@
 # VESC Express ABI boundary
 
 The Express native-library ABI is a separate interface from the STM32 `VescIf`
-table. The SDK keeps it in `vescpkg-rs-sys::express` so the two slot orders and
-pointer models cannot be mixed accidentally.
+table. The SDK keeps the raw Express table, slot map, loader entry contract,
+and container/XIP image validators in `vescpkg-rs-sys::express`, and provides the
+constructor-gated safe facades in `vescpkg-rs::express` (which re-exports
+`vescpkg_rs_sys::express::*`), so the STM32 and Express slot orders and pointer
+models cannot be mixed accidentally.
 
 ## Pinned source
 
@@ -55,62 +58,66 @@ builder, not host loaders or substitutes for target execution.
 
 ## Current implementation boundary
 
-`ExpressInterface::from_words` checks the version before exposing any slot,
-accepts a shorter table for older firmware, and exposes named capability
-queries. Each `ExpressSlot` also retains its pinned C name and exposes const
-`kind`/`is_callable` metadata, so scalar symbol constants cannot be mistaken
-for nullable function slots. Its explicitly unsafe `function::<F>` boundary can resolve a raw
-function pointer only when the caller supplies the exact C ABI signature from
-the pinned header. It does not make those calls safe, and it never reinterprets
-the STM32 table. Target-specific package builds and hardware proof still need
-to be added.
+In `vescpkg-rs-sys::express`:
 
-The module provides named pointer aliases for the shared clock, sleep,
-allocation, thread, mutex, and semaphore signatures. `ExpressRuntime` turns the
-clock/sleep/timer/termination/priority/get-arg subset into checked methods
-after its unsafe live-table constructor establishes the target invariant.
-`get_arg` remains an unsafe raw-pointer return because the argument vector is
-owned by the live native program. Variadic `printf` and STM32-only
-motor/CAN/peripheral slots remain outside this shared surface.
+- `ExpressInterface::from_words` checks the version before exposing any slot,
+  accepts a shorter table for older firmware, and exposes named capability
+  queries. Each `ExpressSlot` also retains its pinned C name and exposes const
+  `kind`/`is_callable` metadata, so scalar symbol constants cannot be mistaken
+  for nullable function slots. Its explicitly unsafe `function::<F>` boundary
+  can resolve a raw function pointer only when the caller supplies the exact C
+  ABI signature from the pinned header. It does not make those calls safe, and
+  it never reinterprets the STM32 table.
+- Named C ABI pointer aliases cover the shared clock, sleep, allocation,
+  thread, mutex, semaphore, and LispBM signatures (`functions::*`), while
+  `ExpressLibInfo` and `express_native_start!` define the target-independent
+  loader entry contract.
+- The fixed-address `ExpressInterface::from_target` constructor is unsafe: it
+  is only valid on the matching 32-bit Express target and is intentionally not
+  used by host tests. This foundation deliberately does not use bindgen.
 
-Thread spawning is available only through an unsafe method because callback,
-name, and argument lifetimes are firmware-owned contracts; termination requests
-remain checked once the caller holds an opaque firmware thread handle.
+In `vescpkg-rs::express`:
 
-The same provider exposes RAII `ExpressMutex` and `ExpressSemaphore` handles;
-firmware-owned handles are released with the header-prescribed `free` slot,
-and mutex guards unlock on drop. Creation rejects absent slots and null handles
-without manufacturing a dummy synchronization object.
-
-`ExpressAllocation` provides the corresponding explicit firmware-owned byte
-allocation. It is not installed as a global allocator: callers initialize or
-borrow the handle deliberately, and drop always returns the pointer through the
-Express `free` slot.
-
-`ExpressLisp` covers the core scalar encode/decode, cons/list, type-predicate,
-symbol-constant, evaluator-control, context/message, and extension-registration
-slots with typed `ExpressLispValue`/`ExpressLispSymbol` wrappers. Registration,
-byte-array creation, and context-unblock acceptance are represented as typed
-`ExpressLispOperationError`/`ExpressLispMessageError` results rather than raw
-success booleans. The symbol
-lookup names follow the official `const char *` ABI, while registration,
-error-reason, and string-decoding pointers retain their source mutability.
-The
-`ExpressFlatValue` builder covers the pinned flat-value constructors and
-transfers or releases its firmware-owned buffer according to the context
-handoff result. Append and finish rejection is represented as
-`ExpressFlatValueError::Rejected`; callers do not have to interpret a raw
-success boolean. Registration, error-reason, and string-decoding entry points
-retain explicit unsafe raw-pointer boundaries; the facade does not invent
-ownership for firmware-managed strings or values.
-
-The fixed-address `ExpressInterface::from_target` constructor is also unsafe:
-it is only valid on the matching 32-bit Express target and is intentionally not
-used by host tests. This foundation deliberately does not use bindgen.
+- `ExpressRuntime` turns the clock/sleep/timer/termination/priority/get-arg
+  subset into checked methods after its unsafe `from_interface` constructor
+  establishes the target invariant. `get_arg` remains an unsafe raw-pointer
+  return because the argument vector is owned by the live native program.
+  Variadic `printf` and STM32-only motor/CAN/peripheral slots remain outside
+  this shared surface.
+- Thread spawning is available only through `ExpressRuntime::spawn`, which is
+  unsafe because callback, name, and argument lifetimes are firmware-owned
+  contracts; termination requests remain checked once the caller holds an
+  opaque firmware thread handle.
+- `ExpressMutex<'a, T>` (`T: Send`) and `ExpressSemaphore<'a>` provide
+  `Send + Sync` RAII handles over firmware-owned synchronization objects;
+  `ExpressMutex` is strictly closure-scoped via `with_lock` so callers cannot
+  leak or unlock guards out of order, and handles are released through the
+  header-prescribed `free` slot on drop. Creation rejects absent slots and null
+  handles without manufacturing a dummy synchronization object.
+- `ExpressAllocation` provides explicit firmware-owned byte allocation. It is
+  not installed as a global allocator: callers initialize or borrow the handle
+  deliberately, and drop always returns the pointer through the Express `free`
+  slot.
+- `ExpressLisp` covers the core scalar encode/decode, cons/list,
+  type-predicate, symbol-constant, evaluator-control, context/message, and
+  extension-registration slots with typed `ExpressLispValue`/`ExpressLispSymbol`
+  wrappers. Registration, byte-array creation, and context-unblock acceptance
+  are represented as typed `ExpressLispOperationError`/`ExpressLispMessageError`
+  results rather than raw success booleans. Symbol lookup names follow the
+  official `const char *` ABI, while registration, error-reason, and
+  string-decoding pointers retain their source mutability.
+- `ExpressFlatValue` and `ExpressFlatValueBuilder` cover the pinned flat-value
+  constructors and transfer or release their firmware-owned buffer according to
+  the context handoff result. Append and finish rejection is represented as
+  `ExpressFlatValueError::Rejected`; callers do not have to interpret a raw
+  success boolean. Registration, error-reason, and string-decoding entry points
+  retain explicit unsafe raw-pointer boundaries; the facade does not invent
+  ownership for firmware-managed strings or values.
 
 Host tests verify the independent slot order and kinds, version rejection,
 optional appended slots, target/image selection, and fail-closed behavior when
-functions are absent. A wider host cannot execute the table's 32-bit target
+functions are absent across both `vescpkg-rs-sys::express` and
+`vescpkg-rs::express`. A wider host cannot execute the table's 32-bit target
 function addresses, so these tests do not claim successful runtime forwarding
 or RAII teardown against Express firmware. That proof requires the compiler,
 target runner, package integration, and device work tracked separately from the

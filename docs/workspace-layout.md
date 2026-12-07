@@ -12,9 +12,11 @@ This repo is organized around layered responsibilities:
 - `crates/vescpkg-rs/` — target-side SDK linked into native VESC packages.
 - `crates/vescpkg-build-support/` — Cargo build-script support for package
   assets and ARM linking.
-- `crates/vesc-protocol/` — shared wire types for host and target.
+- `crates/vesc-protocol/` — shared `no_std` framing, buffer, and smoke-test wire types for host and target.
+- `crates/float-out-boy-protocol/` — shared `no_std` wire and companion-EEPROM codecs for Float Out Boy.
 - `crates/cargo-vescpkg/` — the `cargo vescpkg` command and its host-side
   `.vescpkg` format, build, install, and device probes.
+- `crates/xtask/` — workspace check, ARM/ELF audit, packaging, and deploy task runner.
 - `examples/loopback/` — small BLE loopback demo package (optional workspace example, not an ARM or packaging gate).
 - `examples/alloc-smoke/` — firmware-allocation smoke package.
 - `examples/control-loop-smoke/` — no-actuation shared-state and periodic-loop

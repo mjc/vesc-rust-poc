@@ -49,8 +49,10 @@ The command performs the ARM build and final link, checks the resulting image, c
 | `crates/vescpkg-rs-sys` | Raw `no_std` bindings to the VESC native-package firmware ABI |
 | `crates/vescpkg-rs-units` | Reusable `no_std` physical-unit newtypes |
 | `crates/vescpkg-build-support` | Shared Cargo build-script support for package assets and ARM linking |
-| `crates/cargo-vescpkg` | Host-side `cargo vescpkg` build, install, deploy, erase, and loopback commands |
-| `crates/vesc-protocol` | Shared `no_std` wire types used by host tools and package code |
+| `crates/cargo-vescpkg` | Host-side `cargo vescpkg` build, install, deploy, erase, and probe commands |
+| `crates/vesc-protocol` | Shared `no_std` framing, buffer, and smoke-test wire codecs used by host tools and package code |
+| `crates/float-out-boy-protocol` | Shared `no_std` wire and companion-EEPROM codecs for Float Out Boy |
+| `crates/xtask` | Workspace check, ARM/ELF audit, packaging, and deploy task runner |
 | `examples` | Buildable packages that exercise the SDK and packaging flow |
 
 ## Examples
@@ -58,7 +60,7 @@ The command performs the ARM build and final link, checks the resulting image, c
 - [Float Out Boy](examples/float-out-boy/README.md) is a full self-balancing skateboard package and a Rust port of [Refloat](https://github.com/lukash/refloat). The port is intentionally renamed to prevent confusion with the original project.
 - `alloc-smoke` proves that Rust allocation can use the firmware allocator.
 - `control-loop-smoke` exercises a no-actuation periodic thread and shared state.
-- `loopback` is a small BLE loopback demo package.
+- `loopback` is a small optional BLE loopback demo package.
 
 ## Device commands
 

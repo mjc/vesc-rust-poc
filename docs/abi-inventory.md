@@ -9,16 +9,19 @@ package-author APIs; it is not a claim that the SDK is limited to these symbols.
 
 ## Required Items
 
-- `INIT_FUN`: package loader entry point.
-- `INIT_START`: registration prologue macro.
-- `INIT_END`: registration epilogue macro.
-- `lib_info`: package metadata type passed into the entry point.
-- `lbm_add_extension`: LispBM extension registration function.
-- `lbm_value`: LispBM value type used by the extension boundary.
+At the raw loader/C ABI boundary:
+
+- `INIT_FUN` (`init` emitted by `vescpkg_rs::vesc_package!` / `VescPackage`): package loader entry point.
+- `INIT_START` / `INIT_END` (replaced in Rust by `PackageStart` / `StatefulPackageStart` and `vesc_package!` loader registration): registration prologue/epilogue contract.
+- `lib_info` (`vescpkg_rs_sys::LibInfo`): package metadata type passed into the entry point.
+- `lbm_add_extension`: LispBM extension registration function (resolved via bindgen-generated `raw::resolve_lbm_add_extension()`).
+- `lbm_value`: LispBM value type used by the extension boundary (`vescpkg_rs_sys::LbmValue` / `vescpkg_rs::LispValue`).
 - `lbm_uint`: argument-count type used by the extension boundary.
 - `lbm_dec_as_i32`: LispBM integer decode helper.
 - `lbm_enc_i`: LispBM integer encode helper.
-- `ENC_SYM_EERROR`: LispBM error symbol for bad arity.
+- `ENC_SYM_EERROR`: LispBM error symbol for bad arity (`lbm_enc_sym_eerror`).
+
+Package authors consume these through `vescpkg_rs::VescPackage`, `vescpkg_rs::vesc_package!`, and `ExtensionDescriptor`, without touching `vescpkg-rs-sys` directly.
 
 ## Optional Flat Values
 
@@ -67,5 +70,4 @@ to race with provider-owned state.
 ## Notes
 
 - The list is intentionally focused on the original extension proof.
-- New callable surfaces belong in the generated manifest and their relevant
-  subsystem documentation/tests, rather than being added only to this example.
+- New callable surfaces belong in the generated `vescpkg-rs-sys` manifest (with matching `raw::resolve_<slot>()` shims) and their relevant subsystem documentation/tests, rather than being added only to one example.
