@@ -4,9 +4,11 @@
 //! `I_q` drive demand through [`crate::trail::HardwareHeadroomInput::drive_cap_limit`] limits
 //! unloaded wheel acceleration while preserving a calibrated pitch-recovery floor and full braking torque.
 
+use crate::trail::experiments_imu::GRAVITY_M_S2;
 use crate::trail::{LandingPhase, TrailConfigV1};
 use float_out_boy_protocol::trail_telemetry::{
-    TRAIL_LIMIT_AIRBORNE_IQ_CAP, TRAIL_LIMIT_UNLOADED_SPINUP_CAP, TrailLimitMask,
+    TRAIL_LIMIT_AIRBORNE_IQ_CAP, TRAIL_LIMIT_SLIP_TC, TRAIL_LIMIT_UNLOADED_SPINUP_CAP,
+    TrailLimitMask,
 };
 
 const SPINUP_MIN_DWELL_S: f32 = 0.08;
@@ -19,6 +21,15 @@ const _: () = assert!(CAP_RELEASE_RAMP_S > 0.0);
 const PITCH_RECOVERY_FLOOR_RATIO: f32 = 0.25;
 const PITCH_RECOVERY_FLOOR_MIN_A: f32 = 10.0;
 const PITCH_RECOVERY_FLOOR_MAX_A: f32 = 20.0;
+const SLIP_TC_IMPACT_REJECT_MPS2: f32 = 1.35 * GRAVITY_M_S2;
+const SLIP_TC_IMPACT_BLANK_S: f32 = 0.08;
+const SLIP_TC_MIN_IQ_A: f32 = 2.0;
+const SLIP_TC_MIN_SPEED_M_S: f32 = 0.15;
+const SLIP_TC_ENGAGE_DWELL_S: f32 = 0.03;
+const SLIP_TC_MIN_HOLD_S: f32 = 0.06;
+const SLIP_TC_CLEAR_RATIO: f32 = 0.60;
+const SLIP_TC_CLEAR_DWELL_S: f32 = 0.06;
+const SLIP_TC_PITCH_FLOOR_MIN_A: f32 = 15.0;
 
 /// Validated non-negative finite forward-drive motor current ceiling in amperes.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -63,6 +74,16 @@ pub struct SpinupGuardInput {
     pub landing_phase: LandingPhase,
     /// Configured forward motor current maximum (`A`, positive magnitude).
     pub motor_current_max_a: f32,
+    /// True when the longitudinal observer is primed and emitting valid `v_board` / `a_meas`.
+    pub observer_valid: bool,
+    /// Model-free longitudinal slip discrepancy `a_tangent_filt - a_meas_board` (`m/s^2`).
+    pub slip_imu_mps2: f32,
+    /// Peak world vertical specific force `f_z_world` across the tick interval (`m/s^2`).
+    pub f_z_world_max_mps2: f32,
+    /// Gyro-compensated longitudinal board speed (`m/s`).
+    pub v_board_m_s: f32,
+    /// Measured directional motor current (`A`).
+    pub i_q_meas_a: f32,
 }
 
 /// Output of [`TrailUnloadedDriveGuard::step`].
@@ -74,13 +95,15 @@ pub struct UnloadedDriveGuardOutput {
     pub spinup_cap_active: bool,
     /// True while airborne cap or its release ramp is constraining drive current.
     pub airborne_cap_active: bool,
+    /// True while `slip_imu` traction control or its release ramp is active.
+    pub slip_tc_active: bool,
 }
 
 impl UnloadedDriveGuardOutput {
-    /// True when optional feedforward should remain suppressed due to unloaded/airborne capping.
+    /// True when optional feedforward should remain suppressed due to unloaded/airborne/slip capping.
     #[must_use]
     pub const fn suppress_ff(self) -> bool {
-        self.drive_cap_limit.is_some()
+        self.drive_cap_limit.is_some() || self.slip_tc_active
     }
 
     /// Map active guard states into protocol telemetry `limit_mask` bits.
@@ -92,6 +115,9 @@ impl UnloadedDriveGuardOutput {
         }
         if self.airborne_cap_active {
             mask.insert(TRAIL_LIMIT_AIRBORNE_IQ_CAP);
+        }
+        if self.slip_tc_active {
+            mask.insert(TRAIL_LIMIT_SLIP_TC);
         }
         mask
     }
@@ -150,12 +176,28 @@ impl ReleaseRamp {
     }
 }
 
-/// Stateful anti-chatter unloaded spin-up and confirmed-airborne drive current guard.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum SlipTcPhase {
+    #[default]
+    Idle,
+    Arming {
+        dwell_s: f32,
+    },
+    Active {
+        hold_s: f32,
+        clear_dwell_s: f32,
+    },
+}
+
+/// Stateful anti-chatter unloaded spin-up, confirmed-airborne, and `slip_imu` traction guard.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailUnloadedDriveGuard {
     spinup_phase: SpinupPhase,
     spinup_ramp: ReleaseRamp,
     airborne_ramp: ReleaseRamp,
+    slip_tc_phase: SlipTcPhase,
+    slip_tc_impact_blank_s: f32,
+    slip_tc_ramp: ReleaseRamp,
 }
 
 impl TrailUnloadedDriveGuard {
@@ -166,6 +208,9 @@ impl TrailUnloadedDriveGuard {
             spinup_phase: SpinupPhase::Idle,
             spinup_ramp: ReleaseRamp { current_cap: None },
             airborne_ramp: ReleaseRamp { current_cap: None },
+            slip_tc_phase: SlipTcPhase::Idle,
+            slip_tc_impact_blank_s: 0.0,
+            slip_tc_ramp: ReleaseRamp { current_cap: None },
         }
     }
 
@@ -221,19 +266,25 @@ impl TrailUnloadedDriveGuard {
             None
         };
 
-        let drive_cap_limit = match (spinup_cap, airborne_cap) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
+        let slip_cap = if config.slip_tc_enable {
+            self.step_slip_tc(config, dt_s, &input, floor, max_a)
+        } else {
+            self.slip_tc_phase = SlipTcPhase::Idle;
+            self.slip_tc_impact_blank_s = 0.0;
+            self.slip_tc_ramp.reset();
+            None
         };
+
+        let drive_cap_limit = combine_caps(combine_caps(spinup_cap, airborne_cap), slip_cap);
         let spinup_cap_active = spinup_cap.is_some();
         let airborne_cap_active = airborne_cap.is_some();
+        let slip_tc_active = slip_cap.is_some();
 
         UnloadedDriveGuardOutput {
             drive_cap_limit,
             spinup_cap_active,
             airborne_cap_active,
+            slip_tc_active,
         }
     }
 
@@ -348,6 +399,119 @@ impl TrailUnloadedDriveGuard {
             self.airborne_ramp.release_step(dt_s, floor, max_a)
         }
     }
+
+    fn step_slip_tc(
+        &mut self,
+        config: &TrailConfigV1,
+        dt_s: f32,
+        input: &SpinupGuardInput,
+        base_floor: DriveCapLimit,
+        max_a: f32,
+    ) -> Option<DriveCapLimit> {
+        let contiguous = dt_s > 0.0 && dt_s <= SPINUP_MAX_CONTIGUOUS_DT_S;
+        let step_dt = if contiguous { dt_s } else { 0.0 };
+
+        let impact_shock = input.f_z_world_max_mps2.is_finite()
+            && input.f_z_world_max_mps2 > SLIP_TC_IMPACT_REJECT_MPS2;
+        if impact_shock {
+            self.slip_tc_impact_blank_s = SLIP_TC_IMPACT_BLANK_S;
+        } else if step_dt > 0.0 {
+            self.slip_tc_impact_blank_s = (self.slip_tc_impact_blank_s - step_dt).max(0.0);
+        }
+        let impact_blanked = self.slip_tc_impact_blank_s > 0.0;
+
+        let threshold = config.slip_tc_threshold_m_s2.clamp(0.3, 4.0);
+        let clear_thresh = threshold * SLIP_TC_CLEAR_RATIO;
+        let slip_abs = if input.observer_valid && input.slip_imu_mps2.is_finite() {
+            input.slip_imu_mps2.abs()
+        } else {
+            0.0
+        };
+        let driving = input.observer_valid
+            && input.landing_phase != LandingPhase::InAir
+            && ((input.i_q_meas_a.is_finite() && input.i_q_meas_a.abs() >= SLIP_TC_MIN_IQ_A)
+                || (input.v_board_m_s.is_finite()
+                    && input.v_board_m_s.abs() >= SLIP_TC_MIN_SPEED_M_S));
+        let above_trigger = driving && !impact_blanked && slip_abs >= threshold;
+        let below_clear = !driving || slip_abs <= clear_thresh;
+
+        let slip_floor_a = base_floor
+            .as_amps()
+            .max(SLIP_TC_PITCH_FLOOR_MIN_A.min(max_a));
+        let slip_floor = DriveCapLimit::try_new(slip_floor_a).unwrap_or(base_floor);
+
+        let active_hold = match self.slip_tc_phase {
+            SlipTcPhase::Idle => {
+                if above_trigger {
+                    self.slip_tc_phase = SlipTcPhase::Arming { dwell_s: step_dt };
+                }
+                false
+            }
+            SlipTcPhase::Arming { mut dwell_s } => {
+                if above_trigger {
+                    dwell_s = if contiguous { dwell_s + step_dt } else { 0.0 };
+                    if dwell_s >= SLIP_TC_ENGAGE_DWELL_S {
+                        self.slip_tc_phase = SlipTcPhase::Active {
+                            hold_s: 0.0,
+                            clear_dwell_s: 0.0,
+                        };
+                        true
+                    } else {
+                        self.slip_tc_phase = SlipTcPhase::Arming { dwell_s };
+                        false
+                    }
+                } else {
+                    self.slip_tc_phase = SlipTcPhase::Idle;
+                    false
+                }
+            }
+            SlipTcPhase::Active {
+                mut hold_s,
+                mut clear_dwell_s,
+            } => {
+                if contiguous {
+                    hold_s += step_dt;
+                    clear_dwell_s = if below_clear {
+                        clear_dwell_s + step_dt
+                    } else {
+                        0.0
+                    };
+                } else {
+                    clear_dwell_s = 0.0;
+                }
+                if hold_s >= SLIP_TC_MIN_HOLD_S && clear_dwell_s >= SLIP_TC_CLEAR_DWELL_S {
+                    self.slip_tc_phase = SlipTcPhase::Idle;
+                    false
+                } else {
+                    self.slip_tc_phase = SlipTcPhase::Active {
+                        hold_s,
+                        clear_dwell_s,
+                    };
+                    true
+                }
+            }
+        };
+
+        if active_hold {
+            let excess = ((slip_abs - threshold).max(0.0) / threshold).clamp(0.0, 1.0);
+            let derate_max = config.slip_tc_derate_max.clamp(0.0, 0.8);
+            let derate_frac = derate_max * (0.5 + 0.5 * excess);
+            let target_cap_a = (max_a * (1.0 - derate_frac)).max(slip_floor_a).min(max_a);
+            let cap = DriveCapLimit::try_new(target_cap_a).unwrap_or(slip_floor);
+            self.slip_tc_ramp.hold(cap)
+        } else {
+            self.slip_tc_ramp.release_step(dt_s, slip_floor, max_a)
+        }
+    }
+}
+
+const fn combine_caps(a: Option<DriveCapLimit>, b: Option<DriveCapLimit>) -> Option<DriveCapLimit> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
 }
 
 fn pitch_recovery_floor(motor_current_max_a: f32) -> f32 {
@@ -368,6 +532,11 @@ mod tests {
             motor_accel_erpm_s: 0.0,
             landing_phase: LandingPhase::Grounded,
             motor_current_max_a: 60.0,
+            observer_valid: true,
+            slip_imu_mps2: 0.0,
+            f_z_world_max_mps2: GRAVITY_M_S2,
+            v_board_m_s: 2.0,
+            i_q_meas_a: 10.0,
         }
     }
 
@@ -762,5 +931,135 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn slip_tc_engages_on_bidirectional_snow_slip_and_ramps_back_smoothly() {
+        let mut guard = TrailUnloadedDriveGuard::new();
+        let cfg = TrailConfigV1 {
+            slip_tc_enable: true,
+            slip_tc_threshold_m_s2: 0.9,
+            slip_tc_derate_max: 0.5,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        // Dry pavement noise below threshold stays idle.
+        for _ in 0..50 {
+            let out = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu_mps2: 0.4,
+                    motor_current_max_a: 80.0,
+                    ..base_input()
+                },
+            );
+            assert!(!out.slip_tc_active);
+            assert!(out.drive_cap_limit.is_none());
+        }
+
+        // Sustained loose-snow slip (-1.35 m/s^2, negative sign like Run 5) engages after 30 ms.
+        let mut engaged = UnloadedDriveGuardOutput::default();
+        for _ in 0..20 {
+            engaged = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu_mps2: -1.35,
+                    motor_current_max_a: 80.0,
+                    ..base_input()
+                },
+            );
+        }
+        assert!(engaged.slip_tc_active);
+        assert!(engaged.suppress_ff());
+        assert!(engaged.limit_flags().contains(TRAIL_LIMIT_SLIP_TC));
+        let cap_a = engaged
+            .drive_cap_limit
+            .expect("slip TC forward ceiling")
+            .as_amps();
+        assert!(
+            (49.0..=51.0).contains(&cap_a),
+            "expected ~50 A derate on 80 A max at 1.5x threshold, got {cap_a}"
+        );
+        assert!(cap_a >= 15.0);
+
+        // Grip returns: holds for min-hold + clear-dwell, then ramps smoothly back to 80 A.
+        let mut prev_cap = cap_a;
+        let mut released = false;
+        for _ in 0..160 {
+            let out = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu_mps2: 0.1,
+                    motor_current_max_a: 80.0,
+                    ..base_input()
+                },
+            );
+            if let Some(cap) = out.drive_cap_limit {
+                assert!(cap.as_amps() + 1e-4 >= prev_cap);
+                prev_cap = cap.as_amps();
+            } else {
+                released = true;
+                assert!(!out.slip_tc_active);
+                break;
+            }
+        }
+        assert!(released, "slip TC must release smoothly once grip returns");
+    }
+
+    #[test]
+    fn slip_tc_rejects_vertical_impact_shocks_and_preserves_pitch_floor() {
+        let mut guard = TrailUnloadedDriveGuard::new();
+        let cfg = TrailConfigV1 {
+            slip_tc_enable: true,
+            slip_tc_threshold_m_s2: 0.9,
+            slip_tc_derate_max: 0.8,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        // Sidewalk crack impact (> 1.35 g) followed by 60 ms LPF slip tail must not false-trigger.
+        let _ = guard.step(
+            &cfg,
+            SpinupGuardInput {
+                slip_imu_mps2: 1.5,
+                f_z_world_max_mps2: 1.55 * GRAVITY_M_S2,
+                motor_current_max_a: 60.0,
+                ..base_input()
+            },
+        );
+        for _ in 0..30 {
+            let out = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu_mps2: 1.4,
+                    f_z_world_max_mps2: GRAVITY_M_S2,
+                    motor_current_max_a: 60.0,
+                    ..base_input()
+                },
+            );
+            assert!(
+                !out.slip_tc_active,
+                "impact blanking window must block crack-shock false trigger"
+            );
+        }
+
+        // Severe slip with 80% derate on a 60 A motor still preserves >= 15 A pitch-recovery floor.
+        let mut severe = UnloadedDriveGuardOutput::default();
+        for _ in 0..40 {
+            severe = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu_mps2: 3.0,
+                    f_z_world_max_mps2: GRAVITY_M_S2,
+                    motor_current_max_a: 60.0,
+                    ..base_input()
+                },
+            );
+        }
+        assert!(severe.slip_tc_active);
+        let floor_cap = severe.drive_cap_limit.expect("active floor cap").as_amps();
+        assert!(
+            (floor_cap - 15.0).abs() < 1e-4,
+            "expected 15 A pitch-recovery floor, got {floor_cap}"
+        );
     }
 }

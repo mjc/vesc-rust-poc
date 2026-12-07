@@ -247,6 +247,8 @@ crate::trail_bitmask! {
     const AIRBORNE_IQ_CAP = 1 << 12;
     /// `limit_mask` bit 13: early high-voltage pushback headroom limiter active.
     const EARLY_HV_PUSHBACK = 1 << 13;
+    /// `limit_mask` bit 14: model-free `slip_imu` traction control drive derate active.
+    const SLIP_TC = 1 << 14;
     /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
     const HIGH_BIT_DIAG = 1 << 31;
 }
@@ -324,6 +326,8 @@ pub const TRAIL_LIMIT_UNLOADED_SPINUP_CAP: TrailLimitMask = TrailLimitMask::UNLO
 pub const TRAIL_LIMIT_AIRBORNE_IQ_CAP: TrailLimitMask = TrailLimitMask::AIRBORNE_IQ_CAP;
 /// `limit_mask` bit 13: early high-voltage pushback headroom limiter active.
 pub const TRAIL_LIMIT_EARLY_HV_PUSHBACK: TrailLimitMask = TrailLimitMask::EARLY_HV_PUSHBACK;
+/// `limit_mask` bit 14: model-free `slip_imu` traction control drive derate active.
+pub const TRAIL_LIMIT_SLIP_TC: TrailLimitMask = TrailLimitMask::SLIP_TC;
 /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
 pub const TRAIL_LIMIT_HIGH_BIT_DIAG: TrailLimitMask = TrailLimitMask::HIGH_BIT_DIAG;
 

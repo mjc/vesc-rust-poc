@@ -43,6 +43,8 @@ pub struct ShadowAhrsInput {
     pub v_board_m_s: f32,
     /// Observer-filtered longitudinal acceleration (`m/s^2`).
     pub a_meas_board_m_s2: f32,
+    /// Kinematic subtraction strength (`0.0..=1.0`, `1.0` = full subtraction).
+    pub strength: f32,
 }
 
 /// Comparison snapshot emitted by [`TrailShadowAhrs::step`].
@@ -164,7 +166,17 @@ impl TrailShadowAhrs {
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
 
-        let (aid_applied, aided_sample) = prepare_aided_sample(aided, &input);
+        let (aid_applied, aided_sample) = if input.observer_valid && !input.wheelslip {
+            prepare_kinematics_aided_sample(
+                aided.orientation(),
+                input.sample,
+                input.v_board_m_s,
+                input.a_meas_board_m_s2,
+                input.strength,
+            )
+        } else {
+            (false, input.sample)
+        };
 
         aided.update(
             aided_sample,
@@ -188,8 +200,24 @@ impl TrailShadowAhrs {
     }
 }
 
-fn prepare_aided_sample(aided: &AxisMahony, input: &ShadowAhrsInput) -> (bool, ImuReadSample) {
-    let accel_g = input.sample.acceleration().map_axes(|x, y, z| {
+/// Subtract estimated longitudinal and yaw-centripetal acceleration from `sample`
+/// scaled by `strength` (`0.0..=1.0`), returning `(true, corrected)` when all
+/// finiteness and specific-force gates (`0.55..=1.80 g`) pass, or `(false, sample)`
+/// for bumpless unaided fallback.
+#[cfg_attr(target_arch = "arm", inline(never))]
+#[must_use]
+pub(crate) fn prepare_kinematics_aided_sample(
+    orientation: ImuOrientation,
+    sample: ImuReadSample,
+    v_board_m_s: f32,
+    a_meas_board_m_s2: f32,
+    strength: f32,
+) -> (bool, ImuReadSample) {
+    if !strength.is_finite() || strength <= 0.0 {
+        return (false, sample);
+    }
+    let scale = strength.clamp(0.0, 1.0);
+    let accel_g = sample.acceleration().map_axes(|x, y, z| {
         [
             x.acceleration().as_g(),
             y.acceleration().as_g(),
@@ -203,58 +231,49 @@ fn prepare_aided_sample(aided: &AxisMahony, input: &ShadowAhrsInput) -> (bool, I
         0.0
     };
     let omega_b = [
-        input.sample.angular_rate().roll().as_radians_per_second(),
-        input.sample.angular_rate().pitch().as_radians_per_second(),
-        input.sample.angular_rate().yaw().as_radians_per_second(),
+        sample.angular_rate().roll().as_radians_per_second(),
+        sample.angular_rate().pitch().as_radians_per_second(),
+        sample.angular_rate().yaw().as_radians_per_second(),
     ];
-    let omega_finite = crate::trail::all_finite(&omega_b)
-        && crate::trail::all_finite(&[input.v_board_m_s, input.a_meas_board_m_s2]);
+    let inputs_finite = crate::trail::all_finite(&accel_g)
+        && crate::trail::all_finite(&omega_b)
+        && crate::trail::all_finite(&[v_board_m_s, a_meas_board_m_s2]);
 
-    let aid_applied = input.observer_valid
-        && !input.wheelslip
-        && omega_finite
-        && (AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g);
-
-    if !aid_applied {
-        return (false, input.sample);
+    if !inputs_finite || !(AID_ACCEL_NORM_MIN_G..=AID_ACCEL_NORM_MAX_G).contains(&norm_g) {
+        return (false, sample);
     }
 
-    let q_aided = aided.orientation().quaternion();
+    let q_aided = orientation.quaternion();
     let forward_w = forward_tangent_world(q_aided);
     let omega_w = rotate_body_to_world(q_aided, omega_b);
     let v_vec_w = [
-        input.v_board_m_s * forward_w[0],
-        input.v_board_m_s * forward_w[1],
-        input.v_board_m_s * forward_w[2],
+        v_board_m_s * forward_w[0],
+        v_board_m_s * forward_w[1],
+        v_board_m_s * forward_w[2],
     ];
     // Lateral carve centripetal acceleration depends only on world yaw turning horizontal velocity;
     // balance pitch motion about the axle is excluded (`cross3(omega_w, v_vec_w)` would otherwise inject
     // a fictitious vertical acceleration proportional to pitch rate * speed).
     let a_cent_w = [-omega_w[2] * v_vec_w[1], omega_w[2] * v_vec_w[0], 0.0];
     let a_kin_w = [
-        input.a_meas_board_m_s2 * forward_w[0] + a_cent_w[0],
-        input.a_meas_board_m_s2 * forward_w[1] + a_cent_w[1],
-        input.a_meas_board_m_s2 * forward_w[2] + a_cent_w[2],
+        a_meas_board_m_s2 * forward_w[0] + a_cent_w[0],
+        a_meas_board_m_s2 * forward_w[1] + a_cent_w[1],
+        a_meas_board_m_s2 * forward_w[2] + a_cent_w[2],
     ];
     let a_kin_b_mps2 = rotate_world_to_body(q_aided, a_kin_w);
+    let inv_g = scale / GRAVITY_M_S2;
     let corr_accel = ImuAcceleration::from_axes(
-        ImuAccelerationX::new(AccelerationG::from_g(
-            accel_g[0] - a_kin_b_mps2[0] / GRAVITY_M_S2,
-        )),
-        ImuAccelerationY::new(AccelerationG::from_g(
-            accel_g[1] - a_kin_b_mps2[1] / GRAVITY_M_S2,
-        )),
-        ImuAccelerationZ::new(AccelerationG::from_g(
-            accel_g[2] - a_kin_b_mps2[2] / GRAVITY_M_S2,
-        )),
+        ImuAccelerationX::new(AccelerationG::from_g(accel_g[0] - a_kin_b_mps2[0] * inv_g)),
+        ImuAccelerationY::new(AccelerationG::from_g(accel_g[1] - a_kin_b_mps2[1] * inv_g)),
+        ImuAccelerationZ::new(AccelerationG::from_g(accel_g[2] - a_kin_b_mps2[2] * inv_g)),
     );
     (
         true,
         ImuReadSample::from_parts(
             corr_accel,
-            input.sample.angular_rate(),
-            input.sample.magnetic_field(),
-            input.sample.period(),
+            sample.angular_rate(),
+            sample.magnetic_field(),
+            sample.period(),
         ),
     )
 }
@@ -313,6 +332,7 @@ mod tests {
                 wheelslip: false,
                 v_board_m_s: v,
                 a_meas_board_m_s2: a_meas,
+                strength: 1.0,
             });
         }
         assert!(out.valid);
@@ -357,6 +377,7 @@ mod tests {
                 wheelslip: false,
                 v_board_m_s: v_m_s,
                 a_meas_board_m_s2: 0.0,
+                strength: 1.0,
             });
         }
         assert!(out.valid);
@@ -382,6 +403,7 @@ mod tests {
             wheelslip: false,
             v_board_m_s: 0.0,
             a_meas_board_m_s2: 0.0,
+            strength: 1.0,
         });
         assert!(valid.valid);
 
@@ -395,6 +417,7 @@ mod tests {
             wheelslip: false,
             v_board_m_s: 0.0,
             a_meas_board_m_s2: 0.0,
+            strength: 1.0,
         });
         assert!(!poisoned.valid);
 
@@ -408,6 +431,7 @@ mod tests {
             wheelslip: false,
             v_board_m_s: 0.0,
             a_meas_board_m_s2: 0.0,
+            strength: 1.0,
         });
         assert!(recovered.valid);
         assert!(recovered.pitch_aided_deg.is_finite());
@@ -439,6 +463,7 @@ mod tests {
             wheelslip: false,
             v_board_m_s: 4.0,
             a_meas_board_m_s2: 0.0,
+            strength: 1.0,
         });
         assert!(out.valid);
         assert!(out.aid_applied);
@@ -462,11 +487,52 @@ mod tests {
             wheelslip: false,
             v_board_m_s: 0.0,
             a_meas_board_m_s2: 0.0,
+            strength: 1.0,
         });
         assert!(out.valid);
         assert!(tracker.aided_orientation().is_some());
 
         tracker.reset();
         assert_eq!(tracker.aided_orientation(), None);
+    }
+
+    #[test]
+    fn strength_scales_kinematic_subtraction_and_zero_matches_unaided() {
+        let sample = make_sample([-0.3, 0.0, 1.0], [0.0; 3], 0.002);
+        let (applied_zero, zero_sample) = prepare_kinematics_aided_sample(
+            ImuOrientation::identity(),
+            sample,
+            3.0,
+            0.3 * GRAVITY_M_S2,
+            0.0,
+        );
+        assert!(!applied_zero);
+        assert_eq!(zero_sample, sample);
+
+        let (applied_half, half_sample) = prepare_kinematics_aided_sample(
+            ImuOrientation::identity(),
+            sample,
+            3.0,
+            0.3 * GRAVITY_M_S2,
+            0.5,
+        );
+        assert!(applied_half);
+        let ax_half = half_sample
+            .acceleration()
+            .map_axes(|x, _, _| x.acceleration().as_g());
+        assert!((ax_half - (-0.15)).abs() < 1e-4, "ax_half={ax_half}");
+
+        let (applied_full, full_sample) = prepare_kinematics_aided_sample(
+            ImuOrientation::identity(),
+            sample,
+            3.0,
+            0.3 * GRAVITY_M_S2,
+            1.0,
+        );
+        assert!(applied_full);
+        let ax_full = full_sample
+            .acceleration()
+            .map_axes(|x, _, _| x.acceleration().as_g());
+        assert!(ax_full.abs() < 1e-4, "ax_full={ax_full}");
     }
 }

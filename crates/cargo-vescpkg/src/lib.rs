@@ -184,6 +184,22 @@ struct FobTrailConfigArgs {
     #[arg(long)]
     early_hv_pushback: Option<bool>,
     #[arg(long)]
+    aided_ahrs: Option<bool>,
+    #[arg(long)]
+    aided_ahrs_strength: Option<f32>,
+    #[arg(long)]
+    slip_tc: Option<bool>,
+    #[arg(long)]
+    slip_tc_threshold: Option<f32>,
+    #[arg(long)]
+    slip_tc_derate: Option<f32>,
+    #[arg(long)]
+    hv_margin_v: Option<f32>,
+    #[arg(long)]
+    ff_load_gain: Option<f32>,
+    #[arg(long)]
+    ff_hit_gain: Option<f32>,
+    #[arg(long)]
     calibration_id: Option<u32>,
     #[arg(long)]
     wheel_radius_m: Option<f32>,
@@ -242,6 +258,14 @@ impl FobTrailConfigArgs {
             || self.unloaded_spinup_cap.is_some()
             || self.airborne_iq_cap.is_some()
             || self.early_hv_pushback.is_some()
+            || self.aided_ahrs.is_some()
+            || self.aided_ahrs_strength.is_some()
+            || self.slip_tc.is_some()
+            || self.slip_tc_threshold.is_some()
+            || self.slip_tc_derate.is_some()
+            || self.hv_margin_v.is_some()
+            || self.ff_load_gain.is_some()
+            || self.ff_hit_gain.is_some()
             || self.calibration_id.is_some()
             || self.wheel_radius_m.is_some()
             || self.mass_kg.is_some()
@@ -780,6 +804,30 @@ fn apply_trail_config_patch(
     if let Some(enable) = args.early_hv_pushback {
         next.early_hv_pushback_enable = enable;
     }
+    if let Some(enable) = args.aided_ahrs {
+        next.aided_ahrs_enable = enable;
+    }
+    if let Some(v) = args.aided_ahrs_strength {
+        next.aided_ahrs_strength = v;
+    }
+    if let Some(enable) = args.slip_tc {
+        next.slip_tc_enable = enable;
+    }
+    if let Some(v) = args.slip_tc_threshold {
+        next.slip_tc_threshold_m_s2 = v;
+    }
+    if let Some(v) = args.slip_tc_derate {
+        next.slip_tc_derate_max = v;
+    }
+    if let Some(v) = args.hv_margin_v {
+        next.hv_margin_v = v;
+    }
+    if let Some(v) = args.ff_load_gain {
+        next.ff_load_gain = v;
+    }
+    if let Some(v) = args.ff_hit_gain {
+        next.ff_hit_gain = v;
+    }
     if let Some(calibration_id) = args.calibration_id {
         next.calibration_id = calibration_id;
     }
@@ -874,13 +922,21 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         .torque_constant_override()
         .map_or_else(|| "auto".to_owned(), |kt| format!("{}", kt.as_nm_per_a()));
     format!(
-        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
         cfg.mode,
         cfg.shadow_eval,
         cfg.gains_enable,
         cfg.unloaded_spinup_cap_enable,
         cfg.airborne_iq_cap_enable,
         cfg.early_hv_pushback_enable,
+        cfg.aided_ahrs_enable,
+        cfg.aided_ahrs_strength,
+        cfg.slip_tc_enable,
+        cfg.slip_tc_threshold_m_s2,
+        cfg.slip_tc_derate_max,
+        cfg.hv_margin_v,
+        cfg.ff_load_gain,
+        cfg.ff_hit_gain,
         cfg.calibration_id,
         wheel_radius_display,
         cfg.mass_kg,
@@ -2795,6 +2851,22 @@ mod tests {
             "true",
             "--early-hv-pushback",
             "true",
+            "--aided-ahrs",
+            "true",
+            "--aided-ahrs-strength",
+            "0.75",
+            "--slip-tc",
+            "true",
+            "--slip-tc-threshold",
+            "1.1",
+            "--slip-tc-derate",
+            "0.4",
+            "--hv-margin-v",
+            "3.5",
+            "--ff-load-gain",
+            "0.15",
+            "--ff-hit-gain",
+            "0.2",
         ])
         .expect("fob-trail-config flags parse") else {
             panic!("expected FobTrailConfig command");
@@ -2813,6 +2885,14 @@ mod tests {
         assert!(patched.unloaded_spinup_cap_enable);
         assert!(patched.airborne_iq_cap_enable);
         assert!(patched.early_hv_pushback_enable);
+        assert!(patched.aided_ahrs_enable);
+        assert!((patched.aided_ahrs_strength - 0.75).abs() < 1e-6);
+        assert!(patched.slip_tc_enable);
+        assert!((patched.slip_tc_threshold_m_s2 - 1.1).abs() < 1e-6);
+        assert!((patched.slip_tc_derate_max - 0.4).abs() < 1e-6);
+        assert!((patched.hv_margin_v - 3.5).abs() < 1e-6);
+        assert!((patched.ff_load_gain - 0.15).abs() < 1e-6);
+        assert!((patched.ff_hit_gain - 0.2).abs() < 1e-6);
     }
 
     #[test]

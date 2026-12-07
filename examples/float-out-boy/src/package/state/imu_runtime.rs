@@ -1713,6 +1713,8 @@ fn update_trail_control(
     );
     state.trail_setpoint_output = setpoint_out;
 
+    update_trail_ahrs_and_imu_experiments(state, imu, phase, elapsed, wheelslip, observer);
+
     let stock_setpoints = state.all_data_payloads.setpoints();
     apply_trail_active_setpoints(
         state,
@@ -1741,7 +1743,15 @@ fn update_trail_control(
         ),
     );
     state.trail_shadow_output = shadow_out;
-    update_trail_shadow_experiments(state, imu, phase, elapsed, wheelslip, observer, plant);
+    update_trail_online_id_experiment(
+        state,
+        imu,
+        phase,
+        elapsed,
+        wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
+        observer,
+        plant,
+    );
     state.trail_active_config = state.trail_config;
 }
 
@@ -1969,6 +1979,12 @@ fn step_trail_landing_guard_and_bounds(
         .current()
         .as_amps()
         .abs();
+    let f_z_world_max_mps2 = state
+        .trail_imu_fast_latch
+        .peek()
+        .map_or(state.trail_imu_exp_output.f_z_world_mps2, |(_, f_z_max)| {
+            f_z_max
+        });
     state.trail_unloaded_guard_output = state.trail_unloaded_guard.step(
         &state.trail_config,
         crate::trail::SpinupGuardInput {
@@ -1978,6 +1994,15 @@ fn step_trail_landing_guard_and_bounds(
             motor_accel_erpm_s: phase.motor_acceleration.as_rpm_per_second(),
             landing_phase: landing_out.phase,
             motor_current_max_a,
+            observer_valid: state.trail_observer_output.valid,
+            slip_imu_mps2: state.trail_imu_exp_output.slip_imu_mps2,
+            f_z_world_max_mps2,
+            v_board_m_s: state.trail_observer_output.v_board_m_s,
+            i_q_meas_a: state
+                .all_data_payloads
+                .directional_motor_current()
+                .current()
+                .as_amps(),
         },
     );
     let hw = state.trail_hardware_headroom_input();
@@ -2061,21 +2086,22 @@ const ZERO_MAG: vescpkg_rs::prelude::ImuMagneticField =
     );
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn update_trail_shadow_experiments(
+fn update_trail_ahrs_and_imu_experiments(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
     phase: &TransitionPhase,
     elapsed: VescSeconds,
     wheelslip: bool,
     observer: crate::trail::ObserverOutput,
-    plant: super::TrailPlantParams,
 ) {
-    let active_experiments = state.trail_config.shadow_eval
-        && match state.trail_config.mode {
-            crate::trail::TrailMode::Disabled => false,
-            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-        }
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let mode_enabled = match state.trail_config.mode {
+        crate::trail::TrailMode::Disabled => false,
+        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+    };
+    let ride_eligible =
+        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let active_experiments = state.trail_config.shadow_eval && ride_eligible;
+    let imu_exp_active = active_experiments || (state.trail_config.slip_tc_enable && ride_eligible);
 
     let accel = imu.acceleration;
     let accel_g = accel_g_axes(imu);
@@ -2091,21 +2117,26 @@ fn update_trail_shadow_experiments(
         accel_smoothing: state.balance_filter_accel_smoothing,
         sample: ahrs_sample,
         observer_valid: observer.valid,
-        wheelslip,
+        wheelslip: wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
         v_board_m_s: observer.v_board_m_s,
         a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        strength: state.trail_config.aided_ahrs_strength,
     });
 
-    let imu_orientation = state
-        .trail_shadow_ahrs_output
-        .valid
-        .then(|| state.trail_shadow_ahrs.aided_orientation())
-        .flatten()
-        .unwrap_or(balance_orientation);
+    let imu_orientation = if state.trail_config.aided_ahrs_enable {
+        balance_orientation
+    } else {
+        state
+            .trail_shadow_ahrs_output
+            .valid
+            .then(|| state.trail_shadow_ahrs.aided_orientation())
+            .flatten()
+            .unwrap_or(balance_orientation)
+    };
 
     state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
         dt_s: elapsed.as_seconds(),
-        eligible: active_experiments,
+        eligible: imu_exp_active,
         orientation: imu_orientation,
         accel_g,
         gyro_rad_s,
@@ -2117,6 +2148,24 @@ fn update_trail_shadow_experiments(
         min_speed_m_s: state.trail_config.min_speed_m_s,
         rho_body_m: [0.0; 3],
     });
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn update_trail_online_id_experiment(
+    state: &mut FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+    phase: &TransitionPhase,
+    elapsed: VescSeconds,
+    wheelslip: bool,
+    observer: crate::trail::ObserverOutput,
+    plant: super::TrailPlantParams,
+) {
+    let active_experiments = state.trail_config.shadow_eval
+        && match state.trail_config.mode {
+            crate::trail::TrailMode::Disabled => false,
+            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+        }
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
 
     if !active_experiments {
         state.trail_online_id.reset();
@@ -2124,6 +2173,7 @@ fn update_trail_shadow_experiments(
         return;
     }
 
+    let gyro_rad_s = gyro_rad_s_axes(imu);
     let motor = state.trail_motor_id_sample;
     let roll_deg = if state.trail_shadow_ahrs_output.valid {
         state.trail_shadow_ahrs_output.roll_aided_deg

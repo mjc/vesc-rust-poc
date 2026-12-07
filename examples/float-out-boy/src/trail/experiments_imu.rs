@@ -887,6 +887,7 @@ mod tests {
                 wheelslip: false,
                 v_board_m_s: v_board,
                 a_meas_board_m_s2: a_horiz_mps2,
+                strength: 1.0,
             });
             let aided_orientation = shadow_ahrs
                 .aided_orientation()

@@ -2243,8 +2243,15 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_SET_TRAIL_CONFIG:45"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_SESSION_INFO:46"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_TELEMETRY:47"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<150){return;}"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<151){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<162){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<163){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Aided AHRS\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Slip Traction Ctrl\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Spinup Cap\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Airborne Cap\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Early HV Pushback\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("Load FF:"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Bump FF:"));
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<188){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Shadow Compare\""));
         assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryAgeMs<=1500"));

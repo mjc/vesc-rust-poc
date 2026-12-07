@@ -926,8 +926,41 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
         self.frequency_trackers.imu.update(sample.period());
+        let filter_sample = self.maybe_aid_balance_filter_sample(sample);
         self.balance_filter
-            .update(sample, self.balance_filter_accel_smoothing, 0.02);
+            .update(filter_sample, self.balance_filter_accel_smoothing, 0.02);
+    }
+
+    fn maybe_aid_balance_filter_sample(
+        &self,
+        sample: vescpkg_rs::prelude::ImuReadSample,
+    ) -> vescpkg_rs::prelude::ImuReadSample {
+        let cfg = self.trail_active_config;
+        let trail_feel = match cfg.mode {
+            crate::trail::TrailMode::TrailFeel => true,
+            crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
+        };
+        if !trail_feel || !cfg.aided_ahrs_enable || cfg.aided_ahrs_strength <= 0.0 {
+            return sample;
+        }
+        let ride_state = self.all_data_payloads.ride_state();
+        if ride_state.run_state() != FloatOutBoyRunState::Running
+            || !crate::trail::trail_control_eligibility(ride_state).is_eligible()
+            || ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
+            || !self.trail_observer_output.valid
+            || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
+            || self.trail_unloaded_guard_output.slip_tc_active
+        {
+            return sample;
+        }
+        crate::trail::experiments_ahrs::prepare_kinematics_aided_sample(
+            self.balance_filter.orientation(),
+            sample,
+            self.trail_observer_output.v_board_m_s,
+            self.trail_observer_output.a_meas_board_m_s2,
+            cfg.aided_ahrs_strength,
+        )
+        .1
     }
 
     pub(crate) fn update_imu_latency(

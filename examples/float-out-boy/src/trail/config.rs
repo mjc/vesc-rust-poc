@@ -72,7 +72,7 @@ pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<
     effects
         .eeprom()
         .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(start, |image| {
-            TrailConfigV1::decode(image).ok()
+            TrailConfigV1::decode_eeprom(image).ok()
         })
 }
 

@@ -60,6 +60,10 @@ crate::trail_bitmask! {
     const AIRBORNE_IQ_CAP_ENABLE = 1 << 3;
     /// Enable early high-voltage pushback based on regen headroom margin.
     const EARLY_HV_PUSHBACK_ENABLE = 1 << 4;
+    /// Promote kinematics-aided AHRS into active balance attitude estimation.
+    const AIDED_AHRS_ENABLE = 1 << 5;
+    /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
+    const SLIP_TC_ENABLE = 1 << 6;
 }
 
 impl TryFrom<u8> for TrailConfigFlags {
@@ -142,6 +146,12 @@ pub enum TrailConfigField {
     GainSchedTauS,
     /// Feedback-only integrator anti-windup gain `anti_windup_gain`.
     AntiWindupGain,
+    /// Kinematics-aided AHRS subtraction strength `aided_ahrs_strength`.
+    AidedAhrsStrength,
+    /// Model-free slip traction-control trigger threshold `slip_tc_threshold_m_s2`.
+    SlipTcThresholdMS2,
+    /// Maximum forward-drive traction-control derate fraction `slip_tc_derate_max`.
+    SlipTcDerateMax,
 }
 
 const _: () = assert!(core::mem::size_of::<TrailConfigField>() == 1);
@@ -186,6 +196,9 @@ impl TrailConfigField {
             Self::GainSchedDeltaI => "gain_sched_delta_i",
             Self::GainSchedTauS => "gain_sched_tau_s",
             Self::AntiWindupGain => "anti_windup_gain",
+            Self::AidedAhrsStrength => "aided_ahrs_strength",
+            Self::SlipTcThresholdMS2 => "slip_tc_threshold_m_s2",
+            Self::SlipTcDerateMax => "slip_tc_derate_max",
         }
     }
 }
@@ -359,6 +372,10 @@ pub struct TrailConfigV1 {
     pub airborne_iq_cap_enable: bool,
     /// Enable early high-voltage pushback based on regen headroom margin.
     pub early_hv_pushback_enable: bool,
+    /// Promote kinematics-aided AHRS into active balance attitude estimation.
+    pub aided_ahrs_enable: bool,
+    /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
+    pub slip_tc_enable: bool,
     /// Opaque rider/board calibration profile ID recorded into telemetry & CSV.
     pub calibration_id: u32,
     /// Effective loaded tire radius in meters (`0.0` = derive `si_wheel_diameter / 2` from firmware motor config, or `0.05..=0.50`).
@@ -427,15 +444,25 @@ pub struct TrailConfigV1 {
     pub gain_sched_tau_s: f32,
     /// Feedback-only integrator anti-windup back-calculation gain in `1/s` (`0.0..=30.0`).
     pub anti_windup_gain: f32,
+    /// Kinematics-aided AHRS subtraction scale factor (`0.0..=1.0`, default `1.0`).
+    pub aided_ahrs_strength: f32,
+    /// Model-free `|slip_imu|` traction-control trigger threshold in `m/s^2` (`0.3..=4.0`, default `0.9`).
+    pub slip_tc_threshold_m_s2: f32,
+    /// Maximum forward-drive traction-control ceiling derate fraction (`0.0..=0.8`, default `0.5`).
+    pub slip_tc_derate_max: f32,
 }
 
 impl TrailConfigV1 {
     /// Companion image magic tag (`"TRL1"` little-endian `u32`).
     pub const MAGIC: u32 = u32::from_le_bytes(*b"TRL1");
     /// Image schema version handled by this codec.
-    pub const VERSION: u16 = 2;
-    /// Fixed serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
-    pub const BYTES: usize = 148;
+    pub const VERSION: u16 = 3;
+    /// Legacy v2 image schema version accepted by [`Self::decode_eeprom`] for seamless upgrades.
+    pub const VERSION_V2: u16 = 2;
+    /// Fixed serialized length in bytes (`160` bytes = `40` 32-bit EEPROM words).
+    pub const BYTES: usize = 160;
+    /// Legacy v2 serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
+    pub const BYTES_V2: usize = 148;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
@@ -451,6 +478,8 @@ impl TrailConfigV1 {
         unloaded_spinup_cap_enable: false,
         airborne_iq_cap_enable: false,
         early_hv_pushback_enable: false,
+        aided_ahrs_enable: false,
+        slip_tc_enable: false,
         calibration_id: 0,
         wheel_radius_m: 0.0,
         mass_kg: 85.0,
@@ -485,6 +514,9 @@ impl TrailConfigV1 {
         gain_sched_delta_i: 0.20,
         gain_sched_tau_s: 0.30,
         anti_windup_gain: 4.0,
+        aided_ahrs_strength: 1.0,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
     };
 
     /// Return the typed [`TrailConfigFlags`] wire bitfield for this configuration.
@@ -505,6 +537,8 @@ impl TrailConfigV1 {
                 TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE,
                 self.early_hv_pushback_enable,
             )
+            .with_set(TrailConfigFlags::AIDED_AHRS_ENABLE, self.aided_ahrs_enable)
+            .with_set(TrailConfigFlags::SLIP_TC_ENABLE, self.slip_tc_enable)
     }
 
     /// Return the explicit wheel radius override when configured, or `None` when set to `0.0` (auto).
@@ -519,7 +553,7 @@ impl TrailConfigV1 {
         TorqueConstant::try_new(self.torque_constant_nm_per_a)
     }
 
-    const fn f32_fields(self) -> [f32; 33] {
+    const fn f32_fields(self) -> [f32; 36] {
         [
             self.wheel_radius_m,
             self.mass_kg,
@@ -554,6 +588,9 @@ impl TrailConfigV1 {
             self.gain_sched_delta_i,
             self.gain_sched_tau_s,
             self.anti_windup_gain,
+            self.aided_ahrs_strength,
+            self.slip_tc_threshold_m_s2,
+            self.slip_tc_derate_max,
         ]
     }
 
@@ -566,77 +603,8 @@ impl TrailConfigV1 {
         Self::validate_floats(&self.f32_fields())
     }
 
-    fn validate_floats(floats: &[f32; 33]) -> Result<(), TrailConfigError> {
+    fn validate_floats(floats: &[f32; 36]) -> Result<(), TrailConfigError> {
         use TrailConfigField as F;
-
-        const PRE_FF_FIELDS: [TrailConfigField; 12] = [
-            F::RollingResistanceAccelMS2,
-            F::AeroDragCoeffNPerMps2,
-            F::ObserverTauS,
-            F::LoadGainDegPerMS2,
-            F::LoadVelocityDampingDegPerMS,
-            F::LoadDeadbandMS2,
-            F::ThetaLoadMaxDeg,
-            F::ThetaLoadRateDegPerS,
-            F::ThetaLoadReleaseRateDegPerS,
-            F::MinSpeedMS,
-            F::FfLoadGain,
-            F::FfHitGain,
-        ];
-        const PRE_FF_RANGES: [(f32, f32); 12] = [
-            (0.0, 2.0),
-            (0.0, 5.0),
-            (0.01, 2.0),
-            (0.0, 10.0),
-            (0.0, 5.0),
-            (0.0, 5.0),
-            (0.0, 15.0),
-            (0.1, 100.0),
-            (0.1, 100.0),
-            (0.0, 5.0),
-            (0.0, 0.55),
-            (0.0, 0.55),
-        ];
-        const POST_FF_FIELDS: [TrailConfigField; 18] = [
-            F::FfSlewAPerS,
-            F::RPackDefaultOhm,
-            F::HvMarginV,
-            F::ThetaBrakeMaxDeg,
-            F::BrakeIDeadbandA,
-            F::BrakeIRefA,
-            F::BrakeKDescent,
-            F::BrakeDescentFloor,
-            F::TurnKDegPerG,
-            F::TurnCMaxG,
-            F::TurnAttenUp,
-            F::TurnAttenDown,
-            F::TurnFfDerateGain,
-            F::GainSchedDeltaP,
-            F::GainSchedDeltaR,
-            F::GainSchedDeltaI,
-            F::GainSchedTauS,
-            F::AntiWindupGain,
-        ];
-        const POST_FF_RANGES: [(f32, f32); 18] = [
-            (10.0, 2000.0),
-            (0.01, 2.0),
-            (0.0, 10.0),
-            (0.0, 5.0),
-            (0.0, 20.0),
-            (5.0, 150.0),
-            (0.0, 5.0),
-            (0.0, 1.0),
-            (0.0, 15.0),
-            (0.1, 2.0),
-            (0.0, 1.0),
-            (0.0, 1.0),
-            (0.0, 1.5),
-            (0.0, 0.5),
-            (0.0, 0.5),
-            (0.0, 0.5),
-            (0.02, 2.0),
-            (0.0, 30.0),
-        ];
 
         let &[wheel_radius_m, mass_kg, torque_constant_nm_per_a, ..] = floats;
         if wheel_radius_m.to_bits() != 0.0_f32.to_bits()
@@ -711,7 +679,7 @@ impl TrailConfigV1 {
             .map_or(0, u32::from_le_bytes)
     }
 
-    /// Decode and validate a 148-byte Trail Feel companion image.
+    /// Decode and validate a 160-byte v3 Trail Feel companion image.
     ///
     /// # Errors
     ///
@@ -758,16 +726,67 @@ impl TrailConfigV1 {
         let flags = TrailConfigFlags::try_from(reader.read_u8().map_err(length_err)?)?;
 
         let calibration_id = reader.read_u32().map_err(length_err)?;
-        let Some((_, float_body)) = body.split_first_chunk::<12>() else {
+        let mut floats = [0.0_f32; 36];
+        for slot in &mut floats {
+            *slot = reader.read_f32().map_err(length_err)?;
+        }
+        Self::validate_floats(&floats)?;
+        Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
+    }
+
+    /// Decode a persisted companion EEPROM image, upgrading valid v2 (`148 B`) images in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] when length, magic, version, CRC, mode, flags, or field bounds fail.
+    pub fn decode_eeprom(bytes: &[u8]) -> Result<Self, TrailConfigError> {
+        let Some(v2_image) = bytes.first_chunk::<{ Self::BYTES_V2 }>() else {
             return Err(TrailConfigError::InvalidLength {
                 actual: bytes.len(),
             });
         };
-        let mut floats = [0.0_f32; 33];
-        for (slot, chunk) in floats.iter_mut().zip(float_body.chunks_exact(4)) {
-            if let Some(&word) = chunk.first_chunk::<4>() {
-                *slot = f32::from_le_bytes(word);
-            }
+        let length_err = |_| TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        };
+        let mut header_reader = LeReader::new(v2_image);
+        let magic = header_reader.read_u32().map_err(length_err)?;
+        if magic != Self::MAGIC {
+            return Err(TrailConfigError::InvalidMagic(magic));
+        }
+        let version = header_reader.read_u16().map_err(length_err)?;
+        if version == Self::VERSION {
+            return Self::decode(bytes);
+        }
+        if version != Self::VERSION_V2 {
+            return Err(TrailConfigError::UnsupportedVersion(version));
+        }
+
+        let Some((v2_body, v2_crc_bytes)) = v2_image.split_last_chunk::<4>() else {
+            return Err(TrailConfigError::InvalidLength {
+                actual: bytes.len(),
+            });
+        };
+        let expected_crc = crc32_ieee(v2_body);
+        let actual_crc = u32::from_le_bytes(*v2_crc_bytes);
+        if expected_crc != actual_crc {
+            return Err(TrailConfigError::CrcMismatch {
+                expected: expected_crc,
+                actual: actual_crc,
+            });
+        }
+
+        let mode_byte = header_reader.read_u8().map_err(length_err)?;
+        let mode =
+            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
+        let flags_byte = header_reader.read_u8().map_err(length_err)?;
+        if flags_byte & !0x1F != 0 {
+            return Err(TrailConfigError::InvalidFlags(flags_byte));
+        }
+        let flags = TrailConfigFlags::try_from(flags_byte)?;
+        let calibration_id = header_reader.read_u32().map_err(length_err)?;
+        let mut floats = Self::DEFAULT.f32_fields();
+        for slot in &mut floats[..33] {
+            *slot = header_reader.read_f32().map_err(length_err)?;
         }
         Self::validate_floats(&floats)?;
         Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
@@ -777,7 +796,7 @@ impl TrailConfigV1 {
         mode: TrailMode,
         flags: TrailConfigFlags,
         calibration_id: u32,
-        floats: [f32; 33],
+        floats: [f32; 36],
     ) -> Self {
         let [
             wheel_radius_m,
@@ -813,6 +832,9 @@ impl TrailConfigV1 {
             gain_sched_delta_i,
             gain_sched_tau_s,
             anti_windup_gain,
+            aided_ahrs_strength,
+            slip_tc_threshold_m_s2,
+            slip_tc_derate_max,
         ] = floats;
 
         Self {
@@ -823,6 +845,8 @@ impl TrailConfigV1 {
                 .contains(TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE),
             airborne_iq_cap_enable: flags.contains(TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE),
             early_hv_pushback_enable: flags.contains(TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE),
+            aided_ahrs_enable: flags.contains(TrailConfigFlags::AIDED_AHRS_ENABLE),
+            slip_tc_enable: flags.contains(TrailConfigFlags::SLIP_TC_ENABLE),
             calibration_id,
             wheel_radius_m,
             mass_kg,
@@ -857,6 +881,9 @@ impl TrailConfigV1 {
             gain_sched_delta_i,
             gain_sched_tau_s,
             anti_windup_gain,
+            aided_ahrs_strength,
+            slip_tc_threshold_m_s2,
+            slip_tc_derate_max,
         }
     }
 }
@@ -868,6 +895,84 @@ impl Default for TrailConfigV1 {
 }
 
 const _: () = assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES);
+
+const PRE_FF_FIELDS: [TrailConfigField; 12] = [
+    TrailConfigField::RollingResistanceAccelMS2,
+    TrailConfigField::AeroDragCoeffNPerMps2,
+    TrailConfigField::ObserverTauS,
+    TrailConfigField::LoadGainDegPerMS2,
+    TrailConfigField::LoadVelocityDampingDegPerMS,
+    TrailConfigField::LoadDeadbandMS2,
+    TrailConfigField::ThetaLoadMaxDeg,
+    TrailConfigField::ThetaLoadRateDegPerS,
+    TrailConfigField::ThetaLoadReleaseRateDegPerS,
+    TrailConfigField::MinSpeedMS,
+    TrailConfigField::FfLoadGain,
+    TrailConfigField::FfHitGain,
+];
+
+const PRE_FF_RANGES: [(f32, f32); 12] = [
+    (0.0, 2.0),
+    (0.0, 5.0),
+    (0.01, 2.0),
+    (0.0, 10.0),
+    (0.0, 5.0),
+    (0.0, 5.0),
+    (0.0, 15.0),
+    (0.1, 100.0),
+    (0.1, 100.0),
+    (0.0, 5.0),
+    (0.0, 0.55),
+    (0.0, 0.55),
+];
+
+const POST_FF_FIELDS: [TrailConfigField; 21] = [
+    TrailConfigField::FfSlewAPerS,
+    TrailConfigField::RPackDefaultOhm,
+    TrailConfigField::HvMarginV,
+    TrailConfigField::ThetaBrakeMaxDeg,
+    TrailConfigField::BrakeIDeadbandA,
+    TrailConfigField::BrakeIRefA,
+    TrailConfigField::BrakeKDescent,
+    TrailConfigField::BrakeDescentFloor,
+    TrailConfigField::TurnKDegPerG,
+    TrailConfigField::TurnCMaxG,
+    TrailConfigField::TurnAttenUp,
+    TrailConfigField::TurnAttenDown,
+    TrailConfigField::TurnFfDerateGain,
+    TrailConfigField::GainSchedDeltaP,
+    TrailConfigField::GainSchedDeltaR,
+    TrailConfigField::GainSchedDeltaI,
+    TrailConfigField::GainSchedTauS,
+    TrailConfigField::AntiWindupGain,
+    TrailConfigField::AidedAhrsStrength,
+    TrailConfigField::SlipTcThresholdMS2,
+    TrailConfigField::SlipTcDerateMax,
+];
+
+const POST_FF_RANGES: [(f32, f32); 21] = [
+    (10.0, 2000.0),
+    (0.01, 2.0),
+    (0.0, 10.0),
+    (0.0, 5.0),
+    (0.0, 20.0),
+    (5.0, 150.0),
+    (0.0, 5.0),
+    (0.0, 1.0),
+    (0.0, 15.0),
+    (0.1, 2.0),
+    (0.0, 1.0),
+    (0.0, 1.0),
+    (0.0, 1.5),
+    (0.0, 0.5),
+    (0.0, 0.5),
+    (0.0, 0.5),
+    (0.02, 2.0),
+    (0.0, 30.0),
+    (0.0, 1.0),
+    (0.3, 4.0),
+    (0.0, 0.8),
+];
 
 fn check_range(
     field: TrailConfigField,
@@ -1074,16 +1179,18 @@ mod tests {
     #[test]
     fn trail_config_flags_reject_reserved_bits() {
         assert_eq!(
-            TrailConfigFlags::try_from(0x1F),
+            TrailConfigFlags::try_from(0x7F),
             Ok(TrailConfigFlags::SHADOW_EVAL
                 | TrailConfigFlags::GAINS_ENABLE
                 | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
                 | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
-                | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE)
+                | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
+                | TrailConfigFlags::AIDED_AHRS_ENABLE
+                | TrailConfigFlags::SLIP_TC_ENABLE)
         );
         assert_eq!(
-            TrailConfigFlags::try_from(0x20),
-            Err(TrailConfigError::InvalidFlags(0x20))
+            TrailConfigFlags::try_from(0x80),
+            Err(TrailConfigError::InvalidFlags(0x80))
         );
 
         let mut encoded = TrailConfigV1::DEFAULT.encode();
@@ -1099,7 +1206,7 @@ mod tests {
 
     #[test]
     fn wheel_radius_m_defaults_to_auto_and_validates_zero_or_in_range_overrides() {
-        assert_eq!(TrailConfigV1::BYTES, 148);
+        assert_eq!(TrailConfigV1::BYTES, 160);
         assert_eq!(
             TrailConfigV1::DEFAULT.wheel_radius_m.to_bits(),
             0.0_f32.to_bits()
@@ -1162,6 +1269,14 @@ mod tests {
                 early_hv_pushback_enable: true,
                 ..TrailConfigV1::DEFAULT
             },
+            TrailConfigV1 {
+                aided_ahrs_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                slip_tc_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
         ]
         .into_iter()
         .enumerate()
@@ -1174,13 +1289,49 @@ mod tests {
         assert_eq!(TrailConfigV1::DEFAULT.encode()[7], 0x00);
 
         let mut reserved = TrailConfigV1::DEFAULT.encode();
-        reserved[7] = 0x20;
+        reserved[7] = 0x80;
         let len_end = reserved.len() - 4;
         let crc = crc32_ieee(&reserved[..len_end]);
         reserved[len_end..].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(
             TrailConfigV1::decode(&reserved),
-            Err(TrailConfigError::InvalidFlags(0x20))
+            Err(TrailConfigError::InvalidFlags(0x80))
+        );
+    }
+
+    #[test]
+    fn decode_eeprom_upgrades_valid_v2_image_preserving_fields() {
+        let original = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            gains_enable: true,
+            mass_kg: 80.3,
+            load_gain_deg_per_m_s2: 0.85,
+            theta_load_max_deg: 3.5,
+            ..TrailConfigV1::DEFAULT
+        };
+        let v3_encoded = original.encode();
+        let mut eeprom_buf = [0xFF_u8; TrailConfigV1::BYTES];
+        eeprom_buf[..144].copy_from_slice(&v3_encoded[..144]);
+        eeprom_buf[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
+        let v2_crc = crc32_ieee(&eeprom_buf[..144]);
+        eeprom_buf[144..148].copy_from_slice(&v2_crc.to_le_bytes());
+
+        let upgraded = TrailConfigV1::decode_eeprom(&eeprom_buf).expect("upgrade v2 EEPROM");
+        assert_eq!(upgraded, original);
+        assert!(!upgraded.aided_ahrs_enable);
+        assert!(!upgraded.slip_tc_enable);
+        assert!((upgraded.aided_ahrs_strength - 1.0).abs() < 1e-6);
+        assert!((upgraded.slip_tc_threshold_m_s2 - 0.9).abs() < 1e-6);
+        assert!((upgraded.slip_tc_derate_max - 0.5).abs() < 1e-6);
+
+        // Wire decode remains strict on v3.
+        assert_eq!(
+            TrailConfigV1::decode(&eeprom_buf),
+            Err(TrailConfigError::CrcMismatch {
+                expected: crc32_ieee(&eeprom_buf[..156]),
+                actual: 0xFFFF_FFFF,
+            })
         );
     }
 

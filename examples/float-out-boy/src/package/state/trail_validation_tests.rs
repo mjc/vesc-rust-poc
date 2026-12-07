@@ -2109,6 +2109,7 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
         drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
         spinup_cap_active: true,
         airborne_cap_active: false,
+        slip_tc_active: false,
     };
     state.check_imu_timeout(
         &firmware.motor(),
@@ -3837,5 +3838,191 @@ fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_dr
         "residual shadow drift after return to zero load: shadow={} active={}",
         tel.i_cmd_shadow_a,
         tel.i_cmd_active_a
+    );
+}
+
+#[test]
+fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
+    use vescpkg_rs::prelude::{
+        AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+        ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+        ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
+        MagneticFluxDensity,
+    };
+
+    let make_accel_sample = |ax_g: f32| {
+        ImuReadSample::from_parts(
+            ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::from_g(ax_g)),
+                ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+                ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+            ),
+            ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+                ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ),
+            ImuMagneticField::from_axes(
+                ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+            ),
+            VescSeconds::from_seconds(0.002),
+        )
+    };
+
+    let mut aided =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let mut unaided =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let running_state = crate::protocol::FloatOutBoyRideState::new(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::None,
+        crate::protocol::FloatOutBoyStopCondition::None,
+    );
+
+    for (st, enable) in [(&mut aided, true), (&mut unaided, false)] {
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            aided_ahrs_enable: enable,
+            aided_ahrs_strength: 1.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        st.trail_config = cfg;
+        st.trail_active_config = cfg;
+        st.all_data_payloads.set_ride_state(running_state);
+        st.trail_observer_output.valid = true;
+        st.trail_observer_output.v_board_m_s = 3.0;
+        st.trail_observer_output.a_meas_board_m_s2 = 0.3 * 9.806_65;
+    }
+
+    let sample = make_accel_sample(-0.3);
+    for _ in 0..750 {
+        aided.update_balance_filter(sample);
+        unaided.update_balance_filter(sample);
+    }
+
+    let aided_pitch = aided.balance_filter.pitch().as_degrees();
+    let unaided_pitch = unaided.balance_filter.pitch().as_degrees();
+    assert!(
+        aided_pitch.abs() < 1.0,
+        "aided active AHRS should hold level pitch, got {aided_pitch}"
+    );
+    assert!(
+        unaided_pitch > 3.0,
+        "unaided active AHRS should wash out under 0.3 g accel, got {unaided_pitch}"
+    );
+
+    // Turning on slip_tc_active must bumplessly fall back to unaided updates.
+    let pitch_before_fallback = aided.balance_filter.pitch().as_degrees();
+    aided.trail_unloaded_guard_output.slip_tc_active = true;
+    for _ in 0..250 {
+        aided.update_balance_filter(sample);
+    }
+    assert!(
+        aided.balance_filter.pitch().as_degrees() > pitch_before_fallback + 0.5,
+        "slip_tc_active must disable kinematic subtraction in active AHRS"
+    );
+}
+
+#[test]
+fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
+    use vescpkg_rs::prelude::{
+        AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+        ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+        ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
+        MagneticFluxDensity,
+    };
+
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        slip_tc_enable: true,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let fw = make_observer_shadow_firmware(15.0);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Engage running state and prime observer at constant speed (a_meas_board ~ 0).
+    for _ in 0..40 {
+        tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+    }
+    assert!(state.trail_observer_output.valid);
+
+    // Feed a sustained longitudinal body accel mismatch (ax = -0.20 g => a_tangent ~ +1.96 m/s^2)
+    // while wheel speed stays constant (a_meas_board ~ 0) so slip_imu crosses 0.9 m/s^2.
+    let slip_sample = ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(-0.20)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        VescSeconds::from_seconds(0.002),
+    );
+    fw.set_imu_acceleration(slip_sample.acceleration());
+
+    let mut saw_slip_tc = false;
+    for _ in 0..100 {
+        tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        if state.trail_unloaded_guard_output.slip_tc_active {
+            saw_slip_tc = true;
+            break;
+        }
+    }
+    assert!(
+        saw_slip_tc,
+        "slip TC should engage from slip_imu even with shadow_eval=false; slip_imu={}",
+        state.trail_imu_exp_output.slip_imu_mps2
+    );
+    let tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(
+        tel.limit_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_LIMIT_SLIP_TC),
+        "telemetry limit_mask must include TRAIL_LIMIT_SLIP_TC"
     );
 }
