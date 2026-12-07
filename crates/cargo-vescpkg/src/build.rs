@@ -2808,6 +2808,15 @@ mod tests {
             FLOAT_OUT_BOY_QML
                 .contains("state.trailTelemetryAgeMs<=1000&&liveAge>=0&&liveAge<=1000")
         );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(state.trailConfigWritePending){state.trailConfigWriteStatus=\"Write already pending\";return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(trailConfigWritePending&&ackStatus!==0&&ackStatus!==4&&trailExpectedWriteCrc>=0&&recvdCrc!==trailExpectedWriteCrc){return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.commsState===mainItem.state.comms_Initialized&&!mainItem.state.trailConfigWritePending"
+        ));
     }
 
     #[test]
