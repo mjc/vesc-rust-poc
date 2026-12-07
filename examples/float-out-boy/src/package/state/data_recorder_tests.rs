@@ -557,6 +557,14 @@ fn trail_tuning_profile_is_default_and_rejects_legacy_compact_selection() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
     );
     assert_eq!(reject_compact, [vec![101, 41, 1, 5, 1]]);
+    let (_, preserved_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(
+        TrailTuningHeaderV1::decode_response(&preserved_hdr[0]).map(|h| h.sample_count),
+        Ok(1)
+    );
 
     let (_, switch_contact) = handle(
         &mut state,

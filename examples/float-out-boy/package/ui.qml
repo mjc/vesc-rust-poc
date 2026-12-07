@@ -24,9 +24,6 @@ return num.toFixed(2).replace("-0.00","0.00");}
 function clamp(val,min,max){if(val>max){return max;}
 if(val<min){return min;}
 return val;}
-function arraysEqual(a,b){if(a===b)return true;if(a==null||b==null)return false;if(a.length!==b.length)return false;for(var i=0;i<a.length;++i){if(a[i]!==b[i])return false;}
-return true;}
-function dist(a,b){return Math.abs(a-b);}
 function parseVersion(ver){var dotSplit=ver.split(".");if(dotSplit.length<3){return[0,0,0,""];}
 var lastPart=dotSplit[2];var dashPos=lastPart.search("-");var patch=lastPart;var suffix="";if(dashPos>0){patch=lastPart.substring(0,dashPos);suffix=lastPart.substring(dashPos+1);}
 return[Number(dotSplit[0]),Number(dotSplit[1]),Number(patch),suffix];}
@@ -35,7 +32,6 @@ var arr=ver.split(".");if(arr.length<2||!/^\d+$/.test(arr[0])||!/^\d+$/.test(arr
 var major=Number(arr[0]);var minor=Number(arr[1]);return Number.isSafeInteger(major)&&Number.isSafeInteger(minor)?[major,minor]:[0,0];}
 function cmpVersion(a,b){for(var i=0;i<3;i++){if(a[i]<b[i]){return-1;}else if(a[i]>b[i]){return 1;}}
 return 0;}
-function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303030";break;case"darkBackground":return"#272727";break;case"normalText":return"#b4b4b4";break;case"lightText":return"#dcdcdc";break;case"disabledText":return"#7f7f7f";break;}}
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
@@ -275,21 +271,6 @@ opacity:0.4
 color:Utility.getAppHexColor("lightAccent")
 source:uiHintRect
 spread:0.9}}
-component UIHintUnderline:Item{anchors.left:parent.left
-anchors.top:parent.top
-width:toolButtonSize
-height:2
-Rectangle{id:uiHintUnderline
-anchors.fill:parent
-color:Utility.getAppHexColor("lightAccent")
-opacity:0.7}
-Glow{anchors.fill:uiHintUnderline
-radius:8
-samples:radius*8+1
-opacity:0.4
-color:Utility.getAppHexColor("lightAccent")
-source:uiHintUnderline
-spread:0.8}}
 property var gState:state
 Component{id:statusTextComp
 UIHint{target:statusText
@@ -429,9 +410,8 @@ readonly property int comms_Info:1
 readonly property int comms_RTDataIDs:2
 readonly property int comms_Initialized:3
 property int commsState:comms_Info
-signal commsInitialized
 signal trailConfigSynced
-onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();invalidateTrailModeConfirmation();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
+onCommsStateChanged:{if(commsState==comms_Initialized){invalidateTrailModeConfirmation();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
 function invalidateTrailModeConfirmation(){trailModeConfirmed=false;trailConfigLoaded=false;trailConfigRaw=null;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailIntervalSamples=0;trailTelemetryMode=-1;trailTelemetryRunning=false;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false

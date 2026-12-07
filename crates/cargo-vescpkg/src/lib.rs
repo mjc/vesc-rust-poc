@@ -3778,6 +3778,7 @@ mod tests {
         assert_eq!(dl_args.csv, Some(std::path::PathBuf::from("curb.csv")));
         assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--arm", "--stop"]).is_err());
         assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--start"]).is_err());
+        assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--compact"]).is_err());
 
         let s1 = TrailContactSampleV1 {
             ts_us: 2_000,
