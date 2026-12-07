@@ -195,7 +195,7 @@ fn build_package_bytes(
             qml_is_fullscreen: package.qml_fullscreen,
         },
         VescPackageBuildOptions {
-            reduce_lisp: false,
+            reduce_lisp: true,
             compression,
         },
     )
