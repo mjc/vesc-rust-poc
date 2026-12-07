@@ -2,9 +2,7 @@ use core::num::NonZeroU16;
 
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS,
-    FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
-    counted_item_ids_len, realtime_value, write_counted_item_ids,
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyRunState,
 };
 use float_out_boy_protocol::trail_contact::{
     CONTACT_TELEMETRY_SCHEMA_VERSION, ContactFlags, TRAIL_CONTACT_SAMPLE_BYTES,
@@ -17,9 +15,7 @@ use float_out_boy_protocol::trail_telemetry::{
 };
 use vescpkg_rs::{DataRecorder, DataRecorderFlags, SampleRate, TimestampTicks};
 
-const RECORDED_VALUE_COUNT: usize = FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.len();
-const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
-const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
+const SAMPLE_SIZE: usize = TRAIL_TUNING_SAMPLE_BYTES;
 pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
 pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
 const DEFAULT_SAMPLE_RATE_HZ: NonZeroU16 = NonZeroU16::new(620).unwrap();
@@ -70,9 +66,6 @@ pub(in crate::package) enum DataRecorderReplySnapshot {
         decimation: u8,
         duration: u16,
     },
-    Header {
-        count: u32,
-    },
     TrailTuningHeader(TrailTuningHeaderV1),
     TrailContactHeader(TrailContactHeaderV1),
     Data {
@@ -112,11 +105,6 @@ impl DataRecorderReplySnapshot {
                 response.get_mut(..bytes.len())?.copy_from_slice(&bytes);
                 Some(bytes.len())
             }
-            Self::Header { count } => {
-                response[..HEADER_RESPONSE_LEN].copy_from_slice(&DATA_RECORD_HEADER_BYTES);
-                response[2..6].copy_from_slice(&count.to_be_bytes());
-                Some(HEADER_RESPONSE_LEN)
-            }
             Self::TrailTuningHeader(header) => header.encode_response_into(response),
             Self::TrailContactHeader(header) => header.encode_response_into(response),
             Self::Data { offset, sample_len } => {
@@ -140,7 +128,7 @@ pub(super) const fn default_trail_contact_recorder() -> FloatOutBoyContactDataRe
 }
 
 pub(super) const fn default_data_recorder_profile() -> DataRecorderProfile {
-    DataRecorderProfile::Compact
+    DataRecorderProfile::TrailTuning
 }
 
 impl FloatOutBoyPackageState {
@@ -245,9 +233,8 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
         match self.data_recorder_profile {
-            DataRecorderProfile::Compact => self.sample_compact_data_recorder(timestamp),
             DataRecorderProfile::TrailTuning => self.sample_trail_tuning_data_recorder(timestamp),
-            DataRecorderProfile::TrailContactInput => {}
+            DataRecorderProfile::Compact | DataRecorderProfile::TrailContactInput => {}
         }
     }
 
@@ -296,36 +283,6 @@ impl FloatOutBoyPackageState {
                 self.trail_contact_trigger_holdoff_remaining_us = Some(holdoff_us);
             }
         }
-    }
-
-    fn sample_compact_data_recorder(&mut self, timestamp: TimestampTicks) {
-        let ride_state = self.all_data_payloads.ride_state();
-        let flags = ride_state.setpoint_adjustment().id() << 4
-            | self.all_data_payloads.footpad().state().id() << 2
-            | u8::from(ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected) << 1
-            | u8::from(ride_state.run_state() == FloatOutBoyRunState::Running);
-        let live_values = self.realtime_live_values();
-        let ts = timestamp.as_ticks().to_be_bytes();
-        let mut sample = [0_u8; SAMPLE_SIZE];
-        sample[0] = ts[0];
-        sample[1] = ts[1];
-        sample[2] = ts[2];
-        sample[3] = ts[3];
-        sample[4] = flags;
-        for (target, item) in sample[5..]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS)
-        {
-            *target = vescpkg_rs::protocol_buffer::float16_auto_bits(realtime_value(
-                &self.all_data_payloads,
-                item,
-                live_values,
-            ))
-            .to_be_bytes();
-        }
-        let _ = self.data_recorder.sample(sample);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -391,6 +348,7 @@ impl FloatOutBoyPackageState {
     fn handle_profile_subcommand(&mut self, rest: &[u8]) -> DataRecorderReplySnapshot {
         if let [profile_byte] = rest
             && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
+            && next_profile != DataRecorderProfile::Compact
             && next_profile != self.data_recorder_profile
         {
             let prev_is_contact =
@@ -519,7 +477,6 @@ impl FloatOutBoyPackageState {
             vescpkg_rs::DataRecorderReply::Header => {
                 let count = u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX);
                 match self.data_recorder_profile {
-                    DataRecorderProfile::Compact => DataRecorderReplySnapshot::Header { count },
                     DataRecorderProfile::TrailTuning => {
                         DataRecorderReplySnapshot::TrailTuningHeader(TrailTuningHeaderV1 {
                             sample_count: count,
@@ -530,7 +487,9 @@ impl FloatOutBoyPackageState {
                             decimation: self.data_recorder_capture_decimation,
                         })
                     }
-                    DataRecorderProfile::TrailContactInput => DataRecorderReplySnapshot::None,
+                    DataRecorderProfile::Compact | DataRecorderProfile::TrailContactInput => {
+                        DataRecorderReplySnapshot::None
+                    }
                 }
             }
             vescpkg_rs::DataRecorderReply::Data(offset) => {
@@ -648,13 +607,3 @@ impl FloatOutBoyPackageState {
         true
     }
 }
-
-const fn build_data_record_header() -> [u8; HEADER_RESPONSE_LEN] {
-    let mut bytes = [0; HEADER_RESPONSE_LEN];
-    bytes[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
-    bytes[1] = FloatOutBoyAppDataCommand::DataRecordHeader.id();
-    let (bytes, _) = write_counted_item_ids(bytes, 6, &FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
-    bytes
-}
-
-const DATA_RECORD_HEADER_BYTES: [u8; HEADER_RESPONSE_LEN] = build_data_record_header();

@@ -53,11 +53,6 @@ repeat:true
 interval:250
 triggeredOnStart:true
 onTriggered:{commands.sendLightsControl();}}
-Timer{running:state.capDataRecord
-repeat:true
-interval:500
-triggeredOnStart:true
-onTriggered:{commands.sendDataRecordStatus();}}
 Timer{id:trailPollTimer
 running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||tuneArchiveDialog.visible||state.trailShadowEval||state.trailCsvRecording)
 repeat:true
@@ -164,9 +159,6 @@ readonly property int c_REALTIME_DATA_INTERNAL:31
 readonly property int c_REALTIME_DATA_INTERNAL_IDS:32
 readonly property int c_ALERTS_LIST:35
 readonly property int c_ALERTS_CONTROL:36
-readonly property int c_DATA_RECORD:41
-readonly property int c_DATA_RECORD_HEADER:42
-readonly property int c_DATA_RECORD_DATA:43
 readonly property int c_GET_TRAIL_CONFIG:44
 readonly property int c_SET_TRAIL_CONFIG:45
 readonly property int c_TRAIL_SESSION_INFO:46
@@ -190,17 +182,6 @@ function sendRemote(value){var data=createData(3,c_REMOTE);data.setUint8(2,value
 function sendHandtest(on){var data=createData(3,c_HANDTEST);data.setUint8(2,on);vescCommands.sendCustomAppData(data.buffer);}
 function sendFlywheel(on){var data=createData(9,c_FLYWHEEL);data.setUint8(2,on?130:128);if(on){data.setUint8(3,0);data.setUint8(4,0);data.setUint8(5,0);data.setUint8(6,0);data.setUint8(7,1);data.setUint8(8,0);}
 vescCommands.sendCustomAppData(data.buffer);}
-readonly property int dr_STATUS:0
-readonly property int dr_RECORD:1
-readonly property int dr_AUTOSTART:2
-readonly property int dr_AUTOSTOP:3
-readonly property int dr_DECIMATION:4
-readonly property int dr_PROFILE:5
-function sendDataRecordControl(key,value){var data=createData(5,c_DATA_RECORD);data.setUint8(2,1);data.setUint8(3,key);data.setUint8(4,value);vescCommands.sendCustomAppData(data.buffer);}
-function sendDataRecordProfile(profile){sendDataRecordControl(dr_PROFILE,profile);}
-function sendDataRecordStatus(){var data=createData(4,c_DATA_RECORD);data.setUint8(2,1);data.setUint8(3,dr_STATUS);vescCommands.sendCustomAppData(data.buffer);}
-function sendDataRecordRequest(header,offset){if(header){var data=createData(4,c_DATA_RECORD);data.setUint8(2,2);data.setUint8(3,1);}else{var data=createData(8,c_DATA_RECORD);data.setUint8(2,2);data.setUint8(3,2);data.setUint32(4,offset);}
-vescCommands.sendCustomAppData(data.buffer);}
 function trailCrc32(bytes,len){var crc=0xFFFFFFFF;for(var i=0;i<len;i++){crc^=bytes[i];for(var b=0;b<8;b++){crc=(crc&1)?((crc>>>1)^0xEDB88320):(crc>>>1);}}
 return(~crc)>>>0;}
 function sendGetTrailConfig(){vescCommands.sendCustomAppData(createData(2,c_GET_TRAIL_CONFIG).buffer);}
@@ -212,12 +193,11 @@ var buf=new ArrayBuffer(186);var out=new Uint8Array(buf);out[0]=101;out[1]=c_SET
 function onValuesSetupReceived(values,mask){batteryBar.value=values.battery_level*100;odometer.value=values.odometer*0.001*vescConfig.imperialFactor;tachometer.value=values.tachometer_abs*0.001*vescConfig.imperialFactor;var speed=Math.abs(values.speed*3.6*vescConfig.imperialFactor);consumption.add(Math.max(Math.min(values.current_in*values.v_in/Math.max(speed,1e-6),60),-60));}
 function onCustomAppDataReceived(data){if(data.byteLength<2){return;}var dv=new DataView(data,0);var ind=0;var packageId=dv.getUint8(ind++);if(packageId!==101){return;}
 var msgtype=dv.getUint8(ind++);if(msgtype==c_INFO){ind+=1;var flags=dv.getUint8(ind++);ind+=47;state.ticksPerSecond=dv.getUint32(ind);ind+=4;var capabilities=dv.getUint32(ind);ind+=4;state.setCapabilities(capabilities);var extraFlags=dv.getUint8(ind++);state.commsState=state.comms_RTDataIDs;}else if(msgtype==c_LIGHTS_CONTROL){var values=dv.getUint8(ind++);lights.on=values&0b01;lights.headlightsOn=values&0b10;}else if(msgtype===c_ALERTS_LIST){alerts.receiveAlertsList(dv,ind);}else if(msgtype===c_REALTIME_DATA_INTERNAL){if(state.commsState!==state.comms_Initialized){return;}
-var mask=dv.getUint8(ind++);var hasRuntime=!!(mask&0x1);var hasCharging=!!(mask&0x2);var hasAlerts=!!(mask&0x4);var extraFlags=dv.getUint8(ind++);state.extraRecording=extraFlags&0x1;var time=dv.getUint32(ind);ind+=4;state.setTimeReference(time);var stateFlags=dv.getUint32(ind);ind+=4;state.pkgMode=(stateFlags>>28)&0b11;state.pkgState=(stateFlags>>24)&0b11;var fpState=(stateFlags>>22)&0b11;state.fpState=fpState;var flags=(stateFlags>>16)&0b111111;var wheelslip=flags&0b000001;state.wheelslip=wheelslip;state.darkride=flags&0b000010;state.charging=flags&0b100000;state.fatalError=flags&0b010000;var sat=(stateFlags>>12)&0xF;state.setpointAdjustmentType=sat;state.stopCondition=(stateFlags>>8)&0xF;state.beepReason=stateFlags&0xFF;var rtDataIdleIts=state.rtDataIdleItems;var rtDataAllIts=state.rtDataAllItems;var newRt=Array(rtDataAllIts.length).fill(NaN);var i=0;for(;i<rtDataIdleIts.length;i++){newRt[i]=getFloat16(dv,ind);ind+=2;}
+var mask=dv.getUint8(ind++);var hasRuntime=!!(mask&0x1);var hasCharging=!!(mask&0x2);var hasAlerts=!!(mask&0x4);ind++;var time=dv.getUint32(ind);ind+=4;state.setTimeReference(time);var stateFlags=dv.getUint32(ind);ind+=4;state.pkgMode=(stateFlags>>28)&0b11;state.pkgState=(stateFlags>>24)&0b11;var fpState=(stateFlags>>22)&0b11;state.fpState=fpState;var flags=(stateFlags>>16)&0b111111;var wheelslip=flags&0b000001;state.wheelslip=wheelslip;state.darkride=flags&0b000010;state.charging=flags&0b100000;state.fatalError=flags&0b010000;var sat=(stateFlags>>12)&0xF;state.setpointAdjustmentType=sat;state.stopCondition=(stateFlags>>8)&0xF;state.beepReason=stateFlags&0xFF;var rtDataIdleIts=state.rtDataIdleItems;var rtDataAllIts=state.rtDataAllItems;var newRt=Array(rtDataAllIts.length).fill(NaN);var i=0;for(;i<rtDataIdleIts.length;i++){newRt[i]=getFloat16(dv,ind);ind+=2;}
 if(hasRuntime){for(;i<rtDataAllIts.length;i++){newRt[i]=getFloat16(dv,ind);ind+=2;}}
 state.rtData=state.newRtData(newRt);if(hasCharging){chargingInfo.current=getFloat16(dv,ind);ind+=2;chargingInfo.voltage=getFloat16(dv,ind);ind+=2;}
-if(hasAlerts){ind+=9;}
-var running=+(state.pkgState===state.s_Running);rtPlotData.addSample([time,running,wheelslip,sat,fpState].concat(newRt));rtPlotData.makeReady();}else if(msgtype===c_REALTIME_DATA_INTERNAL_IDS){if(state.commsState!==state.comms_RTDataIDs){return;}
-[state.rtDataIdleItems,ind]=getStrings(dv,ind);[state.rtDataRuntimeItems,ind]=getStrings(dv,ind);state.rtDataAllItems=state.rtDataIdleItems.concat(state.rtDataRuntimeItems);state.commsState=state.comms_Initialized;}else if(msgtype===c_DATA_RECORD){var enabled=dv.getUint8(ind++);var flags=dv.getUint8(ind++);state.extraRecording=flags&0x1;state.extraRecAutostart=flags&0x2;state.extraRecAutostop=flags&0x4;state.extraRecDecimation=dv.getUint8(ind++);state.extraRecDuration=dv.getUint16(ind)/100;ind+=2;}else if(msgtype===c_DATA_RECORD_HEADER){recordedPlotData.receiveHeader(dv,ind);}else if(msgtype===c_DATA_RECORD_DATA){recordedPlotData.receiveData(dv,ind);}else if(msgtype===c_GET_TRAIL_CONFIG){if(dv.byteLength<186){return;}
+if(hasAlerts){ind+=9;}}else if(msgtype===c_REALTIME_DATA_INTERNAL_IDS){if(state.commsState!==state.comms_RTDataIDs){return;}
+[state.rtDataIdleItems,ind]=getStrings(dv,ind);[state.rtDataRuntimeItems,ind]=getStrings(dv,ind);state.rtDataAllItems=state.rtDataIdleItems.concat(state.rtDataRuntimeItems);state.commsState=state.comms_Initialized;}else if(msgtype===c_GET_TRAIL_CONFIG){if(dv.byteLength<186){return;}
 state.receiveTrailConfig(dv,ind,0);}else if(msgtype===c_SET_TRAIL_CONFIG){if(dv.byteLength<187){return;}
 var ack=dv.getUint8(ind++);state.receiveTrailConfig(dv,ind,ack);}else if(msgtype===c_TRAIL_SESSION_INFO){if(dv.byteLength<38){return;}
 state.receiveTrailSessionInfo(dv);}else if(msgtype===c_TRAIL_TELEMETRY){if(dv.byteLength<188){return;}
@@ -232,7 +212,6 @@ property alias battCurrentLog:prefBattCurrentLog.checked
 property int tempWarningOffset:10
 property alias tuneSlotCount:prefTuneSlotCount.value
 property alias showTuneDiffCount:prefShowTuneDiffCount.checked
-property int plotMaxWindowMinutes:30
 property alias showWelcomeDialog:prefShowWelcomeDialog.checked
 property alias checkForNewVersions:prefCheckForNewVersions.checked}
 Settings{id:persistentData
@@ -324,69 +303,13 @@ UIHintFrame{}}
 UIHintText{anchors.horizontalCenter:statusTextSubject.horizontalCenter
 anchors.bottom:statusTextSubject.top
 text:"Tap the state text to show more board state details like Stop Condition, Last Beep Reason, errors and faults."}}}
-Component{id:plotComp
-UIHint{target:rtPlot
-Plot{id:subject
-x:parent.targetX
-y:parent.targetY
-width:parent.targetWidth
-height:parent.targetHeight
-showRecordDownload:gState.capDataRecord
-dotsEnabled:false
-plotData:PlotData{id:pd
-seriesMetaData:plotSeriesMetaData}
-Component.onCompleted:{if(hintId!=="statusText"){bottomStackTabs.currentIndex=2;}
-pd.init(["current"],1);subject.init(1);pd.addSample([0,0,0,0,0,10],0);pd.addSample([2,0,0,0,0,22],1);pd.addSample([4,0,0,0,0,15],2);pd.addSample([9,0,0,0,0,30],3);pd.makeReady();if(hintId==="plotCursor"){subject.spawnCursor(4);}else if(hintId==="plotScaling"){subject.showMenu();subject.selectSeries("current");scalingPanelHintFrame.createObject(subject.getMenuFrame());}}
-onVisibleChanged:{if(hintId!=="statusText"){bottomStackTabs.currentIndex=2;}
-if(hintId==="plotScaling"){subject.showMenu();subject.selectSeries("current");}}
-UIHintFrame{visible:hintId!=="plotScaling"}
-Component{id:scalingPanelHintFrame
-UIHintFrame{anchors.margins:-1}}
-UIHintUnderline{anchors.topMargin:toolButtonSize*1.2
-anchors.leftMargin:toolButtonSize*1.2
-width:toolButtonSize*2.1
-visible:hintId==="drGeneral"}
-UIHintUnderline{anchors.topMargin:toolButtonSize*1.2
-anchors.leftMargin:toolButtonSize*2.3
-visible:hintId==="drStartStop"}
-UIHintUnderline{anchors.topMargin:toolButtonSize*1.2
-anchors.leftMargin:toolButtonSize*1.2
-visible:hintId==="drDownload"}}
-UIHintText{anchors.horizontalCenter:subject.horizontalCenter
-anchors.bottom:subject.top
-text:"View a plot of realtime data (log) from the package on the Data tab.\n\nLong press anywhere in the plot area to spawn a cursor.\n\nYou can dismiss the cursor by a swipe up gesture on it."
-visible:hintId==="plotCursor"}
-UIHintText{anchors.horizontalCenter:subject.horizontalCenter
-anchors.bottom:subject.top
-text:"Use the plot series (hamburger) menu to toggle series visibility.\n\nLong press on a series to open the scaling panel.\n\nUse the \"A\" checkbox to toggle automatic scaling.\n\nThe slider can then be used to zoom in on the data."
-visible:hintId==="plotScaling"}
-UIHintText{anchors.horizontalCenter:subject.horizontalCenter
-anchors.bottom:subject.top
-text:"You have the Data Record firmware installed.\n\nYour board has the ability to store a short detailed data \"log\" by itself, you don't need to be connected.\n\nIt's controlled by these two buttons."
-visible:hintId==="drGeneral"}
-UIHintText{anchors.horizontalCenter:subject.horizontalCenter
-anchors.bottom:subject.top
-text:"This button indicates whether the board is recording. You can use it to start and stop the recording manually.\n\nThe board automatically starts recording when engaged and stops recording on disengage. Control this and the recording duration by long-pressing the button.\n\nIf you nosedive, check the recording before engaging again!"
-visible:hintId==="drStartStop"}
-UIHintText{anchors.horizontalCenter:subject.horizontalCenter
-anchors.bottom:subject.top
-text:"You can download the stored data using this button. It automatically stops recording. Do not start it while you're downloading, or you'll corrupt your data."
-visible:hintId==="drDownload"}}}
 QtObject{id:uiHints
 property Settings uiHintsSettings:Settings{id:uiHintsSettings
 category:"fob_uiHints"
-property bool statusText
-property bool plotCursor
-property bool plotScaling
-property bool drGeneral
-property bool drStartStop
-property bool drDownload}
-readonly property var hints:new Map([["statusText",statusTextComp],["plotCursor",plotComp],["plotScaling",plotComp],])
-readonly property var dataRecordHints:new Map([["drGeneral",plotComp],["drStartStop",plotComp],["drDownload",plotComp],])
+property bool statusText}
+readonly property var hints:new Map([["statusText",statusTextComp],])
 function fill(container){for(let[key,value]of hints){if(!uiHintsSettings[key]){value.createObject(container,{settings:uiHintsSettings,hintId:key});}}}
-function fillDataRecord(container){if(state.capDataRecord){for(let[key,value]of dataRecordHints){if(!uiHintsSettings[key]){value.createObject(container,{settings:uiHintsSettings,hintId:key});}}}}
-function reset(container){for(let key of hints.keys()){uiHintsSettings[key]=false;}
-if(state.capDataRecord){for(let key of dataRecordHints.keys()){uiHintsSettings[key]=false;}}}}
+function reset(){for(let key of hints.keys()){uiHintsSettings[key]=false;}}}
 Connections{id:tuneManager
 target:packageConfig
 readonly property int formatVersionMajor:1
@@ -632,19 +555,12 @@ var schema=dv.getUint16(2,true);if(schema!==1){return;}
 trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailTelemetryMode=dv.getUint8(24);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailTelemetryRunning=(trailGateMask&0x2)!==0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);var expMask=dv.getUint32(120,true)>>>0;var prevRlsValid=trailRlsValid;trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);if(trailRlsValid&&!prevRlsValid){invalidateTrailSessionInfo();}else if(trailRlsValid&&Number.isFinite(trailRlsKaEst)&&trailRlsKaEst>0.01&&trailSessionInfo&&trailSessionInfo.configCrc32===trailConfigCrc32&&Number.isFinite(trailSessionInfo.wheelRadiusM)&&trailSessionInfo.wheelRadiusM>0.01&&Number.isFinite(trailSessionInfo.torqueConstant)&&trailSessionInfo.torqueConstant>0.01){trailLearnedMassKg=clamp(trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst),20.0,250.0);}else{trailLearnedMassKg=0;}trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
 trailCsvRows.push(formatTrailCsvRow(dv,Math.max(0,Math.round(trailLastTelemetryMs-trailCsvStartMs))));trailCsvSampleCount=trailCsvRows.length;}
 if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending&&((trailGateMask>>>0)&0x200)!==0){trailConfigWriteStatus="EEPROM save failed (RAM only)";}}
-property bool extraRecording:false
-property bool extraRecAutostart:false
-property bool extraRecAutostop:false
-property int extraRecDecimation:1
-property real extraRecDuration:0
 property int ticksPerSecond
 readonly property int cap_Lights:1
 readonly property int cap_LightsExternal:2
-readonly property int cap_DataRecord:2**31
 property bool capLights
 property bool capLightsExternal
-property bool capDataRecord
-function setCapabilities(caps){capLights=caps&cap_Lights;capLightsExternal=caps&cap_LightsExternal;capDataRecord=caps>=(cap_DataRecord>>>0);}
+function setCapabilities(caps){capLights=caps&cap_Lights;capLightsExternal=caps&cap_LightsExternal;}
 readonly property int s_Disabled:0
 readonly property int s_Startup:1
 readonly property int s_Ready:2
@@ -757,8 +673,6 @@ property real fontSizeBig:0.4*unit
 property real fontSizeNormal:0.35*unit
 property real fontSizeSmall:0.3*unit
 property real fontSizeSuperSmall:0.25*unit
-property var plotSeriesMetaData:[["erpm",{"name":"ERPM","color":"#469138","visible":true}],["duty_cycle",{"name":"Duty Cycle","color":"#e3ac34","visible":true}],["current",{"name":"Motor Current","color":"#e33421","visible":true,"scalingGroup":"current"}],["dir_current",{"name":"Directional Current","color":"#cc686b","visible":false,"scalingGroup":"current"}],["filt_current",{"name":"Filtered Current","color":"#734828","visible":false,"scalingGroup":"current"}],["pitch",{"name":"Pitch","color":"#b1b277","visible":true,"scalingGroup":"pitch"}],["balance_pitch",{"name":"Balance Pitch","color":"#53b3bf","visible":true,"scalingGroup":"pitch"}],["torque_tilt.setpoint",{"name":"Torque Tilt Setpoint","color":"#df4a98","visible":true,"scalingGroup":"pitch"}],["atr.setpoint",{"name":"ATR Setpoint","color":"#7640d6","visible":true,"scalingGroup":"pitch"}],["brake_tilt.setpoint",{"name":"Brake Tilt Setpoint","color":"#b29ad7","visible":false,"scalingGroup":"pitch"}],["turn_tilt.setpoint",{"name":"Turn Tilt Setpoint","color":"#e095af","visible":false,"scalingGroup":"pitch"}],["remote.setpoint",{"name":"Remote Setpoint","color":"#803a4d","visible":false,"scalingGroup":"pitch"}],["setpoint",{"name":"Setpoint","color":"#e57e20","visible":true,"scalingGroup":"pitch"}],["speed",{"name":"Speed","color":"#3f9469","visible":false}],["batt_voltage",{"name":"Battery Voltage","color":"#6e6ee0","visible":false}],["batt_current",{"name":"Battery Current","color":"#cf44cd","visible":false}],["mosfet_temp",{"name":"Controller Temp","color":"#ddae68","visible":false}],["motor_temp",{"name":"Motor Temp","color":"#88bb93","visible":false}],["roll",{"name":"Roll","color":"#c68f7e","visible":false}],["adc_left",{"name":"Left ADC Voltage","color":"#69aad7","visible":false}],["adc_right",{"name":"Right ADC Voltage","color":"#4a8772","visible":false}],["balance_current",{"name":"Balance Current","color":"#36738b","visible":false,"scalingGroup":"current"}],["booster.torque",{"name":"Booster Torque","color":"#8f2f26","visible":false}],["atr.accel_diff",{"name":"ATR Accel Diff","color":"#4f5984","visible":false}],["atr.speed_boost",{"name":"ATR Speed Boost","color":"#34633c","visible":false}],["atr.transition_boost",{"name":"ATR Transition Boost","color":"#827029","visible":false}],["remote.input",{"name":"Remote Throttle","color":"#525023","visible":false}],["control.dt",{"name":"Control Loop dt","color":"#e95314","visible":false}],["control.freq",{"name":"Control Loop Frequency","color":"#69c180","visible":false}],["control.latency",{"name":"Control Loop Latency","color":"#ce77d2","visible":false}],["state.running",{"name":"Running","color":"#3f6620","visible":false}],["state.wheelslip",{"name":"Wheelslip","color":"#893075","visible":false}],["footpad.state",{"name":"Footpad State","color":"#584f99","visible":false}],["state.sat",{"name":"Setpoint Adjustment Type","color":"#c08959","visible":false}],]
-property var plotSeriesExtraColors:["#5e88d8","#b1ba38","#e7865d","#7134a3","#51c66c","#a2678e","#4bc6af","#a15622","#254f3a","#859b3b","#dd4044","#b58527","#ce542e","#788554","#cd3763","#63c339",]
 anchors.fill:parent
 component NText:Text{color:Utility.getAppHexColor("normalText")}
 component LText:Text{color:Utility.getAppHexColor("lightText")}
@@ -800,15 +714,6 @@ PropertyChanges{target:buttonBg;color:Utility.getAppHexColor("lightestBackground
 transitions:Transition{ColorAnimation{property:"color";duration:200;easing.type:Easing.InOutCirc;}}}}
 component ToolButton:FloatingToolButton{anchors.margins:0
 bgColor:Utility.getAppHexColor("normalBackground")}
-component ToggleFloatingToolButton:FloatingToolButton{property bool autonomous:true
-property bool value:false
-property Path trueIconPath
-property Path falseIconPath
-property Path trueFillIconPath
-property Path falseFillIconPath
-iconPath:value?trueIconPath:falseIconPath
-fillIconPath:value?trueFillIconPath:falseFillIconPath
-onClicked:{if(autonomous){value=!value;}}}
 component CloseToolButton:FloatingToolButton{iconPath:Path{PathSvg{path:"M 15 15 L 35 35 M 15 35 L 35 15"}}}
 component Dial:Item{id:dial
 property real lineWidth:width*0.075
@@ -904,517 +809,6 @@ focus:true
 closePolicy:Popup.CloseOnEscape
 parent:mainItem
 Overlay.modal:Rectangle{color:"#AA000000"}}
-component PlotData:QtObject{property int sampleSize:0
-property var seriesIds
-property var series:[]
-property var seriesSorted:[]
-property var data:[]
-property int ticksPerSecond
-property real timeOffset:0
-property var scales:[]
-property var minMaxes:({})
-property var customScaling:({})
-property real minScaleRange:0.001
-property real smallValueThreshold:1
-function getMinMaxKey(seriesMd,index){return seriesMd.scalingGroup??index;}
-property real timeStart
-property real timeEnd
-property real timeRange
-property real positiveRatio
-property int sampleNr:0
-property bool initialized:true
-property bool dataReady:false
-signal dataUpdate
-signal scalesUpdate
-property var seriesMetaData
-property var seriesExtraColors
-property var extraFlags:["state.running","state.wheelslip","state.sat","footpad.state",]
-function reset(){sampleNr=0;data=[];initialized=false;dataReady=false;}
-function init(seriesIds,ticksPerSec){ticksPerSecond=ticksPerSec;initSeries(seriesIds,false);}
-function initSeries(ids,allVisible){var smplSize=ids.length+extraFlags.length;sampleSize=smplSize;scales=Array(smplSize).fill(1);minMaxes={};if(arraysEqual(ids,seriesIds)){initialized=true;return;}
-seriesIds=ids;var seriesMeta=seriesMetaData;var tmpMd={};for(var i=0;i<seriesMeta.length;i++){var sm=seriesMeta[i];var smDataCopy=Object.assign({},sm[1]);tmpMd[sm[0]]=smDataCopy;smDataCopy.sortOrder=i+100;}
-var srs=[];var srsSorted=[];var extrasOrder=0;var push_series=function(id,i,visible){var seriesMd=tmpMd[id]??{"name":id,"color":seriesExtraColors[extrasOrder],"sortOrder":extrasOrder++,"visible":true,};if(visible){seriesMd.visible=visible;}
-seriesMd.id=id;seriesMd.dataOrder=i;srs.push(seriesMd);srsSorted.push(seriesMd);}
-for(var i=0;i<extraFlags.length;i++){push_series(extraFlags[i],i,false);}
-for(var i=0;i<ids.length;i++){push_series(ids[i],i+extraFlags.length,!!allVisible);}
-srsSorted.sort((a,b)=>a.sortOrder-b.sortOrder);series=srs;seriesSorted=srsSorted;initialized=true;}
-function addSample(sample,offset){var sampleTime=sample[0]+timeOffset;var lastTime=data.length>0?data[data.length-1][0]:undefined;if(offset!==undefined){if(offset!==data.length){return;}}else if(lastTime===sampleTime){return;}
-if(sampleTime<lastTime){if(lastTime-sampleTime>2**31){timeOffset=timeOffset+2**32;}else{timeOffset+=lastTime+10*ticksPerSecond;}}
-if(timeOffset>0){sample[0]+=timeOffset;}
-data.push(sample);var mm=minMaxes;var mmChanged=false;for(var i=0;i<sampleSize;i++){var val=sample[i+1];if(val!==val){continue;}
-var add=(key)=>{var m=mm[key];if(!m){mm[key]={min:val,max:val};mmChanged=true;}else{if(val<m.min){m.min=val;mmChanged=true;}
-if(val>m.max){m.max=val;mmChanged=true;}}}
-var ser=series[i];if(ser.scalingGroup){add(ser.scalingGroup);}
-add(i);}
-if(mmChanged){minMaxes=mm;}
-sampleNr=data.length;}
-function makeReady(){calculateRanges();dataReady=true;dataUpdate();}
-function calculateRanges(){if(data.length==0){return;}
-var srs=series;var cs=customScaling;var mm=minMaxes;var minRange=minScaleRange;var smallValThr=smallValueThreshold;var hasRatioContrib=false;var lowestRatio=1;var highestRatio=0;var smallLowestRatio=1;var smallHighestRatio=0;var groupMm={};for(var i=0;i<sampleSize;i++){if(!srs[i].visible){continue;}
-var m=mm[i];if(m){var group=srs[i].scalingGroup;if(group){var gm=groupMm[group];if(!gm){groupMm[group]={min:m.min,max:m.max};}else{gm.min=Math.min(gm.min,m.min);gm.max=Math.max(gm.max,m.max);}}
-var eMax=m.max;var eMin=m.min;var key=getMinMaxKey(srs[i],i);var bound=cs[key];if(bound!==undefined&&m.max>0&&m.min<0){eMax=Math.min(eMax,bound);eMin=Math.max(eMin,-bound);}
-if(m.max>=smallValThr||m.min<=-smallValThr){hasRatioContrib=true;var ratio=clamp(eMax/(eMax-eMin),0,1);lowestRatio=Math.min(lowestRatio,ratio);highestRatio=Math.max(highestRatio,ratio);}else if(bound!==undefined&&eMax>0&&eMin<0){var ratio=clamp(bound/(bound-eMin),0,1);lowestRatio=Math.min(lowestRatio,ratio);highestRatio=Math.max(highestRatio,ratio);var dataRatio=clamp(m.max/(m.max-m.min),0,1);smallLowestRatio=Math.min(smallLowestRatio,dataRatio);smallHighestRatio=Math.max(smallHighestRatio,dataRatio);}else if(eMax>0||eMin<0){var ratio=clamp(eMax/(eMax-eMin),0,1);smallLowestRatio=Math.min(smallLowestRatio,ratio);smallHighestRatio=Math.max(smallHighestRatio,ratio);}}}
-if(!hasRatioContrib&&smallLowestRatio<=smallHighestRatio){lowestRatio=smallLowestRatio;highestRatio=smallHighestRatio;hasRatioContrib=true;}
-var newRatio;if(!hasRatioContrib){newRatio=0.5;}else if(lowestRatio<=0.5){newRatio=Math.min(highestRatio,0.5);}else{newRatio=lowestRatio;}
-positiveRatio=clamp(newRatio,0.15,0.85);var scalesChanged=false;for(var i=0;i<sampleSize;i++){if(!srs[i].visible){continue;}
-var key=getMinMaxKey(srs[i],i);var m=(srs[i].scalingGroup?groupMm[srs[i].scalingGroup]:mm[i])??{min:0,max:0};var scale;var bound=cs[key]!==undefined?Math.max(cs[key],minRange):null;if(bound!==null){scale=(m.max>-m.min?positiveRatio:(1-positiveRatio))/bound;}else{var minRatio=(1-positiveRatio)/Math.max(-m.min,smallValThr);var maxRatio=positiveRatio/Math.max(m.max,smallValThr);if(m.max>0&&m.min<0){var posScale=Math.min(maxRatio,(1-positiveRatio)/-m.min);var negScale=Math.min(minRatio,positiveRatio/m.max);scale=Math.max(posScale,negScale);}else if(m.min<0){scale=minRatio;}else{scale=maxRatio;}}
-if(scale!==scales[i]){scales[i]=scale;scalesChanged=true;}}
-if(scalesChanged){scalesUpdate();}
-timeStart=data[0][0];timeEnd=data[data.length-1][0];timeRange=timeEnd-timeStart;}}
-component RecordedPlotData:PlotData{id:recPlotData
-property bool noData:false
-property bool trailTuningActive:false
-property bool timeout:false
-property int sampleCount:0
-property int requestTries:0
-property Timer receiveTimeout:Timer{interval:1000
-onTriggered:{recPlotData.requestPlot(true);}}
-function fetch(ticksPerSec){reset();ticksPerSecond=ticksPerSec;noData=false;trailTuningActive=false;timeout=false;requestPlot();}
-function requestPlot(isARetry){var reqTries=requestTries;if(!isARetry){reqTries=1;}else if(reqTries>5){timeout=true;return;}
-if(!initialized){commands.sendDataRecordRequest(true);}else{commands.sendDataRecordRequest(false,sampleNr);}
-reqTries++;requestTries=reqTries;receiveTimeout.start();}
-function receiveHeader(dv,ind){if(initialized){return;}
-receiveTimeout.stop();if(ind+5>dv.byteLength){noData=true;return;}
-sampleCount=dv.getUint32(ind);ind+=4;var sampleSize=dv.getUint8(ind++);if(sampleSize===0x81){trailTuningActive=true;noData=true;return;}
-var ids=[];for(var i=0;i<sampleSize;i++){if(ind>=dv.byteLength){noData=true;return;}var id="";var size=dv.getUint8(ind++);if(ind+size>dv.byteLength){noData=true;return;}for(var j=0;j<size;j++){id+=String.fromCharCode(dv.getUint8(ind++));}
-ids.push(id);}
-initSeries(ids,true);if(sampleCount===0){noData=true;}else{requestPlot();}}
-function receiveData(dv,ind){receiveTimeout.stop();var offset=dv.getUint32(ind);ind+=4;var getFloat16=commands.getFloat16;while(ind<dv.byteLength){var time=dv.getUint32(ind);ind+=4;var flags=dv.getUint8(ind++);var sat=flags>>4;var fp_state=(flags&0b1100)>>2;var wheelslip=(flags&0b10)>>1;var running=flags&0b1;var data=[time,running,wheelslip,sat,fp_state];var remainingSampleSize=sampleSize-extraFlags.length;for(var i=0;i<remainingSampleSize;i++){data.push(getFloat16(dv,ind));ind+=2;}
-addSample(data,offset++);}
-if(sampleNr<sampleCount){requestPlot();}else{makeReady();}}}
-component TapSlider:Item{id:tapSlider
-property int orientation:Qt.Horizontal
-property real from:0
-property real to:1
-property real value:0
-property real stepSize:0
-property bool sliderEnabled:true
-signal moved()
-onValueChanged:if(slider.value!==value)slider.value=value
-Slider{id:slider
-anchors.fill:parent
-orientation:tapSlider.orientation
-from:tapSlider.from
-to:tapSlider.to
-stepSize:tapSlider.stepSize
-enabled:tapSlider.sliderEnabled
-onMoved:tapSlider.moved()
-onValueChanged:if(tapSlider.value!==value)tapSlider.value=value
-onToChanged:if(value!==tapSlider.value)value=tapSlider.value}
-MouseArea{anchors.fill:parent
-preventStealing:true
-function valueFromPos(mouseX,mouseY){var handleSize=slider.handle?(tapSlider.orientation===Qt.Vertical?slider.handle.height:slider.handle.width):0;var padding=handleSize/2;var trackSize=(tapSlider.orientation===Qt.Vertical?height:width)-2*padding;var pos=tapSlider.orientation===Qt.Vertical?(height-padding-mouseY)/trackSize:(mouseX-padding)/trackSize;pos=clamp(pos,0,1);var val=tapSlider.from+pos*(tapSlider.to-tapSlider.from);if(tapSlider.stepSize>0)
-val=Math.round(val/tapSlider.stepSize)*tapSlider.stepSize;return clamp(val,tapSlider.from,tapSlider.to);}
-function applyValue(mouseX,mouseY){tapSlider.value=valueFromPos(mouseX,mouseY);tapSlider.moved();}
-onPressed:(mouse)=>{applyValue(mouse.x,mouse.y);}
-onPositionChanged:(mouse)=>{applyValue(mouse.x,mouse.y);}}}
-component MenuCheckBox:CheckBox{id:cb
-property string markerText
-property real size
-width:size
-height:size
-indicator:Rectangle{implicitHeight:cb.height*0.9
-implicitWidth:implicitHeight
-y:cb.height/2-height/2
-radius:2
-color:"transparent"
-border.color:cb.enabled?cb.checked?getDarkThemeColor("lightText"):getDarkThemeColor("normalText"):getDarkThemeColor("disabledText")
-Rectangle{height:parent.height*0.5
-width:height
-x:parent.width/2-width/2
-y:parent.height/2-height/2
-radius:1
-color:parent.border.color
-visible:cb.checked&&!cb.markerText}
-Text{height:parent.height
-width:height
-x:parent.width/2-width/2
-y:parent.height/2-height/2
-text:cb.markerText
-color:parent.border.color
-font.bold:true
-fontSizeMode:Text.Fit
-horizontalAlignment:TextInput.AlignHCenter
-verticalAlignment:TextInput.AlignVCenter
-visible:cb.checked&&cb.markerText}}}
-component Plot:Rectangle{id:plot
-color:"#0b0b0b"
-property var plotData
-property int ticksPerSecond
-property bool followEnd:false
-property real startWindow:10
-property int toolbarOffset:0
-property bool showRecordDownload:false
-property int maxWindowMinutes
-property bool dotsEnabled:true
-function init(ticksPerSec){ticksPerSecond=ticksPerSec;reset();plotData=plotData;}
-function reset(){plotCanvas.reset();}
-function spawnCursor(cursorPos){plotCanvas.spawnCursor(cursorPos);}
-function showMenu(){menu.visible=true;}
-function hideMenu(){menu.visible=false;menu.deselectSeries();}
-function selectSeries(seriesId){for(var i=0;i<plotData.series.length;i++){var s=plotData.series[i];if(s.id===seriesId){menu.selectedSeries=s;menu.selectedIndex=s.dataOrder;return;}}}
-function getMenuFrame(){return menu;}
-onVisibleChanged:{if(!visible){hideMenu();}}
-Row{id:toolbar
-anchors.left:parent.left
-anchors.top:parent.top
-anchors.leftMargin:toolbarOffset*(menuButton.size+spacing)+spacing
-anchors.topMargin:spacing
-spacing:toolButtonSize/10
-height:menuButton.size+2*spacing
-z:parent.z+5
-FloatingToolButton{id:menuButton
-visible:plotData.initialized
-iconPath:Path{PathSvg{path:"M 10 15 L 40 15 M 10 25 L 40 25 M 10 35 L 40 35"}}
-onClicked:{if(menu.visible){hideMenu();}else{showMenu();}}}
-FloatingToolButton{visible:plot.showRecordDownload
-iconPath:Path{PathSvg{path:"M 8 38 L 42 38 M 25 10 L 25 38 M 14 23 L 25 38 M 36 23 L 25 38"}}
-onClicked:{recordedPlot.show();}}
-ToggleFloatingToolButton{visible:plot.showRecordDownload
-autonomous:false
-value:mainItem.state.extraRecording
-customBgColor:value?Utility.getAppHexColor("red"):Utility.getAppHexColor("normalBackground")
-fillColor:value?Utility.getAppHexColor("normalText"):Utility.getAppHexColor("red")
-trueFillIconPath:Path{PathSvg{path:"M 13 13 L 13 37 L 37 37 L 37 13 L 13 13"}}
-falseFillIconPath:Path{PathAngleArc{centerX:25;centerY:25;radiusX:12;radiusY:12;sweepAngle:360;}}
-onClicked:{commands.sendDataRecordControl(commands.dr_RECORD,!value);}
-onPressAndHold:{recMenu.visible=true;}
-Menu{id:recMenu
-property real recordDuration
-onVisibleChanged:{if(visible){recordDuration=mainItem.state.extraRecDuration;}}
-CheckBox{text:"Autostart"
-checkable:true
-checked:mainItem.state.extraRecAutostart
-onClicked:{commands.sendDataRecordControl(commands.dr_AUTOSTART,checked);}}
-CheckBox{text:"Autostop"
-checkable:true
-checked:mainItem.state.extraRecAutostop
-onClicked:{commands.sendDataRecordControl(commands.dr_AUTOSTOP,checked);}}
-ColumnLayout{NText{Layout.fillWidth:true
-horizontalAlignment:TextInput.AlignHCenter
-text:"Decimation"}
-LText{Layout.fillWidth:true
-Layout.topMargin:2
-Layout.bottomMargin:-5
-horizontalAlignment:TextInput.AlignHCenter
-text:Math.round(decimationSlider.value)+" ("+(recMenu.recordDuration*decimationSlider.value).toFixed(1)+"s)"}
-Slider{id:decimationSlider
-from:1
-to:recMenu.recordDuration>0?Math.max(1,Math.floor(120/recMenu.recordDuration)):100
-value:mainItem.state.extraRecDecimation
-stepSize:1
-snapMode:Slider.SnapAlways
-onMoved:{commands.sendDataRecordControl(commands.dr_DECIMATION,value);}}}}}}
-Rectangle{id:menu
-z:parent.z+10
-anchors.top:parent.top
-anchors.left:parent.left
-anchors.topMargin:topMargin
-anchors.leftMargin:sideMargin
-height:menuScrollView.height
-width:menuScrollView.width+(selectedSeries?scalingPanel.width+4:0)
-visible:false
-color:getDarkThemeColor("darkBackground");property real topMargin:toolbar.height
-property real sideMargin:toolbar.spacing
-property real hPadding:8
-property real vPadding:4
-property var selectedSeries:null
-property int selectedIndex:-1
-function deselectSeries(){selectedSeries=null;selectedIndex=-1;}
-MouseArea{anchors.fill:parent
-z:-1
-preventStealing:true
-onClicked:function(mouse){mouse.accepted=true;}
-onPressed:function(mouse){mouse.accepted=true;}}
-ScrollView{id:menuScrollView
-anchors.top:parent.top
-anchors.left:parent.left
-height:Math.min(contentHeight,plot.height-parent.topMargin-parent.sideMargin)
-width:menuColumn.width+2*menu.hPadding+4
-contentWidth:availableWidth
-contentHeight:menuColumn.height+menu.vPadding
-clip:true
-Column{id:menuColumn
-anchors.top:parent.top
-anchors.left:parent.left
-anchors.topMargin:menu.vPadding*0.5
-spacing:0
-Repeater{model:plotData.seriesSorted
-Item{width:menuRow.width
-height:label.height+2*menu.vPadding
-Rectangle{anchors.left:parent.left
-anchors.top:parent.top
-anchors.bottom:parent.bottom
-width:menuColumn.width
-color:{var sel=menu.selectedSeries;if(!sel){return"transparent";}
-var match=sel.scalingGroup?sel.scalingGroup===modelData.scalingGroup:sel.dataOrder===modelData.dataOrder;return match?getDarkThemeColor("normalBackground"):"transparent";}}
-MouseArea{anchors.top:parent.top
-anchors.left:parent.left
-width:menuColumn.width
-height:parent.height
-onClicked:{itemCheckBox.toggle();menu.deselectSeries();}
-onPressAndHold:{menu.selectedSeries=modelData;menu.selectedIndex=modelData.dataOrder;}}
-Row{id:menuRow
-anchors.left:parent.left
-anchors.verticalCenter:parent.verticalCenter
-anchors.leftMargin:menu.hPadding
-spacing:4
-MenuCheckBox{id:itemCheckBox
-size:label.height
-checked:modelData.visible
-onCheckedChanged:{plot.plotData.seriesSorted[index].visible=checked;plot.plotData.calculateRanges();plotCanvas.requestPaint();}}
-Text{id:label
-text:modelData.name
-font.pointSize:16
-color:modelData.color}}}}}}
-Rectangle{id:scalingPanel
-visible:menu.selectedSeries!==null
-anchors.left:menuScrollView.right
-anchors.top:parent.top
-anchors.bottom:parent.bottom
-width:50
-color:getDarkThemeColor("darkBackground")
-property var seriesKey:menu.selectedSeries?plot.plotData.getMinMaxKey(menu.selectedSeries,menu.selectedIndex):null
-property var customBound:seriesKey!==null?plot.plotData.customScaling[seriesKey]:undefined
-property bool isAuto:customBound===undefined
-property bool hasData:seriesKey!==null&&plot.plotData.minMaxes[seriesKey]!==undefined
-property real maxBound:{if(!hasData)return plot.plotData.smallValueThreshold;var mm=plot.plotData.minMaxes[seriesKey];return Math.max(Math.abs(mm.max),Math.abs(mm.min),plot.plotData.smallValueThreshold);}
-Column{id:scalingColumn
-anchors.fill:parent
-anchors.topMargin:8
-anchors.bottomMargin:8
-spacing:6
-Text{id:boundLabel
-width:parent.width
-horizontalAlignment:Text.AlignHCenter
-color:!autoCheckBox.checked?getDarkThemeColor("lightText"):getDarkThemeColor("disabledText")
-fontSizeMode:Text.HorizontalFit
-minimumPointSize:8
-font.pointSize:16
-text:scaleSlider.realValue.toFixed(scaleSlider.realValue<10?scaleSlider.realValue<1?3:2:1)}
-TapSlider{id:scaleSlider
-property real realValue:Math.exp(value)
-orientation:Qt.Vertical
-width:parent.width
-height:scalingColumn.height-boundLabel.height-autoCheckBox.height-2*scalingColumn.spacing
-from:Math.log(plot.plotData.minScaleRange)
-to:Math.log(Math.ceil(scalingPanel.maxBound/plot.plotData.minScaleRange)*plot.plotData.minScaleRange)
-sliderEnabled:!autoCheckBox.checked
-Connections{target:scalingPanel
-function onSeriesKeyChanged(){scaleSlider.resetValue();}
-function onIsAutoChanged(){scaleSlider.resetValue();}
-function onMaxBoundChanged(){if(scalingPanel.isAuto)scaleSlider.resetValue();}}
-function resetValue(){var bound=scalingPanel.customBound;if(bound!==undefined){value=Math.log(bound);}else{value=to;}}
-onMoved:{var cs=plot.plotData.customScaling;cs[scalingPanel.seriesKey]=realValue;plot.plotData.customScaling=cs;plot.plotData.calculateRanges();}}
-MenuCheckBox{id:autoCheckBox
-size:20
-anchors.horizontalCenter:parent.horizontalCenter
-checkable:false
-checked:scalingPanel.isAuto
-enabled:scalingPanel.hasData||!checked
-markerText:"A"
-onClicked:{var cs=plot.plotData.customScaling;if(scalingPanel.isAuto){cs[scalingPanel.seriesKey]=scaleSlider.realValue;}else{delete cs[scalingPanel.seriesKey];}
-plot.plotData.customScaling=cs;plot.plotData.calculateRanges();}}}}}
-PinchArea{anchors.fill:parent
-property real initialPlotWindow
-property real initialX
-property real lastScale
-onPinchStarted:{initialPlotWindow=plotCanvas.window;initialX=plotMouse.x(pinch.center);plotMover.grab();}
-onPinchUpdated:{plotMover.move(initialX-plotMouse.x(pinch.center),pinch.scale!=lastScale);plotMover.zoom(initialPlotWindow/pinch.scale,plotMouse.x(pinch.center));lastScale=pinch.scale;}
-onPinchFinished:{plotMouse.release();}
-MouseArea{id:plotMouse
-anchors.fill:parent
-preventStealing:true
-property real initialX
-property real initialY
-property bool moving:false
-property bool holdCursor:false
-property bool moveCursor:false
-property bool cancelAction:false
-property real snap:20
-function x(obj){return obj.x-plotCanvas.padding;}
-function dist2d(event){var dx=initialX-x(event);var dy=initialY-event.y;return Math.sqrt(dx*dx+dy*dy);}
-function release(){moving=false;holdCursor=false;moveCursor=false;cancelAction=false;plotCanvas.fadeCursor(1);plotMover.flick();}
-onWheel:{if(!plotMover.grabbed){plotMover.grab();}
-plotMover.zoomAnimated(Math.max(0.75,1+wheel.angleDelta.y/120*0.25),x(wheel));}
-onPressed:{hideMenu();initialX=x(mouse);initialY=mouse.y;var cursorPos=plotCanvas.getCursorPosIfCan();if(plotMover.rolling){moving=true;}else if(cursorPos!==null&&dist(initialX,cursorPos)<snap){holdCursor=true;return;}
-plotMover.grab();}
-onPositionChanged:{if(cancelAction){return;}
-var d=initialX-x(mouse);if(holdCursor){if(moveCursor){plotCanvas.spawnCursorCoord(x(mouse));}else{var yd=initialY-mouse.y;var dist=Math.sqrt(yd*yd+d*d);var angle=Math.acos(yd/dist);if(angle>0.2618&&dist>snap){if(yd>30){cancelAction=true;}else{moveCursor=true;}
-plotCanvas.fadeCursor(1);return;}
-plotCanvas.fadeCursor(clamp(1-(yd-snap)/100,0,1));}}else{if(Math.abs(d)>snap){moving=true;}
-plotMover.move(d);}}
-onReleased:{release();}
-onPressAndHold:{if(cancelAction){return;}
-if(!moving&&(dist2d(mouse)<snap||!holdCursor)){holdCursor=true;moveCursor=true;plotCanvas.spawnCursorCoord(x(mouse));}}}
-Canvas{id:plotCanvas
-anchors.centerIn:parent
-width:parent.width
-height:parent.height
-visible:plotData.dataReady
-contextType:"2d"
-property real position:NaN
-property real window
-property int padding:8
-property int toolbarHeight:toolbar.height
-property int bottomHeight:20
-property real length:width
-property real xLength:width-2*padding
-property real yLength:height-toolbarHeight-bottomHeight
-property var cursor:null
-property real cursorOpacity:1
-property bool paintDotsHyst:false
-property real hystWindow
-Connections{target:plotData
-function onDataUpdate(){if(isNaN(plotCanvas.position)){if(plot.followEnd){plotCanvas.position=plotData.timeEnd-plotCanvas.window;plotMover.followPosition();}else{plotCanvas.position=plotData.timeStart;plotCanvas.window=plotData.timeRange;}}
-if(plot.followEnd&&plotMover.following){plotMover.positionFollower=plotData.timeEnd-plotCanvas.window;}}
-function onScalesUpdate(){plotCanvas.requestPaint();}}
-onVisibleChanged:requestPaint();onPositionChanged:requestPaint();onWindowChanged:requestPaint();onCursorChanged:requestPaint();onCursorOpacityChanged:requestPaint();QtObject{id:plotMover
-property real bounceOffset:0.05
-property real minWindow:0.001*plot.ticksPerSecond
-property real maxWindow:Math.max(plot.followEnd?plot.startWindow*plot.ticksPerSecond:0,Math.min(plot.maxWindowMinutes*60*plot.ticksPerSecond,plotData.timeRange))
-property real moveReferencePos
-property real moveUnbluntedPos
-property real animWin
-property real zoomCenter
-property real lastDist
-property real lastTime
-property real speed
-property real zoomDampen
-property real positionFollower
-property real lastZoomCenter
-property bool grabbed
-property bool moving
-property bool rolling
-property bool following
-onAnimWinChanged:{zoom(animWin,zoomCenter);}
-onPositionFollowerChanged:{if(following){plotCanvas.position=positionFollower;}}
-Behavior on positionFollower{id:positionFollowerBehavior
-NumberAnimation{easing.type:Easing.OutExpo
-duration:800}}
-function followPosition(){positionFollowerBehavior.enabled=false;positionFollower=plotCanvas.position;positionFollowerBehavior.enabled=true;following=true;}
-function grab(){moveReferencePos=plotCanvas.position;animWin=plotCanvas.window;lastDist=0;lastTime=0;speed=0;grabbed=true;moving=false;rolling=false;following=false;zoomAnim.stop();bounceBack.stop();bounceBackZoom.stop();}
-function release(){if(grabbed){snapToBounds();}
-grabbed=false;}
-function blunt(x,a){return a*Math.exp(x/a)-a;}
-function moveRelative(pos,x){moveUnbluntedPos=plotCanvas.toPlotPos(pos,x);var newPos=moveUnbluntedPos;var endPos=plotData.timeEnd-plotCanvas.window;var startPos=plot.followEnd&&plotCanvas.window>plotData.timeRange?endPos:plotData.timeStart;var startDist=newPos-startPos;if(startDist<0){newPos+=-startDist+blunt(startDist/plotCanvas.window,bounceOffset)*plotCanvas.window;}
-var endDist=endPos-newPos;if(endDist<0){newPos+=endDist-blunt(endDist/plotCanvas.window,bounceOffset)*plotCanvas.window;}
-var ret=plotCanvas.toCanvasPos(newPos);plotCanvas.position=newPos;return ret;}
-function move(dist,isZooming){moveRelative(moveReferencePos,dist);var now=Date.now();var dt=now-lastTime;if(dt===0){return;}
-var alpha=0.9;if(isZooming){zoomDampen=alpha;}else{alpha-=zoomDampen;}
-var s=(dist-lastDist)/dt*1000;speed+=alpha*(s-speed);zoomDampen=Math.max(zoomDampen*0.98-0.002,0);moving=true;lastDist=dist;lastTime=now;}
-function zoomPosOffset(oldWindow,newWindow,center){var perc=oldWindow/newWindow-1;return(plotCanvas.toPlotPos(plotCanvas.position,center,newWindow)-plotCanvas.position)*perc;}
-function zoom(newWindow,center){bounceBackZoom.stop();lastZoomCenter=center;var maxWin=maxWindow;var maxDist=maxWin-newWindow;if(maxDist<0){newWindow=(1-blunt(maxDist/maxWin,bounceOffset*2))*maxWin;}
-var minDist=newWindow-minWindow;if(minDist<0){newWindow=(1+blunt(minDist/minWindow,bounceOffset*2))*minWindow;}
-var posOffset=zoomPosOffset(plotCanvas.window,newWindow,center);moveReferencePos+=posOffset;plotCanvas.position=plotCanvas.position+posOffset;plotCanvas.window=newWindow;}
-function flick(){grabbed=false;rolling=true;}
-function snapToBounds(){var windowTo=clamp(plotCanvas.window,minWindow,maxWindow);bounceBackZoom.stop();bounceBackZoom.to=windowTo;bounceBackZoom.start();if(plot.followEnd&&(plotCanvas.window>plotData.timeRange||plotCanvas.position>plotData.timeEnd-plotCanvas.window*1.05)){plotMover.followPosition();}else{bounceBack.stop();var newPos=plotCanvas.position+zoomPosOffset(plotCanvas.window,windowTo,lastZoomCenter);bounceBack.to=clamp(newPos,plotData.timeStart,plotData.timeEnd-windowTo);bounceBack.start();}}
-function zoomAnimated(by,center){zoomCenter=center;if(!zoomAnim.running){zoomAnim.to=animWin/by;}else{zoomAnim.stop();zoomAnim.to/=by;}
-zoomAnim.start();}}
-Timer{id:plotFlickTimer
-repeat:true
-interval:dt*1000
-running:plotCanvas.visible
-property real dt:1/30
-onTriggered:{var sign=plotMover.speed<0?-1:1;if(plotMover.speed*sign>0){var d=plotMover.speed*dt;if(plotMover.rolling){var realD=plotMover.moveRelative(plotMover.moveUnbluntedPos,d);if(sign*realD<sign*d-0.000001){plotMover.speed=realD/dt;plotMover.speed-=sign*0.1;}else{plotMover.speed*=0.98;plotMover.speed-=sign*2;}}else if(!plotMover.moving){plotMover.speed*=0.7;plotMover.speed-=sign*20;}
-plotMover.moving=false;}
-if(plotMover.speed*sign<=0){plotMover.speed=0;if(plotMover.rolling){plotMover.snapToBounds();}
-plotMover.rolling=false;}}}
-NumberAnimation{id:zoomAnim
-target:plotMover
-property:"animWin"
-easing.type:Easing.OutQuad
-duration:200
-onFinished:{plotMover.release();}}
-NumberAnimation{id:bounceBack
-target:plotCanvas
-property:"position"
-easing{type:Easing.OutBack
-amplitude:2.0
-period:0.5}
-duration:300}
-NumberAnimation{id:bounceBackZoom
-target:plotCanvas
-property:"window"
-easing{type:Easing.OutBack
-amplitude:2.0
-period:0.5}
-duration:300}
-function toPlotPos(oldPos,x,win){if(win===undefined){win=window;}
-return oldPos+x/xLength*win;}
-function toCanvasPos(pos){return(pos-position)/window*xLength;}
-function isCursorPosValid(pos){if(pos<plotData.timeStart||pos<position||pos>position+window||pos>plotData.timeEnd){return false;}
-return true;}
-function spawnCursorCoord(x){spawnCursor(toPlotPos(position,x));}
-function spawnCursor(cursorPos){if(!isCursorPosValid(cursorPos)){return;}
-for(var i=0;i<plotData.data.length;i++){var time1=plotData.data[i][0];if(cursorPos<time1){if(i===0){cursor=plotData.data[i];}else{var time2=plotData.data[i-1][0];if(dist(cursorPos,time1)<dist(cursorPos,time2)){cursor=plotData.data[i];}else{cursor=plotData.data[i-1];}}
-break;}}}
-function getCursorPosIfCan(){if(!cursor){return null;}
-var pos=cursor[0];if(!isCursorPosValid(pos)){return null;}
-return toCanvasPos(pos);}
-function fadeCursor(a=0){a=a*a*a;if(a<=0.05){cursor=null;}else{cursorOpacity=a;}}
-function reset(){position=NaN;window=plot.startWindow*plot.ticksPerSecond;cursor=null;}
-function pointYCoord(point,n){return point[n+1]*yLength*plotData.scales[n];}
-function timeFormat(s,decimals){var res="";if(s>60){var m=Math.floor(s/60);s-=m*60;if(m>60){var h=Math.floor(m/60);m=String(m-h*60).padStart(2,"0");res+=h+":";}
-res+=m+":";}
-if(s<10){res+="0";}
-if(decimals!==undefined){res+=s.toFixed(decimals);}else{res+=s.toFixed(6)/1;}
-return res;}
-function paintXAxis(ctx,yMax,yMin){ctx.beginPath();ctx.lineWidth=1;ctx.strokeStyle=getDarkThemeColor("disabledText");ctx.moveTo(-padding,0);ctx.lineTo(xLength+padding,0);ctx.stroke();if(window==0||xLength==0){return;}
-var basePixelsPerTick=60;var calcTick=function(extraWidth){var mult=1;var tick=window/xLength*(basePixelsPerTick+extraWidth);while(tick<1){mult*=0.1;tick*=10;}
-while(tick>10){mult*=10;tick*=0.1;}
-if(tick>5){tick=5;}else if(tick>2){tick=2;}else{tick=1;}
-return tick*mult;}
-var digitSize=ctx.measureText("8").width;var sepSize=ctx.measureText(":").width;var sampleTime=plotData.timeEnd;var decs=Math.max(-Math.log10(window/xLength*basePixelsPerTick),0);var estimatedExtraWidth=decs*digitSize+sepSize;if(sampleTime>=60){estimatedExtraWidth+=digitSize+sepSize;}
-if(sampleTime>=600){estimatedExtraWidth+=digitSize;}
-if(sampleTime>=3600){estimatedExtraWidth+=digitSize+sepSize;}
-var tick=calcTick(Math.max(0,estimatedExtraWidth-10)*3.6);ctx.beginPath();ctx.textAlign="center";ctx.fillStyle=getDarkThemeColor("disabledText");ctx.strokeStyle=getDarkThemeColor("darkBackground");var notch=Math.floor(position/tick)*tick;var maxNotch=Math.ceil((position+window)/tick)*tick;var ticksPerSec=plot.ticksPerSecond;while(notch<=maxNotch){var coord=toCanvasPos(notch);ctx.moveTo(coord,-yMax);ctx.lineTo(coord,-yMin);var decimals=Math.max(Math.ceil(-Math.log10(tick/ticksPerSec)),0);ctx.fillText(timeFormat(notch/ticksPerSec,decimals),coord,-yMin+15);ctx.stroke();notch+=tick;}
-ctx.stroke();}
-function paintCursor(ctx,yMax,yMin){var time=cursor[0];if(time<position||time>position+window){return;}
-var originalAlpha=ctx.globalAlpha;ctx.globalAlpha=cursorOpacity;ctx.beginPath();ctx.lineWidth=1;ctx.strokeStyle=getDarkThemeColor("normalText");var cursorCoord=toCanvasPos(cursor[0]);ctx.moveTo(cursorCoord,-yMax-3);ctx.lineTo(cursorCoord,-yMin+3);ctx.stroke();ctx.textAlign="center";ctx.textBaseline="top";ctx.fillStyle=getDarkThemeColor("normalText");var text=timeFormat(time/plot.ticksPerSecond);var rectWidth=ctx.measureText(text).width+20;var rectHalfWidth=rectWidth/2;var removePadding=padding+5;var xTextCoord=clamp(cursorCoord,rectHalfWidth-removePadding,xLength-rectHalfWidth+removePadding-1);var yTextCoord=-yMin+5;ctx.rect(xTextCoord-rectHalfWidth,yTextCoord,rectWidth,14);var pc=plot.color;ctx.fillStyle=Qt.rgba(pc.r,pc.g,pc.b,0.7);ctx.fill();ctx.fillStyle=getDarkThemeColor("normalText");ctx.fillText(text,xTextCoord,yTextCoord);ctx.textBaseline="alphabetic";var textHeight=10;var yOffset=4;var labelHeight=textHeight+yOffset;var topLimit=yMax-textHeight-1;var bottomLimit=yMin+1;var pd=plotData;var series=pd.series;var textX=cursorCoord;var textFormat;if(cursorCoord>xLength/2){textX-=4;ctx.textAlign="right";textFormat="%2  %1";}else{textX+=4;ctx.textAlign="left";textFormat="%1  %2";}
-var vals=[];for(var n=0;n<pd.sampleSize;n++){if(!series[n].visible){continue;}
-var y=pointYCoord(cursor,n);if(!Number.isNaN(y)){vals.push([y,series[n].sortOrder,n]);}}
-vals.sort((a,b)=>b[0]!==a[0]?b[0]-a[0]:a[1]-b[1]);ctx.strokeStyle="#000000";ctx.lineWidth=3;for(var i=0;i<vals.length;i++){var p=vals[i];var n=p[2];ctx.fillStyle=series[n].color;var str=textFormat.arg(Number(cursor[n+1].toPrecision(4))).arg(series[n].name);var textY=Math.min(p[0]+yOffset,topLimit);textY=Math.max(bottomLimit+(vals.length-i-1)*labelHeight,textY);topLimit=textY-labelHeight;ctx.strokeText(str,textX,-textY);ctx.fillText(str,textX,-textY);}
-ctx.globalAlpha=originalAlpha;}
-function paintSeries(ctx,yMax,yMin){var lineWidth=1;ctx.lineWidth=lineWidth;var pd=plotData;var data=pd.data;var scales=pd.scales;var sampleSize=pd.sampleSize;var yLen=yLength;var pos=position;var win=window;var xLen=xLength;var dotsEnbld=plot.dotsEnabled;var yBoundsTop=-yMax-0.001;var yBoundsBottom=-yMin+0.001;var start=0;var end=data.length;var winNotChangedFactor=Math.abs(win-hystWindow)<0.0001?2:1;hystWindow=win;var pixelsPerTimeUnit=xLen/win;var prevTime=null;var paintDots=true;var dotsThreshold=20/(paintDotsHyst?1:(0.8/winNotChangedFactor));var distanceSum=0;var minDistance=1e10;var windowSize=4;var lastFour=[];for(var i=start;i<end;i++){var t=data[i][0];if(t<pos){start=i;}else{if(t>pos+win){end=Math.min(i+1,data.length);break;}
-if(prevTime!==null){var distance=(t-prevTime)*pixelsPerTimeUnit;distanceSum+=distance;lastFour.push(distance);if(lastFour.length>4){distanceSum-=lastFour.shift();}
-if(lastFour.length===4){if(distanceSum/4<dotsThreshold){paintDots=false;}
-minDistance=Math.min(minDistance,distanceSum);}}
-prevTime=t;}}
-if(lastFour.length<4&&distanceSum/lastFour.length<dotsThreshold){paintDots=false;}
-minDistance=Math.min(minDistance,distanceSum);var dotDistThreshold=Math.max(minDistance/lastFour.length*3,10);paintDotsHyst=paintDots;var step=0.5/Screen.devicePixelRatio;var justOutOfMinMax=false;var halfASecondPixels=0.5*plot.ticksPerSecond*xLen/win;var srsSorted=pd.seriesSorted;for(var k=srsSorted.length-1;k>=0;k--){var series=srsSorted[k];if(!series.visible){continue;}
-ctx.beginPath();var color=series.color;ctx.strokeStyle=color;ctx.fillStyle=color;var n=series.dataOrder;var nScale=scales[n];var min=-1e30;var max=1e30;var lastX=-0.001;var lastSampleX=-0.001;var lastY=0;var lastDrawnX=0;var minMaxMode=false;var drawnLastDot=false;for(var i=start;i<end;i++){var point=data[i];var nPoint=point[n+1];var x=(point[0]-pos)/win*xLen;if(nPoint!==nPoint){lastSampleX=x;continue;}
-var y=-nPoint*yLen*nScale;var origX=x;if(i===start&&x<0){var nextPoint=data[i+1];var nextX=(nextPoint[0]-pos)/win*xLen;var nextY=-nextPoint[n+1]*yLen*nScale;y+=(nextY-y)*x/(x-nextX);x=0;}else if(i===end-1&&x>xLen){y-=(y-lastY)*(x-xLen)/(x-lastX);x=xLen;}
-if(i>start&&x-lastX<step){minMaxMode=true;}
-if(minMaxMode){if(x-lastDrawnX>step){var miny=min;var maxy=max;var dist=miny-maxy;if(dist<lineWidth){var offset=(lineWidth-dist)/2;miny+=offset;maxy-=offset;}
-if(miny>=yBoundsTop&&maxy<=yBoundsBottom){var clampedMiny=Math.min(yBoundsBottom,miny);var clampedMaxy=Math.max(yBoundsTop,maxy);ctx.moveTo(lastX,clampedMiny);ctx.lineTo(lastX,clampedMaxy);}
-var tmp=min;min=max;max=tmp;lastDrawnX=x;if(x-lastX>step){minMaxMode=false;justOutOfMinMax=true;ctx.moveTo(lastX,lastY);}}
-min=y>min?y:min;max=y<max?y:max;}
-var yInBounds=y>=yBoundsTop&&y<=yBoundsBottom;var lastYInBounds=lastY>=yBoundsTop&&lastY<=yBoundsBottom;if(!minMaxMode){var shouldGap=dotsEnbld&&origX-lastX>halfASecondPixels;if((yInBounds||lastYInBounds)||(lastY<yBoundsTop)!==(y<yBoundsTop)){var drawY=yInBounds?y:(y<yBoundsTop?yBoundsTop:yBoundsBottom);var drawX=yInBounds?x:lastX+(drawY-lastY)/(y-lastY)*(x-lastX);if(!lastYInBounds&&!shouldGap){var startY=lastY<yBoundsTop?yBoundsTop:yBoundsBottom;var startX=lastX+(startY-lastY)/(y-lastY)*(x-lastX);ctx.moveTo(startX,startY);}
-if(shouldGap){ctx.moveTo(drawX,drawY);}else{ctx.lineTo(drawX,drawY);}}
-if(!yInBounds){ctx.moveTo(x,y);}
-min=y;max=y;lastDrawnX=x;justOutOfMinMax=false;}
-if(dotsEnbld&&i>start&&origX>=0&&(paintDots||x-lastSampleX>dotDistThreshold||origX-lastSampleX>halfASecondPixels)){ctx.stroke();ctx.beginPath();if(!drawnLastDot&&lastX>=0&&lastYInBounds){ctx.arc(lastX,lastY,2.5,0,2*Math.PI,false);}
-if(origX<=xLen+0.001&&yInBounds){ctx.arc(x,y,2.5,0,2*Math.PI,false);}
-ctx.fill();ctx.beginPath();if(justOutOfMinMax){ctx.moveTo(lastX,lastY);}else{ctx.moveTo(x,y);}
-drawnLastDot=true;}else{ctx.moveTo(x,y);drawnLastDot=false;}
-lastX=origX;lastSampleX=origX;lastY=y;}
-ctx.stroke();}}
-onPaint:{if(!visible){return;}
-var ctx=getContext("2d");ctx.reset();if(!plotData.dataReady){return;}
-var yMax=yLength*plotData.positiveRatio;var yMin=yLength*(plotData.positiveRatio-1);ctx.translate(padding,yMax+toolbarHeight);paintXAxis(ctx,yMax,yMin);paintSeries(ctx,yMax,yMin);if(cursor!==null){paintCursor(ctx,yMax,yMin);}}}}}
-component OverlayPlot:Plot{anchors.centerIn:parent
-height:vertical?parent.width:parent.height
-width:vertical?parent.height:parent.width
-rotation:vertical?90:0
-z:100
-visible:false
-property bool vertical:parent.height>parent.width
-showRecordDownload:parent.state.capDataRecord
-toolbarOffset:1
-CloseToolButton{anchors.top:parent.top
-anchors.left:parent.left
-onClicked:{parent.visible=false;}}}
 component StatusText:Item{property var globState
 MouseArea{anchors.fill:parent
 onClicked:alertsDialog.show()}
@@ -1767,12 +1161,6 @@ font.pointSize:16}}
 RightSwitch{id:prefShowTuneDiffCount
 checked:false
 label:"Show changed options count on tunes"}
-IntTextField{label:"Realtime plot maximum window"
-valueUnit:"minutes"
-sourceValue:preferences.plotMaxWindowMinutes
-minValue:1
-maxValue:1000
-onValueChanged:{preferences.plotMaxWindowMinutes=value}}
 RightSwitch{id:prefShowWelcomeDialog
 checked:true
 label:"Show Welcome dialog"}
@@ -1781,7 +1169,7 @@ checked:true
 label:"Check for new package versions"}
 Button{Layout.alignment:Qt.AlignHCenter
 text:"Show Tips && Tricks"
-onClicked:{uiHints.reset();uiHintsRect.fill(true);settingsDialog.close();}}}}}}}
+onClicked:{uiHints.reset();uiHintsRect.fill();settingsDialog.close();}}}}}}}
 BaseDialog{id:newPackageVersionDialog
 parent:ApplicationWindow.overlay
 title:"New Package Version"
@@ -2307,31 +1695,8 @@ anchors.horizontalCenter:parent.horizontalCenter
 anchors.horizontalCenterOffset:uiHintsSwipe.seenAll?0:parent.width*0.25
 text:uiHintsSwipe.seenAll?"Close":"Don't show again"
 onClicked:{uiHintsSwipe.markAllShown();uiHintsSwipe.clear();}}
-function fill(doDataRecord=false){uiHints.fill(uiHintsSwipe);if(doDataRecord){uiHints.fillDataRecord(uiHintsSwipe);}
-uiHintsSwipe.seenAll=uiHintsSwipe.currentIndex==uiHintsSwipe.count-1;}
-function fillDataRecord(){uiHints.fillDataRecord(uiHintsSwipe);uiHintsSwipe.seenAll=uiHintsSwipe.currentIndex==uiHintsSwipe.count-1;}
-Component.onCompleted:{fill();}
-Connections{target:state
-function onCommsInitialized(){uiHintsRect.fillDataRecord();}}}
-OverlayPlot{id:recordedPlot
-maxWindowMinutes:preferences.plotMaxWindowMinutes
-plotData:RecordedPlotData{id:recordedPlotData
-seriesMetaData:plotSeriesMetaData
-seriesExtraColors:plotSeriesExtraColors}
-function show(){init(state.ticksPerSecond);plotData.fetch(state.ticksPerSecond);visible=true;}
-Column{anchors.centerIn:parent
-spacing:8
-visible:!recordedPlotData.dataReady
-Text{anchors.horizontalCenter:parent.horizontalCenter
-property bool timeout:recordedPlotData.timeout
-color:timeout?Utility.getAppHexColor("red"):getDarkThemeColor("lightText")
-font.pixelSize:fontSizeNormal
-horizontalAlignment:Text.AlignHCenter
-text:timeout?"timeout":recordedPlotData.trailTuningActive?"TrailTuning profile active (%1 samples).\nDownload via fob-trail-dump first; switching to Compact clears capture.".arg(recordedPlotData.sampleCount):recordedPlotData.noData?"no plot data":recordedPlotData.initialized?"loading: %1".arg(recordedPlotData.sampleNr):"loading..."}
-Button{anchors.horizontalCenter:parent.horizontalCenter
-visible:recordedPlotData.trailTuningActive
-text:"Switch to Compact (Clears Capture)"
-onClicked:{commands.sendDataRecordProfile(0);recordedPlotData.fetch(state.ticksPerSecond);}}}}
+function fill(){uiHints.fill(uiHintsSwipe);uiHintsSwipe.seenAll=uiHintsSwipe.currentIndex==uiHintsSwipe.count-1;}
+Component.onCompleted:{fill();}}
 Popup{id:remoteOverlay
 parent:mainItem
 width:parent.width
@@ -3053,17 +2418,9 @@ Item{width:parent.width
 height:0.1*unit}}}
 Item{Layout.fillWidth:true
 Layout.fillHeight:true
-ToggleFloatingToolButton{id:toggleDataPlotButton
-anchors.top:parent.top
-anchors.right:parent.right
-z:1
-value:true
-trueIconPath:Path{PathSvg{path:"M 6 13 L 31 13 M 6 21 L 21 21 M 6 29 L 21 29 M 6 37 L 21 37 M 29 21 L 44 21 M 29 29 L 44 29 M 29 37 L 44 37"}}
-falseIconPath:Path{PathSvg{path:"M 10 12 L 10 38 L 42 38 M 10 30 L 22 22 L 32 28 L 39 18"}}}
 ScrollView{anchors.fill:parent
 contentWidth:availableWidth
 clip:true
-visible:!toggleDataPlotButton.value
 Column{id:debugColumn
 anchors.fill:parent
 anchors.leftMargin:0.15*unit
@@ -3109,18 +2466,7 @@ Value{label:"Torque Tilt setpoint";unit:"°";value:toFixed2Zero(state.rtData["to
 Value{label:"Turn Tilt setpoint";unit:"°";value:toFixed2Zero(state.rtData["turn_tilt.setpoint"]);}
 Value{label:"Remote Tilt setpoint";unit:"°";value:toFixed2Zero(state.rtData["remote.setpoint"]);}}}
 Item{width:parent.width
-height:0.1*unit}}}
-Plot{id:rtPlot
-anchors.fill:parent
-visible:toggleDataPlotButton.value
-followEnd:true
-maxWindowMinutes:preferences.plotMaxWindowMinutes
-showRecordDownload:state.capDataRecord
-plotData:PlotData{id:rtPlotData
-seriesMetaData:plotSeriesMetaData
-seriesExtraColors:plotSeriesExtraColors}
-Connections{target:state
-function onCommsInitialized(){rtPlotData.init(state.rtDataAllItems,state.ticksPerSecond);rtPlot.init(state.ticksPerSecond);}}}}
+height:0.1*unit}}}}
 Item{id:trailPage
 Layout.fillWidth:true
 Layout.fillHeight:true

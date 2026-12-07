@@ -141,11 +141,8 @@ struct FobTrailDumpArgs {
     #[arg(default_value = "trail-dump.csv")]
     output: PathBuf,
     /// Select the `TrailTuning` CCM RAM profile without downloading samples yet.
-    #[arg(long, conflicts_with = "compact")]
+    #[arg(long)]
     arm: bool,
-    /// Restore the standard `Compact` CCM RAM profile (clears any retained capture).
-    #[arg(long, conflicts_with = "arm")]
-    compact: bool,
     /// Override recorder subsample decimation (`1` = full 620 Hz).
     #[arg(long, requires = "arm")]
     decimation: Option<NonZeroU8>,
@@ -175,14 +172,11 @@ struct FobContactDumpArgs {
     #[arg(default_value = "contact-dump.ccm")]
     output: PathBuf,
     /// Select the `TrailContactInput` (`Profile 2`) 500 Hz wrapping-ring recorder without downloading.
-    #[arg(long, conflicts_with_all = ["compact", "stop", "csv"])]
+    #[arg(long, conflicts_with_all = ["stop", "csv"])]
     arm: bool,
     /// Stop active recording on-device before downloading the retained 2.350 s ring buffer.
-    #[arg(long, conflicts_with_all = ["arm", "compact"])]
+    #[arg(long, conflicts_with = "arm")]
     stop: bool,
-    /// Restore the standard `Compact` CCM RAM profile (clears any retained capture).
-    #[arg(long, conflicts_with_all = ["arm", "stop", "csv"])]
-    compact: bool,
     /// Comma-separated `ContactFlags` names (or hex/decimal mask) triggering auto-stop holdoff.
     #[arg(long, requires = "arm")]
     trigger_flags: Option<String>,
@@ -1274,23 +1268,6 @@ fn write_fob_trail_log_csv(
 }
 
 fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode {
-    if command.compact {
-        return match deploy::run_fob_trail_restore_compact(command.device.into_target()) {
-            Ok(fw) => {
-                println!(
-                    "trail dump profile restored: firmware={}.{} profile=Compact",
-                    fw.major(),
-                    fw.minor(),
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("trail dump failed: {error}");
-                ExitCode::from(1)
-            }
-        };
-    }
-
     let report = match deploy::run_fob_trail_dump_probe(
         command.device.into_target(),
         command.arm,
@@ -1720,23 +1697,6 @@ fn write_fob_contact_dump_csv(
 }
 
 fn run_fob_contact_dump(command: FobContactDumpArgs) -> ExitCode {
-    if command.compact {
-        return match deploy::run_fob_trail_restore_compact(command.device.into_target()) {
-            Ok(fw) => {
-                println!(
-                    "contact dump profile restored: firmware={}.{} profile=Compact",
-                    fw.major(),
-                    fw.minor(),
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("contact dump failed: {error}");
-                ExitCode::from(1)
-            }
-        };
-    }
-
     let action = if command.arm {
         let trigger_mask = match command.trigger_flags.as_deref() {
             Some(raw) => match parse_contact_flags(raw) {
@@ -3250,18 +3210,10 @@ mod tests {
         };
         assert_eq!(args.output, std::path::PathBuf::from("ccm.csv"));
         assert!(args.arm);
-        assert!(!args.compact);
         assert_eq!(args.decimation.map(std::num::NonZeroU8::get), Some(2));
         assert!(args.start);
 
-        let Command::FobTrailDump(compact_args) =
-            parse_args(["cargo-vescpkg", "fob-trail-dump", "--compact"])
-                .expect("fob-trail-dump --compact")
-        else {
-            panic!("expected FobTrailDump command");
-        };
-        assert!(compact_args.compact);
-        assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--arm", "--compact"]).is_err());
+        assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--compact"]).is_err());
         assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--start"]).is_err());
         assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--decimation", "2"]).is_err());
 
