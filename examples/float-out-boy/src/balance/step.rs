@@ -2,8 +2,9 @@ use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
 use crate::motor_torque::MotorTorque;
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::{
-    AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, GainScheduleOutput,
-    PrecomputedMotorBounds, TrailConfigV1, TrailCurrentAllocator, clamp_post_ema_motor_current,
+    Acceleration, AllocatorOutput, BoardSpeed, BoundedAllocatorInput, FeedforwardPermission,
+    GainScheduleOutput, PrecomputedMotorBounds, PropulsionGain, RideCurrent, TrailConfigV1,
+    TrailCurrentAllocator, clamp_post_ema_motor_current,
 };
 use vescpkg_rs::prelude::{Current, MotorCurrent, VescSeconds};
 
@@ -94,18 +95,18 @@ impl LoopState {
         *out_alloc = allocator.step_with_bounds(
             step_input.trail_config,
             &BoundedAllocatorInput {
-                dt_s: elapsed.as_seconds(),
+                dt: elapsed,
                 mode: input.mode,
                 darkride: step_input.darkride,
                 ff_permitted,
-                i_fb_req_a: fb_req_ride.current().as_amps(),
+                i_fb_req: RideCurrent::new(fb_req_ride.current()),
                 observer_valid: step_input.observer_valid,
-                v_board_m_s: step_input.v_board_m_s,
-                r_slow_m_s2: step_input.r_slow_m_s2,
-                r_transient_m_s2: step_input.r_transient_m_s2,
+                v_board: step_input.v_board,
+                r_slow: step_input.r_slow,
+                r_transient: step_input.r_transient,
                 s_v: step_input.s_v,
                 confidence: step_input.confidence,
-                k_a_m_s2_per_a: step_input.k_a_m_s2_per_a,
+                propulsion_gain: step_input.propulsion_gain,
                 ff_derate: step_input.ff_derate,
                 bounds: step_input.bounds,
             },
@@ -143,13 +144,11 @@ impl LoopState {
             self.balance_current = clamped;
             clamped
         };
-        let i_fb_granted_ride_a = step_input
-            .darkride
-            .apply_sign(MotorCurrent::new(Current::from_amps(
-                out_alloc.i_fb_granted_motor_a,
-            )))
-            .current()
-            .as_amps();
+        let i_fb_granted_ride_a = RideCurrent::from_motor_current(
+            step_input.darkride,
+            MotorCurrent::new(Current::from_amps(out_alloc.i_fb_granted_motor_a)),
+        )
+        .as_amps();
         (commanded_current, i_fb_granted_ride_a)
     }
 }
@@ -201,12 +200,12 @@ pub(crate) struct TrailBalanceStepInput<'a> {
     pub(crate) trail_config: &'a TrailConfigV1,
     pub(crate) gains: GainScheduleOutput,
     pub(crate) observer_valid: bool,
-    pub(crate) v_board_m_s: f32,
-    pub(crate) r_slow_m_s2: f32,
-    pub(crate) r_transient_m_s2: f32,
+    pub(crate) v_board: BoardSpeed,
+    pub(crate) r_slow: Acceleration,
+    pub(crate) r_transient: Acceleration,
     pub(crate) s_v: f32,
     pub(crate) confidence: f32,
-    pub(crate) k_a_m_s2_per_a: f32,
+    pub(crate) propulsion_gain: Option<PropulsionGain>,
     pub(crate) ff_derate: f32,
     pub(crate) bounds: &'a PrecomputedMotorBounds,
 }
@@ -285,7 +284,12 @@ mod trail_anti_windup_tests {
             motor_current_min_a: 10.0,
             ..HardwareHeadroomInput::default()
         };
-        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 4.0, FloatOutBoyMode::Normal);
+        let bounds = precompute_motor_bounds(
+            &trail_cfg,
+            &hw,
+            BoardSpeed::from_meters_per_second(4.0),
+            FloatOutBoyMode::Normal,
+        );
         let mut alloc = TrailCurrentAllocator::new();
         let mut out_alloc = AllocatorOutput::default();
         let mut st = seeded_state(10.0, 0.0);
@@ -300,12 +304,12 @@ mod trail_anti_windup_tests {
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
                 observer_valid: true,
-                v_board_m_s: 4.0,
-                r_slow_m_s2: 1.0,
-                r_transient_m_s2: 0.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
+                r_slow: Acceleration::from_meters_per_second_squared(1.0),
+                r_transient: Acceleration::ZERO,
                 s_v: 1.0,
                 confidence: 1.0,
-                k_a_m_s2_per_a: 0.1,
+                propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 bounds: &bounds,
             },
@@ -332,14 +336,19 @@ mod trail_anti_windup_tests {
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
                 observer_valid: false,
-                v_board_m_s: 0.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                v_board: BoardSpeed::ZERO,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
                 s_v: 0.0,
                 confidence: 0.0,
-                k_a_m_s2_per_a: 0.1,
+                propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
-                bounds: &precompute_motor_bounds(&trail_cfg, &hw20, 0.0, FloatOutBoyMode::Normal),
+                bounds: &precompute_motor_bounds(
+                    &trail_cfg,
+                    &hw20,
+                    BoardSpeed::ZERO,
+                    FloatOutBoyMode::Normal,
+                ),
             },
             &mut TrailCurrentAllocator::new(),
             &mut AllocatorOutput::default(),
@@ -360,7 +369,8 @@ mod trail_anti_windup_tests {
             motor_current_min_a: 20.0,
             ..HardwareHeadroomInput::default()
         };
-        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 0.0, FloatOutBoyMode::Normal);
+        let bounds =
+            precompute_motor_bounds(&trail_cfg, &hw, BoardSpeed::ZERO, FloatOutBoyMode::Normal);
 
         for darkride in [
             FloatOutBoyDarkRideState::Upright,
@@ -379,12 +389,12 @@ mod trail_anti_windup_tests {
                     trail_config: &trail_cfg,
                     gains: GainScheduleOutput::default(),
                     observer_valid: false,
-                    v_board_m_s: 0.0,
-                    r_slow_m_s2: 0.0,
-                    r_transient_m_s2: 0.0,
+                    v_board: BoardSpeed::ZERO,
+                    r_slow: Acceleration::ZERO,
+                    r_transient: Acceleration::ZERO,
                     s_v: 0.0,
                     confidence: 0.0,
-                    k_a_m_s2_per_a: 0.1,
+                    propulsion_gain: PropulsionGain::try_new(0.1),
                     ff_derate: 0.0,
                     bounds: &bounds,
                 },
@@ -400,7 +410,7 @@ mod trail_anti_windup_tests {
     }
 
     #[test]
-    fn softstart_final_ramping_tick_and_anti_windup_zero_crossing_preserve_contracts() {
+    fn softstart_final_ramping_tick_suppresses_ff_until_next_tick_at_ceiling() {
         let cfg = test_loop_config(0.10);
         let trail_cfg = TrailConfigV1 {
             mode: TrailMode::TrailFeel,
@@ -414,7 +424,12 @@ mod trail_anti_windup_tests {
             motor_current_min_a: 10.0,
             ..HardwareHeadroomInput::default()
         };
-        let bounds = precompute_motor_bounds(&trail_cfg, &hw, 4.0, FloatOutBoyMode::Normal);
+        let bounds = precompute_motor_bounds(
+            &trail_cfg,
+            &hw,
+            BoardSpeed::from_meters_per_second(4.0),
+            FloatOutBoyMode::Normal,
+        );
         let mut alloc = TrailCurrentAllocator::new();
         let mut out_alloc = AllocatorOutput::default();
 
@@ -433,12 +448,12 @@ mod trail_anti_windup_tests {
             trail_config: &trail_cfg,
             gains: GainScheduleOutput::default(),
             observer_valid: true,
-            v_board_m_s: 4.0,
-            r_slow_m_s2: 2.0,
-            r_transient_m_s2: 0.0,
+            v_board: BoardSpeed::from_meters_per_second(4.0),
+            r_slow: Acceleration::from_meters_per_second_squared(2.0),
+            r_transient: Acceleration::ZERO,
             s_v: 1.0,
             confidence: 1.0,
-            k_a_m_s2_per_a: 0.1,
+            propulsion_gain: PropulsionGain::try_new(0.1),
             ff_derate: 0.0,
             bounds: &bounds,
         };
@@ -465,7 +480,11 @@ mod trail_anti_windup_tests {
             &mut out_alloc,
         );
         assert!(out_alloc.i_ff_granted_a > 0.0);
+    }
 
+    #[test]
+    fn anti_windup_zero_crossing_preserves_admitted_increment() {
+        let cfg = test_loop_config(0.10);
         // When anti-windup alone would cross zero and an admitted increment matches the new
         // direction (`clip * inc >= 0`), clamp only the anti-windup term to zero and keep the increment.
         let small_nm = 0.001_f32;

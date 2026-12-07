@@ -4,7 +4,8 @@
 //! travel-frame PID braking current, attenuates smoothly on steep descents without
 //! legacy step cutoffs, and bounds closed-loop nose-pumping DC gain below `0.5`.
 
-use crate::trail::TrailConfigV1;
+use crate::trail::physics::RideCurrent;
+use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
 
 const BRAKE_ENTER_THRESH: f32 = 0.20;
 const BRAKE_EXIT_THRESH: f32 = 0.08;
@@ -19,8 +20,8 @@ const BRAKE_LOOP_GAIN_CEIL: f32 = 0.45;
 /// Single-tick input to [`TrailBrakeState::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrakeInput {
-    /// Main-thread step period in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Main-thread step period (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailMode::TrailFeel` is running upright in Normal mode without wheelslip.
     pub mode_enabled: bool,
     /// True when `Pushback*`, `Centering`, or `ReverseStop` is active (fades `theta_brake` to 0).
@@ -31,14 +32,14 @@ pub struct BrakeInput {
     pub held_dir: f32,
     /// Dynamic observer confidence in `[0.0, 1.0]`.
     pub confidence: f32,
-    /// Sustained slow longitudinal load acceleration (`m/s^2`, negative = downhill).
-    pub r_slow_m_s2: f32,
-    /// Filtered board balance pitch in degrees (`+` nose up).
-    pub balance_pitch_deg: f32,
+    /// Sustained slow longitudinal load acceleration (negative = downhill).
+    pub r_slow: Acceleration,
+    /// Filtered board balance pitch (`+` nose up).
+    pub balance_pitch: Angle,
     /// Explicit brake-free setpoint (`setpoint_final - prev_theta_brake`, includes `theta_load`).
-    pub setpoint_brake_free_deg: f32,
-    /// Ride-frame filtered PID feedback current (`A`).
-    pub i_fb_filtered_a: f32,
+    pub setpoint_brake_free: Angle,
+    /// Ride-frame filtered PID feedback current.
+    pub i_fb_filtered: RideCurrent,
     /// Effective proportional feedback gain in `A/deg` for the closed-loop gain ceiling.
     pub kp_eff_a_per_deg: f32,
 }
@@ -124,14 +125,15 @@ impl TrailBrakeState {
     /// Advance braking-intent hysteresis and emit rate-limited `theta_brake_deg`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: BrakeInput) -> BrakeOutput {
+        let dt_s = input.dt.as_seconds();
         if !input.mode_enabled
-            || input.dt_s <= 0.0
+            || dt_s <= 0.0
             || !crate::trail::all_finite(&[
-                input.dt_s,
+                dt_s,
                 input.held_dir,
-                input.balance_pitch_deg,
-                input.setpoint_brake_free_deg,
-                input.i_fb_filtered_a,
+                input.balance_pitch.as_degrees(),
+                input.setpoint_brake_free.as_degrees(),
+                input.i_fb_filtered.as_amps(),
             ])
         {
             self.reset();
@@ -148,27 +150,27 @@ impl TrailBrakeState {
         self.prev_dir = Some(travel_sign);
         let dir = travel_sign.as_f32();
 
-        let braking_amps = (-dir * input.i_fb_filtered_a).max(0.0);
+        let braking_amps = (-dir * input.i_fb_filtered.as_amps()).max(0.0);
         let i_ref = config.brake_i_ref_a.max(1.0);
         let b_curr = ((braking_amps - config.brake_i_deadband_a.max(0.0)) / i_ref).clamp(0.0, 1.0);
 
-        let lean_back_deg = dir * (input.balance_pitch_deg - input.setpoint_brake_free_deg);
+        let lean_back_deg = dir * (input.balance_pitch - input.setpoint_brake_free).as_degrees();
         let b_raw = if !input.protection_active && lean_back_deg > BRAKE_LEAN_MIN_DEG {
             b_curr
         } else {
             0.0
         };
 
-        let b_target = self.update_latch(input.dt_s, input.protection_active, b_raw, lean_back_deg);
+        let b_target = self.update_latch(dt_s, input.protection_active, b_raw, lean_back_deg);
         let tau = if b_target >= self.b_filt {
             BRAKE_TAU_ENTER_S
         } else {
             BRAKE_TAU_EXIT_S
         };
-        let alpha = crate::trail::lpf_alpha(input.dt_s, tau);
+        let alpha = crate::trail::lpf_alpha(dt_s, tau);
         self.b_filt = (self.b_filt + alpha * (b_target - self.b_filt)).clamp(0.0, 1.0);
 
-        let descent = (-dir * input.r_slow_m_s2).max(0.0);
+        let descent = (-dir * input.r_slow.as_meters_per_second_squared()).max(0.0);
         let descent_modifier = (1.0 / (1.0 + config.brake_k_descent.max(0.0) * descent))
             .clamp(config.brake_descent_floor.clamp(0.0, 1.0), 1.0);
 
@@ -199,7 +201,7 @@ impl TrailBrakeState {
             BRAKE_RATE_ENTER_DEG_PER_S
         };
         self.theta_brake_deg =
-            crate::trail::slew_towards_rate(self.theta_brake_deg, raw_target, max_rate, input.dt_s)
+            crate::trail::slew_towards_rate(self.theta_brake_deg, raw_target, max_rate, dt_s)
                 .clamp(-loop_cap_deg, loop_cap_deg);
 
         BrakeOutput {
@@ -254,16 +256,16 @@ mod tests {
 
     fn flat_brake_input(balance_pitch_deg: f32, i_fb_filtered_a: f32) -> BrakeInput {
         BrakeInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             mode_enabled: true,
             protection_active: false,
             s_v: 1.0,
             held_dir: 1.0,
             confidence: 1.0,
-            r_slow_m_s2: 0.0,
-            balance_pitch_deg,
-            setpoint_brake_free_deg: 0.0,
-            i_fb_filtered_a,
+            r_slow: Acceleration::ZERO,
+            balance_pitch: Angle::from_degrees(balance_pitch_deg),
+            setpoint_brake_free: Angle::ZERO,
+            i_fb_filtered: RideCurrent::from_amps(i_fb_filtered_a),
             kp_eff_a_per_deg: 12.0,
         }
     }
@@ -300,9 +302,10 @@ mod tests {
             let mut out = BrakeOutput::default();
             for _ in 0..500 {
                 let mut inp = flat_brake_input(2.5, -35.0);
-                inp.setpoint_brake_free_deg = r_slow * 0.5;
-                inp.balance_pitch_deg = inp.setpoint_brake_free_deg + 2.5;
-                inp.r_slow_m_s2 = r_slow;
+                let setpoint_brake_free_deg = r_slow * 0.5;
+                inp.setpoint_brake_free = Angle::from_degrees(setpoint_brake_free_deg);
+                inp.balance_pitch = Angle::from_degrees(setpoint_brake_free_deg + 2.5);
+                inp.r_slow = Acceleration::from_meters_per_second_squared(r_slow);
                 out = local.step(&cfg, inp);
             }
             assert!(out.descent_modifier <= prev_mod + 1.0e-5);
@@ -388,16 +391,16 @@ mod tests {
                 out = st.step(
                     &cfg,
                     BrakeInput {
-                        dt_s: 0.002,
+                        dt: VescSeconds::from_seconds(0.002),
                         mode_enabled: true,
                         protection_active: false,
                         s_v: 0.9,
                         held_dir: -1.0,
                         confidence: 1.0,
-                        r_slow_m_s2,
-                        balance_pitch_deg: -3.0,
-                        setpoint_brake_free_deg: 0.0,
-                        i_fb_filtered_a: 40.0,
+                        r_slow: Acceleration::from_meters_per_second_squared(r_slow_m_s2),
+                        balance_pitch: Angle::from_degrees(-3.0),
+                        setpoint_brake_free: Angle::ZERO,
+                        i_fb_filtered: RideCurrent::from_amps(40.0),
                         kp_eff_a_per_deg: 2.0,
                     },
                 );

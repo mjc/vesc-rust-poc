@@ -1,6 +1,6 @@
 //! Symmetric, bounded, rate-limited longitudinal load setpoint compensation (`Trail Feel` Wave 2).
 
-use crate::trail::{ObserverOutput, TrailConfigV1};
+use crate::trail::{ObserverOutput, TrailConfigV1, VescSeconds};
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_FIRST_TICK_MASKED, TRAIL_LIMIT_PROTECTION_RELEASE, TRAIL_LIMIT_SLEW_LIMITED,
     TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
@@ -18,8 +18,8 @@ const LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2: f32 = 0.15;
 /// Per-tick inputs for [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SetpointInput {
-    /// Control step interval in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Control step interval (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailMode::TrailFeel` is configured and board eligibility passes.
     pub active_permitted: bool,
     /// True when any protective condition (wheelslip, pushback, duty limit, centering) owns the nose.
@@ -80,7 +80,8 @@ impl TrailLoadSetpointState {
     /// Advance `theta_load` by one tick while enforcing deadband, bounds, slew, and protection masking.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: SetpointInput) -> SetpointOutput {
-        let valid_dt = input.dt_s.is_finite() && input.dt_s > 0.0;
+        let dt_s = input.dt.as_seconds();
+        let valid_dt = dt_s.is_finite() && dt_s > 0.0;
         if !valid_dt || !input.active_permitted {
             self.reset();
             return SetpointOutput::default();
@@ -120,14 +121,15 @@ impl TrailLoadSetpointState {
             // the board accelerates faster than `a_free` in the travel direction) and the brief
             // brake-onset phase-lag window where `a_free` has crossed zero ahead of `a_meas`, while
             // preserving hard braking, downhill cruise/braking, and uphill/mat load (`d * a_load >= 0.0`).
-            let suppressing_launch_overshoot = d * input.observer.a_load_m_s2 < 0.0
-                && (d * input.observer.a_free_board_m_s2 > 0.0
-                    || d * input.observer.a_meas_board_m_s2
+            let a_load_raw = input.observer.a_load.as_meters_per_second_squared();
+            let suppressing_launch_overshoot = d * a_load_raw < 0.0
+                && (d * input.observer.a_free_board.as_meters_per_second_squared() > 0.0
+                    || d * input.observer.a_meas_board.as_meters_per_second_squared()
                         > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2);
             let a_load = if suppressing_launch_overshoot {
                 0.0
             } else {
-                input.observer.a_load_m_s2
+                a_load_raw
             };
             let abs_load = a_load.abs();
             let a_eff = if abs_load <= config.load_deadband_m_s2 {
@@ -137,7 +139,8 @@ impl TrailLoadSetpointState {
             };
             let raw = input.observer.s_v
                 * (config.load_gain_deg_per_m_s2 * a_eff
-                    + config.load_velocity_damping_deg_per_m_s * input.observer.v_board_m_s);
+                    + config.load_velocity_damping_deg_per_m_s
+                        * input.observer.v_board.as_meters_per_second());
             if raw.abs() > config.theta_load_max_deg {
                 limit_flags |= TRAIL_LIMIT_THETA_CLAMPED;
             }
@@ -150,7 +153,7 @@ impl TrailLoadSetpointState {
             config.theta_load_rate_deg_per_s
         };
         let (next, slew_limited) =
-            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, input.dt_s);
+            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, dt_s);
         if slew_limited {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
         }
@@ -169,7 +172,10 @@ impl TrailLoadSetpointState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trail::{LongitudinalLoadObserver, ObserverInput};
+    use crate::trail::{
+        Acceleration, AngularVelocity, BoardSpeed, Current, DirectionalMotorCurrent,
+        LongitudinalLoadObserver, ObserverInput, Speed, TorqueConstant, VehicleSpeed, WheelRadius,
+    };
 
     fn test_config() -> TrailConfigV1 {
         TrailConfigV1 {
@@ -188,19 +194,19 @@ mod tests {
         let cfg = test_config();
         let mut pos_state = TrailLoadSetpointState::new();
         let mut neg_state = TrailLoadSetpointState::new();
-        let dt = 0.002;
+        let dt = VescSeconds::from_seconds(0.002);
 
         // First step with 5.0 m/s^2 triggers both magnitude clamp (> 2.5 deg) and slew limit (10*0.002 = 0.02 deg).
         let pos = pos_state.step(
             &cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted: true,
                 protection_active: false,
                 observer: ObserverOutput {
                     valid: true,
-                    a_load_m_s2: 5.0,
-                    v_board_m_s: 4.0,
+                    a_load: Acceleration::from_meters_per_second_squared(5.0),
+                    v_board: BoardSpeed::from_meters_per_second(4.0),
                     s_v: 1.0,
                     ..ObserverOutput::default()
                 },
@@ -209,13 +215,13 @@ mod tests {
         let neg = neg_state.step(
             &cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted: true,
                 protection_active: false,
                 observer: ObserverOutput {
                     valid: true,
-                    a_load_m_s2: -5.0,
-                    v_board_m_s: -4.0,
+                    a_load: Acceleration::from_meters_per_second_squared(-5.0),
+                    v_board: BoardSpeed::from_meters_per_second(-4.0),
                     s_v: 1.0,
                     ..ObserverOutput::default()
                 },
@@ -234,13 +240,13 @@ mod tests {
             last_pos = pos_state.step(
                 &cfg,
                 SetpointInput {
-                    dt_s: dt,
+                    dt,
                     active_permitted: true,
                     protection_active: false,
                     observer: ObserverOutput {
                         valid: true,
-                        a_load_m_s2: 5.0,
-                        v_board_m_s: 4.0,
+                        a_load: Acceleration::from_meters_per_second_squared(5.0),
+                        v_board: BoardSpeed::from_meters_per_second(4.0),
                         s_v: 1.0,
                         ..ObserverOutput::default()
                     },
@@ -249,13 +255,13 @@ mod tests {
             last_neg = neg_state.step(
                 &cfg,
                 SetpointInput {
-                    dt_s: dt,
+                    dt,
                     active_permitted: true,
                     protection_active: false,
                     observer: ObserverOutput {
                         valid: true,
-                        a_load_m_s2: -5.0,
-                        v_board_m_s: -4.0,
+                        a_load: Acceleration::from_meters_per_second_squared(-5.0),
+                        v_board: BoardSpeed::from_meters_per_second(-4.0),
                         s_v: 1.0,
                         ..ObserverOutput::default()
                     },
@@ -278,8 +284,11 @@ mod tests {
             min_speed_m_s: 0.5,
             ..test_config()
         };
-        let dt = 0.002;
-        let v = 4.0;
+        let dt = VescSeconds::from_seconds(0.002);
+        let v = VehicleSpeed::new(Speed::from_meters_per_second(4.0));
+        let torque_constant =
+            TorqueConstant::try_new(cfg.torque_constant_nm_per_a).expect("valid torque constant");
+        let wheel_radius = WheelRadius::try_new(cfg.wheel_radius_m).unwrap();
         let mut obs_up = LongitudinalLoadObserver::new();
         let mut sp_up = TrailLoadSetpointState::new();
         // Uphill cruise: positive current required to hold steady +4 m/s.
@@ -290,21 +299,21 @@ mod tests {
             let obs = obs_up.step(
                 &cfg,
                 ObserverInput {
-                    dt_s: dt,
+                    dt,
                     eligible: true,
                     wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_up,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
+                    v_vesc: v,
+                    gyro_axle: AngularVelocity::ZERO,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_up)),
+                    torque_constant,
+                    wheel_radius,
                 },
             );
             up_deg = sp_up
                 .step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: obs,
@@ -325,21 +334,21 @@ mod tests {
             let obs = obs_down.step(
                 &cfg,
                 ObserverInput {
-                    dt_s: dt,
+                    dt,
                     eligible: true,
                     wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_down,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
+                    v_vesc: v,
+                    gyro_axle: AngularVelocity::ZERO,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_down)),
+                    torque_constant,
+                    wheel_radius,
                 },
             );
             down_deg = sp_down
                 .step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: obs,
@@ -354,19 +363,19 @@ mod tests {
     fn l1_first_tick_and_active_protection_mask_and_release_theta_load() {
         let cfg = test_config();
         let mut sp = TrailLoadSetpointState::new();
-        let dt = 0.002;
+        let dt = VescSeconds::from_seconds(0.002);
 
         // First tick with protection active must emit 0.0 immediately and set FIRST_TICK_MASKED.
         let first_masked = sp.step(
             &cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted: true,
                 protection_active: true,
                 observer: ObserverOutput {
                     valid: true,
-                    a_load_m_s2: 3.0,
-                    v_board_m_s: 4.0,
+                    a_load: Acceleration::from_meters_per_second_squared(3.0),
+                    v_board: BoardSpeed::from_meters_per_second(4.0),
                     s_v: 1.0,
                     ..ObserverOutput::default()
                 },
@@ -386,13 +395,13 @@ mod tests {
                 .step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
                             valid: true,
-                            a_load_m_s2: 3.0,
-                            v_board_m_s: 4.0,
+                            a_load: Acceleration::from_meters_per_second_squared(3.0),
+                            v_board: BoardSpeed::from_meters_per_second(4.0),
                             s_v: 1.0,
                             ..ObserverOutput::default()
                         },
@@ -406,13 +415,13 @@ mod tests {
         let release_step = sp.step(
             &cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted: true,
                 protection_active: true,
                 observer: ObserverOutput {
                     valid: true,
-                    a_load_m_s2: 3.0,
-                    v_board_m_s: 4.0,
+                    a_load: Acceleration::from_meters_per_second_squared(3.0),
+                    v_board: BoardSpeed::from_meters_per_second(4.0),
                     s_v: 1.0,
                     ..ObserverOutput::default()
                 },
@@ -430,11 +439,11 @@ mod tests {
     fn lowering_theta_load_max_deg_slews_instead_of_snapping() {
         let mut cfg = test_config();
         let mut sp = TrailLoadSetpointState::new();
-        let dt = 0.002;
+        let dt = VescSeconds::from_seconds(0.002);
         let obs = ObserverOutput {
             valid: true,
-            a_load_m_s2: 5.0,
-            v_board_m_s: 4.0,
+            a_load: Acceleration::from_meters_per_second_squared(5.0),
+            v_board: BoardSpeed::from_meters_per_second(4.0),
             s_v: 1.0,
             ..ObserverOutput::default()
         };
@@ -444,7 +453,7 @@ mod tests {
                 .step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: obs,
@@ -458,7 +467,7 @@ mod tests {
         let stepped = sp.step(
             &cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted: true,
                 protection_active: false,
                 observer: obs,
@@ -482,9 +491,10 @@ mod tests {
     #[test]
     fn hard_forward_and_reverse_launch_overshoot_produce_zero_dip() {
         let cfg = pintv_launch_test_config();
-        let dt = 0.002_f32;
+        let dt_s = 0.002_f32;
+        let dt = VescSeconds::from_seconds(dt_s);
         let tau_slow_s = 0.35_f32;
-        let alpha_slow = 1.0 - vescpkg_rs::exp(-dt / tau_slow_s);
+        let alpha_slow = 1.0 - vescpkg_rs::exp(-dt_s / tau_slow_s);
 
         for (held_dir, v_board, a_free, a_meas, a_load) in [
             (1.0_f32, 2.5_f32, 0.91_f32, 1.74_f32, -0.83_f32),
@@ -498,17 +508,19 @@ mod tests {
                 let out = sp.step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
                             valid: true,
-                            v_board_m_s: v_board,
-                            a_meas_board_m_s2: a_meas,
-                            a_free_board_m_s2: a_free,
-                            a_load_m_s2: a_load,
-                            r_slow_m_s2: r_slow,
-                            r_transient_m_s2: a_load - r_slow,
+                            v_board: BoardSpeed::from_meters_per_second(v_board),
+                            a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
+                            a_free_board: Acceleration::from_meters_per_second_squared(a_free),
+                            a_load: Acceleration::from_meters_per_second_squared(a_load),
+                            r_slow: Acceleration::from_meters_per_second_squared(r_slow),
+                            r_transient: Acceleration::from_meters_per_second_squared(
+                                a_load - r_slow,
+                            ),
                             confidence: 1.0,
                             s_v: 1.0,
                             held_dir,
@@ -525,7 +537,7 @@ mod tests {
     #[test]
     fn braking_uphill_and_downhill_coasting_are_unchanged_by_launch_suppression() {
         let cfg = pintv_launch_test_config();
-        let dt = 0.002_f32;
+        let dt = VescSeconds::from_seconds(0.002);
         let cases = [
             // Hard forward braking: held_dir=+1, a_free=-2.47, a_meas=-4.67, a_load=+2.20
             (1.0_f32, 3.0_f32, -2.47_f32, -4.67_f32, 2.20_f32, 1.48_f32),
@@ -542,17 +554,17 @@ mod tests {
             let mut baseline_sp = TrailLoadSetpointState::new();
             let obs = ObserverOutput {
                 valid: true,
-                v_board_m_s: v_board,
-                a_meas_board_m_s2: a_meas,
-                a_free_board_m_s2: a_free,
-                a_load_m_s2: a_load,
+                v_board: BoardSpeed::from_meters_per_second(v_board),
+                a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
+                a_free_board: Acceleration::from_meters_per_second_squared(a_free),
+                a_load: Acceleration::from_meters_per_second_squared(a_load),
                 confidence: 1.0,
                 s_v: 1.0,
                 held_dir,
                 ..ObserverOutput::default()
             };
             let baseline_obs = ObserverOutput {
-                a_free_board_m_s2: 0.0,
+                a_free_board: Acceleration::ZERO,
                 held_dir: 0.0,
                 ..obs
             };
@@ -561,7 +573,7 @@ mod tests {
                 last = sp.step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: obs,
@@ -570,7 +582,7 @@ mod tests {
                 let base = baseline_sp.step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: baseline_obs,
@@ -586,7 +598,7 @@ mod tests {
     #[test]
     fn brake_onset_phase_lag_is_suppressed_while_downhill_cruise_tilts_normally() {
         let cfg = pintv_launch_test_config();
-        let dt = 0.002_f32;
+        let dt = VescSeconds::from_seconds(0.002);
 
         // Forward and reverse brake-onset phase-lag: `a_free` has crossed zero while `a_meas`
         // still lags in the travel direction -> suppress nose-down twitch to 0.0 deg.
@@ -600,15 +612,15 @@ mod tests {
                 let out = sp.step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
                             valid: true,
-                            v_board_m_s: v_board,
-                            a_meas_board_m_s2: a_meas,
-                            a_free_board_m_s2: a_free,
-                            a_load_m_s2: a_load,
+                            v_board: BoardSpeed::from_meters_per_second(v_board),
+                            a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
+                            a_free_board: Acceleration::from_meters_per_second_squared(a_free),
+                            a_load: Acceleration::from_meters_per_second_squared(a_load),
                             confidence: 1.0,
                             s_v: 1.0,
                             held_dir,
@@ -633,15 +645,15 @@ mod tests {
                 last = sp.step(
                     &cfg,
                     SetpointInput {
-                        dt_s: dt,
+                        dt,
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
                             valid: true,
-                            v_board_m_s: v_board,
-                            a_meas_board_m_s2: a_meas,
-                            a_free_board_m_s2: a_free,
-                            a_load_m_s2: a_load,
+                            v_board: BoardSpeed::from_meters_per_second(v_board),
+                            a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
+                            a_free_board: Acceleration::from_meters_per_second_squared(a_free),
+                            a_load: Acceleration::from_meters_per_second_squared(a_load),
                             confidence: 1.0,
                             s_v: 1.0,
                             held_dir,

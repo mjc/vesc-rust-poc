@@ -5,25 +5,29 @@
 //! against the kinematics-corrected longitudinal acceleration `a_meas_board` of
 //! `v = v_vesc - r_wheel * gyro_axle_rad_s` through matched first-order filters.
 
-use crate::trail::{TrailConfigV1, WheelRadius};
+use crate::trail::physics::BoardSpeed;
+use crate::trail::{
+    Acceleration, AngularVelocity, DirectionalMotorCurrent, PropulsionGain, TorqueConstant,
+    TrailConfigV1, VehicleSpeed, VescSeconds, WheelRadius,
+};
 
 /// Per-tick physical inputs supplied to [`LongitudinalLoadObserver::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ObserverInput {
-    /// Measured tick period in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Measured tick period (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when mode is enabled, running upright, and outside excluded states.
     pub eligible: bool,
     /// True while traction-loss / wheelslip protection is active.
     pub wheelslip: bool,
-    /// Signed longitudinal wheel speed from VESC (`m/s`, `+` = forward).
-    pub v_vesc_m_s: f32,
-    /// Board pitch-axis angular rate around wheel axle (`rad/s`).
-    pub gyro_axle_rad_s: f32,
-    /// Signed directional motor current (`A`, `+` = forward torque).
-    pub i_q_meas_a: f32,
-    /// Effective motor torque constant (`N*m/A`).
-    pub motor_torque_constant_nm_per_a: f32,
+    /// Uncompensated longitudinal wheel speed from VESC (`+` = forward).
+    pub v_vesc: VehicleSpeed,
+    /// Board pitch-axis angular rate around wheel axle.
+    pub gyro_axle: AngularVelocity,
+    /// Signed directional motor current (`+` = forward torque).
+    pub i_q_meas: DirectionalMotorCurrent,
+    /// Validated effective motor torque constant (`N*m/A`).
+    pub torque_constant: TorqueConstant,
     /// Validated effective loaded wheel radius (`0.05..=0.50 m`).
     pub wheel_radius: WheelRadius,
 }
@@ -34,33 +38,33 @@ const OBSERVER_TAU_SLOW_S: f32 = 0.35;
 /// Output snapshot produced by [`LongitudinalLoadObserver::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ObserverOutput {
-    /// True when `a_load_m_s2` is primed, within valid kinematics, and unmasked.
+    /// True when `a_load` is primed, within valid kinematics, and unmasked.
     pub valid: bool,
-    /// Gyro-compensated longitudinal board speed `v_vesc - r_wheel * gyro_axle` (`m/s`).
-    pub v_board_m_s: f32,
-    /// Uncompensated VESC wheel speed retained for telemetry rock-test comparison (`m/s`).
-    pub r_raw_vesc_m_s: f32,
-    /// Projected axle pitch rate (`rad/s`).
-    pub gyro_axle_rad_s: f32,
-    /// Filtered measured longitudinal acceleration (`m/s^2`).
-    pub a_meas_board_m_s2: f32,
-    /// Filtered flat-ground predicted free-rolling acceleration (`m/s^2`).
-    pub a_free_board_m_s2: f32,
-    /// Estimated longitudinal load acceleration `a_free - a_meas` (`m/s^2`, `+` = uphill when moving forward).
-    pub a_load_m_s2: f32,
-    /// Sustained terrain load channel (`tau_slow = 0.35 s`) separating hills from brief bumps (`m/s^2`).
-    pub r_slow_m_s2: f32,
-    /// High-pass transient bump/impact channel `a_load_m_s2 - r_slow_m_s2` (`m/s^2`).
-    pub r_transient_m_s2: f32,
+    /// Gyro-compensated longitudinal board speed `v_vesc - r_wheel * gyro_axle`.
+    pub v_board: BoardSpeed,
+    /// Uncompensated VESC wheel speed retained for telemetry rock-test comparison.
+    pub r_raw_vesc: VehicleSpeed,
+    /// Projected axle pitch rate.
+    pub gyro_axle: AngularVelocity,
+    /// Filtered measured longitudinal acceleration.
+    pub a_meas_board: Acceleration,
+    /// Filtered flat-ground predicted free-rolling acceleration.
+    pub a_free_board: Acceleration,
+    /// Estimated longitudinal load acceleration `a_free - a_meas` (`+` = uphill when moving forward).
+    pub a_load: Acceleration,
+    /// Sustained terrain load channel (`tau_slow = 0.35 s`) separating hills from brief bumps.
+    pub r_slow: Acceleration,
+    /// High-pass transient bump/impact channel `a_load - r_slow`.
+    pub r_transient: Acceleration,
     /// Combined observer confidence weight (`s_v` attenuated smoothly to `0.0` on invalid/wheelslip).
     pub confidence: f32,
     /// Held speed confidence weight in `[0.0, 1.0]`.
     pub s_v: f32,
     /// Smoothly held travel direction factor in `[-1.0, 1.0]`.
     pub held_dir: f32,
-    /// Exact validated propulsion gain `k_a` (`m/(s^2*A)`) used to compute `a_free_board_m_s2`
+    /// Exact validated propulsion gain `k_a` (`m/(s^2*A)`) used to compute `a_free_board`
     /// on this tick, carried directly to the feedforward allocator so both stay lock-stepped.
-    pub propulsion_gain: Option<crate::trail::PropulsionGain>,
+    pub propulsion_gain: Option<PropulsionGain>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -119,13 +123,14 @@ impl LongitudinalLoadObserver {
         input: ObserverInput,
         propulsion_gain_override: Option<crate::trail::PropulsionGain>,
     ) -> ObserverOutput {
-        let valid_inputs = input.dt_s.is_finite()
-            && input.dt_s > 0.0
-            && input.v_vesc_m_s.is_finite()
-            && input.gyro_axle_rad_s.is_finite()
-            && input.i_q_meas_a.is_finite()
-            && input.motor_torque_constant_nm_per_a.is_finite()
-            && input.motor_torque_constant_nm_per_a > 0.0
+        let dt_s = input.dt.as_seconds();
+        let v_vesc_mps = input.v_vesc.speed().as_meters_per_second();
+        let gyro_axle_rad_s = input.gyro_axle.as_radians_per_second();
+        let valid_inputs = dt_s.is_finite()
+            && dt_s > 0.0
+            && v_vesc_mps.is_finite()
+            && gyro_axle_rad_s.is_finite()
+            && input.i_q_meas.current().is_finite()
             && config.mass_kg.is_finite()
             && config.mass_kg > 0.0
             && config.observer_tau_s.is_finite()
@@ -134,31 +139,31 @@ impl LongitudinalLoadObserver {
         if !valid_inputs || !input.eligible {
             self.reset();
             return ObserverOutput {
-                r_raw_vesc_m_s: if input.v_vesc_m_s.is_finite() {
-                    input.v_vesc_m_s
+                r_raw_vesc: if v_vesc_mps.is_finite() {
+                    input.v_vesc
                 } else {
-                    0.0
+                    VehicleSpeed::ZERO
                 },
-                gyro_axle_rad_s: if input.gyro_axle_rad_s.is_finite() {
-                    input.gyro_axle_rad_s
+                gyro_axle: if gyro_axle_rad_s.is_finite() {
+                    input.gyro_axle
                 } else {
-                    0.0
+                    AngularVelocity::ZERO
                 },
                 ..ObserverOutput::default()
             };
         }
 
         let wheel_radius_m = input.wheel_radius.as_meters();
-        let v_board = input.v_vesc_m_s - wheel_radius_m * input.gyro_axle_rad_s;
+        let v_board = v_vesc_mps - wheel_radius_m * gyro_axle_rad_s;
 
         if input.wheelslip {
             // Freeze `s_v` and `held_dir`, and drop filter priming so post-slip
             // recovery re-primes `v_prev_m_s` cleanly without a derivative spike.
             self.filter = ObserverFilterState::Unprimed;
             return ObserverOutput {
-                v_board_m_s: v_board,
-                r_raw_vesc_m_s: input.v_vesc_m_s,
-                gyro_axle_rad_s: input.gyro_axle_rad_s,
+                v_board: BoardSpeed::from_meters_per_second(v_board),
+                r_raw_vesc: input.v_vesc,
+                gyro_axle: input.gyro_axle,
                 s_v: self.s_v,
                 held_dir: self.held_dir,
                 ..ObserverOutput::default()
@@ -188,9 +193,9 @@ impl LongitudinalLoadObserver {
                     confidence: 0.0,
                 };
                 ObserverOutput {
-                    v_board_m_s: v_board,
-                    r_raw_vesc_m_s: input.v_vesc_m_s,
-                    gyro_axle_rad_s: input.gyro_axle_rad_s,
+                    v_board: BoardSpeed::from_meters_per_second(v_board),
+                    r_raw_vesc: input.v_vesc,
+                    gyro_axle: input.gyro_axle,
                     s_v: self.s_v,
                     held_dir: self.held_dir,
                     ..ObserverOutput::default()
@@ -240,23 +245,25 @@ fn advance_primed_filter(
     // Exact ZOH exponential discretization shared identically across both channels
     // guarantees zero flat-ground acceleration transient step bias (`O4`) and
     // consistent behavior across tick rates (`O7`).
-    let alpha = crate::trail::lpf_alpha(input.dt_s, config.observer_tau_s);
+    let dt_s = input.dt.as_seconds();
+    let alpha = crate::trail::lpf_alpha(dt_s, config.observer_tau_s);
 
-    let a_meas_raw = (v_board - *v_prev_m_s) / input.dt_s;
+    let a_meas_raw = (v_board - *v_prev_m_s) / dt_s;
     *v_prev_m_s = v_board;
 
     let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
     let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
     let effective_gain = propulsion_gain_override.or_else(|| {
-        crate::trail::PropulsionGain::try_new(
-            input.motor_torque_constant_nm_per_a
-                / (input.wheel_radius.as_meters() * config.mass_kg),
+        PropulsionGain::try_new(
+            input.torque_constant.as_nm_per_a() / (input.wheel_radius.as_meters() * config.mass_kg),
         )
     });
     let a_free_raw = if let Some(k_a) = effective_gain {
-        k_a.as_m_s2_per_a() * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
+        (k_a * input.i_q_meas.current()).as_meters_per_second_squared()
+            - f_aero / config.mass_kg
+            - a_rr_term
     } else {
-        let f_drive = (input.motor_torque_constant_nm_per_a * input.i_q_meas_a)
+        let f_drive = (input.torque_constant.as_nm_per_a() * input.i_q_meas.current().as_amps())
             / input.wheel_radius.as_meters();
         (f_drive - f_aero) / config.mass_kg - a_rr_term
     };
@@ -265,20 +272,20 @@ fn advance_primed_filter(
     *a_free_filt_m_s2 += alpha * (a_free_raw - *a_free_filt_m_s2);
 
     let a_load = *a_free_filt_m_s2 - *a_meas_filt_m_s2;
-    crate::trail::lpf_step(r_slow_m_s2, a_load, input.dt_s, OBSERVER_TAU_SLOW_S);
+    crate::trail::lpf_step(r_slow_m_s2, a_load, dt_s, OBSERVER_TAU_SLOW_S);
     let r_transient = a_load - *r_slow_m_s2;
-    crate::trail::lpf_step(confidence, s_v, input.dt_s, 0.10);
+    crate::trail::lpf_step(confidence, s_v, dt_s, 0.10);
 
     ObserverOutput {
         valid: true,
-        v_board_m_s: v_board,
-        r_raw_vesc_m_s: input.v_vesc_m_s,
-        gyro_axle_rad_s: input.gyro_axle_rad_s,
-        a_meas_board_m_s2: *a_meas_filt_m_s2,
-        a_free_board_m_s2: *a_free_filt_m_s2,
-        a_load_m_s2: a_load,
-        r_slow_m_s2: *r_slow_m_s2,
-        r_transient_m_s2: r_transient,
+        v_board: BoardSpeed::from_meters_per_second(v_board),
+        r_raw_vesc: input.v_vesc,
+        gyro_axle: input.gyro_axle,
+        a_meas_board: Acceleration::from_meters_per_second_squared(*a_meas_filt_m_s2),
+        a_free_board: Acceleration::from_meters_per_second_squared(*a_free_filt_m_s2),
+        a_load: Acceleration::from_meters_per_second_squared(a_load),
+        r_slow: Acceleration::from_meters_per_second_squared(*r_slow_m_s2),
+        r_transient: Acceleration::from_meters_per_second_squared(r_transient),
         confidence: *confidence,
         s_v,
         held_dir,
@@ -301,6 +308,7 @@ fn smooth_speed_weight(v_board_m_s: f32, min_speed_m_s: f32, prev_dir: f32) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trail::{Current, Speed};
 
     fn test_config() -> TrailConfigV1 {
         TrailConfigV1 {
@@ -321,6 +329,26 @@ mod tests {
         torque / cfg.torque_constant_nm_per_a
     }
 
+    fn test_observer_input(
+        cfg: &TrailConfigV1,
+        dt_s: f32,
+        v_vesc_mps: f32,
+        gyro_axle_rad_s: f32,
+        i_q_meas_a: f32,
+    ) -> ObserverInput {
+        ObserverInput {
+            dt: VescSeconds::from_seconds(dt_s),
+            eligible: true,
+            wheelslip: false,
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v_vesc_mps)),
+            gyro_axle: AngularVelocity::from_radians_per_second(gyro_axle_rad_s),
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_meas_a)),
+            torque_constant: TorqueConstant::try_new(cfg.torque_constant_nm_per_a)
+                .expect("valid torque constant"),
+            wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
+        }
+    }
+
     #[test]
     fn o1_reset_and_ineligible_stay_quiescent_and_invalid() {
         let cfg = test_config();
@@ -328,18 +356,12 @@ mod tests {
         let out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: 0.002,
                 eligible: false,
-                wheelslip: false,
-                v_vesc_m_s: 5.0,
-                gyro_axle_rad_s: 0.2,
-                i_q_meas_a: 25.0,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
+                ..test_observer_input(&cfg, 0.002, 5.0, 0.2, 25.0)
             },
         );
         assert!(!out.valid);
-        assert_f32_eq!(out.a_load_m_s2, 0.0);
+        assert_f32_eq!(out.a_load.as_meters_per_second_squared(), 0.0);
         assert_f32_eq!(out.s_v, 0.0);
     }
 
@@ -352,38 +374,14 @@ mod tests {
         let i_q = current_for_accel_flat(&cfg, 0.0, 1.0);
 
         // First active tick at 6.0 m/s primes v_prev cleanly without computing an enormous (6-0)/0.002 spike.
-        let prime_out = obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_q,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
-        );
+        let prime_out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_q));
         assert!(!prime_out.valid);
-        assert_f32_eq!(prime_out.a_load_m_s2, 0.0);
+        assert_f32_eq!(prime_out.a_load.as_meters_per_second_squared(), 0.0);
 
         // Second tick has valid output and zero residual load.
-        let next_out = obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_q,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
-        );
+        let next_out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_q));
         assert!(next_out.valid);
-        assert!(next_out.a_load_m_s2.abs() < 1.0e-5);
+        assert!(next_out.a_load.abs().as_meters_per_second_squared() < 1.0e-5);
     }
 
     #[test]
@@ -396,72 +394,30 @@ mod tests {
 
         // Steady cruise first.
         for _ in 0..10 {
-            let _ = obs.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_cruise,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
+            let _ = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_cruise));
         }
 
         // Brief wheelslip event jumps v_vesc sharply while s_v stays held.
         let slip_out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
-                eligible: true,
                 wheelslip: true,
-                v_vesc_m_s: 12.0,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: 40.0,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
+                ..test_observer_input(&cfg, dt, 12.0, 0.0, 40.0)
             },
         );
         assert!(!slip_out.valid);
-        assert_f32_eq!(slip_out.a_load_m_s2, 0.0);
+        assert_f32_eq!(slip_out.a_load.as_meters_per_second_squared(), 0.0);
         assert_f32_eq!(slip_out.s_v, 1.0);
 
         // First post-slip tick re-primes v_prev at real ground speed v = 3.0 without spike from 12.0!
         v = 3.0;
-        let recover_prime = obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_cruise,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
-        );
+        let recover_prime = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_cruise));
         assert!(!recover_prime.valid);
-        assert_f32_eq!(recover_prime.a_load_m_s2, 0.0);
+        assert_f32_eq!(recover_prime.a_load.as_meters_per_second_squared(), 0.0);
 
-        let recover_next = obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_cruise,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
-        );
+        let recover_next = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_cruise));
         assert!(recover_next.valid);
-        assert!(recover_next.a_load_m_s2.abs() < 1.0e-5);
+        assert!(recover_next.a_load.abs().as_meters_per_second_squared() < 1.0e-5);
     }
 
     #[test]
@@ -474,16 +430,7 @@ mod tests {
         // Prime at v = 2.0.
         let _ = obs.step(
             &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: current_for_accel_flat(&cfg, 0.0, 1.0),
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
+            test_observer_input(&cfg, dt, v, 0.0, current_for_accel_flat(&cfg, 0.0, 1.0)),
         );
 
         // Hard flat-ground step acceleration a = 3.0 m/s^2.
@@ -491,24 +438,12 @@ mod tests {
         let i_step = current_for_accel_flat(&cfg, accel, 1.0);
         for _ in 0..250 {
             v += accel * dt;
-            let out = obs.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_step,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
+            let out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_step));
             assert!(out.valid);
             assert!(
-                out.a_load_m_s2.abs() < 1.0e-4,
+                out.a_load.abs().as_meters_per_second_squared() < 1.0e-4,
                 "expected zero flat-ground transient load, got {}",
-                out.a_load_m_s2
+                out.a_load.as_meters_per_second_squared()
             );
         }
     }
@@ -525,42 +460,18 @@ mod tests {
         let i_up = current_for_accel_flat(&cfg, grade, 1.0);
         let mut out_up = ObserverOutput::default();
         for _ in 0..500 {
-            out_up = obs_up.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_up,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
+            out_up = obs_up.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_up));
         }
-        assert!((out_up.a_load_m_s2 - grade).abs() < 1.0e-3);
+        assert!((out_up.a_load.as_meters_per_second_squared() - grade).abs() < 1.0e-3);
 
         // Downhill cruise braking against 1.8 m/s^2 gravity assist.
         let mut obs_down = LongitudinalLoadObserver::new();
         let i_down = current_for_accel_flat(&cfg, -grade, 1.0);
         let mut out_down = ObserverOutput::default();
         for _ in 0..500 {
-            out_down = obs_down.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_down,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
+            out_down = obs_down.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_down));
         }
-        assert!((out_down.a_load_m_s2 + grade).abs() < 1.0e-3);
+        assert!((out_down.a_load.as_meters_per_second_squared() + grade).abs() < 1.0e-3);
     }
 
     #[test]
@@ -571,42 +482,18 @@ mod tests {
         // Decelerate smoothly across v = 0 without external grade load: a_rr smoothly crosses 0.
         let mut v = 0.6;
         let a_const = -2.0;
-        let _ = obs.step(
-            &cfg,
-            ObserverInput {
-                dt_s: dt,
-                eligible: true,
-                wheelslip: false,
-                v_vesc_m_s: v,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: 0.0,
-                motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-            },
-        );
+        let _ = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, 0.0));
         let mut prev_a_free: Option<f32> = None;
         for _ in 0..300 {
             v += a_const * dt;
             let smooth_dir = (v / cfg.min_speed_m_s).clamp(-1.0, 1.0);
             let i_q = current_for_accel_flat(&cfg, a_const, smooth_dir);
-            let out = obs.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
-            assert!(out.a_load_m_s2.abs() < 1.0e-4);
+            let out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_q));
+            assert!(out.a_load.abs().as_meters_per_second_squared() < 1.0e-4);
             if let Some(prev) = prev_a_free {
-                assert!((out.a_free_board_m_s2 - prev).abs() < 0.05);
+                assert!((out.a_free_board.as_meters_per_second_squared() - prev).abs() < 0.05);
             }
-            prev_a_free = Some(out.a_free_board_m_s2);
+            prev_a_free = Some(out.a_free_board.as_meters_per_second_squared());
         }
     }
 
@@ -624,20 +511,9 @@ mod tests {
             let mut last = 0.0_f32;
             for _ in 0..=steps {
                 last = obs
-                    .step(
-                        &cfg,
-                        ObserverInput {
-                            dt_s,
-                            eligible: true,
-                            wheelslip: false,
-                            v_vesc_m_s: 4.0,
-                            gyro_axle_rad_s: 0.0,
-                            i_q_meas_a: i_up,
-                            motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                            wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                        },
-                    )
-                    .a_load_m_s2;
+                    .step(&cfg, test_observer_input(&cfg, dt_s, 4.0, 0.0, i_up))
+                    .a_load
+                    .as_meters_per_second_squared();
             }
             *slot = last;
         }
@@ -654,22 +530,10 @@ mod tests {
             let gyro = if step < 100 { 1.5 } else { -1.5 };
             // Stationary wheel on ground: stator pitches at `gyro` rad/s -> encoder sees `r * gyro`.
             let r_raw_vesc = cfg.wheel_radius_m * gyro;
-            let out = obs.step(
-                &cfg,
-                ObserverInput {
-                    dt_s: dt,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: r_raw_vesc,
-                    gyro_axle_rad_s: gyro,
-                    i_q_meas_a: 0.0,
-                    motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-                },
-            );
-            assert!(out.v_board_m_s.abs() < 1.0e-5);
-            assert!(out.r_raw_vesc_m_s.abs() > 0.1);
-            assert!(out.a_load_m_s2.abs() < 1.0e-4);
+            let out = obs.step(&cfg, test_observer_input(&cfg, dt, r_raw_vesc, gyro, 0.0));
+            assert!(out.v_board.abs().as_meters_per_second() < 1.0e-5);
+            assert!(out.r_raw_vesc.speed().abs().as_meters_per_second() > 0.1);
+            assert!(out.a_load.abs().as_meters_per_second_squared() < 1.0e-4);
         }
     }
 
@@ -678,16 +542,7 @@ mod tests {
         let mut cfg = test_config();
         cfg.wheel_radius_m = 0.13;
         let mut obs = LongitudinalLoadObserver::new();
-        let mut inp = ObserverInput {
-            dt_s: 0.002,
-            eligible: true,
-            wheelslip: false,
-            v_vesc_m_s: 4.0,
-            gyro_axle_rad_s: 2.0,
-            i_q_meas_a: 0.0,
-            motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
-            wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
-        };
+        let mut inp = test_observer_input(&cfg, 0.002, 4.0, 2.0, 0.0);
         assert!(!obs.step(&cfg, inp).valid);
         assert!(obs.step(&cfg, inp).valid);
 
@@ -697,6 +552,6 @@ mod tests {
         assert!(!reprime_tick.valid);
         let resumed = obs.step(&cfg, inp);
         assert!(resumed.valid);
-        assert!(resumed.a_meas_board_m_s2.abs() < 1.0e-4);
+        assert!(resumed.a_meas_board.abs().as_meters_per_second_squared() < 1.0e-4);
     }
 }

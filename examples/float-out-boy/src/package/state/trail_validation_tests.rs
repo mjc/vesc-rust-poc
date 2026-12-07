@@ -13,13 +13,23 @@ use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyFootpadSample};
 use crate::trail::{
-    AllocatorInput, BrakeInput, FeedforwardPermission, GainScheduleInput, HardwareHeadroomInput,
-    LongitudinalLoadObserver, ObserverInput, ObserverOutput, SetpointInput, TrailBrakeState,
-    TrailConfigV1, TrailCurrentAllocator, TrailGainScheduler, TrailLoadSetpointState, TrailMode,
-    TrailTurnState, TurnInput, clamp_post_ema_motor_current, load_persisted_trail_config,
-    store_persisted_trail_config,
+    AllocatorInput, BoardSpeed, BodyGyroRadS, BrakeInput, DirectionalMotorCurrent,
+    FeedforwardPermission, GainScheduleInput, HardwareHeadroomInput, LongitudinalLoadObserver,
+    ObserverInput, ObserverOutput, OnlineIdInput, RideCurrent, SetpointInput, TorqueConstant,
+    TrailBrakeState, TrailConfigV1, TrailCurrentAllocator, TrailGainScheduler,
+    TrailLoadSetpointState, TrailMode, TrailTurnState, TurnInput, VehicleSpeed, WorldYawRate,
+    clamp_post_ema_motor_current, load_persisted_trail_config, store_persisted_trail_config,
 };
 use vescpkg_rs::prelude::*;
+
+fn quat_wxyz(w: f32, x: f32, y: f32, z: f32) -> ImuQuaternion {
+    ImuQuaternion::from_components(
+        ImuQuaternionW::new(w),
+        ImuQuaternionX::new(x),
+        ImuQuaternionY::new(y),
+        ImuQuaternionZ::new(z),
+    )
+}
 
 const GRAVITY_M_S2: f32 = 9.806_65;
 const PLANT_MASS_KG: f32 = 85.0;
@@ -132,21 +142,23 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
             let out = obs.step(
                 &cfg,
                 ObserverInput {
-                    dt_s: dt,
+                    dt: VescSeconds::from_seconds(dt),
                     eligible: true,
                     wheelslip: false,
-                    v_vesc_m_s: prev_pll,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_cmd,
-                    motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(prev_pll)),
+                    gyro_axle: AngularVelocity::ZERO,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_cmd)),
+                    torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                        .expect("valid torque constant"),
                     wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
                 },
             );
             if elapsed > 0.45 && out.valid {
                 valid_post_step_samples += 1;
-                peak_transient_post_pll = peak_transient_post_pll.max(out.r_transient_m_s2.abs());
+                peak_transient_post_pll = peak_transient_post_pll
+                    .max(out.r_transient.abs().as_meters_per_second_squared());
             }
-            settled_last = out.r_slow_m_s2;
+            settled_last = out.r_slow.as_meters_per_second_squared();
             settled_valid = out.valid;
         }
         assert!(
@@ -186,21 +198,22 @@ fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
             last = obs.step(
                 &cfg,
                 ObserverInput {
-                    dt_s: dt,
+                    dt: VescSeconds::from_seconds(dt),
                     eligible: true,
                     wheelslip: false,
-                    v_vesc_m_s: plant.v_true_m_s,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_cruise,
-                    motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(plant.v_true_m_s)),
+                    gyro_axle: AngularVelocity::ZERO,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_cruise)),
+                    torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                        .expect("valid torque constant"),
                     wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
                 },
             );
         }
         assert!(
-            (last.r_slow_m_s2 - expected_load).abs() < 0.10,
+            (last.r_slow.as_meters_per_second_squared() - expected_load).abs() < 0.10,
             "v0={v0} grade={grade} got={} expected={expected_load}",
-            last.r_slow_m_s2
+            last.r_slow.as_meters_per_second_squared()
         );
     }
 
@@ -218,24 +231,25 @@ fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
         let out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
+                dt: VescSeconds::from_seconds(dt),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: 4.0,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_in,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                gyro_axle: AngularVelocity::ZERO,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_in)),
+                torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                    .expect("valid torque constant"),
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         let t_step = t - 10.0 * dt;
         if (t_step - 0.35).abs() < 0.0011 {
-            r_at_tau_slow = out.r_slow_m_s2 / expected_g_sin;
+            r_at_tau_slow = out.r_slow.as_meters_per_second_squared() / expected_g_sin;
         }
-        if t_10.is_none() && out.r_slow_m_s2 >= 0.10 * expected_g_sin {
+        if t_10.is_none() && out.r_slow.as_meters_per_second_squared() >= 0.10 * expected_g_sin {
             t_10 = Some(t_step);
         }
-        if t_90.is_none() && out.r_slow_m_s2 >= 0.90 * expected_g_sin {
+        if t_90.is_none() && out.r_slow.as_meters_per_second_squared() >= 0.90 * expected_g_sin {
             t_90 = Some(t_step);
         }
     }
@@ -269,18 +283,22 @@ fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
         let out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
+                dt: VescSeconds::from_seconds(dt),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: PLANT_WHEEL_R_M * gyro,
-                gyro_axle_rad_s: gyro,
-                i_q_meas_a: 0.0,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(PLANT_WHEEL_R_M * gyro)),
+                gyro_axle: AngularVelocity::from_radians_per_second(gyro),
+                i_q_meas: DirectionalMotorCurrent::ZERO,
+                torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                    .expect("valid torque constant"),
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
-        max_rock_grade_deg =
-            max_rock_grade_deg.max((out.r_slow_m_s2 / GRAVITY_M_S2).to_degrees().abs());
+        max_rock_grade_deg = max_rock_grade_deg.max(
+            (out.r_slow.as_meters_per_second_squared() / GRAVITY_M_S2)
+                .to_degrees()
+                .abs(),
+        );
     }
     assert!(
         max_rock_grade_deg < 0.2,
@@ -297,19 +315,23 @@ fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
         let out = obs_bump.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
+                dt: VescSeconds::from_seconds(dt),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: 0.0,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: bump / PLANT_K_A,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                v_vesc: VehicleSpeed::ZERO,
+                gyro_axle: AngularVelocity::ZERO,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(bump / PLANT_K_A)),
+                torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                    .expect("valid torque constant"),
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
-        peak_transient = peak_transient.max(out.r_transient_m_s2.abs());
-        peak_grade_eq_deg =
-            peak_grade_eq_deg.max((out.r_slow_m_s2 / GRAVITY_M_S2).to_degrees().abs());
+        peak_transient = peak_transient.max(out.r_transient.abs().as_meters_per_second_squared());
+        peak_grade_eq_deg = peak_grade_eq_deg.max(
+            (out.r_slow.as_meters_per_second_squared() / GRAVITY_M_S2)
+                .to_degrees()
+                .abs(),
+        );
     }
     assert!(peak_transient > 0.5, "peak_transient={peak_transient}");
     assert!(peak_grade_eq_deg < 1.5, "grade_eq={peak_grade_eq_deg}");
@@ -324,22 +346,22 @@ fn o5_o6_unload_and_zero_crossing() {
     let unload = alloc.step(
         &cfg,
         AllocatorInput {
-            dt_s: dt,
+            dt: VescSeconds::from_seconds(dt),
             mode: FloatOutBoyMode::Normal,
             darkride: FloatOutBoyDarkRideState::Upright,
             ff_permitted: FeedforwardPermission::Allowed,
-            i_fb_req_a: 6.0,
+            i_fb_req: RideCurrent::from_amps(6.0),
             observer: ObserverOutput {
                 valid: true,
-                v_board_m_s: 4.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: -3.2,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::from_meters_per_second_squared(-3.2),
                 s_v: 1.0,
                 confidence: 1.0,
                 held_dir: 1.0,
                 ..ObserverOutput::default()
             },
-            k_a_m_s2_per_a: PLANT_K_A,
+            propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
             ff_derate: 0.0,
             hw: HardwareHeadroomInput::default(),
         },
@@ -362,18 +384,19 @@ fn o5_o6_unload_and_zero_crossing() {
         let out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
+                dt: VescSeconds::from_seconds(dt),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: plant.v_true_m_s,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_cmd,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(plant.v_true_m_s)),
+                gyro_axle: AngularVelocity::ZERO,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_cmd)),
+                torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                    .expect("valid torque constant"),
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         if out.valid {
-            peak_load_err = peak_load_err.max(out.a_load_m_s2.abs());
+            peak_load_err = peak_load_err.max(out.a_load.abs().as_meters_per_second_squared());
         }
     }
     assert!(peak_load_err <= 1.5 * g_sin_5, "peak={peak_load_err}");
@@ -391,13 +414,14 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
         let out = obs.step(
             &cfg,
             ObserverInput {
-                dt_s: dt,
+                dt: VescSeconds::from_seconds(dt),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: 4.0,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: 40.0,
-                motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                gyro_axle: AngularVelocity::ZERO,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(40.0)),
+                torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                    .expect("valid torque constant"),
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
@@ -405,7 +429,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
             .step(
                 &cfg,
                 SetpointInput {
-                    dt_s: dt,
+                    dt: VescSeconds::from_seconds(dt),
                     active_permitted: true,
                     protection_active: false,
                     observer: out,
@@ -417,13 +441,14 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
     let slipped = obs.step(
         &cfg,
         ObserverInput {
-            dt_s: dt,
+            dt: VescSeconds::from_seconds(dt),
             eligible: true,
             wheelslip: true,
-            v_vesc_m_s: 8.0,
-            gyro_axle_rad_s: 0.0,
-            i_q_meas_a: 20.0,
-            motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(8.0)),
+            gyro_axle: AngularVelocity::ZERO,
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(20.0)),
+            torque_constant: TorqueConstant::try_new(PLANT_KT_NM_PER_A)
+                .expect("valid torque constant"),
             wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
         },
     );
@@ -434,7 +459,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
             .step(
                 &cfg,
                 SetpointInput {
-                    dt_s: dt,
+                    dt: VescSeconds::from_seconds(dt),
                     active_permitted: true,
                     protection_active: true,
                     observer: slipped,
@@ -445,16 +470,16 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
     let brake_after = brake.step(
         &cfg,
         BrakeInput {
-            dt_s: dt,
+            dt: VescSeconds::from_seconds(dt),
             mode_enabled: false,
             protection_active: true,
             s_v: 0.0,
             held_dir: 1.0,
             confidence: 0.0,
-            r_slow_m_s2: 0.0,
-            balance_pitch_deg: 2.0,
-            setpoint_brake_free_deg: 0.0,
-            i_fb_filtered_a: -25.0,
+            r_slow: Acceleration::ZERO,
+            balance_pitch: Angle::from_degrees(2.0),
+            setpoint_brake_free: Angle::ZERO,
+            i_fb_filtered: RideCurrent::from_amps(-25.0),
             kp_eff_a_per_deg: 12.0,
         },
     );
@@ -492,10 +517,10 @@ fn assert_protection_clears_optional_terms(
     };
     let obs_warm = ObserverOutput {
         valid: true,
-        v_board_m_s: 4.0,
-        a_load_m_s2: r_warm,
-        r_slow_m_s2: r_warm,
-        r_transient_m_s2: 0.5,
+        v_board: BoardSpeed::from_meters_per_second(4.0),
+        a_load: Acceleration::from_meters_per_second_squared(r_warm),
+        r_slow: Acceleration::from_meters_per_second_squared(r_warm),
+        r_transient: Acceleration::from_meters_per_second_squared(0.5),
         s_v: 1.0,
         confidence: 1.0,
         held_dir: 1.0,
@@ -508,13 +533,13 @@ fn assert_protection_clears_optional_terms(
     let alloc_prot = alloc.step(
         cfg,
         AllocatorInput {
-            dt_s: dt,
+            dt: VescSeconds::from_seconds(dt),
             mode: FloatOutBoyMode::Normal,
             darkride: FloatOutBoyDarkRideState::Upright,
             ff_permitted: FeedforwardPermission::Suppressed,
-            i_fb_req_a: 15.0,
+            i_fb_req: RideCurrent::from_amps(15.0),
             observer: obs_warm,
-            k_a_m_s2_per_a: PLANT_K_A,
+            propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
             ff_derate: 0.0,
             hw: HardwareHeadroomInput::default(),
         },
@@ -547,12 +572,12 @@ fn step_optional_setpoints(
     active_permitted: bool,
     protection_active: bool,
 ) -> (f32, f32, f32) {
-    let dt = 0.002_f32;
+    let dt = VescSeconds::from_seconds(0.002);
     let theta_load = sp
         .step(
             cfg,
             SetpointInput {
-                dt_s: dt,
+                dt,
                 active_permitted,
                 protection_active,
                 observer: obs,
@@ -563,16 +588,16 @@ fn step_optional_setpoints(
         .step(
             cfg,
             BrakeInput {
-                dt_s: dt,
+                dt,
                 mode_enabled: true,
                 protection_active,
                 s_v: 1.0,
                 held_dir: 1.0,
                 confidence: 1.0,
-                r_slow_m_s2: 0.0,
-                balance_pitch_deg: 3.0,
-                setpoint_brake_free_deg: theta_load,
-                i_fb_filtered_a: -30.0,
+                r_slow: Acceleration::ZERO,
+                balance_pitch: Angle::from_degrees(3.0),
+                setpoint_brake_free: Angle::from_degrees(theta_load),
+                i_fb_filtered: RideCurrent::from_amps(-30.0),
                 kp_eff_a_per_deg: 12.0,
             },
         )
@@ -581,17 +606,17 @@ fn step_optional_setpoints(
         .step(
             cfg,
             TurnInput {
-                dt_s: dt,
+                dt,
                 mode_enabled: true,
                 protection_active,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 1.5],
-                roll_rad: 0.25,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 1.5]),
+                roll: Angle::from_radians(0.25),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
         )
         .theta_turn_deg;
@@ -748,23 +773,28 @@ fn step_hv_collapse_tick(
     tick: u16,
     dt: f32,
 ) -> (crate::trail::AllocatorOutput, f32) {
+    let dt_s = VescSeconds::from_seconds(dt);
+    let torque_constant =
+        TorqueConstant::try_new(PLANT_KT_NM_PER_A).expect("valid torque constant");
     let obs_out = stack.obs.step(
         cfg,
         ObserverInput {
-            dt_s: dt,
+            dt: dt_s,
             eligible: true,
             wheelslip: false,
-            v_vesc_m_s: plant.v_true_m_s,
-            gyro_axle_rad_s: plant.pitch_rate_deg_s.to_radians(),
-            i_q_meas_a: ema_a,
-            motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(plant.v_true_m_s)),
+            gyro_axle: AngularVelocity::from_radians_per_second(
+                plant.pitch_rate_deg_s.to_radians(),
+            ),
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(ema_a)),
+            torque_constant,
             wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
         },
     );
     let sp_out = stack.sp.step(
         cfg,
         SetpointInput {
-            dt_s: dt,
+            dt: dt_s,
             active_permitted: true,
             protection_active: false,
             observer: obs_out,
@@ -773,27 +803,29 @@ fn step_hv_collapse_tick(
     let g_out = stack.gains.step(
         cfg,
         GainScheduleInput {
-            dt_s: dt,
+            dt: dt_s,
             active: true,
-            v_board_m_s: obs_out.v_board_m_s,
+            v_board: obs_out.v_board,
             held_dir: obs_out.held_dir,
-            r_slow_m_s2: obs_out.r_slow_m_s2,
+            r_slow: obs_out.r_slow,
             confidence: obs_out.confidence,
         },
     );
     let br_out = stack.brake.step(
         cfg,
         BrakeInput {
-            dt_s: dt,
+            dt: dt_s,
             mode_enabled: true,
             protection_active: tick >= 400,
             s_v: obs_out.s_v,
             held_dir: obs_out.held_dir,
             confidence: obs_out.confidence,
-            r_slow_m_s2: obs_out.r_slow_m_s2,
-            balance_pitch_deg: plant.pitch_deg,
-            setpoint_brake_free_deg: sp_out.theta_load_deg + stack.turn.current_theta_turn_deg(),
-            i_fb_filtered_a: ema_a,
+            r_slow: obs_out.r_slow,
+            balance_pitch: Angle::from_degrees(plant.pitch_deg),
+            setpoint_brake_free: Angle::from_degrees(
+                sp_out.theta_load_deg + stack.turn.current_theta_turn_deg(),
+            ),
+            i_fb_filtered: RideCurrent::from_amps(ema_a),
             kp_eff_a_per_deg: 8.0 * g_out.m_p,
         },
     );
@@ -803,7 +835,7 @@ fn step_hv_collapse_tick(
     let alloc_out = stack.alloc.step(
         cfg,
         AllocatorInput {
-            dt_s: dt,
+            dt: dt_s,
             mode: FloatOutBoyMode::Normal,
             darkride: FloatOutBoyDarkRideState::Upright,
             ff_permitted: if tick < 400 {
@@ -811,9 +843,9 @@ fn step_hv_collapse_tick(
             } else {
                 FeedforwardPermission::Suppressed
             },
-            i_fb_req_a: i_fb_req,
+            i_fb_req: RideCurrent::from_amps(i_fb_req),
             observer: obs_out,
-            k_a_m_s2_per_a: PLANT_K_A,
+            propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
             ff_derate: 0.0,
             hw: HardwareHeadroomInput {
                 v_bus_v: if tick >= 600 {
@@ -899,7 +931,7 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
     let bounds_full = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &state.trail_hardware_headroom_input(),
-        3.0,
+        BoardSpeed::from_meters_per_second(3.0),
         FloatOutBoyMode::Normal,
     );
     assert!(bounds_full.h_regen.abs() < 1.0e-6);
@@ -945,7 +977,7 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
     let bounds_stale = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &hw_stale,
-        3.0,
+        BoardSpeed::from_meters_per_second(3.0),
         FloatOutBoyMode::Normal,
     );
     assert!(bounds_stale.h_regen.abs() < 1.0e-6);
@@ -964,7 +996,7 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
     let bounds_recovered = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &state.trail_hardware_headroom_input(),
-        3.0,
+        BoardSpeed::from_meters_per_second(3.0),
         FloatOutBoyMode::Normal,
     );
     assert!(!state.trail_hardware_headroom_input().bms_hv_alert);
@@ -998,58 +1030,65 @@ fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32)
     state.trail_i_fb_filtered_a = -30.0;
     state.trail_observer_output = ObserverOutput {
         valid: true,
-        v_board_m_s: 4.0,
+        v_board: BoardSpeed::from_meters_per_second(4.0),
         held_dir: 1.0,
         s_v: 1.0,
         confidence: 1.0,
         ..ObserverOutput::default()
     };
 
+    let dt = VescSeconds::from_seconds(0.002);
     for _ in 0..150 {
         let _ = state.trail_brake.step(
             &state.trail_config,
             BrakeInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
                 s_v: 1.0,
                 held_dir: 1.0,
                 confidence: 1.0,
-                r_slow_m_s2: 0.0,
-                balance_pitch_deg: 4.0,
-                setpoint_brake_free_deg: 0.0,
-                i_fb_filtered_a: -30.0,
+                r_slow: Acceleration::ZERO,
+                balance_pitch: Angle::from_degrees(4.0),
+                setpoint_brake_free: Angle::ZERO,
+                i_fb_filtered: RideCurrent::from_amps(-30.0),
                 kp_eff_a_per_deg: 10.0,
             },
         );
         let _ = state.trail_turn.step(
             &state.trail_config,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 1.5],
-                roll_rad: 0.25,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 1.5]),
+                roll: Angle::from_radians(0.25),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
         );
     }
     for _ in 0..30 {
         let _ = state.trail_landing.step(crate::trail::LandingInput {
-            dt_s: 0.002,
+            dt,
             active: true,
-            sample: crate::trail::LandingSample::try_new(0.1, 9.8),
+            sample: crate::trail::LandingSample::try_new(
+                AccelerationG::from_g(0.1),
+                Acceleration::from_meters_per_second_squared(9.8),
+            ),
         });
     }
     let primed_land = state.trail_landing.step(crate::trail::LandingInput {
-        dt_s: 0.002,
+        dt,
         active: true,
-        sample: crate::trail::LandingSample::try_new(2.0, 24.0),
+        sample: crate::trail::LandingSample::try_new(
+            AccelerationG::from_g(2.0),
+            Acceleration::from_meters_per_second_squared(24.0),
+        ),
     });
     assert!(primed_land.m_land_r > 1.2);
     let pre_brake = state.trail_brake.current_theta_brake_deg();
@@ -3911,8 +3950,9 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
         st.trail_active_config = cfg;
         st.all_data_payloads.set_ride_state(running_state);
         st.trail_observer_output.valid = true;
-        st.trail_observer_output.v_board_m_s = 3.0;
-        st.trail_observer_output.a_meas_board_m_s2 = 0.3 * 9.806_65;
+        st.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
+        st.trail_observer_output.a_meas_board =
+            Acceleration::from_meters_per_second_squared(0.3 * 9.806_65);
     }
 
     let sample = make_accel_sample(-0.3);
@@ -4180,34 +4220,34 @@ fn drive_online_id_to_true_ka(
         let obs = obs_sim.step(
             cfg,
             ObserverInput {
-                dt_s,
+                dt: VescSeconds::from_seconds(dt_s),
                 eligible: true,
                 wheelslip: false,
-                v_vesc_m_s: v_m_s,
-                gyro_axle_rad_s: 0.0,
-                i_q_meas_a: i_q,
-                motor_torque_constant_nm_per_a: k_t,
+                v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v_m_s)),
+                gyro_axle: AngularVelocity::ZERO,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q)),
+                torque_constant: TorqueConstant::try_new(k_t).expect("valid torque constant"),
                 wheel_radius,
             },
         );
         state.trail_online_id_output = state.trail_online_id.step(
             cfg,
-            crate::trail::OnlineIdInput {
-                dt_s,
+            OnlineIdInput {
+                dt: VescSeconds::from_seconds(dt_s),
                 eligible: true,
                 observer_valid: obs.valid,
                 wheelslip: false,
-                v_board_m_s: obs.v_board_m_s,
-                a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                v_board: obs.v_board,
+                a_meas_board: obs.a_meas_board,
                 held_dir: obs.held_dir,
-                i_q_meas_a: i_q,
-                torque_constant_nm_per_a: k_t,
+                i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q)),
+                torque_constant: TorqueConstant::try_new(k_t).expect("valid torque constant"),
                 wheel_radius,
-                yaw_rate_rad_s: 0.0,
-                roll_deg: 0.0,
-                f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                yaw_rate: WorldYawRate::ZERO,
+                roll: Angle::ZERO,
+                f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                 slip_imu: Some(crate::trail::LongitudinalSlip::ZERO),
-                ..crate::trail::OnlineIdInput::default()
+                ..OnlineIdInput::default()
             },
         );
     }

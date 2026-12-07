@@ -585,8 +585,8 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     state.trail_active_config = cfg;
     state.trail_observer_output = crate::trail::ObserverOutput {
         valid: true,
-        v_board_m_s: 5.5,
-        a_load_m_s2: 1.75,
+        v_board: crate::trail::BoardSpeed::from_meters_per_second(5.5),
+        a_load: crate::trail::Acceleration::from_meters_per_second_squared(1.75),
         s_v: 0.96,
         ..crate::trail::ObserverOutput::default()
     };

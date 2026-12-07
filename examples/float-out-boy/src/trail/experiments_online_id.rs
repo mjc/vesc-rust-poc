@@ -5,8 +5,12 @@
 //! hill-immune [`DeltaKaCalibrator`] supplies a smoothly slewed [`PropulsionGain`] override to the
 //! longitudinal load observer and feedforward allocator without mutating EEPROM or motor limits.
 
-use crate::trail::experiments_imu::{GRAVITY_M_S2, LongitudinalSlip};
-use crate::trail::{PropulsionGain, TrailConfigV1, WheelRadius};
+use crate::trail::experiments_imu::LongitudinalSlip;
+use crate::trail::physics::{BoardSpeed, GRAVITY_M_S2, WorldYawRate};
+use crate::trail::{
+    Acceleration, Angle, DirectionalMotorCurrent, PropulsionGain, TorqueConstant, TrailConfigV1,
+    VescSeconds, WheelRadius,
+};
 
 const DELTA_KA_TAU_HP_S: f32 = 1.2;
 const DELTA_KA_FORGET_TAU_S: f32 = 120.0;
@@ -57,30 +61,30 @@ const SQRT_3: f32 = 1.732_050_8;
 /// Per-tick inputs supplied to [`TrailOnlineIdTracker::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct OnlineIdInput {
-    /// Measured tick period in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Measured tick period (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when the board is actively running upright and eligible for online ID.
     pub eligible: bool,
     /// True when longitudinal observer output is primed and valid.
     pub observer_valid: bool,
     /// True while wheelslip protection is active.
     pub wheelslip: bool,
-    /// Gyro-compensated longitudinal board speed (`m/s`).
-    pub v_board_m_s: f32,
-    /// Observer-filtered longitudinal acceleration (`m/s^2`).
-    pub a_meas_board_m_s2: f32,
+    /// Gyro-compensated longitudinal board speed.
+    pub v_board: BoardSpeed,
+    /// Observer-filtered longitudinal acceleration.
+    pub a_meas_board: Acceleration,
     /// Observer held direction indicator in `[-1.0, 1.0]`.
     pub held_dir: f32,
-    /// Directional motor torque current (`A`).
-    pub i_q_meas_a: f32,
-    /// Effective motor torque constant (`N*m/A`).
-    pub torque_constant_nm_per_a: f32,
+    /// Directional motor torque current.
+    pub i_q_meas: DirectionalMotorCurrent,
+    /// Validated effective motor torque constant (`N*m/A`).
+    pub torque_constant: TorqueConstant,
     /// Validated effective loaded wheel radius (`0.05..=0.50 m`).
     pub wheel_radius: WheelRadius,
-    /// World yaw angular rate (`rad/s`) used to gate straight-line RLS updates.
-    pub yaw_rate_rad_s: f32,
-    /// Board roll angle magnitude/value in degrees used to gate upright RLS updates.
-    pub roll_deg: f32,
+    /// World-vertical yaw angular rate used to gate straight-line RLS updates.
+    pub yaw_rate: WorldYawRate,
+    /// Board roll angle used to gate upright RLS updates.
+    pub roll: Angle,
     /// Input/battery bus voltage (`V`).
     pub v_bus_v: f32,
     /// Unfiltered battery current (`A`).
@@ -101,8 +105,8 @@ pub struct OnlineIdInput {
     pub foc_motor_flux_linkage_wb: f32,
     /// Configured nominal FOC stator resistance (`Ohm`) used as safe initial prior.
     pub foc_motor_r_ohm: f32,
-    /// Optional peak world vertical specific force across the interval (`m/s^2`) for bump rejection.
-    pub f_z_world_max_mps2: Option<f32>,
+    /// Optional peak world vertical specific force across the interval for bump rejection.
+    pub f_z_world_max: Option<Acceleration>,
     /// Validated kinematics-aided longitudinal slip discrepancy for loose-surface rejection.
     ///
     /// Must be `Some` (from a kinematics-aided IMU experiment tick) before [`DeltaKaCalibrator`]
@@ -217,11 +221,8 @@ impl DeltaKaCalibrator {
 
     fn sync_prior(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) -> Option<f32> {
         let valid_mass = config.mass_kg.is_finite() && config.mass_kg > 0.0;
-        let raw_prior = if input.torque_constant_nm_per_a.is_finite()
-            && input.torque_constant_nm_per_a > 0.0
-            && valid_mass
-        {
-            input.torque_constant_nm_per_a / (input.wheel_radius.as_meters() * config.mass_kg)
+        let raw_prior = if valid_mass {
+            input.torque_constant.as_nm_per_a() / (input.wheel_radius.as_meters() * config.mass_kg)
         } else {
             f32::NAN
         };
@@ -270,15 +271,17 @@ impl DeltaKaCalibrator {
         if !config.auto_calibrate_ka_enable || config.calibration_id != 0 {
             self.active_k_a = k_a_prior;
         }
+        let dt_s = input.dt.as_seconds();
+        let i_q_meas_a = input.i_q_meas.current().as_amps();
         let finite = crate::trail::all_finite(&[
-            input.dt_s,
-            input.v_board_m_s,
-            input.a_meas_board_m_s2,
-            input.i_q_meas_a,
-            input.yaw_rate_rad_s,
-            input.roll_deg,
+            dt_s,
+            input.v_board.as_meters_per_second(),
+            input.a_meas_board.as_meters_per_second_squared(),
+            i_q_meas_a,
+            input.yaw_rate.as_radians_per_second(),
+            input.roll.as_degrees(),
             config.observer_tau_s,
-        ]) && input.dt_s > 0.0
+        ]) && dt_s > 0.0
             && config.observer_tau_s > 0.0;
 
         if !finite || !input.eligible || !input.observer_valid || input.wheelslip {
@@ -286,46 +289,40 @@ impl DeltaKaCalibrator {
             return;
         }
 
+        let a_meas_raw = input.a_meas_board.as_meters_per_second_squared();
         let (d_iq, d_a) = match &mut self.ride_filters {
             DeltaRideFilters::Primed {
                 i_q_obs_filt_a,
                 i_q_slow_a,
                 a_meas_slow_m_s2,
             } => {
-                crate::trail::lpf_step(
-                    i_q_obs_filt_a,
-                    input.i_q_meas_a,
-                    input.dt_s,
-                    config.observer_tau_s,
-                );
-                crate::trail::lpf_step(i_q_slow_a, *i_q_obs_filt_a, input.dt_s, DELTA_KA_TAU_HP_S);
-                crate::trail::lpf_step(
-                    a_meas_slow_m_s2,
-                    input.a_meas_board_m_s2,
-                    input.dt_s,
-                    DELTA_KA_TAU_HP_S,
-                );
+                crate::trail::lpf_step(i_q_obs_filt_a, i_q_meas_a, dt_s, config.observer_tau_s);
+                crate::trail::lpf_step(i_q_slow_a, *i_q_obs_filt_a, dt_s, DELTA_KA_TAU_HP_S);
+                crate::trail::lpf_step(a_meas_slow_m_s2, a_meas_raw, dt_s, DELTA_KA_TAU_HP_S);
                 (
                     *i_q_obs_filt_a - *i_q_slow_a,
-                    input.a_meas_board_m_s2 - *a_meas_slow_m_s2,
+                    a_meas_raw - *a_meas_slow_m_s2,
                 )
             }
             DeltaRideFilters::Unprimed => {
                 self.ride_filters = DeltaRideFilters::Primed {
-                    i_q_obs_filt_a: input.i_q_meas_a,
-                    i_q_slow_a: input.i_q_meas_a,
-                    a_meas_slow_m_s2: input.a_meas_board_m_s2,
+                    i_q_obs_filt_a: i_q_meas_a,
+                    i_q_slow_a: i_q_meas_a,
+                    a_meas_slow_m_s2: a_meas_raw,
                 };
                 (0.0, 0.0)
             }
         };
 
-        let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
-            && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;
-        let moving = input.v_board_m_s.abs() >= config.min_speed_m_s.max(0.8);
-        let accel_ok = input.a_meas_board_m_s2.abs() <= RLS_MAX_ACCEL_M_S2;
-        let bump_ok = input.f_z_world_max_mps2.is_none_or(|fz| {
-            fz.is_finite() && (fz - GRAVITY_M_S2).abs() <= DELTA_KA_MAX_FZ_DEV_M_S2
+        let straight = input.yaw_rate.abs() <= STRAIGHT_MAX_YAW_RAD_S
+            && input.roll.abs().as_degrees() <= STRAIGHT_MAX_ROLL_DEG;
+        let moving = input.v_board.abs().as_meters_per_second() >= config.min_speed_m_s.max(0.8);
+        let accel_ok =
+            input.a_meas_board.abs().as_meters_per_second_squared() <= RLS_MAX_ACCEL_M_S2;
+        let bump_ok = input.f_z_world_max.is_none_or(|fz| {
+            fz.is_finite()
+                && (fz.as_meters_per_second_squared() - GRAVITY_M_S2).abs()
+                    <= DELTA_KA_MAX_FZ_DEV_M_S2
         });
         let slip_ok = input
             .slip_imu
@@ -340,7 +337,7 @@ impl DeltaKaCalibrator {
             && slip_ok
             && excited
         {
-            self.accumulate_delta_sample(k_a_prior, input.dt_s, d_iq, d_a);
+            self.accumulate_delta_sample(k_a_prior, dt_s, d_iq, d_a);
         }
 
         if config.auto_calibrate_ka_enable && config.calibration_id == 0 {
@@ -349,12 +346,8 @@ impl DeltaKaCalibrator {
             } else {
                 k_a_prior
             };
-            self.active_k_a = crate::trail::slew_towards_rate(
-                self.active_k_a,
-                target,
-                DELTA_KA_SLEW_PER_S,
-                input.dt_s,
-            );
+            self.active_k_a =
+                crate::trail::slew_towards_rate(self.active_k_a, target, DELTA_KA_SLEW_PER_S, dt_s);
         }
     }
 
@@ -551,11 +544,9 @@ impl TrailOnlineIdTracker {
 
     fn seed_from_config(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
         let valid_mass = config.mass_kg.is_finite() && config.mass_kg > 0.0;
-        let propulsion_k_0 = if input.torque_constant_nm_per_a.is_finite()
-            && input.torque_constant_nm_per_a > 0.0
-            && valid_mass
-        {
-            (input.torque_constant_nm_per_a / (input.wheel_radius.as_meters() * config.mass_kg))
+        let propulsion_k_0 = if valid_mass {
+            (input.torque_constant.as_nm_per_a()
+                / (input.wheel_radius.as_meters() * config.mass_kg))
                 .clamp(KA_MIN, KA_MAX)
         } else {
             0.1
@@ -590,7 +581,8 @@ impl TrailOnlineIdTracker {
     #[cfg_attr(target_arch = "arm", inline(never))]
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: OnlineIdInput) -> OnlineIdOutput {
-        if !input.dt_s.is_finite() || input.dt_s <= 0.0 {
+        let dt_s = input.dt.as_seconds();
+        if !dt_s.is_finite() || dt_s <= 0.0 {
             return self.current_output(config, 0.0);
         }
         if !self.has_flag(STATUS_CONFIG_INIT) {
@@ -659,13 +651,17 @@ impl TrailOnlineIdTracker {
     }
 
     fn update_rls(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
+        let dt_s = input.dt.as_seconds();
+        let v_mps = input.v_board.as_meters_per_second();
+        let a_mps2 = input.a_meas_board.as_meters_per_second_squared();
+        let i_q_meas_a = input.i_q_meas.current().as_amps();
         if !crate::trail::all_finite(&[
-            input.v_board_m_s,
-            input.a_meas_board_m_s2,
-            input.i_q_meas_a,
+            v_mps,
+            a_mps2,
+            i_q_meas_a,
             input.held_dir,
-            input.yaw_rate_rad_s,
-            input.roll_deg,
+            input.yaw_rate.as_radians_per_second(),
+            input.roll.as_degrees(),
         ]) {
             return;
         }
@@ -676,48 +672,48 @@ impl TrailOnlineIdTracker {
             return;
         }
 
-        // Match-filter regressors identically to `LongitudinalLoadObserver::a_meas_board_m_s2`.
+        // Match-filter regressors identically to `LongitudinalLoadObserver::a_meas_board`.
         crate::trail::lpf_step(
             &mut self.phi_filt[0],
-            input.i_q_meas_a,
-            input.dt_s,
+            i_q_meas_a,
+            dt_s,
             config.observer_tau_s,
         );
         crate::trail::lpf_step(
             &mut self.phi_filt[1],
             -input.held_dir,
-            input.dt_s,
+            dt_s,
             config.observer_tau_s,
         );
         crate::trail::lpf_step(
             &mut self.phi_filt[2],
-            -(input.v_board_m_s * input.v_board_m_s.abs()) * RLS_AERO_FEATURE_SCALE,
-            input.dt_s,
+            -(v_mps * v_mps.abs()) * RLS_AERO_FEATURE_SCALE,
+            dt_s,
             config.observer_tau_s,
         );
 
         let phi0 = self.phi_filt[0];
-        crate::trail::lpf_step(&mut self.i_q_slow_a, phi0, input.dt_s, 2.0);
+        crate::trail::lpf_step(&mut self.i_q_slow_a, phi0, dt_s, 2.0);
 
-        let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
-            && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;
-        let moving = input.v_board_m_s.abs() >= config.min_speed_m_s.max(0.5);
-        let accel_ok = input.a_meas_board_m_s2.abs() <= RLS_MAX_ACCEL_M_S2;
+        let straight = input.yaw_rate.abs() <= STRAIGHT_MAX_YAW_RAD_S
+            && input.roll.abs().as_degrees() <= STRAIGHT_MAX_ROLL_DEG;
+        let moving = v_mps.abs() >= config.min_speed_m_s.max(0.5);
+        let accel_ok = a_mps2.abs() <= RLS_MAX_ACCEL_M_S2;
         let active_current = phi0.abs() >= RLS_MIN_ACTIVE_IQ_A;
         let excited = (phi0 - self.i_q_slow_a).abs() >= RLS_MIN_EXCITATION_IQ_A
-            || input.a_meas_board_m_s2.abs() >= RLS_MIN_EXCITATION_ACCEL_M_S2;
+            || a_mps2.abs() >= RLS_MIN_EXCITATION_ACCEL_M_S2;
 
         if !straight || !moving || !accel_ok || !active_current || !excited {
             return;
         }
 
-        let lambda = vescpkg_rs::exp(-input.dt_s / RLS_FORGET_TAU_S);
+        let lambda = vescpkg_rs::exp(-dt_s / RLS_FORGET_TAU_S);
         if !lambda.is_finite() || lambda <= 0.1 {
             return;
         }
 
         let phi = self.phi_filt;
-        let y = input.a_meas_board_m_s2;
+        let y = a_mps2;
         let y_hat = dot3(&phi, &self.theta_scaled);
         let raw_err = y - y_hat;
         if !raw_err.is_finite() {
@@ -796,13 +792,14 @@ impl TrailOnlineIdTracker {
 
     fn record_rls_excitation(&mut self, phi0: f32, input: &OnlineIdInput) {
         self.rls_updates = self.rls_updates.saturating_add(1);
-        let v_sq = input.v_board_m_s * input.v_board_m_s;
+        let v_mps = input.v_board.as_meters_per_second();
+        let v_sq = v_mps * v_mps;
         track_span(&mut self.rls_iq_min, &mut self.rls_iq_max, phi0);
         track_span(&mut self.rls_vsq_min, &mut self.rls_vsq_max, v_sq);
         track_span(
             &mut self.rls_accel_min,
             &mut self.rls_accel_max,
-            input.a_meas_board_m_s2,
+            input.a_meas_board.as_meters_per_second_squared(),
         );
         let multi_axis_excited = (self.rls_iq_max - self.rls_iq_min) >= 4.0
             && (self.rls_vsq_max - self.rls_vsq_min) >= 2.0
@@ -820,9 +817,10 @@ impl TrailOnlineIdTracker {
             return;
         }
 
+        let dt_s = input.dt.as_seconds();
         if self.has_flag(STATUS_RPACK_PRIMED) {
-            let alpha_fast = crate::trail::lpf_alpha(input.dt_s, RPACK_TAU_FAST_S);
-            let alpha_base = crate::trail::lpf_alpha(input.dt_s, RPACK_TAU_BASE_S);
+            let alpha_fast = crate::trail::lpf_alpha(dt_s, RPACK_TAU_FAST_S);
+            let alpha_base = crate::trail::lpf_alpha(dt_s, RPACK_TAU_BASE_S);
             self.v_bus_fast_v += alpha_fast * (input.v_bus_v - self.v_bus_fast_v);
             self.v_bus_base_v += alpha_base * (input.v_bus_v - self.v_bus_base_v);
             self.i_batt_fast_a += alpha_fast * (input.i_batt_unfiltered_a - self.i_batt_fast_a);
@@ -834,13 +832,7 @@ impl TrailOnlineIdTracker {
                 let r_raw = -dv_bus / di_batt;
                 if r_raw.is_finite() && r_raw > 0.0 {
                     let r_inst = r_raw.clamp(0.01, 2.0);
-                    self.update_flagged_estimate(
-                        true,
-                        STATUS_RPACK_VALID,
-                        r_inst,
-                        input.dt_s,
-                        0.15,
-                    );
+                    self.update_flagged_estimate(true, STATUS_RPACK_VALID, r_inst, dt_s, 0.15);
                 }
             }
         } else {
@@ -875,9 +867,10 @@ impl TrailOnlineIdTracker {
             0.0
         };
 
+        let dt_s = input.dt.as_seconds();
         let steady_current = self
             .prev_foc_i_q_a
-            .is_some_and(|prev| ((i_q - prev) / input.dt_s).abs() <= RS_MAX_DIQ_DT_A_S);
+            .is_some_and(|prev| ((i_q - prev) / dt_s).abs() <= RS_MAX_DIQ_DT_A_S);
         self.prev_foc_i_q_a = Some(i_q);
 
         let omega_e = input.erpm * (core::f32::consts::TAU / 60.0);
@@ -897,7 +890,7 @@ impl TrailOnlineIdTracker {
         let back_emf_v = omega_e * (input.foc_motor_flux_linkage_wb + input.foc_motor_l_h * i_d);
         let r_s_inst = ((v_q - back_emf_v) / i_q).clamp(0.002, 0.5);
         if r_s_inst.is_finite() {
-            self.update_flagged_estimate(false, STATUS_RS_VALID, r_s_inst, input.dt_s, 0.25);
+            self.update_flagged_estimate(false, STATUS_RS_VALID, r_s_inst, dt_s, 0.25);
         }
         duty_pred
     }
@@ -955,7 +948,28 @@ fn track_span(min_slot: &mut f32, max_slot: &mut f32, value: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trail::{LongitudinalLoadObserver, ObserverInput};
+    use crate::trail::{
+        AngularVelocity, Current, LongitudinalLoadObserver, ObserverInput, Speed, VehicleSpeed,
+    };
+
+    fn make_observer_test_input(
+        dt_s: f32,
+        v_m_s: f32,
+        i_q_meas_a: f32,
+        k_t: f32,
+        wheel_radius: WheelRadius,
+    ) -> ObserverInput {
+        ObserverInput {
+            dt: VescSeconds::from_seconds(dt_s),
+            eligible: true,
+            wheelslip: false,
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v_m_s)),
+            gyro_axle: AngularVelocity::ZERO,
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_meas_a)),
+            torque_constant: TorqueConstant::try_new(k_t).expect("valid torque constant"),
+            wheel_radius,
+        }
+    }
 
     fn run_online_id_plant_sweep(
         propulsion_gain: f32,
@@ -987,16 +1001,7 @@ mod tests {
             v_m_s = (v_m_s + a_true * dt_s).clamp(0.6, 9.0);
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v_m_s,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q_cmd,
-                    motor_torque_constant_nm_per_a: 0.4,
-                    wheel_radius: WheelRadius::DEFAULT,
-                },
+                make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
             );
             let i_batt = if (step / 175) % 2 == 1 { 24.0 } else { 0.0 };
             let erpm = if step < 400 { 200.0 } else { v_m_s * 1_200.0 };
@@ -1004,18 +1009,18 @@ mod tests {
             out = tracker.step(
                 &cfg,
                 OnlineIdInput {
-                    dt_s,
+                    dt: VescSeconds::from_seconds(dt_s),
                     eligible: true,
                     observer_valid: obs.valid,
                     wheelslip: false,
-                    v_board_m_s: obs.v_board_m_s,
-                    a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                    v_board: obs.v_board,
+                    a_meas_board: obs.a_meas_board,
                     held_dir: obs.held_dir,
-                    i_q_meas_a: i_q_cmd,
-                    torque_constant_nm_per_a: 0.4,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_cmd)),
+                    torque_constant: TorqueConstant::try_new(0.4).expect("valid torque constant"),
                     wheel_radius: WheelRadius::DEFAULT,
-                    yaw_rate_rad_s: 0.0,
-                    roll_deg: 0.0,
+                    yaw_rate: WorldYawRate::ZERO,
+                    roll: Angle::ZERO,
                     v_bus_v: v_ocv - pack_res * i_batt,
                     i_batt_unfiltered_a: i_batt,
                     foc_i_d_a: Some(0.0),
@@ -1026,7 +1031,7 @@ mod tests {
                     foc_motor_l_h: 0.000_05,
                     foc_motor_flux_linkage_wb: psi_f,
                     foc_motor_r_ohm: 0.04,
-                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
             );
@@ -1057,32 +1062,23 @@ mod tests {
         for _ in 0..100 {
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s: 0.002,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: 4.0,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: 15.0,
-                    motor_torque_constant_nm_per_a: 0.4,
-                    wheel_radius: WheelRadius::DEFAULT,
-                },
+                make_observer_test_input(0.002, 4.0, 15.0, 0.4, WheelRadius::DEFAULT),
             );
             let out = tracker.step(
                 &cfg,
                 OnlineIdInput {
-                    dt_s: 0.002,
+                    dt: VescSeconds::from_seconds(0.002),
                     eligible: true,
                     observer_valid: obs.valid,
                     wheelslip: false,
-                    v_board_m_s: obs.v_board_m_s,
-                    a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                    v_board: obs.v_board,
+                    a_meas_board: obs.a_meas_board,
                     held_dir: obs.held_dir,
-                    i_q_meas_a: 15.0,
-                    torque_constant_nm_per_a: 0.4,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(15.0)),
+                    torque_constant: TorqueConstant::try_new(0.4).expect("valid torque constant"),
                     wheel_radius: WheelRadius::DEFAULT,
-                    yaw_rate_rad_s: 0.8,
-                    roll_deg: 18.0,
+                    yaw_rate: WorldYawRate::from_radians_per_second(0.8),
+                    roll: Angle::from_degrees(18.0),
                     v_bus_v: 72.0,
                     i_batt_unfiltered_a: 5.0,
                     foc_i_d_a: None,
@@ -1093,7 +1089,7 @@ mod tests {
                     foc_motor_l_h: 0.0,
                     foc_motor_flux_linkage_wb: 0.01,
                     foc_motor_r_ohm: 0.04,
-                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
             );
@@ -1125,16 +1121,7 @@ mod tests {
         for step in 0..200 {
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s: 0.002,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: 4.0,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: 15.0,
-                    motor_torque_constant_nm_per_a: 0.4,
-                    wheel_radius: WheelRadius::DEFAULT,
-                },
+                make_observer_test_input(0.002, 4.0, 15.0, 0.4, WheelRadius::DEFAULT),
             );
             // Positive dv_bus under positive di_batt yields negative -dv_bus/di_batt and must be rejected.
             let i_batt = if step >= 80 { 24.0 } else { 0.0 };
@@ -1142,18 +1129,18 @@ mod tests {
             let out = tracker.step(
                 &cfg,
                 OnlineIdInput {
-                    dt_s: 0.002,
+                    dt: VescSeconds::from_seconds(0.002),
                     eligible: true,
                     observer_valid: obs.valid,
                     wheelslip: false,
-                    v_board_m_s: obs.v_board_m_s,
-                    a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                    v_board: obs.v_board,
+                    a_meas_board: obs.a_meas_board,
                     held_dir: obs.held_dir,
-                    i_q_meas_a: 15.0,
-                    torque_constant_nm_per_a: 0.4,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(15.0)),
+                    torque_constant: TorqueConstant::try_new(0.4).expect("valid torque constant"),
                     wheel_radius: WheelRadius::DEFAULT,
-                    yaw_rate_rad_s: 0.0,
-                    roll_deg: 0.0,
+                    yaw_rate: WorldYawRate::ZERO,
+                    roll: Angle::ZERO,
                     v_bus_v: v_bus,
                     i_batt_unfiltered_a: i_batt,
                     foc_i_d_a: None,
@@ -1164,7 +1151,7 @@ mod tests {
                     foc_motor_l_h: 0.0,
                     foc_motor_flux_linkage_wb: 0.01,
                     foc_motor_r_ohm: 0.04,
-                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
             );
@@ -1176,35 +1163,35 @@ mod tests {
     fn make_online_id_test_input(
         dt_s: f32,
         observer_valid: bool,
-        (v_board_m_s, a_meas_board_m_s2, held_dir): (f32, f32, f32),
+        (v_board, a_meas_board, held_dir): (BoardSpeed, Acceleration, f32),
         i_q_meas_a: f32,
         yaw_rate_rad_s: f32,
         roll_deg: f32,
     ) -> OnlineIdInput {
         OnlineIdInput {
-            dt_s,
+            dt: VescSeconds::from_seconds(dt_s),
             eligible: true,
             observer_valid,
             wheelslip: false,
-            v_board_m_s,
-            a_meas_board_m_s2,
+            v_board,
+            a_meas_board,
             held_dir,
-            i_q_meas_a,
-            torque_constant_nm_per_a: 0.4,
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_meas_a)),
+            torque_constant: TorqueConstant::try_new(0.4).expect("valid torque constant"),
             wheel_radius: WheelRadius::DEFAULT,
-            yaw_rate_rad_s,
-            roll_deg,
+            yaw_rate: WorldYawRate::from_radians_per_second(yaw_rate_rad_s),
+            roll: Angle::from_degrees(roll_deg),
             v_bus_v: 72.0,
             i_batt_unfiltered_a: 0.0,
             foc_i_d_a: None,
             foc_i_q_a: None,
             foc_v_d_v: None,
             foc_v_q_v: None,
-            erpm: v_board_m_s * 1_200.0,
+            erpm: v_board.as_meters_per_second() * 1_200.0,
             foc_motor_l_h: 0.000_05,
             foc_motor_flux_linkage_wb: 0.012,
             foc_motor_r_ohm: 0.04,
-            f_z_world_max_mps2: Some(GRAVITY_M_S2),
+            f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
             slip_imu: Some(LongitudinalSlip::ZERO),
         }
     }
@@ -1229,23 +1216,14 @@ mod tests {
             v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v_m_s,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q_cmd,
-                    motor_torque_constant_nm_per_a: 0.4,
-                    wheel_radius: WheelRadius::DEFAULT,
-                },
+                make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
             );
             out = tracker.step(
                 &cfg,
                 make_online_id_test_input(
                     dt_s,
                     obs.valid,
-                    (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                    (obs.v_board, obs.a_meas_board, obs.held_dir),
                     i_q_cmd,
                     0.0,
                     0.0,
@@ -1277,30 +1255,23 @@ mod tests {
                 v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
                 let obs = observer.step(
                     &cfg,
-                    ObserverInput {
-                        dt_s,
-                        eligible: true,
-                        wheelslip: false,
-                        v_vesc_m_s: v_m_s,
-                        gyro_axle_rad_s: 0.0,
-                        i_q_meas_a: i_q_cmd,
-                        motor_torque_constant_nm_per_a: 0.4,
-                        wheel_radius: WheelRadius::DEFAULT,
-                    },
+                    make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
                 );
                 // Inject a +0.22 m/s^2 residual offset on the +2.9 -> -0.4 lift-off window
                 // matching the Run 4 hardware lag symptom.
                 let a_meas = if cycle % 2 == 1 && step >= 150 && step < lift_steps + 100 {
-                    obs.a_meas_board_m_s2.max(0.22)
+                    Acceleration::from_meters_per_second_squared(
+                        obs.a_meas_board.as_meters_per_second_squared().max(0.22),
+                    )
                 } else {
-                    obs.a_meas_board_m_s2
+                    obs.a_meas_board
                 };
                 out = tracker.step(
                     &cfg,
                     make_online_id_test_input(
                         dt_s,
                         obs.valid,
-                        (obs.v_board_m_s, a_meas, obs.held_dir),
+                        (obs.v_board, a_meas, obs.held_dir),
                         i_q_cmd,
                         0.0,
                         0.0,
@@ -1334,23 +1305,14 @@ mod tests {
             v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v_m_s,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q_cmd,
-                    motor_torque_constant_nm_per_a: 0.4,
-                    wheel_radius: WheelRadius::DEFAULT,
-                },
+                make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
             );
             out = tracker.step(
                 &cfg,
                 make_online_id_test_input(
                     dt_s,
                     obs.valid,
-                    (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                    (obs.v_board, obs.a_meas_board, obs.held_dir),
                     i_q_cmd,
                     0.0,
                     0.0,
@@ -1361,33 +1323,49 @@ mod tests {
         let baseline_arr = out.rls_a_rr_est;
         assert!((baseline_ka - true_k_a).abs() < 0.005);
 
+        let v4 = BoardSpeed::from_meters_per_second(4.0);
         // Hard pendulum brake jerk: |a_meas| = 4.5 m/s^2, i_q = -50 A must be completely gated out.
+        let brake_in = make_online_id_test_input(
+            dt_s,
+            true,
+            (v4, Acceleration::from_meters_per_second_squared(-4.5), 1.0),
+            -50.0,
+            0.0,
+            0.0,
+        );
         for _ in 0..250 {
-            let brake_out = tracker.step(
-                &cfg,
-                make_online_id_test_input(dt_s, true, (4.0, -4.5, 1.0), -50.0, 0.0, 0.0),
-            );
+            let brake_out = tracker.step(&cfg, brake_in);
             assert_f32_eq!(brake_out.rls_k_a_est, baseline_ka);
             assert_f32_eq!(brake_out.rls_a_rr_est, baseline_arr);
         }
 
         // Carving circle with aided roll = 8.3 deg (even at low yaw rate) must be gated out.
+        let carve_in = make_online_id_test_input(
+            dt_s,
+            true,
+            (v4, Acceleration::from_meters_per_second_squared(0.25), 1.0),
+            18.0,
+            0.15,
+            8.3,
+        );
         for _ in 0..500 {
-            let carve_out = tracker.step(
-                &cfg,
-                make_online_id_test_input(dt_s, true, (4.0, 0.25, 1.0), 18.0, 0.15, 8.3),
-            );
+            let carve_out = tracker.step(&cfg, carve_in);
             assert_f32_eq!(carve_out.rls_k_a_est, baseline_ka);
             assert_f32_eq!(carve_out.rls_a_rr_est, baseline_arr);
         }
 
         // 0.5 s mat/bump disturbance within accel gate must not yank `k_a` wildly.
+        let bump_in = make_online_id_test_input(
+            dt_s,
+            true,
+            (v4, Acceleration::from_meters_per_second_squared(1.8), 1.0),
+            10.0,
+            0.0,
+            0.0,
+        );
         let mut bump_out = out;
         for _ in 0..250 {
-            bump_out = tracker.step(
-                &cfg,
-                make_online_id_test_input(dt_s, true, (4.0, 1.8, 1.0), 10.0, 0.0, 0.0),
-            );
+            bump_out = tracker.step(&cfg, bump_in);
         }
         assert!(
             (bump_out.rls_k_a_est - baseline_ka).abs() < 0.005,
@@ -1411,23 +1389,14 @@ mod tests {
                 v_m_s = (v_m_s + a_true * dt_s).clamp(0.6, 9.0);
                 let obs = observer.step(
                     &cfg,
-                    ObserverInput {
-                        dt_s,
-                        eligible: true,
-                        wheelslip: false,
-                        v_vesc_m_s: v_m_s,
-                        gyro_axle_rad_s: 0.0,
-                        i_q_meas_a: i_q_cmd,
-                        motor_torque_constant_nm_per_a: 0.4,
-                        wheel_radius: WheelRadius::DEFAULT,
-                    },
+                    make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
                 );
                 out = tracker.step(
                     &cfg,
                     make_online_id_test_input(
                         dt_s,
                         obs.valid,
-                        (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                        (obs.v_board, obs.a_meas_board, obs.held_dir),
                         i_q_cmd,
                         0.0,
                         0.0,
@@ -1517,34 +1486,26 @@ mod tests {
                     let override_ka = tracker.active_propulsion_gain(&cfg);
                     let obs = observer.step_with_propulsion_gain(
                         &cfg,
-                        ObserverInput {
-                            dt_s,
-                            eligible: true,
-                            wheelslip: false,
-                            v_vesc_m_s: v_m_s,
-                            gyro_axle_rad_s: 0.0,
-                            i_q_meas_a: i_q_cmd,
-                            motor_torque_constant_nm_per_a: k_t,
-                            wheel_radius,
-                        },
+                        make_observer_test_input(dt_s, v_m_s, i_q_cmd, k_t, wheel_radius),
                         override_ka,
                     );
                     out = tracker.step(
                         &cfg,
                         OnlineIdInput {
-                            dt_s,
+                            dt: VescSeconds::from_seconds(dt_s),
                             eligible: true,
                             observer_valid: obs.valid,
                             wheelslip: false,
-                            v_board_m_s: obs.v_board_m_s,
-                            a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                            v_board: obs.v_board,
+                            a_meas_board: obs.a_meas_board,
                             held_dir: obs.held_dir,
-                            i_q_meas_a: i_q_cmd,
-                            torque_constant_nm_per_a: k_t,
+                            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_cmd)),
+                            torque_constant: TorqueConstant::try_new(k_t)
+                                .expect("valid torque constant"),
                             wheel_radius,
-                            yaw_rate_rad_s: 0.0,
-                            roll_deg: 0.0,
-                            f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                            yaw_rate: WorldYawRate::ZERO,
+                            roll: Angle::ZERO,
+                            f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                             slip_imu: Some(LongitudinalSlip::ZERO),
                             ..OnlineIdInput::default()
                         },
@@ -1588,33 +1549,24 @@ mod tests {
             v_m_s = (v_m_s + (true_k_a * i_q_cmd - 0.18) * dt_s).clamp(1.0, 8.0);
             let obs = observer.step(
                 &cfg,
-                ObserverInput {
-                    dt_s,
-                    eligible: true,
-                    wheelslip: false,
-                    v_vesc_m_s: v_m_s,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q_cmd,
-                    motor_torque_constant_nm_per_a: k_t,
-                    wheel_radius,
-                },
+                make_observer_test_input(dt_s, v_m_s, i_q_cmd, k_t, wheel_radius),
             );
             last_out = tracker.step(
                 &cfg,
                 OnlineIdInput {
-                    dt_s,
+                    dt: VescSeconds::from_seconds(dt_s),
                     eligible: true,
                     observer_valid: obs.valid,
                     wheelslip: false,
-                    v_board_m_s: obs.v_board_m_s,
-                    a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                    v_board: obs.v_board,
+                    a_meas_board: obs.a_meas_board,
                     held_dir: obs.held_dir,
-                    i_q_meas_a: i_q_cmd,
-                    torque_constant_nm_per_a: k_t,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_cmd)),
+                    torque_constant: TorqueConstant::try_new(k_t).expect("valid torque constant"),
                     wheel_radius,
-                    yaw_rate_rad_s: 0.0,
-                    roll_deg: 0.0,
-                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    yaw_rate: WorldYawRate::ZERO,
+                    roll: Angle::ZERO,
+                    f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: None,
                     ..OnlineIdInput::default()
                 },
@@ -1657,33 +1609,25 @@ mod tests {
                 v = (v + (raw_k_a * i_q - 0.18) * dt_s).clamp(1.0, 8.0);
                 let obs = ooc_obs.step(
                     &ooc_cfg,
-                    ObserverInput {
-                        dt_s,
-                        eligible: true,
-                        wheelslip: false,
-                        v_vesc_m_s: v,
-                        gyro_axle_rad_s: 0.0,
-                        i_q_meas_a: i_q,
-                        motor_torque_constant_nm_per_a: bad_k_t,
-                        wheel_radius,
-                    },
+                    make_observer_test_input(dt_s, v, i_q, bad_k_t, wheel_radius),
                 );
                 ooc_out = ooc_tracker.step(
                     &ooc_cfg,
                     OnlineIdInput {
-                        dt_s,
+                        dt: VescSeconds::from_seconds(dt_s),
                         eligible: true,
                         observer_valid: obs.valid,
                         wheelslip: false,
-                        v_board_m_s: obs.v_board_m_s,
-                        a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                        v_board: obs.v_board,
+                        a_meas_board: obs.a_meas_board,
                         held_dir: obs.held_dir,
-                        i_q_meas_a: i_q,
-                        torque_constant_nm_per_a: bad_k_t,
+                        i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q)),
+                        torque_constant: TorqueConstant::try_new(bad_k_t)
+                            .expect("valid torque constant"),
                         wheel_radius,
-                        yaw_rate_rad_s: 0.0,
-                        roll_deg: 0.0,
-                        f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                        yaw_rate: WorldYawRate::ZERO,
+                        roll: Angle::ZERO,
+                        f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                         slip_imu: Some(LongitudinalSlip::ZERO),
                         ..OnlineIdInput::default()
                     },

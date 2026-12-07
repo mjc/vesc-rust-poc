@@ -4,7 +4,8 @@
 //! `f_z_world` without requiring extra VESC firmware ABI slots. Any touchdown damping boost
 //! decays smoothly back to unity over ~200 ms and resets cleanly on mode or fault gates.
 
-use crate::trail::experiments_imu::{GRAVITY_M_S2, LatchedLandingInterval};
+use crate::trail::experiments_imu::LatchedLandingInterval;
+use crate::trail::{Acceleration, AccelerationG, VescSeconds};
 
 /// Minimum `||f_b||` threshold in `g` below which the board is considered unloaded/airborne.
 pub const DEFAULT_AIR_ACCEL_NORM_THRESH_G: f32 = 0.35;
@@ -43,19 +44,22 @@ pub enum LandingPhase {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandingSample {
     /// Interval minimum body-frame specific force norm `||f_b||` in `g`.
-    accel_norm_min_g: f32,
+    accel_norm_min: AccelerationG,
     /// Interval maximum world vertical specific force `f_z_world` in `m/s^2`.
-    f_z_world_max_mps2: f32,
+    f_z_world_max: Acceleration,
 }
 
 impl LandingSample {
     /// Construct a validated finite landing IMU sample.
     #[must_use]
-    pub const fn try_new(accel_norm_min_g: f32, f_z_world_max_mps2: f32) -> Option<Self> {
-        if accel_norm_min_g.is_finite() && f_z_world_max_mps2.is_finite() {
+    pub const fn try_new(
+        accel_norm_min: AccelerationG,
+        f_z_world_max: Acceleration,
+    ) -> Option<Self> {
+        if accel_norm_min.is_finite() && f_z_world_max.is_finite() {
             Some(Self {
-                accel_norm_min_g,
-                f_z_world_max_mps2,
+                accel_norm_min,
+                f_z_world_max,
             })
         } else {
             None
@@ -64,34 +68,26 @@ impl LandingSample {
 
     /// Return the interval minimum body-frame specific force norm in `g`.
     #[must_use]
-    pub const fn accel_norm_min_g(self) -> f32 {
-        self.accel_norm_min_g
+    pub const fn accel_norm_min(self) -> AccelerationG {
+        self.accel_norm_min
     }
 
     /// Return the interval maximum world vertical specific force in `m/s^2`.
     #[must_use]
-    pub const fn f_z_world_max_mps2(self) -> f32 {
-        self.f_z_world_max_mps2
+    pub const fn f_z_world_max(self) -> Acceleration {
+        self.f_z_world_max
     }
 }
 
 /// Per-tick inputs supplied to [`TrailLandingDetector::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandingInput {
-    /// Control tick step duration in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Control tick step duration (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailFeel`, `gains_enable`, upright `Normal` mode, and protection gates allow boost.
     pub active: bool,
     /// Validated IMU acceleration sample when finite on this cycle, or `None` when IMU is invalid.
     pub sample: Option<LandingSample>,
-}
-
-fn impact_excess_g(f_z_world_mps2: f32) -> f32 {
-    if f_z_world_mps2.is_finite() {
-        (f_z_world_mps2 - GRAVITY_M_S2) / GRAVITY_M_S2
-    } else {
-        0.0
-    }
 }
 
 /// Touchdown damping state snapshot emitted by [`TrailLandingDetector::step`].
@@ -204,7 +200,8 @@ impl TrailLandingDetector {
             self.reset();
             return LandingOutput::default();
         }
-        let finite_dt = (input.dt_s.is_finite() && input.dt_s > 0.0).then_some(input.dt_s);
+        let dt_s = input.dt.as_seconds();
+        let finite_dt = (dt_s.is_finite() && dt_s > 0.0).then_some(dt_s);
         let valid_dt = finite_dt.map(|dt| dt.clamp(1.0e-4, 0.2));
         let (Some(dt), Some(sample)) = (valid_dt, input.sample) else {
             return self.handle_invalid_sample(finite_dt);
@@ -260,7 +257,7 @@ fn step_non_airborne(
     if let Some(latched) = interval {
         return step_armed_or_grounded(air_dwell_s, next_boost, latched, is_grounded);
     }
-    if sample.accel_norm_min_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
+    if sample.accel_norm_min.as_g() < DEFAULT_AIR_ACCEL_NORM_THRESH_G {
         let next_dwell = air_dwell_s + dt;
         if next_dwell >= DEFAULT_AIR_DWELL_S {
             LandingState::in_air()
@@ -294,13 +291,13 @@ fn step_in_air(
     interval: Option<LatchedLandingInterval>,
     dt: f32,
 ) -> LandingState {
-    if impact_excess_g(sample.f_z_world_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+    if sample.f_z_world_max.excess_over_gravity_g() > DEFAULT_LANDING_EXCESS_G {
         let trailing_dwell = interval.map_or(0.0, |latched| latched.trailing_low_g_s);
         LandingState::TouchdownBoost {
             boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
             air_dwell_s: trailing_dwell,
         }
-    } else if sample.accel_norm_min_g >= SOFT_GROUND_RECOVER_THRESH_G {
+    } else if sample.accel_norm_min.as_g() >= SOFT_GROUND_RECOVER_THRESH_G {
         if dt > SOFT_GROUND_RECOVER_MAX_CONTIGUOUS_DT_S {
             // Unsampled loop gap / overrun: re-arm dwell from 0 instead of crediting the gap.
             return LandingState::InAir {
@@ -338,7 +335,7 @@ fn step_armed_or_grounded(
     let armed_inside_interval = latched.max_contiguous_low_g_s >= DEFAULT_AIR_DWELL_S;
 
     if armed_from_leading && latched.had_non_low_g {
-        if impact_excess_g(latched.post_leading_f_z_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+        if latched.post_leading_f_z_max.excess_over_gravity_g() > DEFAULT_LANDING_EXCESS_G {
             return LandingState::TouchdownBoost {
                 boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
                 air_dwell_s: latched.trailing_low_g_s,
@@ -348,7 +345,7 @@ fn step_armed_or_grounded(
     }
 
     if armed_inside_interval {
-        if impact_excess_g(latched.post_self_arm_f_z_max_mps2) > DEFAULT_LANDING_EXCESS_G {
+        if latched.post_self_arm_f_z_max.excess_over_gravity_g() > DEFAULT_LANDING_EXCESS_G {
             return LandingState::TouchdownBoost {
                 boost_excess: DEFAULT_LANDING_BOOST_DELTA_R,
                 air_dwell_s: latched.trailing_low_g_s,
@@ -410,8 +407,13 @@ pub fn compose_rate_multiplier(m_sched_r: f32, m_land_r: f32) -> f32 {
 mod tests {
     use super::*;
 
+    use crate::trail::physics::GRAVITY_M_S2;
+
     fn sample(accel_norm_min_g: f32, f_z_world_max_mps2: f32) -> Option<LandingSample> {
-        LandingSample::try_new(accel_norm_min_g, f_z_world_max_mps2)
+        LandingSample::try_new(
+            AccelerationG::from_g(accel_norm_min_g),
+            Acceleration::from_meters_per_second_squared(f_z_world_max_mps2),
+        )
     }
 
     #[test]
@@ -419,12 +421,12 @@ mod tests {
         let mut detector = TrailLandingDetector::new();
         for _ in 0..15 {
             let out = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(0.2, GRAVITY_M_S2),
             });
             assert_eq!(out.phase, LandingPhase::Grounded);
-            assert!((out.m_land_r - 1.0).abs() < 1e-6);
+            assert_f32_eq!(out.m_land_r, 1.0);
         }
     }
 
@@ -433,17 +435,17 @@ mod tests {
         let mut detector = TrailLandingDetector::new();
         for _ in 0..25 {
             let out = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(0.15, 1.5),
             });
-            assert!((out.m_land_r - 1.0).abs() < 1e-6);
+            assert_f32_eq!(out.m_land_r, 1.0);
         }
         assert_eq!(detector.current_output().phase, LandingPhase::InAir);
 
         // Landing excess > 0.8g (total > 1.8g).
         let impact = detector.step(LandingInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: true,
             sample: sample(1.4, 2.1 * GRAVITY_M_S2),
         });
@@ -454,7 +456,7 @@ mod tests {
         let mut prev = impact.m_land_r;
         for _ in 0..125 {
             let out = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(1.0, GRAVITY_M_S2),
             });
@@ -470,7 +472,7 @@ mod tests {
         let mut detector = TrailLandingDetector::new();
         for _ in 0..25 {
             let _ = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(0.2, 2.0),
             });
@@ -479,7 +481,7 @@ mod tests {
 
         for _ in 0..85 {
             let _ = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(1.0, 1.1 * GRAVITY_M_S2),
             });
@@ -489,33 +491,36 @@ mod tests {
         // Trigger impact, then gate off cleanly on inactive/fault/IMU loss.
         for _ in 0..25 {
             let _ = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(0.1, 1.0),
             });
         }
         let boosted = detector.step(LandingInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: true,
             sample: sample(1.5, 2.2 * GRAVITY_M_S2),
         });
         assert!(boosted.m_land_r > 1.3);
 
         let gated = detector.step(LandingInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: false,
             sample: sample(1.0, GRAVITY_M_S2),
         });
         assert_eq!(gated.phase, LandingPhase::Grounded);
-        assert!((gated.m_land_r - 1.0).abs() < 1e-6);
+        assert_f32_eq!(gated.m_land_r, 1.0);
     }
 
     #[test]
     fn combined_rate_multiplier_composes_and_respects_ceiling() {
-        assert!((compose_rate_multiplier(1.0, 1.0) - 1.0).abs() < 1e-6);
+        assert_f32_eq!(compose_rate_multiplier(1.0, 1.0), 1.0);
         assert!((compose_rate_multiplier(1.1, 1.2) - 1.32).abs() < 1e-5);
-        assert!((compose_rate_multiplier(1.25, 1.35) - MAX_COMBINED_RATE_MULTIPLIER).abs() < 1e-6);
-        assert!((compose_rate_multiplier(f32::NAN, 1.2) - 1.2).abs() < 1e-6);
+        assert_f32_eq!(
+            compose_rate_multiplier(1.25, 1.35),
+            MAX_COMBINED_RATE_MULTIPLIER
+        );
+        assert_f32_eq!(compose_rate_multiplier(f32::NAN, 1.2), 1.2);
     }
 
     #[test]
@@ -555,9 +560,9 @@ mod tests {
         let interval = latch.peek_landing_interval().expect("interval");
         let out = detector.step_with_interval(
             LandingInput {
-                dt_s: 0.050,
+                dt: VescSeconds::from_seconds(0.050),
                 active: true,
-                sample: sample(interval.accel_norm_min_g, interval.f_z_world_max_mps2),
+                sample: LandingSample::try_new(interval.accel_norm_min, interval.f_z_world_max),
             },
             Some(interval),
         );
@@ -573,11 +578,11 @@ mod tests {
         let interval_pre_impact = latch.peek_landing_interval().expect("interval");
         let out_pre = detector.step_with_interval(
             LandingInput {
-                dt_s: 0.052,
+                dt: VescSeconds::from_seconds(0.052),
                 active: true,
-                sample: sample(
-                    interval_pre_impact.accel_norm_min_g,
-                    interval_pre_impact.f_z_world_max_mps2,
+                sample: LandingSample::try_new(
+                    interval_pre_impact.accel_norm_min,
+                    interval_pre_impact.f_z_world_max,
                 ),
             },
             Some(interval_pre_impact),
@@ -594,11 +599,11 @@ mod tests {
         let interval_same = latch.peek_landing_interval().expect("interval");
         let out_same = detector.step_with_interval(
             LandingInput {
-                dt_s: 0.044,
+                dt: VescSeconds::from_seconds(0.044),
                 active: true,
-                sample: sample(
-                    interval_same.accel_norm_min_g,
-                    interval_same.f_z_world_max_mps2,
+                sample: LandingSample::try_new(
+                    interval_same.accel_norm_min,
+                    interval_same.f_z_world_max,
                 ),
             },
             Some(interval_same),
@@ -607,48 +612,60 @@ mod tests {
         assert!(out_same.m_land_r > 1.3);
     }
 
-    #[test]
-    fn invalid_imu_sample_holds_in_air_briefly_then_releases_while_inactive_resets_immediately() {
-        let mut detector = TrailLandingDetector::new();
+    fn arm_in_air(det: &mut TrailLandingDetector) {
         let mut out = LandingOutput::default();
         for _ in 0..25 {
-            out = detector.step(LandingInput {
-                dt_s: 0.002,
+            out = det.step(LandingInput {
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(0.15, 0.0),
             });
         }
         assert_eq!(out.phase, LandingPhase::InAir);
+    }
 
-        assert!(LandingSample::try_new(f32::NAN, 0.0).is_none());
-        assert!(LandingSample::try_new(1.0, f32::INFINITY).is_none());
+    #[test]
+    fn invalid_imu_sample_holds_in_air_briefly_then_releases_while_inactive_resets_immediately() {
+        let mut detector = TrailLandingDetector::new();
+        arm_in_air(&mut detector);
+
+        assert!(
+            LandingSample::try_new(AccelerationG::from_g(f32::NAN), Acceleration::ZERO).is_none()
+        );
+        assert!(
+            LandingSample::try_new(
+                AccelerationG::ONE,
+                Acceleration::from_meters_per_second_squared(f32::INFINITY),
+            )
+            .is_none()
+        );
 
         // Brief invalid IMU samples preserve InAir across transient glitches.
         for bad in [
             LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: None,
             },
             LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
-                sample: LandingSample::try_new(f32::NAN, 0.0),
+                sample: LandingSample::try_new(AccelerationG::from_g(f32::NAN), Acceleration::ZERO),
             },
             LandingInput {
-                dt_s: f32::NAN,
+                dt: VescSeconds::from_seconds(f32::NAN),
                 active: true,
                 sample: sample(0.15, 0.0),
             },
         ] {
-            let out = detector.step(bad);
-            assert_eq!(out.phase, LandingPhase::InAir);
+            assert_eq!(detector.step(bad).phase, LandingPhase::InAir);
         }
 
         // Persistent invalid IMU (> 0.25 s) must fail open back to Grounded so airborne drive caps release.
+        let mut out = LandingOutput::default();
         for _ in 0..130 {
             out = detector.step(LandingInput {
-                dt_s: 0.002,
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: None,
             });
@@ -656,33 +673,24 @@ mod tests {
         assert_eq!(out.phase, LandingPhase::Grounded);
 
         // Re-arm InAir, then confirm becoming inactive still resets immediately to Grounded.
-        for _ in 0..25 {
-            out = detector.step(LandingInput {
-                dt_s: 0.002,
-                active: true,
-                sample: sample(0.15, 0.0),
-            });
-        }
-        assert_eq!(out.phase, LandingPhase::InAir);
+        arm_in_air(&mut detector);
         let out_inactive = detector.step(LandingInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: false,
             sample: sample(0.15, 0.0),
         });
         assert_eq!(out_inactive.phase, LandingPhase::Grounded);
+    }
+
+    #[test]
+    fn long_overrun_releases_invalid_hold_while_unsampled_gap_requires_contiguous_recovery() {
+        let mut detector = TrailLandingDetector::new();
 
         // Long loop overrun (> MAX_INVALID_AIR_HOLD_S) with missing sample must release immediately
         // instead of capping hold credit at 0.20 s.
-        for _ in 0..25 {
-            out = detector.step(LandingInput {
-                dt_s: 0.002,
-                active: true,
-                sample: sample(0.15, 0.0),
-            });
-        }
-        assert_eq!(out.phase, LandingPhase::InAir);
+        arm_in_air(&mut detector);
         let overrun = detector.step(LandingInput {
-            dt_s: 0.30,
+            dt: VescSeconds::from_seconds(0.30),
             active: true,
             sample: None,
         });
@@ -690,30 +698,23 @@ mod tests {
 
         // Unsampled gap / overrun with a single ordinary 1.0 g sample must NOT satisfy the
         // 150 ms soft-ground recovery dwell without contiguous grounded samples afterwards.
-        for _ in 0..25 {
-            out = detector.step(LandingInput {
-                dt_s: 0.002,
-                active: true,
-                sample: sample(0.15, 0.0),
-            });
-        }
-        assert_eq!(out.phase, LandingPhase::InAir);
+        arm_in_air(&mut detector);
         let gap_sample = detector.step(LandingInput {
-            dt_s: 0.20,
+            dt: VescSeconds::from_seconds(0.20),
             active: true,
             sample: sample(1.0, 9.81),
         });
         assert_eq!(gap_sample.phase, LandingPhase::InAir);
         for _ in 0..75 {
-            out = detector.step(LandingInput {
-                dt_s: 0.002,
+            let out = detector.step(LandingInput {
+                dt: VescSeconds::from_seconds(0.002),
                 active: true,
                 sample: sample(1.0, 9.81),
             });
             assert_eq!(out.phase, LandingPhase::InAir);
         }
         let recovered = detector.step(LandingInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: true,
             sample: sample(1.0, 9.81),
         });

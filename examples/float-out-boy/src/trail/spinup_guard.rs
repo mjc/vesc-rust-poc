@@ -4,9 +4,13 @@
 //! `I_q` drive demand through [`crate::trail::HardwareHeadroomInput::drive_cap_limit`] limits
 //! unloaded wheel acceleration while preserving a calibrated pitch-recovery floor and full braking torque.
 
-use crate::trail::experiments_imu::{GRAVITY_M_S2, LongitudinalSlip};
+use crate::trail::experiments_imu::LongitudinalSlip;
 use crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
-use crate::trail::{LandingPhase, TrailConfigV1};
+use crate::trail::physics::{BoardSpeed, GRAVITY_M_S2};
+use crate::trail::{
+    Acceleration, AccelerationG, Current, DirectionalMotorCurrent, LandingPhase, RpmPerSecond,
+    TrailConfigV1, VescSeconds,
+};
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_AIRBORNE_IQ_CAP, TRAIL_LIMIT_SLIP_TC, TRAIL_LIMIT_UNLOADED_SPINUP_CAP,
     TrailLimitMask,
@@ -63,32 +67,32 @@ impl DriveCapLimit {
 /// Single-tick runtime inputs for [`TrailUnloadedDriveGuard`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SpinupGuardInput {
-    /// Tick delta in seconds.
-    pub dt_s: f32,
+    /// Tick delta (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailMode::TrailFeel` is actively permitted in upright `Normal` mode.
     pub active: bool,
     /// True while stock wheelslip detection is active.
     pub wheelslip: bool,
     /// Smoothed motor acceleration (`ERPM/s`).
-    pub motor_accel_erpm_s: f32,
+    pub motor_accel: RpmPerSecond,
     /// Current landing detector phase (`Grounded`, `InAir`, or `TouchdownBoost`).
     pub landing_phase: LandingPhase,
-    /// Configured forward motor current maximum (`A`, positive magnitude).
-    pub motor_current_max_a: f32,
+    /// Configured forward motor current maximum (positive magnitude).
+    pub motor_current_max: Current,
     /// True when the longitudinal observer is primed and emitting valid `v_board` / `a_meas`.
     pub observer_valid: bool,
     /// Validated kinematics-aided longitudinal slip discrepancy, or `None` when unavailable.
     pub slip_imu: Option<LongitudinalSlip>,
-    /// Minimum body-frame specific-force norm `||f_b||` (`g`) across the tick interval (`None` if unlatched).
-    pub accel_norm_min_g: Option<f32>,
-    /// Peak world vertical specific force `f_z_world` across the tick interval (`m/s^2`).
-    pub f_z_world_max_mps2: f32,
-    /// Gyro-compensated longitudinal board speed (`m/s`).
-    pub v_board_m_s: f32,
+    /// Minimum body-frame specific-force norm `||f_b||` across the tick interval (`None` if unlatched).
+    pub accel_norm_min: Option<AccelerationG>,
+    /// Peak world vertical specific force `f_z_world` across the tick interval.
+    pub f_z_world_max: Acceleration,
+    /// Gyro-compensated longitudinal board speed.
+    pub v_board: BoardSpeed,
     /// Observer held direction indicator in `[-1.0, 1.0]` for near-stop braking rejection.
     pub held_dir: f32,
-    /// Measured directional motor current (`A`).
-    pub i_q_meas_a: f32,
+    /// Measured directional motor current.
+    pub i_q_meas: DirectionalMotorCurrent,
 }
 
 /// Output of [`TrailUnloadedDriveGuard::step`].
@@ -207,16 +211,17 @@ enum LastTravelDirection {
 }
 
 impl LastTravelDirection {
-    fn update(&mut self, observer_valid: bool, v_board_m_s: f32, dt_s: f32) {
-        if !observer_valid || !v_board_m_s.is_finite() {
+    fn update(&mut self, observer_valid: bool, v_board: BoardSpeed, dt_s: f32) {
+        if !observer_valid || !v_board.is_finite() {
             *self = Self::Unknown;
             return;
         }
-        if v_board_m_s >= SLIP_TC_TRAVEL_DIR_SPEED_M_S {
+        let v_mps = v_board.as_meters_per_second();
+        if v_mps >= SLIP_TC_TRAVEL_DIR_SPEED_M_S {
             *self = Self::Forward {
                 hold_s: SLIP_TC_TRAVEL_DIR_HOLD_S,
             };
-        } else if v_board_m_s <= -SLIP_TC_TRAVEL_DIR_SPEED_M_S {
+        } else if v_mps <= -SLIP_TC_TRAVEL_DIR_SPEED_M_S {
             *self = Self::Reverse {
                 hold_s: SLIP_TC_TRAVEL_DIR_HOLD_S,
             };
@@ -281,25 +286,23 @@ impl TrailUnloadedDriveGuard {
         config: &TrailConfigV1,
         input: SpinupGuardInput,
     ) -> UnloadedDriveGuardOutput {
-        if !input.active
-            || !input.motor_current_max_a.is_finite()
-            || input.motor_current_max_a <= 0.0
-        {
+        let max_a = input.motor_current_max.as_amps();
+        if !input.active || !max_a.is_finite() || max_a <= 0.0 {
             self.reset();
             return UnloadedDriveGuardOutput::default();
         }
-        let dt_s = if input.dt_s.is_finite() && input.dt_s > 0.0 {
-            input.dt_s
+        let raw_dt = input.dt.as_seconds();
+        let dt_s = if raw_dt.is_finite() && raw_dt > 0.0 {
+            raw_dt
         } else {
             0.0
         };
-        let max_a = input.motor_current_max_a;
         let Some(floor) = DriveCapLimit::try_new(pitch_recovery_floor(max_a)) else {
             self.reset();
             return UnloadedDriveGuardOutput::default();
         };
-        let low_accel = input.motor_accel_erpm_s.is_finite()
-            && input.motor_accel_erpm_s.abs() < SPINUP_ACCEL_CLEAR_ERPM_S;
+        let motor_accel = input.motor_accel.as_rpm_per_second();
+        let low_accel = motor_accel.is_finite() && motor_accel.abs() < SPINUP_ACCEL_CLEAR_ERPM_S;
 
         let spinup_cap = if config.unloaded_spinup_cap_enable {
             self.step_spinup(dt_s, input.wheelslip, low_accel, floor, max_a)
@@ -467,8 +470,8 @@ impl TrailUnloadedDriveGuard {
         let contiguous = dt_s > 0.0 && dt_s <= SPINUP_MAX_CONTIGUOUS_DT_S;
         let step_dt = if contiguous { dt_s } else { 0.0 };
 
-        let impact_shock = input.f_z_world_max_mps2.is_finite()
-            && input.f_z_world_max_mps2 > SLIP_TC_IMPACT_REJECT_MPS2;
+        let impact_shock = input.f_z_world_max.is_finite()
+            && input.f_z_world_max.as_meters_per_second_squared() > SLIP_TC_IMPACT_REJECT_MPS2;
         if impact_shock {
             self.slip_tc_impact_blank_s = SLIP_TC_IMPACT_BLANK_S;
         } else if step_dt > 0.0 {
@@ -477,7 +480,7 @@ impl TrailUnloadedDriveGuard {
         let impact_blanked = self.slip_tc_impact_blank_s > 0.0;
 
         self.last_travel_dir
-            .update(input.observer_valid, input.v_board_m_s, step_dt);
+            .update(input.observer_valid, input.v_board, step_dt);
         let reliable_dir = if input.held_dir.is_finite() && input.held_dir.abs() >= 0.5 {
             input.held_dir
         } else {
@@ -486,12 +489,12 @@ impl TrailUnloadedDriveGuard {
         let threshold = config.slip_tc_threshold_m_s2.clamp(0.3, 4.0);
         let clear_thresh = threshold * SLIP_TC_CLEAR_RATIO;
         let unloaded_freefall = input.landing_phase == LandingPhase::InAir
-            || input.accel_norm_min_g.is_some_and(|norm_g| {
-                !norm_g.is_finite() || norm_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G
+            || input.accel_norm_min.is_some_and(|norm| {
+                !norm.is_finite() || norm.as_g() < DEFAULT_AIR_ACCEL_NORM_THRESH_G
             });
         let drive_spin = if input.observer_valid && !unloaded_freefall {
             input.slip_imu.and_then(|slip| {
-                slip.drive_wheelspin_mps2(input.v_board_m_s, reliable_dir, input.i_q_meas_a)
+                slip.drive_wheelspin_mps2(input.v_board, reliable_dir, input.i_q_meas)
             })
         } else {
             None
@@ -588,22 +591,23 @@ fn pitch_recovery_floor(motor_current_max_a: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trail::{AngularVelocity, ObserverInput, Speed, TorqueConstant, VehicleSpeed};
 
     fn base_input() -> SpinupGuardInput {
         SpinupGuardInput {
-            dt_s: 0.002,
+            dt: VescSeconds::from_seconds(0.002),
             active: true,
             wheelslip: false,
-            motor_accel_erpm_s: 0.0,
+            motor_accel: RpmPerSecond::ZERO,
             landing_phase: LandingPhase::Grounded,
-            motor_current_max_a: 60.0,
+            motor_current_max: Current::from_amps(60.0),
             observer_valid: true,
             slip_imu: Some(LongitudinalSlip::ZERO),
-            accel_norm_min_g: Some(1.0),
-            f_z_world_max_mps2: GRAVITY_M_S2,
-            v_board_m_s: 2.0,
+            accel_norm_min: Some(AccelerationG::ONE),
+            f_z_world_max: Acceleration::STANDARD_GRAVITY,
+            v_board: BoardSpeed::from_meters_per_second(2.0),
             held_dir: 1.0,
-            i_q_meas_a: 10.0,
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(10.0)),
         }
     }
 
@@ -615,7 +619,7 @@ mod tests {
             SpinupGuardInput {
                 wheelslip: true,
                 landing_phase: LandingPhase::InAir,
-                motor_accel_erpm_s: 20_000.0,
+                motor_accel: RpmPerSecond::from_rpm_per_second(20_000.0),
                 ..base_input()
             },
         );
@@ -635,7 +639,7 @@ mod tests {
         };
         let mut input = SpinupGuardInput {
             wheelslip: true,
-            motor_accel_erpm_s: 15_000.0,
+            motor_accel: RpmPerSecond::from_rpm_per_second(15_000.0),
             ..base_input()
         };
 
@@ -649,7 +653,7 @@ mod tests {
         }
 
         // Minimum 80 ms dwell holds even if acceleration drops briefly before min dwell completes.
-        input.motor_accel_erpm_s = 1_500.0;
+        input.motor_accel = RpmPerSecond::from_rpm_per_second(1_500.0);
         let out_mid = guard.step(&cfg, input);
         assert!(out_mid.spinup_cap_active);
         assert!((out_mid.drive_cap_limit.expect("capped").as_amps() - 15.0).abs() < 1e-4);
@@ -674,7 +678,7 @@ mod tests {
         input.wheelslip = false;
         let _ = guard.step(&cfg, input);
         input.wheelslip = true;
-        input.motor_accel_erpm_s = 12_000.0;
+        input.motor_accel = RpmPerSecond::from_rpm_per_second(12_000.0);
         let reengaged = guard.step(&cfg, input);
         assert!(reengaged.spinup_cap_active);
         assert!((reengaged.drive_cap_limit.expect("capped").as_amps() - 15.0).abs() < 1e-4);
@@ -724,7 +728,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 wheelslip: true,
-                motor_accel_erpm_s: 15_000.0,
+                motor_accel: RpmPerSecond::from_rpm_per_second(15_000.0),
                 ..base_input()
             },
         );
@@ -735,7 +739,7 @@ mod tests {
             SpinupGuardInput {
                 active: false,
                 wheelslip: true,
-                motor_accel_erpm_s: 15_000.0,
+                motor_accel: RpmPerSecond::from_rpm_per_second(15_000.0),
                 ..base_input()
             },
         );
@@ -747,8 +751,8 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     wheelslip: true,
-                    motor_accel_erpm_s: 15_000.0,
-                    motor_current_max_a: bad_max,
+                    motor_accel: RpmPerSecond::from_rpm_per_second(15_000.0),
+                    motor_current_max: Current::from_amps(bad_max),
                     ..base_input()
                 },
             );
@@ -771,7 +775,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 landing_phase: LandingPhase::InAir,
-                motor_current_max_a: 40.0,
+                motor_current_max: Current::from_amps(40.0),
                 ..base_input()
             },
         );
@@ -782,7 +786,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 landing_phase: LandingPhase::InAir,
-                motor_current_max_a: 80.0,
+                motor_current_max: Current::from_amps(80.0),
                 ..base_input()
             },
         );
@@ -794,7 +798,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 landing_phase: LandingPhase::InAir,
-                motor_current_max_a: 40.0,
+                motor_current_max: Current::from_amps(40.0),
                 ..base_input()
             },
         );
@@ -802,7 +806,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 landing_phase: LandingPhase::TouchdownBoost,
-                motor_current_max_a: 80.0,
+                motor_current_max: Current::from_amps(80.0),
                 ..base_input()
             },
         );
@@ -825,7 +829,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     wheelslip: true,
-                    motor_accel_erpm_s: 20_000.0,
+                    motor_accel: RpmPerSecond::from_rpm_per_second(20_000.0),
                     ..base_input()
                 },
             );
@@ -835,7 +839,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 wheelslip: false,
-                motor_accel_erpm_s: 0.0,
+                motor_accel: RpmPerSecond::ZERO,
                 ..base_input()
             },
         );
@@ -847,7 +851,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 wheelslip: true,
-                motor_accel_erpm_s: 20_000.0,
+                motor_accel: RpmPerSecond::from_rpm_per_second(20_000.0),
                 ..base_input()
             },
         );
@@ -869,7 +873,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     wheelslip: true,
-                    motor_accel_erpm_s: 20_000.0,
+                    motor_accel: RpmPerSecond::from_rpm_per_second(20_000.0),
                     ..base_input()
                 },
             );
@@ -881,9 +885,9 @@ mod tests {
         let overrun = guard.step(
             &cfg,
             SpinupGuardInput {
-                dt_s: 0.120,
+                dt: VescSeconds::from_seconds(0.120),
                 wheelslip: true,
-                motor_accel_erpm_s: 0.0,
+                motor_accel: RpmPerSecond::ZERO,
                 ..base_input()
             },
         );
@@ -897,7 +901,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     wheelslip: true,
-                    motor_accel_erpm_s: 0.0,
+                    motor_accel: RpmPerSecond::ZERO,
                     ..base_input()
                 },
             );
@@ -909,7 +913,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 wheelslip: true,
-                motor_accel_erpm_s: 0.0,
+                motor_accel: RpmPerSecond::ZERO,
                 ..base_input()
             },
         );
@@ -928,7 +932,7 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 wheelslip: true,
-                motor_accel_erpm_s: 0.0,
+                motor_accel: RpmPerSecond::ZERO,
                 ..base_input()
             },
         );
@@ -950,7 +954,7 @@ mod tests {
                     &cfg,
                     SpinupGuardInput {
                         wheelslip: true,
-                        motor_accel_erpm_s: 20_000.0,
+                        motor_accel: RpmPerSecond::from_rpm_per_second(20_000.0),
                         ..base_input()
                     },
                 );
@@ -961,7 +965,7 @@ mod tests {
                     &cfg,
                     SpinupGuardInput {
                         wheelslip: true,
-                        motor_accel_erpm_s: 0.0,
+                        motor_accel: RpmPerSecond::ZERO,
                         ..base_input()
                     },
                 );
@@ -970,9 +974,9 @@ mod tests {
             let _ = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    dt_s: bad_dt,
+                    dt: VescSeconds::from_seconds(bad_dt),
                     wheelslip: true,
-                    motor_accel_erpm_s: 0.0,
+                    motor_accel: RpmPerSecond::ZERO,
                     ..base_input()
                 },
             );
@@ -980,9 +984,9 @@ mod tests {
                 let next_valid = guard.step(
                     &cfg,
                     SpinupGuardInput {
-                        dt_s: 0.002,
+                        dt: VescSeconds::from_seconds(0.002),
                         wheelslip: true,
-                        motor_accel_erpm_s: 0.0,
+                        motor_accel: RpmPerSecond::ZERO,
                         ..base_input()
                     },
                 );
@@ -1016,7 +1020,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-0.4),
-                    motor_current_max_a: 80.0,
+                    motor_current_max: Current::from_amps(80.0),
                     ..base_input()
                 },
             );
@@ -1031,7 +1035,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-1.35),
-                    motor_current_max_a: 80.0,
+                    motor_current_max: Current::from_amps(80.0),
                     ..base_input()
                 },
             );
@@ -1057,7 +1061,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-0.1),
-                    motor_current_max_a: 80.0,
+                    motor_current_max: Current::from_amps(80.0),
                     ..base_input()
                 },
             );
@@ -1079,10 +1083,10 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(1.35),
-                    v_board_m_s: -2.0,
+                    v_board: BoardSpeed::from_meters_per_second(-2.0),
                     held_dir: -1.0,
-                    i_q_meas_a: -10.0,
-                    motor_current_max_a: 80.0,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(-10.0)),
+                    motor_current_max: Current::from_amps(80.0),
                     ..base_input()
                 },
             );
@@ -1106,8 +1110,8 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(2.5),
-                    v_board_m_s: 3.0,
-                    i_q_meas_a: 20.0,
+                    v_board: BoardSpeed::from_meters_per_second(3.0),
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(20.0)),
                     ..base_input()
                 },
             );
@@ -1122,8 +1126,8 @@ mod tests {
                     &cfg,
                     SpinupGuardInput {
                         slip_imu: LongitudinalSlip::try_new(slip_val),
-                        v_board_m_s: 3.0,
-                        i_q_meas_a: -18.0,
+                        v_board: BoardSpeed::from_meters_per_second(3.0),
+                        i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(-18.0)),
                         ..base_input()
                     },
                 );
@@ -1143,9 +1147,9 @@ mod tests {
                     &cfg,
                     SpinupGuardInput {
                         slip_imu: LongitudinalSlip::try_new(2.5),
-                        v_board_m_s: v_low,
+                        v_board: BoardSpeed::from_meters_per_second(v_low),
                         held_dir: held,
-                        i_q_meas_a: -18.0,
+                        i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(-18.0)),
                         ..base_input()
                     },
                 );
@@ -1163,7 +1167,7 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-2.5),
-                    accel_norm_min_g: Some(0.20),
+                    accel_norm_min: Some(AccelerationG::from_g(0.20)),
                     landing_phase: LandingPhase::Grounded,
                     ..base_input()
                 },
@@ -1203,14 +1207,14 @@ mod tests {
             let i_q = if step < 25 { 8.0 } else { -18.0 };
             let obs_out = obs.step(
                 &cfg,
-                crate::trail::ObserverInput {
-                    dt_s: 0.002,
+                ObserverInput {
+                    dt: VescSeconds::from_seconds(0.002),
                     eligible: true,
                     wheelslip: false,
-                    v_vesc_m_s: v,
-                    gyro_axle_rad_s: 0.0,
-                    i_q_meas_a: i_q,
-                    motor_torque_constant_nm_per_a: 0.4,
+                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v)),
+                    gyro_axle: AngularVelocity::ZERO,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q)),
+                    torque_constant: TorqueConstant::try_new(0.4).expect("valid torque constant"),
                     wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
@@ -1222,9 +1226,9 @@ mod tests {
                 SpinupGuardInput {
                     observer_valid: obs_out.valid,
                     slip_imu: LongitudinalSlip::try_new(if step < 25 { 0.0 } else { 2.5 }),
-                    v_board_m_s: obs_out.v_board_m_s,
+                    v_board: obs_out.v_board,
                     held_dir: obs_out.held_dir,
-                    i_q_meas_a: i_q,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q)),
                     ..base_input()
                 },
             );
@@ -1250,8 +1254,8 @@ mod tests {
             &cfg,
             SpinupGuardInput {
                 slip_imu: LongitudinalSlip::try_new(-1.5),
-                f_z_world_max_mps2: 1.55 * GRAVITY_M_S2,
-                motor_current_max_a: 60.0,
+                f_z_world_max: Acceleration::from_meters_per_second_squared(1.55 * GRAVITY_M_S2),
+                motor_current_max: Current::from_amps(60.0),
                 ..base_input()
             },
         );
@@ -1260,8 +1264,8 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-1.4),
-                    f_z_world_max_mps2: GRAVITY_M_S2,
-                    motor_current_max_a: 60.0,
+                    f_z_world_max: Acceleration::STANDARD_GRAVITY,
+                    motor_current_max: Current::from_amps(60.0),
                     ..base_input()
                 },
             );
@@ -1278,8 +1282,8 @@ mod tests {
                 &cfg,
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(-3.0),
-                    f_z_world_max_mps2: GRAVITY_M_S2,
-                    motor_current_max_a: 60.0,
+                    f_z_world_max: Acceleration::STANDARD_GRAVITY,
+                    motor_current_max: Current::from_amps(60.0),
                     ..base_input()
                 },
             );

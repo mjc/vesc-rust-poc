@@ -9,6 +9,7 @@ pub mod experiments_online_id;
 pub mod gains;
 pub mod landing;
 pub mod observer;
+pub mod physics;
 pub mod setpoint;
 pub mod shadow;
 pub mod spinup_guard;
@@ -52,6 +53,11 @@ pub use landing::{
     compose_rate_multiplier,
 };
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
+pub use physics::{
+    BoardSpeed, BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, BodyLeverArmM, GRAVITY_M_S2,
+    RadPerSec, RideCurrent, Unitless, Vec3, WorldAccelMps2, WorldFrame, WorldGyroRadS,
+    WorldUnitVec, WorldVelocityMps, WorldYawRate, accel_norm_and_fz_world, world_yaw_rate,
+};
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
 pub(crate) use shadow::ShadowEvalInput;
 pub use shadow::{ShadowEvalOutput, ShadowEvalState};
@@ -62,7 +68,11 @@ pub use telemetry::{
     TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailExperimentsSnapshot,
     TrailTelemetryAccumulator, emit_trail_firmware_log,
 };
-pub use vescpkg_rs::{PropulsionGain, PropulsionGainError};
+pub use vescpkg_rs::{
+    Acceleration, AccelerationG, Angle, AngularVelocity, Current, DirectionalMotorCurrent,
+    MotorCurrent, PropulsionGain, PropulsionGainError, RpmPerSecond, Speed, VehicleSpeed,
+    VescSeconds,
+};
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn lpf_alpha(dt_s: f32, tau_s: f32) -> f32 {
