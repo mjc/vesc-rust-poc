@@ -2278,6 +2278,13 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Copy CSV\""));
         assert!(FLOAT_OUT_BOY_QML.contains("function buildTrailCsv()"));
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<38){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg,isTune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("brkbooster_current"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "Incompatible with Trail Feel. Switch Trail Mode to Disabled (Safe Mode) to ride this legacy Refloat tune safely."
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("Legacy Refloat tune — warn in TrailFeel"));
+        assert!(FLOAT_OUT_BOY_QML.contains("TrailFeel-safe"));
     }
 
     #[test]

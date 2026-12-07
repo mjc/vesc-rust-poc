@@ -475,6 +475,14 @@ for(var i in lines){var currentLine=lines[i].split(",");for(var j=0;j<tuneCount;
 if(Number.isNaN(value)){continue;}
 result[j].settings[name]=value;}}}
 return result;}
+function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var raw=cfg.settings||cfg.params||cfg;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
+if(!p||typeof p!=="object")return[];var w=[];if(p.kp>30||p.kp2>1.0||p.ki>0.02){w.push("High PID gains (kp/kp2/ki)");}
+if((typeof p.kp_brake==="number"&&Math.abs(p.kp_brake-1.0)>0.05)||(typeof p.kp2_brake==="number"&&Math.abs(p.kp2_brake-1.0)>0.05)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
+if(p.mahony_kp>2.0||p.mahony_kp_roll>2.0){w.push("Aggressive Mahony AHRS gains");}
+if(p.booster_current>0||p.brkbooster_current>0){w.push("Legacy boosters enabled (booster_current/brkbooster_current)");}
+if(typeof p.tiltback_constant==="number"&&Math.abs(p.tiltback_constant)>0.05){w.push("Non-zero constant tiltback");}
+if(isTune){var lim=["tiltback_hv","tiltback_lv","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","tiltback_speed","fault_adc1","fault_adc2","persistent_fatal_error","disabled"];for(var j=0;j<lim.length;j++){if(p.hasOwnProperty(lim[j])){w.push("Safety/fault/voltage/duty limit overrides");break;}}}
+return w;}
 Component.onCompleted:{var idBackup=loadBackup("backup_"+board.getId());if(idBackup){idBackupFinished(idBackup);}
 var autoBackup=loadBackup("auto_backup_"+board.getId());if(autoBackup){autoBackupFinished(autoBackup);}}}
 property var state:QtObject{id:state
@@ -1850,7 +1858,20 @@ clip:true
 model:ListModel{id:downloadedTunesModel
 function setTunes(tunes){clear();for(var i in tunes){append({"tune":tuneManager.normalizeArchiveTune(tunes[i])});}}}
 delegate:Button{width:tuneArchiveTunesList.width
+property var trailWarn:state.trailMode===2?tuneManager.trailFeelTuneWarnings(model.tune,true):[]
+implicitHeight:Math.max(48,tuneDelegateCol.implicitHeight+16)
+contentItem:ColumnLayout{id:tuneDelegateCol
+spacing:2
+NText{Layout.fillWidth:true
+horizontalAlignment:Text.AlignHCenter
 text:tune.name
+color:Utility.getAppHexColor("lightText")}
+NText{Layout.fillWidth:true
+horizontalAlignment:Text.AlignHCenter
+visible:state.trailMode===2
+font.pixelSize:11
+text:trailWarn.length>0?"Legacy Refloat tune — warn in TrailFeel":"TrailFeel-safe"
+color:trailWarn.length>0?Utility.getAppHexColor("orange"):Utility.getAppHexColor("green")}}
 onClicked:{applyConfigDialog.show(tune,false,true);}}}}}
 BaseDialog{id:alertsDialog
 title:"Alerts"
@@ -2061,6 +2082,7 @@ property var date:config&&config.date?Qt.formatDateTime(new Date(config.date)):"
 property var pkg:config&&config.package?"%1 %2".arg(config.package.name).arg(config.package.version):""
 property var description:config&&config.description?config.description:""
 property var diff:config?packageConfig.diffConfig(config).differs:[]
+property var trailWarnings:config&&state.trailMode===2?tuneManager.trailFeelTuneWarnings(config,isTune):[]
 onDiffChanged:{applyConfigDiff.setModel(diff);}
 function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
 if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
@@ -2103,6 +2125,26 @@ horizontalAlignment:Text.AlignHCenter
 wrapMode:Text.WordWrap
 visible:!!applyConfigDialog.description
 text:applyConfigDialog.description}
+Rectangle{Layout.fillWidth:true
+visible:applyConfigDialog.trailWarnings.length>0
+implicitHeight:trailWarnCol.implicitHeight+16
+color:"#33FF6B35"
+border.color:Utility.getAppHexColor("orange")
+border.width:1
+radius:4
+ColumnLayout{id:trailWarnCol
+anchors.fill:parent
+anchors.margins:8
+spacing:4
+LText{Layout.fillWidth:true
+font.bold:true
+wrapMode:Text.WordWrap
+color:Utility.getAppHexColor("orange")
+text:"Incompatible with Trail Feel. Switch Trail Mode to Disabled (Safe Mode) to ride this legacy Refloat tune safely."}
+NText{Layout.fillWidth:true
+wrapMode:Text.WordWrap
+color:Utility.getAppHexColor("lightText")
+text:"• "+applyConfigDialog.trailWarnings.join("\n• ")}}}
 ConfigDiff{id:applyConfigDiff
 Layout.fillWidth:true
 dialog:applyConfigDialog}
