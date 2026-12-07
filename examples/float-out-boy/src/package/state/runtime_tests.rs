@@ -1223,6 +1223,7 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
         DirectionalMotorCurrent::new(Current::from_amps(30.0)),
         VehicleSpeed::new(Speed::ZERO),
     );
+    state.disable_trail_for_legacy_test();
     let telemetry = telemetry
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(3_000.0)),
@@ -1711,6 +1712,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
         DirectionalMotorCurrent::new(Current::from_amps(30.0)),
         VehicleSpeed::new(Speed::ZERO),
     );
+    state.disable_trail_for_legacy_test();
     let telemetry = telemetry
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(200.0)),
@@ -2705,7 +2707,7 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(60.0)));
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Ready,
             FloatOutBoyMode::Normal,

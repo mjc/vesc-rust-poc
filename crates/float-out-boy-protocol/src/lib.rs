@@ -71,7 +71,7 @@ macro_rules! trail_bitmask {
             /// Construct a typed mask from raw wire bits if no unknown bits are set.
             #[must_use]
             pub const fn try_from_bits(bits: $storage) -> Option<Self> {
-                if (bits & !Self::ALL.0) == 0 {
+                if (bits & Self::ALL.0) == bits {
                     Some(Self(bits))
                 } else {
                     None

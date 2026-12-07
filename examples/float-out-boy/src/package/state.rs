@@ -606,6 +606,19 @@ impl FloatOutBoyPackageState {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn new_legacy_refloat(all_data_payloads: FloatOutBoyAllDataPayloads) -> Self {
+        let mut state = Self::new(all_data_payloads);
+        state.disable_trail_for_legacy_test();
+        state
+    }
+
+    #[cfg(test)]
+    pub(super) fn disable_trail_for_legacy_test(&mut self) {
+        self.trail_config.mode = crate::trail::TrailMode::Disabled;
+        self.trail_active_config.mode = crate::trail::TrailMode::Disabled;
+    }
+
     fn motor_torque_constant(&self) -> MotorTorqueConstant {
         self.motor_config
             .motor_torque_constant

@@ -1547,6 +1547,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
+    state.disable_trail_for_legacy_test();
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     let _ = tick_float_out_boy_main_thread_with(
         &mut state,
@@ -1634,11 +1635,11 @@ fn regression_session_info_startup_race_and_parked_retry_backoff() {
             FloatOutBoyMode::Normal,
         ));
     let mut next_cfg = TrailConfigV1::DEFAULT;
-    next_cfg.mode = TrailMode::TrailFeel;
+    next_cfg.mode = TrailMode::ObserverOnly;
     next_cfg.calibration_id = 777;
     let _ =
         state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
-    assert_eq!(state.trail_session_info().mode, TrailMode::Disabled);
+    assert_eq!(state.trail_session_info().mode, TrailMode::TrailFeel);
     assert_eq!(state.trail_session_info().calibration_id, 0);
 
     let mut race_state = FloatOutBoyPackageState::default();

@@ -1667,7 +1667,10 @@ fn update_trail_control(
     let angular_rate = imu.angular_rate;
     let gyro_axle =
         crate::balance::pitch_rate(phase.imu_roll, angular_rate.pitch(), angular_rate.yaw());
-    let observer = state.trail_observer.step(
+    let propulsion_gain_override = state
+        .trail_online_id
+        .active_propulsion_gain(&state.trail_config);
+    let observer = state.trail_observer.step_with_propulsion_gain(
         &state.trail_config,
         crate::trail::ObserverInput {
             dt_s: elapsed.as_seconds(),
@@ -1687,6 +1690,7 @@ fn update_trail_control(
             motor_torque_constant_nm_per_a: plant.torque_constant.as_nm_per_a(),
             wheel_radius: plant.wheel_radius,
         },
+        propulsion_gain_override,
     );
     state.trail_observer_output = observer;
 
@@ -1810,6 +1814,7 @@ struct TrailPhase2Gates {
     landing_protection_active: bool,
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn apply_trail_active_setpoints(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
@@ -1867,6 +1872,7 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState, held_dir: f32) -> f32 {
         * m_p
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn step_trail_phase2_modules(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
@@ -1948,6 +1954,7 @@ fn step_trail_phase2_modules(
     (brake_out, turn_out, gains_out)
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn step_trail_landing_guard_and_bounds(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
@@ -2074,7 +2081,7 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
     state.trail_shadow_ahrs.reset();
     state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
-    state.trail_online_id.reset();
+    state.trail_online_id.reset_ride_filters();
     state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
 }
 
@@ -2160,15 +2167,17 @@ fn update_trail_online_id_experiment(
     observer: crate::trail::ObserverOutput,
     plant: super::TrailPlantParams,
 ) {
-    let active_experiments = state.trail_config.shadow_eval
-        && match state.trail_config.mode {
-            crate::trail::TrailMode::Disabled => false,
-            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-        }
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let ride_eligible = match state.trail_config.mode {
+        crate::trail::TrailMode::Disabled => false,
+        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
+    } && crate::trail::trail_control_eligibility(phase.ride_state)
+        .is_eligible();
+    let online_id_active = (state.trail_config.shadow_eval
+        || state.trail_config.auto_calibrate_ka_enable)
+        && ride_eligible;
 
-    if !active_experiments {
-        state.trail_online_id.reset();
+    if !online_id_active {
+        state.trail_online_id.reset_ride_filters();
         state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
         return;
     }
@@ -2180,11 +2189,17 @@ fn update_trail_online_id_experiment(
     } else {
         phase.imu_roll.as_degrees()
     };
+    let f_z_world_max_mps2 = state
+        .trail_imu_fast_latch
+        .peek()
+        .map_or(state.trail_imu_exp_output.f_z_world_mps2, |(_, f_z_max)| {
+            f_z_max
+        });
     state.trail_online_id_output = state.trail_online_id.step(
         &state.trail_config,
         crate::trail::OnlineIdInput {
             dt_s: elapsed.as_seconds(),
-            eligible: active_experiments,
+            eligible: online_id_active,
             observer_valid: observer.valid,
             wheelslip,
             v_board_m_s: observer.v_board_m_s,
@@ -2209,6 +2224,8 @@ fn update_trail_online_id_experiment(
             foc_motor_l_h: state.motor_config.foc_motor_l_h,
             foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
             foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
+            f_z_world_max_mps2: Some(f_z_world_max_mps2),
+            slip_imu_mps2: state.trail_imu_exp_output.slip_imu_mps2,
         },
     );
 }

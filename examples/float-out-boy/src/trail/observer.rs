@@ -103,6 +103,19 @@ impl LongitudinalLoadObserver {
     /// Has zero actuation side effects.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: ObserverInput) -> ObserverOutput {
+        self.step_with_propulsion_gain(config, input, None)
+    }
+
+    /// Advance the observer by one control tick using an optional bounded propulsion-gain override.
+    ///
+    /// When `propulsion_gain_override` is `None`, derives `k_a = K_t / (r_w * mass_kg)` directly.
+    #[must_use]
+    pub fn step_with_propulsion_gain(
+        &mut self,
+        config: &TrailConfigV1,
+        input: ObserverInput,
+        propulsion_gain_override: Option<f32>,
+    ) -> ObserverOutput {
         let valid_inputs = input.dt_s.is_finite()
             && input.dt_s > 0.0
             && input.v_vesc_m_s.is_finite()
@@ -202,6 +215,7 @@ impl LongitudinalLoadObserver {
             } => advance_primed_filter(
                 config,
                 input,
+                propulsion_gain_override,
                 v_board,
                 self.s_v,
                 self.held_dir,
@@ -222,6 +236,7 @@ impl LongitudinalLoadObserver {
 fn advance_primed_filter(
     config: &TrailConfigV1,
     input: ObserverInput,
+    propulsion_gain_override: Option<f32>,
     v_board: f32,
     s_v: f32,
     held_dir: f32,
@@ -243,7 +258,13 @@ fn advance_primed_filter(
         (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / input.wheel_radius.as_meters();
     let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
     let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
-    let a_free_raw = (f_drive - f_aero) / config.mass_kg - a_rr_term;
+    let a_free_raw = if let Some(k_a_override) =
+        propulsion_gain_override.filter(|value| value.is_finite() && *value > 0.0)
+    {
+        k_a_override * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
+    } else {
+        (f_drive - f_aero) / config.mass_kg - a_rr_term
+    };
 
     *a_meas_filt_m_s2 += alpha * (a_meas_raw - *a_meas_filt_m_s2);
     *a_free_filt_m_s2 += alpha * (a_free_raw - *a_free_filt_m_s2);

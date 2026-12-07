@@ -194,6 +194,8 @@ struct FobTrailConfigArgs {
     #[arg(long)]
     slip_tc_derate: Option<f32>,
     #[arg(long)]
+    auto_calibrate_ka: Option<bool>,
+    #[arg(long)]
     hv_margin_v: Option<f32>,
     #[arg(long)]
     ff_load_gain: Option<f32>,
@@ -263,6 +265,7 @@ impl FobTrailConfigArgs {
             || self.slip_tc.is_some()
             || self.slip_tc_threshold.is_some()
             || self.slip_tc_derate.is_some()
+            || self.auto_calibrate_ka.is_some()
             || self.hv_margin_v.is_some()
             || self.ff_load_gain.is_some()
             || self.ff_hit_gain.is_some()
@@ -819,6 +822,9 @@ fn apply_trail_config_patch(
     if let Some(v) = args.slip_tc_derate {
         next.slip_tc_derate_max = v;
     }
+    if let Some(enable) = args.auto_calibrate_ka {
+        next.auto_calibrate_ka_enable = enable;
+    }
     if let Some(v) = args.hv_margin_v {
         next.hv_margin_v = v;
     }
@@ -922,7 +928,7 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         .torque_constant_override()
         .map_or_else(|| "auto".to_owned(), |kt| format!("{}", kt.as_nm_per_a()));
     format!(
-        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} auto_calibrate_ka={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
         cfg.mode,
         cfg.shadow_eval,
         cfg.gains_enable,
@@ -934,6 +940,7 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         cfg.slip_tc_enable,
         cfg.slip_tc_threshold_m_s2,
         cfg.slip_tc_derate_max,
+        cfg.auto_calibrate_ka_enable,
         cfg.hv_margin_v,
         cfg.ff_load_gain,
         cfg.ff_hit_gain,
@@ -2861,6 +2868,8 @@ mod tests {
             "1.1",
             "--slip-tc-derate",
             "0.4",
+            "--auto-calibrate-ka",
+            "true",
             "--hv-margin-v",
             "3.5",
             "--ff-load-gain",
@@ -2890,6 +2899,7 @@ mod tests {
         assert!(patched.slip_tc_enable);
         assert!((patched.slip_tc_threshold_m_s2 - 1.1).abs() < 1e-6);
         assert!((patched.slip_tc_derate_max - 0.4).abs() < 1e-6);
+        assert!(patched.auto_calibrate_ka_enable);
         assert!((patched.hv_margin_v - 3.5).abs() < 1e-6);
         assert!((patched.ff_load_gain - 0.15).abs() < 1e-6);
         assert!((patched.ff_hit_gain - 0.2).abs() < 1e-6);

@@ -440,7 +440,7 @@ mod tests {
                 Angle::ZERO,
             );
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-            let mut state = FloatOutBoyPackageState::new(base_payloads);
+            let mut state = FloatOutBoyPackageState::new_legacy_refloat(base_payloads);
             if observer_only {
                 state.trail_config = TrailConfigV1 {
                     mode: TrailMode::ObserverOnly,

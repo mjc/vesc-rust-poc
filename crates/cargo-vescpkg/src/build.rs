@@ -2246,6 +2246,8 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<162){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<163){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Aided AHRS\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Auto-Calibrate Mass\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Use Learned\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Slip Traction Ctrl\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Spinup Cap\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Airborne Cap\""));

@@ -3,7 +3,20 @@
 //! All estimates are purely observational for CSV telemetry and never mutate
 //! active `TrailConfigV1`, EEPROM, balance loop gains, or motor current limits.
 
+use crate::trail::experiments_imu::GRAVITY_M_S2;
 use crate::trail::{TrailConfigV1, WheelRadius};
+
+const DELTA_KA_TAU_HP_S: f32 = 1.2;
+const DELTA_KA_FORGET_TAU_S: f32 = 120.0;
+const DELTA_KA_ALPHA_PRIOR: f32 = 50.0;
+const DELTA_KA_MIN_DIQ_A: f32 = 4.0;
+const DELTA_KA_HUBER_M_S2: f32 = 0.40;
+const DELTA_KA_MAX_FZ_DEV_M_S2: f32 = 2.0;
+const DELTA_KA_MAX_SLIP_IMU_M_S2: f32 = 0.5;
+const DELTA_KA_MIN_EXCITED_S: f32 = 2.5;
+const DELTA_KA_MIN_CONFIDENCE: f32 = 0.67;
+const DELTA_KA_SLEW_PER_S: f32 = 0.004;
+const DELTA_KA_MAX_PHYS: f32 = 0.30;
 
 const RLS_FORGET_TAU_S: f32 = 15.0;
 const RLS_MIN_DENOM: f32 = 1.0e-5;
@@ -86,6 +99,10 @@ pub struct OnlineIdInput {
     pub foc_motor_flux_linkage_wb: f32,
     /// Configured nominal FOC stator resistance (`Ohm`) used as safe initial prior.
     pub foc_motor_r_ohm: f32,
+    /// Optional peak world vertical specific force across the interval (`m/s^2`) for bump rejection.
+    pub f_z_world_max_mps2: Option<f32>,
+    /// Model-free longitudinal slip discrepancy (`m/s^2`) for loose-surface rejection.
+    pub slip_imu_mps2: f32,
 }
 
 /// Shadow estimator snapshot emitted by [`TrailOnlineIdTracker::step`].
@@ -117,7 +134,214 @@ const STATUS_RPACK_PRIMED: u8 = 1 << 2;
 const STATUS_RPACK_VALID: u8 = 1 << 3;
 const STATUS_RS_VALID: u8 = 1 << 4;
 
-/// Shadow-only 3-parameter RLS + pack resistance + FOC stator tracker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DeltaKaCalibrator {
+    seeded: bool,
+    delta_primed: bool,
+    converged: bool,
+    k_a_prior: f32,
+    k_a_est: f32,
+    active_k_a: f32,
+    i_q_obs_filt_a: f32,
+    i_q_slow_a: f32,
+    a_meas_slow_m_s2: f32,
+    s_xx: f32,
+    s_xy: f32,
+    excited_s: f32,
+}
+
+impl Default for DeltaKaCalibrator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DeltaKaCalibrator {
+    const fn new() -> Self {
+        Self {
+            seeded: false,
+            delta_primed: false,
+            converged: false,
+            k_a_prior: 0.1,
+            k_a_est: 0.1,
+            active_k_a: 0.1,
+            i_q_obs_filt_a: 0.0,
+            i_q_slow_a: 0.0,
+            a_meas_slow_m_s2: 0.0,
+            s_xx: 0.0,
+            s_xy: 0.0,
+            excited_s: 0.0,
+        }
+    }
+
+    fn reset_all(&mut self) {
+        *self = Self::new();
+    }
+
+    fn reset_ride_filters(&mut self) {
+        self.delta_primed = false;
+        self.i_q_obs_filt_a = 0.0;
+        self.i_q_slow_a = 0.0;
+        self.a_meas_slow_m_s2 = 0.0;
+    }
+
+    fn sync_prior(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
+        let valid_mass = config.mass_kg.is_finite() && config.mass_kg > 0.0;
+        let prior = if input.torque_constant_nm_per_a.is_finite()
+            && input.torque_constant_nm_per_a > 0.0
+            && valid_mass
+        {
+            (input.torque_constant_nm_per_a / (input.wheel_radius.as_meters() * config.mass_kg))
+                .clamp(KA_MIN, DELTA_KA_MAX_PHYS)
+        } else {
+            0.1
+        };
+        if !self.seeded || (prior - self.k_a_prior).abs() > 1.0e-4 {
+            self.seeded = true;
+            self.delta_primed = false;
+            self.converged = false;
+            self.k_a_prior = prior;
+            self.k_a_est = prior;
+            self.active_k_a = prior;
+            self.s_xx = 0.0;
+            self.s_xy = 0.0;
+            self.excited_s = 0.0;
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn step(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
+        self.sync_prior(config, input);
+        let finite = crate::trail::all_finite(&[
+            input.dt_s,
+            input.v_board_m_s,
+            input.a_meas_board_m_s2,
+            input.i_q_meas_a,
+            input.yaw_rate_rad_s,
+            input.roll_deg,
+            input.slip_imu_mps2,
+            config.observer_tau_s,
+        ]) && input.dt_s > 0.0
+            && config.observer_tau_s > 0.0;
+
+        if !finite || !input.eligible || !input.observer_valid || input.wheelslip {
+            self.reset_ride_filters();
+            return;
+        }
+
+        if self.delta_primed {
+            crate::trail::lpf_step(
+                &mut self.i_q_obs_filt_a,
+                input.i_q_meas_a,
+                input.dt_s,
+                config.observer_tau_s,
+            );
+            crate::trail::lpf_step(
+                &mut self.i_q_slow_a,
+                self.i_q_obs_filt_a,
+                input.dt_s,
+                DELTA_KA_TAU_HP_S,
+            );
+            crate::trail::lpf_step(
+                &mut self.a_meas_slow_m_s2,
+                input.a_meas_board_m_s2,
+                input.dt_s,
+                DELTA_KA_TAU_HP_S,
+            );
+        } else {
+            self.i_q_obs_filt_a = input.i_q_meas_a;
+            self.i_q_slow_a = input.i_q_meas_a;
+            self.a_meas_slow_m_s2 = input.a_meas_board_m_s2;
+            self.delta_primed = true;
+        }
+
+        let d_iq = self.i_q_obs_filt_a - self.i_q_slow_a;
+        let d_a = input.a_meas_board_m_s2 - self.a_meas_slow_m_s2;
+
+        let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
+            && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;
+        let moving = input.v_board_m_s.abs() >= config.min_speed_m_s.max(0.8);
+        let accel_ok = input.a_meas_board_m_s2.abs() <= RLS_MAX_ACCEL_M_S2;
+        let bump_ok = input.f_z_world_max_mps2.is_none_or(|fz| {
+            fz.is_finite() && (fz - GRAVITY_M_S2).abs() <= DELTA_KA_MAX_FZ_DEV_M_S2
+        });
+        let slip_ok = input.slip_imu_mps2.abs() <= DELTA_KA_MAX_SLIP_IMU_M_S2;
+        let excited = d_iq.abs() >= DELTA_KA_MIN_DIQ_A && d_iq * d_a > 0.0;
+
+        if config.calibration_id == 0
+            && straight
+            && moving
+            && accel_ok
+            && bump_ok
+            && slip_ok
+            && excited
+        {
+            self.accumulate_delta_sample(input.dt_s, d_iq, d_a);
+        }
+
+        let target =
+            if self.converged && config.auto_calibrate_ka_enable && config.calibration_id == 0 {
+                self.k_a_est
+            } else {
+                self.k_a_prior
+            };
+        self.active_k_a = crate::trail::slew_towards_rate(
+            self.active_k_a,
+            target,
+            DELTA_KA_SLEW_PER_S,
+            input.dt_s,
+        );
+    }
+
+    fn accumulate_delta_sample(&mut self, dt_s: f32, d_iq: f32, d_a: f32) {
+        let err = d_a - self.k_a_est * d_iq;
+        if !err.is_finite() {
+            return;
+        }
+        let abs_err = err.abs();
+        let w = if abs_err <= DELTA_KA_HUBER_M_S2 {
+            1.0
+        } else {
+            DELTA_KA_HUBER_M_S2 / abs_err
+        };
+        let lambda = vescpkg_rs::exp(-dt_s / DELTA_KA_FORGET_TAU_S);
+        if !lambda.is_finite() || lambda <= 0.1 {
+            return;
+        }
+        self.s_xx = lambda * self.s_xx + w * dt_s * d_iq * d_iq;
+        self.s_xy = lambda * self.s_xy + w * dt_s * d_iq * d_a;
+        self.excited_s = (self.excited_s + dt_s).min(600.0);
+        let denom = self.s_xx + DELTA_KA_ALPHA_PRIOR;
+        if !denom.is_finite() || denom <= 0.0 {
+            return;
+        }
+        let ka_lo = (0.5 * self.k_a_prior).max(KA_MIN);
+        let ka_hi = (1.8 * self.k_a_prior).min(DELTA_KA_MAX_PHYS);
+        let k_raw = (self.s_xy + DELTA_KA_ALPHA_PRIOR * self.k_a_prior) / denom;
+        if k_raw.is_finite() {
+            self.k_a_est = k_raw.clamp(ka_lo, ka_hi);
+        }
+        let conf = self.s_xx / denom;
+        if self.excited_s >= DELTA_KA_MIN_EXCITED_S && conf >= DELTA_KA_MIN_CONFIDENCE {
+            self.converged = true;
+        }
+    }
+
+    const fn active_propulsion_gain(&self, config: &TrailConfigV1) -> Option<f32> {
+        if config.auto_calibrate_ka_enable
+            && config.calibration_id == 0
+            && self.converged
+            && self.active_k_a.is_finite()
+            && self.active_k_a > 0.0
+        {
+            Some(self.active_k_a)
+        } else {
+            None
+        }
+    }
+}
+
+/// Shadow-only 3-parameter RLS + hill-immune delta `k_a` calibrator + pack/stator resistance tracker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailOnlineIdTracker {
     status_flags: u8,
@@ -132,6 +356,7 @@ pub struct TrailOnlineIdTracker {
     rls_vsq_max: f32,
     rls_accel_min: f32,
     rls_accel_max: f32,
+    delta_ka: DeltaKaCalibrator,
 
     v_bus_fast_v: f32,
     v_bus_base_v: f32,
@@ -170,6 +395,7 @@ impl TrailOnlineIdTracker {
             rls_vsq_max: f32::NEG_INFINITY,
             rls_accel_min: f32::INFINITY,
             rls_accel_max: f32::NEG_INFINITY,
+            delta_ka: DeltaKaCalibrator::new(),
             v_bus_fast_v: 0.0,
             v_bus_base_v: 0.0,
             i_batt_fast_a: 0.0,
@@ -195,10 +421,9 @@ impl TrailOnlineIdTracker {
         self.status_flags &= !bit;
     }
 
-    /// Clear dynamic filter state and session validity while keeping slow priors until explicit reseed.
+    /// Clear all estimator state including learned delta `k_a` accumulators.
     pub fn reset(&mut self) {
-        self.phi_filt = [0.0; 3];
-        self.i_q_slow_a = 0.0;
+        self.reset_ride_filters();
         self.rls_updates = 0;
         self.rls_iq_min = f32::INFINITY;
         self.rls_iq_max = f32::NEG_INFINITY;
@@ -206,6 +431,7 @@ impl TrailOnlineIdTracker {
         self.rls_vsq_max = f32::NEG_INFINITY;
         self.rls_accel_min = f32::INFINITY;
         self.rls_accel_max = f32::NEG_INFINITY;
+        self.delta_ka.reset_all();
         self.clear_flag(
             STATUS_CONFIG_INIT
                 | STATUS_RLS_VALID
@@ -213,7 +439,22 @@ impl TrailOnlineIdTracker {
                 | STATUS_RPACK_VALID
                 | STATUS_RS_VALID,
         );
+    }
+
+    /// Clear transient per-ride filters on stop/re-engage while preserving converged delta `k_a`.
+    pub fn reset_ride_filters(&mut self) {
+        self.phi_filt = [0.0; 3];
+        self.i_q_slow_a = 0.0;
+        self.delta_ka.reset_ride_filters();
+        self.clear_flag(STATUS_RPACK_PRIMED);
         self.prev_foc_i_q_a = None;
+    }
+
+    /// Return the bounded, smoothly slewed online-calibrated propulsion gain `k_a` when ready
+    /// and explicitly enabled (`auto_calibrate_ka_enable && calibration_id == 0`).
+    #[must_use]
+    pub const fn active_propulsion_gain(&self, config: &TrailConfigV1) -> Option<f32> {
+        self.delta_ka.active_propulsion_gain(config)
     }
 
     fn seed_from_config(&mut self, config: &TrailConfigV1, input: &OnlineIdInput) {
@@ -264,6 +505,8 @@ impl TrailOnlineIdTracker {
             self.seed_from_config(config, &input);
         }
 
+        self.delta_ka.step(config, &input);
+
         if input.eligible && config.observer_tau_s > 0.0 {
             self.update_rls(config, &input);
         } else {
@@ -278,10 +521,14 @@ impl TrailOnlineIdTracker {
 
     fn current_output(&self, foc_duty_pred: f32) -> OnlineIdOutput {
         OnlineIdOutput {
-            rls_valid: self.has_flag(STATUS_RLS_VALID),
+            rls_valid: self.has_flag(STATUS_RLS_VALID) || self.delta_ka.converged,
             r_pack_valid: self.has_flag(STATUS_RPACK_VALID),
             r_s_valid: self.has_flag(STATUS_RS_VALID),
-            rls_k_a_est: self.theta_scaled[0],
+            rls_k_a_est: if self.delta_ka.seeded {
+                self.delta_ka.k_a_est
+            } else {
+                self.theta_scaled[0]
+            },
             rls_a_rr_est: self.theta_scaled[1],
             rls_k_v_est: self.theta_scaled[2] * RLS_AERO_FEATURE_SCALE,
             r_pack_ohm: self.r_pack_ohm,
@@ -658,6 +905,8 @@ mod tests {
                     foc_motor_l_h: 0.000_05,
                     foc_motor_flux_linkage_wb: psi_f,
                     foc_motor_r_ohm: 0.04,
+                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    slip_imu_mps2: 0.0,
                 },
             );
         }
@@ -723,6 +972,8 @@ mod tests {
                     foc_motor_l_h: 0.0,
                     foc_motor_flux_linkage_wb: 0.01,
                     foc_motor_r_ohm: 0.04,
+                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    slip_imu_mps2: 0.0,
                 },
             );
             assert!(!out.rls_valid);
@@ -792,6 +1043,8 @@ mod tests {
                     foc_motor_l_h: 0.0,
                     foc_motor_flux_linkage_wb: 0.01,
                     foc_motor_r_ohm: 0.04,
+                    f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                    slip_imu_mps2: 0.0,
                 },
             );
             assert!(!out.rls_valid);
@@ -830,6 +1083,8 @@ mod tests {
             foc_motor_l_h: 0.000_05,
             foc_motor_flux_linkage_wb: 0.012,
             foc_motor_r_ohm: 0.04,
+            f_z_world_max_mps2: Some(GRAVITY_M_S2),
+            slip_imu_mps2: 0.0,
         }
     }
 
@@ -1073,5 +1328,105 @@ mod tests {
             out_500hz.rls_k_a_est,
             out_250hz.rls_k_a_est
         );
+    }
+
+    #[test]
+    fn delta_ka_auto_calibrator_is_hill_immune_converges_from_wrong_weight_and_survives_stops() {
+        let true_k_a = 0.059_f32;
+        let true_a_rr = 0.18_f32;
+        let wheel_radius = WheelRadius::try_new(0.1325).expect("pint radius");
+        let k_t = 0.62775_f32;
+        let dt_s = 0.002_f32;
+
+        for init_mass_kg in [55.0_f32, 120.0_f32] {
+            let mut observer = LongitudinalLoadObserver::new();
+            let mut tracker = TrailOnlineIdTracker::new();
+            let cfg = TrailConfigV1 {
+                mode: crate::trail::TrailMode::TrailFeel,
+                auto_calibrate_ka_enable: true,
+                mass_kg: init_mass_kg,
+                ..TrailConfigV1::DEFAULT
+            };
+            let mut v_m_s = 2.0_f32;
+            let mut out = OnlineIdOutput::default();
+
+            // Ride 1: steep uphill (+0.8 m/s^2 gravity load) with sinusoidal accel/brake pulses.
+            // Ride 2: stop/re-engage, then steep downhill (-0.8 m/s^2 gravity assist).
+            for (phase_idx, grade_load_m_s2) in [0.8_f32, -0.8_f32].into_iter().enumerate() {
+                if phase_idx == 1 {
+                    tracker.reset_ride_filters();
+                    observer.reset();
+                }
+                for step in 0_u16..2_500 {
+                    let t = f32::from(step) * dt_s;
+                    let i_q_base = (grade_load_m_s2 + true_a_rr) / true_k_a;
+                    let i_q_cmd = i_q_base + 18.0 * (2.4 * t).sin();
+                    let a_true = true_k_a * i_q_cmd - true_a_rr - grade_load_m_s2;
+                    v_m_s = (v_m_s + a_true * dt_s).clamp(1.0, 8.0);
+
+                    let override_ka = tracker.active_propulsion_gain(&cfg);
+                    let obs = observer.step_with_propulsion_gain(
+                        &cfg,
+                        ObserverInput {
+                            dt_s,
+                            eligible: true,
+                            wheelslip: false,
+                            v_vesc_m_s: v_m_s,
+                            gyro_axle_rad_s: 0.0,
+                            i_q_meas_a: i_q_cmd,
+                            motor_torque_constant_nm_per_a: k_t,
+                            wheel_radius,
+                        },
+                        override_ka,
+                    );
+                    out = tracker.step(
+                        &cfg,
+                        OnlineIdInput {
+                            dt_s,
+                            eligible: true,
+                            observer_valid: obs.valid,
+                            wheelslip: false,
+                            v_board_m_s: obs.v_board_m_s,
+                            a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                            held_dir: obs.held_dir,
+                            i_q_meas_a: i_q_cmd,
+                            torque_constant_nm_per_a: k_t,
+                            wheel_radius,
+                            yaw_rate_rad_s: 0.0,
+                            roll_deg: 0.0,
+                            f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                            slip_imu_mps2: 0.0,
+                            ..OnlineIdInput::default()
+                        },
+                    );
+                }
+            }
+
+            assert!(out.rls_valid, "init_mass={init_mass_kg} should converge");
+            assert!(
+                (out.rls_k_a_est - true_k_a).abs() < 0.006,
+                "init_mass={init_mass_kg}: k_a_est={} expected~{true_k_a}",
+                out.rls_k_a_est
+            );
+            let active_ka = tracker
+                .active_propulsion_gain(&cfg)
+                .expect("active calibrated k_a");
+            assert!(
+                (active_ka - true_k_a).abs() < 0.015,
+                "init_mass={init_mass_kg}: active_ka={active_ka}"
+            );
+
+            // Manual calibration_id > 0 and disabling the toggle both suppress active override.
+            let manual_cfg = TrailConfigV1 {
+                calibration_id: 7,
+                ..cfg
+            };
+            assert_eq!(tracker.active_propulsion_gain(&manual_cfg), None);
+            let disabled_cfg = TrailConfigV1 {
+                auto_calibrate_ka_enable: false,
+                ..cfg
+            };
+            assert_eq!(tracker.active_propulsion_gain(&disabled_cfg), None);
+        }
     }
 }

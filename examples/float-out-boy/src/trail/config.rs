@@ -69,11 +69,25 @@ pub const fn trail_control_eligibility(
 #[must_use]
 pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<TrailConfigV1> {
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
-    effects
+    let v3 = effects
         .eeprom()
         .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(start, |image| {
-            TrailConfigV1::decode_eeprom(image).ok()
-        })
+            TrailConfigV1::decode(image).ok()
+        });
+    if v3.outcome() == vescpkg_rs::PersistedLoadOutcome::Persisted {
+        return v3;
+    }
+    let v2 = effects
+        .eeprom()
+        .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES_V2 }>(
+            start,
+            |image| TrailConfigV1::decode_eeprom(image).ok(),
+        );
+    if v2.outcome() == vescpkg_rs::PersistedLoadOutcome::Persisted {
+        v2
+    } else {
+        v3
+    }
 }
 
 /// Persist `TrailConfigV1` into companion EEPROM words `80..` with signature-committed ordering.
@@ -288,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_corrupt_or_torn_companion_eeprom_fails_closed_to_disabled() {
+    fn missing_corrupt_or_torn_companion_eeprom_falls_back_to_default() {
         let firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let effects = firmware.effects();
 
@@ -297,13 +311,16 @@ mod tests {
             empty.outcome(),
             PersistedLoadOutcome::DefaultAfterReadFailure
         );
-        assert_eq!(empty.value().mode, TrailMode::Disabled);
+        assert_eq!(*empty.value(), TrailConfigV1::DEFAULT);
+        assert_eq!(empty.value().mode, TrailMode::TrailFeel);
+        assert!(empty.value().gains_enable);
 
-        let enabled = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
+        let non_default = TrailConfigV1 {
+            mode: TrailMode::Disabled,
+            gains_enable: false,
             ..TrailConfigV1::DEFAULT
         };
-        assert!(store_persisted_trail_config(effects, &enabled));
+        assert!(store_persisted_trail_config(effects, &non_default));
 
         // Corrupt a payload word in companion storage (word 85).
         let corrupt_addr = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD + 5);
@@ -318,18 +335,53 @@ mod tests {
             corrupt.outcome(),
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
-        assert_eq!(corrupt.value().mode, TrailMode::Disabled);
+        assert_eq!(*corrupt.value(), TrailConfigV1::DEFAULT);
 
         // Torn write: fail after clearing magic word 80 (write index 1 fails payload write).
-        assert!(store_persisted_trail_config(effects, &enabled));
+        assert!(store_persisted_trail_config(effects, &non_default));
         firmware.fail_eeprom_write_after(1);
-        assert!(!store_persisted_trail_config(effects, &enabled));
+        assert!(!store_persisted_trail_config(effects, &non_default));
         let torn = load_persisted_trail_config(effects);
         assert_eq!(
             torn.outcome(),
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
-        assert_eq!(torn.value().mode, TrailMode::Disabled);
+        assert_eq!(*torn.value(), TrailConfigV1::DEFAULT);
+    }
+
+    #[test]
+    fn legacy_v2_37_word_eeprom_upgrades_when_v3_tail_words_are_unwritten() {
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+        let effects = firmware.effects();
+
+        let original = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            gains_enable: true,
+            mass_kg: 80.3,
+            load_gain_deg_per_m_s2: 0.8,
+            theta_load_max_deg: 3.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let v3_bytes = original.encode();
+        let mut v2_bytes = [0_u8; TrailConfigV1::BYTES_V2];
+        v2_bytes[..144].copy_from_slice(&v3_bytes[..144]);
+        v2_bytes[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
+        let v2_crc = float_out_boy_protocol::trail::crc32_ieee(&v2_bytes[..144]);
+        v2_bytes[144..148].copy_from_slice(&v2_crc.to_le_bytes());
+
+        // Write ONLY the 37 v2 words (80..117), leaving v3 words 117..120 unwritten like STM32!
+        let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
+        assert!(
+            effects
+                .eeprom()
+                .write_signature_committed_image_at(start, &v2_bytes)
+                .is_ok()
+        );
+
+        let loaded = load_persisted_trail_config(effects);
+        assert_eq!(loaded.outcome(), PersistedLoadOutcome::Persisted);
+        assert_eq!(*loaded.value(), original);
     }
 
     #[test]

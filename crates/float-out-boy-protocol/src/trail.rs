@@ -64,6 +64,8 @@ crate::trail_bitmask! {
     const AIDED_AHRS_ENABLE = 1 << 5;
     /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
     const SLIP_TC_ENABLE = 1 << 6;
+    /// Enable bounded hill-immune online `k_a` auto-calibration into `LongitudinalLoadObserver`.
+    const AUTO_CALIBRATE_KA_ENABLE = 1 << 7;
 }
 
 impl TryFrom<u8> for TrailConfigFlags {
@@ -376,6 +378,8 @@ pub struct TrailConfigV1 {
     pub aided_ahrs_enable: bool,
     /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
     pub slip_tc_enable: bool,
+    /// Enable bounded hill-immune online `k_a` auto-calibration into `LongitudinalLoadObserver`.
+    pub auto_calibrate_ka_enable: bool,
     /// Opaque rider/board calibration profile ID recorded into telemetry & CSV.
     pub calibration_id: u32,
     /// Effective loaded tire radius in meters (`0.0` = derive `si_wheel_diameter / 2` from firmware motor config, or `0.05..=0.50`).
@@ -470,16 +474,17 @@ impl TrailConfigV1 {
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
     pub const SET_RESPONSE_BYTES: usize = 3 + Self::BYTES;
 
-    /// Conservative fail-closed defaults (`TrailMode::Disabled`, `shadow_eval = false`).
+    /// Default companion configuration (`TrailMode::TrailFeel`, `gains_enable = true`, `shadow_eval = false`).
     pub const DEFAULT: Self = Self {
-        mode: TrailMode::Disabled,
+        mode: TrailMode::TrailFeel,
         shadow_eval: false,
-        gains_enable: false,
+        gains_enable: true,
         unloaded_spinup_cap_enable: false,
         airborne_iq_cap_enable: false,
         early_hv_pushback_enable: false,
         aided_ahrs_enable: false,
         slip_tc_enable: false,
+        auto_calibrate_ka_enable: false,
         calibration_id: 0,
         wheel_radius_m: 0.0,
         mass_kg: 85.0,
@@ -539,6 +544,10 @@ impl TrailConfigV1 {
             )
             .with_set(TrailConfigFlags::AIDED_AHRS_ENABLE, self.aided_ahrs_enable)
             .with_set(TrailConfigFlags::SLIP_TC_ENABLE, self.slip_tc_enable)
+            .with_set(
+                TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE,
+                self.auto_calibrate_ka_enable,
+            )
     }
 
     /// Return the explicit wheel radius override when configured, or `None` when set to `0.0` (auto).
@@ -847,6 +856,7 @@ impl TrailConfigV1 {
             early_hv_pushback_enable: flags.contains(TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE),
             aided_ahrs_enable: flags.contains(TrailConfigFlags::AIDED_AHRS_ENABLE),
             slip_tc_enable: flags.contains(TrailConfigFlags::SLIP_TC_ENABLE),
+            auto_calibrate_ka_enable: flags.contains(TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE),
             calibration_id,
             wheel_radius_m,
             mass_kg,
@@ -1177,29 +1187,26 @@ mod tests {
     }
 
     #[test]
-    fn trail_config_flags_reject_reserved_bits() {
+    fn trail_config_flags_cover_all_eight_wire_bits_and_v2_rejects_v3_bits() {
         assert_eq!(
-            TrailConfigFlags::try_from(0x7F),
+            TrailConfigFlags::try_from(0xFF),
             Ok(TrailConfigFlags::SHADOW_EVAL
                 | TrailConfigFlags::GAINS_ENABLE
                 | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
                 | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
                 | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
                 | TrailConfigFlags::AIDED_AHRS_ENABLE
-                | TrailConfigFlags::SLIP_TC_ENABLE)
-        );
-        assert_eq!(
-            TrailConfigFlags::try_from(0x80),
-            Err(TrailConfigError::InvalidFlags(0x80))
+                | TrailConfigFlags::SLIP_TC_ENABLE
+                | TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE)
         );
 
-        let mut encoded = TrailConfigV1::DEFAULT.encode();
-        encoded[7] = 0x80;
-        let (body, crc_slot) = encoded.split_at_mut(TrailConfigV1::BYTES - 4);
-        let crc = crc32_ieee(body).to_le_bytes();
-        crc_slot.copy_from_slice(&crc);
+        let mut v2_bad = TrailConfigV1::DEFAULT.encode();
+        v2_bad[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
+        v2_bad[7] = 0x80;
+        let v2_crc = crc32_ieee(&v2_bad[..144]);
+        v2_bad[144..148].copy_from_slice(&v2_crc.to_le_bytes());
         assert_eq!(
-            TrailConfigV1::decode(&encoded),
+            TrailConfigV1::decode_eeprom(&v2_bad),
             Err(TrailConfigError::InvalidFlags(0x80))
         );
     }
@@ -1277,25 +1284,25 @@ mod tests {
                 slip_tc_enable: true,
                 ..TrailConfigV1::DEFAULT
             },
+            TrailConfigV1 {
+                auto_calibrate_ka_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
         ]
         .into_iter()
         .enumerate()
         {
             let encoded = cfg.encode();
-            assert_eq!(encoded[7], 1_u8 << (idx + 2));
+            assert_eq!(
+                encoded[7],
+                (1_u8 << (idx + 2)) | TrailConfigFlags::GAINS_ENABLE.bits()
+            );
             assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
         }
 
-        assert_eq!(TrailConfigV1::DEFAULT.encode()[7], 0x00);
-
-        let mut reserved = TrailConfigV1::DEFAULT.encode();
-        reserved[7] = 0x80;
-        let len_end = reserved.len() - 4;
-        let crc = crc32_ieee(&reserved[..len_end]);
-        reserved[len_end..].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(
-            TrailConfigV1::decode(&reserved),
-            Err(TrailConfigError::InvalidFlags(0x80))
+            TrailConfigV1::DEFAULT.encode()[7],
+            TrailConfigFlags::GAINS_ENABLE.bits()
         );
     }
 
