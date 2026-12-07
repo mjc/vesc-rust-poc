@@ -39,7 +39,7 @@ function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
-onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailModeConfirmed=false;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailSessionReqMs=0;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
+onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.invalidateTrailModeConfirmation();state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailSessionReqMs=0;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
 Timer{running:state.trailConfigWritePending
 repeat:true
 interval:200
@@ -59,7 +59,7 @@ interval:500
 triggeredOnStart:true
 onTriggered:{commands.sendDataRecordStatus();}}
 Timer{id:trailPollTimer
-running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentIndex===3||state.trailShadowEval||state.trailCsvRecording)
+running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||tuneArchiveDialog.visible||state.trailShadowEval||state.trailCsvRecording)
 repeat:true
 interval:100
 triggeredOnStart:true
@@ -78,7 +78,7 @@ property string speedUnit:useImperial?"mph":"km/h"
 property real imperialFactor:useImperial?0.621371192:1.0;function onUseImperialUnitsChanged(useImperialUnits){useImperial=useImperialUnits;}}
 Connections{id:vescConnection
  target:VescIf
- function onPortConnectedChanged(){state.invalidateTrailModeConfirmation();}
+ function onPortConnectedChanged(){state.invalidateTrailModeConfirmation();if(VescIf.isPortConnected()){commands.sendGetTrailConfig();commands.sendTrailTelemetry();}}
  function onUnintentionalBleDisconnect(){state.invalidateTrailModeConfirmation();}}
 Connections{id:motorConfig
 property ConfigParams mcConfig:VescIf.mcConfig()
@@ -140,10 +140,10 @@ function versionCompatible(config){if(!config.package||(config.package.name!==tu
 var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.formatVersionMajor||minor>tuneManager.formatVersionMinor){VescIf.emitStatusMessage("Error: Incompatible version: %1".arg(config.version),false);return false;}
 return true;}
 function isParamValueValid(name,value){if(!pkgConfig){return false;}var type=getParamType(name);if(type==="Double"){return typeof value==="number"&&Number.isFinite(value);}if(type==="Int"||type==="Bitfield"){return typeof value==="number"&&Number.isFinite(value)&&Number.isInteger(value);}if(type==="Enum"){var enumNames=getEnumNames(name);return typeof value==="number"&&Number.isFinite(value)&&Number.isInteger(value)&&value>=0&&value<enumNames.length;}if(type==="Bool"){return typeof value==="boolean";}if(type==="String"){return typeof value==="string";}return false;}
-function configValidationErrors(config){if(!pkgConfig||!config||!config.settings||typeof config.settings!=="object"||Array.isArray(config.settings)){return["settings"];}var invalid=[];var keys=Object.keys(config.settings);for(var i=0;i<keys.length;i++){if(!isParamValueValid(keys[i],config.settings[keys[i]])){invalid.push(keys[i]);}}return invalid;}
+function configValidationErrors(config){if(!pkgConfig||!config||!config.settings||typeof config.settings!=="object"||Array.isArray(config.settings)){return["settings"];}var invalid=[];var keys=Object.keys(config.settings);for(var i=0;i<keys.length;i++){if(getParamType(keys[i])!==null&&!isParamValueValid(keys[i],config.settings[keys[i]])){invalid.push(keys[i]);}}return invalid;}
 function clampParam(name,value){if(pkgConfig.isParamDouble(name)){return Math.min(Math.max(value,pkgConfig.getParamMinDouble(name)),pkgConfig.getParamMaxDouble(name));}else if(pkgConfig.isParamInt(name)){return Math.min(Math.max(value,pkgConfig.getParamMinInt(name)),pkgConfig.getParamMaxInt(name));}
 return value;}
-function setParamValue(name,value){if(!isParamValueValid(name,value)){return false;}value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}return true;}
+function setParamValue(name,value){if(getParamType(name)===null){return true;}if(!isParamValueValid(name,value)){return false;}value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}return true;}
 function applyConfig(config){if(!checkConfig())return;if(!versionCompatible(config)){return;}
 var invalid=configValidationErrors(config);if(invalid.length>0){VescIf.emitStatusMessage("Configuration contains invalid values: "+invalid.join(", "),false);return;}
 if(tuneManager.trailFeelApplyBlocked(config)){VescIf.emitStatusMessage("This tune changes Trail Feel-sensitive settings. Confirm Disabled (Safe Mode) before applying it.",false);return;}
@@ -419,11 +419,11 @@ function torqueConstantRatio(){var[fwMajor,fwMinor]=board.getFwVersion();if(fwMa
 if(motorConfig.fluxLinkage<=0.001||motorConfig.motorPoles<=0){return 0;}
 return motorConfig.motorPoles*motorConfig.fluxLinkage/(30*0.027);}
 function roundParam(name,value){return Number(value.toFixed(packageConfig.getParamDecimals(name)));}
-function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]*ratio))});}}
+function torqueConversionDiff(tune,ratio){if(packageConfig.configValidationErrors(tune).length>0)return[];var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]*ratio))});}}
 for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]/ratio))});}}
 return diff;}
-function applyTorqueConversion(tune,diff){for(let row of diff){tune.settings[row.name]=row.newValue;}
-delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();}
+function applyTorqueConversion(tune,diff){if(packageConfig.configValidationErrors(tune).length>0)return false;for(let row of diff){tune.settings[row.name]=row.newValue;}
+delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();return true;}
 function onUpdate(){triggerAutoRestore();tunes=tunes;}
 property alias fullBackup:tuneStorage.fullBackup
 function convertToOldFormat(tune){if(Array.isArray(tune.settings)){return tune;}
@@ -441,7 +441,7 @@ function updateTune(tune,name,description,settings){if(!packageConfig.versionCom
 tune.name=name;if(description){tune.description=description;}
 if(settings){tune.settings=settings;tune.date=new Date();delete tune.torqueConversionPending;updatePackageDataInTune(tune);}
 tune.version=formatVersion;return true;}
-function migrateTune(tune){if(!tune||!tune.package||typeof tune.package.version!=="string"){return tune;}
+function migrateTune(tune){if(!tune){return tune;}tune=convertFromOldFormat(tune);if(packageConfig.configValidationErrors(tune).length>0){return tune;}if(!tune.package||typeof tune.package.version!=="string"){return tune;}
 var[major,minor]=versionMajorMinor(tune.package.version);if(!major){return tune;}
 if(canConvertFrom12(tune)){tune.torqueConversionPending=true;}
 var[pMajor,pMinor]=versionMajorMinor(packageVersion);while(major<pMajor||(major==pMajor&&minor<pMinor)){var versionKey=[major,minor].join(".");if(migrations.hasOwnProperty(versionKey)){[tune,[major,minor]]=migrations[versionKey](tune);tune._migrated=true;}else{minor++;}}
@@ -479,14 +479,15 @@ function loadTuneArchive(){if(!tuneStorage.tuneArchive){return null;}
 var archive=typeof tuneStorage.tuneArchive==="string"?JSON.parse(tuneStorage.tuneArchive):tuneStorage.tuneArchive;for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
 return archive;}
 function getTuneArchiveDate(){return Qt.formatDateTime(tuneStorage.tuneArchiveDownloadDate);}
-function parseCsv(csv){var lines=csv.split(/\r?\n/);var tuneCount=lines[0].split(",").length-1;var result=[];for(var i=0;i<tuneCount;i++){result.push({"version":formatVersion,"package":{"name":packageName,"version":packageVersion},"settings":{}});}
-for(var i in lines){var currentLine=lines[i].split(",");for(var j=0;j<tuneCount;j++){var value=currentLine[j+1];if(value){var key=currentLine[0];var name;if(key==="_name"){result[j].name=value;continue;}else if(key.startsWith("double_")){name=key.substring(7);value=parseFloat(value);}else if(key.startsWith("int_")){name=key.substring(4);value=parseInt(value);}else if(key.startsWith("bool_")){name=key.substring(5);value=!!parseInt(value);}else if(key.startsWith("enum_")){name=key.substring(5);value=parseInt(value);}
-if(Number.isNaN(value)){continue;}
-result[j].settings[name]=value;}}}
+function parseCsv(csv){var lines=csv.split(/\r?\n/);if(lines.length===0||!lines[0])return[];var tuneCount=lines[0].split(",").length-1;var result=[];for(var i=0;i<tuneCount;i++){result.push({"version":formatVersion,"package":{"name":packageName,"version":packageVersion},"settings":{}});}
+for(var i=0;i<lines.length;i++){var currentLine=lines[i].split(",");for(var j=0;j<tuneCount;j++){var token=(currentLine[j+1]||"").trim();if(!token)continue;var key=currentLine[0];var name;if(key==="_name"){result[j].name=token;continue;}var type;if(key.startsWith("double_")){name=key.substring(7);type="float";}else if(key.startsWith("int_")){name=key.substring(4);type="integer";}else if(key.startsWith("bool_")){name=key.substring(5);type="boolean";}else if(key.startsWith("enum_")){name=key.substring(5);type="integer";}else{continue;}
+if(type==="boolean"){var boolToken=token.toLowerCase();if(boolToken==="0"){result[j].settings[name]=false;}else if(boolToken==="1"){result[j].settings[name]=true;}else if(boolToken==="true"){result[j].settings[name]=true;}else if(boolToken==="false"){result[j].settings[name]=false;}else{result[j].settings[name]=token;}}
+else if(type==="integer"){result[j].settings[name]=/^-?\d+$/.test(token)&&Number.isSafeInteger(Number(token))?Number(token):token;}
+else{var floatPattern=/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;var floatValue=Number(token);result[j].settings[name]=floatPattern.test(token)&&Number.isFinite(floatValue)?floatValue:token;}}}
 return result;}
 readonly property var defaultTuneSettings:({"kp":20,"kp2":0.6,"ki":0.005,"ki_limit":30,"mahony_kp":2,"mahony_kp_roll":1.4,"kp_brake":1,"kp2_brake":1,"booster_angle":8,"booster_ramp":4,"booster_current":0,"brkbooster_angle":8,"brkbooster_ramp":4,"brkbooster_current":0,"tiltback_constant":0,"tiltback_constant_erpm":500,"tiltback_variable_max":0,"tiltback_variable":0.3,"tiltback_variable_erpm":0,"noseangling_speed":5,"torquetilt_strength":0.1,"torquetilt_strength_regen":0.1,"torquetilt_start_current":15,"torquetilt_angle_limit":8,"torque_tilt.filter.time_constant":0.2,"torque_tilt.filter.on_speed_time_constant":0.08,"torque_tilt.filter.off_speed_time_constant":0.16,"torque_tilt.filter.on_speed_limit":24,"torque_tilt.filter.off_speed_limit":24,"turntilt_strength":0,"turntilt_angle_limit":3,"turntilt_start_erpm":2000,"turn_tilt.filter.time_constant":0.2,"turntilt_erpm_boost":200,"turntilt_erpm_boost_end":5000,"turntilt_yaw_aggregate":90,"turntilt_start_angle":5,"atr_strength_up":1,"atr_strength_down":0.5,"atr_threshold_up":1.5,"atr_threshold_down":1.5,"atr_speed_boost":0.3,"atr_angle_limit":8,"atr.filter.time_constant":0.3,"atr.filter.on_speed_time_constant":0.1,"atr.filter.off_speed_time_constant":0.01,"atr.filter.on_speed_limit":24,"atr.filter.off_speed_limit":24,"atr.transition_boost":2,"atr_amps_accel_ratio":9,"atr_amps_decel_ratio":8,"atr_filter":5,"braketilt_strength":0,"braketilt_lingering":2})
 function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOldFormat(cfg);var merged={};var defKeys=Object.keys(defaultTuneSettings);for(var i=0;i<defKeys.length;i++){merged[defKeys[i]]=defaultTuneSettings[defKeys[i]];}var raw=norm.settings||norm.params||{};var rawKeys=Object.keys(raw);for(var j=0;j<rawKeys.length;j++){var k=rawKeys[j];if(defaultTuneSettings.hasOwnProperty(k)||mainItem.trailSafetyOverrideKeys.includes(k)){merged[k]=raw[k];}}var out=Object.assign({},norm);out.settings=merged;return out;}
-function trailFeelSafeModeConfirmed(){return state.trailMode===0&&state.trailModeConfirmed&&VescIf.isPortConnected()&&state.commsState===state.comms_Initialized&&state.trailTelemetryValid&&state.trailTelemetryAgeMs<=250&&state.trailTelemetryMode===0&&!state.trailTelemetryRunning&&!state.trailConfigPending&&!state.trailConfigWritePending;}
+function trailFeelSafeModeConfirmed(){var liveAge=Date.now()-state.trailLastTelemetryMs;return state.trailMode===0&&state.trailModeConfirmed&&VescIf.isPortConnected()&&state.commsState===state.comms_Initialized&&state.pkgState!==state.s_Running&&state.pkgState!==state.s_Disconnected&&state.pkgState!==state.s_Connecting&&state.trailTelemetryValid&&liveAge>=0&&liveAge<=1000&&state.trailTelemetryIntervalValid&&state.trailIntervalSamples>0&&state.trailTelemetryMode===0&&!state.trailTelemetryRunning&&!state.trailConfigPending&&!state.trailConfigWritePending;}
 function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var raw=cfg.settings||cfg.params||cfg;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
 if(!p||typeof p!=="object")return[];var w=[];function numeric(name){if(!p.hasOwnProperty(name))return null;var n=p[name];return typeof n==="number"&&Number.isFinite(n)?n:NaN;}
 var kp=numeric("kp"),kp2=numeric("kp2"),ki=numeric("ki");if((kp!==null&&!Number.isFinite(kp))||(kp2!==null&&!Number.isFinite(kp2))||(ki!==null&&!Number.isFinite(ki))){w.push("Invalid numeric tune values");}else if((kp!==null&&kp>30)||(kp2!==null&&kp2>1.0)||(ki!==null&&ki>0.02)){w.push("High PID gains (kp/kp2/ki)");}
@@ -507,7 +508,7 @@ property int commsState:comms_Info
 signal commsInitialized
 signal trailConfigSynced
 onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();invalidateTrailModeConfirmation();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
-function invalidateTrailModeConfirmation(){trailModeConfirmed=false;trailConfigLoaded=false;trailConfigRaw=null;trailTelemetryValid=false;trailTelemetryMode=-1;trailTelemetryRunning=false;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;}
+function invalidateTrailModeConfirmation(){trailModeConfirmed=false;trailConfigLoaded=false;trailConfigRaw=null;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailIntervalSamples=0;trailTelemetryMode=-1;trailTelemetryRunning=false;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
@@ -566,6 +567,7 @@ property real trailAidedAhrsStrength:1.0
 property real trailSlipTcThreshold:0.9
 property real trailSlipTcDerate:0.5
 property bool trailTelemetryValid:false
+property bool trailTelemetryIntervalValid:false
 property bool trailObserverValid:false
 property int trailGateMask:0
 property int trailLimitMask:0
@@ -620,7 +622,7 @@ var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,184);var copy=new Uint8A
 trailConfigSynced();trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
-trailIntervalSamples=dv.getUint16(22,true);trailTelemetryMode=dv.getUint8(24);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailTelemetryRunning=(trailGateMask&0x2)!==0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);var expMask=dv.getUint32(120,true)>>>0;var prevRlsValid=trailRlsValid;trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);if(trailRlsValid&&!prevRlsValid){invalidateTrailSessionInfo();}else if(trailRlsValid&&Number.isFinite(trailRlsKaEst)&&trailRlsKaEst>0.01&&trailSessionInfo&&trailSessionInfo.configCrc32===trailConfigCrc32&&Number.isFinite(trailSessionInfo.wheelRadiusM)&&trailSessionInfo.wheelRadiusM>0.01&&Number.isFinite(trailSessionInfo.torqueConstant)&&trailSessionInfo.torqueConstant>0.01){trailLearnedMassKg=clamp(trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst),20.0,250.0);}else{trailLearnedMassKg=0;}trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
+trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailTelemetryMode=dv.getUint8(24);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailTelemetryRunning=(trailGateMask&0x2)!==0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);var expMask=dv.getUint32(120,true)>>>0;var prevRlsValid=trailRlsValid;trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);if(trailRlsValid&&!prevRlsValid){invalidateTrailSessionInfo();}else if(trailRlsValid&&Number.isFinite(trailRlsKaEst)&&trailRlsKaEst>0.01&&trailSessionInfo&&trailSessionInfo.configCrc32===trailConfigCrc32&&Number.isFinite(trailSessionInfo.wheelRadiusM)&&trailSessionInfo.wheelRadiusM>0.01&&Number.isFinite(trailSessionInfo.torqueConstant)&&trailSessionInfo.torqueConstant>0.01){trailLearnedMassKg=clamp(trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst),20.0,250.0);}else{trailLearnedMassKg=0;}trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
 trailCsvRows.push(formatTrailCsvRow(dv,Math.max(0,Math.round(trailLastTelemetryMs-trailCsvStartMs))));trailCsvSampleCount=trailCsvRows.length;}
 if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending&&((trailGateMask>>>0)&0x200)!==0){trailConfigWriteStatus="EEPROM save failed (RAM only)";}}
 property bool extraRecording:false
@@ -1593,7 +1595,7 @@ nameFilters:["JSON (*.json)"]
 selectExisting:true
 function show(){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 applyConfigDialog.open();open();}
-onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){var imported=tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText)));if(!packageConfig.versionCompatible(imported)){applyConfigDialog.close();return;}
+onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){var imported=tuneManager.convertFromOldFormat(JSON.parse(request.responseText));var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0){VescIf.emitStatusMessage("Configuration contains invalid values: "+invalid.join(", "),false);applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));return;}imported=tuneManager.migrateTune(imported);if(!packageConfig.versionCompatible(imported)){applyConfigDialog.close();return;}
 applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
 onRejected:{applyConfigDialog.close();}}
 BaseDialog{id:settingsDialog
@@ -1845,9 +1847,9 @@ property var tune:null
 property real ratio:0
 property var acceptAction
 readonly property var conversion:tune&&ratio?tuneManager.torqueConversionDiff(tune,ratio):[]
-function show(tune,ratio,acceptAction){convertTuneDialog.tune=tune;convertTuneDialog.ratio=ratio;convertTuneDialog.acceptAction=acceptAction;open();}
+function show(tune,ratio,acceptAction){tune=tuneManager.convertFromOldFormat(tune);var invalid=packageConfig.configValidationErrors(tune);if(invalid.length>0){VescIf.emitStatusMessage("Cannot convert tune with invalid values: "+invalid.join(", "),false);return false;}convertTuneDialog.tune=tune;convertTuneDialog.ratio=ratio;convertTuneDialog.acceptAction=acceptAction;open();return true;}
 Component.onCompleted:{standardButton(Dialog.Ok).text="Convert";}
-onAccepted:{tuneManager.applyTorqueConversion(tune,conversion);acceptAction(tune);}
+onAccepted:{if(!tuneManager.applyTorqueConversion(tune,conversion)){return;}acceptAction(tune);}
 ColumnLayout{width:convertTuneDialog.availableWidth
 spacing:10
 NText{Layout.fillWidth:true
@@ -2134,6 +2136,7 @@ property var diff:effectiveConfig?packageConfig.diffConfig(effectiveConfig).diff
 property var trailWarnings:config&&!tuneManager.trailFeelSafeModeConfirmed()?tuneManager.trailFeelTuneWarnings(config,isTune):[]
 property var invalidConfigValues:effectiveConfig?packageConfig.configValidationErrors(effectiveConfig):[]
 onDiffChanged:{applyConfigDiff.setModel(diff);Qt.callLater(syncApplyButtonLabel);}
+onInvalidConfigValuesChanged:{Qt.callLater(syncApplyButtonLabel);}
 onTrailWarningsChanged:{Qt.callLater(syncApplyButtonLabel);}
 onIsTuneChanged:{Qt.callLater(syncApplyButtonLabel);}
 function syncApplyButtonLabel(){var applyBtn=standardButton(Dialog.Apply);if(applyBtn){applyBtn.text=!applyConfigDiff.isEmpty&&!isTune?"Restore":"Apply";}}
@@ -3264,9 +3267,9 @@ DText{Layout.fillWidth:true
 font.pixelSize:fontSizeSmall
 text:state.trailRlsValid&&state.trailLearnedMassKg>0?"Learned: %1 kg (k_a=%2)".arg(toFixed1Zero(state.trailLearnedMassKg)).arg(state.trailRlsKaEst.toFixed(4)):"Auto-cal learning on straights..."}
 Button{text:"Use Learned"
-visible:state.trailRlsValid&&state.trailLearnedMassKg>=40.0&&state.trailLearnedMassKg<=160.0
+visible:mainItem.state.trailRlsValid&&mainItem.state.trailLearnedMassKg>=40.0&&mainItem.state.trailLearnedMassKg<=160.0
 enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending
-onClicked:{trailPage.draftMassKg=Math.round(state.trailLearnedMassKg*2)/2;}}}
+onClicked:{trailPage.draftMassKg=Math.round(mainItem.state.trailLearnedMassKg*2)/2;}}}
 RowLayout{width:parent.width-0.4*unit
 LText{Layout.fillWidth:true
 font.pixelSize:fontSizeNormal
