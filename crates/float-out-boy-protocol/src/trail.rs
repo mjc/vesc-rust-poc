@@ -16,6 +16,49 @@ pub const TRAIL_SESSION_INFO_COMMAND: u8 = 46;
 /// Command ID for reading one interval-latched Trail Feel telemetry snapshot.
 pub const TRAIL_TELEMETRY_COMMAND: u8 = 47;
 
+/// IEEE CRC-32 digest over a serialized [`TrailConfigV1`] image body.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct ConfigCrc32(u32);
+
+impl ConfigCrc32 {
+    /// Zero sentinel CRC-32 digest.
+    pub const ZERO: Self = Self(0);
+
+    /// Wrap a raw `u32` CRC-32 digest.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Return the underlying `u32` CRC-32 value.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::LowerHex for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::UpperHex for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::UpperHex::fmt(&self.0, f)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "0x{:08x}", self.0)
+    }
+}
+
 /// First companion EEPROM word offset reserved after the 320-byte legacy config.
 pub const TRAIL_EEPROM_START_WORD: usize = 80;
 /// Maximum companion EEPROM budget in bytes (`words 80..128`).
@@ -730,12 +773,14 @@ impl TrailConfigV1 {
 
     /// Return the IEEE CRC-32 of [`Self::encode`].
     #[must_use]
-    pub fn crc32(&self) -> u32 {
+    pub fn crc32(&self) -> ConfigCrc32 {
         let encoded = self.encode();
-        encoded
-            .last_chunk::<4>()
-            .copied()
-            .map_or(0, u32::from_le_bytes)
+        ConfigCrc32::from_raw(
+            encoded
+                .last_chunk::<4>()
+                .copied()
+                .map_or(0, u32::from_le_bytes),
+        )
     }
 
     /// Decode and validate a 184-byte v3 Trail Feel companion image.

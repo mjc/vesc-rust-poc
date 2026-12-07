@@ -159,17 +159,21 @@ fn c1_hard_launch_wheelie_stays_grounded_and_high_trust() {
     }
     assert_eq!(out.regime, ContactRegime::Grounded);
     assert!(
-        out.traction_coupling >= 0.85,
+        out.traction_coupling.as_ratio() >= 0.85,
         "c_trac={}",
-        out.traction_coupling
+        out.traction_coupling.as_ratio()
     );
-    assert!(out.obstacle_contact < 0.25, "obs={}", out.obstacle_contact);
     assert!(
-        out.runaway_spin_score < 0.15,
-        "spin={}",
-        out.runaway_spin_score
+        out.obstacle_contact.as_ratio() < 0.25,
+        "obs={}",
+        out.obstacle_contact.as_ratio()
     );
-    assert!(out.kinematics_aid_trust >= 0.70);
+    assert!(
+        out.runaway_spin_score.as_ratio() < 0.15,
+        "spin={}",
+        out.runaway_spin_score.as_ratio()
+    );
+    assert!(out.kinematics_aid_trust.as_ratio() >= 0.70);
 }
 
 #[test]
@@ -196,7 +200,7 @@ fn c2_brake_skid_and_braking_reversal_do_not_trigger_runaway_spin() {
                 ..StepCfg::default()
             },
         );
-        peak_spin = peak_spin.max(out.runaway_spin_score);
+        peak_spin = peak_spin.max(out.runaway_spin_score.as_ratio());
     }
     assert!(
         peak_spin < 0.30,
@@ -222,7 +226,7 @@ fn c3_freefall_arms_airborne_and_resets_spin_only_if_matched_at_touchdown() {
                 ..StepCfg::default()
             },
         );
-        if out.regime == ContactRegime::Airborne && out.runaway_spin_score >= 0.70 {
+        if out.regime == ContactRegime::Airborne && out.runaway_spin_score.as_ratio() >= 0.70 {
             assert!(out.flags.contains(ContactFlags::AHRS_HOLD_REQUEST));
         }
     }
@@ -238,7 +242,7 @@ fn c3_freefall_arms_airborne_and_resets_spin_only_if_matched_at_touchdown() {
     );
     assert_eq!(td_released.regime, ContactRegime::Touchdown);
     assert!(td_released.flags.contains(ContactFlags::IMPACT_VERTICAL));
-    assert_f32_eq!(td_released.runaway_spin_score, 0.0);
+    assert_f32_eq!(td_released.runaway_spin_score.as_ratio(), 0.0);
 
     // Subcase B: Touchdown with throttle STILL screaming -> c_spin must NOT prematurely clear.
     let mut obs_b = TrailContactObserver::new();
@@ -269,9 +273,9 @@ fn c3_freefall_arms_airborne_and_resets_spin_only_if_matched_at_touchdown() {
         },
     );
     assert!(
-        td_hot.runaway_spin_score >= 0.70,
+        td_hot.runaway_spin_score.as_ratio() >= 0.70,
         "spin score must remain elevated when wheel still overspins at touchdown: {}",
-        td_hot.runaway_spin_score
+        td_hot.runaway_spin_score.as_ratio()
     );
 }
 
@@ -295,9 +299,9 @@ fn c4_air_spin_vs_mud_ice_slip_and_apparent_mass_separation() {
             },
         );
     }
-    assert!(slip_out.traction_coupling < 0.50);
+    assert!(slip_out.traction_coupling.as_ratio() < 0.50);
     assert_eq!(slip_out.regime, ContactRegime::WheelSlip);
-    assert!(slip_out.runaway_spin_score < 0.70);
+    assert!(slip_out.runaway_spin_score.as_ratio() < 0.70);
 
     // Mid-air free spin: rapid motor spinup drives apparent_mass_ratio << 1.0 & runaway_spin >= 0.70.
     let mut air_out = ContactOutput::default();
@@ -314,7 +318,7 @@ fn c4_air_spin_vs_mud_ice_slip_and_apparent_mass_separation() {
             },
         );
     }
-    assert!(air_out.runaway_spin_score >= 0.70);
+    assert!(air_out.runaway_spin_score.as_ratio() >= 0.70);
     let ratio = air_out
         .apparent_mass_ratio
         .expect("apparent mass ratio valid");
@@ -380,7 +384,7 @@ fn c5_uncalibrated_and_missing_ka_still_detect_runaway_spin_and_obstacles() {
             },
         );
     }
-    assert!(imp_out.obstacle_contact >= 0.60);
+    assert!(imp_out.obstacle_contact.as_ratio() >= 0.60);
     assert!(imp_out.flags.contains(ContactFlags::IMPACT_HORIZONTAL));
 }
 
@@ -437,7 +441,7 @@ fn c7_unaided_carve_washout_widens_slip_and_enforces_200ms_timeout_reacquire() {
             .flags
             .contains(ContactFlags::POST_TIMEOUT_REACQUIRE_READY)
     );
-    assert_f32_eq!(hold_out.kinematics_aid_trust, 0.0);
+    assert_f32_eq!(hold_out.kinematics_aid_trust.as_ratio(), 0.0);
 
     // Clean grounded riding for 220 ms (110 ticks) unlocks post_timeout_reacquire_ready even if timer bit clears.
     let mut clean_out = ContactOutput::default();
@@ -461,7 +465,7 @@ fn c7_unaided_carve_washout_widens_slip_and_enforces_200ms_timeout_reacquire() {
             .contains(ContactFlags::POST_TIMEOUT_REACQUIRE_READY)
     );
     assert!(!clean_out.flags.contains(ContactFlags::AHRS_HOLD_REQUEST));
-    assert!(clean_out.kinematics_aid_trust > 0.75);
+    assert!(clean_out.kinematics_aid_trust.as_ratio() > 0.75);
 }
 
 #[test]
@@ -491,9 +495,15 @@ fn c7g_sustained_12deg_uphill_and_downhill_stay_grounded_with_r_grade_held() {
             );
         }
         assert_eq!(out.regime, ContactRegime::Grounded, "slope={slope_deg}");
-        assert!(out.traction_coupling >= 0.85, "slope={slope_deg}");
-        assert!(out.obstacle_contact < 0.20, "slope={slope_deg}");
-        assert!(out.kinematics_aid_trust >= 0.70, "slope={slope_deg}");
+        assert!(
+            out.traction_coupling.as_ratio() >= 0.85,
+            "slope={slope_deg}"
+        );
+        assert!(out.obstacle_contact.as_ratio() < 0.20, "slope={slope_deg}");
+        assert!(
+            out.kinematics_aid_trust.as_ratio() >= 0.70,
+            "slope={slope_deg}"
+        );
     }
 }
 
@@ -604,7 +614,7 @@ fn c16_3d_attitude_and_lever_arm_centripetal_cancellation() {
         "expected ~1.0 g after centripetal cancellation, got {}",
         out.normal_load.as_g()
     );
-    assert!(out.obstacle_contact < 0.10);
+    assert!(out.obstacle_contact.as_ratio() < 0.10);
 }
 
 #[test]
@@ -644,7 +654,7 @@ fn c17_forward_and_reverse_curb_hard_stops_trigger_obstacle_contact() {
             );
         }
         assert_eq!(out.regime, ContactRegime::ObstacleContact, "dir={dir}");
-        assert!(out.obstacle_contact >= 0.60, "dir={dir}");
+        assert!(out.obstacle_contact.as_ratio() >= 0.60, "dir={dir}");
         assert!(out.flags.contains(ContactFlags::IMPACT_HORIZONTAL));
     }
 }
@@ -677,7 +687,7 @@ fn c17_static_wall_stall_and_deep_sand_and_rolled_over_curb() {
         );
     }
     assert!(stall_out.flags.contains(ContactFlags::OBSTACLE_BLOCKED));
-    assert!(stall_out.obstacle_contact >= 0.60);
+    assert!(stall_out.obstacle_contact.as_ratio() >= 0.60);
 
     // 2) Rolled-over curb with vertical lift (n_z > 1.08) builds obstacle_memory after impact.
     let mut climb_obs = TrailContactObserver::new();
@@ -696,7 +706,7 @@ fn c17_static_wall_stall_and_deep_sand_and_rolled_over_curb() {
                 ..StepCfg::default()
             },
         );
-        climb_peak = climb_peak.max(out.obstacle_memory);
+        climb_peak = climb_peak.max(out.obstacle_memory.as_ratio());
     }
     assert!(climb_peak >= 0.50, "rolled-over curb peak={climb_peak}");
 }
@@ -727,7 +737,7 @@ fn c19_gradual_uphill_ramp_steep_driveway_and_tail_nose_slides_no_false_obstacle
     }
     assert_eq!(out.regime, ContactRegime::Grounded);
     assert!(!out.flags.contains(ContactFlags::OBSTACLE_BLOCKED));
-    assert!(out.obstacle_contact < 0.25);
+    assert!(out.obstacle_contact.as_ratio() < 0.25);
 
     // Nose/tail slide unloading briefly while rolling fast at matched wheel speed.
     let mut slide_out = ContactOutput::default();
@@ -744,5 +754,59 @@ fn c19_gradual_uphill_ramp_steep_driveway_and_tail_nose_slides_no_false_obstacle
         );
     }
     assert!(!slide_out.flags.contains(ContactFlags::OBSTACLE_BLOCKED));
-    assert!(slide_out.runaway_spin_score < 0.25);
+    assert!(slide_out.runaway_spin_score.as_ratio() < 0.25);
+}
+
+#[test]
+fn review_regression_guards_smoothstep_nan_slow_climb_and_tiny_dt() {
+    use crate::trail::math::smoothstep_window;
+
+    assert_f32_eq!(smoothstep_window(f32::NAN, 0.0, 1.0), 0.0);
+    assert_f32_eq!(smoothstep_window(f32::INFINITY, 0.0, 1.0), 0.0);
+    assert_f32_eq!(smoothstep_window(f32::NEG_INFINITY, 0.0, 1.0), 0.0);
+    assert_f32_eq!(smoothstep_window(0.5, 1.0, 1.0), 0.0);
+
+    // Cold slow climb >= 7 deg without learned r_base must not assert OBSTACLE_BLOCKED.
+    let mut climb_obs = TrailContactObserver::new();
+    let theta = 10.0_f32.to_radians();
+    let grade_r = GRAVITY_M_S2 * theta.sin();
+    let q = make_quat_rpy(0.0, theta, 0.0);
+    let mut climb_out = ContactOutput::default();
+    for _ in 0..80_u16 {
+        climb_out = step_with(
+            &mut climb_obs,
+            &StepCfg {
+                v_vesc_m_s: 0.20,
+                i_q_a: 30.0,
+                a_free_raw_m_s2: grade_r + 1.8,
+                r_slow_m_s2: grade_r,
+                accel_g: [-theta.sin(), 0.0, theta.cos()],
+                orientation: ImuOrientationSource::Aided(KinematicsAidedOrientation::new(q)),
+                ..StepCfg::default()
+            },
+        );
+    }
+    assert!(!climb_out.flags.contains(ContactFlags::OBSTACLE_BLOCKED));
+    assert_eq!(climb_out.regime, ContactRegime::Grounded);
+
+    // Subnormal dt must fail closed instead of NaN-poisoning wheel LPFs.
+    let mut dt_obs = TrailContactObserver::new();
+    let _ = prime_clean_cruise(&mut dt_obs, 30, 3.0);
+    let bad = step_with(
+        &mut dt_obs,
+        &StepCfg {
+            dt_s: 1.0e-38,
+            v_vesc_m_s: 3.1,
+            ..StepCfg::default()
+        },
+    );
+    assert!(!bad.valid);
+    let recovered = prime_clean_cruise(&mut dt_obs, 10, 3.0);
+    assert!(recovered.valid);
+    assert!(
+        recovered
+            .slip_med
+            .as_meters_per_second_squared()
+            .is_finite()
+    );
 }

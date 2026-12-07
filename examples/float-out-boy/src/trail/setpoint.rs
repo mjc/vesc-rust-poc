@@ -1,6 +1,9 @@
 //! Asymmetric C1, bounded, rate-limited longitudinal load setpoint compensation (`Trail Feel`).
 
-use crate::trail::{Acceleration, BoardSpeed, ObserverOutput, Speed, TrailConfigV1, VescSeconds};
+use crate::trail::{
+    Acceleration, Angle, AngularVelocity, BoardSpeed, ObserverOutput, Speed, TrailConfigV1,
+    TravelDirection, VescSeconds,
+};
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_FIRST_TICK_MASKED, TRAIL_LIMIT_PROTECTION_RELEASE, TRAIL_LIMIT_SLEW_LIMITED,
     TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
@@ -33,37 +36,6 @@ const GRADE_FLIP_SPAN_DEG: f32 = 1.5;
 /// Absolute firmware slew-rate ceiling (`deg/s`) even under maximum Grade-Flip Boost.
 const HARD_SLEW_CEIL_DEG_PER_S: f32 = 60.0;
 
-/// Signed travel direction derived from `ObserverOutput::held_dir` so forward and reverse
-/// projections cannot accidentally mix signs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TravelDirection {
-    Forward,
-    Reverse,
-}
-
-impl TravelDirection {
-    const fn from_held_dir(held_dir: f32) -> Self {
-        if held_dir >= 0.0 {
-            Self::Forward
-        } else {
-            Self::Reverse
-        }
-    }
-
-    const fn sign(self) -> f32 {
-        match self {
-            Self::Forward => 1.0,
-            Self::Reverse => -1.0,
-        }
-    }
-
-    const fn project_accel(self, accel: Acceleration) -> Acceleration {
-        Acceleration::from_meters_per_second_squared(
-            self.sign() * accel.as_meters_per_second_squared(),
-        )
-    }
-}
-
 /// Per-tick inputs for [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SetpointInput {
@@ -80,10 +52,10 @@ pub struct SetpointInput {
 /// Output emitted by [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SetpointOutput {
-    /// Bounded, rate-limited longitudinal pitch offset (`deg`, symmetric: `+` = nose up).
-    pub theta_load_deg: f32,
-    /// Raw unclamped pre-slew target (`deg`) before bounds/masking.
-    pub target_deg: f32,
+    /// Bounded, rate-limited longitudinal pitch offset (symmetric: `+` = nose up).
+    pub theta_load: Angle,
+    /// Raw unclamped/pre-slew target before bounds/masking.
+    pub target: Angle,
     /// Diagnostic `TRAIL_LIMIT_*` flags contributed by bounds, slew limiting, and protection masking.
     pub limit_flags: TrailLimitMask,
 }
@@ -93,7 +65,7 @@ enum SetpointFilterState {
     #[default]
     Inactive,
     Active {
-        theta_load_deg: f32,
+        theta_load: Angle,
     },
 }
 
@@ -117,12 +89,12 @@ impl TrailLoadSetpointState {
         self.state = SetpointFilterState::Inactive;
     }
 
-    /// Return the currently held offset in degrees.
+    /// Return the currently held offset.
     #[must_use]
-    pub const fn theta_load_deg(&self) -> f32 {
+    pub const fn theta_load(&self) -> Angle {
         match self.state {
-            SetpointFilterState::Inactive => 0.0,
-            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+            SetpointFilterState::Inactive => Angle::ZERO,
+            SetpointFilterState::Active { theta_load } => theta_load,
         }
     }
 
@@ -143,17 +115,17 @@ impl TrailLoadSetpointState {
                     // First-tick protection masking (`L1`): if protection is already present before any
                     // compensation has ramped in, hold output at 0.0 and tag `FIRST_TICK_MASKED`.
                     self.state = SetpointFilterState::Active {
-                        theta_load_deg: 0.0,
+                        theta_load: Angle::ZERO,
                     };
                     return SetpointOutput {
-                        theta_load_deg: 0.0,
-                        target_deg: 0.0,
+                        theta_load: Angle::ZERO,
+                        target: Angle::ZERO,
                         limit_flags: TRAIL_LIMIT_FIRST_TICK_MASKED | TRAIL_LIMIT_PROTECTION_RELEASE,
                     };
                 }
-                0.0
+                Angle::ZERO
             }
-            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+            SetpointFilterState::Active { theta_load } => theta_load,
         };
 
         let mut limit_flags = TrailLimitMask::EMPTY;
@@ -166,7 +138,7 @@ impl TrailLoadSetpointState {
             if input.protection_active {
                 limit_flags |= TRAIL_LIMIT_PROTECTION_RELEASE;
             }
-            0.0
+            Angle::ZERO
         } else {
             let (raw_target, clamped) = compute_directional_target(config, dir, input.observer);
             if clamped {
@@ -175,22 +147,26 @@ impl TrailLoadSetpointState {
             raw_target
         };
 
-        let prev_travel = dir.sign() * prev_theta;
+        let prev_deg = prev_theta.as_degrees();
+        let prev_travel = dir.sign() * prev_deg;
         let prev_outside_cap = prev_travel < -max_down || prev_travel > max_up;
         let rate = select_slew_rate(config, prev_theta, target, releasing, prev_outside_cap);
 
-        let (next, slew_limited) =
-            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, dt_s);
+        let (next_deg, slew_limited) = crate::trail::slew_towards_rate_flagged(
+            prev_deg,
+            target.as_degrees(),
+            rate.as_degrees_per_second(),
+            dt_s,
+        );
         if slew_limited {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
         }
-        self.state = SetpointFilterState::Active {
-            theta_load_deg: next,
-        };
+        let next = Angle::from_degrees(next_deg);
+        self.state = SetpointFilterState::Active { theta_load: next };
 
         SetpointOutput {
-            theta_load_deg: next,
-            target_deg: target,
+            theta_load: next,
+            target,
             limit_flags,
         }
     }
@@ -243,7 +219,7 @@ fn compute_directional_target(
     config: &TrailConfigV1,
     dir: TravelDirection,
     observer: ObserverOutput,
-) -> (f32, bool) {
+) -> (Angle, bool) {
     let d = dir.sign();
     let m_v = speed_boost_multiplier(config, observer.v_board);
     let delta = config.load_deadband_m_s2;
@@ -292,32 +268,32 @@ fn compute_directional_target(
     let max_down = config.theta_load_max_down_deg.max(0.0);
     let was_clamped = theta_travel < -max_down || theta_travel > max_up;
     let clamped = theta_travel.clamp(-max_down, max_up);
-    (d * clamped, was_clamped)
+    (dir.scale_angle(clamped), was_clamped)
 }
 
 fn select_slew_rate(
     config: &TrailConfigV1,
-    prev_theta: f32,
-    target: f32,
+    prev_theta: Angle,
+    target: Angle,
     releasing: bool,
     prev_outside_cap: bool,
-) -> f32 {
-    if releasing {
-        return config
+) -> AngularVelocity {
+    let prev_deg = prev_theta.as_degrees();
+    let target_deg = target.as_degrees();
+    let rate_deg_per_s = if releasing {
+        config
             .theta_load_release_rate_deg_per_s
-            .min(HARD_SLEW_CEIL_DEG_PER_S);
-    }
-    if prev_theta * target < 0.0 {
-        let u_flip = ((target - prev_theta).abs() - GRADE_FLIP_DEADBAND_DEG)
+            .min(HARD_SLEW_CEIL_DEG_PER_S)
+    } else if prev_deg * target_deg < 0.0 {
+        let u_flip = ((target_deg - prev_deg).abs() - GRADE_FLIP_DEADBAND_DEG)
             .clamp(0.0, GRADE_FLIP_SPAN_DEG)
             / GRADE_FLIP_SPAN_DEG;
         let boost = 1.0 + u_flip * (config.theta_load_reversal_boost - 1.0);
         let base_rate = config
             .theta_load_rate_deg_per_s
             .max(config.theta_load_release_rate_deg_per_s);
-        return (base_rate * boost).min(HARD_SLEW_CEIL_DEG_PER_S);
-    }
-    if target.abs() <= prev_theta.abs() || prev_outside_cap {
+        (base_rate * boost).min(HARD_SLEW_CEIL_DEG_PER_S)
+    } else if target_deg.abs() <= prev_deg.abs() || prev_outside_cap {
         config
             .theta_load_release_rate_deg_per_s
             .min(HARD_SLEW_CEIL_DEG_PER_S)
@@ -325,15 +301,16 @@ fn select_slew_rate(
         config
             .theta_load_rate_deg_per_s
             .min(HARD_SLEW_CEIL_DEG_PER_S)
-    }
+    };
+    AngularVelocity::from_degrees_per_second(rate_deg_per_s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::trail::{
-        AngularVelocity, Current, DirectionalMotorCurrent, LongitudinalLoadObserver, ObserverInput,
-        TorqueConstant, VehicleSpeed, WheelRadius,
+        Current, DirectionalMotorCurrent, LongitudinalLoadObserver, ObserverInput, TorqueConstant,
+        VehicleSpeed, WheelRadius,
     };
 
     fn test_config() -> TrailConfigV1 {
@@ -385,8 +362,8 @@ mod tests {
 
         let pos = pos_state.step(&cfg, pos_in);
         let neg = neg_state.step(&cfg, neg_in);
-        assert_f32_eq!(pos.theta_load_deg, 0.02);
-        assert_f32_eq!(neg.theta_load_deg, -0.02);
+        assert_f32_eq!(pos.theta_load.as_degrees(), 0.02);
+        assert_f32_eq!(neg.theta_load.as_degrees(), -0.02);
         assert!(pos.limit_flags.contains(TRAIL_LIMIT_THETA_CLAMPED));
         assert!(pos.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
 
@@ -396,8 +373,8 @@ mod tests {
             last_pos = pos_state.step(&cfg, pos_in);
             last_neg = neg_state.step(&cfg, neg_in);
         }
-        assert_f32_eq!(last_pos.theta_load_deg, cfg.theta_load_max_up_deg);
-        assert_f32_eq!(last_neg.theta_load_deg, -cfg.theta_load_max_up_deg);
+        assert_f32_eq!(last_pos.theta_load.as_degrees(), cfg.theta_load_max_up_deg);
+        assert_f32_eq!(last_neg.theta_load.as_degrees(), -cfg.theta_load_max_up_deg);
     }
 
     #[test]
@@ -446,7 +423,8 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(up_deg > 1.0);
 
@@ -480,7 +458,8 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(down_deg < -1.0);
     }
@@ -504,7 +483,7 @@ mod tests {
                 observer: obs,
             },
         );
-        assert_f32_eq!(first_masked.theta_load_deg, 0.0);
+        assert_f32_eq!(first_masked.theta_load.as_degrees(), 0.0);
         assert!(
             first_masked
                 .limit_flags
@@ -523,7 +502,8 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(prev > 0.5);
 
@@ -537,7 +517,7 @@ mod tests {
                 observer: obs,
             },
         );
-        assert_f32_eq!(release_step.theta_load_deg, prev - 0.04);
+        assert_f32_eq!(release_step.theta_load.as_degrees(), prev - 0.04);
         assert!(
             release_step
                 .limit_flags
@@ -563,7 +543,8 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert_f32_eq!(settled, 2.5);
 
@@ -577,7 +558,7 @@ mod tests {
                 observer: obs,
             },
         );
-        assert_f32_eq!(stepped.theta_load_deg, 2.46);
+        assert_f32_eq!(stepped.theta_load.as_degrees(), 2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 
@@ -631,8 +612,8 @@ mod tests {
                         },
                     },
                 );
-                assert_f32_eq!(out.target_deg, 0.0);
-                assert_f32_eq!(out.theta_load_deg, 0.0);
+                assert_f32_eq!(out.target.as_degrees(), 0.0);
+                assert_f32_eq!(out.theta_load.as_degrees(), 0.0);
             }
         }
     }
@@ -689,8 +670,8 @@ mod tests {
                 );
                 assert_eq!(last, base);
             }
-            assert_f32_eq!(last.target_deg, expected_target_deg);
-            assert_f32_eq!(last.theta_load_deg, expected_target_deg);
+            assert_f32_eq!(last.target.as_degrees(), expected_target_deg);
+            assert_f32_eq!(last.theta_load.as_degrees(), expected_target_deg);
         }
     }
 
@@ -724,8 +705,8 @@ mod tests {
                         },
                     },
                 );
-                assert_f32_eq!(out.target_deg, 0.0);
-                assert_f32_eq!(out.theta_load_deg, 0.0);
+                assert_f32_eq!(out.target.as_degrees(), 0.0);
+                assert_f32_eq!(out.theta_load.as_degrees(), 0.0);
             }
         }
 
@@ -756,8 +737,8 @@ mod tests {
                     },
                 );
             }
-            assert_f32_eq!(last.target_deg, expected_target_deg);
-            assert_f32_eq!(last.theta_load_deg, expected_target_deg);
+            assert_f32_eq!(last.target.as_degrees(), expected_target_deg);
+            assert_f32_eq!(last.theta_load.as_degrees(), expected_target_deg);
         }
     }
 
@@ -795,8 +776,8 @@ mod tests {
                 observer: make_obs(-3.0, -5.0, 0.0, -1.0),
             },
         );
-        assert_f32_eq!(fwd_up.target_deg, 6.0);
-        assert_f32_eq!(rev_up.target_deg, -6.0);
+        assert_f32_eq!(fwd_up.target.as_degrees(), 6.0);
+        assert_f32_eq!(rev_up.target.as_degrees(), -6.0);
         assert!(fwd_up.limit_flags.contains(TRAIL_LIMIT_THETA_CLAMPED));
 
         // Downhill in forward (-a_load) vs reverse (+a_load): both use downhill gain & cap.
@@ -818,8 +799,8 @@ mod tests {
                 observer: make_obs(-3.0, 5.0, 0.0, -1.0),
             },
         );
-        assert_f32_eq!(fwd_down.target_deg, -2.0);
-        assert_f32_eq!(rev_down.target_deg, 2.0);
+        assert_f32_eq!(fwd_down.target.as_degrees(), -2.0);
+        assert_f32_eq!(rev_down.target.as_degrees(), 2.0);
 
         // Zero-crossing continuity around deadband boundary.
         let zero = sp_fwd.step(
@@ -849,9 +830,9 @@ mod tests {
                 observer: make_obs(3.0, -0.31, 0.0, 1.0),
             },
         );
-        assert_f32_eq!(zero.target_deg, 0.0);
-        assert!(tiny_up.target_deg > 0.0 && tiny_up.target_deg < 0.03);
-        assert!(tiny_down.target_deg < 0.0 && tiny_down.target_deg > -0.02);
+        assert_f32_eq!(zero.target.as_degrees(), 0.0);
+        assert!(tiny_up.target.as_degrees() > 0.0 && tiny_up.target.as_degrees() < 0.03);
+        assert!(tiny_down.target.as_degrees() < 0.0 && tiny_down.target.as_degrees() > -0.02);
     }
 
     #[test]
@@ -877,7 +858,7 @@ mod tests {
                 observer: make_obs(3.0, 2.0, 1.8, 1.0),
             },
         );
-        assert_f32_eq!(spike.target_deg, 1.7 + 1.2);
+        assert_f32_eq!(spike.target.as_degrees(), 1.7 + 1.2);
 
         // Steady-state hill (r_transient = 0): zero double-counting.
         let steady = sp.step(
@@ -889,7 +870,7 @@ mod tests {
                 observer: make_obs(3.0, 2.0, 0.0, 1.0),
             },
         );
-        assert_f32_eq!(steady.target_deg, 1.7);
+        assert_f32_eq!(steady.target.as_degrees(), 1.7);
 
         // Unloading / drop transient (r_transient < 0): zero bump lead.
         let unloading = sp.step(
@@ -901,7 +882,7 @@ mod tests {
                 observer: make_obs(3.0, 0.0, -2.5, 1.0),
             },
         );
-        assert_f32_eq!(unloading.target_deg, 0.0);
+        assert_f32_eq!(unloading.target.as_degrees(), 0.0);
 
         // O4 flat-ground invariance: small noise <= deadband produces < 0.05 deg tilt.
         let mut flat_sp = TrailLoadSetpointState::new();
@@ -915,7 +896,7 @@ mod tests {
                     observer: make_obs(5.0, noise, noise, 1.0),
                 },
             );
-            assert!(out.theta_load_deg.abs() < 0.05);
+            assert!(out.theta_load.as_degrees().abs() < 0.05);
         }
     }
 
@@ -945,7 +926,7 @@ mod tests {
                 observer: make_obs(3.0, 1.3, 0.0, 1.0),
             },
         );
-        assert_f32_eq!(low_slow.target_deg, 1.0);
+        assert_f32_eq!(low_slow.target.as_degrees(), 1.0);
 
         // C1 check around a_travel = 1.5 (a_load = 1.8): left and right slopes match.
         let below = sp.step(
@@ -975,10 +956,11 @@ mod tests {
                 observer: make_obs(3.0, 1.801, 0.0, 1.0),
             },
         );
-        assert_f32_eq!(at_knot.target_deg, 1.5);
+        assert_f32_eq!(at_knot.target.as_degrees(), 1.5);
         assert!(
-            ((at_knot.target_deg - below.target_deg) - (above.target_deg - at_knot.target_deg))
-                .abs()
+            ((at_knot.target.as_degrees() - below.target.as_degrees())
+                - (above.target.as_degrees() - at_knot.target.as_degrees()))
+            .abs()
                 < 1.0e-5
         );
 
@@ -993,7 +975,7 @@ mod tests {
             },
         );
         // a_shaped = 3.0 + 0.4 * (1.5^2 / 1.5) = 3.6; 1.0 * 1.5 * 3.6 = 5.4 deg.
-        assert_f32_eq!(steep_fast.target_deg, 5.4);
+        assert_f32_eq!(steep_fast.target.as_degrees(), 5.4);
 
         // Downhill at 10 m/s is linear and never amplified by speed_boost or steep_ramp.
         let downhill_fast = sp.step(
@@ -1005,7 +987,7 @@ mod tests {
                 observer: make_obs(10.0, -3.3, 0.0, 1.0),
             },
         );
-        assert_f32_eq!(downhill_fast.target_deg, -3.0);
+        assert_f32_eq!(downhill_fast.target.as_degrees(), -3.0);
     }
 
     #[test]
@@ -1037,7 +1019,7 @@ mod tests {
                 },
             );
         }
-        assert_f32_eq!(sp.theta_load_deg(), 2.0);
+        assert_f32_eq!(sp.theta_load().as_degrees(), 2.0);
 
         // Flip sharply to downhill (-4.0 deg target; delta = 6.0 -> u_flip = 1.0 -> 20 * 3.5 = 70 capped to 60 deg/s).
         let flipped = sp.step(
@@ -1050,7 +1032,7 @@ mod tests {
             },
         );
         // 60 deg/s * 0.002 s = 0.12 deg step down from 2.0 to 1.88.
-        assert_f32_eq!(flipped.theta_load_deg, 1.88);
+        assert_f32_eq!(flipped.theta_load.as_degrees(), 1.88);
         assert!(flipped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 
@@ -1072,7 +1054,7 @@ mod tests {
                 },
             );
         }
-        assert_f32_eq!(sp.theta_load_deg(), -2.5);
+        assert_f32_eq!(sp.theta_load().as_degrees(), -2.5);
 
         cfg.theta_load_max_down_deg = 0.5;
         let stepped = sp.step(
@@ -1084,7 +1066,7 @@ mod tests {
                 observer: obs,
             },
         );
-        assert_f32_eq!(stepped.theta_load_deg, -2.46);
+        assert_f32_eq!(stepped.theta_load.as_degrees(), -2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 }

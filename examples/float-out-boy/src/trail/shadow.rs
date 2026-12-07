@@ -158,19 +158,19 @@ impl ShadowEvalState {
         self.anchor_from_active(input.active_loop_state, input.config.mode);
 
         let theta_load_shadow_deg = match input.config.mode {
-            TrailMode::ObserverOnly => {
-                self.setpoint
-                    .step(
-                        input.config,
-                        SetpointInput {
-                            dt: input.elapsed,
-                            active_permitted: true,
-                            protection_active: input.protection_active,
-                            observer: *input.observer,
-                        },
-                    )
-                    .theta_load_deg
-            }
+            TrailMode::ObserverOnly => self
+                .setpoint
+                .step(
+                    input.config,
+                    SetpointInput {
+                        dt: input.elapsed,
+                        active_permitted: true,
+                        protection_active: input.protection_active,
+                        observer: *input.observer,
+                    },
+                )
+                .theta_load
+                .as_degrees(),
             TrailMode::TrailFeel | TrailMode::Disabled => {
                 self.setpoint.reset();
                 0.0

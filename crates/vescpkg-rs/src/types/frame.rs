@@ -123,6 +123,30 @@ impl<U> Vec3<WorldFrame, U> {
     }
 }
 
+impl Vec3<WorldFrame, Unitless> {
+    /// Project `[x, y, z]` onto the horizontal world plane and normalize when `hypot(x, y) >= min_norm`.
+    #[cfg(feature = "math")]
+    #[inline]
+    #[must_use]
+    pub fn horizontal_projected(self, min_norm: f32) -> Option<Self> {
+        let [ex, ey, _] = self.0;
+        let h_norm = crate::sqrt(ex * ex + ey * ey);
+        if !h_norm.is_finite() || h_norm < min_norm {
+            return None;
+        }
+        Some(Self::new([ex / h_norm, ey / h_norm, 0.0]))
+    }
+
+    /// Project a world-frame acceleration `[ax, ay, az]` onto this world direction vector.
+    #[inline]
+    #[must_use]
+    pub const fn dot_accel(self, accel: WorldAccelMps2) -> Acceleration {
+        let [ux, uy, uz] = self.0;
+        let [ax, ay, az] = accel.0;
+        Acceleration::from_meters_per_second_squared(ux * ax + uy * ay + uz * az)
+    }
+}
+
 /// 3D IMU body-frame specific force vector `[ax, ay, az]` in `g`.
 pub type BodyAccelG = Vec3<BodyFrame, AccelerationG>;
 /// 3D IMU body-frame acceleration vector `[ax, ay, az]` in `m/s^2`.
@@ -421,5 +445,19 @@ mod tests {
         assert!(
             (f_z_world.as_meters_per_second_squared() - 2.0 * STANDARD_GRAVITY_MPS2).abs() < 1.0e-4
         );
+
+        let proj = Vec3::<WorldFrame, Unitless>::new([3.0, 4.0, 9.0])
+            .horizontal_projected(0.25)
+            .expect("non-vertical unit projection");
+        for (a, b) in proj.as_array().into_iter().zip([0.6, 0.8, 0.0]) {
+            assert!((a - b).abs() < 1.0e-5, "a={a} b={b}");
+        }
+        assert!(
+            Vec3::<WorldFrame, Unitless>::new([0.0, 0.1, 1.0])
+                .horizontal_projected(0.25)
+                .is_none()
+        );
+        let projected_accel = proj.dot_accel(WorldAccelMps2::new([10.0, -5.0, 4.0]));
+        assert!((projected_accel.as_meters_per_second_squared() - 2.0).abs() < 1.0e-5);
     }
 }

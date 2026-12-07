@@ -3,8 +3,8 @@
 use core::num::NonZeroU8;
 
 use crate::trail::{
-    FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TorqueConstant,
-    TrailConfigV1, TrailMode, WheelRadius, crc32_ieee,
+    ConfigCrc32, FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND,
+    TorqueConstant, TrailConfigV1, TrailMode, WheelRadius,
 };
 pub use crate::trail_contact::*;
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
@@ -367,7 +367,7 @@ pub struct TrailSessionInfoV1 {
     /// Active calibration identifier.
     pub calibration_id: u32,
     /// IEEE CRC-32 of active [`TrailConfigV1::encode()`].
-    pub config_crc32: u32,
+    pub config_crc32: ConfigCrc32,
     /// Effective loaded wheel radius in meters (configured override or firmware `si_wheel_diameter / 2`).
     pub wheel_radius_m: f32,
     /// Configured rider + board mass in kilograms.
@@ -393,14 +393,12 @@ impl TrailSessionInfoV1 {
         wheel_radius: WheelRadius,
         torque_constant: TorqueConstant,
     ) -> Self {
-        let encoded = config.encode();
-        let body_len = TrailConfigV1::BYTES.saturating_sub(4);
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             mode: config.mode,
             shadow_eval: config.shadow_eval,
             calibration_id: config.calibration_id,
-            config_crc32: encoded.get(..body_len).map_or(0, crc32_ieee),
+            config_crc32: config.crc32(),
             wheel_radius_m: wheel_radius.as_meters(),
             mass_kg: config.mass_kg,
             torque_constant_nm_per_a: torque_constant.as_nm_per_a(),
@@ -421,7 +419,7 @@ impl TrailSessionInfoV1 {
         writer.write_u8(self.mode.id()).ok()?;
         writer.write_bool(self.shadow_eval).ok()?;
         writer.write_u32(self.calibration_id).ok()?;
-        writer.write_u32(self.config_crc32).ok()?;
+        writer.write_u32(self.config_crc32.as_u32()).ok()?;
         for value in [
             self.wheel_radius_m,
             self.mass_kg,
@@ -474,7 +472,7 @@ impl TrailSessionInfoV1 {
             mode,
             shadow_eval,
             calibration_id: reader.read_u32().map_err(err)?,
-            config_crc32: reader.read_u32().map_err(err)?,
+            config_crc32: ConfigCrc32::from_raw(reader.read_u32().map_err(err)?),
             wheel_radius_m: reader.read_f32().map_err(err)?,
             mass_kg: reader.read_f32().map_err(err)?,
             torque_constant_nm_per_a: reader.read_f32().map_err(err)?,
@@ -1348,7 +1346,7 @@ mod tests {
         let modified_info =
             TrailSessionInfoV1::from_resolved_config(&modified, radius, torque_constant);
         assert_ne!(modified_info.config_crc32, info.config_crc32);
-        assert_ne!(info.config_crc32, 0x2144_DF1C);
+        assert_ne!(info.config_crc32, ConfigCrc32::from_raw(0x2144_DF1C));
     }
 
     #[test]

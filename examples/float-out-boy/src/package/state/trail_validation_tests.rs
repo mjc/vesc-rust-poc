@@ -435,7 +435,8 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
                     observer: out,
                 },
             )
-            .theta_load_deg;
+            .theta_load
+            .as_degrees();
     }
     assert!(sp_val > 0.5);
     let slipped = obs.step(
@@ -465,7 +466,8 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
                     observer: slipped,
                 },
             )
-            .theta_load_deg;
+            .theta_load
+            .as_degrees();
     }
     let brake_after = brake.step(
         &cfg,
@@ -583,7 +585,8 @@ fn step_optional_setpoints(
                 observer: obs,
             },
         )
-        .theta_load_deg;
+        .theta_load
+        .as_degrees();
     let theta_brake = brake
         .step(
             cfg,
@@ -716,7 +719,7 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
         setpoints: state.all_data_payloads().setpoints(),
         balance_loop: state.balance_loop,
         commanded_current: firmware.commanded_current(),
-        theta_load: state.trail_setpoint_output.theta_load_deg,
+        theta_load: state.trail_setpoint_output.theta_load.as_degrees(),
         theta_brake: state.trail_brake_output.theta_brake_deg,
         theta_turn: state.trail_turn_output.theta_turn_deg,
         allocator: state.trail_allocator_output,
@@ -827,13 +830,13 @@ fn step_hv_collapse_tick(
             r_slow: obs_out.r_slow,
             balance_pitch: Angle::from_degrees(plant.pitch_deg),
             setpoint_brake_free: Angle::from_degrees(
-                sp_out.theta_load_deg + stack.turn.current_theta_turn_deg(),
+                sp_out.theta_load.as_degrees() + stack.turn.current_theta_turn_deg(),
             ),
             i_fb_filtered: RideCurrent::from_amps(ema_a),
             kp_eff_a_per_deg: 8.0 * g_out.m_p,
         },
     );
-    let setpoint_deg = sp_out.theta_load_deg + br_out.theta_brake_deg;
+    let setpoint_deg = sp_out.theta_load.as_degrees() + br_out.theta_brake_deg;
     let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
         - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
     let alloc_out = stack.alloc.step(

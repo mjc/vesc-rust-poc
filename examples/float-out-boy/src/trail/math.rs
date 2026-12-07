@@ -1,11 +1,11 @@
 //! Pure math, frame-lever, and shared landing/AHRS primitives for Trail Feel & replay.
 
 use vescpkg_rs::prelude::{
-    Acceleration, AccelerationG, BodyAccelMps2, BodyGyroRadS, Distance, ImuOrientation, Vec3,
-    VescSeconds,
+    Acceleration, AccelerationG, Angle, BodyAccelMps2, BodyGyroRadS, Distance, ImuOrientation,
+    ImuQuaternion, Speed, Vec3, VescSeconds,
 };
 pub use vescpkg_rs::prelude::{
-    BodyAccelG, BodyFrame, STANDARD_GRAVITY_MPS2, Unitless, WorldAccelMps2,
+    BodyAccelG, BodyFrame, STANDARD_GRAVITY_MPS2, Unitless, WorldAccelMps2, WorldFrame,
 };
 
 /// Standard gravity in `m/s^2`, re-exported from `vescpkg-rs-units`.
@@ -42,11 +42,13 @@ pub fn smoothstep_unit(t: f32) -> f32 {
 }
 
 /// Normalized cubic smoothstep window mapped across `[low, high]`.
+///
+/// Fails closed to `0.0` if any input is non-finite or `high <= low`.
 #[must_use]
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn smoothstep_window(x: f32, low: f32, high: f32) -> f32 {
     if !all_finite(&[x, low, high]) || high <= low {
-        return 1.0;
+        return 0.0;
     }
     smoothstep_unit((x - low) / (high - low))
 }
@@ -152,8 +154,8 @@ impl KinematicsAidedOrientation {
     }
 }
 
-/// Attitude orientation source passed to [`crate::trail::TrailImuExperiments::step`] and
-/// [`crate::trail::TrailContactObserver::step`].
+/// Attitude orientation source passed to `TrailImuExperiments::step` and
+/// `TrailContactObserver::step`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ImuOrientationSource {
     /// Kinematics-aided orientation (active aided `balance_filter` or primed `TrailShadowAhrs`).
@@ -201,4 +203,120 @@ pub struct LatchedLandingInterval {
     pub post_leading_f_z_max: Acceleration,
     /// Maximum `f_z_world` observed after an intra-interval free-fall reached `DEFAULT_AIR_DWELL_S` (`m/s^2`).
     pub post_self_arm_f_z_max: Acceleration,
+}
+
+/// Gyro-compensated longitudinal board speed (`v_vesc - r_wheel * gyro_axle`).
+///
+/// Distinct from [`vescpkg_rs::VehicleSpeed`] (raw VESC wheel speed) so uncompensated
+/// wheel speed cannot silently flow into downstream board-kinematics consumers.
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+pub struct BoardSpeed(Speed);
+
+impl BoardSpeed {
+    /// Zero board speed (`0.0 m/s`).
+    pub const ZERO: Self = Self(Speed::ZERO);
+
+    /// Wrap a gyro-compensated [`Speed`].
+    #[must_use]
+    pub const fn from_speed(speed: Speed) -> Self {
+        Self(speed)
+    }
+
+    /// Construct from a signed longitudinal board speed in `m/s`.
+    #[must_use]
+    pub const fn from_meters_per_second(mps: f32) -> Self {
+        Self(Speed::from_meters_per_second(mps))
+    }
+
+    /// Return the underlying [`Speed`].
+    #[must_use]
+    pub const fn speed(self) -> Speed {
+        self.0
+    }
+
+    /// Return the signed longitudinal board speed in `m/s`.
+    #[must_use]
+    pub const fn as_meters_per_second(self) -> f32 {
+        self.0.as_meters_per_second()
+    }
+
+    /// Return the non-negative speed magnitude as a [`Speed`].
+    #[must_use]
+    pub const fn abs(self) -> Speed {
+        self.0.abs()
+    }
+
+    /// True when the underlying speed is finite.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.0.is_finite()
+    }
+}
+
+/// Signed travel or drive polarity along the longitudinal board axis.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(i8)]
+pub enum TravelDirection {
+    /// Positive forward direction (`+1.0`).
+    #[default]
+    Forward = 1,
+    /// Negative reverse direction (`-1.0`).
+    Reverse = -1,
+}
+
+impl TravelDirection {
+    /// Construct from `held_dir` (`>= 0.0` -> [`Self::Forward`], `< 0.0` -> [`Self::Reverse`]).
+    #[must_use]
+    pub const fn from_held_dir(held_dir: f32) -> Self {
+        if held_dir >= 0.0 {
+            Self::Forward
+        } else {
+            Self::Reverse
+        }
+    }
+
+    /// Return the unit polarity scalar (`+1.0` or `-1.0`).
+    #[must_use]
+    pub const fn sign(self) -> f32 {
+        match self {
+            Self::Forward => 1.0,
+            Self::Reverse => -1.0,
+        }
+    }
+
+    /// Return the opposite travel direction.
+    #[must_use]
+    pub const fn flipped(self) -> Self {
+        match self {
+            Self::Forward => Self::Reverse,
+            Self::Reverse => Self::Forward,
+        }
+    }
+
+    /// Project a board-frame acceleration into this travel frame.
+    #[must_use]
+    pub const fn project_accel(self, accel: Acceleration) -> Acceleration {
+        Acceleration::from_meters_per_second_squared(
+            self.sign() * accel.as_meters_per_second_squared(),
+        )
+    }
+
+    /// Scale a scalar angle degree value by this polarity into a board [`Angle`].
+    #[must_use]
+    pub const fn scale_angle(self, degrees: f32) -> Angle {
+        Angle::from_degrees(self.sign() * degrees)
+    }
+}
+
+/// Project the board's rolling forward axis (`[-1, 0, 0]`) into the horizontal world plane.
+#[inline]
+#[must_use]
+pub fn project_forward_horizontal(
+    quat: ImuQuaternion,
+    min_norm: f32,
+) -> Option<Vec3<WorldFrame, Unitless>> {
+    Vec3::<BodyFrame, Unitless>::new([-1.0, 0.0, 0.0])
+        .rotate_to_world(quat)
+        .horizontal_projected(min_norm)
 }

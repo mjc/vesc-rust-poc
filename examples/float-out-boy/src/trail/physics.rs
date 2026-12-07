@@ -9,7 +9,7 @@
 //! - [`BodyLeverArmM`], [`WorldUnitVec`], [`WorldVelocityMps`], and `[-1, 0, 0]` forward tangent.
 
 use crate::protocol::FloatOutBoyDarkRideState;
-pub use crate::trail::math::{BodyLeverArmM, GRAVITY_M_S2};
+pub use crate::trail::math::{BoardSpeed, BodyLeverArmM, GRAVITY_M_S2, TravelDirection};
 use vescpkg_rs::prelude::{Acceleration, Current, ImuQuaternion, MotorCurrent, Speed};
 pub use vescpkg_rs::prelude::{
     BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, RadPerSec, Unitless, Vec3, WorldAccelMps2,
@@ -50,12 +50,16 @@ impl WorldUnitVec {
         WorldAccelMps2::new([ux * a, uy * a, uz * a])
     }
 
+    /// Normalize the horizontal `[x, y, 0]` projection when `hypot(x, y) >= min_norm`.
+    #[must_use]
+    pub fn horizontal_projected(self, min_norm: f32) -> Option<Self> {
+        self.0.horizontal_projected(min_norm).map(Self)
+    }
+
     /// Project a world-frame acceleration onto this world unit direction.
     #[must_use]
     pub const fn dot_accel(self, accel: WorldAccelMps2) -> Acceleration {
-        let [ux, uy, uz] = self.0.as_array();
-        let [ax, ay, az] = accel.as_array();
-        Acceleration::from_meters_per_second_squared(ux * ax + uy * ay + uz * az)
+        self.0.dot_accel(accel)
     }
 }
 
@@ -86,55 +90,6 @@ impl WorldVelocityMps {
         let wz = omega_world.yaw_rate().as_radians_per_second();
         let [vx, vy, _] = self.0.as_array();
         WorldAccelMps2::new([-wz * vy, wz * vx, 0.0])
-    }
-}
-
-/// Gyro-compensated longitudinal board speed (`v_vesc - r_wheel * gyro_axle`).
-///
-/// Distinct from [`vescpkg_rs::VehicleSpeed`] (raw VESC wheel speed) so uncompensated
-/// wheel speed cannot silently flow into downstream board-kinematics consumers.
-#[repr(transparent)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
-pub struct BoardSpeed(Speed);
-
-impl BoardSpeed {
-    /// Zero board speed (`0.0 m/s`).
-    pub const ZERO: Self = Self(Speed::ZERO);
-
-    /// Wrap a gyro-compensated [`Speed`].
-    #[must_use]
-    pub const fn from_speed(speed: Speed) -> Self {
-        Self(speed)
-    }
-
-    /// Construct from a signed longitudinal board speed in `m/s`.
-    #[must_use]
-    pub const fn from_meters_per_second(mps: f32) -> Self {
-        Self(Speed::from_meters_per_second(mps))
-    }
-
-    /// Return the underlying [`Speed`].
-    #[must_use]
-    pub const fn speed(self) -> Speed {
-        self.0
-    }
-
-    /// Return the signed longitudinal board speed in `m/s`.
-    #[must_use]
-    pub const fn as_meters_per_second(self) -> f32 {
-        self.0.as_meters_per_second()
-    }
-
-    /// Return the non-negative speed magnitude as a [`Speed`].
-    #[must_use]
-    pub const fn abs(self) -> Speed {
-        self.0.abs()
-    }
-
-    /// True when the underlying speed is finite.
-    #[must_use]
-    pub const fn is_finite(self) -> bool {
-        self.0.is_finite()
     }
 }
 

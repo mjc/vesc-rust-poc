@@ -363,7 +363,9 @@ fn sample_v1_to_replay_tick(sample: TrailContactSampleV1) -> ReplayJsonTick {
         wheelslip_stock: sample.flags.contains(TrailContactSampleFlags::WHEELSLIP),
         is_aided: sample.flags.contains(TrailContactSampleFlags::IS_AIDED),
         ka_converged: sample.flags.contains(TrailContactSampleFlags::KA_CONVERGED),
-        any_ahrs_timed_out: false,
+        any_ahrs_timed_out: sample
+            .flags
+            .contains(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT),
         quat_wxyz: sample.quat_wxyz,
         accel_g: sample.accel_g,
         gyro_rad_s: sample.gyro_rad_s,
@@ -575,9 +577,15 @@ pub fn replay_ticks(
     let mut acc = TrailContactTelemetryAccumulator::new();
     let mut reports = Vec::with_capacity(ticks.len());
     let mut last_ts_us = 0_u64;
+    let mut was_active = false;
     let mut final_output = ContactOutput::default();
 
     for (index, tick) in ticks.iter().enumerate() {
+        let active_tick = tick.eligible && tick.quat_wxyz.is_some();
+        if was_active && !active_tick {
+            acc.note_reset();
+        }
+        was_active = active_tick;
         last_ts_us = u64::from(tick.ts_us);
         let quat = tick.quat_wxyz.map_or_else(ImuOrientation::identity, |q| {
             ImuOrientation::from_quaternion(ImuQuaternion::from_components(
@@ -657,17 +665,17 @@ pub fn replay_ticks(
             regime: format!("{:?}", out.regime),
             flags_bits: out.flags.bits(),
             normal_load_g: out.normal_load.as_g(),
-            vertical_support: out.vertical_support,
-            low_g_unloading: out.low_g_unloading,
-            traction_coupling: out.traction_coupling,
-            runaway_spin_score: out.runaway_spin_score,
-            obstacle_contact: out.obstacle_contact,
-            obstacle_memory: out.obstacle_memory,
+            vertical_support: out.vertical_support.as_ratio(),
+            low_g_unloading: out.low_g_unloading.as_ratio(),
+            traction_coupling: out.traction_coupling.as_ratio(),
+            runaway_spin_score: out.runaway_spin_score.as_ratio(),
+            obstacle_contact: out.obstacle_contact.as_ratio(),
+            obstacle_memory: out.obstacle_memory.as_ratio(),
             slip_fast_mps2: out.slip_fast.as_meters_per_second_squared(),
             slip_med_mps2: out.slip_med.as_meters_per_second_squared(),
             admittance_excess_mps2: out.admittance_excess.as_meters_per_second_squared(),
             apparent_mass_ratio: out.apparent_mass_ratio,
-            kinematics_aid_trust: out.kinematics_aid_trust,
+            kinematics_aid_trust: out.kinematics_aid_trust.as_ratio(),
         });
     }
 
@@ -688,7 +696,7 @@ pub fn replay_ticks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use float_out_boy_protocol::trail::TrailMode;
+    use float_out_boy_protocol::trail::{ConfigCrc32, TrailMode};
     use float_out_boy_protocol::trail_contact::{
         CONTACT_TELEMETRY_SCHEMA_VERSION, TrailContactLatchedSample, duration_s_to_wire_us,
     };
@@ -761,7 +769,7 @@ mod tests {
             sample_size: u8::try_from(TRAIL_CONTACT_SAMPLE_BYTES).unwrap_or(54),
             sample_rate_hz: 500,
             decimation: 1,
-            config_crc32: 0xCAFE_BABE,
+            config_crc32: ConfigCrc32::from_raw(0xCAFE_BABE),
             wheel_radius_m: fixture.wheel_radius_m,
             rho_body_m: fixture.rho_body_m,
             trail_mode: TrailMode::ObserverOnly,

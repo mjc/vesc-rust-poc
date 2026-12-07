@@ -45,9 +45,9 @@ pub use experiments_imu::{
 };
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
 pub use float_out_boy_protocol::trail::{
-    TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TorqueConstant, TrailConfigAckStatus,
-    TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1, TrailMode,
-    TrailRidePreset, WheelRadius, decode_get_trail_config_response,
+    ConfigCrc32, TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TorqueConstant,
+    TrailConfigAckStatus, TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1,
+    TrailMode, TrailRidePreset, WheelRadius, decode_get_trail_config_response,
     decode_set_trail_config_response, encode_get_trail_config_response,
     encode_get_trail_config_response_into, encode_set_trail_config_response,
     encode_set_trail_config_response_into,
@@ -63,8 +63,9 @@ pub use landing::{
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
 pub use physics::{
     BoardSpeed, BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, BodyLeverArmM, GRAVITY_M_S2,
-    RadPerSec, RideCurrent, Unitless, Vec3, WorldAccelMps2, WorldFrame, WorldGyroRadS,
-    WorldUnitVec, WorldVelocityMps, WorldYawRate, accel_norm_and_fz_world, world_yaw_rate,
+    RadPerSec, RideCurrent, TravelDirection, Unitless, Vec3, WorldAccelMps2, WorldFrame,
+    WorldGyroRadS, WorldUnitVec, WorldVelocityMps, WorldYawRate, accel_norm_and_fz_world,
+    world_yaw_rate,
 };
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
 pub(crate) use shadow::ShadowEvalInput;
@@ -78,11 +79,13 @@ pub use telemetry::{
 };
 pub use vescpkg_rs::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Current, DirectionalMotorCurrent,
-    MotorCurrent, PropulsionGain, PropulsionGainError, RpmPerSecond, Speed, VehicleSpeed,
+    MotorCurrent, PropulsionGain, PropulsionGainError, Ratio, RpmPerSecond, Speed, VehicleSpeed,
     VescSeconds,
 };
 
-pub(crate) use math::{all_finite, lpf_alpha, lpf_step, smoothstep_unit, smoothstep_window};
+pub(crate) use math::{
+    all_finite, lpf_alpha, lpf_step, project_forward_horizontal, smoothstep_unit, smoothstep_window,
+};
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn slew_towards_rate(current: f32, target: f32, rate_per_s: f32, dt_s: f32) -> f32 {

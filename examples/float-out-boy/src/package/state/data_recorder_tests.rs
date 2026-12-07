@@ -582,7 +582,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     cfg.mode = crate::trail::TrailMode::TrailFeel;
     cfg.shadow_eval = true;
     state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    state.set_trail_active_config(cfg);
     state.trail_observer_output = crate::trail::ObserverOutput {
         valid: true,
         v_board: crate::trail::BoardSpeed::from_meters_per_second(5.5),
@@ -730,7 +730,7 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
     cfg.mode = crate::trail::TrailMode::TrailFeel;
     state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    state.set_trail_active_config(cfg);
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         i_cmd_active_a: 5.0,
         setpoint_active_deg: 0.25,
@@ -1083,4 +1083,13 @@ fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_rese
             .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
     );
     assert_eq!(state.trail_contact_telemetry.reset_generation(), gen_before);
+    let (_, frozen_hdr_pkt) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let frozen_hdr = float_out_boy_protocol::trail_contact::TrailContactHeaderV1::decode_response(
+        &frozen_hdr_pkt[0],
+    )
+    .expect("frozen header decodes after config-change stop");
+    assert!((frozen_hdr.wheel_radius_m - 0.133).abs() < 1.0e-6);
 }

@@ -1,6 +1,6 @@
 //! Shared `no_std` wire codecs for the unified 3-channel contact observer (`Profile 2` + cmd `48`).
 
-use crate::trail::{FLOAT_OUT_BOY_PACKAGE_ID, TrailMode};
+use crate::trail::{ConfigCrc32, FLOAT_OUT_BOY_PACKAGE_ID, TrailMode};
 use crate::trail_telemetry::{DATA_RECORDER_HEADER_COMMAND, TRAIL_TELEMETRY_SCHEMA_VERSION};
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use vesc_protocol::buffer::{
@@ -89,6 +89,8 @@ crate::trail_bitmask! {
     const KA_CONVERGED = 1 << 4;
     /// IMU sample finiteness / readiness flag (`b11` on wire).
     const IMU_VALID = 1 << 5;
+    /// Active or shadow kinematics-aided AHRS timed out flag (`b13` on wire).
+    const ANY_AHRS_TIMED_OUT = 1 << 6;
 }
 
 /// Failure while decoding a [`TrailContactHeaderV1`], [`TrailContactSampleV1`], or [`TrailContactTelemetryV1`].
@@ -193,7 +195,7 @@ pub struct TrailContactHeaderV1 {
     /// Active subsample divider (`>= 1`).
     pub decimation: u8,
     /// IEEE CRC-32 of active `TrailConfigV1::encode()`.
-    pub config_crc32: u32,
+    pub config_crc32: ConfigCrc32,
     /// Effective wheel radius in meters used during capture.
     pub wheel_radius_m: f32,
     /// IMU lever arm vector in body frame `[x, y, z]` in meters.
@@ -227,7 +229,7 @@ impl TrailContactHeaderV1 {
         writer.write_u8(self.sample_size).ok()?;
         writer.write_u16(self.sample_rate_hz).ok()?;
         writer.write_u8(self.decimation).ok()?;
-        writer.write_u32(self.config_crc32).ok()?;
+        writer.write_u32(self.config_crc32.as_u32()).ok()?;
         writer.write_f32(self.wheel_radius_m).ok()?;
         for component in self.rho_body_m {
             writer.write_f32(component).ok()?;
@@ -282,7 +284,7 @@ impl TrailContactHeaderV1 {
         if decimation == 0 {
             return Err(TrailContactError::InvalidDecimation);
         }
-        let config_crc32 = reader.read_u32().map_err(err)?;
+        let config_crc32 = ConfigCrc32::from_raw(reader.read_u32().map_err(err)?);
         let wheel_radius_m = reader.read_f32().map_err(err)?;
         let rho_body_m = [
             reader.read_f32().map_err(err)?,
@@ -350,7 +352,8 @@ const META_QUAT_DROP_SHIFT: u16 = 9;
 const META_QUAT_DROP_MASK: u16 = 0b11 << META_QUAT_DROP_SHIFT;
 const META_IMU_VALID: u16 = 1 << 11;
 const META_HAS_FALLBACK: u16 = 1 << 12;
-const META_RESERVED_MASK: u16 = 0b111 << 13;
+const META_ANY_AHRS_TIMED_OUT: u16 = 1 << 13;
+const META_RESERVED_MASK: u16 = 0b11 << 14;
 
 const SCALE_CMPS2: f32 = 100.0;
 const SCALE_MILLI: f32 = 1000.0;
@@ -620,6 +623,12 @@ impl TrailContactSampleV1 {
         if has_fallback {
             bits |= META_HAS_FALLBACK;
         }
+        if self
+            .flags
+            .contains(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT)
+        {
+            bits |= META_ANY_AHRS_TIMED_OUT;
+        }
         bits
     }
 
@@ -862,6 +871,10 @@ const fn decode_sample_flags(meta: u16) -> TrailContactSampleFlags {
         .with_set(
             TrailContactSampleFlags::IMU_VALID,
             (meta & META_IMU_VALID) != 0,
+        )
+        .with_set(
+            TrailContactSampleFlags::ANY_AHRS_TIMED_OUT,
+            (meta & META_ANY_AHRS_TIMED_OUT) != 0,
         )
 }
 
@@ -1134,7 +1147,7 @@ mod tests {
             sample_size: 54,
             sample_rate_hz: 500,
             decimation: 1,
-            config_crc32: 0xDEAD_BEEF,
+            config_crc32: ConfigCrc32::from_raw(0xDEAD_BEEF),
             wheel_radius_m: 0.133,
             rho_body_m: [-0.22, 0.01, 0.04],
             trail_mode: TrailMode::ObserverOnly,
@@ -1213,7 +1226,8 @@ mod tests {
                 | TrailContactSampleFlags::OBSERVER_VALID
                 | TrailContactSampleFlags::IS_AIDED
                 | TrailContactSampleFlags::IMU_VALID
-                | TrailContactSampleFlags::KA_CONVERGED,
+                | TrailContactSampleFlags::KA_CONVERGED
+                | TrailContactSampleFlags::ANY_AHRS_TIMED_OUT,
             a_free_raw_m_s2: Some(2.45),
             accel_g: [-0.25, 0.12, 1.05],
             gyro_rad_s: [0.15, -1.85, 0.62],

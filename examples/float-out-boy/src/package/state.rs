@@ -82,7 +82,7 @@ pub(in crate::package) use config_storage::{
 };
 use darkride::DarkRide;
 use data_recorder::{
-    ContactRecorderConfigSignature, FloatOutBoyContactDataRecorder, FloatOutBoyDataRecorder,
+    ContactRecorderCaptureMeta, FloatOutBoyContactDataRecorder, FloatOutBoyDataRecorder,
 };
 pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
 use flywheel::FloatOutBoyFlywheelRuntime;
@@ -394,6 +394,7 @@ pub struct FloatOutBoyPackageState {
     deferred_config_persistence: DeferredConfigPersistence,
     trail_config: crate::trail::TrailConfigV1,
     trail_active_config: crate::trail::TrailConfigV1,
+    trail_active_config_crc32: Option<crate::trail::ConfigCrc32>,
     trail_config_revision: u32,
     trail_config_persistence: DeferredTrailConfigPersistence,
     trail_config_persist_retry: crate::package::state::trail_config::TrailPersistRetry,
@@ -451,7 +452,7 @@ pub struct FloatOutBoyPackageState {
     trail_contact_trigger_mask: float_out_boy_protocol::trail_contact::ContactFlags,
     trail_contact_trigger_holdoff_ms: u16,
     trail_contact_trigger_holdoff_remaining_us: Option<u32>,
-    trail_contact_armed_config: Option<ContactRecorderConfigSignature>,
+    trail_contact_capture_meta: Option<ContactRecorderCaptureMeta>,
     data_recorder_profile: float_out_boy_protocol::trail_telemetry::DataRecorderProfile,
     data_recorder_sample_rate_hz: u16,
     data_recorder_capture_decimation: core::num::NonZeroU8,
@@ -524,6 +525,7 @@ impl FloatOutBoyPackageState {
             deferred_config_persistence: DeferredConfigPersistence::default(),
             trail_config: crate::trail::TrailConfigV1::default(),
             trail_active_config: crate::trail::TrailConfigV1::default(),
+            trail_active_config_crc32: Option::default(),
             trail_config_revision: 0,
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
             trail_config_persist_retry:
@@ -582,7 +584,7 @@ impl FloatOutBoyPackageState {
             trail_contact_trigger_mask: float_out_boy_protocol::trail_contact::ContactFlags::EMPTY,
             trail_contact_trigger_holdoff_ms: 0,
             trail_contact_trigger_holdoff_remaining_us: Option::default(),
-            trail_contact_armed_config: Option::default(),
+            trail_contact_capture_meta: Option::default(),
             data_recorder_profile: data_recorder::default_data_recorder_profile(),
             data_recorder_sample_rate_hz: 620,
             data_recorder_capture_decimation: core::num::NonZeroU8::MIN,

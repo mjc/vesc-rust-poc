@@ -5,10 +5,11 @@
 
 #[path = "../../../examples/float-out-boy/src/trail/math.rs"]
 pub mod math;
-pub use math::{all_finite, lpf_alpha, lpf_step, smoothstep_window};
+pub use math::{all_finite, lpf_alpha, lpf_step, project_forward_horizontal, smoothstep_window};
 pub mod physics {
     pub use super::math::{
-        BodyAccelG, BodyFrame, BodyLeverArmM, GRAVITY_M_S2, Unitless, WorldAccelMps2,
+        BoardSpeed, BodyAccelG, BodyLeverArmM, GRAVITY_M_S2, TravelDirection, Unitless,
+        WorldAccelMps2, WorldFrame,
     };
     pub use vescpkg_rs::prelude::{BodyGyroRadS, Vec3};
 }
@@ -22,5 +23,6 @@ pub mod landing;
 pub use float_out_boy_protocol::trail::WheelRadius;
 pub use math::ImuOrientationSource;
 pub use vescpkg_rs::prelude::{
-    Acceleration, AccelerationG, DirectionalMotorCurrent, PropulsionGain, VehicleSpeed, VescSeconds,
+    Acceleration, AccelerationG, DirectionalMotorCurrent, PropulsionGain, Ratio, Speed,
+    VehicleSpeed, VescSeconds,
 };

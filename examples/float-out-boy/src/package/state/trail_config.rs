@@ -148,6 +148,21 @@ impl FloatOutBoyPackageState {
         self.trail_contact_telemetry.take_snapshot(device_time_us)
     }
 
+    pub(in crate::package::state) fn set_trail_active_config(&mut self, config: TrailConfigV1) {
+        if self.trail_active_config != config {
+            self.trail_active_config = config;
+            self.trail_active_config_crc32 = None;
+        }
+    }
+
+    pub(in crate::package::state) fn cached_trail_active_config_crc32(
+        &mut self,
+    ) -> crate::trail::ConfigCrc32 {
+        *self
+            .trail_active_config_crc32
+            .get_or_insert_with(|| self.trail_active_config.crc32())
+    }
+
     pub(in crate::package) fn apply_persisted_trail_config_if_current(
         &mut self,
         loaded: &PersistedValue<TrailConfigV1>,
@@ -164,7 +179,7 @@ impl FloatOutBoyPackageState {
         }
         let config = *loaded.value();
         self.trail_config = config;
-        self.trail_active_config = config;
+        self.set_trail_active_config(config);
         self.trail_config_persistence.supersede(config);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         true
@@ -199,7 +214,7 @@ impl FloatOutBoyPackageState {
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
         {
-            self.trail_active_config = next;
+            self.set_trail_active_config(next);
             self.trail_online_id_output = self.trail_online_id.persisted_output(&next);
             if !self.trail_online_id_output.rls_valid {
                 self.trail_telemetry.clear_online_id_validity();
