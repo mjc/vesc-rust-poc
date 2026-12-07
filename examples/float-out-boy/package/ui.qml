@@ -129,7 +129,8 @@ var value=getParamValue(param);if(value!==null){settings[param]=getParamValue(pa
 return settings;}
 function isTuneConfig(config){if(!config||!config.settings||config.name==="Full Backup"){return false;}
 var keys=Array.isArray(config.settings)?config.settings.map(function(item){return item.name;}):Object.keys(config.settings);if(keys.length===0){return false;}
-for(var i=0;i<keys.length;i++){if(!paramIsTune(keys[i])){return false;}}
+var tuneSafetyOverrides=["tiltback_return_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","is_dutybeep_enabled","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","persistent_fatal_error","disabled","fault_adc1","fault_adc2","tiltback_hv","tiltback_lv","tiltback_speed"];
+for(var i=0;i<keys.length;i++){if(!paramIsTune(keys[i])&&!tuneSafetyOverrides.includes(keys[i])){return false;}}
 return true;}
 function versionCompatible(config){if(!config.package||(config.package.name!==tuneManager.packageName&&!(config.package.name==="Refloat"&&isTuneConfig(config)))){VescIf.emitStatusMessage("Error: Backup belongs to another package",false);return false;}
 var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.formatVersionMajor||minor>tuneManager.formatVersionMinor){VescIf.emitStatusMessage("Error: Incompatible version: %1".arg(config.version),false);return false;}
@@ -477,14 +478,17 @@ result[j].settings[name]=value;}}}
 return result;}
 readonly property var defaultTuneSettings:({"kp":20,"kp2":0.6,"ki":0.005,"ki_limit":30,"mahony_kp":2,"mahony_kp_roll":1.4,"kp_brake":1,"kp2_brake":1,"booster_angle":8,"booster_ramp":4,"booster_current":0,"brkbooster_angle":8,"brkbooster_ramp":4,"brkbooster_current":0,"tiltback_constant":0,"tiltback_constant_erpm":500,"tiltback_variable_max":0,"tiltback_variable":0.3,"tiltback_variable_erpm":0,"noseangling_speed":5,"torquetilt_strength":0.1,"torquetilt_strength_regen":0.1,"torquetilt_start_current":15,"torquetilt_angle_limit":8,"torque_tilt.filter.time_constant":0.2,"torque_tilt.filter.on_speed_time_constant":0.08,"torque_tilt.filter.off_speed_time_constant":0.16,"torque_tilt.filter.on_speed_limit":24,"torque_tilt.filter.off_speed_limit":24,"turntilt_strength":0,"turntilt_angle_limit":3,"turntilt_start_erpm":2000,"turn_tilt.filter.time_constant":0.2,"turntilt_erpm_boost":200,"turntilt_erpm_boost_end":5000,"turntilt_yaw_aggregate":90,"turntilt_start_angle":5,"atr_strength_up":1,"atr_strength_down":0.5,"atr_threshold_up":1.5,"atr_threshold_down":1.5,"atr_speed_boost":0.3,"atr_angle_limit":8,"atr.filter.time_constant":0.3,"atr.filter.on_speed_time_constant":0.1,"atr.filter.off_speed_time_constant":0.01,"atr.filter.on_speed_limit":24,"atr.filter.off_speed_limit":24,"atr.transition_boost":2,"atr_amps_accel_ratio":9,"atr_amps_decel_ratio":8,"atr_filter":5,"braketilt_strength":0,"braketilt_lingering":2})
 function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOldFormat(cfg);var merged={};var defKeys=Object.keys(defaultTuneSettings);for(var i=0;i<defKeys.length;i++){merged[defKeys[i]]=defaultTuneSettings[defKeys[i]];}var raw=norm.settings||norm.params||{};var rawKeys=Object.keys(raw);for(var j=0;j<rawKeys.length;j++){var k=rawKeys[j];if(defaultTuneSettings.hasOwnProperty(k)){merged[k]=raw[k];}}var out=Object.assign({},norm);out.settings=merged;return out;}
+function trailFeelSafeModeConfirmed(){return state.trailMode===0&&state.trailModeConfirmed;}
 function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var raw=cfg.settings||cfg.params||cfg;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
-if(!p||typeof p!=="object")return[];var w=[];if(p.kp>30||p.kp2>1.0||p.ki>0.02){w.push("High PID gains (kp/kp2/ki)");}
-if((typeof p.kp_brake==="number"&&Math.abs(p.kp_brake-1.0)>0.05)||(typeof p.kp2_brake==="number"&&Math.abs(p.kp2_brake-1.0)>0.05)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
-if(p.mahony_kp>2.0||p.mahony_kp_roll>2.0){w.push("Aggressive Mahony AHRS gains");}
-if(p.booster_current>0||p.brkbooster_current>0){w.push("Legacy boosters enabled (booster_current/brkbooster_current)");}
-if(typeof p.tiltback_constant==="number"&&Math.abs(p.tiltback_constant)>0.05){w.push("Non-zero constant tiltback");}
-if(isTune){var lim=["tiltback_hv","tiltback_lv","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","tiltback_speed","fault_adc1","fault_adc2","persistent_fatal_error","disabled"];for(var j=0;j<lim.length;j++){if(p.hasOwnProperty(lim[j])){w.push("Safety/fault/voltage/duty limit overrides");break;}}}
+if(!p||typeof p!=="object")return[];var w=[];function numeric(name){if(!p.hasOwnProperty(name))return null;var n=Number(p[name]);return Number.isFinite(n)?n:NaN;}
+var kp=numeric("kp"),kp2=numeric("kp2"),ki=numeric("ki");if((kp!==null&&!Number.isFinite(kp))||(kp2!==null&&!Number.isFinite(kp2))||(ki!==null&&!Number.isFinite(ki))){w.push("Invalid numeric tune values");}else if((kp!==null&&kp>30)||(kp2!==null&&kp2>1.0)||(ki!==null&&ki>0.02)){w.push("High PID gains (kp/kp2/ki)");}
+var kpBrake=numeric("kp_brake"),kp2Brake=numeric("kp2_brake");if((kpBrake!==null&&!Number.isFinite(kpBrake))||(kp2Brake!==null&&!Number.isFinite(kp2Brake))||(kpBrake!==null&&Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>0.05)||(kp2Brake!==null&&Math.abs(kp2Brake-Number(defaultTuneSettings.kp2_brake))>0.05)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
+var mahonyKp=numeric("mahony_kp"),mahonyRoll=numeric("mahony_kp_roll");if((mahonyKp!==null&&!Number.isFinite(mahonyKp))||(mahonyRoll!==null&&!Number.isFinite(mahonyRoll))||(mahonyKp!==null&&mahonyKp>2.0)||(mahonyRoll!==null&&mahonyRoll>2.0)){w.push("Aggressive Mahony AHRS gains");}
+var booster=numeric("booster_current"),brakeBooster=numeric("brkbooster_current");if((booster!==null&&!Number.isFinite(booster))||(brakeBooster!==null&&!Number.isFinite(brakeBooster))||(booster!==null&&booster>0)||(brakeBooster!==null&&brakeBooster>0)){w.push("Legacy boosters enabled (booster_current/brkbooster_current)");}
+var tiltback=numeric("tiltback_constant");if(tiltback!==null&&(!Number.isFinite(tiltback)||Math.abs(tiltback)>0.05)){w.push("Non-zero constant tiltback");}
+var limits=["tiltback_hv","tiltback_lv","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","tiltback_speed","fault_adc1","fault_adc2","persistent_fatal_error","disabled"];for(var j=0;j<limits.length;j++){var name=limits[j];if(!p.hasOwnProperty(name))continue;if(isTune){w.push("Safety/fault/voltage/duty limit overrides");break;}var current=packageConfig.getParamValue(name);var value=p[name];if(typeof current==="number"){value=Number(value);if(!Number.isFinite(value)||value!==current){w.push("Safety/fault/voltage/duty limit overrides");break;}}else if(value!==current){w.push("Safety/fault/voltage/duty limit overrides");break;}}
 return w;}
+function trailFeelApplyBlocked(cfg,isTune){if(isTune===undefined){isTune=packageConfig.isTuneConfig(cfg);}return!trailFeelSafeModeConfirmed()&&trailFeelTuneWarnings(cfg,isTune).length>0;}
 Component.onCompleted:{var idBackup=loadBackup("backup_"+board.getId());if(idBackup){idBackupFinished(idBackup);}
 var autoBackup=loadBackup("auto_backup_"+board.getId());if(autoBackup){autoBackupFinished(autoBackup);}}}
 property var state:QtObject{id:state
@@ -1890,7 +1894,7 @@ clip:true
 model:ListModel{id:downloadedTunesModel
 function setTunes(tunes){clear();for(var i in tunes){append({"tune":tuneManager.normalizeArchiveTune(tunes[i])});}}}
 delegate:Button{width:tuneArchiveTunesList.width
-property var trailWarn:state.trailMode===2?tuneManager.trailFeelTuneWarnings(tuneManager.mergeTuneWithDefaults(model.tune),true):[]
+property var trailWarn:!tuneManager.trailFeelSafeModeConfirmed()?tuneManager.trailFeelTuneWarnings(model.tune,true):[]
 implicitHeight:Math.max(48,tuneDelegateCol.implicitHeight+16)
 contentItem:ColumnLayout{id:tuneDelegateCol
 spacing:2
@@ -2115,14 +2119,17 @@ property var pkg:config&&config.package?"%1 %2".arg(config.package.name).arg(con
 property var description:config&&config.description?config.description:""
 property var effectiveConfig:config?(isTune?tuneManager.mergeTuneWithDefaults(config):config):null
 property var diff:effectiveConfig?packageConfig.diffConfig(effectiveConfig).differs:[]
-property var trailWarnings:effectiveConfig&&state.trailMode===2?tuneManager.trailFeelTuneWarnings(effectiveConfig,isTune):[]
-onDiffChanged:{applyConfigDiff.setModel(diff);}
-function show(cfg,auto,tune){automatic=!!auto;isTune=!!tune;config=cfg;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
+property var trailWarnings:config&&!tuneManager.trailFeelSafeModeConfirmed()?tuneManager.trailFeelTuneWarnings(config,isTune):[]
+onDiffChanged:{applyConfigDiff.setModel(diff);Qt.callLater(syncApplyButtonLabel);}
+onTrailWarningsChanged:{Qt.callLater(syncApplyButtonLabel);}
+onIsTuneChanged:{Qt.callLater(syncApplyButtonLabel);}
+function syncApplyButtonLabel(){var applyBtn=standardButton(Dialog.Apply);if(applyBtn){applyBtn.text=!applyConfigDiff.isEmpty&&!isTune?"Restore":"Apply";}}
+function show(cfg,auto,tune){automatic=!!auto;isTune=!!tune;config=cfg;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;syncApplyButtonLabel();
 if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
 open();}
 footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty||applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
 function set(cfg){convertRatio=tuneManager.torqueConstantRatio();config=cfg?Object.assign({},cfg):cfg;}
-onApplied:{packageConfig.applyConfig(effectiveConfig);close();tuneArchiveDialog.close();}
+onApplied:{if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(config,isTune)){VescIf.emitStatusMessage("This tune changes Trail Feel-sensitive settings. Confirm Disabled (Safe Mode) before applying it.",false);return;}packageConfig.applyConfig(effectiveConfig);close();tuneArchiveDialog.close();}
 onRejected:{if(automatic){packageConfig.writeConfig();}
 close();}
 onDiscarded:{close();}

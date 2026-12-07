@@ -2623,7 +2623,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property var defaultTuneSettings:("));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
-        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg,isTune)"));
         assert!(FLOAT_OUT_BOY_QML.contains("brkbooster_current"));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
@@ -2674,7 +2674,17 @@ mod tests {
     #[test]
     fn float_out_boy_qml_blocks_incompatible_tunes_outside_confirmed_safe_mode() {
         assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelSafeModeConfirmed(){return state.trailMode===0&&state.trailModeConfirmed;}"));
-        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelApplyBlocked(cfg){return!trailFeelSafeModeConfirmed()&&trailFeelTuneWarnings(cfg).length>0;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelApplyBlocked(cfg,isTune){if(isTune===undefined){isTune=packageConfig.isTuneConfig(cfg);}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var tuneSafetyOverrides=[\"tiltback_return_speed\""));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("!paramIsTune(keys[i])&&!tuneSafetyOverrides.includes(keys[i])")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "if(isTune){w.push(\"Safety/fault/voltage/duty limit overrides\");break;}"
+            )
+        );
         assert!(
             FLOAT_OUT_BOY_QML.contains("var n=Number(p[name]);return Number.isFinite(n)?n:NaN;")
         );
@@ -2682,7 +2692,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("function applyConfig(config)"));
         assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(config)"));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(effectiveConfig))"
+            "if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(config,isTune))"
         ));
         assert!(
             FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply")
