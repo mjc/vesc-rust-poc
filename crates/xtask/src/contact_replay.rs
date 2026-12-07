@@ -426,9 +426,9 @@ pub fn encode_lossless_bin(fixture: &ReplayJsonFixture) -> Vec<u8> {
             flags |= 1 << 7;
         }
         out.push(flags);
-        out.push(u8::from(
-            tick.latched.as_ref().is_some_and(|l| l.had_non_low_g),
-        ));
+        let aux_flags = u8::from(tick.latched.as_ref().is_some_and(|l| l.had_non_low_g))
+            | (u8::from(!tick.imu_valid) << 1);
+        out.push(aux_flags);
         out.extend_from_slice(&tick.dt_s.to_le_bytes());
         for a in tick.accel_g {
             out.extend_from_slice(&a.to_le_bytes());
@@ -509,7 +509,9 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
         ]);
         let seq = u16::from_le_bytes([bytes[base + 4], bytes[base + 5]]);
         let flags = bytes[base + 6];
-        let had_non_low_g = bytes[base + 7] != 0;
+        let aux_flags = bytes[base + 7];
+        let had_non_low_g = (aux_flags & 1) != 0;
+        let imu_valid = (aux_flags & (1 << 1)) == 0;
         let dt_s = read_f32(base + 8)?;
         let accel_g = [
             read_f32(base + 12)?,
@@ -550,7 +552,7 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
             seq,
             dt_s,
             eligible: (flags & (1 << 0)) != 0,
-            imu_valid: true,
+            imu_valid,
             observer_valid: (flags & (1 << 1)) != 0,
             wheelslip_stock: (flags & (1 << 2)) != 0,
             is_aided: (flags & (1 << 3)) != 0,
@@ -588,80 +590,92 @@ pub fn replay_ticks(
     let mut final_output = ContactOutput::default();
 
     for (index, tick) in ticks.iter().enumerate() {
-        if was_eligible && !tick.eligible {
-            acc.note_reset();
-        }
-        was_eligible = tick.eligible;
         last_ts_us = u64::from(tick.ts_us);
-        let quat = tick.quat_wxyz.map_or_else(ImuOrientation::identity, |q| {
-            ImuOrientation::from_quaternion(ImuQuaternion::from_components(
-                ImuQuaternionW::new(q[0]),
-                ImuQuaternionX::new(q[1]),
-                ImuQuaternionY::new(q[2]),
-                ImuQuaternionZ::new(q[3]),
-            ))
-        });
-        let orientation = if tick.is_aided {
-            ImuOrientationSource::Aided(KinematicsAidedOrientation::new(quat))
+        let dt = VescSeconds::from_seconds(tick.dt_s);
+        let out = if !tick.eligible {
+            observer.reset();
+            if was_eligible {
+                acc.note_reset();
+            }
+            was_eligible = false;
+            ContactOutput::default()
         } else {
-            ImuOrientationSource::Unaided(quat)
-        };
-        let imu_accel = ImuAcceleration::from_axes(
-            ImuAccelerationX::new(AccelerationG::from_g(tick.accel_g[0])),
-            ImuAccelerationY::new(AccelerationG::from_g(tick.accel_g[1])),
-            ImuAccelerationZ::new(AccelerationG::from_g(tick.accel_g[2])),
-        );
-        let accel_body = BodyAccelG::from_imu(imu_accel);
-        let latched = tick.latched.as_ref().map(|l| LatchedLandingInterval {
-            accel_norm_min: AccelerationG::from_g(l.accel_norm_min_g),
-            f_z_world_max: Acceleration::from_meters_per_second_squared(l.f_z_world_max_mps2),
-            leading_low_g_s: l.leading_low_g_s,
-            had_non_low_g: l.had_non_low_g,
-            trailing_low_g_s: l.trailing_low_g_s,
-            max_contiguous_low_g_s: l.max_contiguous_low_g_s,
-            post_leading_f_z_max: Acceleration::from_meters_per_second_squared(
-                l.post_leading_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
-            ),
-            post_self_arm_f_z_max: Acceleration::from_meters_per_second_squared(
-                l.post_self_arm_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
-            ),
-        });
-        let landing_fallback = if latched.is_some() {
-            None
-        } else if let Some([norm_g, fz]) = tick.landing_fallback {
-            LandingSample::try_new(
-                AccelerationG::from_g(norm_g),
-                Acceleration::from_meters_per_second_squared(fz),
-            )
-        } else {
-            accel_norm_and_fz_world(accel_body, quat)
-                .and_then(|(norm_g, fz)| LandingSample::try_new(norm_g, fz))
-        };
+            was_eligible = true;
+            let out = if let (true, Some(q)) = (tick.imu_valid, tick.quat_wxyz) {
+                let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+                    ImuQuaternionW::new(q[0]),
+                    ImuQuaternionX::new(q[1]),
+                    ImuQuaternionY::new(q[2]),
+                    ImuQuaternionZ::new(q[3]),
+                ));
+                let orientation = if tick.is_aided {
+                    ImuOrientationSource::Aided(KinematicsAidedOrientation::new(quat))
+                } else {
+                    ImuOrientationSource::Unaided(quat)
+                };
+                let imu_accel = ImuAcceleration::from_axes(
+                    ImuAccelerationX::new(AccelerationG::from_g(tick.accel_g[0])),
+                    ImuAccelerationY::new(AccelerationG::from_g(tick.accel_g[1])),
+                    ImuAccelerationZ::new(AccelerationG::from_g(tick.accel_g[2])),
+                );
+                let accel_body = BodyAccelG::from_imu(imu_accel);
+                let latched = tick.latched.as_ref().map(|l| LatchedLandingInterval {
+                    accel_norm_min: AccelerationG::from_g(l.accel_norm_min_g),
+                    f_z_world_max: Acceleration::from_meters_per_second_squared(
+                        l.f_z_world_max_mps2,
+                    ),
+                    leading_low_g_s: l.leading_low_g_s,
+                    had_non_low_g: l.had_non_low_g,
+                    trailing_low_g_s: l.trailing_low_g_s,
+                    max_contiguous_low_g_s: l.max_contiguous_low_g_s,
+                    post_leading_f_z_max: Acceleration::from_meters_per_second_squared(
+                        l.post_leading_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                    ),
+                    post_self_arm_f_z_max: Acceleration::from_meters_per_second_squared(
+                        l.post_self_arm_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                    ),
+                });
+                let landing_fallback = if latched.is_some() {
+                    None
+                } else if let Some([norm_g, fz]) = tick.landing_fallback {
+                    LandingSample::try_new(
+                        AccelerationG::from_g(norm_g),
+                        Acceleration::from_meters_per_second_squared(fz),
+                    )
+                } else {
+                    accel_norm_and_fz_world(accel_body, quat)
+                        .and_then(|(norm_g, fz)| LandingSample::try_new(norm_g, fz))
+                };
 
-        let out = observer.step(&ContactInput {
-            dt: VescSeconds::from_seconds(tick.dt_s),
-            eligible: tick.eligible && tick.imu_valid && tick.quat_wxyz.is_some(),
-            observer_valid: tick.observer_valid,
-            wheelslip_stock: tick.wheelslip_stock,
-            orientation,
-            accel: accel_body,
-            gyro: BodyGyroRadS::new(tick.gyro_rad_s),
-            rho_body,
-            latched,
-            landing_fallback,
-            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(tick.v_vesc_m_s)),
-            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(tick.i_q_meas_a)),
-            a_free_raw: Acceleration::from_meters_per_second_squared(tick.a_free_raw_m_s2),
-            propulsion_gain: tick
-                .propulsion_gain_m_s2_per_a
-                .and_then(PropulsionGain::try_new),
-            ka_converged: tick.ka_converged,
-            wheel_radius,
-            r_slow: Acceleration::from_meters_per_second_squared(tick.r_slow_m_s2),
-            held_dir: tick.held_dir,
-            any_ahrs_timed_out: tick.any_ahrs_timed_out,
-        });
-        acc.record_tick(out, VescSeconds::from_seconds(tick.dt_s));
+                observer.step(&ContactInput {
+                    dt,
+                    eligible: true,
+                    observer_valid: tick.observer_valid,
+                    wheelslip_stock: tick.wheelslip_stock,
+                    orientation,
+                    accel: accel_body,
+                    gyro: BodyGyroRadS::new(tick.gyro_rad_s),
+                    rho_body,
+                    latched,
+                    landing_fallback,
+                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(tick.v_vesc_m_s)),
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(tick.i_q_meas_a)),
+                    a_free_raw: Acceleration::from_meters_per_second_squared(tick.a_free_raw_m_s2),
+                    propulsion_gain: tick
+                        .propulsion_gain_m_s2_per_a
+                        .and_then(PropulsionGain::try_new),
+                    ka_converged: tick.ka_converged,
+                    wheel_radius,
+                    r_slow: Acceleration::from_meters_per_second_squared(tick.r_slow_m_s2),
+                    held_dir: tick.held_dir,
+                    any_ahrs_timed_out: tick.any_ahrs_timed_out,
+                })
+            } else {
+                ContactOutput::default()
+            };
+            acc.record_tick(out, dt);
+            out
+        };
         final_output = out;
         reports.push(ReplayTickReport {
             index,
@@ -801,6 +815,9 @@ mod tests {
             }
             if t.ka_converged {
                 flags.insert(TrailContactSampleFlags::KA_CONVERGED);
+            }
+            if t.any_ahrs_timed_out {
+                flags.insert(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT);
             }
             let latched = t.latched.as_ref().map(|l| TrailContactLatchedSample {
                 accel_norm_min_g: Some(l.accel_norm_min_g),
@@ -960,31 +977,52 @@ mod tests {
     }
 
     #[test]
-    fn imu_valid_dropout_while_eligible_keeps_open_episode_without_note_reset() {
-        let mut fixture = make_synthetic_ride();
-        // Keep `ELIGIBLE` set across a 1-tick `IMU_VALID` / quaternion dropout during an obstacle hit.
-        fixture.ticks.truncate(350);
-        for (offset, t) in fixture.ticks[300..].iter_mut().enumerate() {
+    fn imu_valid_and_quat_dropouts_preserve_observer_and_episode_independently() {
+        let mut base = make_synthetic_ride();
+        base.ticks.truncate(350);
+        for (offset, t) in base.ticks[300..].iter_mut().enumerate() {
             t.i_q_meas_a = 35.0;
             t.a_free_raw_m_s2 = 35.0 * 0.045;
             t.accel_g = [1.5, 0.0, 1.0];
             t.v_vesc_m_s = (3.0 - 0.14 * (offset as f32)).max(0.05);
         }
-        fixture.ticks[325].imu_valid = false;
-        fixture.ticks[325].quat_wxyz = None;
 
-        let ccm_stream = encode_ccm_stream(&fixture);
-        let (_, _, decoded_ticks) = decode_replay_input(
-            &ccm_stream,
-            ReplayFormat::Ccm,
-            Path::new("dropout.ccm"),
-            None,
+        // Case 1: `imu_valid == false` alone with valid quaternion preserves observer state & episode.
+        let mut imu_drop = base.clone();
+        imu_drop.ticks[325].imu_valid = false;
+        imu_drop.ticks[325].any_ahrs_timed_out = true;
+        let bin_bytes = encode_lossless_bin(&imu_drop);
+        let (_, _, bin_ticks) =
+            decode_replay_input(&bin_bytes, ReplayFormat::Bin, Path::new("imu.bin"), None)
+                .expect("bin decode");
+        assert!(!bin_ticks[325].imu_valid);
+        assert!(bin_ticks[325].quat_wxyz.is_some());
+        let ccm_imu = encode_ccm_stream(&imu_drop);
+        let (_, _, ccm_ticks) =
+            decode_replay_input(&ccm_imu, ReplayFormat::Ccm, Path::new("imu.ccm"), None)
+                .expect("ccm decode");
+        assert!(ccm_ticks[325].eligible);
+        assert!(!ccm_ticks[325].imu_valid);
+        assert!(ccm_ticks[325].any_ahrs_timed_out);
+        let imu_rep =
+            replay_ticks(&ccm_ticks, base.wheel_radius_m, base.rho_body_m).expect("replay");
+        assert!(!imu_rep.ticks[325].valid);
+        assert!(imu_rep.ticks[326].valid);
+        assert!(imu_rep.ticks[326].obstacle_contact >= 0.60);
+        assert_eq!(imu_rep.obstacle_episodes_total, 1);
+
+        // Case 2: missing quaternion alone with `imu_valid == true` preserves observer state & episode.
+        let mut quat_drop = base;
+        quat_drop.ticks[325].quat_wxyz = None;
+        let quat_rep = replay_ticks(
+            &quat_drop.ticks,
+            quat_drop.wheel_radius_m,
+            quat_drop.rho_body_m,
         )
-        .expect("decode ccm with dropout");
-        assert!(decoded_ticks[325].eligible);
-        assert!(!decoded_ticks[325].imu_valid);
-        let report = replay_ticks(&decoded_ticks, fixture.wheel_radius_m, fixture.rho_body_m)
-            .expect("replay succeeds");
-        assert_eq!(report.obstacle_episodes_total, 1);
+        .expect("replay");
+        assert!(!quat_rep.ticks[325].valid);
+        assert!(quat_rep.ticks[326].valid);
+        assert!(quat_rep.ticks[326].obstacle_contact >= 0.60);
+        assert_eq!(quat_rep.obstacle_episodes_total, 1);
     }
 }
