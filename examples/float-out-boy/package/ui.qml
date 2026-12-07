@@ -228,7 +228,9 @@ property alias checkForNewVersions:prefCheckForNewVersions.checked}
 Settings{id:persistentData
 category:"fob_persistentData"
 property var lastPackageUpdateCheck
-property var packageUpdateSnooze}
+property var packageUpdateSnooze
+property string trailUploadUrl:"https://rides.cutout.lol/v1/telemetry-csv"
+property string trailUploadToken:""}
 QtObject{id:updateChecker
 property CodeLoader packageLoader:CodeLoader{id:packageLoader
 function getPackageVersion(pkgName){var pkgs=reloadPackageArchive();for(var pkg of pkgs){if(!pkg.isLibrary&&shouldShowPackage(pkg)&&pkg.name===pkgName){var li=pkg.description.match(/<li>Version: [a-zA-Z0-9._-]+<\/li>/g);if(li){var version=li[0];return version.substring(13,version.length-5);}
@@ -518,11 +520,14 @@ property var trailSessionInfo:null
 property bool trailCsvRecording:false
 property real trailCsvStartMs:0
 property int trailCsvSampleCount:0
+property int trailCsvGeneration:0
+property bool trailCsvUploading:false
+property string trailCsvUploadStatus:""
 property var trailCsvRows:[]
 readonly property int trailCsvMaxRows:18000
-function startTrailCsvRecording(){trailCsvRows=[];trailCsvSampleCount=0;trailCsvStartMs=Date.now();trailCsvRecording=true;commands.sendGetTrailSessionInfo();}
+function startTrailCsvRecording(){trailCsvGeneration++;trailCsvRows=[];trailCsvSampleCount=0;trailCsvStartMs=Date.now();trailCsvRecording=true;commands.sendGetTrailSessionInfo();}
 function stopTrailCsvRecording(){trailCsvRecording=false;}
-function clearTrailCsvRecording(){trailCsvRecording=false;trailCsvRows=[];trailCsvSampleCount=0;}
+function clearTrailCsvRecording(){trailCsvGeneration++;trailCsvRecording=false;trailCsvRows=[];trailCsvSampleCount=0;}
 function formatHexMask(val){return"0x"+("00000000"+(val>>>0).toString(16)).slice(-8);}
 function formatCsvFloat(val){return Number.isFinite(val)?val.toFixed(6):"0.000000";}
 function receiveTrailSessionInfo(dv){if(dv.byteLength<38){return;}
@@ -1408,6 +1413,56 @@ visible:false
 readOnly:true
 wrapMode:TextEdit.NoWrap}
 function copyTrailCsvToClipboard(csv,count){csvClipboard.text=csv;csvClipboard.selectAll();csvClipboard.copy();csvClipboard.text="";VescIf.emitStatusMessage("Shadow CSV copied (%1 samples)".arg(count),true);}
+property var activeTrailUploadXhr:null
+property int activeTrailUploadSeq:0
+Timer{id:trailCsvUploadTimeout
+interval:30000
+repeat:false
+onTriggered:{if(state.trailCsvUploading&&activeTrailUploadXhr){activeTrailUploadSeq++;var req=activeTrailUploadXhr;activeTrailUploadXhr=null;state.trailCsvUploading=false;try{req.abort();}catch(e){}
+state.trailCsvUploadStatus="Upload timed out (buffer kept)";VescIf.emitStatusMessage("CSV upload timed out",false);}}}
+function sanitizeTrailUploadField(raw,maxBytes){var cleaned=String(raw||"").replace(/[\x00-\x1F\x7F-\x9F]/g," ").trim();if(!cleaned){return"";}
+var out="";var bytes=0;for(var i=0;i<cleaned.length;i++){var code=cleaned.charCodeAt(i);var charLen=1;var stepBytes=1;if(code>=0xD800&&code<=0xDBFF&&i+1<cleaned.length){var next=cleaned.charCodeAt(i+1);if(next>=0xDC00&&next<=0xDFFF){charLen=2;stepBytes=4;}}else if(code>=0x800){stepBytes=3;}else if(code>=0x80){stepBytes=2;}
+if(bytes+stepBytes>maxBytes){break;}
+out+=cleaned.substr(i,charLen);bytes+=stepBytes;if(charLen===2){i++;}}
+return out.trim();}
+function uploadTrailCsv(noteText){if(state.trailCsvUploading){return;}
+var baseUrl=(persistentData.trailUploadUrl||"").trim();var token=(persistentData.trailUploadToken||"").trim();if(!baseUrl||!token){state.trailCsvUploadStatus="Set upload URL and Bearer token in Setup";csvUploadConfigDialog.show();return;}
+if(state.trailCsvRecording){state.stopTrailCsvRecording();}
+if(state.trailCsvSampleCount<=0){state.trailCsvUploadStatus="CSV buffer is empty";return;}
+var sampleCount=state.trailCsvSampleCount;var uploadGen=state.trailCsvGeneration;var payload=state.buildTrailCsv();if(payload.length>5242880){state.trailCsvUploadStatus="CSV exceeds 5 MiB limit (%1 KB) — buffer kept".arg((payload.length/1024).toFixed(0));VescIf.emitStatusMessage("CSV exceeds 5 MiB upload limit",false);return;}
+var params=["source="+encodeURIComponent("trail-feel-qml")];var boardName=sanitizeTrailUploadField(board.getName()||"float-out-boy",64);if(boardName){params.push("board="+encodeURIComponent(boardName));}
+if(state.trailSessionInfo&&state.trailSessionInfo.configCrc32!==undefined){params.push("config_crc="+encodeURIComponent(state.formatHexMask(state.trailSessionInfo.configCrc32)));}
+var cleanNote=sanitizeTrailUploadField(noteText,256);if(cleanNote){params.push("note="+encodeURIComponent(cleanNote));}
+var requestUrl=baseUrl+(baseUrl.indexOf("?")>=0?"&":"?")+params.join("&");var http=new XMLHttpRequest();var seq=++activeTrailUploadSeq;activeTrailUploadXhr=http;state.trailCsvUploading=true;state.trailCsvUploadStatus="Uploading %1 samples (%2 KB)...".arg(sampleCount).arg((payload.length/1024).toFixed(1));trailCsvUploadTimeout.restart();http.open("POST",requestUrl,true);http.setRequestHeader("Authorization","Bearer "+token);http.setRequestHeader("Content-Type","text/csv; charset=utf-8");http.onreadystatechange=function(){if(http.readyState!==XMLHttpRequest.DONE||seq!==activeTrailUploadSeq){return;}
+trailCsvUploadTimeout.stop();activeTrailUploadXhr=null;state.trailCsvUploading=false;if(http.status>=200&&http.status<300){var receiptId="";try{var parsed=JSON.parse(http.responseText);if(parsed&&parsed.id){receiptId=String(parsed.id);}}catch(e){}
+if(state.trailCsvGeneration===uploadGen){state.clearTrailCsvRecording();}
+trailUploadNoteInput.text="";state.trailCsvUploadStatus=receiptId?"Uploaded %1 samples (%2) — buffer cleared".arg(sampleCount).arg(receiptId):"Uploaded %1 samples — buffer cleared".arg(sampleCount);VescIf.emitStatusMessage("CSV uploaded (%1 samples)".arg(sampleCount),true);}else{var errMsg=http.status===0?"Upload failed: connection error (buffer kept)":http.status===401?"Upload failed: 401 unauthorized — check token (buffer kept)":http.status===503?"Upload failed: 503 server not configured (buffer kept)":"Upload failed: HTTP %1 (buffer kept)".arg(http.status);state.trailCsvUploadStatus=errMsg;VescIf.emitStatusMessage(errMsg,false);}};http.send(payload);}
+BaseDialog{id:csvUploadConfigDialog
+title:"Telemetry Upload Setup"
+standardButtons:Dialog.Save|Dialog.Cancel
+function show(){trailUploadUrlInput.text=persistentData.trailUploadUrl||"https://rides.cutout.lol/v1/telemetry-csv";trailUploadTokenInput.text=persistentData.trailUploadToken||"";trailUploadShowToken.checked=false;open();}
+onAccepted:{var url=(trailUploadUrlInput.text||"").trim();persistentData.trailUploadUrl=url.length>0?url:"https://rides.cutout.lol/v1/telemetry-csv";persistentData.trailUploadToken=(trailUploadTokenInput.text||"").trim();state.trailCsvUploadStatus=persistentData.trailUploadToken.length>0?"Upload settings saved":"Token is empty";VescIf.emitStatusMessage("Telemetry upload settings saved",true);}
+ColumnLayout{width:csvUploadConfigDialog.availableWidth
+spacing:0.12*unit
+LText{Layout.fillWidth:true
+text:"Endpoint URL:"}
+TextField{id:trailUploadUrlInput
+Layout.fillWidth:true
+placeholderText:"https://rides.cutout.lol/v1/telemetry-csv"
+inputMethodHints:Qt.ImhUrlCharactersOnly|Qt.ImhNoAutoUppercase}
+LText{Layout.fillWidth:true
+text:"Bearer Token:"}
+TextField{id:trailUploadTokenInput
+Layout.fillWidth:true
+placeholderText:"Paste CUTOUT_TELEMETRY_CSV_TOKEN"
+echoMode:trailUploadShowToken.checked?TextInput.Normal:TextInput.Password
+inputMethodHints:Qt.ImhNoAutoUppercase|Qt.ImhNoPredictiveText}
+RowLayout{Layout.fillWidth:true
+CheckBox{id:trailUploadShowToken
+text:"Show token"}
+Item{Layout.fillWidth:true}
+Button{text:"Default URL"
+onClicked:{trailUploadUrlInput.text="https://rides.cutout.lol/v1/telemetry-csv";}}}}}
 Dl.FileDialog{id:jsonSaveDialog
 title:"Choose a file to save"
 nameFilters:["JSON (*.json)"]
@@ -3019,12 +3074,30 @@ text:state.trailCsvRecording?"Recording CSV: %1 samples".arg(state.trailCsvSampl
 RowLayout{width:parent.width-0.4*unit
 Button{text:state.trailCsvRecording?"Stop CSV":"Record CSV"
 Layout.fillWidth:true
-enabled:state.commsState===state.comms_Initialized||state.trailCsvRecording
+enabled:(state.commsState===state.comms_Initialized||state.trailCsvRecording)&&!state.trailCsvUploading
 onClicked:{if(state.trailCsvRecording){state.stopTrailCsvRecording();}else{state.startTrailCsvRecording();}}}
 Button{text:"Clear"
 Layout.fillWidth:true
-enabled:state.trailCsvSampleCount>0&&!state.trailCsvRecording
+enabled:state.trailCsvSampleCount>0&&!state.trailCsvRecording&&!state.trailCsvUploading
 onClicked:{state.clearTrailCsvRecording();}}}
+TextField{id:trailUploadNoteInput
+width:parent.width-0.4*unit
+placeholderText:"Ride note (optional, cleared on upload)"
+enabled:!state.trailCsvUploading
+maximumLength:200}
+RowLayout{width:parent.width-0.4*unit
+Button{text:state.trailCsvUploading?"Uploading...":"Upload CSV"
+Layout.fillWidth:true
+enabled:state.trailCsvSampleCount>0&&!state.trailCsvUploading
+onClicked:{uploadTrailCsv(trailUploadNoteInput.text);}}
+Button{text:"Setup"
+enabled:!state.trailCsvUploading
+onClicked:{csvUploadConfigDialog.show();}}}
+DText{width:parent.width-0.4*unit
+visible:state.trailCsvUploadStatus.length>0
+wrapMode:Text.Wrap
+font.pixelSize:fontSizeSmall
+text:state.trailCsvUploadStatus}
 RowLayout{width:parent.width-0.4*unit
 Button{text:"CSV Text Box"
 Layout.fillWidth:true
