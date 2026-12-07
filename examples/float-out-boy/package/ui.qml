@@ -38,7 +38,7 @@ function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
-onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailSessionReqMs=0;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
+onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailModeConfirmed=false;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailSessionReqMs=0;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
 Timer{running:state.trailConfigWritePending
 repeat:true
 interval:200
@@ -139,6 +139,7 @@ function clampParam(name,value){if(pkgConfig.isParamDouble(name)){return Math.mi
 return value;}
 function setParamValue(name,value){value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}}
 function applyConfig(config){if(!checkConfig())return;if(!versionCompatible(config)){return;}
+if(tuneManager.trailFeelApplyBlocked(config)){VescIf.emitStatusMessage("This tune changes Trail Feel-sensitive settings. Confirm Disabled (Safe Mode) before applying it.",false);return;}
 for(let[key,value]of Object.entries(config.settings)){setParamValue(key,value);}
 writeConfig();}
 function diffConfig(other){var differs=[];var otherMissing=[];var otherSettings={};if(other&&other.settings){otherSettings=Object.assign({},other.settings);if(VescIf.customConfigsLoaded()){for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let paramName of pkgConfig.getParamsFromSubgroup("General",subGroup)){var value=getParamValue(paramName);if(value===null){continue;}
@@ -498,7 +499,7 @@ readonly property int comms_Initialized:3
 property int commsState:comms_Info
 signal commsInitialized
 signal trailConfigSynced
-onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
+onCommsStateChanged:{if(commsState==comms_Initialized){commsInitialized();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailModeConfirmed=false;commands.sendGetTrailConfig();}}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
@@ -507,6 +508,7 @@ property string trailConfigWriteStatus:"Not loaded"
 property var trailConfigRaw:null
 property real trailConfigCrc32:0
 property int trailMode:2
+property bool trailModeConfirmed:false
 property bool trailShadowEval:false
 property bool trailGainsEnable:true
 property bool trailSpinupCapEnable:false
@@ -2894,7 +2896,7 @@ rightInset:0
 topInset:0
 bottomInset:0
 onPressAndHold:{editTuneDialog.show(slot,tuneName);}
-onClicked:{if(tuneName){var tune=tuneManager.loadTune(slot);var merged=tuneManager.mergeTuneWithDefaults(tune);if(state.trailMode===2&&tuneManager.trailFeelTuneWarnings(merged,true).length>0){applyConfigDialog.show(tune,false,true);}else{packageConfig.applyConfig(merged);}}}
+onClicked:{if(tuneName){var tune=tuneManager.loadTune(slot);var merged=tuneManager.mergeTuneWithDefaults(tune);if(tuneManager.trailFeelApplyBlocked(tune,true)){applyConfigDialog.show(tune,false,true);}else{packageConfig.applyConfig(merged);}}}
 contentItem:Item{anchors.fill:parent
 anchors.margins:parent.buttonItemMargin
 clip:true
@@ -3211,10 +3213,11 @@ to:160.0
 stepSize:1.0
 value:trailPage.draftMassKg
 onMoved:{trailPage.draftMassKg=value;}}}
-RowLayout{width:parent.width-0.4*unit
-LText{Layout.fillWidth:true
-font.pixelSize:fontSizeSmall
+LText{width:parent.width-0.4*mainItem.unit
+font.pixelSize:mainItem.fontSizeSmall
+wrapMode:Text.WordWrap
 text:"Optional total rider + board mass hint; auto-calibration learns from straight riding."}
+RowLayout{width:parent.width-0.4*mainItem.unit
 Button{text:"Light"
 enabled:state.trailConfigLoaded&&!state.trailConfigPending
 onClicked:{trailPage.draftMassKg=60.0;}}

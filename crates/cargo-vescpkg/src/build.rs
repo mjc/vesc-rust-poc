@@ -2690,7 +2690,7 @@ mod tests {
         );
         assert!(FLOAT_OUT_BOY_QML.contains("var current=packageConfig.getParamValue(name)"));
         assert!(FLOAT_OUT_BOY_QML.contains("function applyConfig(config)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(tuneManager.trailFeelApplyBlocked(config))"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(config,isTune))"
         ));
@@ -2700,7 +2700,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(cfg.mode!==0){state.trailModeConfirmed=false;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("trailModeConfirmed=ackStatus!==4;"));
         assert!(FLOAT_OUT_BOY_QML.contains("property bool trailModeConfirmed:false"));
-        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(tune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(tune,true)"));
     }
 
     #[test]
