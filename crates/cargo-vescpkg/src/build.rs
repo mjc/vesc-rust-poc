@@ -2588,12 +2588,6 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Aided AHRS\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Auto-Calibrate Mass\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Use Learned\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Light\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Medium\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Heavy\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=60.0"));
-        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=85.0"));
-        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=110.0"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Slip Traction Ctrl\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Spinup Cap\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Airborne Cap\""));
@@ -2629,20 +2623,11 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property var defaultTuneSettings:("));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
-        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg,isTune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg)"));
         assert!(FLOAT_OUT_BOY_QML.contains("brkbooster_current"));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
         assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "Incompatible with Trail Feel. Switch Trail Mode to Disabled (Safe Mode) to ride this legacy Refloat tune safely."
-        ));
-        assert!(FLOAT_OUT_BOY_QML.contains("Legacy Refloat tune — warn in TrailFeel"));
-        assert!(FLOAT_OUT_BOY_QML.contains("TrailFeel-safe"));
-        assert!(
-            FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply")
-        );
-
         // Verify `defaultTuneSettings` in `ui.qml` contains the exact ride-tune defaults from `settings.xml`.
         let marker = "readonly property var defaultTuneSettings:(";
         let start = FLOAT_OUT_BOY_QML
@@ -2669,6 +2654,43 @@ mod tests {
         assert_eq!(obj.get("tiltback_constant"), Some(&serde_json::json!(0)));
         assert!(!obj.contains_key("tiltback_hv"));
         assert!(!obj.contains_key("fault_adc1"));
+    }
+
+    #[test]
+    fn float_out_boy_qml_has_mass_hint_presets_and_wrapped_copy() {
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Light\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Medium\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Heavy\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=60.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=85.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=110.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("width:parent.width-0.4*mainItem.unit"));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("wrapMode:Text.WordWrap\ntext:\"Optional total rider + board mass hint")
+        );
+    }
+
+    #[test]
+    fn float_out_boy_qml_blocks_incompatible_tunes_outside_confirmed_safe_mode() {
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelSafeModeConfirmed(){return state.trailMode===0&&state.trailModeConfirmed;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelApplyBlocked(cfg){return!trailFeelSafeModeConfirmed()&&trailFeelTuneWarnings(cfg).length>0;}"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("var n=Number(p[name]);return Number.isFinite(n)?n:NaN;")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("var current=packageConfig.getParamValue(name)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function applyConfig(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(effectiveConfig))"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("if(cfg.mode!==0){state.trailModeConfirmed=false;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailModeConfirmed=ackStatus!==4;"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property bool trailModeConfirmed:false"));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(tune)"));
     }
 
     #[test]
