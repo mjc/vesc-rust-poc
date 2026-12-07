@@ -14,13 +14,15 @@ use super::{
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{BatteryCellCount, RpmPerSecond, Temperature, VescSeconds, Voltage};
+use vescpkg_rs::prelude::{
+    BatteryCellCount, Resistance, RpmPerSecond, SignedRatio, Temperature, VescSeconds, Voltage,
+};
 
 pub(super) fn pack_voltage_threshold(
     configured: Voltage,
     battery_cell_count: Option<BatteryCellCount>,
 ) -> Voltage {
-    if configured.as_volts() < 10.0 {
+    if configured < Voltage::from_volts(10.0) {
         battery_cell_count.map_or(configured, |count| configured * count)
     } else {
         configured
@@ -735,12 +737,12 @@ impl ProtectiveDecision {
 fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current) -> bool {
     // Preserve upstream C operation order (`(v_diff * 20.0f / current) > 1.0f`)
     // rather than multiplying current by inexact `0.05_f32` ohms.
-    voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
+    (voltage_delta * 20.0) / motor_current > Resistance::from_ohms(1.0)
 }
 
 fn positive_slew_step(speed: vescpkg_rs::prelude::AngularVelocity, elapsed: VescSeconds) -> Angle {
     vescpkg_rs::angle_step(
-        if speed.as_degrees_per_second() > 0.0 {
+        if speed.is_positive() {
             speed
         } else {
             vescpkg_rs::prelude::AngularVelocity::from_degrees_per_second(1.0)
@@ -754,7 +756,7 @@ fn select_voltage_or_temp_decision(
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
     system_time_ticks: TimestampTicks,
-    duty: f32,
+    duty: SignedRatio,
     elapsed: VescSeconds,
 ) -> Option<ProtectiveDecision> {
     let hv_step = positive_slew_step(
@@ -766,7 +768,7 @@ fn select_voltage_or_temp_decision(
         elapsed,
     );
     let return_step = state.runtime_tiltback_return_step_elapsed(elapsed);
-    if duty > 0.05
+    if duty > SignedRatio::from_ratio_const(0.05)
         && (signals.battery_voltage > signals.high_voltage_threshold
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
     {
@@ -823,7 +825,7 @@ fn select_voltage_or_temp_decision(
             FloatOutBoyBeeperAlert::Long(3),
         ));
     }
-    if duty > 0.05
+    if duty > SignedRatio::from_ratio_const(0.05)
         && (signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE)
             || signals.battery_voltage < signals.low_voltage_threshold)
     {
@@ -863,8 +865,8 @@ fn select_protective_setpoint(
     board_setpoint: Angle,
     elapsed: VescSeconds,
 ) -> ProtectiveDecision {
-    let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
-    if duty > state.runtime_duty_pushback_threshold().as_ratio() {
+    let duty = state.all_data_payloads.duty_cycle().ratio();
+    if duty > SignedRatio::from(state.runtime_duty_pushback_threshold()) {
         return ProtectiveDecision {
             adjustment: (phase.ride_state.mode() != FloatOutBoyMode::Flywheel)
                 .then_some(FloatOutBoySetpointAdjustment::PushbackDuty),
@@ -1080,7 +1082,7 @@ fn advance_running_control(
     }
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
         let step = state.runtime_tiltback_return_step_elapsed(elapsed);
-        board_setpoint = if step.as_degrees() > 0.0 {
+        board_setpoint = if step.is_positive() {
             vescpkg_rs::slew_toward(board_setpoint, Angle::ZERO, step)
         } else {
             Angle::ZERO
@@ -1443,9 +1445,9 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState, held_dir: f32) -> f32 {
         .as_newton_meters_per_amp()
         .max(1.0e-3);
     let brake_pid_scale = if held_dir >= 0.0 {
-        state.balance_loop.pid.kp_brake_scale.value()
+        state.balance_loop.pid.kp_brake_scale
     } else {
-        state.balance_loop.pid.kp_accel_scale.value()
+        state.balance_loop.pid.kp_accel_scale
     };
     let m_p = if state.trail_config.gains_enable {
         state.trail_gains_output.m_p
@@ -1456,11 +1458,11 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState, held_dir: f32) -> f32 {
         .serialized_config
         .balance()
         .kp()
+        .scaled_by(brake_pid_scale)
         .effective_amps_per_degree()
         * (crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
             / torque_k)
         * m_p
-        * brake_pid_scale
 }
 
 fn step_trail_phase2_modules(

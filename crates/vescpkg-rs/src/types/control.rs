@@ -1,6 +1,6 @@
 use core::ops::{Mul, Neg};
 
-use crate::{Angle, AngularVelocity, Current, MotorCurrent};
+use crate::{Angle, AngularVelocity, Current, MotorCurrent, MotorTorque};
 
 /// Mahony pitch feedback gain.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -46,6 +46,9 @@ impl MahonyRollGain {
 pub struct PidScale(f32);
 
 impl PidScale {
+    /// Unity control-gain scale (`1.0`).
+    pub const UNITY: Self = Self(1.0);
+
     /// Create a control-gain scale.
     #[must_use]
     pub const fn new(value: f32) -> Self {
@@ -76,6 +79,54 @@ impl MotorCurrent {
     #[must_use]
     pub const fn scaled_by(self, scale: PidScale) -> Self {
         Self::new(self.current().scaled_by(scale.0))
+    }
+}
+
+impl Mul for PidScale {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self::Output {
+        self.scaled_by(rhs)
+    }
+}
+
+impl Mul<f32> for PidScale {
+    type Output = Self;
+
+    fn mul(self, rhs: f32) -> Self::Output {
+        Self(self.0 * rhs)
+    }
+}
+
+impl Mul<PidScale> for MotorCurrent {
+    type Output = Self;
+
+    fn mul(self, rhs: PidScale) -> Self::Output {
+        self.scaled_by(rhs)
+    }
+}
+
+impl Mul<MotorCurrent> for PidScale {
+    type Output = MotorCurrent;
+
+    fn mul(self, rhs: MotorCurrent) -> Self::Output {
+        rhs.scaled_by(self)
+    }
+}
+
+impl Mul<PidScale> for MotorTorque {
+    type Output = Self;
+
+    fn mul(self, rhs: PidScale) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<MotorTorque> for PidScale {
+    type Output = MotorTorque;
+
+    fn mul(self, rhs: MotorTorque) -> Self::Output {
+        rhs.scaled_by(self.0)
     }
 }
 
@@ -142,6 +193,14 @@ impl Mul<AngleCurrentGain> for Angle {
     }
 }
 
+impl Mul<Angle> for AngleCurrentGain {
+    type Output = MotorCurrent;
+
+    fn mul(self, rhs: Angle) -> Self::Output {
+        rhs * self
+    }
+}
+
 /// Angular-rate error to motor-current gain.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 #[repr(transparent)]
@@ -186,6 +245,14 @@ impl Mul<RateCurrentGain> for AngularVelocity {
     }
 }
 
+impl Mul<AngularVelocity> for RateCurrentGain {
+    type Output = MotorCurrent;
+
+    fn mul(self, rhs: AngularVelocity) -> Self::Output {
+        rhs * self
+    }
+}
+
 /// Per-update board-angle error to accumulated motor-current gain.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 #[repr(transparent)]
@@ -196,6 +263,12 @@ impl IntegralCurrentGain {
     #[must_use]
     pub const fn new(amps_per_degree_per_update: f32) -> Self {
         Self(amps_per_degree_per_update)
+    }
+
+    /// Return whether this integral gain is strictly positive.
+    #[must_use]
+    pub const fn is_positive(self) -> bool {
+        self.0 > 0.0
     }
 
     /// Return the gain in amps per degree per control update.
@@ -215,10 +288,20 @@ impl Mul<IntegralCurrentGain> for Angle {
     }
 }
 
+impl Mul<Angle> for IntegralCurrentGain {
+    type Output = MotorCurrent;
+
+    fn mul(self, rhs: Angle) -> Self::Output {
+        rhs * self
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AngleCurrentGain, MotorCurrent, PidScale, RateCurrentGain};
-    use crate::{Angle, Current};
+    use super::{
+        AngleCurrentGain, IntegralCurrentGain, MotorCurrent, MotorTorque, PidScale, RateCurrentGain,
+    };
+    use crate::{Angle, AngularVelocity, Current};
 
     #[test]
     fn typed_control_arithmetic_preserves_domain_values() {
@@ -239,6 +322,26 @@ mod tests {
                 .as_amps(),
             2.0
         );
+        assert_eq!(
+            (MotorCurrent::from_amps(8.0) * PidScale::new(0.25)).as_amps(),
+            2.0
+        );
+        assert_eq!(
+            (PidScale::new(0.25) * MotorTorque::from_newton_meters(8.0)).as_newton_meters(),
+            2.0
+        );
+        assert_eq!(
+            (MotorTorque::from_newton_meters(8.0) * (PidScale::UNITY * 0.25)).as_newton_meters(),
+            2.0
+        );
+        assert!(!IntegralCurrentGain::new(0.0).is_positive());
+        assert!(IntegralCurrentGain::new(0.05).is_positive());
+        let rate = AngularVelocity::from_degrees_per_second(4.0);
+        let rate_gain = RateCurrentGain::new(0.5);
+        assert_eq!(rate * rate_gain, rate_gain * rate);
+        let angle = Angle::from_degrees(2.0);
+        let ki = IntegralCurrentGain::new(0.25);
+        assert_eq!(angle * ki, ki * angle);
     }
 
     #[test]

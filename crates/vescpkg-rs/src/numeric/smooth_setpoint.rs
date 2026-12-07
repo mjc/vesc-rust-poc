@@ -79,12 +79,14 @@ struct FilterAlpha(f32);
 impl FilterAlpha {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn from_time_constant(time_constant: VescSeconds, frequency: SampleRate) -> Self {
-        let tc = time_constant.as_seconds();
-        let hz = frequency.as_hertz();
-        if !tc.is_finite() || tc <= 0.0 || !hz.is_finite() || hz <= 0.0 {
+        if !time_constant.is_finite()
+            || !time_constant.is_positive()
+            || !frequency.is_finite()
+            || !frequency.is_positive()
+        {
             return Self(0.0);
         }
-        let product = tc * hz;
+        let product = time_constant * frequency;
         if !product.is_finite() || product <= 0.0 {
             return Self(0.0);
         }

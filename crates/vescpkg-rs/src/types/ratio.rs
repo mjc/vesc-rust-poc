@@ -141,8 +141,8 @@ impl DutyCycle {
 impl DutyCycleLimit {
     /// Reduce this configured limit by a typed safety margin.
     #[must_use]
-    pub fn reduced_by(self, margin: Ratio) -> Self {
-        Self::new(Ratio::clamped(self.ratio().as_ratio() - margin.as_ratio()))
+    pub const fn reduced_by(self, margin: Ratio) -> Self {
+        Self::new(self.ratio().saturating_sub(margin))
     }
 }
 ratio_type!(Pwm, "Normalized PWM output command ratio in `0.0..=1.0`.");

@@ -155,6 +155,38 @@ macro_rules! scalar_unit {
             }
         }
 
+        impl core::ops::Mul<crate::Ratio> for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: crate::Ratio) -> Self::Output {
+                self.scaled_by(rhs.as_ratio())
+            }
+        }
+
+        impl core::ops::Mul<$name> for crate::Ratio {
+            type Output = $name;
+
+            fn mul(self, rhs: $name) -> Self::Output {
+                rhs.scaled_by(self.as_ratio())
+            }
+        }
+
+        impl core::ops::Mul<crate::SignedRatio> for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: crate::SignedRatio) -> Self::Output {
+                self.scaled_by(rhs.as_ratio())
+            }
+        }
+
+        impl core::ops::Mul<$name> for crate::SignedRatio {
+            type Output = $name;
+
+            fn mul(self, rhs: $name) -> Self::Output {
+                rhs.scaled_by(self.as_ratio())
+            }
+        }
+
         impl core::ops::Div<f32> for $name {
             type Output = Self;
 

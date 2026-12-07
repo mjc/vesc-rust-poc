@@ -1,5 +1,9 @@
 use super::*;
-use vescpkg_rs::prelude::{ElectricalSpeed, PidScale};
+use crate::config::{
+    AtrAmpsRatio, AtrSpeedBoost, AtrStrength, AtrTransitionBoost, BrakeTiltLingering,
+    BrakeTiltStrength, TiltbackVariableRate, TorqueTiltStrength, TurnTiltStrength,
+};
+use vescpkg_rs::prelude::ElectricalSpeed;
 
 fn input() -> RideModifierInput {
     RideModifierInput {
@@ -61,7 +65,7 @@ fn turn_tilt_uses_filtered_yaw_and_erpm_direction_like_float_out_boy() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD,
-        PidScale::new(5.0)
+        TurnTiltStrength::new(5.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD,
@@ -131,7 +135,7 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD,
-        PidScale::new(5.0)
+        TurnTiltStrength::new(5.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD,
@@ -163,7 +167,7 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
 
     assert!(config.editor().set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD,
-        PidScale::new(0.0)
+        TurnTiltStrength::new(0.0)
     ));
     let disabled = state.advance(&config, input()).turn_tilt();
 
@@ -175,7 +179,7 @@ fn brake_tilt_uses_balance_offset_while_regenerating_like_float_out_boy() {
     let mut config = FloatOutBoyConfigImage::defaults();
     assert!(config.editor().set(
         crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD,
-        PidScale::new(10.0)
+        BrakeTiltStrength::new(10.0)
     ));
     let mut state = RideModifierState::default();
     configure_modifiers(
@@ -371,7 +375,7 @@ fn source_sign_treats_both_zero_encodings_as_nonnegative() {
 
 #[test]
 fn atr_transition_boost_scales_only_opposite_sign_transitions() {
-    let configured = PidScale::new(2.0);
+    let configured = AtrTransitionBoost::new(2.0);
     let factor = |setpoint, target| {
         atr_transition_multiplier(
             Angle::from_degrees(setpoint),
@@ -438,7 +442,7 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_RATE_FIELD,
-        PidScale::new(1.0)
+        TiltbackVariableRate::new(1.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
@@ -492,7 +496,7 @@ fn zero_variable_nose_rate_stays_finite_instead_of_propagating_refloat_nan() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_RATE_FIELD,
-        PidScale::new(0.0)
+        TiltbackVariableRate::new(0.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
@@ -515,11 +519,11 @@ fn torque_tilt_covers_source_threshold_regen_limit_and_return() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-        PidScale::new(0.1)
+        TorqueTiltStrength::new(0.1)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_REGEN_STRENGTH_FIELD,
-        PidScale::new(0.2)
+        TorqueTiltStrength::new(0.2)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
@@ -584,7 +588,7 @@ fn torque_tilt_uses_firmware_derived_torque_instead_of_raw_current() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-        PidScale::new(0.1)
+        TorqueTiltStrength::new(0.1)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
@@ -614,7 +618,7 @@ fn torque_tilt_uses_firmware_derived_torque_instead_of_raw_current() {
 #[test]
 fn atr_expected_acceleration_switches_slope_at_fifteen_newton_meters() {
     let erpm = Rpm::from_revolutions_per_minute(1_000.0);
-    let ratio = PidScale::new(2.0);
+    let ratio = AtrAmpsRatio::new(2.0);
     let compatibility_constant = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
     let factor = 2.0 * compatibility_constant;
     let offset = 8.0 * compatibility_constant;
@@ -638,7 +642,7 @@ fn atr_expected_acceleration_switches_slope_at_fifteen_newton_meters() {
 
 #[test]
 fn atr_expected_acceleration_preserves_torque_and_erpm_signs() {
-    let ratio = PidScale::new(1.0);
+    let ratio = AtrAmpsRatio::new(1.0);
     let forward = atr_expected_acceleration(
         MotorTorque::from_newton_meters(20.0),
         Rpm::from_revolutions_per_minute(1_000.0),
@@ -661,12 +665,12 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
     let mut editor = config.editor();
     assert!(vescpkg_rs::set_custom_config_fields!(
         editor;
-        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD => PidScale::new(1.0),
-        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD => PidScale::new(1.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD => AtrStrength::new(1.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD => AtrStrength::new(1.0),
         crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD => Angle::from_degrees(2.0),
         crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD => Angle::from_degrees(2.0),
         crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD => Angle::from_degrees(10.0),
-        crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD => PidScale::new(1.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD => AtrAmpsRatio::new(1.0),
     ));
     let balance = config.balance();
     let elapsed = VescSeconds::from_seconds(0.01);
@@ -720,11 +724,11 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
-        PidScale::new(1.0)
+        AtrStrength::new(1.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD,
-        PidScale::new(1.0)
+        AtrStrength::new(1.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
@@ -736,7 +740,7 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_SPEED_BOOST_FIELD,
-        PidScale::new(0.5)
+        AtrSpeedBoost::new(0.5)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD,
@@ -752,11 +756,11 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD,
-        PidScale::new(1.0)
+        AtrAmpsRatio::new(1.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_DECEL_RATIO_FIELD,
-        PidScale::new(1.0)
+        AtrAmpsRatio::new(1.0)
     ));
     let balance = config.balance();
     let mut state = RideModifierState::default();
@@ -826,9 +830,9 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     let mut editor = config.editor();
     assert!(vescpkg_rs::set_custom_config_fields!(
         editor;
-        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => PidScale::new(10.0),
-        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => PidScale::new(2.0),
-        crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD => PidScale::new(100.0),
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => BrakeTiltStrength::new(10.0),
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => BrakeTiltLingering::new(2.0),
+        crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD => TurnTiltStrength::new(100.0),
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD => Angle::from_degrees(3.0),
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_START_ERPM_FIELD => ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
     ));
@@ -928,8 +932,8 @@ fn reverse_brake_tilt_drives_negative_angle() {
     let mut editor = config.editor();
     assert!(vescpkg_rs::set_custom_config_fields!(
         editor;
-        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => PidScale::new(10.0),
-        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => PidScale::new(2.0),
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => BrakeTiltStrength::new(10.0),
+        crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => BrakeTiltLingering::new(2.0),
     ));
     let balance = config.balance();
     let reverse_braking = RideModifierInput {
@@ -1002,11 +1006,11 @@ fn brake_tilt_release_rate_uses_atr_off_speed_limit() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD,
-        PidScale::new(5.0)
+        BrakeTiltStrength::new(5.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD,
-        PidScale::new(1.0)
+        BrakeTiltLingering::new(1.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,

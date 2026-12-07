@@ -2,7 +2,7 @@
 
 use core::ops::{Div, Mul};
 
-use crate::time::{SampleRate, SystemTicks, VescSeconds};
+use crate::time::{Frequency, SampleRate, SystemTicks, VescSeconds};
 use crate::{scalar_int_unit, scalar_unit};
 
 scalar_unit!(
@@ -101,6 +101,38 @@ impl Div<VescSeconds> for Angle {
     }
 }
 
+impl Div<SampleRate> for AngularVelocity {
+    type Output = Angle;
+
+    fn div(self, rhs: SampleRate) -> Self::Output {
+        Angle::from_degrees(self.as_degrees_per_second() / rhs.as_hertz())
+    }
+}
+
+impl Div<Frequency> for AngularVelocity {
+    type Output = Angle;
+
+    fn div(self, rhs: Frequency) -> Self::Output {
+        Angle::from_degrees(self.as_degrees_per_second() / rhs.as_hertz())
+    }
+}
+
+impl Mul<SampleRate> for Angle {
+    type Output = AngularVelocity;
+
+    fn mul(self, rhs: SampleRate) -> Self::Output {
+        AngularVelocity::from_degrees_per_second(self.as_degrees() * rhs.as_hertz())
+    }
+}
+
+impl Mul<Angle> for SampleRate {
+    type Output = AngularVelocity;
+
+    fn mul(self, rhs: Angle) -> Self::Output {
+        AngularVelocity::from_degrees_per_second(self.as_hertz() * rhs.as_degrees())
+    }
+}
+
 impl Speed {
     /// Create a speed value from kilometers per hour.
     #[must_use]
@@ -135,11 +167,35 @@ impl Mul<SystemTicks> for Speed {
     }
 }
 
+impl Mul<VescSeconds> for Speed {
+    type Output = Distance;
+
+    fn mul(self, rhs: VescSeconds) -> Self::Output {
+        Distance::from_meters(self.as_meters_per_second() * rhs.as_seconds())
+    }
+}
+
+impl Mul<Speed> for VescSeconds {
+    type Output = Distance;
+
+    fn mul(self, rhs: Speed) -> Self::Output {
+        Distance::from_meters(self.as_seconds() * rhs.as_meters_per_second())
+    }
+}
+
 impl Div<SystemTicks> for Distance {
     type Output = Speed;
 
     fn div(self, rhs: SystemTicks) -> Self::Output {
         Speed::from_meters_per_second(self.as_meters() / rhs.as_vesc_seconds().as_seconds())
+    }
+}
+
+impl Div<VescSeconds> for Distance {
+    type Output = Speed;
+
+    fn div(self, rhs: VescSeconds) -> Self::Output {
+        Speed::from_meters_per_second(self.as_meters() / rhs.as_seconds())
     }
 }
 
@@ -156,6 +212,22 @@ impl Div<SampleRate> for RpmPerSecond {
 
     fn div(self, rhs: SampleRate) -> Self::Output {
         Rpm::from_revolutions_per_minute(self.as_rpm_per_second() / rhs.as_hertz())
+    }
+}
+
+impl Mul<VescSeconds> for RpmPerSecond {
+    type Output = Rpm;
+
+    fn mul(self, rhs: VescSeconds) -> Self::Output {
+        Rpm::from_revolutions_per_minute(self.as_rpm_per_second() * rhs.as_seconds())
+    }
+}
+
+impl Mul<RpmPerSecond> for VescSeconds {
+    type Output = Rpm;
+
+    fn mul(self, rhs: RpmPerSecond) -> Self::Output {
+        Rpm::from_revolutions_per_minute(self.as_seconds() * rhs.as_rpm_per_second())
     }
 }
 

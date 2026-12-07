@@ -541,3 +541,66 @@ fn propulsion_gain_validates_positive_finite_values() {
         Err(PropulsionGainError::NonPositive)
     );
 }
+
+#[test]
+fn ratio_and_physical_unit_relationships_preserve_units() {
+    let half = Ratio::from_ratio_const(0.5);
+    let reverse_half = SignedRatio::from_ratio_const(-0.5);
+
+    assert_f32_eq!((Voltage::from_volts(12.0) * half).as_volts(), 6.0);
+    assert_f32_eq!((half * Voltage::from_volts(12.0)).as_volts(), 6.0);
+    assert_f32_eq!(
+        (Speed::from_meters_per_second(8.0) * reverse_half).as_meters_per_second(),
+        -4.0
+    );
+    assert_f32_eq!(
+        (reverse_half * Angle::from_degrees(10.0)).as_degrees(),
+        -5.0
+    );
+    assert_eq!(
+        Ratio::from_ratio_const(0.8).saturating_add(Ratio::from_ratio_const(0.5)),
+        Ratio::FULL
+    );
+    assert_eq!(
+        Ratio::from_ratio_const(0.3).saturating_sub(Ratio::from_ratio_const(0.5)),
+        Ratio::ZERO
+    );
+    assert_eq!(
+        Ratio::from_ratio_const(0.8).scaled_by(0.5),
+        Ratio::from_ratio_const(0.4)
+    );
+    assert_eq!((reverse_half * half), SignedRatio::from_ratio_const(-0.25));
+    assert_f32_eq!(
+        (AngularVelocity::from_degrees_per_second(360.0) / SampleRate::from_hertz(720.0))
+            .as_degrees(),
+        0.5
+    );
+    assert_f32_eq!(
+        (Angle::from_degrees(0.5) * SampleRate::from_hertz(720.0)).as_degrees_per_second(),
+        360.0
+    );
+    assert_f32_eq!(
+        (Speed::from_meters_per_second(4.0) * VescSeconds::from_seconds(2.5)).as_meters(),
+        10.0
+    );
+    assert_f32_eq!(
+        (Distance::from_meters(10.0) / VescSeconds::from_seconds(2.5)).as_meters_per_second(),
+        4.0
+    );
+    assert_f32_eq!(
+        Frequency::from_hertz(20.0) * VescSeconds::from_seconds(0.25),
+        5.0
+    );
+    assert_f32_eq!(
+        SampleRate::from_hertz(720.0) * VescSeconds::from_seconds(0.5),
+        360.0
+    );
+    assert_f32_eq!(
+        Frequency::from_hertz(50.0) / SampleRate::from_hertz(200.0),
+        0.25
+    );
+    assert_f32_eq!(
+        SampleRate::from_hertz(200.0) / Frequency::from_hertz(50.0),
+        4.0
+    );
+}

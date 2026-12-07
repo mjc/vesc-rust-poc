@@ -1206,7 +1206,7 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
         let mut config_bytes = state.serialized_config;
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
-            vescpkg_rs::PidScale::new(2.0),
+            crate::config::AtrStrength::new(2.0),
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
@@ -1218,11 +1218,11 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD,
-            vescpkg_rs::PidScale::new(5.0),
+            crate::config::AtrAmpsRatio::new(5.0),
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            vescpkg_rs::PidScale::new(0.1),
+            crate::config::TorqueTiltStrength::new(0.1),
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,

@@ -45,7 +45,7 @@ pub(in crate::package) struct MotorConfigSnapshot {
 }
 
 pub(super) fn current_filter_frequency(configured: Frequency) -> Frequency {
-    if configured.as_hertz() < 1.0 {
+    if configured < Frequency::from_hertz(1.0) {
         DEFAULT_CURRENT_FILTER_FREQUENCY
     } else {
         configured
@@ -150,7 +150,7 @@ pub(super) fn refresh(
     // loop invokes this refresh before control aggregation like the source loop.
     let previous_battery_current = state.all_data_payloads.battery_current().current();
     let next_battery_current = telemetry.battery_current.current();
-    let previous_duty_cycle = state.all_data_payloads.duty_cycle().ratio().as_ratio();
+    let previous_duty_cycle = state.all_data_payloads.duty_cycle().ratio();
     let motor_duty = telemetry.duty_cycle.magnitude();
     let smoothing = vescpkg_rs::ema_alpha(
         MOTOR_DATA_EMA_CUTOFF,
@@ -189,9 +189,7 @@ pub(super) fn refresh(
             filtered_current,
             BatteryCurrent::new(previous_battery_current.lerp(next_battery_current, smoothing)),
         ),
-        DutyCycle::new(SignedRatio::clamped(
-            previous_duty_cycle + smoothing * (motor_duty.as_ratio() - previous_duty_cycle),
-        )),
+        DutyCycle::new(previous_duty_cycle.lerp(SignedRatio::from(motor_duty), smoothing)),
         // Upstream compact all-data reads optional `VESC_IF->foc_get_id` at
         // `third_party/float-out-boy/src/main.c:1364-1368` and writes 222 when the slot is absent.
         telemetry

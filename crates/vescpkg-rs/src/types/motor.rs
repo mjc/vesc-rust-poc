@@ -99,6 +99,18 @@ impl MotorTorque {
     pub fn lerp(self, target: Self, alpha: f32) -> Self {
         Self(self.0.lerp(target.0, alpha))
     }
+
+    /// Return the smaller motor torque.
+    #[must_use]
+    pub fn min(self, rhs: Self) -> Self {
+        Self(self.0.min(rhs.0))
+    }
+
+    /// Return the larger motor torque.
+    #[must_use]
+    pub fn max(self, rhs: Self) -> Self {
+        Self(self.0.max(rhs.0))
+    }
 }
 
 /// Positive motor-torque limit magnitude.
@@ -221,6 +233,20 @@ impl MotorTorqueConstant {
     pub fn torque_limit_from_current_limit(self, limit: MotorCurrentLimit) -> MotorTorqueLimit {
         MotorTorqueLimit::new(self.torque_from_current(limit.current()))
     }
+
+    /// Scale this torque constant through a drivetrain gear ratio (`k_t_wheel = k_t * gear_ratio`).
+    #[must_use]
+    pub const fn with_gear_ratio(self, gear_ratio: crate::GearRatio) -> Option<Self> {
+        Self::try_from_newton_meters_per_amp(self.0 * gear_ratio.as_f32())
+    }
+}
+
+impl core::ops::Div for MotorTorqueConstant {
+    type Output = f32;
+
+    fn div(self, rhs: Self) -> Self::Output {
+        self.0 / rhs.0
+    }
 }
 
 impl MotorTorque {
@@ -292,6 +318,38 @@ impl core::ops::Neg for MotorTorque {
 
     fn neg(self) -> Self::Output {
         Self(-self.0)
+    }
+}
+
+impl core::ops::Mul<crate::units::Ratio> for MotorTorque {
+    type Output = Self;
+
+    fn mul(self, rhs: crate::units::Ratio) -> Self::Output {
+        Self(self.0 * rhs)
+    }
+}
+
+impl core::ops::Mul<MotorTorque> for crate::units::Ratio {
+    type Output = MotorTorque;
+
+    fn mul(self, rhs: MotorTorque) -> Self::Output {
+        MotorTorque(self * rhs.0)
+    }
+}
+
+impl core::ops::Mul<crate::units::SignedRatio> for MotorTorque {
+    type Output = Self;
+
+    fn mul(self, rhs: crate::units::SignedRatio) -> Self::Output {
+        Self(self.0 * rhs)
+    }
+}
+
+impl core::ops::Mul<MotorTorque> for crate::units::SignedRatio {
+    type Output = MotorTorque;
+
+    fn mul(self, rhs: MotorTorque) -> Self::Output {
+        MotorTorque(self * rhs.0)
     }
 }
 
@@ -428,6 +486,38 @@ macro_rules! current_type {
 
             fn neg(self) -> Self::Output {
                 Self(-self.0)
+            }
+        }
+
+        impl core::ops::Mul<crate::units::Ratio> for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: crate::units::Ratio) -> Self::Output {
+                Self(self.0 * rhs)
+            }
+        }
+
+        impl core::ops::Mul<$name> for crate::units::Ratio {
+            type Output = $name;
+
+            fn mul(self, rhs: $name) -> Self::Output {
+                $name(self * rhs.0)
+            }
+        }
+
+        impl core::ops::Mul<crate::units::SignedRatio> for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: crate::units::SignedRatio) -> Self::Output {
+                Self(self.0 * rhs)
+            }
+        }
+
+        impl core::ops::Mul<$name> for crate::units::SignedRatio {
+            type Output = $name;
+
+            fn mul(self, rhs: $name) -> Self::Output {
+                $name(self * rhs.0)
             }
         }
     };

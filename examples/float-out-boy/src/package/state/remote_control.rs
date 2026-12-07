@@ -104,7 +104,7 @@ fn parse_remote_command(byte: u8) -> Option<SignedRatio> {
 }
 
 fn remote_move_target(input: SignedRatio, maximum: Speed) -> Speed {
-    Speed::from_kilometers_per_hour(input.as_ratio() * maximum.as_kilometers_per_hour())
+    maximum * input
 }
 
 const REMOTE_MOVE_INTEGRAL_LIMIT_NEWTON_METERS: f32 = 10.0;
@@ -243,8 +243,7 @@ impl RemoteControlState {
         filter_time_constant: VescSeconds,
         sample_rate: SampleRate,
     ) {
-        let speed_time_constant =
-            VescSeconds::from_seconds(filter_time_constant.as_seconds() * 0.25);
+        let speed_time_constant = filter_time_constant * 0.25;
         self.tilt_setpoint.configure(
             SmoothSetpointConfig::symmetric(
                 filter_time_constant,
@@ -281,7 +280,7 @@ impl RemoteControlState {
         if elapsed.as_sample_rate().is_none() {
             return self.tilt_setpoint.value();
         }
-        let target = signed_angle_limit * self.input.as_ratio();
+        let target = signed_angle_limit * self.input;
         self.tilt_setpoint.update(
             target,
             SmoothSetpointDirection::Forward,

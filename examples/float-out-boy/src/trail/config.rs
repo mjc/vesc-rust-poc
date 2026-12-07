@@ -101,19 +101,17 @@ pub fn derive_ka_prior_from_params(
 ) -> Option<PropulsionGain> {
     let k_t =
         crate::motor_torque::MotorTorqueConstant::try_from_foc_params(flux_linkage, motor_poles)?
+            .with_gear_ratio(gear_ratio)?
             .as_newton_meters_per_amp();
     let wheel_diameter_m = wheel_diameter.as_meters();
-    let gear = gear_ratio.as_f32();
     if !wheel_diameter_m.is_finite()
         || wheel_diameter_m <= 0.01
-        || !gear.is_finite()
-        || gear <= 0.0
         || !total_mass_kg.is_finite()
         || total_mass_kg < 20.0
     {
         return None;
     }
-    let k_a = (k_t * gear) / (0.5 * wheel_diameter_m * total_mass_kg);
+    let k_a = k_t / (0.5 * wheel_diameter_m * total_mass_kg);
     PropulsionGain::try_new(k_a)
 }
 
@@ -126,8 +124,7 @@ pub fn derive_ka_prior_from_firmware(
     let poles = settings.motor_pole_count().ok()?;
     let gear = settings
         .gear_ratio()
-        .ok()
-        .or_else(|| vescpkg_rs::prelude::GearRatio::try_new(1.0).ok())?;
+        .unwrap_or(vescpkg_rs::prelude::GearRatio::UNITY);
     derive_ka_prior_from_params(
         settings.wheel_diameter(),
         poles,

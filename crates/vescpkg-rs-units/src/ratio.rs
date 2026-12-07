@@ -43,6 +43,24 @@ impl Ratio {
         Self::clamped_runtime(self.0 + (target.0 - self.0) * progress)
     }
 
+    /// Add another ratio and clamp the result into `0.0..=1.0`.
+    #[must_use]
+    pub const fn saturating_add(self, rhs: Self) -> Self {
+        Self::clamped(self.0 + rhs.0)
+    }
+
+    /// Subtract another ratio and clamp the result into `0.0..=1.0`.
+    #[must_use]
+    pub const fn saturating_sub(self, rhs: Self) -> Self {
+        Self::clamped(self.0 - rhs.0)
+    }
+
+    /// Scale this ratio by a scalar factor and clamp into `0.0..=1.0`.
+    #[must_use]
+    pub const fn scaled_by(self, factor: f32) -> Self {
+        Self::clamped(self.0 * factor)
+    }
+
     /// Move toward `target` by at most the bounded ratio `step`.
     #[must_use]
     pub fn slew_toward(self, target: impl Into<Self>, step: Self) -> Self {
@@ -135,6 +153,36 @@ impl SignedRatio {
     #[must_use]
     pub const fn is_positive(self) -> bool {
         self.0 > 0.0
+    }
+
+    /// Linearly interpolate toward another signed ratio and clamp into `-1.0..=1.0`.
+    #[must_use]
+    pub fn lerp(self, target: Self, progress: f32) -> Self {
+        Self::clamped(self.0 + (target.0 - self.0) * progress)
+    }
+}
+
+impl core::ops::Mul for SignedRatio {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self::Output {
+        Self(self.0 * rhs.0)
+    }
+}
+
+impl core::ops::Mul<Ratio> for SignedRatio {
+    type Output = Self;
+
+    fn mul(self, rhs: Ratio) -> Self::Output {
+        Self(self.0 * rhs.0)
+    }
+}
+
+impl core::ops::Mul<SignedRatio> for Ratio {
+    type Output = SignedRatio;
+
+    fn mul(self, rhs: SignedRatio) -> Self::Output {
+        SignedRatio(self.0 * rhs.0)
     }
 }
 

@@ -11,7 +11,7 @@ const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
 
 #[inline]
 fn compat_integral_tick_scale(elapsed: VescSeconds) -> PidScale {
-    PidScale::new(COMPAT_INTEGRAL_RATE.as_hertz() * elapsed.as_seconds())
+    PidScale::new(COMPAT_INTEGRAL_RATE * elapsed)
 }
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
@@ -138,7 +138,7 @@ impl LoopState {
             next_state.pid.kp2_accel_scale,
             next_state.pid.kp2_brake_scale,
         );
-        let rate_damping = raw_rate_damping.scaled_by(rate_scale.value());
+        let rate_damping = raw_rate_damping * rate_scale;
 
         let torques = Torques {
             angle_proportional,
@@ -197,18 +197,17 @@ impl LoopState {
             (1.0, 1.0, 1.0)
         };
 
-        let (prev_integral, raw_increment, integral) =
-            if config.ki.as_amps_per_degree_per_tick() <= 0.0 {
-                (MotorTorque::ZERO, MotorTorque::ZERO, MotorTorque::ZERO)
-            } else {
-                let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
-                let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT
-                    .torque_from_motor_current(inc_curr)
-                    .scaled_by(m_i);
-                let tentative =
-                    clamp_ki_torque(self.pid.integral_torque.plus(raw_inc), config.ki_limit);
-                (self.pid.integral_torque, raw_inc, tentative)
-            };
+        let (prev_integral, raw_increment, integral) = if config.ki.is_positive() {
+            let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
+            let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT
+                .torque_from_motor_current(inc_curr)
+                .scaled_by(m_i);
+            let tentative =
+                clamp_ki_torque(self.pid.integral_torque.plus(raw_inc), config.ki_limit);
+            (self.pid.integral_torque, raw_inc, tentative)
+        } else {
+            (MotorTorque::ZERO, MotorTorque::ZERO, MotorTorque::ZERO)
+        };
 
         let unity = PidScale::new(1.0);
         let next_state = if gains_enable {
@@ -244,7 +243,7 @@ impl LoopState {
             next_state.pid.kp2_accel_scale,
             next_state.pid.kp2_brake_scale,
         );
-        let rate_damping = raw_rate_damping.scaled_by(rate_scale.value() * m_r);
+        let rate_damping = raw_rate_damping * (rate_scale * m_r);
 
         TrailPidEval {
             torques: Torques {
@@ -267,7 +266,7 @@ impl LoopState {
         (anti_windup_gain, traction_control): (f32, bool),
         elapsed: VescSeconds,
     ) -> Self {
-        if config.ki.as_amps_per_degree_per_tick() <= 0.0 {
+        if !config.ki.is_positive() {
             self.pid.integral_torque = MotorTorque::ZERO;
             return self;
         }

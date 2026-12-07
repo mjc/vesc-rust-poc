@@ -332,6 +332,9 @@ macro_rules! positive_count_type {
 pub struct GearRatio(f32);
 
 impl GearRatio {
+    /// Direct-drive gear ratio (`1.0`).
+    pub const UNITY: Self = Self(1.0);
+
     /// Create a checked positive gear ratio.
     ///
     /// # Errors
@@ -345,10 +348,131 @@ impl GearRatio {
         }
     }
 
-    /// Return the configured ratio for typed calculations.
+    /// Return this gear ratio as a normalized [`Ratio`](crate::Ratio) when it is `<= 1.0`.
+    #[must_use]
+    pub const fn as_ratio(self) -> Option<crate::Ratio> {
+        match crate::Ratio::from_ratio(self.0) {
+            Ok(ratio) => Some(ratio),
+            Err(_) => None,
+        }
+    }
+
+    /// Return the configured ratio for explicit firmware and API boundaries.
     #[must_use]
     pub const fn as_f32(self) -> f32 {
         self.0
+    }
+}
+
+impl TryFrom<crate::Ratio> for GearRatio {
+    type Error = GearRatioError;
+
+    fn try_from(ratio: crate::Ratio) -> Result<Self, Self::Error> {
+        Self::try_new(ratio.as_ratio())
+    }
+}
+
+impl Mul<GearRatio> for crate::Rpm {
+    type Output = Self;
+
+    fn mul(self, rhs: GearRatio) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<crate::Rpm> for GearRatio {
+    type Output = crate::Rpm;
+
+    fn mul(self, rhs: crate::Rpm) -> Self::Output {
+        rhs.scaled_by(self.0)
+    }
+}
+
+impl core::ops::Div<GearRatio> for crate::Rpm {
+    type Output = Self;
+
+    fn div(self, rhs: GearRatio) -> Self::Output {
+        Self::from_revolutions_per_minute(self.as_revolutions_per_minute() / rhs.0)
+    }
+}
+
+impl Mul<GearRatio> for crate::Speed {
+    type Output = Self;
+
+    fn mul(self, rhs: GearRatio) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<crate::Speed> for GearRatio {
+    type Output = crate::Speed;
+
+    fn mul(self, rhs: crate::Speed) -> Self::Output {
+        rhs.scaled_by(self.0)
+    }
+}
+
+impl core::ops::Div<GearRatio> for crate::Speed {
+    type Output = Self;
+
+    fn div(self, rhs: GearRatio) -> Self::Output {
+        Self::from_meters_per_second(self.as_meters_per_second() / rhs.0)
+    }
+}
+
+impl Mul<GearRatio> for crate::Distance {
+    type Output = Self;
+
+    fn mul(self, rhs: GearRatio) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<crate::Distance> for GearRatio {
+    type Output = crate::Distance;
+
+    fn mul(self, rhs: crate::Distance) -> Self::Output {
+        rhs.scaled_by(self.0)
+    }
+}
+
+impl core::ops::Div<GearRatio> for crate::Distance {
+    type Output = Self;
+
+    fn div(self, rhs: GearRatio) -> Self::Output {
+        Self::from_meters(self.as_meters() / rhs.0)
+    }
+}
+
+impl Mul<GearRatio> for crate::units::Torque {
+    type Output = Self;
+
+    fn mul(self, rhs: GearRatio) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<crate::units::Torque> for GearRatio {
+    type Output = crate::units::Torque;
+
+    fn mul(self, rhs: crate::units::Torque) -> Self::Output {
+        rhs.scaled_by(self.0)
+    }
+}
+
+impl Mul<GearRatio> for crate::MotorTorque {
+    type Output = Self;
+
+    fn mul(self, rhs: GearRatio) -> Self::Output {
+        self.scaled_by(rhs.0)
+    }
+}
+
+impl Mul<crate::MotorTorque> for GearRatio {
+    type Output = crate::MotorTorque;
+
+    fn mul(self, rhs: crate::MotorTorque) -> Self::Output {
+        rhs.scaled_by(self.0)
     }
 }
 

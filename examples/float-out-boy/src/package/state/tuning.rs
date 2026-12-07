@@ -1,4 +1,6 @@
 use super::{FloatOutBoyAppDataCommand, FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
+#[cfg(test)]
+use crate::config::TorqueTiltStrength;
 use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyBalanceConfig as B, FloatOutBoyConfigEditor,
     FloatOutBoyConfigImage as C, FloatOutBoyFaultConfig as F, FloatOutBoyFilterConfig as H,
@@ -27,10 +29,10 @@ fn tune_brake_gain(value: WireByte) -> PidScale {
 }
 
 #[cfg(test)]
-fn tune_torque_tilt_strength(value: WireByte) -> PidScale {
+fn tune_torque_tilt_strength(value: WireByte) -> TorqueTiltStrength {
     value
-        .divided(10.0, 0.0, PidScale::new)
-        .scaled_by(PidScale::new(0.3))
+        .divided(10.0, 0.0, TorqueTiltStrength::new)
+        .scaled_by(0.3)
 }
 
 #[derive(Clone, Copy)]
