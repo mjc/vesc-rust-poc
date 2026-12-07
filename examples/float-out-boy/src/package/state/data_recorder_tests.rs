@@ -603,11 +603,11 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
         ),
     );
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
-        theta_load_active_deg: -1.8,
-        setpoint_active_deg: -1.5,
-        setpoint_shadow_deg: 0.3,
-        i_cmd_active_a: 24.5,
-        i_cmd_shadow_a: -12.2,
+        theta_load_active: vescpkg_rs::Angle::from_degrees(-1.8),
+        setpoint_active: vescpkg_rs::Angle::from_degrees(-1.5),
+        setpoint_shadow: vescpkg_rs::Angle::from_degrees(0.3),
+        i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(24.5),
+        i_cmd_shadow: vescpkg_rs::MotorCurrent::from_amps(-12.2),
         limit_flags: TRAIL_LIMIT_HIGH_BIT_DIAG,
         ..crate::trail::TrailControlCompensationSnapshot::default()
     });
@@ -732,8 +732,8 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     state.trail_config = cfg;
     state.set_trail_active_config(cfg);
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
-        i_cmd_active_a: 5.0,
-        setpoint_active_deg: 0.25,
+        i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(5.0),
+        setpoint_active: vescpkg_rs::Angle::from_degrees(0.25),
         ..crate::trail::TrailControlCompensationSnapshot::default()
     });
 

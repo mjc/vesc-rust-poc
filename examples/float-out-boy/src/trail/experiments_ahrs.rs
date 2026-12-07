@@ -4,10 +4,10 @@
 //! seeded from active `balance_filter` state so real-world longitudinal and centripetal
 //! tilt washout can be quantified in CSV without touching active balance control.
 
-use crate::trail::Acceleration;
 use crate::trail::physics::{
     BoardSpeed, BodyAccelG, BodyGyroRadS, GRAVITY_M_S2, forward_tangent_world,
 };
+use crate::trail::{Acceleration, Angle};
 use vescpkg_rs::AxisMahony;
 use vescpkg_rs::prelude::{ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio};
 
@@ -93,14 +93,14 @@ pub struct ShadowAhrsOutput {
     pub valid: bool,
     /// True when kinematics subtraction gate was open on this tick.
     pub aid_applied: bool,
-    /// Aided Mahony pitch in degrees.
-    pub pitch_aided_deg: f32,
-    /// Aided Mahony roll in degrees.
-    pub roll_aided_deg: f32,
-    /// Unaided shadow Mahony pitch in degrees.
-    pub pitch_unaided_deg: f32,
-    /// Unaided shadow Mahony roll in degrees.
-    pub roll_unaided_deg: f32,
+    /// Aided Mahony pitch.
+    pub pitch_aided: Angle,
+    /// Aided Mahony roll.
+    pub roll_aided: Angle,
+    /// Unaided shadow Mahony pitch.
+    pub pitch_unaided: Angle,
+    /// Unaided shadow Mahony roll.
+    pub roll_unaided: Angle,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -249,18 +249,13 @@ impl TrailShadowAhrs {
 
         let aid_applied = step_aided_filter(aided, aid_status, &input, dt_s);
 
-        let pitch_aided_deg = aided.pitch().as_degrees();
-        let roll_aided_deg = aided.orientation().roll().as_degrees();
-        let pitch_unaided_deg = unaided.pitch().as_degrees();
-        let roll_unaided_deg = unaided.orientation().roll().as_degrees();
-
         ShadowAhrsOutput {
             valid: true,
             aid_applied,
-            pitch_aided_deg,
-            roll_aided_deg,
-            pitch_unaided_deg,
-            roll_unaided_deg,
+            pitch_aided: aided.pitch(),
+            roll_aided: aided.orientation().roll(),
+            pitch_unaided: unaided.pitch(),
+            roll_unaided: unaided.orientation().roll(),
         }
     }
 }
@@ -469,8 +464,8 @@ mod tests {
         }
         assert!(out.valid);
         assert!(out.aid_applied);
-        assert!(out.pitch_aided_deg.abs() < 1.0);
-        assert!(out.pitch_unaided_deg > 3.0);
+        assert!(out.pitch_aided.as_degrees().abs() < 1.0);
+        assert!(out.pitch_unaided.as_degrees() > 3.0);
     }
 
     #[test]
@@ -516,8 +511,8 @@ mod tests {
         }
         assert!(out.valid);
         assert!(out.aid_applied);
-        assert!((out.roll_aided_deg - bank_deg).abs() < 1.0);
-        assert!(out.roll_unaided_deg < bank_deg - 4.0);
+        assert!((out.roll_aided.as_degrees() - bank_deg).abs() < 1.0);
+        assert!(out.roll_unaided.as_degrees() < bank_deg - 4.0);
     }
 
     #[test]
@@ -568,8 +563,8 @@ mod tests {
             strength: 1.0,
         });
         assert!(recovered.valid);
-        assert!(recovered.pitch_aided_deg.is_finite());
-        assert!(recovered.pitch_unaided_deg.is_finite());
+        assert!(recovered.pitch_aided.as_degrees().is_finite());
+        assert!(recovered.pitch_unaided.as_degrees().is_finite());
     }
 
     #[test]
@@ -601,7 +596,7 @@ mod tests {
         });
         assert!(out.valid);
         assert!(out.aid_applied);
-        assert!((out.pitch_aided_deg - out.pitch_unaided_deg).abs() < 0.05);
+        assert!((out.pitch_aided.as_degrees() - out.pitch_unaided.as_degrees()).abs() < 0.05);
     }
 
     #[test]
@@ -780,9 +775,9 @@ mod tests {
             });
             assert!(!hold_out.aid_applied);
             assert!(
-                hold_out.pitch_aided_deg.abs() < 0.05,
+                hold_out.pitch_aided.as_degrees().abs() < 0.05,
                 "gyro hold must resist raw accel washout, got {}",
-                hold_out.pitch_aided_deg
+                hold_out.pitch_aided.as_degrees()
             );
             assert!(slip_shadow.aided_orientation().is_some());
         }

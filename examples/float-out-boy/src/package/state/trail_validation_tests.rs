@@ -482,11 +482,11 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
             balance_pitch: Angle::from_degrees(2.0),
             setpoint_brake_free: Angle::ZERO,
             i_fb_filtered: RideCurrent::from_amps(-25.0),
-            kp_eff_a_per_deg: 12.0,
+            kp_eff: AngleCurrentGain::new(12.0),
         },
     );
     assert_f32_eq!(sp_val, 0.0);
-    assert_f32_eq!(brake_after.theta_brake_deg, 0.0);
+    assert_f32_eq!(brake_after.theta_brake.as_degrees(), 0.0);
 }
 
 #[test]
@@ -601,10 +601,11 @@ fn step_optional_setpoints(
                 balance_pitch: Angle::from_degrees(3.0),
                 setpoint_brake_free: Angle::from_degrees(theta_load),
                 i_fb_filtered: RideCurrent::from_amps(-30.0),
-                kp_eff_a_per_deg: 12.0,
+                kp_eff: AngleCurrentGain::new(12.0),
             },
         )
-        .theta_brake_deg;
+        .theta_brake
+        .as_degrees();
     let theta_turn = turn
         .step(
             cfg,
@@ -622,7 +623,8 @@ fn step_optional_setpoints(
                 r_transient: Acceleration::ZERO,
             },
         )
-        .theta_turn_deg;
+        .theta_turn
+        .as_degrees();
     (theta_load, theta_brake, theta_turn)
 }
 
@@ -720,8 +722,8 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
         balance_loop: state.balance_loop,
         commanded_current: firmware.commanded_current(),
         theta_load: state.trail_setpoint_output.theta_load.as_degrees(),
-        theta_brake: state.trail_brake_output.theta_brake_deg,
-        theta_turn: state.trail_turn_output.theta_turn_deg,
+        theta_brake: state.trail_brake_output.theta_brake.as_degrees(),
+        theta_turn: state.trail_turn_output.theta_turn.as_degrees(),
         allocator: state.trail_allocator_output,
         gains: state.trail_gains_output,
     }
@@ -829,14 +831,12 @@ fn step_hv_collapse_tick(
             confidence: obs_out.confidence,
             r_slow: obs_out.r_slow,
             balance_pitch: Angle::from_degrees(plant.pitch_deg),
-            setpoint_brake_free: Angle::from_degrees(
-                sp_out.theta_load.as_degrees() + stack.turn.current_theta_turn_deg(),
-            ),
+            setpoint_brake_free: sp_out.theta_load + stack.turn.current_theta_turn(),
             i_fb_filtered: RideCurrent::from_amps(ema_a),
-            kp_eff_a_per_deg: 8.0 * g_out.m_p,
+            kp_eff: AngleCurrentGain::new(8.0 * g_out.m_p),
         },
     );
-    let setpoint_deg = sp_out.theta_load.as_degrees() + br_out.theta_brake_deg;
+    let setpoint_deg = (sp_out.theta_load + br_out.theta_brake).as_degrees();
     let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
         - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
     let alloc_out = stack.alloc.step(
@@ -1062,7 +1062,7 @@ fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32)
                 balance_pitch: Angle::from_degrees(4.0),
                 setpoint_brake_free: Angle::ZERO,
                 i_fb_filtered: RideCurrent::from_amps(-30.0),
-                kp_eff_a_per_deg: 10.0,
+                kp_eff: AngleCurrentGain::new(10.0),
             },
         );
         let _ = state.trail_turn.step(
@@ -1101,8 +1101,8 @@ fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32)
         ),
     });
     assert!(primed_land.m_land_r > 1.2);
-    let pre_brake = state.trail_brake.current_theta_brake_deg();
-    let pre_turn = state.trail_turn.current_theta_turn_deg();
+    let pre_brake = state.trail_brake.current_theta_brake().as_degrees();
+    let pre_turn = state.trail_turn.current_theta_turn().as_degrees();
     assert!(pre_brake > 0.3);
     assert!(pre_turn > 0.2);
     (pre_brake, pre_turn)
@@ -1160,10 +1160,10 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
     ));
     state.refresh_imu_runtime_state(&firmware.imu(), TimestampTicks::from_ticks(1_000));
 
-    assert!(state.trail_brake_output.theta_brake_deg > 0.0);
-    assert!(state.trail_brake_output.theta_brake_deg < pre_brake);
-    assert!(state.trail_turn_output.theta_turn_deg > 0.0);
-    assert!(state.trail_turn_output.theta_turn_deg < pre_turn);
+    assert!(state.trail_brake_output.theta_brake.as_degrees() > 0.0);
+    assert!(state.trail_brake_output.theta_brake.as_degrees() < pre_brake);
+    assert!(state.trail_turn_output.theta_turn.as_degrees() > 0.0);
+    assert!(state.trail_turn_output.theta_turn.as_degrees() < pre_turn);
     assert!(state.trail_landing_output.m_land_r > 1.05);
 }
 
@@ -1943,7 +1943,7 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
             TimestampTicks::from_ticks(dt_ticks),
         );
     }
-    assert!(brk_state.trail_brake_output.theta_brake_deg <= 0.501);
+    assert!(brk_state.trail_brake_output.theta_brake.as_degrees() <= 0.501);
 }
 
 fn phase3_test_firmware(
@@ -3879,10 +3879,14 @@ fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_dr
             150,
             40.0,
         );
-        peak_theta_load_shadow =
-            peak_theta_load_shadow.max(shadow_state.trail_shadow_output.theta_load_shadow_deg);
+        peak_theta_load_shadow = peak_theta_load_shadow.max(
+            shadow_state
+                .trail_shadow_output
+                .theta_load_shadow
+                .as_degrees(),
+        );
         peak_shadow_delta_a = peak_shadow_delta_a.max(
-            shadow_state.trail_shadow_output.i_cmd_shadow_a
+            shadow_state.trail_shadow_output.i_cmd_shadow.as_amps()
                 - shadow_state
                     .balance_loop
                     .balance_current
@@ -3912,7 +3916,7 @@ fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_dr
     assert!(
         peak_shadow_delta_a > 1.0,
         "peak_shadow_delta_a={peak_shadow_delta_a} peak_theta_load_shadow={peak_theta_load_shadow} last_shadow_a={} last_active_a={}",
-        shadow_state.trail_shadow_output.i_cmd_shadow_a,
+        shadow_state.trail_shadow_output.i_cmd_shadow.as_amps(),
         shadow_state
             .balance_loop
             .balance_current

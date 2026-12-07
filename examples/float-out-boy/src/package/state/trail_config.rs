@@ -88,11 +88,7 @@ impl FloatOutBoyPackageState {
         let tick = TrailControlTickSnapshot {
             config: &self.trail_config,
             ride_state: self.all_data_payloads.ride_state(),
-            i_q_meas_a: self
-                .all_data_payloads
-                .directional_motor_current()
-                .current()
-                .as_amps(),
+            i_q_meas: self.all_data_payloads.directional_motor_current(),
             observer: &self.trail_observer_output,
             compensation,
             experiments: &experiments,

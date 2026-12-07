@@ -54,7 +54,7 @@ pub struct SetpointInput {
 pub struct SetpointOutput {
     /// Bounded, rate-limited longitudinal pitch offset (symmetric: `+` = nose up).
     pub theta_load: Angle,
-    /// Raw unclamped/pre-slew target before bounds/masking.
+    /// Bounded, protection-masked pre-slew target before slew limiting.
     pub target: Angle,
     /// Diagnostic `TRAIL_LIMIT_*` flags contributed by bounds, slew limiting, and protection masking.
     pub limit_flags: TrailLimitMask,
@@ -558,6 +558,7 @@ mod tests {
                 observer: obs,
             },
         );
+        // Release rate is 20 deg/s -> 0.04 deg step from 2.5 to 2.46 instead of snapping to 0.5.
         assert_f32_eq!(stepped.theta_load.as_degrees(), 2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }

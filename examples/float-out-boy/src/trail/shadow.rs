@@ -15,12 +15,12 @@ use vescpkg_rs::prelude::{
 pub struct ShadowEvalOutput {
     /// True when the latest tick evaluated the isolated shadow branch instead of mirroring active.
     pub shadow_active: bool,
-    /// Shadow `theta_load` offset in degrees (`0.0` or mirrors active when shadow is disabled).
-    pub theta_load_shadow_deg: f32,
-    /// Shadow total board setpoint in degrees.
-    pub setpoint_shadow_deg: f32,
-    /// Shadow commanded motor current in Amps.
-    pub i_cmd_shadow_a: f32,
+    /// Shadow `theta_load` offset (`Angle::ZERO` or mirrors active when shadow is disabled).
+    pub theta_load_shadow: Angle,
+    /// Shadow total board setpoint.
+    pub setpoint_shadow: Angle,
+    /// Shadow commanded motor current.
+    pub i_cmd_shadow: MotorCurrent,
 }
 
 /// All inputs required to evaluate the isolated shadow control branch without touching active PID state.
@@ -40,12 +40,12 @@ pub(crate) struct ShadowEvalInput<'a> {
     pub(crate) stock_setpoint: Angle,
     /// Brake-tilt setpoint component (`deg`).
     pub(crate) brake_tilt_setpoint: Angle,
-    /// Active `theta_load` actually applied to the real controller (`deg`).
-    pub(crate) active_theta_load_deg: f32,
-    /// Active `theta_brake` applied by Trail Feel (`deg`, zero when stock owns braking).
-    pub(crate) active_theta_brake_deg: f32,
-    /// Active `theta_turn` applied by Trail Feel (`deg`, zero when stock owns turning).
-    pub(crate) active_theta_turn_deg: f32,
+    /// Active `theta_load` actually applied to the real controller.
+    pub(crate) active_theta_load: Angle,
+    /// Active `theta_brake` applied by Trail Feel (zero when stock owns braking).
+    pub(crate) active_theta_brake: Angle,
+    /// Active `theta_turn` applied by Trail Feel (zero when stock owns turning).
+    pub(crate) active_theta_turn: Angle,
     /// Snapshot of the active controller's balance-loop state before the shadow step.
     pub(crate) active_loop_state: &'a LoopState,
     /// Active darkride-neutral balance pitch (`deg`).
@@ -134,10 +134,10 @@ impl ShadowEvalState {
     /// - When `TrailFeel && shadow_eval`: computes baseline (`0.0` offset) setpoint + current so active-vs-baseline delta stays visible.
     #[must_use]
     pub(crate) fn step(&mut self, input: &ShadowEvalInput<'_>) -> ShadowEvalOutput {
-        let active_total = input.stock_setpoint.as_degrees()
-            + input.active_theta_load_deg
-            + input.active_theta_brake_deg
-            + input.active_theta_turn_deg;
+        let active_total = input.stock_setpoint
+            + input.active_theta_load
+            + input.active_theta_brake
+            + input.active_theta_turn;
         let run_shadow = input.config.shadow_eval
             && input.eligible
             && match input.config.mode {
@@ -149,35 +149,35 @@ impl ShadowEvalState {
             self.reset();
             return ShadowEvalOutput {
                 shadow_active: false,
-                theta_load_shadow_deg: input.active_theta_load_deg,
-                setpoint_shadow_deg: active_total,
-                i_cmd_shadow_a: input.active_loop_state.balance_current.current().as_amps(),
+                theta_load_shadow: input.active_theta_load,
+                setpoint_shadow: active_total,
+                i_cmd_shadow: input.active_loop_state.balance_current,
             };
         }
 
         self.anchor_from_active(input.active_loop_state, input.config.mode);
 
-        let theta_load_shadow_deg = match input.config.mode {
-            TrailMode::ObserverOnly => self
-                .setpoint
-                .step(
-                    input.config,
-                    SetpointInput {
-                        dt: input.elapsed,
-                        active_permitted: true,
-                        protection_active: input.protection_active,
-                        observer: *input.observer,
-                    },
-                )
-                .theta_load
-                .as_degrees(),
+        let theta_load_shadow = match input.config.mode {
+            TrailMode::ObserverOnly => {
+                self.setpoint
+                    .step(
+                        input.config,
+                        SetpointInput {
+                            dt: input.elapsed,
+                            active_permitted: true,
+                            protection_active: input.protection_active,
+                            observer: *input.observer,
+                        },
+                    )
+                    .theta_load
+            }
             TrailMode::TrailFeel | TrailMode::Disabled => {
                 self.setpoint.reset();
-                0.0
+                Angle::ZERO
             }
         };
 
-        let setpoint_shadow = input.stock_setpoint + Angle::from_degrees(theta_load_shadow_deg);
+        let setpoint_shadow = input.stock_setpoint + theta_load_shadow;
         let output = self.loop_state.advance_balance_loop_elapsed(
             *input.loop_config,
             LoopInput {
@@ -205,9 +205,9 @@ impl ShadowEvalState {
 
         ShadowEvalOutput {
             shadow_active: true,
-            theta_load_shadow_deg,
-            setpoint_shadow_deg: setpoint_shadow.as_degrees(),
-            i_cmd_shadow_a: i_cmd_shadow.current().as_amps(),
+            theta_load_shadow,
+            setpoint_shadow,
+            i_cmd_shadow,
         }
     }
 }
@@ -303,9 +303,9 @@ mod tests {
             observer,
             stock_setpoint,
             brake_tilt_setpoint: Angle::ZERO,
-            active_theta_load_deg: 0.0,
-            active_theta_brake_deg: 0.0,
-            active_theta_turn_deg: 0.0,
+            active_theta_load: Angle::ZERO,
+            active_theta_brake: Angle::ZERO,
+            active_theta_turn: Angle::ZERO,
             active_loop_state,
             balance_pitch: Angle::ZERO,
             raw_pitch: Angle::ZERO,
@@ -356,8 +356,8 @@ mod tests {
                 &loop_config,
             ));
             assert_eq!(*active_loop, snapshot);
-            peak_theta = peak_theta.max(last_out.theta_load_shadow_deg);
-            peak_delta_a = peak_delta_a.max(last_out.i_cmd_shadow_a - last_active_a);
+            peak_theta = peak_theta.max(last_out.theta_load_shadow.as_degrees());
+            peak_delta_a = peak_delta_a.max(last_out.i_cmd_shadow.as_amps() - last_active_a);
         }
         (last_out, last_active_a, peak_theta, peak_delta_a)
     }
@@ -378,9 +378,9 @@ mod tests {
         let limits = test_limits(60.0);
         let loop_config = test_loop_config(0.0, 0.0);
         let out = shadow.step(&ShadowEvalInput {
-            active_theta_load_deg: -1.2,
-            active_theta_brake_deg: 2.0,
-            active_theta_turn_deg: 0.75,
+            active_theta_load: Angle::from_degrees(-1.2),
+            active_theta_brake: Angle::from_degrees(2.0),
+            active_theta_turn: Angle::from_degrees(0.75),
             ..make_shadow_input(
                 &cfg,
                 &observer,
@@ -392,8 +392,8 @@ mod tests {
             )
         });
         assert!(!out.shadow_active);
-        assert!((out.setpoint_shadow_deg - 2.05).abs() < 1.0e-5);
-        assert!((out.i_cmd_shadow_a - 14.0).abs() < 1.0e-5);
+        assert!((out.setpoint_shadow.as_degrees() - 2.05).abs() < 1.0e-5);
+        assert!((out.i_cmd_shadow.as_amps() - 14.0).abs() < 1.0e-5);
     }
 
     #[test]
@@ -438,8 +438,8 @@ mod tests {
             flat_obs,
             100,
         );
-        assert!(init_out.theta_load_shadow_deg.abs() < 1.0e-6);
-        assert!((init_out.i_cmd_shadow_a - init_active_a).abs() < 1.0e-4);
+        assert!(init_out.theta_load_shadow.as_degrees().abs() < 1.0e-6);
+        assert!((init_out.i_cmd_shadow.as_amps() - init_active_a).abs() < 1.0e-4);
 
         // 2) Multiple sustained load pulses (mat passes) with nonzero Ki.
         let mut peak_theta_load = 0.0_f32;
@@ -478,11 +478,11 @@ mod tests {
             100,
         );
         assert!(last_out.shadow_active);
-        assert!(last_out.theta_load_shadow_deg.abs() < 1.0e-6);
+        assert!(last_out.theta_load_shadow.as_degrees().abs() < 1.0e-6);
         assert!(
-            (last_out.i_cmd_shadow_a - last_active_a).abs() < 1.0e-3,
+            (last_out.i_cmd_shadow.as_amps() - last_active_a).abs() < 1.0e-3,
             "residual drift: shadow={} active={}",
-            last_out.i_cmd_shadow_a,
+            last_out.i_cmd_shadow.as_amps(),
             last_active_a
         );
     }
@@ -539,11 +539,11 @@ mod tests {
             });
         }
         // Unclamped P (2.5*10=25A) + D (4*0.5=2A) + booster (12A) = 39.0 A (in compat torque domain).
-        assert!((unclamped_out.theta_load_shadow_deg - 2.5).abs() < 1.0e-4);
+        assert!((unclamped_out.theta_load_shadow.as_degrees() - 2.5).abs() < 1.0e-4);
         assert!(
-            (unclamped_out.i_cmd_shadow_a - 39.0).abs() < 0.5,
+            (unclamped_out.i_cmd_shadow.as_amps() - 39.0).abs() < 0.5,
             "expected unclamped counterfactual ~39.0 A, got {}",
-            unclamped_out.i_cmd_shadow_a
+            unclamped_out.i_cmd_shadow.as_amps()
         );
 
         let mut clamped_out = ShadowEvalOutput::default();
@@ -562,9 +562,9 @@ mod tests {
             });
         }
         assert!(
-            (clamped_out.i_cmd_shadow_a - 20.0).abs() < 0.1,
+            (clamped_out.i_cmd_shadow.as_amps() - 20.0).abs() < 0.1,
             "expected clamped counterfactual 20.0 A, got {}",
-            clamped_out.i_cmd_shadow_a
+            clamped_out.i_cmd_shadow.as_amps()
         );
     }
 
@@ -593,9 +593,9 @@ mod tests {
         let mut out = ShadowEvalOutput::default();
         for _ in 0..80 {
             out = shadow.step(&ShadowEvalInput {
-                active_theta_load_deg: 2.0,
-                active_theta_brake_deg: 0.0,
-                active_theta_turn_deg: 0.0,
+                active_theta_load: Angle::from_degrees(2.0),
+                active_theta_brake: Angle::ZERO,
+                active_theta_turn: Angle::ZERO,
                 ..make_shadow_input(
                     &cfg,
                     &observer,
@@ -614,12 +614,12 @@ mod tests {
             .current()
             .as_amps();
         assert!(out.shadow_active);
-        assert!((out.theta_load_shadow_deg).abs() < 1.0e-6);
-        assert!((out.setpoint_shadow_deg).abs() < 1.0e-6);
+        assert!((out.theta_load_shadow.as_degrees()).abs() < 1.0e-6);
+        assert!((out.setpoint_shadow.as_degrees()).abs() < 1.0e-6);
         assert!(
-            (out.i_cmd_shadow_a - expected_baseline_a).abs() < 1.0e-3,
+            (out.i_cmd_shadow.as_amps() - expected_baseline_a).abs() < 1.0e-3,
             "shadow baseline={} expected={expected_baseline_a}",
-            out.i_cmd_shadow_a
+            out.i_cmd_shadow.as_amps()
         );
     }
 }

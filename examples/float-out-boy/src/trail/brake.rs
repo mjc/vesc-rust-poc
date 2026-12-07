@@ -6,6 +6,7 @@
 
 use crate::trail::physics::RideCurrent;
 use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
+use vescpkg_rs::prelude::AngleCurrentGain;
 
 const BRAKE_ENTER_THRESH: f32 = 0.20;
 const BRAKE_EXIT_THRESH: f32 = 0.08;
@@ -40,8 +41,8 @@ pub struct BrakeInput {
     pub setpoint_brake_free: Angle,
     /// Ride-frame filtered PID feedback current.
     pub i_fb_filtered: RideCurrent,
-    /// Effective proportional feedback gain in `A/deg` for the closed-loop gain ceiling.
-    pub kp_eff_a_per_deg: f32,
+    /// Effective proportional feedback gain for the closed-loop gain ceiling.
+    pub kp_eff: AngleCurrentGain,
 }
 
 /// Output from [`TrailBrakeState::step`].
@@ -51,8 +52,8 @@ pub struct BrakeOutput {
     pub brake_demand: f32,
     /// Continuous downhill attenuation factor in `[brake_descent_floor, 1.0]`.
     pub descent_modifier: f32,
-    /// Bounded, rate-limited brake nose-up setpoint offset (`deg`).
-    pub theta_brake_deg: f32,
+    /// Bounded, rate-limited brake nose-up setpoint offset.
+    pub theta_brake: Angle,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -116,13 +117,13 @@ impl TrailBrakeState {
         self.theta_brake_deg = 0.0;
     }
 
-    /// Return the currently applied rate-limited brake offset in degrees.
+    /// Return the currently applied rate-limited brake offset.
     #[must_use]
-    pub const fn current_theta_brake_deg(&self) -> f32 {
-        self.theta_brake_deg
+    pub const fn current_theta_brake(&self) -> Angle {
+        Angle::from_degrees(self.theta_brake_deg)
     }
 
-    /// Advance braking-intent hysteresis and emit rate-limited `theta_brake_deg`.
+    /// Advance braking-intent hysteresis and emit rate-limited `theta_brake`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: BrakeInput) -> BrakeOutput {
         let dt_s = input.dt.as_seconds();
@@ -176,7 +177,7 @@ impl TrailBrakeState {
 
         // Enforce dimensionless DC feedback loop gain `kp_eff * 1.5 * theta / i_brake_ref < 0.5`
         // to eliminate brake nose-pumping oscillations even with stiff proportional gains.
-        let kp_eff = input.kp_eff_a_per_deg.max(0.0);
+        let kp_eff = input.kp_eff.effective_amps_per_degree().max(0.0);
         let loop_cap_deg = if kp_eff > 1.0e-3 {
             ((BRAKE_LOOP_GAIN_CEIL * i_ref) / (1.5 * kp_eff)).max(0.0)
         } else {
@@ -207,7 +208,7 @@ impl TrailBrakeState {
         BrakeOutput {
             brake_demand: self.b_filt,
             descent_modifier,
-            theta_brake_deg: self.theta_brake_deg,
+            theta_brake: Angle::from_degrees(self.theta_brake_deg),
         }
     }
 
@@ -266,7 +267,7 @@ mod tests {
             balance_pitch: Angle::from_degrees(balance_pitch_deg),
             setpoint_brake_free: Angle::ZERO,
             i_fb_filtered: RideCurrent::from_amps(i_fb_filtered_a),
-            kp_eff_a_per_deg: 12.0,
+            kp_eff: AngleCurrentGain::new(12.0),
         }
     }
 
@@ -277,12 +278,15 @@ mod tests {
 
         // Leaning forward must never activate braking even with brief negative current noise.
         let fwd_out = st.step(&cfg, flat_brake_input(-1.0, -25.0));
-        assert_f32_eq!(fwd_out.theta_brake_deg, 0.0);
+        assert_f32_eq!(fwd_out.theta_brake.as_degrees(), 0.0);
 
         // Engage genuine braking while leaning back (+2.5 deg relative to brake-free setpoint).
         let mut flat_theta = 0.0_f32;
         for _ in 0..400 {
-            flat_theta = st.step(&cfg, flat_brake_input(2.5, -35.0)).theta_brake_deg;
+            flat_theta = st
+                .step(&cfg, flat_brake_input(2.5, -35.0))
+                .theta_brake
+                .as_degrees();
         }
         assert!(flat_theta > 0.4 && flat_theta <= cfg.theta_brake_max_deg + 1.0e-4);
 
@@ -310,9 +314,9 @@ mod tests {
             }
             assert!(out.descent_modifier <= prev_mod + 1.0e-5);
             assert!(out.descent_modifier >= cfg.brake_descent_floor - 1.0e-5);
-            assert!(out.theta_brake_deg <= prev_theta + 1.0e-4);
+            assert!(out.theta_brake.as_degrees() <= prev_theta + 1.0e-4);
             prev_mod = out.descent_modifier;
-            prev_theta = out.theta_brake_deg;
+            prev_theta = out.theta_brake.as_degrees();
         }
         assert!(prev_mod < 0.4);
     }
@@ -334,11 +338,11 @@ mod tests {
             let out = st.step(
                 &cfg,
                 BrakeInput {
-                    kp_eff_a_per_deg: 20.0,
+                    kp_eff: AngleCurrentGain::new(20.0),
                     ..flat_brake_input(3.0, i_fb)
                 },
             );
-            theta_brake = out.theta_brake_deg;
+            theta_brake = out.theta_brake.as_degrees();
             if tick > 700 {
                 min_tail = min_tail.min(theta_brake);
                 max_tail = max_tail.max(theta_brake);
@@ -356,22 +360,23 @@ mod tests {
             &cfg,
             BrakeInput {
                 protection_active: true,
-                kp_eff_a_per_deg: 20.0,
+                kp_eff: AngleCurrentGain::new(20.0),
                 ..flat_brake_input(3.0, -40.0)
             },
         );
-        assert!(prot.theta_brake_deg < theta_brake);
+        assert!(prot.theta_brake.as_degrees() < theta_brake);
         for _ in 0..200 {
             theta_brake = st
                 .step(
                     &cfg,
                     BrakeInput {
                         protection_active: true,
-                        kp_eff_a_per_deg: 20.0,
+                        kp_eff: AngleCurrentGain::new(20.0),
                         ..flat_brake_input(3.0, -40.0)
                     },
                 )
-                .theta_brake_deg;
+                .theta_brake
+                .as_degrees();
         }
         assert_f32_eq!(theta_brake, 0.0);
     }
@@ -401,11 +406,11 @@ mod tests {
                         balance_pitch: Angle::from_degrees(-3.0),
                         setpoint_brake_free: Angle::ZERO,
                         i_fb_filtered: RideCurrent::from_amps(40.0),
-                        kp_eff_a_per_deg: 2.0,
+                        kp_eff: AngleCurrentGain::new(2.0),
                     },
                 );
             }
-            out.theta_brake_deg
+            out.theta_brake.as_degrees()
         };
 
         // In reverse (`held_dir = -1.0`), `r_slow < 0` is a reverse climb (no descent attenuation)
@@ -425,10 +430,10 @@ mod tests {
             ..TrailConfigV1::DEFAULT
         };
         let mut fwd_input = flat_brake_input(2.5, -35.0);
-        fwd_input.kp_eff_a_per_deg = 2.0;
+        fwd_input.kp_eff = AngleCurrentGain::new(2.0);
         let mut prev_theta = 0.0_f32;
         for _ in 0..400 {
-            prev_theta = st.step(&cfg, fwd_input).theta_brake_deg;
+            prev_theta = st.step(&cfg, fwd_input).theta_brake.as_degrees();
         }
         assert!(prev_theta > 1.0);
 
@@ -438,10 +443,11 @@ mod tests {
         };
         let next = st.step(&cfg, reverse_input);
         assert_f32_eq!(next.brake_demand, 0.0);
-        assert!(next.theta_brake_deg > 0.45);
-        assert!(next.theta_brake_deg < prev_theta);
+        assert!(next.theta_brake.as_degrees() > 0.45);
+        assert!(next.theta_brake.as_degrees() < prev_theta);
         assert!(
-            (prev_theta - next.theta_brake_deg - BRAKE_RATE_EXIT_DEG_PER_S * 0.002).abs() < 1e-4
+            (prev_theta - next.theta_brake.as_degrees() - BRAKE_RATE_EXIT_DEG_PER_S * 0.002).abs()
+                < 1e-4
         );
     }
 
@@ -453,16 +459,16 @@ mod tests {
             ..TrailConfigV1::DEFAULT
         };
         let mut low_kp = flat_brake_input(2.5, -35.0);
-        low_kp.kp_eff_a_per_deg = 2.0;
+        low_kp.kp_eff = AngleCurrentGain::new(2.0);
         let mut settled = 0.0_f32;
         for _ in 0..400 {
-            settled = st.step(&cfg, low_kp).theta_brake_deg;
+            settled = st.step(&cfg, low_kp).theta_brake.as_degrees();
         }
         assert!(settled > 1.5);
 
         let mut high_kp = low_kp;
-        high_kp.kp_eff_a_per_deg = 20.0;
-        let bounded = st.step(&cfg, high_kp).theta_brake_deg;
+        high_kp.kp_eff = AngleCurrentGain::new(20.0);
+        let bounded = st.step(&cfg, high_kp).theta_brake.as_degrees();
         // `loop_cap_deg = (0.5 * 30.0) / (1.5 * 20.0) = 0.5` deg.
         assert!(bounded <= 0.5 + 1.0e-5, "bounded={bounded}");
     }

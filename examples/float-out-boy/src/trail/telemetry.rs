@@ -6,8 +6,9 @@ use crate::protocol::{
     saturating_trunc_f32_to_i16,
 };
 use crate::trail::{
-    Acceleration, AccelerationG, AllocatorOutput, ImuExperimentsOutput, ObserverOutput,
-    OnlineIdOutput, ShadowAhrsOutput, TrailConfigV1, TrailMode, trail_control_eligibility,
+    Acceleration, AccelerationG, AllocatorOutput, Angle, DirectionalMotorCurrent,
+    ImuExperimentsOutput, MotorCurrent, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
+    TrailConfigV1, TrailMode, trail_control_eligibility,
 };
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CONTACT_VALID, TRAIL_EXP_CURVATURE_VALID,
@@ -25,32 +26,32 @@ use float_out_boy_protocol::trail_telemetry::{
 /// Compensation-stage diagnostic status reported alongside the observer output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailControlCompensationSnapshot {
-    /// Active applied `theta_load` offset in degrees.
-    pub theta_load_active_deg: f32,
-    /// Shadow-branch computed `theta_load` offset in degrees.
-    pub theta_load_shadow_deg: f32,
-    /// Active total board setpoint in degrees.
-    pub setpoint_active_deg: f32,
-    /// Shadow-branch total setpoint in degrees.
-    pub setpoint_shadow_deg: f32,
-    /// Active commanded PID current in Amps.
-    pub i_cmd_active_a: f32,
-    /// Shadow-branch commanded PID current in Amps.
-    pub i_cmd_shadow_a: f32,
+    /// Active applied `theta_load` offset.
+    pub theta_load_active: Angle,
+    /// Shadow-branch computed `theta_load` offset.
+    pub theta_load_shadow: Angle,
+    /// Active total board setpoint.
+    pub setpoint_active: Angle,
+    /// Shadow-branch total setpoint.
+    pub setpoint_shadow: Angle,
+    /// Active commanded PID current.
+    pub i_cmd_active: MotorCurrent,
+    /// Shadow-branch commanded PID current.
+    pub i_cmd_shadow: MotorCurrent,
     /// Additional `TRAIL_LIMIT_*` bits set by compensation/protection guards.
     pub limit_flags: TrailLimitMask,
     /// Smoothed downhill brake demand in `[0.0, 1.0]`.
     pub brake_demand: f32,
-    /// Applied downhill brake nose-up tilt in degrees.
-    pub theta_brake_deg: f32,
+    /// Applied downhill brake nose-up tilt.
+    pub theta_brake: Angle,
     /// Normalized lateral carve acceleration `a_lat / g`.
-    pub a_lat_g: f32,
+    pub a_lat: AccelerationG,
     /// Carve confidence factor in `[0.0, 1.0]`.
     pub turn_conf: f32,
     /// Optional-feedforward carve derate fraction in `[0.0, 0.75]`.
     pub ff_derate: f32,
-    /// Applied symmetric carve nose-up tilt in degrees.
-    pub theta_turn_deg: f32,
+    /// Applied symmetric carve nose-up tilt.
+    pub theta_turn: Angle,
     /// Smoothed proportional gain multiplier `m_p`.
     pub m_p: f32,
     /// Smoothed pitch-rate damping multiplier `m_r`.
@@ -68,19 +69,19 @@ pub struct TrailControlCompensationSnapshot {
 impl Default for TrailControlCompensationSnapshot {
     fn default() -> Self {
         Self {
-            theta_load_active_deg: 0.0,
-            theta_load_shadow_deg: 0.0,
-            setpoint_active_deg: 0.0,
-            setpoint_shadow_deg: 0.0,
-            i_cmd_active_a: 0.0,
-            i_cmd_shadow_a: 0.0,
+            theta_load_active: Angle::ZERO,
+            theta_load_shadow: Angle::ZERO,
+            setpoint_active: Angle::ZERO,
+            setpoint_shadow: Angle::ZERO,
+            i_cmd_active: MotorCurrent::ZERO,
+            i_cmd_shadow: MotorCurrent::ZERO,
             limit_flags: TrailLimitMask::EMPTY,
             brake_demand: 0.0,
-            theta_brake_deg: 0.0,
-            a_lat_g: 0.0,
+            theta_brake: Angle::ZERO,
+            a_lat: AccelerationG::ZERO,
             turn_conf: 0.0,
             ff_derate: 0.0,
-            theta_turn_deg: 0.0,
+            theta_turn: Angle::ZERO,
             m_p: 1.0,
             m_r: 1.0,
             m_i: 1.0,
@@ -113,8 +114,8 @@ pub struct TrailControlTickSnapshot<'a> {
     pub config: &'a TrailConfigV1,
     /// Current ride state flags.
     pub ride_state: FloatOutBoyRideState,
-    /// Current directional motor current (`A`).
-    pub i_q_meas_a: f32,
+    /// Current directional motor current.
+    pub i_q_meas: DirectionalMotorCurrent,
     /// Output from [`crate::trail::LongitudinalLoadObserver::step`].
     pub observer: &'a ObserverOutput,
     /// Setpoint / shadow delta snapshot.
@@ -298,8 +299,8 @@ impl IntervalExtrema {
         tick: &TrailControlTickSnapshot<'_>,
     ) -> IntervalMetrics {
         let a_load = tick.observer.a_load.as_meters_per_second_squared();
-        let i_q = tick.i_q_meas_a;
-        let theta_abs = tick.compensation.theta_load_active_deg.abs();
+        let i_q = tick.i_q_meas.as_amps();
+        let theta_abs = tick.compensation.theta_load_active.abs().as_degrees();
         let imu_sample = if tick.experiments.imu.valid || tick.experiments.imu_latched.is_some() {
             Some(tick.experiments.imu_latched.unwrap_or((
                 tick.experiments.imu.accel_norm,
@@ -406,17 +407,17 @@ impl TrailTelemetryAccumulator {
             v_vesc_m_s: tick.observer.r_raw_vesc.speed().as_meters_per_second(),
             gyro_axle_rad_s: tick.observer.gyro_axle.as_radians_per_second(),
             v_board_m_s: tick.observer.v_board.as_meters_per_second(),
-            i_q_meas_a: tick.i_q_meas_a,
+            i_q_meas_a: tick.i_q_meas.as_amps(),
             a_meas_board_m_s2: tick.observer.a_meas_board.as_meters_per_second_squared(),
             a_free_board_m_s2: tick.observer.a_free_board.as_meters_per_second_squared(),
             a_load_m_s2: tick.observer.a_load.as_meters_per_second_squared(),
             s_v: tick.observer.s_v,
-            theta_load_active_deg: tick.compensation.theta_load_active_deg,
-            theta_load_shadow_deg: tick.compensation.theta_load_shadow_deg,
-            setpoint_active_deg: tick.compensation.setpoint_active_deg,
-            setpoint_shadow_deg: tick.compensation.setpoint_shadow_deg,
-            i_cmd_active_a: tick.compensation.i_cmd_active_a,
-            i_cmd_shadow_a: tick.compensation.i_cmd_shadow_a,
+            theta_load_active_deg: tick.compensation.theta_load_active.as_degrees(),
+            theta_load_shadow_deg: tick.compensation.theta_load_shadow.as_degrees(),
+            setpoint_active_deg: tick.compensation.setpoint_active.as_degrees(),
+            setpoint_shadow_deg: tick.compensation.setpoint_shadow.as_degrees(),
+            i_cmd_active_a: tick.compensation.i_cmd_active.as_amps(),
+            i_cmd_shadow_a: tick.compensation.i_cmd_shadow.as_amps(),
             a_load_min_m_s2: metrics.a_load_min_m_s2,
             a_load_max_m_s2: metrics.a_load_max_m_s2,
             i_q_meas_min_a: metrics.i_q_meas_min_a,
@@ -433,10 +434,10 @@ impl TrailTelemetryAccumulator {
             f_z_world_max_mps2: f_z_world_max.as_meters_per_second_squared(),
             slip_imu_mps2: tick.experiments.imu.slip_imu_mps2,
             curvature_grad_rate: tick.experiments.imu.curvature_grad_rate,
-            pitch_aided_deg: tick.experiments.ahrs.pitch_aided_deg,
-            roll_aided_deg: tick.experiments.ahrs.roll_aided_deg,
-            pitch_unaided_deg: tick.experiments.ahrs.pitch_unaided_deg,
-            roll_unaided_deg: tick.experiments.ahrs.roll_unaided_deg,
+            pitch_aided_deg: tick.experiments.ahrs.pitch_aided.as_degrees(),
+            roll_aided_deg: tick.experiments.ahrs.roll_aided.as_degrees(),
+            pitch_unaided_deg: tick.experiments.ahrs.pitch_unaided.as_degrees(),
+            roll_unaided_deg: tick.experiments.ahrs.roll_unaided.as_degrees(),
             rls_k_a_est: tick.experiments.online_id.rls_k_a_est,
             rls_a_rr_est: tick.experiments.online_id.rls_a_rr_est,
             rls_k_v_est: tick.experiments.online_id.rls_k_v_est,
@@ -599,10 +600,10 @@ mod tests {
             ahrs: ShadowAhrsOutput {
                 valid: true,
                 aid_applied: !is_spike,
-                pitch_aided_deg: 1.0,
-                roll_aided_deg: -10.0,
-                pitch_unaided_deg: 4.5,
-                roll_unaided_deg: -5.0,
+                pitch_aided: Angle::from_degrees(1.0),
+                roll_aided: Angle::from_degrees(-10.0),
+                pitch_unaided: Angle::from_degrees(4.5),
+                roll_unaided: Angle::from_degrees(-5.0),
             },
             online_id: OnlineIdOutput {
                 rls_valid: !is_spike,
@@ -639,7 +640,7 @@ mod tests {
             acc.record_tick(&TrailControlTickSnapshot {
                 config: &cfg,
                 ride_state: if is_spike { slip_ride } else { clean_ride },
-                i_q_meas_a: if is_spike { 42.0 } else { 10.0 },
+                i_q_meas: DirectionalMotorCurrent::from_amps(if is_spike { 42.0 } else { 10.0 }),
                 observer: &ObserverOutput {
                     valid: !is_spike,
                     a_load: Acceleration::from_meters_per_second_squared(if is_spike {
@@ -650,7 +651,7 @@ mod tests {
                     ..ObserverOutput::default()
                 },
                 compensation: &TrailControlCompensationSnapshot {
-                    theta_load_active_deg: if is_spike { 2.75 } else { 0.3 },
+                    theta_load_active: Angle::from_degrees(if is_spike { 2.75 } else { 0.3 }),
                     ..TrailControlCompensationSnapshot::default()
                 },
                 experiments: &spike_experiments(is_spike),
@@ -710,7 +711,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 0.0,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot {
                 shadow_active: false,
@@ -722,7 +723,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 5.0,
+            i_q_meas: DirectionalMotorCurrent::from_amps(5.0),
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot {
                 shadow_active: true,
@@ -764,7 +765,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 10.0,
+            i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
@@ -780,7 +781,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 10.0,
+            i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
@@ -803,7 +804,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 10.0,
+            i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
@@ -851,7 +852,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 0.0,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
@@ -862,7 +863,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 0.0,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
@@ -881,7 +882,7 @@ mod tests {
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
-            i_q_meas_a: 0.0,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot {
