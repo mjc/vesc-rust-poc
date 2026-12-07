@@ -2575,8 +2575,16 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_SET_TRAIL_CONFIG:45"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_SESSION_INFO:46"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_TELEMETRY:47"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<162){return;}"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<163){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<186){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<187){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("state.trailConfigRaw.length!==184"));
+        assert!(FLOAT_OUT_BOY_QML.contains("magic!==0x314C5254||ver!==3"));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Ride Preset\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("Advanced Terrain Shaping"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Uphill Lift:"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Downhill Tilt:"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Bump Punch:"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Max Uphill Tilt:"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Aided AHRS\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Auto-Calibrate Mass\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Use Learned\""));

@@ -3,11 +3,15 @@
 pub mod allocator;
 pub mod brake;
 pub mod config;
+pub mod contact;
+#[cfg(test)]
+mod contact_tests;
 pub mod experiments_ahrs;
 pub mod experiments_imu;
 pub mod experiments_online_id;
 pub mod gains;
 pub mod landing;
+pub mod math;
 pub mod observer;
 pub mod physics;
 pub mod setpoint;
@@ -29,6 +33,9 @@ pub use config::{
     TrailControlEligibility, derive_ka_prior_from_firmware, derive_ka_prior_from_params,
     load_persisted_trail_config, store_persisted_trail_config, trail_control_eligibility,
 };
+pub use contact::{
+    ContactInput, ContactOutput, TrailContactObserver, TrailContactTelemetryAccumulator,
+};
 pub use experiments_ahrs::{
     KinematicsAidedOrientation, ShadowAhrsInput, ShadowAhrsOutput, TrailShadowAhrs,
 };
@@ -38,11 +45,12 @@ pub use experiments_imu::{
 };
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
 pub use float_out_boy_protocol::trail::{
-    TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TorqueConstant, TrailConfigAckStatus,
-    TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1, TrailMode, WheelRadius,
-    decode_get_trail_config_response, decode_set_trail_config_response,
-    encode_get_trail_config_response, encode_get_trail_config_response_into,
-    encode_set_trail_config_response, encode_set_trail_config_response_into,
+    ConfigCrc32, TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TorqueConstant,
+    TrailConfigAckStatus, TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1,
+    TrailMode, TrailRidePreset, WheelRadius, decode_get_trail_config_response,
+    decode_set_trail_config_response, encode_get_trail_config_response,
+    encode_get_trail_config_response_into, encode_set_trail_config_response,
+    encode_set_trail_config_response_into,
 };
 pub use float_out_boy_protocol::trail_telemetry::{
     DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
@@ -55,8 +63,9 @@ pub use landing::{
 pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
 pub use physics::{
     BoardSpeed, BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, BodyLeverArmM, GRAVITY_M_S2,
-    RadPerSec, RideCurrent, Unitless, Vec3, WorldAccelMps2, WorldFrame, WorldGyroRadS,
-    WorldUnitVec, WorldVelocityMps, WorldYawRate, accel_norm_and_fz_world, world_yaw_rate,
+    RadPerSec, RideCurrent, TravelDirection, Unitless, Vec3, WorldAccelMps2, WorldFrame,
+    WorldGyroRadS, WorldUnitVec, WorldVelocityMps, WorldYawRate, accel_norm_and_fz_world,
+    world_yaw_rate,
 };
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
 pub(crate) use shadow::ShadowEvalInput;
@@ -70,40 +79,13 @@ pub use telemetry::{
 };
 pub use vescpkg_rs::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Current, DirectionalMotorCurrent,
-    MotorCurrent, PropulsionGain, PropulsionGainError, RpmPerSecond, Speed, VehicleSpeed,
+    MotorCurrent, PropulsionGain, PropulsionGainError, Ratio, RpmPerSecond, Speed, VehicleSpeed,
     VescSeconds,
 };
 
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn lpf_alpha(dt_s: f32, tau_s: f32) -> f32 {
-    1.0 - vescpkg_rs::exp(-dt_s / tau_s)
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn lpf_step(state: &mut f32, target: f32, dt_s: f32, tau_s: f32) -> f32 {
-    let alpha = lpf_alpha(dt_s, tau_s);
-    *state += alpha * (target - *state);
-    *state
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn all_finite(values: &[f32]) -> bool {
-    values.iter().all(|value| value.is_finite())
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn smoothstep_unit(t: f32) -> f32 {
-    let u = t.clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn smoothstep_window(x: f32, low: f32, high: f32) -> f32 {
-    if !all_finite(&[x, low, high]) || high <= low {
-        return 1.0;
-    }
-    smoothstep_unit((x - low) / (high - low))
-}
+pub(crate) use math::{
+    all_finite, lpf_alpha, lpf_step, project_forward_horizontal, smoothstep_unit, smoothstep_window,
+};
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn slew_towards_rate(current: f32, target: f32, rate_per_s: f32, dt_s: f32) -> f32 {

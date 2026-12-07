@@ -3,6 +3,8 @@
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use vesc_protocol::buffer::{LeReader, LeWriter};
 
+pub use crate::trail_presets::TrailRidePreset;
+
 /// Float Out Boy app-data package ID (`101`).
 pub const FLOAT_OUT_BOY_PACKAGE_ID: u8 = 101;
 /// Command ID for reading the active Trail Feel companion config.
@@ -13,6 +15,49 @@ pub const SET_TRAIL_CONFIG_COMMAND: u8 = 45;
 pub const TRAIL_SESSION_INFO_COMMAND: u8 = 46;
 /// Command ID for reading one interval-latched Trail Feel telemetry snapshot.
 pub const TRAIL_TELEMETRY_COMMAND: u8 = 47;
+
+/// IEEE CRC-32 digest over a serialized [`TrailConfigV1`] image body.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct ConfigCrc32(u32);
+
+impl ConfigCrc32 {
+    /// Zero sentinel CRC-32 digest.
+    pub const ZERO: Self = Self(0);
+
+    /// Wrap a raw `u32` CRC-32 digest.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Return the underlying `u32` CRC-32 value.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::LowerHex for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::UpperHex for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::UpperHex::fmt(&self.0, f)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for ConfigCrc32 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "0x{:08x}", self.0)
+    }
+}
 
 /// First companion EEPROM word offset reserved after the 320-byte legacy config.
 pub const TRAIL_EEPROM_START_WORD: usize = 80;
@@ -92,14 +137,14 @@ pub enum TrailConfigField {
     AeroDragCoeffNPerMps2,
     /// Observer low-pass filter time constant `observer_tau_s`.
     ObserverTauS,
-    /// Longitudinal load gain `load_gain_deg_per_m_s2`.
-    LoadGainDegPerMS2,
+    /// Uphill longitudinal load gain `load_gain_up_deg_per_m_s2`.
+    LoadGainUpDegPerMS2,
     /// Speed-proportional load damping `load_velocity_damping_deg_per_m_s`.
     LoadVelocityDampingDegPerMS,
     /// Load acceleration deadband `load_deadband_m_s2`.
     LoadDeadbandMS2,
-    /// Maximum longitudinal load tilt `theta_load_max_deg`.
-    ThetaLoadMaxDeg,
+    /// Maximum uphill longitudinal load tilt `theta_load_max_up_deg`.
+    ThetaLoadMaxUpDeg,
     /// Longitudinal load tilt apply slew rate `theta_load_rate_deg_per_s`.
     ThetaLoadRateDegPerS,
     /// Longitudinal load tilt release slew rate `theta_load_release_rate_deg_per_s`.
@@ -154,6 +199,18 @@ pub enum TrailConfigField {
     SlipTcThresholdMS2,
     /// Maximum forward-drive traction-control derate fraction `slip_tc_derate_max`.
     SlipTcDerateMax,
+    /// Downhill longitudinal load gain `load_gain_down_deg_per_m_s2`.
+    LoadGainDownDegPerMS2,
+    /// Transient bump lead gain `load_bump_gain_deg_per_m_s2`.
+    LoadBumpGainDegPerMS2,
+    /// Maximum downhill longitudinal load tilt `theta_load_max_down_deg`.
+    ThetaLoadMaxDownDeg,
+    /// Grade-reversal slew boost multiplier `theta_load_reversal_boost`.
+    ThetaLoadReversalBoost,
+    /// High-speed uphill/bump shaping boost `load_speed_boost`.
+    LoadSpeedBoost,
+    /// Nonlinear steep-climb quadratic shaping weight `load_steep_ramp`.
+    LoadSteepRamp,
 }
 
 const _: () = assert!(core::mem::size_of::<TrailConfigField>() == 1);
@@ -170,10 +227,10 @@ impl TrailConfigField {
             Self::RollingResistanceAccelMS2 => "rolling_resistance_accel_m_s2",
             Self::AeroDragCoeffNPerMps2 => "aero_drag_coeff_n_per_mps2",
             Self::ObserverTauS => "observer_tau_s",
-            Self::LoadGainDegPerMS2 => "load_gain_deg_per_m_s2",
+            Self::LoadGainUpDegPerMS2 => "load_gain_up_deg_per_m_s2",
             Self::LoadVelocityDampingDegPerMS => "load_velocity_damping_deg_per_m_s",
             Self::LoadDeadbandMS2 => "load_deadband_m_s2",
-            Self::ThetaLoadMaxDeg => "theta_load_max_deg",
+            Self::ThetaLoadMaxUpDeg => "theta_load_max_up_deg",
             Self::ThetaLoadRateDegPerS => "theta_load_rate_deg_per_s",
             Self::ThetaLoadReleaseRateDegPerS => "theta_load_release_rate_deg_per_s",
             Self::MinSpeedMS => "min_speed_m_s",
@@ -201,6 +258,12 @@ impl TrailConfigField {
             Self::AidedAhrsStrength => "aided_ahrs_strength",
             Self::SlipTcThresholdMS2 => "slip_tc_threshold_m_s2",
             Self::SlipTcDerateMax => "slip_tc_derate_max",
+            Self::LoadGainDownDegPerMS2 => "load_gain_down_deg_per_m_s2",
+            Self::LoadBumpGainDegPerMS2 => "load_bump_gain_deg_per_m_s2",
+            Self::ThetaLoadMaxDownDeg => "theta_load_max_down_deg",
+            Self::ThetaLoadReversalBoost => "theta_load_reversal_boost",
+            Self::LoadSpeedBoost => "load_speed_boost",
+            Self::LoadSteepRamp => "load_steep_ramp",
         }
     }
 }
@@ -394,14 +457,14 @@ pub struct TrailConfigV1 {
     pub aero_drag_coeff_n_per_mps2: f32,
     /// Observer low-pass filter time constant `tau_d` in seconds (`0.01..=2.0`).
     pub observer_tau_s: f32,
-    /// Symmetric longitudinal load gain `k_a` in deg / (m/s^2) (`0.0..=10.0`).
-    pub load_gain_deg_per_m_s2: f32,
+    /// Uphill longitudinal load gain `k_a_up` in deg / (m/s^2) (`0.0..=10.0`).
+    pub load_gain_up_deg_per_m_s2: f32,
     /// Speed-proportional load damping `k_v` in deg / (m/s) (`0.0..=5.0`).
     pub load_velocity_damping_deg_per_m_s: f32,
     /// Load acceleration deadband in m/s^2 (`0.0..=5.0`).
     pub load_deadband_m_s2: f32,
-    /// Symmetric magnitude bound `theta_load_max` in degrees (`0.0..=15.0`).
-    pub theta_load_max_deg: f32,
+    /// Uphill magnitude bound `theta_load_max_up` in degrees (`0.0..=15.0`).
+    pub theta_load_max_up_deg: f32,
     /// Maximum slew rate for applying `theta_load` in deg/s (`0.1..=100.0`).
     pub theta_load_rate_deg_per_s: f32,
     /// Decay/release rate when exiting/clearing `theta_load` in deg/s (`0.1..=100.0`).
@@ -454,6 +517,18 @@ pub struct TrailConfigV1 {
     pub slip_tc_threshold_m_s2: f32,
     /// Maximum forward-drive traction-control ceiling derate fraction (`0.0..=0.8`, default `0.5`).
     pub slip_tc_derate_max: f32,
+    /// Downhill longitudinal load gain `k_a_down` in deg / (m/s^2) (`0.0..=10.0`, default `0.8`).
+    pub load_gain_down_deg_per_m_s2: f32,
+    /// Transient bump lead gain in deg / (m/s^2) (`0.0..=6.0`, default `0.0`).
+    pub load_bump_gain_deg_per_m_s2: f32,
+    /// Downhill magnitude bound `theta_load_max_down` in degrees (`0.0..=15.0`, default `3.0`).
+    pub theta_load_max_down_deg: f32,
+    /// Grade-reversal slew boost multiplier (`1.0..=4.0`, default `1.0`).
+    pub theta_load_reversal_boost: f32,
+    /// High-speed uphill/bump shaping boost (`-0.5..=1.0`, default `0.0`).
+    pub load_speed_boost: f32,
+    /// Nonlinear steep-climb quadratic shaping weight (`0.0..=1.0`, default `0.0`).
+    pub load_steep_ramp: f32,
 }
 
 impl TrailConfigV1 {
@@ -461,12 +536,8 @@ impl TrailConfigV1 {
     pub const MAGIC: u32 = u32::from_le_bytes(*b"TRL1");
     /// Image schema version handled by this codec.
     pub const VERSION: u16 = 3;
-    /// Legacy v2 image schema version accepted by [`Self::decode_eeprom`] for seamless upgrades.
-    pub const VERSION_V2: u16 = 2;
-    /// Fixed serialized length in bytes (`160` bytes = `40` 32-bit EEPROM words).
-    pub const BYTES: usize = 160;
-    /// Legacy v2 serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
-    pub const BYTES_V2: usize = 148;
+    /// Fixed serialized length in bytes (`184` bytes = `46` 32-bit EEPROM words).
+    pub const BYTES: usize = 184;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
@@ -492,10 +563,10 @@ impl TrailConfigV1 {
         rolling_resistance_accel_m_s2: 0.18,
         aero_drag_coeff_n_per_mps2: 0.0,
         observer_tau_s: 0.12,
-        load_gain_deg_per_m_s2: 0.8,
+        load_gain_up_deg_per_m_s2: 0.8,
         load_velocity_damping_deg_per_m_s: 0.0,
         load_deadband_m_s2: 0.35,
-        theta_load_max_deg: 3.0,
+        theta_load_max_up_deg: 3.0,
         theta_load_rate_deg_per_s: 12.0,
         theta_load_release_rate_deg_per_s: 15.0,
         min_speed_m_s: 0.8,
@@ -522,6 +593,12 @@ impl TrailConfigV1 {
         aided_ahrs_strength: 1.0,
         slip_tc_threshold_m_s2: 0.9,
         slip_tc_derate_max: 0.5,
+        load_gain_down_deg_per_m_s2: 0.8,
+        load_bump_gain_deg_per_m_s2: 0.0,
+        theta_load_max_down_deg: 3.0,
+        theta_load_reversal_boost: 1.0,
+        load_speed_boost: 0.0,
+        load_steep_ramp: 0.0,
     };
 
     /// Fail-closed companion configuration (`TrailMode::Disabled`, `gains_enable = false`).
@@ -572,7 +649,7 @@ impl TrailConfigV1 {
         TorqueConstant::try_new(self.torque_constant_nm_per_a)
     }
 
-    const fn f32_fields(self) -> [f32; 36] {
+    const fn f32_fields(self) -> [f32; 42] {
         [
             self.wheel_radius_m,
             self.mass_kg,
@@ -580,10 +657,10 @@ impl TrailConfigV1 {
             self.rolling_resistance_accel_m_s2,
             self.aero_drag_coeff_n_per_mps2,
             self.observer_tau_s,
-            self.load_gain_deg_per_m_s2,
+            self.load_gain_up_deg_per_m_s2,
             self.load_velocity_damping_deg_per_m_s,
             self.load_deadband_m_s2,
-            self.theta_load_max_deg,
+            self.theta_load_max_up_deg,
             self.theta_load_rate_deg_per_s,
             self.theta_load_release_rate_deg_per_s,
             self.min_speed_m_s,
@@ -610,6 +687,12 @@ impl TrailConfigV1 {
             self.aided_ahrs_strength,
             self.slip_tc_threshold_m_s2,
             self.slip_tc_derate_max,
+            self.load_gain_down_deg_per_m_s2,
+            self.load_bump_gain_deg_per_m_s2,
+            self.theta_load_max_down_deg,
+            self.theta_load_reversal_boost,
+            self.load_speed_boost,
+            self.load_steep_ramp,
         ]
     }
 
@@ -622,7 +705,7 @@ impl TrailConfigV1 {
         Self::validate_floats(&self.f32_fields())
     }
 
-    fn validate_floats(floats: &[f32; 36]) -> Result<(), TrailConfigError> {
+    fn validate_floats(floats: &[f32; 42]) -> Result<(), TrailConfigError> {
         use TrailConfigField as F;
 
         let &[wheel_radius_m, mass_kg, torque_constant_nm_per_a, ..] = floats;
@@ -680,7 +763,7 @@ impl TrailConfigV1 {
         Some(Self::BYTES)
     }
 
-    /// Encode this configuration into its fixed 160-byte little-endian EEPROM/wire image.
+    /// Encode this configuration into its fixed 184-byte little-endian EEPROM/wire image.
     #[must_use]
     pub fn encode(&self) -> [u8; Self::BYTES] {
         let mut out = [0_u8; Self::BYTES];
@@ -690,15 +773,30 @@ impl TrailConfigV1 {
 
     /// Return the IEEE CRC-32 of [`Self::encode`].
     #[must_use]
-    pub fn crc32(&self) -> u32 {
+    pub fn crc32(&self) -> ConfigCrc32 {
         let encoded = self.encode();
-        encoded
-            .last_chunk::<4>()
-            .copied()
-            .map_or(0, u32::from_le_bytes)
+        ConfigCrc32::from_raw(
+            encoded
+                .last_chunk::<4>()
+                .copied()
+                .map_or(0, u32::from_le_bytes),
+        )
     }
 
-    /// Decode and validate a 160-byte v3 Trail Feel companion image.
+    /// Return `true` when both configs serialize to identical wire bytes (including `-0.0` vs `+0.0`).
+    #[must_use]
+    pub fn wire_eq(&self, other: &Self) -> bool {
+        self.mode == other.mode
+            && self.flags().bits() == other.flags().bits()
+            && self.calibration_id == other.calibration_id
+            && self
+                .f32_fields()
+                .iter()
+                .zip(other.f32_fields())
+                .all(|(lhs, rhs)| lhs.to_bits() == rhs.to_bits())
+    }
+
+    /// Decode and validate a 184-byte v3 Trail Feel companion image.
     ///
     /// # Errors
     ///
@@ -745,67 +843,9 @@ impl TrailConfigV1 {
         let flags = TrailConfigFlags::try_from(reader.read_u8().map_err(length_err)?)?;
 
         let calibration_id = reader.read_u32().map_err(length_err)?;
-        let mut floats = [0.0_f32; 36];
+        let mut floats = [0.0_f32; 42];
         for slot in &mut floats {
             *slot = reader.read_f32().map_err(length_err)?;
-        }
-        Self::validate_floats(&floats)?;
-        Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
-    }
-
-    /// Decode a persisted companion EEPROM image, upgrading valid v2 (`148 B`) images in place.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TrailConfigError`] when length, magic, version, CRC, mode, flags, or field bounds fail.
-    pub fn decode_eeprom(bytes: &[u8]) -> Result<Self, TrailConfigError> {
-        let Some(v2_image) = bytes.first_chunk::<{ Self::BYTES_V2 }>() else {
-            return Err(TrailConfigError::InvalidLength {
-                actual: bytes.len(),
-            });
-        };
-        let length_err = |_| TrailConfigError::InvalidLength {
-            actual: bytes.len(),
-        };
-        let mut header_reader = LeReader::new(v2_image);
-        let magic = header_reader.read_u32().map_err(length_err)?;
-        if magic != Self::MAGIC {
-            return Err(TrailConfigError::InvalidMagic(magic));
-        }
-        let version = header_reader.read_u16().map_err(length_err)?;
-        if version == Self::VERSION {
-            return Self::decode(bytes);
-        }
-        if version != Self::VERSION_V2 {
-            return Err(TrailConfigError::UnsupportedVersion(version));
-        }
-
-        let Some((v2_body, v2_crc_bytes)) = v2_image.split_last_chunk::<4>() else {
-            return Err(TrailConfigError::InvalidLength {
-                actual: bytes.len(),
-            });
-        };
-        let expected_crc = crc32_ieee(v2_body);
-        let actual_crc = u32::from_le_bytes(*v2_crc_bytes);
-        if expected_crc != actual_crc {
-            return Err(TrailConfigError::CrcMismatch {
-                expected: expected_crc,
-                actual: actual_crc,
-            });
-        }
-
-        let mode_byte = header_reader.read_u8().map_err(length_err)?;
-        let mode =
-            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
-        let flags_byte = header_reader.read_u8().map_err(length_err)?;
-        if flags_byte & !0x1F != 0 {
-            return Err(TrailConfigError::InvalidFlags(flags_byte));
-        }
-        let flags = TrailConfigFlags::try_from(flags_byte)?;
-        let calibration_id = header_reader.read_u32().map_err(length_err)?;
-        let mut floats = Self::DEFAULT.f32_fields();
-        for slot in &mut floats[..33] {
-            *slot = header_reader.read_f32().map_err(length_err)?;
         }
         Self::validate_floats(&floats)?;
         Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
@@ -815,7 +855,7 @@ impl TrailConfigV1 {
         mode: TrailMode,
         flags: TrailConfigFlags,
         calibration_id: u32,
-        floats: [f32; 36],
+        floats: [f32; 42],
     ) -> Self {
         let [
             wheel_radius_m,
@@ -824,10 +864,10 @@ impl TrailConfigV1 {
             rolling_resistance_accel_m_s2,
             aero_drag_coeff_n_per_mps2,
             observer_tau_s,
-            load_gain_deg_per_m_s2,
+            load_gain_up_deg_per_m_s2,
             load_velocity_damping_deg_per_m_s,
             load_deadband_m_s2,
-            theta_load_max_deg,
+            theta_load_max_up_deg,
             theta_load_rate_deg_per_s,
             theta_load_release_rate_deg_per_s,
             min_speed_m_s,
@@ -854,6 +894,12 @@ impl TrailConfigV1 {
             aided_ahrs_strength,
             slip_tc_threshold_m_s2,
             slip_tc_derate_max,
+            load_gain_down_deg_per_m_s2,
+            load_bump_gain_deg_per_m_s2,
+            theta_load_max_down_deg,
+            theta_load_reversal_boost,
+            load_speed_boost,
+            load_steep_ramp,
         ] = floats;
 
         Self {
@@ -874,10 +920,10 @@ impl TrailConfigV1 {
             rolling_resistance_accel_m_s2,
             aero_drag_coeff_n_per_mps2,
             observer_tau_s,
-            load_gain_deg_per_m_s2,
+            load_gain_up_deg_per_m_s2,
             load_velocity_damping_deg_per_m_s,
             load_deadband_m_s2,
-            theta_load_max_deg,
+            theta_load_max_up_deg,
             theta_load_rate_deg_per_s,
             theta_load_release_rate_deg_per_s,
             min_speed_m_s,
@@ -904,6 +950,12 @@ impl TrailConfigV1 {
             aided_ahrs_strength,
             slip_tc_threshold_m_s2,
             slip_tc_derate_max,
+            load_gain_down_deg_per_m_s2,
+            load_bump_gain_deg_per_m_s2,
+            theta_load_max_down_deg,
+            theta_load_reversal_boost,
+            load_speed_boost,
+            load_steep_ramp,
         }
     }
 }
@@ -920,10 +972,10 @@ const PRE_FF_FIELDS: [TrailConfigField; 12] = [
     TrailConfigField::RollingResistanceAccelMS2,
     TrailConfigField::AeroDragCoeffNPerMps2,
     TrailConfigField::ObserverTauS,
-    TrailConfigField::LoadGainDegPerMS2,
+    TrailConfigField::LoadGainUpDegPerMS2,
     TrailConfigField::LoadVelocityDampingDegPerMS,
     TrailConfigField::LoadDeadbandMS2,
-    TrailConfigField::ThetaLoadMaxDeg,
+    TrailConfigField::ThetaLoadMaxUpDeg,
     TrailConfigField::ThetaLoadRateDegPerS,
     TrailConfigField::ThetaLoadReleaseRateDegPerS,
     TrailConfigField::MinSpeedMS,
@@ -946,7 +998,7 @@ const PRE_FF_RANGES: [(f32, f32); 12] = [
     (0.0, 0.55),
 ];
 
-const POST_FF_FIELDS: [TrailConfigField; 21] = [
+const POST_FF_FIELDS: [TrailConfigField; 27] = [
     TrailConfigField::FfSlewAPerS,
     TrailConfigField::RPackDefaultOhm,
     TrailConfigField::HvMarginV,
@@ -968,9 +1020,15 @@ const POST_FF_FIELDS: [TrailConfigField; 21] = [
     TrailConfigField::AidedAhrsStrength,
     TrailConfigField::SlipTcThresholdMS2,
     TrailConfigField::SlipTcDerateMax,
+    TrailConfigField::LoadGainDownDegPerMS2,
+    TrailConfigField::LoadBumpGainDegPerMS2,
+    TrailConfigField::ThetaLoadMaxDownDeg,
+    TrailConfigField::ThetaLoadReversalBoost,
+    TrailConfigField::LoadSpeedBoost,
+    TrailConfigField::LoadSteepRamp,
 ];
 
-const POST_FF_RANGES: [(f32, f32); 21] = [
+const POST_FF_RANGES: [(f32, f32); 27] = [
     (10.0, 2000.0),
     (0.01, 2.0),
     (0.0, 10.0),
@@ -992,6 +1050,12 @@ const POST_FF_RANGES: [(f32, f32); 21] = [
     (0.0, 1.0),
     (0.3, 4.0),
     (0.0, 0.8),
+    (0.0, 10.0),
+    (0.0, 6.0),
+    (0.0, 15.0),
+    (1.0, 4.0),
+    (-0.5, 1.0),
+    (0.0, 1.0),
 ];
 
 fn check_range(
@@ -1175,13 +1239,19 @@ mod tests {
             rolling_resistance_accel_m_s2: 0.22,
             aero_drag_coeff_n_per_mps2: 0.15,
             observer_tau_s: 0.14,
-            load_gain_deg_per_m_s2: 1.1,
+            load_gain_up_deg_per_m_s2: 1.1,
             load_velocity_damping_deg_per_m_s: 0.25,
             load_deadband_m_s2: 0.3,
-            theta_load_max_deg: 4.5,
+            theta_load_max_up_deg: 4.5,
             theta_load_rate_deg_per_s: 15.0,
             theta_load_release_rate_deg_per_s: 20.0,
             min_speed_m_s: 0.6,
+            load_gain_down_deg_per_m_s2: 0.65,
+            load_bump_gain_deg_per_m_s2: 0.55,
+            theta_load_max_down_deg: 3.2,
+            theta_load_reversal_boost: 1.75,
+            load_speed_boost: 0.25,
+            load_steep_ramp: 0.3,
             ..TrailConfigV1::DEFAULT
         };
         assert_eq!(
@@ -1197,7 +1267,7 @@ mod tests {
     }
 
     #[test]
-    fn trail_config_flags_cover_all_eight_wire_bits_and_v2_rejects_v3_bits() {
+    fn trail_config_flags_cover_all_eight_wire_bits_and_v3_rejects_other_versions() {
         assert_eq!(
             TrailConfigFlags::try_from(0xFF),
             Ok(TrailConfigFlags::SHADOW_EVAL
@@ -1210,20 +1280,20 @@ mod tests {
                 | TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE)
         );
 
-        let mut v2_bad = TrailConfigV1::DEFAULT.encode();
-        v2_bad[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
-        v2_bad[7] = 0x80;
-        let v2_crc = crc32_ieee(&v2_bad[..144]);
-        v2_bad[144..148].copy_from_slice(&v2_crc.to_le_bytes());
+        let mut old_ver = TrailConfigV1::DEFAULT.encode();
+        old_ver[4..6].copy_from_slice(&2_u16.to_le_bytes());
+        let crc = crc32_ieee(&old_ver[..TrailConfigV1::BYTES - 4]);
+        old_ver[TrailConfigV1::BYTES - 4..].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(
-            TrailConfigV1::decode_eeprom(&v2_bad),
-            Err(TrailConfigError::InvalidFlags(0x80))
+            TrailConfigV1::decode(&old_ver),
+            Err(TrailConfigError::UnsupportedVersion(2))
         );
     }
 
     #[test]
     fn wheel_radius_m_defaults_to_auto_and_validates_zero_or_in_range_overrides() {
-        assert_eq!(TrailConfigV1::BYTES, 160);
+        assert_eq!(TrailConfigV1::VERSION, 3);
+        assert_eq!(TrailConfigV1::BYTES, 184);
         assert_eq!(
             TrailConfigV1::DEFAULT.wheel_radius_m.to_bits(),
             0.0_f32.to_bits()
@@ -1317,39 +1387,77 @@ mod tests {
     }
 
     #[test]
-    fn decode_eeprom_upgrades_valid_v2_image_preserving_fields() {
-        let original = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
-            shadow_eval: true,
-            gains_enable: true,
-            mass_kg: 80.3,
-            load_gain_deg_per_m_s2: 0.85,
-            theta_load_max_deg: 3.5,
-            ..TrailConfigV1::DEFAULT
-        };
-        let v3_encoded = original.encode();
-        let mut eeprom_buf = [0xFF_u8; TrailConfigV1::BYTES];
-        eeprom_buf[..144].copy_from_slice(&v3_encoded[..144]);
-        eeprom_buf[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
-        let v2_crc = crc32_ieee(&eeprom_buf[..144]);
-        eeprom_buf[144..148].copy_from_slice(&v2_crc.to_le_bytes());
+    fn shaping_fields_validate_exact_bounds() {
+        let valid_cases = [
+            TrailConfigV1 {
+                load_gain_down_deg_per_m_s2: 10.0,
+                load_bump_gain_deg_per_m_s2: 6.0,
+                theta_load_max_down_deg: 15.0,
+                theta_load_reversal_boost: 4.0,
+                load_speed_boost: -0.5,
+                load_steep_ramp: 1.0,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                load_speed_boost: 1.0,
+                ..TrailConfigV1::DEFAULT
+            },
+        ];
+        for cfg in valid_cases {
+            assert!(cfg.validate().is_ok());
+            assert_eq!(TrailConfigV1::decode(&cfg.encode()), Ok(cfg));
+        }
 
-        let upgraded = TrailConfigV1::decode_eeprom(&eeprom_buf).expect("upgrade v2 EEPROM");
-        assert_eq!(upgraded, original);
-        assert!(!upgraded.aided_ahrs_enable);
-        assert!(!upgraded.slip_tc_enable);
-        assert!((upgraded.aided_ahrs_strength - 1.0).abs() < 1e-6);
-        assert!((upgraded.slip_tc_threshold_m_s2 - 0.9).abs() < 1e-6);
-        assert!((upgraded.slip_tc_derate_max - 0.5).abs() < 1e-6);
-
-        // Wire decode remains strict on v3.
-        assert_eq!(
-            TrailConfigV1::decode(&eeprom_buf),
-            Err(TrailConfigError::CrcMismatch {
-                expected: crc32_ieee(&eeprom_buf[..156]),
-                actual: 0xFFFF_FFFF,
-            })
-        );
+        let invalid_cases = [
+            (
+                TrailConfigV1 {
+                    load_gain_down_deg_per_m_s2: -0.1,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::LoadGainDownDegPerMS2,
+            ),
+            (
+                TrailConfigV1 {
+                    load_bump_gain_deg_per_m_s2: 6.1,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::LoadBumpGainDegPerMS2,
+            ),
+            (
+                TrailConfigV1 {
+                    theta_load_max_down_deg: 15.1,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::ThetaLoadMaxDownDeg,
+            ),
+            (
+                TrailConfigV1 {
+                    theta_load_reversal_boost: 0.99,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::ThetaLoadReversalBoost,
+            ),
+            (
+                TrailConfigV1 {
+                    load_speed_boost: -0.51,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::LoadSpeedBoost,
+            ),
+            (
+                TrailConfigV1 {
+                    load_steep_ramp: 1.01,
+                    ..TrailConfigV1::DEFAULT
+                },
+                TrailConfigField::LoadSteepRamp,
+            ),
+        ];
+        for (cfg, field) in invalid_cases {
+            assert_eq!(
+                cfg.validate(),
+                Err(TrailConfigError::OutOfRangeParameter(field))
+            );
+        }
     }
 
     #[test]
@@ -1385,13 +1493,13 @@ mod tests {
         ));
 
         let invalid_nan = TrailConfigV1 {
-            load_gain_deg_per_m_s2: f32::NAN,
+            load_gain_up_deg_per_m_s2: f32::NAN,
             ..TrailConfigV1::DEFAULT
         };
         assert_eq!(
             invalid_nan.validate(),
             Err(TrailConfigError::OutOfRangeParameter(
-                TrailConfigField::LoadGainDegPerMS2
+                TrailConfigField::LoadGainUpDegPerMS2
             ))
         );
 

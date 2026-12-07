@@ -1020,6 +1020,7 @@ mod tests {
             r_raw_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v_m_s)),
             gyro_axle: AngularVelocity::ZERO,
             a_meas_board: Acceleration::ZERO,
+            a_free_raw: Acceleration::from_meters_per_second_squared(r_slow + r_transient),
             a_free_board: Acceleration::from_meters_per_second_squared(r_slow + r_transient),
             a_load: Acceleration::from_meters_per_second_squared(r_slow + r_transient),
             r_slow: Acceleration::from_meters_per_second_squared(r_slow),

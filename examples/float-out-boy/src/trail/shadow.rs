@@ -158,19 +158,19 @@ impl ShadowEvalState {
         self.anchor_from_active(input.active_loop_state, input.config.mode);
 
         let theta_load_shadow_deg = match input.config.mode {
-            TrailMode::ObserverOnly => {
-                self.setpoint
-                    .step(
-                        input.config,
-                        SetpointInput {
-                            dt: input.elapsed,
-                            active_permitted: true,
-                            protection_active: input.protection_active,
-                            observer: *input.observer,
-                        },
-                    )
-                    .theta_load_deg
-            }
+            TrailMode::ObserverOnly => self
+                .setpoint
+                .step(
+                    input.config,
+                    SetpointInput {
+                        dt: input.elapsed,
+                        active_permitted: true,
+                        protection_active: input.protection_active,
+                        observer: *input.observer,
+                    },
+                )
+                .theta_load
+                .as_degrees(),
             TrailMode::TrailFeel | TrailMode::Disabled => {
                 self.setpoint.reset();
                 0.0
@@ -406,9 +406,9 @@ mod tests {
         let cfg = TrailConfigV1 {
             mode: TrailMode::ObserverOnly,
             shadow_eval: true,
-            load_gain_deg_per_m_s2: 1.5,
+            load_gain_up_deg_per_m_s2: 1.5,
             load_velocity_damping_deg_per_m_s: 0.0,
-            theta_load_max_deg: 4.0,
+            theta_load_max_up_deg: 4.0,
             load_deadband_m_s2: 0.05,
             theta_load_rate_deg_per_s: 20.0,
             theta_load_release_rate_deg_per_s: 20.0,
@@ -493,9 +493,9 @@ mod tests {
         let cfg = TrailConfigV1 {
             mode: TrailMode::ObserverOnly,
             shadow_eval: true,
-            load_gain_deg_per_m_s2: 2.0,
+            load_gain_up_deg_per_m_s2: 2.0,
             load_velocity_damping_deg_per_m_s: 0.0,
-            theta_load_max_deg: 3.0,
+            theta_load_max_up_deg: 3.0,
             load_deadband_m_s2: 0.0,
             theta_load_rate_deg_per_s: 60.0,
             theta_load_release_rate_deg_per_s: 60.0,

@@ -83,6 +83,7 @@ impl FloatOutBoyPackageState {
             imu_latched,
             ahrs: self.trail_shadow_ahrs_output,
             online_id: self.trail_online_id_output,
+            contact_valid: self.trail_contact_output.valid,
         };
         let tick = TrailControlTickSnapshot {
             config: &self.trail_config,
@@ -139,6 +140,29 @@ impl FloatOutBoyPackageState {
         )
     }
 
+    pub(in crate::package) fn take_trail_contact_telemetry_snapshot(
+        &mut self,
+        now: TimestampTicks,
+    ) -> float_out_boy_protocol::trail_contact::TrailContactTelemetryV1 {
+        let device_time_us = self.record_trail_clock_tick(now);
+        self.trail_contact_telemetry.take_snapshot(device_time_us)
+    }
+
+    pub(in crate::package::state) fn set_trail_active_config(&mut self, config: TrailConfigV1) {
+        if !self.trail_active_config.wire_eq(&config) {
+            self.trail_active_config = config;
+            self.trail_active_config_crc32 = None;
+        }
+    }
+
+    pub(in crate::package::state) fn cached_trail_active_config_crc32(
+        &mut self,
+    ) -> crate::trail::ConfigCrc32 {
+        *self
+            .trail_active_config_crc32
+            .get_or_insert_with(|| self.trail_active_config.crc32())
+    }
+
     pub(in crate::package) fn apply_persisted_trail_config_if_current(
         &mut self,
         loaded: &PersistedValue<TrailConfigV1>,
@@ -155,7 +179,7 @@ impl FloatOutBoyPackageState {
         }
         let config = *loaded.value();
         self.trail_config = config;
-        self.trail_active_config = config;
+        self.set_trail_active_config(config);
         self.trail_config_persistence.supersede(config);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         true
@@ -190,7 +214,7 @@ impl FloatOutBoyPackageState {
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
         {
-            self.trail_active_config = next;
+            self.set_trail_active_config(next);
             self.trail_online_id_output = self.trail_online_id.persisted_output(&next);
             if !self.trail_online_id_output.rls_valid {
                 self.trail_telemetry.clear_online_id_validity();
@@ -343,7 +367,7 @@ mod tests {
             mode: TrailMode::TrailFeel,
             shadow_eval: true,
             calibration_id: 303,
-            load_gain_deg_per_m_s2: 1.4,
+            load_gain_up_deg_per_m_s2: 1.4,
             ..TrailConfigV1::DEFAULT
         };
         let encoded_updated = updated.encode();
@@ -642,8 +666,8 @@ mod tests {
                 mode,
                 shadow_eval,
                 torque_constant_nm_per_a: 0.4,
-                load_gain_deg_per_m_s2: 1.5,
-                theta_load_max_deg: 4.0,
+                load_gain_up_deg_per_m_s2: 1.5,
+                theta_load_max_up_deg: 4.0,
                 ..TrailConfigV1::DEFAULT
             };
             let mut ticks = 20_000_u32;

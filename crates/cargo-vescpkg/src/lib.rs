@@ -169,8 +169,32 @@ impl From<CliTrailMode> for float_out_boy_protocol::trail::TrailMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliTrailPreset {
+    Balanced,
+    Snowboard,
+    Skateboard,
+    Longboard,
+    Trail,
+}
+
+impl From<CliTrailPreset> for float_out_boy_protocol::trail_presets::TrailRidePreset {
+    fn from(preset: CliTrailPreset) -> Self {
+        match preset {
+            CliTrailPreset::Balanced => Self::Balanced,
+            CliTrailPreset::Snowboard => Self::Snowboard,
+            CliTrailPreset::Skateboard => Self::Skateboard,
+            CliTrailPreset::Longboard => Self::Longboard,
+            CliTrailPreset::Trail => Self::Trail,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Args)]
 struct FobTrailConfigArgs {
+    /// Apply a board-sport ride preset before individual flag overrides.
+    #[arg(long, value_enum)]
+    preset: Option<CliTrailPreset>,
     #[arg(long, value_enum)]
     mode: Option<CliTrailMode>,
     #[arg(long)]
@@ -215,18 +239,30 @@ struct FobTrailConfigArgs {
     aero_drag: Option<f32>,
     #[arg(long)]
     tau_s: Option<f32>,
+    #[arg(long, alias = "load-gain", alias = "k-a")]
+    load_gain_up: Option<f32>,
     #[arg(long)]
-    k_a: Option<f32>,
+    load_gain_down: Option<f32>,
+    #[arg(long)]
+    load_bump_gain: Option<f32>,
     #[arg(long)]
     k_v: Option<f32>,
     #[arg(long)]
     deadband: Option<f32>,
+    #[arg(long, alias = "theta-load-max", alias = "theta-max-deg")]
+    theta_load_max_up: Option<f32>,
     #[arg(long)]
-    theta_max_deg: Option<f32>,
+    theta_load_max_down: Option<f32>,
     #[arg(long)]
     rate_deg_s: Option<f32>,
     #[arg(long)]
     release_rate_deg_s: Option<f32>,
+    #[arg(long)]
+    theta_load_reversal_boost: Option<f32>,
+    #[arg(long, allow_hyphen_values = true)]
+    load_speed_boost: Option<f32>,
+    #[arg(long)]
+    load_steep_ramp: Option<f32>,
     #[arg(long)]
     min_speed_m_s: Option<f32>,
     /// Seed `wheel_radius_m` and `torque_constant` physics prior from motor/wheel geometry.
@@ -254,6 +290,7 @@ impl FobTrailConfigArgs {
     const fn has_mutations(&self) -> bool {
         self.reset_defaults
             || self.seed_ka_prior
+            || self.preset.is_some()
             || self.mode.is_some()
             || self.shadow_eval.is_some()
             || self.gains_enable.is_some()
@@ -276,12 +313,18 @@ impl FobTrailConfigArgs {
             || self.a_rr.is_some()
             || self.aero_drag.is_some()
             || self.tau_s.is_some()
-            || self.k_a.is_some()
+            || self.load_gain_up.is_some()
+            || self.load_gain_down.is_some()
+            || self.load_bump_gain.is_some()
             || self.k_v.is_some()
             || self.deadband.is_some()
-            || self.theta_max_deg.is_some()
+            || self.theta_load_max_up.is_some()
+            || self.theta_load_max_down.is_some()
             || self.rate_deg_s.is_some()
             || self.release_rate_deg_s.is_some()
+            || self.theta_load_reversal_boost.is_some()
+            || self.load_speed_boost.is_some()
+            || self.load_steep_ramp.is_some()
             || self.min_speed_m_s.is_some()
     }
 }
@@ -829,6 +872,10 @@ fn apply_trail_config_patch(
     } else {
         current
     };
+    if let Some(preset) = args.preset {
+        let preset: float_out_boy_protocol::trail_presets::TrailRidePreset = preset.into();
+        next = preset.apply_to(next);
+    }
     if let Some(mode) = args.mode {
         next.mode = mode.into();
     }
@@ -895,8 +942,14 @@ fn apply_trail_config_patch(
     if let Some(v) = args.tau_s {
         next.observer_tau_s = v;
     }
-    if let Some(v) = args.k_a {
-        next.load_gain_deg_per_m_s2 = v;
+    if let Some(v) = args.load_gain_up {
+        next.load_gain_up_deg_per_m_s2 = v;
+    }
+    if let Some(v) = args.load_gain_down {
+        next.load_gain_down_deg_per_m_s2 = v;
+    }
+    if let Some(v) = args.load_bump_gain {
+        next.load_bump_gain_deg_per_m_s2 = v;
     }
     if let Some(v) = args.k_v {
         next.load_velocity_damping_deg_per_m_s = v;
@@ -904,14 +957,26 @@ fn apply_trail_config_patch(
     if let Some(v) = args.deadband {
         next.load_deadband_m_s2 = v;
     }
-    if let Some(v) = args.theta_max_deg {
-        next.theta_load_max_deg = v;
+    if let Some(v) = args.theta_load_max_up {
+        next.theta_load_max_up_deg = v;
+    }
+    if let Some(v) = args.theta_load_max_down {
+        next.theta_load_max_down_deg = v;
     }
     if let Some(v) = args.rate_deg_s {
         next.theta_load_rate_deg_per_s = v;
     }
     if let Some(v) = args.release_rate_deg_s {
         next.theta_load_release_rate_deg_per_s = v;
+    }
+    if let Some(v) = args.theta_load_reversal_boost {
+        next.theta_load_reversal_boost = v;
+    }
+    if let Some(v) = args.load_speed_boost {
+        next.load_speed_boost = v;
+    }
+    if let Some(v) = args.load_steep_ramp {
+        next.load_steep_ramp = v;
     }
     if let Some(v) = args.min_speed_m_s {
         next.min_speed_m_s = v;
@@ -960,6 +1025,10 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         }
         _ => 0.0,
     };
+    let preset_name = float_out_boy_protocol::trail_presets::TrailRidePreset::detect(cfg).map_or(
+        "custom",
+        float_out_boy_protocol::trail_presets::TrailRidePreset::name,
+    );
     let wheel_radius_display = cfg.wheel_radius_override().map_or_else(
         || "auto".to_owned(),
         |radius| format!("{}", radius.as_meters()),
@@ -968,7 +1037,7 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         .torque_constant_override()
         .map_or_else(|| "auto".to_owned(), |kt| format!("{}", kt.as_nm_per_a()));
     format!(
-        "mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} auto_calibrate_ka={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} k_a={} k_v={} deadband={} theta_max_deg={} rate_deg_s={} release_rate_deg_s={} min_speed_m_s={}",
+        "preset={preset_name} mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} auto_calibrate_ka={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} load_gain_up={} load_gain_down={} load_bump_gain={} k_v={} deadband={} theta_load_max_up_deg={} theta_load_max_down_deg={} rate_deg_s={} release_rate_deg_s={} theta_load_reversal_boost={} load_speed_boost={} load_steep_ramp={} min_speed_m_s={}",
         cfg.mode,
         cfg.shadow_eval,
         cfg.gains_enable,
@@ -992,12 +1061,18 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         cfg.rolling_resistance_accel_m_s2,
         cfg.aero_drag_coeff_n_per_mps2,
         cfg.observer_tau_s,
-        cfg.load_gain_deg_per_m_s2,
+        cfg.load_gain_up_deg_per_m_s2,
+        cfg.load_gain_down_deg_per_m_s2,
+        cfg.load_bump_gain_deg_per_m_s2,
         cfg.load_velocity_damping_deg_per_m_s,
         cfg.load_deadband_m_s2,
-        cfg.theta_load_max_deg,
+        cfg.theta_load_max_up_deg,
+        cfg.theta_load_max_down_deg,
         cfg.theta_load_rate_deg_per_s,
         cfg.theta_load_release_rate_deg_per_s,
+        cfg.theta_load_reversal_boost,
+        cfg.load_speed_boost,
+        cfg.load_steep_ramp,
         cfg.min_speed_m_s,
     )
 }
@@ -1081,7 +1156,7 @@ fn write_fob_trail_log_csv(
         info.mode,
         info.shadow_eval,
         info.calibration_id,
-        info.config_crc32,
+        info.config_crc32.as_u32(),
         info.wheel_radius_m,
         info.mass_kg,
         info.torque_constant_nm_per_a,
@@ -1245,7 +1320,7 @@ fn write_fob_trail_dump_csv(
         info.mode,
         info.shadow_eval,
         info.calibration_id,
-        info.config_crc32,
+        info.config_crc32.as_u32(),
         info.wheel_radius_m,
         info.mass_kg,
         info.torque_constant_nm_per_a,
@@ -2480,7 +2555,7 @@ mod tests {
         );
         assert!(patched.shadow_eval);
         assert_eq!(patched.calibration_id, 12);
-        assert_eq!(patched.load_gain_deg_per_m_s2, 1.25);
+        assert_eq!(patched.load_gain_up_deg_per_m_s2, 1.25);
         assert_eq!(patched.rolling_resistance_accel_m_s2, 0.2);
 
         let Command::FobTrailConfig(bad_args) =
@@ -2943,6 +3018,87 @@ mod tests {
         assert!((patched.hv_margin_v - 3.5).abs() < 1e-6);
         assert!((patched.ff_load_gain - 0.15).abs() < 1e-6);
         assert!((patched.ff_hit_gain - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fob_trail_config_preset_applies_before_overrides_and_prints_preset_name() {
+        let Command::FobTrailConfig(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--preset",
+            "trail",
+            "--mass-kg",
+            "98.0",
+            "--load-gain-up",
+            "2.1",
+            "--load-gain-down",
+            "0.6",
+            "--load-bump-gain",
+            "0.9",
+            "--theta-load-max-up",
+            "8.0",
+            "--theta-load-max-down",
+            "4.0",
+            "--theta-load-reversal-boost",
+            "2.2",
+            "--load-speed-boost",
+            "-0.2",
+            "--load-steep-ramp",
+            "0.45",
+        ])
+        .expect("fob-trail-config preset args parse") else {
+            panic!("expected FobTrailConfig command");
+        };
+        assert!(args.has_mutations());
+
+        let base = float_out_boy_protocol::trail::TrailConfigV1 {
+            wheel_radius_m: 0.145,
+            calibration_id: 77,
+            ..float_out_boy_protocol::trail::TrailConfigV1::DEFAULT
+        };
+        let patched = super::apply_trail_config_patch(base, &args).expect("valid preset patch");
+        assert!((patched.wheel_radius_m - 0.145).abs() < 1e-6);
+        assert_eq!(patched.calibration_id, 77);
+        assert!((patched.mass_kg - 98.0).abs() < 1e-6);
+        assert!(patched.slip_tc_enable);
+        assert!((patched.load_gain_up_deg_per_m_s2 - 2.1).abs() < 1e-6);
+        assert!((patched.load_gain_down_deg_per_m_s2 - 0.6).abs() < 1e-6);
+        assert!((patched.load_bump_gain_deg_per_m_s2 - 0.9).abs() < 1e-6);
+        assert!((patched.theta_load_max_up_deg - 8.0).abs() < 1e-6);
+        assert!((patched.theta_load_max_down_deg - 4.0).abs() < 1e-6);
+        assert!((patched.theta_load_reversal_boost - 2.2).abs() < 1e-6);
+        assert!((patched.load_speed_boost - (-0.2)).abs() < 1e-6);
+        assert!((patched.load_steep_ramp - 0.45).abs() < 1e-6);
+        let custom_summary = super::format_trail_config_summary(&patched);
+        assert!(custom_summary.contains("preset=custom "));
+        assert!(custom_summary.contains("load_bump_gain=0.9"));
+
+        let Command::FobTrailConfig(pure_preset_args) =
+            parse_args(["cargo-vescpkg", "fob-trail-config", "--preset", "snowboard"])
+                .expect("pure preset parses")
+        else {
+            panic!("expected FobTrailConfig command");
+        };
+        let snowboard = super::apply_trail_config_patch(base, &pure_preset_args)
+            .expect("pure preset applies cleanly");
+        let snowboard_summary = super::format_trail_config_summary(&snowboard);
+        assert!(snowboard_summary.contains("preset=snowboard "));
+
+        // Verify --load-gain and --theta-load-max aliases work as documented.
+        let Command::FobTrailConfig(alias_args) = parse_args([
+            "cargo-vescpkg",
+            "fob-trail-config",
+            "--load-gain",
+            "1.3",
+            "--theta-load-max",
+            "5.5",
+        ])
+        .expect("alias flags parse") else {
+            panic!("expected FobTrailConfig command");
+        };
+        let aliased = super::apply_trail_config_patch(base, &alias_args).expect("alias patch");
+        assert!((aliased.load_gain_up_deg_per_m_s2 - 1.3).abs() < 1e-6);
+        assert!((aliased.theta_load_max_up_deg - 5.5).abs() < 1e-6);
     }
 
     #[test]

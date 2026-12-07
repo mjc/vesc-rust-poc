@@ -1,0 +1,1028 @@
+//! Host replay CLI (`cargo xtask fob-contact-replay`) for 54 B Profile 2 CCM dumps and lossless fixtures.
+
+use std::fs;
+use std::path::Path;
+
+use float_out_boy_protocol::trail::WheelRadius;
+use float_out_boy_protocol::trail_contact::{
+    TRAIL_CONTACT_HEADER_BYTES, TRAIL_CONTACT_SAMPLE_BYTES, TrailContactHeaderV1,
+    TrailContactSampleFlags, TrailContactSampleV1, TrailContactTelemetryV1,
+};
+use serde::{Deserialize, Serialize};
+use vescpkg_rs::prelude::{
+    Acceleration, AccelerationG, BodyAccelG, BodyGyroRadS, Current, DirectionalMotorCurrent,
+    ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuOrientation,
+    ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, PropulsionGain,
+    Speed, VehicleSpeed, VescSeconds, accel_norm_and_fz_world,
+};
+
+use crate::trail::contact::{
+    ContactInput, ContactOutput, TrailContactObserver, TrailContactTelemetryAccumulator,
+};
+use crate::trail::landing::LandingSample;
+use crate::trail::math::{
+    BodyLeverArmM, ImuOrientationSource, KinematicsAidedOrientation, LatchedLandingInterval,
+};
+
+const DEFAULT_WHEEL_RADIUS_M: f32 = 0.133;
+const LOSSLESS_BIN_MAGIC: &[u8; 8] = b"FOBCR01\0";
+const LOSSLESS_BIN_HEADER_LEN: usize = 28;
+const LOSSLESS_BIN_TICK_LEN: usize = 104;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayFormat {
+    Auto,
+    Ccm,
+    Json,
+    Bin,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplayOptions {
+    pub input_path: String,
+    pub format: ReplayFormat,
+    pub header_path: Option<String>,
+    pub wheel_radius_override_m: Option<f32>,
+    pub rho_body_override_m: Option<[f32; 3]>,
+    pub json_output: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReplayJsonLatched {
+    pub accel_norm_min_g: f32,
+    pub f_z_world_max_mps2: f32,
+    pub leading_low_g_s: f32,
+    pub had_non_low_g: bool,
+    pub trailing_low_g_s: f32,
+    pub max_contiguous_low_g_s: f32,
+    pub post_leading_f_z_max_mps2: Option<f32>,
+    pub post_self_arm_f_z_max_mps2: Option<f32>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReplayJsonTick {
+    #[serde(default)]
+    pub ts_us: u32,
+    #[serde(default)]
+    pub seq: u16,
+    pub dt_s: f32,
+    pub eligible: bool,
+    #[serde(default = "default_true")]
+    pub imu_valid: bool,
+    pub observer_valid: bool,
+    pub wheelslip_stock: bool,
+    pub is_aided: bool,
+    pub ka_converged: bool,
+    #[serde(default)]
+    pub any_ahrs_timed_out: bool,
+    pub quat_wxyz: Option<[f32; 4]>,
+    pub accel_g: [f32; 3],
+    pub gyro_rad_s: [f32; 3],
+    pub v_vesc_m_s: f32,
+    pub i_q_meas_a: f32,
+    pub a_free_raw_m_s2: f32,
+    pub propulsion_gain_m_s2_per_a: Option<f32>,
+    pub r_slow_m_s2: f32,
+    pub held_dir: f32,
+    pub latched: Option<ReplayJsonLatched>,
+    pub landing_fallback: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReplayJsonFixture {
+    pub wheel_radius_m: f32,
+    #[serde(default)]
+    pub rho_body_m: [f32; 3],
+    pub ticks: Vec<ReplayJsonTick>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplayTickReport {
+    pub index: usize,
+    pub ts_us: u32,
+    pub seq: u16,
+    pub valid: bool,
+    pub regime: String,
+    pub flags_bits: u16,
+    pub normal_load_g: f32,
+    pub vertical_support: f32,
+    pub low_g_unloading: f32,
+    pub traction_coupling: f32,
+    pub runaway_spin_score: f32,
+    pub obstacle_contact: f32,
+    pub obstacle_memory: f32,
+    pub slip_fast_mps2: f32,
+    pub slip_med_mps2: f32,
+    pub admittance_excess_mps2: f32,
+    pub apparent_mass_ratio: Option<f32>,
+    pub kinematics_aid_trust: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplayReport {
+    pub sample_count: usize,
+    pub wheel_radius_m: f32,
+    pub rho_body_m: [f32; 3],
+    pub final_regime: String,
+    pub airborne_episodes: u16,
+    pub unloaded_spin_episodes: u16,
+    pub obstacle_episodes_total: u16,
+    pub obstacle_episodes_ge_80ms: u16,
+    pub ticks: Vec<ReplayTickReport>,
+}
+
+pub fn run_fob_contact_replay(args: &[String]) -> Result<(), String> {
+    let opts = parse_args(args)?;
+    let bytes = fs::read(&opts.input_path)
+        .map_err(|err| format!("failed to read `{}`: {err}", opts.input_path))?;
+    let header_override = match &opts.header_path {
+        Some(path) => {
+            let hdr_bytes =
+                fs::read(path).map_err(|err| format!("failed to read `{path}`: {err}"))?;
+            Some(
+                TrailContactHeaderV1::decode_response(&hdr_bytes)
+                    .map_err(|err| format!("failed to decode header `{path}`: {err:?}"))?,
+            )
+        }
+        None => None,
+    };
+
+    let (mut fixture_radius, mut fixture_rho, ticks) = decode_replay_input(
+        &bytes,
+        opts.format,
+        Path::new(&opts.input_path),
+        header_override,
+    )?;
+    if let Some(radius) = opts.wheel_radius_override_m {
+        fixture_radius = radius;
+    }
+    if let Some(rho) = opts.rho_body_override_m {
+        fixture_rho = rho;
+    }
+
+    let report = replay_ticks(&ticks, fixture_radius, fixture_rho)?;
+    if opts.json_output {
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|err| format!("failed to encode replay JSON: {err}"))?;
+        println!("{json}");
+    } else {
+        println!(
+            "replayed {} ticks (wheel_radius_m={:.4}, rho_body_m={:?}) -> final={}, air={}, spin={}, obstacle={} (ge_80ms={})",
+            report.sample_count,
+            report.wheel_radius_m,
+            report.rho_body_m,
+            report.final_regime,
+            report.airborne_episodes,
+            report.unloaded_spin_episodes,
+            report.obstacle_episodes_total,
+            report.obstacle_episodes_ge_80ms,
+        );
+    }
+    Ok(())
+}
+
+fn parse_args(args: &[String]) -> Result<ReplayOptions, String> {
+    let mut input_path: Option<String> = None;
+    let mut format = ReplayFormat::Auto;
+    let mut header_path = None;
+    let mut wheel_radius_override_m = None;
+    let mut rho_body_override_m = None;
+    let mut json_output = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                i += 1;
+                let val = args.get(i).ok_or("--format requires auto|ccm|json|bin")?;
+                format = match val.as_str() {
+                    "auto" => ReplayFormat::Auto,
+                    "ccm" => ReplayFormat::Ccm,
+                    "json" => ReplayFormat::Json,
+                    "bin" => ReplayFormat::Bin,
+                    other => return Err(format!("unknown --format `{other}`")),
+                };
+            }
+            "--header" => {
+                i += 1;
+                header_path = Some(args.get(i).ok_or("--header requires path")?.clone());
+            }
+            "--wheel-radius-m" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or("--wheel-radius-m requires float")?
+                    .parse::<f32>()
+                    .map_err(|err| format!("invalid --wheel-radius-m: {err}"))?;
+                wheel_radius_override_m = Some(val);
+            }
+            "--rho-body" => {
+                i += 1;
+                let val = args.get(i).ok_or("--rho-body requires x,y,z")?;
+                let parts: Vec<&str> = val.split(',').collect();
+                if parts.len() != 3 {
+                    return Err("--rho-body expects three comma-separated floats".to_owned());
+                }
+                let x = parts[0]
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|err| format!("invalid rho_x: {err}"))?;
+                let y = parts[1]
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|err| format!("invalid rho_y: {err}"))?;
+                let z = parts[2]
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|err| format!("invalid rho_z: {err}"))?;
+                rho_body_override_m = Some([x, y, z]);
+            }
+            "--json" => json_output = true,
+            arg if arg.starts_with("--") => {
+                return Err(format!("unknown flag `{arg}`"));
+            }
+            path_arg => {
+                if input_path.is_some() {
+                    return Err(format!("unexpected extra positional arg `{path_arg}`"));
+                }
+                input_path = Some(path_arg.to_owned());
+            }
+        }
+        i += 1;
+    }
+
+    let input_path = input_path.ok_or(
+        "usage: cargo xtask fob-contact-replay <INPUT> [--format auto|ccm|json|bin] [--header HDR] [--wheel-radius-m R] [--rho-body X,Y,Z] [--json]",
+    )?;
+    Ok(ReplayOptions {
+        input_path,
+        format,
+        header_path,
+        wheel_radius_override_m,
+        rho_body_override_m,
+        json_output,
+    })
+}
+
+pub fn decode_replay_input(
+    bytes: &[u8],
+    format: ReplayFormat,
+    path: &Path,
+    header_override: Option<TrailContactHeaderV1>,
+) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+    let resolved = match format {
+        ReplayFormat::Auto => {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                ReplayFormat::Json
+            } else if bytes.starts_with(LOSSLESS_BIN_MAGIC) {
+                ReplayFormat::Bin
+            } else {
+                ReplayFormat::Ccm
+            }
+        }
+        other => other,
+    };
+
+    match resolved {
+        ReplayFormat::Json => {
+            let parsed: ReplayJsonFixture = serde_json::from_slice(bytes)
+                .map_err(|err| format!("failed to parse JSON replay fixture: {err}"))?;
+            Ok((parsed.wheel_radius_m, parsed.rho_body_m, parsed.ticks))
+        }
+        ReplayFormat::Bin => decode_lossless_bin(bytes),
+        ReplayFormat::Ccm => decode_ccm_bytes(bytes, header_override),
+        ReplayFormat::Auto => unreachable!(),
+    }
+}
+
+fn decode_ccm_bytes(
+    bytes: &[u8],
+    header_override: Option<TrailContactHeaderV1>,
+) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+    let (header, sample_bytes) = if let Some(hdr) = header_override {
+        (Some(hdr), bytes)
+    } else if bytes.len() >= TRAIL_CONTACT_HEADER_BYTES
+        && TrailContactHeaderV1::decode_response(&bytes[..TRAIL_CONTACT_HEADER_BYTES]).is_ok()
+    {
+        let hdr = TrailContactHeaderV1::decode_response(&bytes[..TRAIL_CONTACT_HEADER_BYTES])
+            .map_err(|err| format!("invalid TrailContactHeaderV1: {err:?}"))?;
+        (Some(hdr), &bytes[TRAIL_CONTACT_HEADER_BYTES..])
+    } else {
+        (None, bytes)
+    };
+
+    if sample_bytes.is_empty()
+        || !sample_bytes
+            .len()
+            .is_multiple_of(TRAIL_CONTACT_SAMPLE_BYTES)
+    {
+        return Err(format!(
+            "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
+            sample_bytes.len()
+        ));
+    }
+
+    let wheel_radius_m = header.map_or(DEFAULT_WHEEL_RADIUS_M, |h| h.wheel_radius_m);
+    let rho_body_m = header.map_or([0.0; 3], |h| h.rho_body_m);
+
+    let mut ticks = Vec::with_capacity(sample_bytes.len() / TRAIL_CONTACT_SAMPLE_BYTES);
+    for chunk in sample_bytes.chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES) {
+        let sample = TrailContactSampleV1::decode(chunk)
+            .map_err(|err| format!("failed to decode 54 B TrailContactSampleV1: {err:?}"))?;
+        ticks.push(sample_v1_to_replay_tick(sample));
+    }
+    Ok((wheel_radius_m, rho_body_m, ticks))
+}
+
+fn sample_v1_to_replay_tick(sample: TrailContactSampleV1) -> ReplayJsonTick {
+    let dt_s = sample.dt_s().unwrap_or(0.0);
+    let latched = sample.latched.map(|l| ReplayJsonLatched {
+        accel_norm_min_g: l.accel_norm_min_g.unwrap_or(f32::NAN),
+        f_z_world_max_mps2: l.f_z_world_max_mps2.unwrap_or(f32::NEG_INFINITY),
+        leading_low_g_s: f32::from(l.leading_low_g_us.unwrap_or(0)) * 1.0e-6,
+        had_non_low_g: l.had_non_low_g,
+        trailing_low_g_s: f32::from(l.trailing_low_g_us.unwrap_or(0)) * 1.0e-6,
+        max_contiguous_low_g_s: f32::from(l.max_contiguous_low_g_us.unwrap_or(0)) * 1.0e-6,
+        post_leading_f_z_max_mps2: l.post_leading_f_z_max_mps2,
+        post_self_arm_f_z_max_mps2: l.post_self_arm_f_z_max_mps2,
+    });
+    let landing_fallback = sample
+        .landing_fallback
+        .and_then(|fb| Some([fb.accel_norm_min_g?, fb.f_z_world_max_mps2?]));
+
+    ReplayJsonTick {
+        ts_us: sample.ts_us,
+        seq: sample.seq,
+        dt_s,
+        eligible: sample.flags.contains(TrailContactSampleFlags::ELIGIBLE),
+        imu_valid: sample.flags.contains(TrailContactSampleFlags::IMU_VALID),
+        observer_valid: sample
+            .flags
+            .contains(TrailContactSampleFlags::OBSERVER_VALID),
+        wheelslip_stock: sample.flags.contains(TrailContactSampleFlags::WHEELSLIP),
+        is_aided: sample.flags.contains(TrailContactSampleFlags::IS_AIDED),
+        ka_converged: sample.flags.contains(TrailContactSampleFlags::KA_CONVERGED),
+        any_ahrs_timed_out: sample
+            .flags
+            .contains(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT),
+        quat_wxyz: sample.quat_wxyz,
+        accel_g: sample.accel_g,
+        gyro_rad_s: sample.gyro_rad_s,
+        v_vesc_m_s: sample.v_vesc_m_s,
+        i_q_meas_a: sample.i_q_meas_a,
+        a_free_raw_m_s2: sample.a_free_raw_m_s2.unwrap_or(0.0),
+        propulsion_gain_m_s2_per_a: sample.propulsion_gain_m_s2_per_a,
+        r_slow_m_s2: sample.r_slow_m_s2.unwrap_or(0.0),
+        held_dir: sample.held_dir,
+        latched,
+        landing_fallback,
+    }
+}
+
+#[cfg(test)]
+pub fn encode_lossless_bin(fixture: &ReplayJsonFixture) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(LOSSLESS_BIN_HEADER_LEN + fixture.ticks.len() * LOSSLESS_BIN_TICK_LEN);
+    out.extend_from_slice(LOSSLESS_BIN_MAGIC);
+    let count = u32::try_from(fixture.ticks.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&fixture.wheel_radius_m.to_le_bytes());
+    for axis in fixture.rho_body_m {
+        out.extend_from_slice(&axis.to_le_bytes());
+    }
+    for tick in &fixture.ticks {
+        out.extend_from_slice(&tick.ts_us.to_le_bytes());
+        out.extend_from_slice(&tick.seq.to_le_bytes());
+        let mut flags = 0_u8;
+        if tick.eligible {
+            flags |= 1 << 0;
+        }
+        if tick.observer_valid {
+            flags |= 1 << 1;
+        }
+        if tick.wheelslip_stock {
+            flags |= 1 << 2;
+        }
+        if tick.is_aided {
+            flags |= 1 << 3;
+        }
+        if tick.ka_converged {
+            flags |= 1 << 4;
+        }
+        if tick.propulsion_gain_m_s2_per_a.is_some() {
+            flags |= 1 << 5;
+        }
+        if tick.latched.is_some() {
+            flags |= 1 << 6;
+        }
+        if tick.any_ahrs_timed_out {
+            flags |= 1 << 7;
+        }
+        out.push(flags);
+        let aux_flags = u8::from(tick.latched.as_ref().is_some_and(|l| l.had_non_low_g))
+            | (u8::from(!tick.imu_valid) << 1);
+        out.push(aux_flags);
+        out.extend_from_slice(&tick.dt_s.to_le_bytes());
+        for a in tick.accel_g {
+            out.extend_from_slice(&a.to_le_bytes());
+        }
+        for g in tick.gyro_rad_s {
+            out.extend_from_slice(&g.to_le_bytes());
+        }
+        let q = tick.quat_wxyz.unwrap_or([f32::NAN; 4]);
+        for c in q {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&tick.v_vesc_m_s.to_le_bytes());
+        out.extend_from_slice(&tick.i_q_meas_a.to_le_bytes());
+        out.extend_from_slice(&tick.a_free_raw_m_s2.to_le_bytes());
+        out.extend_from_slice(&tick.propulsion_gain_m_s2_per_a.unwrap_or(0.0).to_le_bytes());
+        out.extend_from_slice(&tick.r_slow_m_s2.to_le_bytes());
+        out.extend_from_slice(&tick.held_dir.to_le_bytes());
+        let latched = tick.latched.clone().unwrap_or(ReplayJsonLatched {
+            accel_norm_min_g: f32::NAN,
+            f_z_world_max_mps2: f32::NAN,
+            leading_low_g_s: 0.0,
+            had_non_low_g: false,
+            trailing_low_g_s: 0.0,
+            max_contiguous_low_g_s: 0.0,
+            post_leading_f_z_max_mps2: None,
+            post_self_arm_f_z_max_mps2: None,
+        });
+        out.extend_from_slice(&latched.accel_norm_min_g.to_le_bytes());
+        out.extend_from_slice(&latched.f_z_world_max_mps2.to_le_bytes());
+        out.extend_from_slice(&latched.leading_low_g_s.to_le_bytes());
+        out.extend_from_slice(&latched.trailing_low_g_s.to_le_bytes());
+        out.extend_from_slice(&latched.max_contiguous_low_g_s.to_le_bytes());
+        out.extend_from_slice(
+            &latched
+                .post_leading_f_z_max_mps2
+                .unwrap_or(f32::NEG_INFINITY)
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &latched
+                .post_self_arm_f_z_max_mps2
+                .unwrap_or(f32::NEG_INFINITY)
+                .to_le_bytes(),
+        );
+    }
+    out
+}
+
+pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+    if bytes.len() < LOSSLESS_BIN_HEADER_LEN || &bytes[..8] != LOSSLESS_BIN_MAGIC {
+        return Err("invalid lossless FOBCR01 binary magic or length".to_owned());
+    }
+    let read_f32 = |offset: usize| -> Result<f32, String> {
+        let slice = bytes
+            .get(offset..offset + 4)
+            .ok_or("truncated lossless binary record")?;
+        Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    };
+    let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let wheel_radius_m = read_f32(12)?;
+    let rho_body_m = [read_f32(16)?, read_f32(20)?, read_f32(24)?];
+    let payload = &bytes[LOSSLESS_BIN_HEADER_LEN..];
+    if payload.len() != count * LOSSLESS_BIN_TICK_LEN {
+        return Err(format!(
+            "lossless binary payload length {} != expected {}",
+            payload.len(),
+            count * LOSSLESS_BIN_TICK_LEN
+        ));
+    }
+    let mut ticks = Vec::with_capacity(count);
+    for idx in 0..count {
+        let base = LOSSLESS_BIN_HEADER_LEN + idx * LOSSLESS_BIN_TICK_LEN;
+        let ts_us = u32::from_le_bytes([
+            bytes[base],
+            bytes[base + 1],
+            bytes[base + 2],
+            bytes[base + 3],
+        ]);
+        let seq = u16::from_le_bytes([bytes[base + 4], bytes[base + 5]]);
+        let flags = bytes[base + 6];
+        let aux_flags = bytes[base + 7];
+        let had_non_low_g = (aux_flags & 1) != 0;
+        let imu_valid = (aux_flags & (1 << 1)) == 0;
+        let dt_s = read_f32(base + 8)?;
+        let accel_g = [
+            read_f32(base + 12)?,
+            read_f32(base + 16)?,
+            read_f32(base + 20)?,
+        ];
+        let gyro_rad_s = [
+            read_f32(base + 24)?,
+            read_f32(base + 28)?,
+            read_f32(base + 32)?,
+        ];
+        let q = [
+            read_f32(base + 36)?,
+            read_f32(base + 40)?,
+            read_f32(base + 44)?,
+            read_f32(base + 48)?,
+        ];
+        let quat_wxyz = q.iter().all(|c| c.is_finite()).then_some(q);
+        let v_vesc_m_s = read_f32(base + 52)?;
+        let i_q_meas_a = read_f32(base + 56)?;
+        let a_free_raw_m_s2 = read_f32(base + 60)?;
+        let ka_val = read_f32(base + 64)?;
+        let propulsion_gain_m_s2_per_a = ((flags & (1 << 5)) != 0).then_some(ka_val);
+        let r_slow_m_s2 = read_f32(base + 68)?;
+        let held_dir = read_f32(base + 72)?;
+        let latched = ((flags & (1 << 6)) != 0).then_some(ReplayJsonLatched {
+            accel_norm_min_g: read_f32(base + 76)?,
+            f_z_world_max_mps2: read_f32(base + 80)?,
+            leading_low_g_s: read_f32(base + 84)?,
+            had_non_low_g,
+            trailing_low_g_s: read_f32(base + 88)?,
+            max_contiguous_low_g_s: read_f32(base + 92)?,
+            post_leading_f_z_max_mps2: Some(read_f32(base + 96)?).filter(|v| v.is_finite()),
+            post_self_arm_f_z_max_mps2: Some(read_f32(base + 100)?).filter(|v| v.is_finite()),
+        });
+        ticks.push(ReplayJsonTick {
+            ts_us,
+            seq,
+            dt_s,
+            eligible: (flags & (1 << 0)) != 0,
+            imu_valid,
+            observer_valid: (flags & (1 << 1)) != 0,
+            wheelslip_stock: (flags & (1 << 2)) != 0,
+            is_aided: (flags & (1 << 3)) != 0,
+            ka_converged: (flags & (1 << 4)) != 0,
+            any_ahrs_timed_out: (flags & (1 << 7)) != 0,
+            quat_wxyz,
+            accel_g,
+            gyro_rad_s,
+            v_vesc_m_s,
+            i_q_meas_a,
+            a_free_raw_m_s2,
+            propulsion_gain_m_s2_per_a,
+            r_slow_m_s2,
+            held_dir,
+            latched,
+            landing_fallback: None,
+        });
+    }
+    Ok((wheel_radius_m, rho_body_m, ticks))
+}
+
+pub fn replay_ticks(
+    ticks: &[ReplayJsonTick],
+    wheel_radius_m: f32,
+    rho_body_m: [f32; 3],
+) -> Result<ReplayReport, String> {
+    let wheel_radius = WheelRadius::try_new(wheel_radius_m)
+        .ok_or_else(|| format!("invalid wheel_radius_m {wheel_radius_m}"))?;
+    let rho_body = BodyLeverArmM::new(rho_body_m);
+    let mut observer = TrailContactObserver::new();
+    let mut acc = TrailContactTelemetryAccumulator::new();
+    let mut reports = Vec::with_capacity(ticks.len());
+    let mut last_ts_us = 0_u64;
+    let mut was_eligible = false;
+    let mut final_output = ContactOutput::default();
+
+    for (index, tick) in ticks.iter().enumerate() {
+        last_ts_us = u64::from(tick.ts_us);
+        let dt = VescSeconds::from_seconds(tick.dt_s);
+        let out = if !tick.eligible {
+            observer.reset();
+            if was_eligible {
+                acc.note_reset();
+            }
+            was_eligible = false;
+            ContactOutput::default()
+        } else {
+            was_eligible = true;
+            let out = if let (true, Some(q)) = (tick.imu_valid, tick.quat_wxyz) {
+                let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+                    ImuQuaternionW::new(q[0]),
+                    ImuQuaternionX::new(q[1]),
+                    ImuQuaternionY::new(q[2]),
+                    ImuQuaternionZ::new(q[3]),
+                ));
+                let orientation = if tick.is_aided {
+                    ImuOrientationSource::Aided(KinematicsAidedOrientation::new(quat))
+                } else {
+                    ImuOrientationSource::Unaided(quat)
+                };
+                let imu_accel = ImuAcceleration::from_axes(
+                    ImuAccelerationX::new(AccelerationG::from_g(tick.accel_g[0])),
+                    ImuAccelerationY::new(AccelerationG::from_g(tick.accel_g[1])),
+                    ImuAccelerationZ::new(AccelerationG::from_g(tick.accel_g[2])),
+                );
+                let accel_body = BodyAccelG::from_imu(imu_accel);
+                let latched = tick.latched.as_ref().map(|l| LatchedLandingInterval {
+                    accel_norm_min: AccelerationG::from_g(l.accel_norm_min_g),
+                    f_z_world_max: Acceleration::from_meters_per_second_squared(
+                        l.f_z_world_max_mps2,
+                    ),
+                    leading_low_g_s: l.leading_low_g_s,
+                    had_non_low_g: l.had_non_low_g,
+                    trailing_low_g_s: l.trailing_low_g_s,
+                    max_contiguous_low_g_s: l.max_contiguous_low_g_s,
+                    post_leading_f_z_max: Acceleration::from_meters_per_second_squared(
+                        l.post_leading_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                    ),
+                    post_self_arm_f_z_max: Acceleration::from_meters_per_second_squared(
+                        l.post_self_arm_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                    ),
+                });
+                let landing_fallback = if latched.is_some() {
+                    None
+                } else if let Some([norm_g, fz]) = tick.landing_fallback {
+                    LandingSample::try_new(
+                        AccelerationG::from_g(norm_g),
+                        Acceleration::from_meters_per_second_squared(fz),
+                    )
+                } else {
+                    accel_norm_and_fz_world(accel_body, quat)
+                        .and_then(|(norm_g, fz)| LandingSample::try_new(norm_g, fz))
+                };
+
+                observer.step(&ContactInput {
+                    dt,
+                    eligible: true,
+                    observer_valid: tick.observer_valid,
+                    wheelslip_stock: tick.wheelslip_stock,
+                    orientation,
+                    accel: accel_body,
+                    gyro: BodyGyroRadS::new(tick.gyro_rad_s),
+                    rho_body,
+                    latched,
+                    landing_fallback,
+                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(tick.v_vesc_m_s)),
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(tick.i_q_meas_a)),
+                    a_free_raw: Acceleration::from_meters_per_second_squared(tick.a_free_raw_m_s2),
+                    propulsion_gain: tick
+                        .propulsion_gain_m_s2_per_a
+                        .and_then(PropulsionGain::try_new),
+                    ka_converged: tick.ka_converged,
+                    wheel_radius,
+                    r_slow: Acceleration::from_meters_per_second_squared(tick.r_slow_m_s2),
+                    held_dir: tick.held_dir,
+                    any_ahrs_timed_out: tick.any_ahrs_timed_out,
+                })
+            } else {
+                ContactOutput::default()
+            };
+            acc.record_tick(out, dt);
+            out
+        };
+        final_output = out;
+        reports.push(ReplayTickReport {
+            index,
+            ts_us: tick.ts_us,
+            seq: tick.seq,
+            valid: out.valid,
+            regime: format!("{:?}", out.regime),
+            flags_bits: out.flags.bits(),
+            normal_load_g: out.normal_load.as_g(),
+            vertical_support: out.vertical_support.as_ratio(),
+            low_g_unloading: out.low_g_unloading.as_ratio(),
+            traction_coupling: out.traction_coupling.as_ratio(),
+            runaway_spin_score: out.runaway_spin_score.as_ratio(),
+            obstacle_contact: out.obstacle_contact.as_ratio(),
+            obstacle_memory: out.obstacle_memory.as_ratio(),
+            slip_fast_mps2: out.slip_fast.as_meters_per_second_squared(),
+            slip_med_mps2: out.slip_med.as_meters_per_second_squared(),
+            admittance_excess_mps2: out.admittance_excess.as_meters_per_second_squared(),
+            apparent_mass_ratio: out.apparent_mass_ratio,
+            kinematics_aid_trust: out.kinematics_aid_trust.as_ratio(),
+        });
+    }
+
+    let summary: TrailContactTelemetryV1 = acc.take_snapshot(last_ts_us);
+    Ok(ReplayReport {
+        sample_count: reports.len(),
+        wheel_radius_m,
+        rho_body_m,
+        final_regime: format!("{:?}", final_output.regime),
+        airborne_episodes: summary.airborne_episodes,
+        unloaded_spin_episodes: summary.unloaded_spin_episodes,
+        obstacle_episodes_total: summary.obstacle_episodes_total,
+        obstacle_episodes_ge_80ms: summary.obstacle_episodes_ge_80ms,
+        ticks: reports,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use float_out_boy_protocol::trail::{ConfigCrc32, TrailMode};
+    use float_out_boy_protocol::trail_contact::{
+        CONTACT_TELEMETRY_SCHEMA_VERSION, TrailContactLatchedSample, duration_s_to_wire_us,
+    };
+
+    fn make_synthetic_ride() -> ReplayJsonFixture {
+        let mut ticks = Vec::new();
+        let mut v_mps = 3.0_f32;
+        let ka = 0.045_f32;
+        for step in 0_u32..700 {
+            let t = f32::from(u16::try_from(step).unwrap_or(u16::MAX)) * 0.002;
+            let (accel_z_g, accel_x_g, i_q, a_motor, dv_wheel, had_low_g) = if step < 300 {
+                (1.0, -0.05, 8.0, 0.4, 0.0, true)
+            } else if step < 360 {
+                (0.15, 0.0, 2.0, 0.0, 0.0, false)
+            } else if step < 375 {
+                (2.4, -0.2, 5.0, 0.0, 0.0, true)
+            } else if step < 480 {
+                v_mps += 0.02;
+                (0.20, 0.0, 30.0, 30.0 * ka, 0.02, false)
+            } else {
+                v_mps = (v_mps - 0.025).max(0.1);
+                (1.05, 0.85, 20.0, 20.0 * ka, -0.025, true)
+            };
+            let _ = t;
+            let _ = dv_wheel;
+            let fz = accel_z_g * 9.806_65;
+            ticks.push(ReplayJsonTick {
+                ts_us: step * 2_000,
+                seq: u16::try_from(step & u32::from(u16::MAX)).unwrap_or(0),
+                dt_s: 0.002,
+                eligible: true,
+                imu_valid: true,
+                observer_valid: true,
+                wheelslip_stock: false,
+                is_aided: true,
+                ka_converged: true,
+                any_ahrs_timed_out: false,
+                quat_wxyz: Some([1.0, 0.0, 0.0, 0.0]),
+                accel_g: [accel_x_g, 0.0, accel_z_g],
+                gyro_rad_s: [0.0, 0.0, 0.0],
+                v_vesc_m_s: v_mps,
+                i_q_meas_a: i_q,
+                a_free_raw_m_s2: a_motor,
+                propulsion_gain_m_s2_per_a: Some(ka),
+                r_slow_m_s2: 0.25,
+                held_dir: 1.0,
+                latched: Some(ReplayJsonLatched {
+                    accel_norm_min_g: accel_z_g,
+                    f_z_world_max_mps2: fz,
+                    leading_low_g_s: if had_low_g { 0.0 } else { 0.002 },
+                    had_non_low_g: had_low_g,
+                    trailing_low_g_s: if had_low_g { 0.0 } else { 0.002 },
+                    max_contiguous_low_g_s: if had_low_g { 0.0 } else { 0.002 },
+                    post_leading_f_z_max_mps2: had_low_g.then_some(fz),
+                    post_self_arm_f_z_max_mps2: None,
+                }),
+                landing_fallback: None,
+            });
+        }
+        ReplayJsonFixture {
+            wheel_radius_m: 0.133,
+            rho_body_m: [0.05, 0.0, 0.01],
+            ticks,
+        }
+    }
+
+    fn encode_ccm_stream(fixture: &ReplayJsonFixture) -> Vec<u8> {
+        let hdr = TrailContactHeaderV1 {
+            sample_count: u32::try_from(fixture.ticks.len()).unwrap_or(u32::MAX),
+            schema_version: u8::try_from(CONTACT_TELEMETRY_SCHEMA_VERSION).unwrap_or(1),
+            sample_size: u8::try_from(TRAIL_CONTACT_SAMPLE_BYTES).unwrap_or(54),
+            sample_rate_hz: 500,
+            decimation: 1,
+            config_crc32: ConfigCrc32::from_raw(0xCAFE_BABE),
+            wheel_radius_m: fixture.wheel_radius_m,
+            rho_body_m: fixture.rho_body_m,
+            trail_mode: TrailMode::ObserverOnly,
+        };
+        let mut out = hdr.encode_response().to_vec();
+        for t in &fixture.ticks {
+            let mut flags = TrailContactSampleFlags::EMPTY;
+            if t.eligible {
+                flags.insert(TrailContactSampleFlags::ELIGIBLE);
+            }
+            if t.imu_valid {
+                flags.insert(TrailContactSampleFlags::IMU_VALID);
+            }
+            if t.observer_valid {
+                flags.insert(TrailContactSampleFlags::OBSERVER_VALID);
+            }
+            if t.wheelslip_stock {
+                flags.insert(TrailContactSampleFlags::WHEELSLIP);
+            }
+            if t.is_aided {
+                flags.insert(TrailContactSampleFlags::IS_AIDED);
+            }
+            if t.ka_converged {
+                flags.insert(TrailContactSampleFlags::KA_CONVERGED);
+            }
+            if t.any_ahrs_timed_out {
+                flags.insert(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT);
+            }
+            let latched = t.latched.as_ref().map(|l| TrailContactLatchedSample {
+                accel_norm_min_g: Some(l.accel_norm_min_g),
+                f_z_world_max_mps2: Some(l.f_z_world_max_mps2),
+                had_non_low_g: l.had_non_low_g,
+                post_leading_f_z_max_mps2: l.post_leading_f_z_max_mps2,
+                post_self_arm_f_z_max_mps2: l.post_self_arm_f_z_max_mps2,
+                leading_low_g_us: duration_s_to_wire_us(l.leading_low_g_s),
+                trailing_low_g_us: duration_s_to_wire_us(l.trailing_low_g_s),
+                max_contiguous_low_g_us: duration_s_to_wire_us(l.max_contiguous_low_g_s),
+            });
+            let sample = TrailContactSampleV1 {
+                ts_us: t.ts_us,
+                seq: t.seq,
+                dt_us: 2_000,
+                flags,
+                a_free_raw_m_s2: Some(t.a_free_raw_m_s2),
+                accel_g: t.accel_g,
+                gyro_rad_s: t.gyro_rad_s,
+                quat_wxyz: t.quat_wxyz,
+                v_vesc_m_s: t.v_vesc_m_s,
+                i_q_meas_a: t.i_q_meas_a,
+                propulsion_gain_m_s2_per_a: t.propulsion_gain_m_s2_per_a,
+                r_slow_m_s2: Some(t.r_slow_m_s2),
+                latched,
+                landing_fallback: None,
+                held_dir: t.held_dir,
+            };
+            out.extend_from_slice(&sample.encode());
+        }
+        out
+    }
+
+    #[test]
+    fn quantized_54b_ccm_replay_matches_lossless_within_0_01_after_warmup() {
+        let fixture = make_synthetic_ride();
+        let ccm_stream = encode_ccm_stream(&fixture);
+
+        let lossless_report =
+            replay_ticks(&fixture.ticks, fixture.wheel_radius_m, fixture.rho_body_m)
+                .expect("lossless replay succeeds");
+        let (hdr_r, hdr_rho, ccm_ticks) =
+            decode_replay_input(&ccm_stream, ReplayFormat::Auto, Path::new("dump.bin"), None)
+                .expect("CCM dump decodes");
+        let ccm_report = replay_ticks(&ccm_ticks, hdr_r, hdr_rho).expect("CCM replay succeeds");
+
+        assert_eq!(lossless_report.sample_count, ccm_report.sample_count);
+        assert_eq!(
+            lossless_report.airborne_episodes,
+            ccm_report.airborne_episodes
+        );
+        assert_eq!(
+            lossless_report.unloaded_spin_episodes,
+            ccm_report.unloaded_spin_episodes
+        );
+        assert_eq!(
+            lossless_report.obstacle_episodes_total,
+            ccm_report.obstacle_episodes_total
+        );
+
+        // After >= 0.5 s warm-up (250 ticks @ 500 Hz), all quantized scores stay within 0.01.
+        for (a, b) in lossless_report.ticks[250..]
+            .iter()
+            .zip(&ccm_report.ticks[250..])
+        {
+            assert_eq!(a.regime, b.regime, "regime mismatch at tick {}", a.index);
+            assert!(
+                (a.vertical_support - b.vertical_support).abs() <= 0.01,
+                "vertical_support drift at {}: {} vs {}",
+                a.index,
+                a.vertical_support,
+                b.vertical_support
+            );
+            assert!(
+                (a.traction_coupling - b.traction_coupling).abs() <= 0.01,
+                "traction_coupling drift at {}: {} vs {}",
+                a.index,
+                a.traction_coupling,
+                b.traction_coupling
+            );
+            assert!(
+                (a.runaway_spin_score - b.runaway_spin_score).abs() <= 0.01,
+                "runaway_spin drift at {}: {} vs {}",
+                a.index,
+                a.runaway_spin_score,
+                b.runaway_spin_score
+            );
+            assert!(
+                (a.obstacle_contact - b.obstacle_contact).abs() <= 0.01,
+                "obstacle_contact drift at {}: {} vs {}",
+                a.index,
+                a.obstacle_contact,
+                b.obstacle_contact
+            );
+            assert!(
+                (a.kinematics_aid_trust - b.kinematics_aid_trust).abs() <= 0.01,
+                "kinematics_aid_trust drift at {}: {} vs {}",
+                a.index,
+                a.kinematics_aid_trust,
+                b.kinematics_aid_trust
+            );
+        }
+    }
+
+    #[test]
+    fn lossless_json_binary_and_split_header_raw_ccm_roundtrip() {
+        let fixture = make_synthetic_ride();
+        let json_bytes = serde_json::to_vec(&fixture).expect("json serialize");
+        let bin_bytes = encode_lossless_bin(&fixture);
+        let ccm_stream = encode_ccm_stream(&fixture);
+
+        let (jr, jrho, jticks) = decode_replay_input(
+            &json_bytes,
+            ReplayFormat::Auto,
+            Path::new("fixture.json"),
+            None,
+        )
+        .expect("json decode");
+        let (br, brho, bticks) = decode_replay_input(
+            &bin_bytes,
+            ReplayFormat::Auto,
+            Path::new("fixture.bin"),
+            None,
+        )
+        .expect("bin decode");
+        assert_eq!(jr, br);
+        assert_eq!(jrho, brho);
+        assert_eq!(jticks.len(), bticks.len());
+
+        let hdr = TrailContactHeaderV1::decode_response(&ccm_stream[..TRAIL_CONTACT_HEADER_BYTES])
+            .expect("header");
+        let raw_samples = &ccm_stream[TRAIL_CONTACT_HEADER_BYTES..];
+        let (sr, srho, sticks) = decode_replay_input(
+            raw_samples,
+            ReplayFormat::Ccm,
+            Path::new("raw.bin"),
+            Some(hdr),
+        )
+        .expect("split raw ccm decode");
+        assert_eq!(sr, fixture.wheel_radius_m);
+        assert_eq!(srho, fixture.rho_body_m);
+        assert_eq!(sticks.len(), fixture.ticks.len());
+
+        assert!(
+            decode_replay_input(
+                &raw_samples[..53],
+                ReplayFormat::Ccm,
+                Path::new("bad.bin"),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            decode_replay_input(b"BADMAGIC", ReplayFormat::Bin, Path::new("bad.bin"), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn imu_valid_and_quat_dropouts_preserve_observer_and_episode_independently() {
+        let mut base = make_synthetic_ride();
+        base.ticks.truncate(350);
+        for (offset, t) in base.ticks[300..].iter_mut().enumerate() {
+            t.i_q_meas_a = 35.0;
+            t.a_free_raw_m_s2 = 35.0 * 0.045;
+            t.accel_g = [1.5, 0.0, 1.0];
+            t.v_vesc_m_s = (3.0 - 0.14 * (offset as f32)).max(0.05);
+        }
+
+        // Case 1: `imu_valid == false` alone with valid quaternion preserves observer state & episode.
+        let mut imu_drop = base.clone();
+        imu_drop.ticks[325].imu_valid = false;
+        imu_drop.ticks[325].any_ahrs_timed_out = true;
+        let bin_bytes = encode_lossless_bin(&imu_drop);
+        let (_, _, bin_ticks) =
+            decode_replay_input(&bin_bytes, ReplayFormat::Bin, Path::new("imu.bin"), None)
+                .expect("bin decode");
+        assert!(!bin_ticks[325].imu_valid);
+        assert!(bin_ticks[325].quat_wxyz.is_some());
+        let ccm_imu = encode_ccm_stream(&imu_drop);
+        let (_, _, ccm_ticks) =
+            decode_replay_input(&ccm_imu, ReplayFormat::Ccm, Path::new("imu.ccm"), None)
+                .expect("ccm decode");
+        assert!(ccm_ticks[325].eligible);
+        assert!(!ccm_ticks[325].imu_valid);
+        assert!(ccm_ticks[325].any_ahrs_timed_out);
+        let imu_rep =
+            replay_ticks(&ccm_ticks, base.wheel_radius_m, base.rho_body_m).expect("replay");
+        assert!(!imu_rep.ticks[325].valid);
+        assert!(imu_rep.ticks[326].valid);
+        assert!(imu_rep.ticks[326].obstacle_contact >= 0.60);
+        assert_eq!(imu_rep.obstacle_episodes_total, 1);
+
+        // Case 2: missing quaternion alone with `imu_valid == true` preserves observer state & episode.
+        let mut quat_drop = base;
+        quat_drop.ticks[325].quat_wxyz = None;
+        let quat_rep = replay_ticks(
+            &quat_drop.ticks,
+            quat_drop.wheel_radius_m,
+            quat_drop.rho_body_m,
+        )
+        .expect("replay");
+        assert!(!quat_rep.ticks[325].valid);
+        assert!(quat_rep.ticks[326].valid);
+        assert!(quat_rep.ticks[326].obstacle_contact >= 0.60);
+        assert_eq!(quat_rep.obstacle_episodes_total, 1);
+    }
+}

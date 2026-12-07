@@ -93,6 +93,8 @@ vesc_protocol::wire_enum! {
     TrailSessionInfo = 46,
     /// Read one interval-latched Trail Feel telemetry snapshot.
     TrailTelemetry = 47,
+    /// Read one interval-latched Trail Contact observer telemetry snapshot.
+    TrailContactTelemetry = 48,
     /// LCM debug command reserved for external debugging.
     LcmDebug = 99,
     }

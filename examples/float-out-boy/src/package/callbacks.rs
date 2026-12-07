@@ -266,6 +266,21 @@ fn handle_phased_trail_telemetry_packet(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_trail_contact_telemetry_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let telemetry =
+        context.with_state_mut(|state| state.take_trail_contact_telemetry_snapshot(now()));
+    reply
+        .write_with_scratch::<{ float_out_boy_protocol::trail_contact::TRAIL_CONTACT_TELEMETRY_BYTES }>(|scratch| {
+            telemetry.encode_response_into(scratch)
+        })
+        .is_ok()
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn handle_effectful_float_out_boy_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
@@ -420,6 +435,9 @@ fn handle_phased_query_packet(
         FloatOutBoyAppDataCommand::TrailTelemetry => {
             Some(handle_phased_trail_telemetry_packet(context, reply, now))
         }
+        FloatOutBoyAppDataCommand::TrailContactTelemetry => Some(
+            handle_phased_trail_contact_telemetry_packet(context, reply, now),
+        ),
         _ => None,
     }
 }

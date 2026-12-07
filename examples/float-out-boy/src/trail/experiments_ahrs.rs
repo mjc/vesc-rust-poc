@@ -27,28 +27,7 @@ const SHADOW_AHRS_CONFIDENCE_FALLOFF: f32 = 0.02;
 /// unaided acceleration updates and withholding [`KinematicsAidedOrientation`].
 const SHADOW_AHRS_GYRO_HOLD_MAX_S: f32 = 1.0;
 
-/// Attitude orientation produced by a kinematics-aided AHRS filter (active or shadow).
-///
-/// Separating this from raw [`ImuOrientation`] ensures downstream slip detection and
-/// auto-calibration cannot silently consume unaided AHRS tilt washout.
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KinematicsAidedOrientation(ImuOrientation);
-
-impl KinematicsAidedOrientation {
-    /// Wrap an orientation produced immediately after a verified kinematics-aided update.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn from_active_aided(orientation: ImuOrientation) -> Self {
-        Self(orientation)
-    }
-
-    /// Return the underlying [`ImuOrientation`].
-    #[must_use]
-    pub const fn as_imu_orientation(self) -> ImuOrientation {
-        self.0
-    }
-}
+pub use crate::trail::math::KinematicsAidedOrientation;
 
 /// Outcome of attempting kinematics-aided accelerometer subtraction for an active AHRS update.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,7 +51,7 @@ impl AidedBalanceSample {
         match self {
             Self::Aided(sample) => {
                 filter.update(sample, accel_smoothing, confidence_falloff);
-                Some(KinematicsAidedOrientation(filter.orientation()))
+                Some(KinematicsAidedOrientation::new(filter.orientation()))
             }
             Self::Unaided(sample) => {
                 filter.update(sample, accel_smoothing, confidence_falloff);
@@ -126,9 +105,11 @@ pub struct ShadowAhrsOutput {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum ShadowAhrsAidStatus {
-    /// No kinematics-aided update has applied yet, or gyro-hold expired and raw accel resumed.
+    /// No kinematics-aided update has applied yet, or unaided before aiding started.
     #[default]
     Unaided,
+    /// Gyro-only hold expired while aiding was enabled and unaided raw accel updates resumed.
+    UnaidedTimedOut,
     /// Latest tick applied kinematics-aided accelerometer correction.
     Aided,
     /// Latest tick propagated purely from gyro (`kp = 0`) after an aided update so transient
@@ -176,12 +157,31 @@ impl TrailShadowAhrs {
                 aided,
                 aid_status: ShadowAhrsAidStatus::Aided | ShadowAhrsAidStatus::GyroHold { .. },
                 ..
-            } => Some(KinematicsAidedOrientation(aided.orientation())),
+            } => Some(KinematicsAidedOrientation::new(aided.orientation())),
             ShadowAhrsState::Primed {
-                aid_status: ShadowAhrsAidStatus::Unaided,
+                aid_status: ShadowAhrsAidStatus::Unaided | ShadowAhrsAidStatus::UnaidedTimedOut,
                 ..
             }
             | ShadowAhrsState::Unprimed => None,
+        }
+    }
+
+    /// Return whether kinematics aiding fell back to unaided updates because `GyroHold` timed out.
+    #[must_use]
+    pub const fn timed_out(&self) -> bool {
+        match &self.state {
+            ShadowAhrsState::Primed {
+                aid_status: ShadowAhrsAidStatus::UnaidedTimedOut,
+                ..
+            } => true,
+            ShadowAhrsState::Primed {
+                aid_status:
+                    ShadowAhrsAidStatus::Unaided
+                    | ShadowAhrsAidStatus::Aided
+                    | ShadowAhrsAidStatus::GyroHold { .. },
+                ..
+            }
+            | ShadowAhrsState::Unprimed => false,
         }
     }
 
@@ -306,7 +306,8 @@ fn step_aided_filter(
             }
             ShadowAhrsAidStatus::Aided
             | ShadowAhrsAidStatus::GyroHold { .. }
-            | ShadowAhrsAidStatus::Unaided => None,
+            | ShadowAhrsAidStatus::Unaided
+            | ShadowAhrsAidStatus::UnaidedTimedOut => None,
         }
     } else {
         None
@@ -320,13 +321,24 @@ fn step_aided_filter(
         );
         *aid_status = ShadowAhrsAidStatus::GyroHold { elapsed_s };
     } else {
+        let transitioned_from_aided = aiding_enabled
+            && match *aid_status {
+                ShadowAhrsAidStatus::Aided
+                | ShadowAhrsAidStatus::GyroHold { .. }
+                | ShadowAhrsAidStatus::UnaidedTimedOut => true,
+                ShadowAhrsAidStatus::Unaided => false,
+            };
         aided.configure(input.gains.0, input.gains.1);
         aided.update(
             input.sample,
             input.accel_smoothing,
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
-        *aid_status = ShadowAhrsAidStatus::Unaided;
+        *aid_status = if transitioned_from_aided {
+            ShadowAhrsAidStatus::UnaidedTimedOut
+        } else {
+            ShadowAhrsAidStatus::Unaided
+        };
     }
     false
 }

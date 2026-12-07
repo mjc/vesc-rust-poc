@@ -5,7 +5,6 @@
 //! and [`accel_norm_and_fz_world`] also feed [`crate::trail::TrailLandingDetector`], whose
 //! touchdown multiplier adjusts active pitch-rate damping.
 
-use crate::trail::experiments_ahrs::KinematicsAidedOrientation;
 pub use crate::trail::physics::GRAVITY_M_S2;
 use crate::trail::physics::{
     BoardSpeed, BodyAccelG, BodyAccelMps2, BodyGyroRadS, BodyLeverArmM, WorldAccelMps2,
@@ -86,65 +85,12 @@ impl LongitudinalSlip {
     }
 }
 
-/// Attitude orientation source passed to [`TrailImuExperiments::step`].
-///
-/// Only [`Self::Aided`] authorizes emitting a validated [`LongitudinalSlip`] sample for
-/// active traction control and auto-calibration, preventing unaided AHRS tilt washout from
-/// silently feeding control or calibration loops.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ImuOrientationSource {
-    /// Kinematics-aided orientation (active aided `balance_filter` or primed `TrailShadowAhrs`).
-    Aided(KinematicsAidedOrientation),
-    /// Unaided `balance_filter` orientation (usable for `accel_norm_g` / `f_z_world_mps2` and
-    /// observational washout comparisons, never trusted for active `slip_imu` consumers).
-    Unaided(ImuOrientation),
-}
-
-impl ImuOrientationSource {
-    /// Return the underlying [`ImuOrientation`].
-    #[must_use]
-    pub const fn as_imu_orientation(self) -> ImuOrientation {
-        match self {
-            Self::Aided(aided) => aided.as_imu_orientation(),
-            Self::Unaided(raw) => raw,
-        }
-    }
-
-    /// True when this orientation came from a kinematics-aided AHRS filter.
-    #[must_use]
-    pub const fn is_aided(self) -> bool {
-        match self {
-            Self::Aided(_) => true,
-            Self::Unaided(_) => false,
-        }
-    }
-}
+pub use crate::trail::math::{ImuOrientationSource, LatchedLandingInterval};
 
 /// Minimum board speed (`m/s`) required before [`TrailImuExperiments`] marks curvature valid.
 const CURVATURE_MIN_SPEED_M_S: f32 = 1.5;
 /// Maximum longitudinal acceleration magnitude (`m/s^2`) for quasi-steady curvature validity.
 const CURVATURE_MAX_LON_ACCEL_M_S2: f32 = 1.0;
-
-/// Ordered interval extrema and consecutive free-fall dwell latched across 620 Hz IMU samples.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct LatchedLandingInterval {
-    /// Minimum `||f_b||` observed anywhere in the interval (`g`).
-    pub accel_norm_min: AccelerationG,
-    /// Maximum `f_z_world` observed anywhere in the interval (`m/s^2`).
-    pub f_z_world_max: Acceleration,
-    /// Consecutive low-g sample duration (`< 0.35 g`) at the start of the interval (`s`).
-    pub leading_low_g_s: f32,
-    /// True when at least one sample in the interval had `||f_b|| >= 0.35 g`.
-    pub had_non_low_g: bool,
-    /// Consecutive low-g sample duration (`< 0.35 g`) at the end of the interval (`s`).
-    pub trailing_low_g_s: f32,
-    /// Longest contiguous low-g duration inside the interval (`s`).
-    pub max_contiguous_low_g_s: f32,
-    /// Maximum `f_z_world` observed after the leading low-g run ended (`m/s^2`).
-    pub post_leading_f_z_max: Acceleration,
-    /// Maximum `f_z_world` observed after an intra-interval free-fall reached `DEFAULT_AIR_DWELL_S` (`m/s^2`).
-    pub post_self_arm_f_z_max: Acceleration,
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum FastLatchState {
@@ -513,8 +459,8 @@ fn body_linear_accel_at_axle(
 mod tests {
     use super::*;
     use crate::trail::{
-        AngularVelocity, Current, LongitudinalLoadObserver, ObserverInput, Speed, TorqueConstant,
-        TrailConfigV1, VehicleSpeed,
+        AngularVelocity, Current, KinematicsAidedOrientation, LongitudinalLoadObserver,
+        ObserverInput, Speed, TorqueConstant, TrailConfigV1, VehicleSpeed,
     };
     use vescpkg_rs::{
         ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
@@ -997,5 +943,96 @@ mod tests {
             "expected canceled lever-arm artifact, got {}",
             out_known.slip_imu_mps2
         );
+    }
+
+    #[test]
+    fn fast_latch_requires_consecutive_low_g_and_preserves_same_interval_touchdown_order() {
+        use crate::trail::{
+            LandingInput, LandingPhase, LandingSample, TrailImuFastLatch, TrailLandingDetector,
+        };
+        use vescpkg_rs::prelude::*;
+
+        let make_sample = |az_g: f32, dt_s: f32| {
+            ImuReadSample::from_parts(
+                ImuAcceleration::from_axes(
+                    ImuAccelerationX::new(AccelerationG::ZERO),
+                    ImuAccelerationY::new(AccelerationG::ZERO),
+                    ImuAccelerationZ::new(AccelerationG::from_g(az_g)),
+                ),
+                ImuAngularRate::from_axes(
+                    ImuAngularRateRoll::new(AngularVelocity::ZERO),
+                    ImuAngularRatePitch::new(AngularVelocity::ZERO),
+                    ImuAngularRateYaw::new(AngularVelocity::ZERO),
+                ),
+                ImuMagneticField::from_axes(
+                    ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                    ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                    ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+                ),
+                VescSeconds::from_seconds(dt_s),
+            )
+        };
+
+        let orientation = ImuOrientation::identity();
+        // 1) One 0.2 g sample amidst 1.0 g samples over 50 ms must NOT arm InAir.
+        let mut detector = TrailLandingDetector::new();
+        let mut latch = TrailImuFastLatch::new();
+        latch.record_sample(make_sample(0.2, 0.002), orientation);
+        for _ in 0..24 {
+            latch.record_sample(make_sample(1.0, 0.002), orientation);
+        }
+        let interval = latch.peek_landing_interval().expect("interval");
+        let out = detector.step_with_interval(
+            LandingInput {
+                dt: VescSeconds::from_seconds(0.050),
+                active: true,
+                sample: LandingSample::try_new(interval.accel_norm_min, interval.f_z_world_max),
+            },
+            Some(interval),
+        );
+        assert_eq!(out.phase, LandingPhase::Grounded);
+
+        // 2) An impact BEFORE free-fall in the same interval must NOT trigger TouchdownBoost.
+        latch.reset();
+        detector.reset();
+        latch.record_sample(make_sample(2.4, 0.002), orientation);
+        for _ in 0..25 {
+            latch.record_sample(make_sample(0.15, 0.002), orientation);
+        }
+        let interval_pre_impact = latch.peek_landing_interval().expect("interval");
+        let out_pre = detector.step_with_interval(
+            LandingInput {
+                dt: VescSeconds::from_seconds(0.052),
+                active: true,
+                sample: LandingSample::try_new(
+                    interval_pre_impact.accel_norm_min,
+                    interval_pre_impact.f_z_world_max,
+                ),
+            },
+            Some(interval_pre_impact),
+        );
+        assert_eq!(out_pre.phase, LandingPhase::InAir);
+
+        // 3) Reaching dwell threshold AND receiving touchdown shock in the same interval DOES boost.
+        latch.reset();
+        detector.reset();
+        for _ in 0..21 {
+            latch.record_sample(make_sample(0.15, 0.002), orientation);
+        }
+        latch.record_sample(make_sample(2.4, 0.002), orientation);
+        let interval_same = latch.peek_landing_interval().expect("interval");
+        let out_same = detector.step_with_interval(
+            LandingInput {
+                dt: VescSeconds::from_seconds(0.044),
+                active: true,
+                sample: LandingSample::try_new(
+                    interval_same.accel_norm_min,
+                    interval_same.f_z_world_max,
+                ),
+            },
+            Some(interval_same),
+        );
+        assert_eq!(out_same.phase, LandingPhase::TouchdownBoost);
+        assert!(out_same.m_land_r > 1.3);
     }
 }

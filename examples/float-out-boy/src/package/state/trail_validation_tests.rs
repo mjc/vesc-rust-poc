@@ -50,8 +50,8 @@ fn calibrated_trail_config(mode: TrailMode) -> TrailConfigV1 {
         rolling_resistance_accel_m_s2: PLANT_RR_A,
         aero_drag_coeff_n_per_mps2: PLANT_AERO_C,
         observer_tau_s: 0.05,
-        load_gain_deg_per_m_s2: 1.5,
-        theta_load_max_deg: 5.0,
+        load_gain_up_deg_per_m_s2: 1.5,
+        theta_load_max_up_deg: 5.0,
         ff_load_gain: 0.25,
         ff_hit_gain: 0.20,
         ff_slew_a_per_s: 400.0,
@@ -435,7 +435,8 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
                     observer: out,
                 },
             )
-            .theta_load_deg;
+            .theta_load
+            .as_degrees();
     }
     assert!(sp_val > 0.5);
     let slipped = obs.step(
@@ -465,7 +466,8 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
                     observer: slipped,
                 },
             )
-            .theta_load_deg;
+            .theta_load
+            .as_degrees();
     }
     let brake_after = brake.step(
         &cfg,
@@ -583,7 +585,8 @@ fn step_optional_setpoints(
                 observer: obs,
             },
         )
-        .theta_load_deg;
+        .theta_load
+        .as_degrees();
     let theta_brake = brake
         .step(
             cfg,
@@ -716,7 +719,7 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
         setpoints: state.all_data_payloads().setpoints(),
         balance_loop: state.balance_loop,
         commanded_current: firmware.commanded_current(),
-        theta_load: state.trail_setpoint_output.theta_load_deg,
+        theta_load: state.trail_setpoint_output.theta_load.as_degrees(),
         theta_brake: state.trail_brake_output.theta_brake_deg,
         theta_turn: state.trail_turn_output.theta_turn_deg,
         allocator: state.trail_allocator_output,
@@ -827,13 +830,13 @@ fn step_hv_collapse_tick(
             r_slow: obs_out.r_slow,
             balance_pitch: Angle::from_degrees(plant.pitch_deg),
             setpoint_brake_free: Angle::from_degrees(
-                sp_out.theta_load_deg + stack.turn.current_theta_turn_deg(),
+                sp_out.theta_load.as_degrees() + stack.turn.current_theta_turn_deg(),
             ),
             i_fb_filtered: RideCurrent::from_amps(ema_a),
             kp_eff_a_per_deg: 8.0 * g_out.m_p,
         },
     );
-    let setpoint_deg = sp_out.theta_load_deg + br_out.theta_brake_deg;
+    let setpoint_deg = sp_out.theta_load.as_degrees() + br_out.theta_brake_deg;
     let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
         - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
     let alloc_out = stack.alloc.step(
@@ -1279,7 +1282,8 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
         assert!(state.store_serialized_config(config_bytes.as_bytes()));
         state.trail_config = TrailConfigV1 {
             mode,
-            load_gain_deg_per_m_s2: 0.0,
+            load_gain_up_deg_per_m_s2: 0.0,
+            load_gain_down_deg_per_m_s2: 0.0,
             ff_load_gain: 0.0,
             ff_hit_gain: 0.0,
             theta_brake_max_deg: 0.0,
@@ -3785,10 +3789,10 @@ fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
     s.trail_config = TrailConfigV1 {
         mode: TrailMode::ObserverOnly,
         shadow_eval,
-        load_gain_deg_per_m_s2: 1.5,
+        load_gain_up_deg_per_m_s2: 1.5,
         load_velocity_damping_deg_per_m_s: 0.0,
         load_deadband_m_s2: 0.05,
-        theta_load_max_deg: 4.0,
+        theta_load_max_up_deg: 4.0,
         theta_load_rate_deg_per_s: 20.0,
         theta_load_release_rate_deg_per_s: 20.0,
         rolling_resistance_accel_m_s2: 0.0,
@@ -4364,4 +4368,210 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
             .experiments_valid_mask
             .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
     );
+}
+
+fn phase3_imu_with_az_g(az_g: f32) -> vescpkg_rs::ImuReadSample {
+    vescpkg_rs::ImuReadSample::from_parts(
+        vescpkg_rs::ImuAcceleration::from_axes(
+            vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(az_g)),
+        ),
+        vescpkg_rs::ImuAngularRate::from_axes(
+            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        vescpkg_rs::ImuMagneticField::from_axes(
+            vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
+
+#[test]
+fn c14_observer_only_vs_disabled_bit_identity() {
+    let fw = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    let grounded = phase3_imu_with_az_g(1.0);
+    let freefall = phase3_freefall_imu_sample();
+
+    let mut disabled = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    let mut observer_only = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    disabled.trail_config = calibrated_trail_config(TrailMode::Disabled);
+    disabled.trail_active_config = disabled.trail_config;
+    observer_only.trail_config = calibrated_trail_config(TrailMode::ObserverOnly);
+    observer_only.trail_active_config = observer_only.trail_config;
+
+    let (mut t_dis, mut t_obs) = (0_u32, 0_u32);
+    step_phase3_ticks(&mut disabled, &fw, grounded, Angle::ZERO, &mut t_dis, 30);
+    step_phase3_ticks(
+        &mut observer_only,
+        &fw,
+        grounded,
+        Angle::ZERO,
+        &mut t_obs,
+        30,
+    );
+    step_phase3_ticks(&mut disabled, &fw, freefall, Angle::ZERO, &mut t_dis, 25);
+    step_phase3_ticks(
+        &mut observer_only,
+        &fw,
+        freefall,
+        Angle::ZERO,
+        &mut t_obs,
+        25,
+    );
+
+    assert!(!disabled.trail_contact_output.valid);
+    assert!(observer_only.trail_contact_output.valid);
+    assert_eq!(
+        observer_only.trail_contact_output.regime,
+        float_out_boy_protocol::trail_contact::ContactRegime::Airborne
+    );
+    assert_f32_eq!(
+        disabled.balance_loop.balance_current.current().as_amps(),
+        observer_only
+            .balance_loop
+            .balance_current
+            .current()
+            .as_amps()
+    );
+    assert_f32_eq!(
+        disabled
+            .all_data_payloads()
+            .setpoints()
+            .board()
+            .as_degrees(),
+        observer_only
+            .all_data_payloads()
+            .setpoints()
+            .board()
+            .as_degrees()
+    );
+    assert_eq!(
+        disabled.all_data_payloads().ride_state(),
+        observer_only.all_data_payloads().ride_state()
+    );
+}
+
+#[test]
+fn c14_trail_feel_airborne_pushback_immunity_from_contact_observer() {
+    let fw = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    let freefall = phase3_freefall_imu_sample();
+    let mut tf_ref = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    let mut tf_pert = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    let tf_cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    tf_ref.trail_config = tf_cfg;
+    tf_ref.trail_active_config = tf_cfg;
+    tf_pert.trail_config = tf_cfg;
+    tf_pert.trail_active_config = tf_cfg;
+
+    let duty_fw = phase3_with_motor_state(fw, 2_000.0, 4.0, 15.0, 8.0, 0.90);
+    let (mut t1, mut t2) = (0_u32, 0_u32);
+    step_phase3_ticks(&mut tf_ref, &duty_fw, freefall, Angle::ZERO, &mut t1, 25);
+    step_phase3_ticks(&mut tf_pert, &duty_fw, freefall, Angle::ZERO, &mut t2, 25);
+    tf_pert.trail_contact.reset();
+    step_phase3_ticks(&mut tf_ref, &duty_fw, freefall, Angle::ZERO, &mut t1, 30);
+    step_phase3_ticks(&mut tf_pert, &duty_fw, freefall, Angle::ZERO, &mut t2, 30);
+
+    assert_f32_eq!(
+        tf_ref.balance_loop.balance_current.current().as_amps(),
+        tf_pert.balance_loop.balance_current.current().as_amps()
+    );
+    assert_f32_eq!(
+        tf_ref.all_data_payloads().setpoints().board().as_degrees(),
+        tf_pert.all_data_payloads().setpoints().board().as_degrees()
+    );
+    assert_eq!(tf_ref.trail_landing_output, tf_pert.trail_landing_output);
+    assert_eq!(tf_ref.trail_setpoint_output, tf_pert.trail_setpoint_output);
+    assert_eq!(
+        tf_ref.trail_shadow_ahrs_output,
+        tf_pert.trail_shadow_ahrs_output
+    );
+    assert_eq!(
+        tf_ref.trail_online_id_output,
+        tf_pert.trail_online_id_output
+    );
+}
+
+#[test]
+fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
+    use float_out_boy_protocol::trail_contact::{
+        ContactRegime, TrailContactTelemetryV1, encode_trail_contact_telemetry_request,
+    };
+    use float_out_boy_protocol::trail_telemetry::{TRAIL_EXP_CONTACT_VALID, TrailTelemetryV1};
+
+    let fw = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    let grounded = phase3_imu_with_az_g(1.0);
+    let freefall = phase3_freefall_imu_sample();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    let mut cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    cfg.shadow_eval = true;
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut tick = 0_u32;
+    step_phase3_ticks(&mut state, &fw, grounded, Angle::ZERO, &mut tick, 15);
+    step_phase3_ticks(&mut state, &fw, freefall, Angle::ZERO, &mut tick, 30);
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    assert_eq!(state.trail_contact_output.regime, ContactRegime::Airborne);
+
+    // Poll cmd 47 first: must report TRAIL_EXP_CONTACT_VALID without draining cmd 48 accumulators.
+    let mut replies47 = std::vec::Vec::new();
+    let mut now = || TimestampTicks::from_ticks(tick);
+    assert!(state.handle_packet_with_telemetry(
+        &fw.telemetry(),
+        &mut now,
+        &mut |b| {
+            replies47.push(b.to_vec());
+            true
+        },
+        &[crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 47],
+    ));
+    let t47 = TrailTelemetryV1::decode_response(&replies47[0]).expect("cmd 47 decodes");
+    assert!(t47.experiments_valid_mask.contains(TRAIL_EXP_CONTACT_VALID));
+
+    let mut replies48 = std::vec::Vec::new();
+    assert!(state.handle_packet_with_telemetry(
+        &fw.telemetry(),
+        &mut now,
+        &mut |b| {
+            replies48.push(b.to_vec());
+            true
+        },
+        &encode_trail_contact_telemetry_request(),
+    ));
+    let t48 = TrailContactTelemetryV1::decode_response(&replies48[0]).expect("cmd 48 decodes");
+    assert_eq!(t48.interval_sample_count, 45);
+    assert_eq!(t48.airborne_episodes, 1);
+
+    // Disengage through multiple Ready idle ticks -> reset_generation advances strictly once.
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads()
+            .ride_state()
+            .with_run_state(FloatOutBoyRunState::Ready),
+    );
+    step_phase3_ticks(&mut state, &fw, grounded, Angle::ZERO, &mut tick, 5);
+    assert_eq!(state.trail_contact_telemetry.reset_generation(), 1);
 }

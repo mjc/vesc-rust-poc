@@ -7,6 +7,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Exact bit-pattern float comparison for host tests.
+#[cfg(test)]
+#[macro_export]
+macro_rules! assert_f32_eq {
+    ($left:expr, $right:expr $(,)?) => {{
+        let left_val: f32 = $left;
+        let right_val: f32 = $right;
+        assert_eq!(
+            left_val.to_bits(),
+            right_val.to_bits(),
+            "f32 bits mismatch: {left_val} vs {right_val}"
+        );
+    }};
+}
+
+mod contact_replay;
+mod trail;
+
 const ARM_TARGET: &str = "thumbv7em-none-eabihf";
 const CLIPPY_FLAGS: &[&str] = &["-D", "warnings"];
 const CLIPPY_PEDANTIC_FLAGS: &[&str] = &["-D", "warnings", "-W", "clippy::pedantic"];
@@ -78,6 +96,7 @@ Tasks:
   arm-alloc-math-check         check vescpkg-rs --features 'alloc math' on thumbv7em
   safe-example-check           verify safe examples deny/forbid unsafe and avoid -sys
   fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
+  fob-contact-replay [ARGS...] replay Profile 2 54 B CCM dumps or lossless JSON/bin fixtures
   test                         cargo nextest run --workspace --features test-support
   release-eeprom-test          release EEPROM lock regression test
   math-test                    vescpkg-rs math feature test suite
@@ -256,6 +275,7 @@ fn run_task(task: &str, rest: &[String]) -> Result<(), String> {
             run_safe_example_check(&root)
         }
         "fob-elf-audit" => run_fob_elf_audit(&root, rest),
+        "fob-contact-replay" => contact_replay::run_fob_contact_replay(rest),
         "package" => {
             ensure_no_extra_args(task, rest)?;
             run_check(&root)?;

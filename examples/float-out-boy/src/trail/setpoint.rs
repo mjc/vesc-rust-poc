@@ -1,6 +1,9 @@
-//! Symmetric, bounded, rate-limited longitudinal load setpoint compensation (`Trail Feel` Wave 2).
+//! Asymmetric C1, bounded, rate-limited longitudinal load setpoint compensation (`Trail Feel`).
 
-use crate::trail::{ObserverOutput, TrailConfigV1, VescSeconds};
+use crate::trail::{
+    Acceleration, Angle, AngularVelocity, BoardSpeed, ObserverOutput, Speed, TrailConfigV1,
+    TravelDirection, VescSeconds,
+};
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_FIRST_TICK_MASKED, TRAIL_LIMIT_PROTECTION_RELEASE, TRAIL_LIMIT_SLEW_LIMITED,
     TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
@@ -14,6 +17,24 @@ use float_out_boy_protocol::trail_telemetry::{
 /// Requiring `d * a_meas > 0.15 m/s^2` eliminates that brief nose-down twitch while preserving
 /// steady downhill cruise (`a_meas ≈ 0 ± 0.10 m/s^2`) and downhill braking (`a_meas < 0`).
 const LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2: f32 = 0.15;
+
+/// Steep-climb quadratic ramp threshold in `m/s^2` (~8.8 deg grade).
+const STEEP_CLIMB_THRESHOLD_M_S2: f32 = 1.5;
+
+/// Lower speed bound (`m/s`) where high-speed load boost starts ramping in.
+const SPEED_BOOST_LOW_M_S: f32 = 4.0;
+
+/// Upper speed bound (`m/s`) where high-speed load boost reaches full weight.
+const SPEED_BOOST_HIGH_M_S: f32 = 10.0;
+
+/// Grade-reversal angle delta deadband (`deg`) before reversal boost begins ramping.
+const GRADE_FLIP_DEADBAND_DEG: f32 = 0.5;
+
+/// Grade-reversal angle delta span (`deg`) over which reversal boost saturates.
+const GRADE_FLIP_SPAN_DEG: f32 = 1.5;
+
+/// Absolute firmware slew-rate ceiling (`deg/s`) even under maximum Grade-Flip Boost.
+const HARD_SLEW_CEIL_DEG_PER_S: f32 = 60.0;
 
 /// Per-tick inputs for [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -31,10 +52,10 @@ pub struct SetpointInput {
 /// Output emitted by [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SetpointOutput {
-    /// Bounded, rate-limited longitudinal pitch offset (`deg`, symmetric: `+` = nose up).
-    pub theta_load_deg: f32,
-    /// Raw unclamped pre-slew target (`deg`) before bounds/masking.
-    pub target_deg: f32,
+    /// Bounded, rate-limited longitudinal pitch offset (symmetric: `+` = nose up).
+    pub theta_load: Angle,
+    /// Raw unclamped/pre-slew target before bounds/masking.
+    pub target: Angle,
     /// Diagnostic `TRAIL_LIMIT_*` flags contributed by bounds, slew limiting, and protection masking.
     pub limit_flags: TrailLimitMask,
 }
@@ -44,11 +65,11 @@ enum SetpointFilterState {
     #[default]
     Inactive,
     Active {
-        theta_load_deg: f32,
+        theta_load: Angle,
     },
 }
 
-/// Symmetric rate-limited `theta_load` setpoint filter.
+/// Asymmetric rate-limited `theta_load` setpoint filter.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailLoadSetpointState {
     state: SetpointFilterState,
@@ -68,16 +89,17 @@ impl TrailLoadSetpointState {
         self.state = SetpointFilterState::Inactive;
     }
 
-    /// Return the currently held offset in degrees.
+    /// Return the currently held offset.
     #[must_use]
-    pub const fn theta_load_deg(&self) -> f32 {
+    pub const fn theta_load(&self) -> Angle {
         match self.state {
-            SetpointFilterState::Inactive => 0.0,
-            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+            SetpointFilterState::Inactive => Angle::ZERO,
+            SetpointFilterState::Active { theta_load } => theta_load,
         }
     }
 
-    /// Advance `theta_load` by one tick while enforcing deadband, bounds, slew, and protection masking.
+    /// Advance `theta_load` by one tick while enforcing deadband, asymmetric shaping, bounds,
+    /// slew rate, Grade-Flip Boost, and protection masking.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: SetpointInput) -> SetpointOutput {
         let dt_s = input.dt.as_seconds();
@@ -93,99 +115,228 @@ impl TrailLoadSetpointState {
                     // First-tick protection masking (`L1`): if protection is already present before any
                     // compensation has ramped in, hold output at 0.0 and tag `FIRST_TICK_MASKED`.
                     self.state = SetpointFilterState::Active {
-                        theta_load_deg: 0.0,
+                        theta_load: Angle::ZERO,
                     };
                     return SetpointOutput {
-                        theta_load_deg: 0.0,
-                        target_deg: 0.0,
+                        theta_load: Angle::ZERO,
+                        target: Angle::ZERO,
                         limit_flags: TRAIL_LIMIT_FIRST_TICK_MASKED | TRAIL_LIMIT_PROTECTION_RELEASE,
                     };
                 }
-                0.0
+                Angle::ZERO
             }
-            SetpointFilterState::Active { theta_load_deg } => theta_load_deg,
+            SetpointFilterState::Active { theta_load } => theta_load,
         };
 
         let mut limit_flags = TrailLimitMask::EMPTY;
+        let dir = TravelDirection::from_held_dir(input.observer.held_dir);
+        let max_up = config.theta_load_max_up_deg.max(0.0);
+        let max_down = config.theta_load_max_down_deg.max(0.0);
 
-        // Compute raw symmetric load target if observer is valid and no protection is active.
         let releasing = input.protection_active || !input.observer.valid;
         let target = if releasing {
             if input.protection_active {
                 limit_flags |= TRAIL_LIMIT_PROTECTION_RELEASE;
             }
-            0.0
+            Angle::ZERO
         } else {
-            let d = input.observer.held_dir;
-            // Suppress active-launch acceleration overshoot (inverted-pendulum leg extension where
-            // the board accelerates faster than `a_free` in the travel direction) and the brief
-            // brake-onset phase-lag window where `a_free` has crossed zero ahead of `a_meas`, while
-            // preserving hard braking, downhill cruise/braking, and uphill/mat load (`d * a_load >= 0.0`).
-            let a_load_raw = input.observer.a_load.as_meters_per_second_squared();
-            let suppressing_launch_overshoot = d * a_load_raw < 0.0
-                && (d * input.observer.a_free_board.as_meters_per_second_squared() > 0.0
-                    || d * input.observer.a_meas_board.as_meters_per_second_squared()
-                        > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2);
-            let a_load = if suppressing_launch_overshoot {
-                0.0
-            } else {
-                a_load_raw
-            };
-            let abs_load = a_load.abs();
-            let a_eff = if abs_load <= config.load_deadband_m_s2 {
-                0.0
-            } else {
-                (abs_load - config.load_deadband_m_s2).copysign(a_load)
-            };
-            let raw = input.observer.s_v
-                * (config.load_gain_deg_per_m_s2 * a_eff
-                    + config.load_velocity_damping_deg_per_m_s
-                        * input.observer.v_board.as_meters_per_second());
-            if raw.abs() > config.theta_load_max_deg {
+            let (raw_target, clamped) = compute_directional_target(config, dir, input.observer);
+            if clamped {
                 limit_flags |= TRAIL_LIMIT_THETA_CLAMPED;
             }
-            raw.clamp(-config.theta_load_max_deg, config.theta_load_max_deg)
+            raw_target
         };
 
-        let rate = if releasing || prev_theta.abs() > config.theta_load_max_deg {
-            config.theta_load_release_rate_deg_per_s
-        } else {
-            config.theta_load_rate_deg_per_s
-        };
-        let (next, slew_limited) =
-            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, dt_s);
+        let prev_deg = prev_theta.as_degrees();
+        let prev_travel = dir.sign() * prev_deg;
+        let prev_outside_cap = prev_travel < -max_down || prev_travel > max_up;
+        let rate = select_slew_rate(config, prev_theta, target, releasing, prev_outside_cap);
+
+        let (next_deg, slew_limited) = crate::trail::slew_towards_rate_flagged(
+            prev_deg,
+            target.as_degrees(),
+            rate.as_degrees_per_second(),
+            dt_s,
+        );
         if slew_limited {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
         }
-        self.state = SetpointFilterState::Active {
-            theta_load_deg: next,
-        };
+        let next = Angle::from_degrees(next_deg);
+        self.state = SetpointFilterState::Active { theta_load: next };
 
         SetpointOutput {
-            theta_load_deg: next,
-            target_deg: target,
+            theta_load: next,
+            target,
             limit_flags,
         }
     }
+}
+
+fn apply_deadband(value: f32, deadband: f32) -> f32 {
+    let abs = value.abs();
+    if !abs.is_finite() || abs <= deadband {
+        0.0
+    } else {
+        (abs - deadband).copysign(value)
+    }
+}
+
+fn speed_boost_multiplier(config: &TrailConfigV1, v_board: BoardSpeed) -> f32 {
+    let v_abs: Speed = v_board.abs();
+    let v_abs_m_s = v_abs.as_meters_per_second();
+    let u_v = if v_abs_m_s.is_finite() {
+        crate::trail::smoothstep_window(v_abs_m_s, SPEED_BOOST_LOW_M_S, SPEED_BOOST_HIGH_M_S)
+    } else {
+        0.0
+    };
+    (1.0 + config.load_speed_boost * u_v).max(0.0)
+}
+
+fn suppress_launch_overshoot(dir: TravelDirection, observer: ObserverOutput) -> Acceleration {
+    // Suppress active-launch acceleration overshoot (inverted-pendulum leg extension where the
+    // board accelerates faster than `a_free` in the travel direction) and the brief brake-onset
+    // phase-lag window where `a_free` has crossed zero ahead of `a_meas`, while preserving hard
+    // braking, downhill cruise/braking, and uphill/mat load (`d * a_load >= 0.0`).
+    let a_load_travel = dir
+        .project_accel(observer.a_load)
+        .as_meters_per_second_squared();
+    let a_free_travel = dir
+        .project_accel(observer.a_free_board)
+        .as_meters_per_second_squared();
+    let a_meas_travel = dir
+        .project_accel(observer.a_meas_board)
+        .as_meters_per_second_squared();
+    let suppressing = a_load_travel < 0.0
+        && (a_free_travel > 0.0 || a_meas_travel > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2);
+    if suppressing {
+        Acceleration::ZERO
+    } else {
+        observer.a_load
+    }
+}
+
+fn compute_directional_target(
+    config: &TrailConfigV1,
+    dir: TravelDirection,
+    observer: ObserverOutput,
+) -> (Angle, bool) {
+    let d = dir.sign();
+    let m_v = speed_boost_multiplier(config, observer.v_board);
+    let delta = config.load_deadband_m_s2;
+
+    let a_load = suppress_launch_overshoot(dir, observer);
+    let a_eff = apply_deadband(a_load.as_meters_per_second_squared(), delta);
+    let a_travel = dir
+        .project_accel(Acceleration::from_meters_per_second_squared(a_eff))
+        .as_meters_per_second_squared();
+
+    let theta_load_base = if a_travel >= 0.0 {
+        let excess = (a_travel - STEEP_CLIMB_THRESHOLD_M_S2).max(0.0);
+        let a_shaped =
+            a_travel + config.load_steep_ramp * (excess * excess / STEEP_CLIMB_THRESHOLD_M_S2);
+        d * (config.load_gain_up_deg_per_m_s2 * m_v * a_shaped)
+    } else {
+        d * (config.load_gain_down_deg_per_m_s2 * a_travel)
+    };
+
+    // Transient bump lead applies to resisting impacts only (`d * r_transient > delta`).
+    let r_t_travel = dir
+        .project_accel(observer.r_transient)
+        .as_meters_per_second_squared();
+    let r_t_res = if r_t_travel.is_finite() {
+        (r_t_travel - delta).max(0.0)
+    } else {
+        0.0
+    };
+    let theta_bump = d * (config.load_bump_gain_deg_per_m_s2 * m_v * r_t_res);
+
+    let v_m_s = observer.v_board.as_meters_per_second();
+    let v_term = if v_m_s.is_finite() {
+        config.load_velocity_damping_deg_per_m_s * v_m_s
+    } else {
+        0.0
+    };
+    let s_v = if observer.s_v.is_finite() {
+        observer.s_v
+    } else {
+        0.0
+    };
+    let raw = s_v * (theta_load_base + theta_bump + v_term);
+    let theta_travel = d * raw;
+
+    let max_up = config.theta_load_max_up_deg.max(0.0);
+    let max_down = config.theta_load_max_down_deg.max(0.0);
+    let was_clamped = theta_travel < -max_down || theta_travel > max_up;
+    let clamped = theta_travel.clamp(-max_down, max_up);
+    (dir.scale_angle(clamped), was_clamped)
+}
+
+fn select_slew_rate(
+    config: &TrailConfigV1,
+    prev_theta: Angle,
+    target: Angle,
+    releasing: bool,
+    prev_outside_cap: bool,
+) -> AngularVelocity {
+    let prev_deg = prev_theta.as_degrees();
+    let target_deg = target.as_degrees();
+    let rate_deg_per_s = if releasing {
+        config
+            .theta_load_release_rate_deg_per_s
+            .min(HARD_SLEW_CEIL_DEG_PER_S)
+    } else if prev_deg * target_deg < 0.0 {
+        let u_flip = ((target_deg - prev_deg).abs() - GRADE_FLIP_DEADBAND_DEG)
+            .clamp(0.0, GRADE_FLIP_SPAN_DEG)
+            / GRADE_FLIP_SPAN_DEG;
+        let boost = 1.0 + u_flip * (config.theta_load_reversal_boost - 1.0);
+        let base_rate = config
+            .theta_load_rate_deg_per_s
+            .max(config.theta_load_release_rate_deg_per_s);
+        (base_rate * boost).min(HARD_SLEW_CEIL_DEG_PER_S)
+    } else if target_deg.abs() <= prev_deg.abs() || prev_outside_cap {
+        config
+            .theta_load_release_rate_deg_per_s
+            .min(HARD_SLEW_CEIL_DEG_PER_S)
+    } else {
+        config
+            .theta_load_rate_deg_per_s
+            .min(HARD_SLEW_CEIL_DEG_PER_S)
+    };
+    AngularVelocity::from_degrees_per_second(rate_deg_per_s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::trail::{
-        Acceleration, AngularVelocity, BoardSpeed, Current, DirectionalMotorCurrent,
-        LongitudinalLoadObserver, ObserverInput, Speed, TorqueConstant, VehicleSpeed, WheelRadius,
+        Current, DirectionalMotorCurrent, LongitudinalLoadObserver, ObserverInput, TorqueConstant,
+        VehicleSpeed, WheelRadius,
     };
 
     fn test_config() -> TrailConfigV1 {
         TrailConfigV1 {
-            load_gain_deg_per_m_s2: 1.0,
+            load_gain_up_deg_per_m_s2: 1.0,
+            load_gain_down_deg_per_m_s2: 1.0,
             load_velocity_damping_deg_per_m_s: 0.1,
             load_deadband_m_s2: 0.3,
-            theta_load_max_deg: 2.5,
+            theta_load_max_up_deg: 2.5,
+            theta_load_max_down_deg: 2.5,
             theta_load_rate_deg_per_s: 10.0,
             theta_load_release_rate_deg_per_s: 20.0,
             ..TrailConfigV1::DEFAULT
+        }
+    }
+
+    fn make_obs(v_board: f32, a_load: f32, r_transient: f32, held_dir: f32) -> ObserverOutput {
+        ObserverOutput {
+            valid: true,
+            v_board: BoardSpeed::from_meters_per_second(v_board),
+            a_load: Acceleration::from_meters_per_second_squared(a_load),
+            r_transient: Acceleration::from_meters_per_second_squared(r_transient),
+            s_v: 1.0,
+            confidence: 1.0,
+            held_dir,
+            ..ObserverOutput::default()
         }
     }
 
@@ -196,80 +347,34 @@ mod tests {
         let mut neg_state = TrailLoadSetpointState::new();
         let dt = VescSeconds::from_seconds(0.002);
 
-        // First step with 5.0 m/s^2 triggers both magnitude clamp (> 2.5 deg) and slew limit (10*0.002 = 0.02 deg).
-        let pos = pos_state.step(
-            &cfg,
-            SetpointInput {
-                dt,
-                active_permitted: true,
-                protection_active: false,
-                observer: ObserverOutput {
-                    valid: true,
-                    a_load: Acceleration::from_meters_per_second_squared(5.0),
-                    v_board: BoardSpeed::from_meters_per_second(4.0),
-                    s_v: 1.0,
-                    ..ObserverOutput::default()
-                },
-            },
-        );
-        let neg = neg_state.step(
-            &cfg,
-            SetpointInput {
-                dt,
-                active_permitted: true,
-                protection_active: false,
-                observer: ObserverOutput {
-                    valid: true,
-                    a_load: Acceleration::from_meters_per_second_squared(-5.0),
-                    v_board: BoardSpeed::from_meters_per_second(-4.0),
-                    s_v: 1.0,
-                    ..ObserverOutput::default()
-                },
-            },
-        );
+        let pos_in = SetpointInput {
+            dt,
+            active_permitted: true,
+            protection_active: false,
+            observer: make_obs(4.0, 5.0, 0.0, 1.0),
+        };
+        let neg_in = SetpointInput {
+            dt,
+            active_permitted: true,
+            protection_active: false,
+            observer: make_obs(-4.0, -5.0, 0.0, -1.0),
+        };
 
-        assert_f32_eq!(pos.theta_load_deg, 0.02);
-        assert_f32_eq!(neg.theta_load_deg, -0.02);
+        let pos = pos_state.step(&cfg, pos_in);
+        let neg = neg_state.step(&cfg, neg_in);
+        assert_f32_eq!(pos.theta_load.as_degrees(), 0.02);
+        assert_f32_eq!(neg.theta_load.as_degrees(), -0.02);
         assert!(pos.limit_flags.contains(TRAIL_LIMIT_THETA_CLAMPED));
         assert!(pos.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
 
-        // Converge to clamp limits cleanly and verify exact +/- symmetry.
         let mut last_pos = pos;
         let mut last_neg = neg;
         for _ in 0..200 {
-            last_pos = pos_state.step(
-                &cfg,
-                SetpointInput {
-                    dt,
-                    active_permitted: true,
-                    protection_active: false,
-                    observer: ObserverOutput {
-                        valid: true,
-                        a_load: Acceleration::from_meters_per_second_squared(5.0),
-                        v_board: BoardSpeed::from_meters_per_second(4.0),
-                        s_v: 1.0,
-                        ..ObserverOutput::default()
-                    },
-                },
-            );
-            last_neg = neg_state.step(
-                &cfg,
-                SetpointInput {
-                    dt,
-                    active_permitted: true,
-                    protection_active: false,
-                    observer: ObserverOutput {
-                        valid: true,
-                        a_load: Acceleration::from_meters_per_second_squared(-5.0),
-                        v_board: BoardSpeed::from_meters_per_second(-4.0),
-                        s_v: 1.0,
-                        ..ObserverOutput::default()
-                    },
-                },
-            );
+            last_pos = pos_state.step(&cfg, pos_in);
+            last_neg = neg_state.step(&cfg, neg_in);
         }
-        assert_f32_eq!(last_pos.theta_load_deg, cfg.theta_load_max_deg);
-        assert_f32_eq!(last_neg.theta_load_deg, -cfg.theta_load_max_deg);
+        assert_f32_eq!(last_pos.theta_load.as_degrees(), cfg.theta_load_max_up_deg);
+        assert_f32_eq!(last_neg.theta_load.as_degrees(), -cfg.theta_load_max_up_deg);
     }
 
     #[test]
@@ -291,7 +396,6 @@ mod tests {
         let wheel_radius = WheelRadius::try_new(cfg.wheel_radius_m).unwrap();
         let mut obs_up = LongitudinalLoadObserver::new();
         let mut sp_up = TrailLoadSetpointState::new();
-        // Uphill cruise: positive current required to hold steady +4 m/s.
         let i_up = (cfg.mass_kg * (2.0 + cfg.rolling_resistance_accel_m_s2) * cfg.wheel_radius_m)
             / cfg.torque_constant_nm_per_a;
         let mut up_deg = 0.0_f32;
@@ -319,13 +423,13 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(up_deg > 1.0);
 
         let mut obs_down = LongitudinalLoadObserver::new();
         let mut sp_down = TrailLoadSetpointState::new();
-        // Downhill cruise: braking current (-i_q) to hold steady +4 m/s.
         let i_down =
             (cfg.mass_kg * (-2.0 + cfg.rolling_resistance_accel_m_s2) * cfg.wheel_radius_m)
                 / cfg.torque_constant_nm_per_a;
@@ -354,41 +458,38 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(down_deg < -1.0);
     }
 
     #[test]
     fn l1_first_tick_and_active_protection_mask_and_release_theta_load() {
-        let cfg = test_config();
+        let cfg = TrailConfigV1 {
+            theta_load_reversal_boost: 3.5,
+            ..test_config()
+        };
         let mut sp = TrailLoadSetpointState::new();
         let dt = VescSeconds::from_seconds(0.002);
+        let obs = make_obs(4.0, 3.0, 0.0, 1.0);
 
-        // First tick with protection active must emit 0.0 immediately and set FIRST_TICK_MASKED.
         let first_masked = sp.step(
             &cfg,
             SetpointInput {
                 dt,
                 active_permitted: true,
                 protection_active: true,
-                observer: ObserverOutput {
-                    valid: true,
-                    a_load: Acceleration::from_meters_per_second_squared(3.0),
-                    v_board: BoardSpeed::from_meters_per_second(4.0),
-                    s_v: 1.0,
-                    ..ObserverOutput::default()
-                },
+                observer: obs,
             },
         );
-        assert_f32_eq!(first_masked.theta_load_deg, 0.0);
+        assert_f32_eq!(first_masked.theta_load.as_degrees(), 0.0);
         assert!(
             first_masked
                 .limit_flags
                 .contains(TRAIL_LIMIT_FIRST_TICK_MASKED)
         );
 
-        // Ramp up cleanly without protection.
         let mut prev = 0.0_f32;
         for _ in 0..50 {
             prev = sp
@@ -398,36 +499,25 @@ mod tests {
                         dt,
                         active_permitted: true,
                         protection_active: false,
-                        observer: ObserverOutput {
-                            valid: true,
-                            a_load: Acceleration::from_meters_per_second_squared(3.0),
-                            v_board: BoardSpeed::from_meters_per_second(4.0),
-                            s_v: 1.0,
-                            ..ObserverOutput::default()
-                        },
+                        observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert!(prev > 0.5);
 
-        // When protection engages, output decays toward zero using release rate and sets PROTECTION_RELEASE.
+        // Protection release uses unboosted release_rate_deg_per_s (20 deg/s -> 0.04 deg/tick).
         let release_step = sp.step(
             &cfg,
             SetpointInput {
                 dt,
                 active_permitted: true,
                 protection_active: true,
-                observer: ObserverOutput {
-                    valid: true,
-                    a_load: Acceleration::from_meters_per_second_squared(3.0),
-                    v_board: BoardSpeed::from_meters_per_second(4.0),
-                    s_v: 1.0,
-                    ..ObserverOutput::default()
-                },
+                observer: obs,
             },
         );
-        assert!(release_step.theta_load_deg < prev);
+        assert_f32_eq!(release_step.theta_load.as_degrees(), prev - 0.04);
         assert!(
             release_step
                 .limit_flags
@@ -440,13 +530,7 @@ mod tests {
         let mut cfg = test_config();
         let mut sp = TrailLoadSetpointState::new();
         let dt = VescSeconds::from_seconds(0.002);
-        let obs = ObserverOutput {
-            valid: true,
-            a_load: Acceleration::from_meters_per_second_squared(5.0),
-            v_board: BoardSpeed::from_meters_per_second(4.0),
-            s_v: 1.0,
-            ..ObserverOutput::default()
-        };
+        let obs = make_obs(4.0, 5.0, 0.0, 1.0);
         let mut settled = 0.0_f32;
         for _ in 0..200 {
             settled = sp
@@ -459,11 +543,12 @@ mod tests {
                         observer: obs,
                     },
                 )
-                .theta_load_deg;
+                .theta_load
+                .as_degrees();
         }
         assert_f32_eq!(settled, 2.5);
 
-        cfg.theta_load_max_deg = 0.5;
+        cfg.theta_load_max_up_deg = 0.5;
         let stepped = sp.step(
             &cfg,
             SetpointInput {
@@ -473,15 +558,15 @@ mod tests {
                 observer: obs,
             },
         );
-        // Release rate is 20 deg/s -> 0.04 deg step from 2.5 to 2.46 instead of snapping to 0.5.
-        assert_f32_eq!(stepped.theta_load_deg, 2.46);
+        assert_f32_eq!(stepped.theta_load.as_degrees(), 2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 
     fn pintv_launch_test_config() -> TrailConfigV1 {
         TrailConfigV1 {
             mass_kg: 80.3,
-            load_gain_deg_per_m_s2: 0.8,
+            load_gain_up_deg_per_m_s2: 0.8,
+            load_gain_down_deg_per_m_s2: 0.8,
             load_deadband_m_s2: 0.35,
             load_velocity_damping_deg_per_m_s: 0.0,
             ..TrailConfigV1::DEFAULT
@@ -502,7 +587,6 @@ mod tests {
         ] {
             let mut sp = TrailLoadSetpointState::new();
             let mut r_slow = 0.0_f32;
-            // 0.4 s launch pulse (200 ticks at 500 Hz).
             for _ in 0..200 {
                 r_slow += alpha_slow * (a_load - r_slow);
                 let out = sp.step(
@@ -528,8 +612,8 @@ mod tests {
                         },
                     },
                 );
-                assert_f32_eq!(out.target_deg, 0.0);
-                assert_f32_eq!(out.theta_load_deg, 0.0);
+                assert_f32_eq!(out.target.as_degrees(), 0.0);
+                assert_f32_eq!(out.theta_load.as_degrees(), 0.0);
             }
         }
     }
@@ -539,13 +623,9 @@ mod tests {
         let cfg = pintv_launch_test_config();
         let dt = VescSeconds::from_seconds(0.002);
         let cases = [
-            // Hard forward braking: held_dir=+1, a_free=-2.47, a_meas=-4.67, a_load=+2.20
             (1.0_f32, 3.0_f32, -2.47_f32, -4.67_f32, 2.20_f32, 1.48_f32),
-            // Hard reverse braking: held_dir=-1, a_free=+2.47, a_meas=+4.67, a_load=-2.20
             (-1.0_f32, -3.0_f32, 2.47_f32, 4.67_f32, -2.20_f32, -1.48_f32),
-            // Sustained uphill / mat hit: held_dir=+1, a_free=+1.2, a_meas=+0.3, a_load=+0.9
             (1.0_f32, 3.0_f32, 1.2_f32, 0.3_f32, 0.9_f32, 0.44_f32),
-            // Downhill coasting/braking: held_dir=+1, a_free=-1.0, a_meas=0.0, a_load=-1.0
             (1.0_f32, 3.0_f32, -1.0_f32, 0.0_f32, -1.0_f32, -0.52_f32),
         ];
 
@@ -565,7 +645,7 @@ mod tests {
             };
             let baseline_obs = ObserverOutput {
                 a_free_board: Acceleration::ZERO,
-                held_dir: 0.0,
+                a_meas_board: Acceleration::ZERO,
                 ..obs
             };
             let mut last = SetpointOutput::default();
@@ -590,8 +670,8 @@ mod tests {
                 );
                 assert_eq!(last, base);
             }
-            assert!((last.target_deg - expected_target_deg).abs() < 1.0e-5);
-            assert!((last.theta_load_deg - expected_target_deg).abs() < 1.0e-5);
+            assert_f32_eq!(last.target.as_degrees(), expected_target_deg);
+            assert_f32_eq!(last.theta_load.as_degrees(), expected_target_deg);
         }
     }
 
@@ -600,14 +680,11 @@ mod tests {
         let cfg = pintv_launch_test_config();
         let dt = VescSeconds::from_seconds(0.002);
 
-        // Forward and reverse brake-onset phase-lag: `a_free` has crossed zero while `a_meas`
-        // still lags in the travel direction -> suppress nose-down twitch to 0.0 deg.
         for (held_dir, v_board, a_free, a_meas, a_load) in [
             (1.0_f32, 3.0_f32, -0.54_f32, 0.44_f32, -0.99_f32),
             (-1.0_f32, -3.0_f32, 0.54_f32, -0.44_f32, 0.99_f32),
         ] {
             let mut sp = TrailLoadSetpointState::new();
-            // 80 ms phase-lag window (40 ticks at 500 Hz).
             for _ in 0..40 {
                 let out = sp.step(
                     &cfg,
@@ -628,13 +705,11 @@ mod tests {
                         },
                     },
                 );
-                assert_f32_eq!(out.target_deg, 0.0);
-                assert_f32_eq!(out.theta_load_deg, 0.0);
+                assert_f32_eq!(out.target.as_degrees(), 0.0);
+                assert_f32_eq!(out.theta_load.as_degrees(), 0.0);
             }
         }
 
-        // Steady downhill cruise (a_free = -1.0, a_meas = +0.07 <= 0.15, a_load = -1.07)
-        // and downhill braking (a_free = -1.5, a_meas = -0.5, a_load = -1.0) keep full downhill tilt.
         for (held_dir, v_board, a_free, a_meas, a_load, expected_target_deg) in [
             (1.0_f32, 3.0_f32, -1.0_f32, 0.07_f32, -1.07_f32, -0.576_f32),
             (1.0_f32, 3.0_f32, -1.5_f32, -0.5_f32, -1.0_f32, -0.52_f32),
@@ -662,8 +737,336 @@ mod tests {
                     },
                 );
             }
-            assert!((last.target_deg - expected_target_deg).abs() < 1.0e-5);
-            assert!((last.theta_load_deg - expected_target_deg).abs() < 1.0e-5);
+            assert_f32_eq!(last.target.as_degrees(), expected_target_deg);
+            assert_f32_eq!(last.theta_load.as_degrees(), expected_target_deg);
         }
+    }
+
+    #[test]
+    fn asymmetric_gains_and_caps_mirror_in_reverse_and_cross_zero_cleanly() {
+        let cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.8,
+            load_gain_down_deg_per_m_s2: 0.5,
+            theta_load_max_up_deg: 6.0,
+            theta_load_max_down_deg: 2.0,
+            load_deadband_m_s2: 0.3,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let dt = VescSeconds::from_seconds(0.002);
+        let mut sp_fwd = TrailLoadSetpointState::new();
+        let mut sp_rev = TrailLoadSetpointState::new();
+
+        // Uphill in forward (+a_load) vs reverse (-a_load): both use uphill gain & cap.
+        let fwd_up = sp_fwd.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 5.0, 0.0, 1.0),
+            },
+        );
+        let rev_up = sp_rev.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(-3.0, -5.0, 0.0, -1.0),
+            },
+        );
+        assert_f32_eq!(fwd_up.target.as_degrees(), 6.0);
+        assert_f32_eq!(rev_up.target.as_degrees(), -6.0);
+        assert!(fwd_up.limit_flags.contains(TRAIL_LIMIT_THETA_CLAMPED));
+
+        // Downhill in forward (-a_load) vs reverse (+a_load): both use downhill gain & cap.
+        let fwd_down = sp_fwd.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, -5.0, 0.0, 1.0),
+            },
+        );
+        let rev_down = sp_rev.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(-3.0, 5.0, 0.0, -1.0),
+            },
+        );
+        assert_f32_eq!(fwd_down.target.as_degrees(), -2.0);
+        assert_f32_eq!(rev_down.target.as_degrees(), 2.0);
+
+        // Zero-crossing continuity around deadband boundary.
+        let zero = sp_fwd.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 0.0, 0.0, 1.0),
+            },
+        );
+        let tiny_up = sp_fwd.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 0.31, 0.0, 1.0),
+            },
+        );
+        let tiny_down = sp_fwd.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, -0.31, 0.0, 1.0),
+            },
+        );
+        assert_f32_eq!(zero.target.as_degrees(), 0.0);
+        assert!(tiny_up.target.as_degrees() > 0.0 && tiny_up.target.as_degrees() < 0.03);
+        assert!(tiny_down.target.as_degrees() < 0.0 && tiny_down.target.as_degrees() > -0.02);
+    }
+
+    #[test]
+    fn bump_punch_boosts_resisting_spikes_without_steady_double_count_or_flat_drift() {
+        let cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.0,
+            load_bump_gain_deg_per_m_s2: 0.8,
+            load_deadband_m_s2: 0.30,
+            theta_load_max_up_deg: 8.0,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let dt = VescSeconds::from_seconds(0.002);
+        let mut sp = TrailLoadSetpointState::new();
+
+        // Resisting bump spike: r_transient = +1.8 m/s^2 -> (1.8 - 0.3) * 0.8 = +1.2 deg lead.
+        let spike = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 2.0, 1.8, 1.0),
+            },
+        );
+        assert_f32_eq!(spike.target.as_degrees(), 1.7 + 1.2);
+
+        // Steady-state hill (r_transient = 0): zero double-counting.
+        let steady = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 2.0, 0.0, 1.0),
+            },
+        );
+        assert_f32_eq!(steady.target.as_degrees(), 1.7);
+
+        // Unloading / drop transient (r_transient < 0): zero bump lead.
+        let unloading = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 0.0, -2.5, 1.0),
+            },
+        );
+        assert_f32_eq!(unloading.target.as_degrees(), 0.0);
+
+        // O4 flat-ground invariance: small noise <= deadband produces < 0.05 deg tilt.
+        let mut flat_sp = TrailLoadSetpointState::new();
+        for noise in [0.15_f32, -0.25, 0.30, -0.30] {
+            let out = flat_sp.step(
+                &cfg,
+                SetpointInput {
+                    dt,
+                    active_permitted: true,
+                    protection_active: false,
+                    observer: make_obs(5.0, noise, noise, 1.0),
+                },
+            );
+            assert!(out.theta_load.as_degrees().abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn steep_climb_ramp_and_speed_boost_amplify_uphill_only_and_stay_c1() {
+        let cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.0,
+            load_gain_down_deg_per_m_s2: 1.0,
+            load_deadband_m_s2: 0.3,
+            load_speed_boost: 0.5,
+            load_steep_ramp: 0.4,
+            theta_load_max_up_deg: 12.0,
+            theta_load_max_down_deg: 12.0,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let dt = VescSeconds::from_seconds(0.002);
+        let mut sp = TrailLoadSetpointState::new();
+
+        // Below 1.5 m/s^2 effective load and below 4 m/s: pure linear uphill.
+        let low_slow = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 1.3, 0.0, 1.0),
+            },
+        );
+        assert_f32_eq!(low_slow.target.as_degrees(), 1.0);
+
+        // C1 check around a_travel = 1.5 (a_load = 1.8): left and right slopes match.
+        let below = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 1.799, 0.0, 1.0),
+            },
+        );
+        let at_knot = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 1.800, 0.0, 1.0),
+            },
+        );
+        let above = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(3.0, 1.801, 0.0, 1.0),
+            },
+        );
+        assert_f32_eq!(at_knot.target.as_degrees(), 1.5);
+        assert!(
+            ((at_knot.target.as_degrees() - below.target.as_degrees())
+                - (above.target.as_degrees() - at_knot.target.as_degrees()))
+            .abs()
+                < 1.0e-5
+        );
+
+        // Steep climb + high speed (10 m/s -> m_v = 1.5, a_travel = 3.0 -> excess = 1.5).
+        let steep_fast = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(10.0, 3.3, 0.0, 1.0),
+            },
+        );
+        // a_shaped = 3.0 + 0.4 * (1.5^2 / 1.5) = 3.6; 1.0 * 1.5 * 3.6 = 5.4 deg.
+        assert_f32_eq!(steep_fast.target.as_degrees(), 5.4);
+
+        // Downhill at 10 m/s is linear and never amplified by speed_boost or steep_ramp.
+        let downhill_fast = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(10.0, -3.3, 0.0, 1.0),
+            },
+        );
+        assert_f32_eq!(downhill_fast.target.as_degrees(), -3.0);
+    }
+
+    #[test]
+    fn grade_flip_boost_accelerates_zero_crossings_and_respects_60_deg_per_s_ceiling() {
+        let cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 2.0,
+            load_gain_down_deg_per_m_s2: 2.0,
+            theta_load_max_up_deg: 6.0,
+            theta_load_max_down_deg: 6.0,
+            theta_load_rate_deg_per_s: 20.0,
+            theta_load_release_rate_deg_per_s: 15.0,
+            theta_load_reversal_boost: 3.5,
+            load_deadband_m_s2: 0.0,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        let dt = VescSeconds::from_seconds(0.002);
+        let mut sp = TrailLoadSetpointState::new();
+
+        // Prime to +2.0 deg uphill.
+        for _ in 0..50 {
+            let _ = sp.step(
+                &cfg,
+                SetpointInput {
+                    dt,
+                    active_permitted: true,
+                    protection_active: false,
+                    observer: make_obs(4.0, 1.0, 0.0, 1.0),
+                },
+            );
+        }
+        assert_f32_eq!(sp.theta_load().as_degrees(), 2.0);
+
+        // Flip sharply to downhill (-4.0 deg target; delta = 6.0 -> u_flip = 1.0 -> 20 * 3.5 = 70 capped to 60 deg/s).
+        let flipped = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: make_obs(4.0, -2.0, 0.0, 1.0),
+            },
+        );
+        // 60 deg/s * 0.002 s = 0.12 deg step down from 2.0 to 1.88.
+        assert_f32_eq!(flipped.theta_load.as_degrees(), 1.88);
+        assert!(flipped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
+    }
+
+    #[test]
+    fn lowering_downhill_cap_slews_back_at_release_rate() {
+        let mut cfg = test_config();
+        cfg.theta_load_max_down_deg = 2.5;
+        let mut sp = TrailLoadSetpointState::new();
+        let dt = VescSeconds::from_seconds(0.002);
+        let obs = make_obs(4.0, -5.0, 0.0, 1.0);
+        for _ in 0..200 {
+            let _ = sp.step(
+                &cfg,
+                SetpointInput {
+                    dt,
+                    active_permitted: true,
+                    protection_active: false,
+                    observer: obs,
+                },
+            );
+        }
+        assert_f32_eq!(sp.theta_load().as_degrees(), -2.5);
+
+        cfg.theta_load_max_down_deg = 0.5;
+        let stepped = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: false,
+                observer: obs,
+            },
+        );
+        assert_f32_eq!(stepped.theta_load.as_degrees(), -2.46);
+        assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
     }
 }
