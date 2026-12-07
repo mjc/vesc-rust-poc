@@ -1141,6 +1141,7 @@ mod tests {
     use std::sync::Mutex;
 
     static LAST_SAMPLE: Mutex<Option<ImuReadSample>> = Mutex::new(None);
+    static IMU_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct CaptureImuRead;
 
@@ -1161,6 +1162,20 @@ mod tests {
     static LOADER_STATE: AtomicPtr<State> = AtomicPtr::new(core::ptr::null_mut());
     static OBSERVED_SAMPLES: AtomicU8 = AtomicU8::new(0);
     static LEASE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn lock_imu_tests() -> std::sync::MutexGuard<'static, ()> {
+        IMU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    struct ClearLoaderStatePointer;
+
+    impl Drop for ClearLoaderStatePointer {
+        fn drop(&mut self) {
+            LOADER_STATE.store(core::ptr::null_mut(), Ordering::Release);
+        }
+    }
 
     struct LeaseCallback;
 
@@ -1307,6 +1322,7 @@ mod tests {
 
     #[test]
     fn retained_imu_lease_callback_fails_closed_after_disable() {
+        let _lock = lock_imu_tests();
         LEASE_CALLS.store(0, Ordering::Relaxed);
         let mut acc = [1.0, 0.0, 0.0];
         let mut gyro = [0.0; 3];
@@ -1336,6 +1352,7 @@ mod tests {
 
     #[test]
     fn imu_read_handler_dispatches_resolved_package_state() {
+        let _lock = lock_imu_tests();
         let mut state = State { samples: 0 };
         OBSERVED_SAMPLES.store(0, Ordering::SeqCst);
 
@@ -1343,10 +1360,10 @@ mod tests {
         // `third_party/vesc/lispBM/lispif_c_lib.c:151-158`; the IMU adapter
         // dispatches the package state source like Float Out Boy's callback at
         // `third_party/float-out-boy/src/main.c:759-764`.
-        // SAFETY: `state` remains live on the stack until `RUNTIME_STATE.clear()` below.
-        assert!(unsafe { RUNTIME_STATE.install(&mut state) });
+        let state_guard = crate::test_support::install_state(&RUNTIME_STATE, &mut state)
+            .expect("install runtime IMU state");
         <RuntimeImuRead as ImuReadCallback>::read(typed_sample());
-        RUNTIME_STATE.clear();
+        drop(state_guard);
         assert_eq!(state.samples, 1);
         assert_eq!(OBSERVED_SAMPLES.load(Ordering::SeqCst), 1);
 
@@ -1356,20 +1373,24 @@ mod tests {
 
     #[test]
     fn imu_read_handler_validates_loader_package_state_identity() {
+        let _lock = lock_imu_tests();
         let mut state = State { samples: 0 };
-        // SAFETY: `state` remains live on the stack until `LOADER_RUNTIME_STATE.clear()` below.
-        assert!(unsafe { LOADER_RUNTIME_STATE.install(&mut state) });
-        LOADER_STATE.store(&raw mut state, Ordering::Release);
+        let state_ptr = &raw mut state;
+        let state_guard = crate::test_support::install_state(&LOADER_RUNTIME_STATE, &mut state)
+            .expect("install loader runtime IMU state");
+        LOADER_STATE.store(state_ptr, Ordering::Release);
+        let loader_state_guard = ClearLoaderStatePointer;
 
         <LoaderImuRead as ImuReadCallback>::read(typed_sample());
 
-        LOADER_STATE.store(core::ptr::null_mut(), Ordering::Release);
-        LOADER_RUNTIME_STATE.clear();
+        drop(loader_state_guard);
+        drop(state_guard);
         assert_eq!(state.samples, 1);
     }
 
     #[test]
     fn runtime_imu_read_callback_keeps_null_firmware_arrays_inert() {
+        let _lock = lock_imu_tests();
         OBSERVED_SAMPLES.store(0, Ordering::SeqCst);
 
         let mut gyro = [FRAC_PI_2, core::f32::consts::PI, -FRAC_PI_2];

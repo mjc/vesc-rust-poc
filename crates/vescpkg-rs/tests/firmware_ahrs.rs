@@ -115,6 +115,14 @@ struct PackageState {
 
 static PACKAGE_STATE: PackageStateStore<PackageState> = PackageStateStore::new();
 
+struct StopPackageOnDrop(vescpkg_rs::test_support::LoaderInfo);
+
+impl Drop for StopPackageOnDrop {
+    fn drop(&mut self) {
+        let _ = vescpkg_rs::test_support::stop_package(&mut self.0);
+    }
+}
+
 impl PackageRuntimeState for PackageState {
     fn runtime_store() -> &'static PackageStateStore<Self> {
         &PACKAGE_STATE
@@ -137,14 +145,14 @@ fn imu_read_callback_registration_is_exclusive_and_released_on_drop() {
 fn package_stop_releases_imu_read_callback_before_next_registration() {
     let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let lease = unsafe { register_imu_read_callback::<Callback>() }.expect("IMU callback");
-    let mut info = vescpkg_rs::test_support::LoaderInfo::new();
-    let started = vescpkg_rs::test_support::package_start(&mut info)
+    let mut package = StopPackageOnDrop(vescpkg_rs::test_support::LoaderInfo::new());
+    let started = vescpkg_rs::test_support::package_start(&mut package.0)
         .install_runtime_state(PackageState {
             _lease: Some(lease),
         })
         .expect("package state");
     assert!(started.finish_start(true));
-    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    assert!(vescpkg_rs::test_support::stop_package(&mut package.0));
 
     let _reacquired =
         unsafe { register_imu_read_callback::<Callback>() }.expect("stop released IMU callback");

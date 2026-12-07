@@ -1610,7 +1610,6 @@ pub unsafe extern "C" fn stateful_lbm_extension_handler<T: StatefulLbmExtension>
 mod tests {
     use super::{LispArgs, LispValue, StatefulLbmExtension, stateful_lbm_extension_handler};
     use crate::{PackageRuntimeState, PackageStateStore};
-    use std::boxed::Box;
 
     #[derive(Debug, PartialEq, Eq)]
     struct State {
@@ -1668,18 +1667,17 @@ mod tests {
             0
         );
 
-        let state = Box::leak(Box::new(State { calls: 0 }));
-        // SAFETY: `state` is leaked for the duration of this test and cleared before exit.
-        assert!(unsafe { SLOT.install(state) });
+        let mut state = State { calls: 0 };
+        let state_guard =
+            crate::test_support::install_state(&SLOT, &mut state).expect("install extension state");
 
         assert_eq!(
             // SAFETY: `arg_count == 0` so the handler does not dereference null `args`.
             unsafe { stateful_lbm_extension_handler::<TestExtension>(core::ptr::null_mut(), 0) },
             super::LBM_TRUE
         );
-        assert_eq!(*state, State { calls: 1 });
-
-        SLOT.clear();
+        drop(state_guard);
+        assert_eq!(state, State { calls: 1 });
     }
 
     #[test]
@@ -1871,9 +1869,9 @@ mod tests {
         let _lock = SLOT_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = Box::leak(Box::new(State { calls: 0 }));
-        // SAFETY: `state` is leaked for the duration of this test and cleared before exit.
-        assert!(unsafe { SLOT.install(state) });
+        let mut state = State { calls: 0 };
+        let state_guard =
+            crate::test_support::install_state(&SLOT, &mut state).expect("install extension state");
 
         let fn_desc = super::ExtensionDescriptor::<State>::stateful_fn(
             crate::extension_name!("ext-bump"),
@@ -1895,14 +1893,12 @@ mod tests {
             unsafe { (fn_desc.handler())(arg.as_mut_ptr(), 1) },
             super::encode_integer(4)
         );
-        assert_eq!(*state, State { calls: 4 });
         assert_eq!(
             // SAFETY: `arg_count == 0` so the handler does not dereference null `args`.
             unsafe { (closure_desc.handler())(core::ptr::null_mut(), 0) },
             super::LBM_TRUE
         );
-        assert_eq!(*state, State { calls: 0 });
-
-        SLOT.clear();
+        drop(state_guard);
+        assert_eq!(state, State { calls: 0 });
     }
 }

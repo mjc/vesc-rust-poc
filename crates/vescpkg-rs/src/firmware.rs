@@ -1766,8 +1766,8 @@ mod tests {
             effect_reentered: false,
             committed_after_effect: false,
         };
-        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
-        assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
+        let _state_guard = crate::test_support::install_state(&APP_DATA_DISPATCH_STATE, &mut state)
+            .expect("install dispatch state");
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let packet = AppDataPacket::from_bytes(&[101, 31]);
         let mut buffer = AppDataReplyBuffer::new();
@@ -1797,7 +1797,6 @@ mod tests {
 
         assert_eq!(bindings.send_calls.get(), 1);
         assert_eq!(bindings.last_len.get(), 2);
-        APP_DATA_DISPATCH_STATE.clear();
     }
 
     #[test]
@@ -1810,8 +1809,8 @@ mod tests {
             effect_reentered: false,
             committed_after_effect: false,
         };
-        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
-        assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
+        let _state_guard = crate::test_support::install_state(&APP_DATA_DISPATCH_STATE, &mut state)
+            .expect("install dispatch state");
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let mut buffer = AppDataReplyBuffer::new();
         AppDataReply::new(&mut buffer)
@@ -1837,7 +1836,6 @@ mod tests {
             Some((true, true, true))
         );
         assert!(buffer.as_bytes().is_none());
-        APP_DATA_DISPATCH_STATE.clear();
     }
 
     #[test]

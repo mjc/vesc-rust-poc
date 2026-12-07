@@ -277,7 +277,9 @@ fn thread_working_area_size_rejects_misaligned_values() {
 
 #[test]
 fn firmware_thread_entry_returns_without_state() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUN_CALLS.store(0, Ordering::SeqCst);
     OBSERVED_STATE.store(0, Ordering::SeqCst);
 
@@ -290,45 +292,53 @@ fn firmware_thread_entry_returns_without_state() {
 
 #[test]
 fn firmware_thread_entry_passes_typed_state_through_context() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUN_CALLS.store(0, Ordering::SeqCst);
     OBSERVED_STATE.store(0, Ordering::SeqCst);
-    let state = Box::leak(Box::new(ThreadState(41)));
-    // SAFETY: `state` is leaked and remains live until `THREAD_STATE.clear()`.
-    assert!(unsafe { THREAD_STATE.install(state) });
+    let mut state = ThreadState(41);
+    let state_ptr = core::ptr::from_mut(&mut state).cast::<c_void>();
+    let state_guard = crate::test_support::install_state(&THREAD_STATE, &mut state)
+        .expect("install thread state");
 
     // SAFETY: `state` is the installed live `ThreadState` matching `RecordingThread`.
     unsafe {
-        firmware_thread_entry::<RecordingThread>(core::ptr::from_mut(state).cast::<c_void>());
+        firmware_thread_entry::<RecordingThread>(state_ptr);
     }
 
     assert_eq!(RUN_CALLS.load(Ordering::SeqCst), 1);
-    THREAD_STATE.clear();
+    drop(state_guard);
     assert_eq!(state.0, 42);
     assert_eq!(OBSERVED_STATE.load(Ordering::SeqCst), 42);
 }
 
 #[test]
 fn firmware_thread_supports_owned_thread_local_state() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     OBSERVED_STATE.store(0, Ordering::SeqCst);
-    let state = Box::leak(Box::new(ThreadState(10)));
-    // SAFETY: `state` is leaked and remains live until `THREAD_STATE.clear()`.
-    assert!(unsafe { THREAD_STATE.install(state) });
+    let mut state = ThreadState(10);
+    let state_ptr = core::ptr::from_mut(&mut state).cast::<c_void>();
+    let state_guard = crate::test_support::install_state(&THREAD_STATE, &mut state)
+        .expect("install thread state");
 
     // SAFETY: `state` is the installed live `ThreadState` matching `LocalStateThread`.
     unsafe {
-        firmware_thread_entry::<LocalStateThread>(core::ptr::from_mut(state).cast::<c_void>());
+        firmware_thread_entry::<LocalStateThread>(state_ptr);
     }
 
-    THREAD_STATE.clear();
+    drop(state_guard);
     assert_eq!(state.0, 17);
     assert_eq!(OBSERVED_STATE.load(Ordering::SeqCst), 17);
 }
 
 #[test]
 fn stateless_firmware_thread_entry_ignores_raw_arg() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUN_CALLS.store(0, Ordering::SeqCst);
     OBSERVED_STATE.store(0, Ordering::SeqCst);
 
@@ -343,7 +353,9 @@ fn stateless_firmware_thread_entry_ignores_raw_arg() {
 
 #[test]
 fn stateless_firmware_thread_entry_ignores_nonnull_raw_arg() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUN_CALLS.store(0, Ordering::SeqCst);
     OBSERVED_STATE.store(0, Ordering::SeqCst);
 
@@ -360,7 +372,9 @@ fn stateless_firmware_thread_entry_ignores_nonnull_raw_arg() {
 
 #[test]
 fn stateless_thread_context_can_run_without_firmware_context() {
-    let _guard = THREAD_ENTRY_TEST_LOCK.lock().unwrap();
+    let _guard = THREAD_ENTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUN_CALLS.store(0, Ordering::SeqCst);
 
     let mut ctx = StatelessThreadContext::with_gpio_leases(None);
