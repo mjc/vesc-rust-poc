@@ -57,6 +57,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
 | `fob-trail-log` | read-only, package-specific | Poll `TrailSessionInfo` and bounded `TrailTelemetry` frames into a decoded host CSV file |
 | `fob-trail-dump` | package-specific | Select `TrailTuning` (`--arm`) or `Compact` (`--compact`) CCM recorder profile, or download retained `TrailTuning` samples to CSV |
+| `fob-contact-log` | read-only, package-specific | Poll `TrailSessionInfo` and command `48` `TrailContactTelemetry` frames into CSV with an episode summary (works without CCM) |
+| `fob-contact-dump` | package-specific | Select `TrailContactInput` (Profile `2`) with optional trigger flags/holdoff, or download 54-byte CCM samples to `.ccm` or CSV (requires firmware CCM bit `31`) |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |

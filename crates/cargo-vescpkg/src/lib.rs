@@ -50,6 +50,10 @@ enum Command {
     FobTrailLog(FobTrailLogArgs),
     #[command(name = "fob-trail-dump")]
     FobTrailDump(FobTrailDumpArgs),
+    #[command(name = "fob-contact-log")]
+    FobContactLog(FobContactLogArgs),
+    #[command(name = "fob-contact-dump")]
+    FobContactDump(FobContactDumpArgs),
     LispStats(DeviceArgs),
     #[command(name = "qml-read")]
     QmlRead(QmlReadArgs),
@@ -148,6 +152,49 @@ struct FobTrailDumpArgs {
     /// Start recording immediately after arming.
     #[arg(long, requires = "arm")]
     start: bool,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct FobContactLogArgs {
+    /// CSV output path for polled command `48` frames (`trail-contact-log.csv` by default).
+    #[arg(default_value = "trail-contact-log.csv")]
+    output: PathBuf,
+    #[arg(long, default_value = "200")]
+    samples: NonZeroU16,
+    #[arg(long, default_value = "100")]
+    interval_ms: NonZeroU16,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct FobContactDumpArgs {
+    /// Output `.ccm` capture path (`33 B` header + `54 B * N` frames for `cargo xtask fob-contact-replay`).
+    #[arg(default_value = "contact-dump.ccm")]
+    output: PathBuf,
+    /// Select the `TrailContactInput` (`Profile 2`) 500 Hz wrapping-ring recorder without downloading.
+    #[arg(long, conflicts_with_all = ["compact", "stop", "csv"])]
+    arm: bool,
+    /// Stop active recording on-device before downloading the retained 2.350 s ring buffer.
+    #[arg(long, conflicts_with_all = ["arm", "compact"])]
+    stop: bool,
+    /// Restore the standard `Compact` CCM RAM profile (clears any retained capture).
+    #[arg(long, conflicts_with_all = ["arm", "stop", "csv"])]
+    compact: bool,
+    /// Comma-separated `ContactFlags` names (or hex/decimal mask) triggering auto-stop holdoff.
+    #[arg(long, requires = "arm")]
+    trigger_flags: Option<String>,
+    /// Post-trigger holdoff delay in milliseconds (`0..=65535`) before freezing the ring.
+    #[arg(long, requires = "arm", default_value = "500")]
+    trigger_holdoff_ms: u16,
+    /// Start recording immediately after arming `Profile 2`.
+    #[arg(long, requires = "arm")]
+    start: bool,
+    /// Also write decoded 54-byte contact input rows to a CSV file after writing `.ccm`.
+    #[arg(long)]
+    csv: Option<PathBuf>,
     #[command(flatten)]
     device: DeviceArgs,
 }
@@ -469,6 +516,8 @@ where
         Ok(Command::FobTrailConfig(command)) => run_fob_trail_config(command),
         Ok(Command::FobTrailLog(command)) => run_fob_trail_log(command),
         Ok(Command::FobTrailDump(command)) => run_fob_trail_dump(command),
+        Ok(Command::FobContactLog(command)) => run_fob_contact_log(command),
+        Ok(Command::FobContactDump(command)) => run_fob_contact_dump(command),
         Ok(Command::LispStats(command)) => run_lisp_stats(command),
         Ok(Command::QmlRead(command)) => run_qml_read(&command),
         Ok(Command::ControlLoopProbe(command)) => run_control_loop_probe(command),
@@ -1358,6 +1407,425 @@ fn write_fob_trail_dump_csv(
         )?;
     }
     output.flush()
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ContactLogEpisodeSummary {
+    total_samples: u64,
+    unloaded_spin_episodes: u64,
+    airborne_episodes: u64,
+    obstacle_episodes_total: u64,
+    obstacle_episodes_ge_80ms: u64,
+    obstacle_max_episode_ms: u16,
+    unloaded_spin_max_episode_ms: u16,
+    reset_count: u64,
+    last_reset_generation: u16,
+}
+
+fn summarize_contact_log_episodes(
+    samples: &[deploy::FobContactLogSample],
+) -> ContactLogEpisodeSummary {
+    let mut summary = ContactLogEpisodeSummary::default();
+    let mut prev_reset_generation: Option<u16> = None;
+    for sample in samples {
+        let t = sample.telemetry();
+        summary.total_samples = summary
+            .total_samples
+            .saturating_add(u64::from(t.interval_sample_count));
+        summary.unloaded_spin_episodes = summary
+            .unloaded_spin_episodes
+            .saturating_add(u64::from(t.unloaded_spin_episodes));
+        summary.airborne_episodes = summary
+            .airborne_episodes
+            .saturating_add(u64::from(t.airborne_episodes));
+        summary.obstacle_episodes_total = summary
+            .obstacle_episodes_total
+            .saturating_add(u64::from(t.obstacle_episodes_total));
+        summary.obstacle_episodes_ge_80ms = summary
+            .obstacle_episodes_ge_80ms
+            .saturating_add(u64::from(t.obstacle_episodes_ge_80ms));
+        summary.obstacle_max_episode_ms = summary
+            .obstacle_max_episode_ms
+            .max(t.obstacle_max_episode_ms);
+        summary.unloaded_spin_max_episode_ms = summary
+            .unloaded_spin_max_episode_ms
+            .max(t.unloaded_spin_max_episode_ms);
+        if let Some(prev) = prev_reset_generation
+            && t.reset_generation != prev
+        {
+            summary.reset_count = summary.reset_count.saturating_add(1);
+        }
+        prev_reset_generation = Some(t.reset_generation);
+        summary.last_reset_generation = t.reset_generation;
+    }
+    summary
+}
+
+const CONTACT_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,interval_sample_count,reset_generation,regime_latest,valid_latest,flags_latest,flags_latched,normal_load_g_latest,obstacle_memory_latest,traction_coupling_min,runaway_spin_max,obstacle_contact_max,admittance_excess_max_mps2,slip_med_max_mps2,kinematics_aid_trust_latest,apparent_mass_ratio_latest,unloaded_spin_episodes,airborne_episodes,obstacle_episodes_total,obstacle_episodes_ge_80ms,obstacle_max_episode_ms,unloaded_spin_max_episode_ms";
+
+fn write_fob_contact_log_csv(
+    output: &mut impl std::io::Write,
+    report: &deploy::FobContactLogReport,
+) -> std::io::Result<()> {
+    let fw = report.firmware_version();
+    let info = report.session_info();
+    writeln!(
+        output,
+        "# command=48 firmware={}.{} mode={:?} shadow_eval={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={}",
+        fw.major(),
+        fw.minor(),
+        info.mode,
+        info.shadow_eval,
+        info.config_crc32.as_u32(),
+        info.wheel_radius_m,
+        info.mass_kg,
+        info.torque_constant_nm_per_a,
+    )?;
+    writeln!(output, "{CONTACT_LOG_CSV_HEADER}")?;
+    for sample in report.samples() {
+        let t = sample.telemetry();
+        writeln!(
+            output,
+            "{},{},{},{},{},{},0x{:04x},0x{:04x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{}",
+            sample.elapsed().as_millis(),
+            t.device_time_us,
+            t.interval_sample_count,
+            t.reset_generation,
+            u8::from(t.regime_latest),
+            u8::from(t.valid_latest),
+            t.flags_latest.bits(),
+            t.flags_latched.bits(),
+            t.normal_load_g_latest,
+            t.obstacle_memory_latest,
+            t.traction_coupling_min,
+            t.runaway_spin_max,
+            t.obstacle_contact_max,
+            t.admittance_excess_max_mps2,
+            t.slip_med_max_mps2,
+            t.kinematics_aid_trust_latest,
+            t.apparent_mass_ratio_latest,
+            t.unloaded_spin_episodes,
+            t.airborne_episodes,
+            t.obstacle_episodes_total,
+            t.obstacle_episodes_ge_80ms,
+            t.obstacle_max_episode_ms,
+            t.unloaded_spin_max_episode_ms,
+        )?;
+    }
+    output.flush()
+}
+
+fn run_fob_contact_log(command: FobContactLogArgs) -> ExitCode {
+    let report = match deploy::run_fob_contact_log_probe(
+        command.device.into_target(),
+        usize::from(command.samples.get()),
+        Duration::from_millis(u64::from(command.interval_ms.get())),
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("contact log failed: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let file = match std::fs::File::create(&command.output) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!(
+                "contact log failed to create {}: {error}",
+                command.output.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let mut output = std::io::BufWriter::new(file);
+    if let Err(error) = write_fob_contact_log_csv(&mut output, &report) {
+        eprintln!(
+            "contact log failed to write {}: {error}",
+            command.output.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let fw = report.firmware_version();
+    let summary = summarize_contact_log_episodes(report.samples());
+    println!(
+        "contact log: firmware={}.{} polls={} control_ticks={} spin_ep={} (max_ms={}) air_ep={} obs_ep={} (ge_80ms={} max_ms={}) resets={} (gen={}) output={}",
+        fw.major(),
+        fw.minor(),
+        report.samples().len(),
+        summary.total_samples,
+        summary.unloaded_spin_episodes,
+        summary.unloaded_spin_max_episode_ms,
+        summary.airborne_episodes,
+        summary.obstacle_episodes_total,
+        summary.obstacle_episodes_ge_80ms,
+        summary.obstacle_max_episode_ms,
+        summary.reset_count,
+        summary.last_reset_generation,
+        command.output.display(),
+    );
+    ExitCode::SUCCESS
+}
+
+fn parse_contact_flags(
+    raw: &str,
+) -> Result<float_out_boy_protocol::trail_telemetry::ContactFlags, String> {
+    use float_out_boy_protocol::trail_telemetry::ContactFlags;
+
+    let mut mask = ContactFlags::EMPTY;
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err("empty entry in --trigger-flags".to_owned());
+        }
+        let flag = if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
+            let bits = u16::from_str_radix(hex, 16)
+                .map_err(|error| format!("invalid hex trigger flag `{trimmed}`: {error}"))?;
+            ContactFlags::from_bits(bits)
+        } else if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            let bits = trimmed
+                .parse::<u16>()
+                .map_err(|error| format!("invalid numeric trigger flag `{trimmed}`: {error}"))?;
+            ContactFlags::from_bits(bits)
+        } else {
+            let norm = trimmed.to_ascii_lowercase().replace('-', "_");
+            match norm.as_str() {
+                "airborne" | "airborne_confirmed" => ContactFlags::AIRBORNE_CONFIRMED,
+                "impact_vertical" | "vertical" => ContactFlags::IMPACT_VERTICAL,
+                "impact_horizontal" | "horizontal" => ContactFlags::IMPACT_HORIZONTAL,
+                "runaway_spin" | "runaway" | "spin" => ContactFlags::RUNAWAY_SPIN,
+                "obstacle_blocked" | "blocked" => ContactFlags::OBSTACLE_BLOCKED,
+                "aided_orientation" | "aided" => ContactFlags::AIDED_ORIENTATION,
+                "low_speed_floor" | "low_speed" => ContactFlags::LOW_SPEED_FLOOR,
+                "resistance_ambiguous" => ContactFlags::RESISTANCE_AMBIGUOUS,
+                "apparent_mass_valid" => ContactFlags::APPARENT_MASS_VALID,
+                "ka_uncalibrated" => ContactFlags::KA_UNCALIBRATED,
+                "ahrs_hold_request" | "ahrs_hold" => ContactFlags::AHRS_HOLD_REQUEST,
+                "post_timeout_reacquire_ready" => ContactFlags::POST_TIMEOUT_REACQUIRE_READY,
+                "all" => ContactFlags::ALL,
+                _ => {
+                    return Err(format!(
+                        "unknown contact flag `{trimmed}` (expected e.g. airborne,impact-horizontal,obstacle-blocked,runaway-spin or 0x...)"
+                    ));
+                }
+            }
+        };
+        mask |= flag;
+    }
+    Ok(mask)
+}
+
+const CONTACT_DUMP_CSV_HEADER: &str = "ts_us,seq,dt_us,flags_bits,a_free_raw_m_s2,ax_g,ay_g,az_g,gx_rad_s,gy_rad_s,gz_rad_s,qw,qx,qy,qz,v_vesc_m_s,i_q_meas_a,k_a_m_s2_per_a,r_slow_m_s2,held_dir,has_latched,has_fallback,norm_min_g,fz_max_mps2,post_lead_fz_mps2,post_arm_fz_mps2,lead_us,trail_us,max_us";
+
+fn opt_f32_csv(value: Option<f32>) -> f32 {
+    value.unwrap_or(f32::NAN)
+}
+
+fn opt_u32_csv(value: Option<u32>) -> String {
+    value.map_or_else(String::new, |v| v.to_string())
+}
+
+fn write_fob_contact_dump_csv(
+    output: &mut impl std::io::Write,
+    report: &deploy::FobContactDumpReport,
+) -> std::io::Result<()> {
+    let fw = report.firmware_version();
+    let hdr = report.header();
+    writeln!(
+        output,
+        "# schema_version={} firmware={}.{} profile=TrailContactInput sample_size={} sample_rate_hz={} decimation={} config_crc32=0x{:08x} wheel_radius_m={} rho_body_m=[{},{},{}] mode={:?}",
+        hdr.schema_version,
+        fw.major(),
+        fw.minor(),
+        hdr.sample_size,
+        hdr.sample_rate_hz,
+        hdr.decimation,
+        hdr.config_crc32.as_u32(),
+        hdr.wheel_radius_m,
+        hdr.rho_body_m[0],
+        hdr.rho_body_m[1],
+        hdr.rho_body_m[2],
+        hdr.trail_mode,
+    )?;
+    writeln!(output, "{CONTACT_DUMP_CSV_HEADER}")?;
+    for sample in report.samples() {
+        let [qw, qx, qy, qz] = sample.quat_wxyz.unwrap_or([f32::NAN; 4]);
+        let (has_latched, has_fallback, norm_min, fz_max, post_lead, post_arm, lead, trail, max_d) =
+            if let Some(latched) = sample.latched {
+                (
+                    1_u8,
+                    0_u8,
+                    latched.accel_norm_min_g,
+                    latched.f_z_world_max_mps2,
+                    latched.post_leading_f_z_max_mps2,
+                    latched.post_self_arm_f_z_max_mps2,
+                    latched.leading_low_g_us,
+                    latched.trailing_low_g_us,
+                    latched.max_contiguous_low_g_us,
+                )
+            } else if let Some(fb) = sample.landing_fallback {
+                (
+                    0_u8,
+                    1_u8,
+                    fb.accel_norm_min_g,
+                    fb.f_z_world_max_mps2,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                (0_u8, 0_u8, None, None, None, None, None, None, None)
+            };
+        writeln!(
+            output,
+            "{},{},{},0x{:02x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{}",
+            sample.ts_us,
+            sample.seq,
+            sample.dt_us,
+            sample.flags.bits(),
+            opt_f32_csv(sample.a_free_raw_m_s2),
+            sample.accel_g[0],
+            sample.accel_g[1],
+            sample.accel_g[2],
+            sample.gyro_rad_s[0],
+            sample.gyro_rad_s[1],
+            sample.gyro_rad_s[2],
+            qw,
+            qx,
+            qy,
+            qz,
+            sample.v_vesc_m_s,
+            sample.i_q_meas_a,
+            opt_f32_csv(sample.propulsion_gain_m_s2_per_a),
+            opt_f32_csv(sample.r_slow_m_s2),
+            sample.held_dir,
+            has_latched,
+            has_fallback,
+            opt_f32_csv(norm_min),
+            opt_f32_csv(fz_max),
+            opt_f32_csv(post_lead),
+            opt_f32_csv(post_arm),
+            opt_u32_csv(lead.map(u32::from)),
+            opt_u32_csv(trail.map(u32::from)),
+            opt_u32_csv(max_d.map(u32::from)),
+        )?;
+    }
+    output.flush()
+}
+
+fn run_fob_contact_dump(command: FobContactDumpArgs) -> ExitCode {
+    if command.compact {
+        return match deploy::run_fob_trail_restore_compact(command.device.into_target()) {
+            Ok(fw) => {
+                println!(
+                    "contact dump profile restored: firmware={}.{} profile=Compact",
+                    fw.major(),
+                    fw.minor(),
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("contact dump failed: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let action = if command.arm {
+        let trigger_mask = match command.trigger_flags.as_deref() {
+            Some(raw) => match parse_contact_flags(raw) {
+                Ok(mask) => Some(mask),
+                Err(error) => {
+                    eprintln!("contact dump failed: {error}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => None,
+        };
+        deploy::ContactDumpAction::Arm {
+            trigger_mask,
+            holdoff_ms: command.trigger_holdoff_ms,
+            start: command.start,
+        }
+    } else {
+        deploy::ContactDumpAction::Download {
+            stop_first: command.stop,
+        }
+    };
+
+    let report = match deploy::run_fob_contact_dump_probe(command.device.into_target(), action) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("contact dump failed: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let fw = report.firmware_version();
+    let hdr = report.header();
+    if command.arm {
+        println!(
+            "contact dump armed: firmware={}.{} profile=TrailContactInput sample_rate_hz={} decimation={} started={} holdoff_ms={} wheel_radius_m={:.4} rho_body_m={:?}",
+            fw.major(),
+            fw.minor(),
+            hdr.sample_rate_hz,
+            hdr.decimation,
+            command.start,
+            command.trigger_holdoff_ms,
+            hdr.wheel_radius_m,
+            hdr.rho_body_m,
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let ccm_bytes = report.encode_ccm_bytes();
+    if let Err(error) = std::fs::write(&command.output, &ccm_bytes) {
+        eprintln!(
+            "contact dump failed to write {}: {error}",
+            command.output.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    if let Some(csv_path) = &command.csv {
+        let file = match std::fs::File::create(csv_path) {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!(
+                    "contact dump failed to create {}: {error}",
+                    csv_path.display()
+                );
+                return ExitCode::from(1);
+            }
+        };
+        let mut writer = std::io::BufWriter::new(file);
+        if let Err(error) = write_fob_contact_dump_csv(&mut writer, &report) {
+            eprintln!(
+                "contact dump failed to write {}: {error}",
+                csv_path.display()
+            );
+            return ExitCode::from(1);
+        }
+    }
+
+    println!(
+        "contact dump: firmware={}.{} samples={} bytes={} rate_hz={} wheel_radius_m={:.4} rho_body_m={:?} output={}",
+        fw.major(),
+        fw.minor(),
+        report.samples().len(),
+        ccm_bytes.len(),
+        hdr.sample_rate_hz,
+        hdr.wheel_radius_m,
+        hdr.rho_body_m,
+        command.output.display(),
+    );
+    ExitCode::SUCCESS
 }
 
 fn run_fob_trail_config(command: FobTrailConfigArgs) -> ExitCode {
@@ -3191,6 +3659,251 @@ mod tests {
         assert_eq!(
             super::first_byte_mismatch(b"ab", b"abc"),
             Some((2, None, Some(b'c')))
+        );
+    }
+
+    #[test]
+    fn fob_contact_log_parses_writes_csv_and_summarizes_episodes() {
+        use float_out_boy_protocol::trail_telemetry::{
+            ContactFlags, ContactRegime, TrailContactTelemetryV1, TrailSessionInfoV1,
+        };
+
+        let Command::FobContactLog(args) = parse_args([
+            "cargo-vescpkg",
+            "fob-contact-log",
+            "contact.csv",
+            "--samples",
+            "60",
+            "--interval-ms",
+            "250",
+        ])
+        .expect("fob-contact-log args") else {
+            panic!("expected FobContactLog command");
+        };
+        assert_eq!(args.output, std::path::PathBuf::from("contact.csv"));
+        assert_eq!(args.samples.get(), 60);
+        assert_eq!(args.interval_ms.get(), 250);
+
+        let info = TrailSessionInfoV1::from_resolved_config(
+            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+            float_out_boy_protocol::trail::WheelRadius::DEFAULT,
+            float_out_boy_protocol::trail::TorqueConstant::DEFAULT,
+        );
+        let p1 = TrailContactTelemetryV1 {
+            schema_version: 1,
+            device_time_us: 1_000_000,
+            interval_sample_count: 125,
+            reset_generation: 1,
+            regime_latest: ContactRegime::ObstacleContact,
+            valid_latest: true,
+            flags_latest: ContactFlags::IMPACT_HORIZONTAL | ContactFlags::OBSTACLE_BLOCKED,
+            flags_latched: ContactFlags::IMPACT_HORIZONTAL | ContactFlags::OBSTACLE_BLOCKED,
+            normal_load_g_latest: 1.12,
+            obstacle_memory_latest: 0.75,
+            traction_coupling_min: 0.91,
+            runaway_spin_max: 0.04,
+            obstacle_contact_max: 0.88,
+            admittance_excess_max_mps2: 2.1,
+            slip_med_max_mps2: 0.35,
+            kinematics_aid_trust_latest: 0.82,
+            apparent_mass_ratio_latest: 1.05,
+            unloaded_spin_episodes: 0,
+            airborne_episodes: 0,
+            obstacle_episodes_total: 1,
+            obstacle_episodes_ge_80ms: 1,
+            obstacle_max_episode_ms: 96,
+            unloaded_spin_max_episode_ms: 0,
+        };
+        let p2 = TrailContactTelemetryV1 {
+            device_time_us: 1_250_000,
+            interval_sample_count: 100,
+            reset_generation: 2,
+            regime_latest: ContactRegime::Grounded,
+            valid_latest: true,
+            flags_latest: ContactFlags::EMPTY,
+            flags_latched: ContactFlags::RUNAWAY_SPIN,
+            unloaded_spin_episodes: 1,
+            airborne_episodes: 2,
+            obstacle_episodes_total: 1,
+            obstacle_episodes_ge_80ms: 0,
+            obstacle_max_episode_ms: 40,
+            unloaded_spin_max_episode_ms: 32,
+            ..TrailContactTelemetryV1::DEFAULT
+        };
+        let report = super::deploy::FobContactLogReport::new(
+            crate::package_transport::FirmwareVersion::new(7, 0),
+            info,
+            vec![
+                super::deploy::FobContactLogSample::new(Duration::from_millis(250), p1),
+                super::deploy::FobContactLogSample::new(Duration::from_millis(500), p2),
+            ],
+        );
+        let summary = super::summarize_contact_log_episodes(report.samples());
+        assert_eq!(summary.total_samples, 225);
+        assert_eq!(summary.unloaded_spin_episodes, 1);
+        assert_eq!(summary.airborne_episodes, 2);
+        assert_eq!(summary.obstacle_episodes_total, 2);
+        assert_eq!(summary.obstacle_episodes_ge_80ms, 1);
+        assert_eq!(summary.obstacle_max_episode_ms, 96);
+        assert_eq!(summary.unloaded_spin_max_episode_ms, 32);
+        assert_eq!(summary.reset_count, 1);
+        assert_eq!(summary.last_reset_generation, 2);
+
+        let mut buf = Vec::new();
+        super::write_fob_contact_log_csv(&mut buf, &report).expect("write contact CSV");
+        let text = String::from_utf8(buf).expect("UTF-8 CSV");
+        let mut lines = text.lines();
+        let meta = lines.next().expect("metadata line");
+        assert!(meta.starts_with("# command=48 firmware=7.0 "));
+        let header = lines.next().expect("header line");
+        assert_eq!(header, super::CONTACT_LOG_CSV_HEADER);
+        assert_eq!(header.split(',').count(), 23);
+        let row1 = lines.next().expect("row 1");
+        assert_eq!(row1.split(',').count(), 23);
+        assert!(row1.starts_with("250,1000000,125,1,6,1,0x0014,0x0014,"));
+        let row2 = lines.next().expect("row 2");
+        assert_eq!(row2.split(',').count(), 23);
+        assert!(row2.contains(",NaN,NaN,"));
+    }
+
+    #[test]
+    fn fob_contact_dump_parses_flags_decodes_pages_and_encodes_ccm_and_csv() {
+        use float_out_boy_protocol::trail::{ConfigCrc32, TrailConfigV1, TrailMode};
+        use float_out_boy_protocol::trail_telemetry::{
+            ContactFlags, TRAIL_CONTACT_HEADER_BYTES, TRAIL_CONTACT_SAMPLE_BYTES,
+            TrailContactHeaderV1, TrailContactSampleFlags, TrailContactSampleV1,
+            TrailSessionInfoV1,
+        };
+
+        let Command::FobContactDump(arm_args) = parse_args([
+            "cargo-vescpkg",
+            "fob-contact-dump",
+            "--arm",
+            "--start",
+            "--trigger-flags",
+            "impact-horizontal,obstacle_blocked,runaway-spin",
+            "--trigger-holdoff-ms",
+            "750",
+        ])
+        .expect("fob-contact-dump --arm args") else {
+            panic!("expected FobContactDump command");
+        };
+        assert!(arm_args.arm);
+        assert!(arm_args.start);
+        assert_eq!(arm_args.trigger_holdoff_ms, 750);
+        let parsed_mask = super::parse_contact_flags(
+            arm_args
+                .trigger_flags
+                .as_deref()
+                .expect("trigger flags string"),
+        )
+        .expect("valid flag names");
+        assert_eq!(
+            parsed_mask,
+            ContactFlags::IMPACT_HORIZONTAL
+                | ContactFlags::OBSTACLE_BLOCKED
+                | ContactFlags::RUNAWAY_SPIN
+        );
+        assert_eq!(
+            super::parse_contact_flags("0x0014").expect("hex mask"),
+            ContactFlags::IMPACT_HORIZONTAL | ContactFlags::OBSTACLE_BLOCKED
+        );
+        assert!(super::parse_contact_flags("bogus_flag").is_err());
+
+        let Command::FobContactDump(dl_args) = parse_args([
+            "cargo-vescpkg",
+            "fob-contact-dump",
+            "curb.ccm",
+            "--stop",
+            "--csv",
+            "curb.csv",
+        ])
+        .expect("fob-contact-dump download args") else {
+            panic!("expected FobContactDump download command");
+        };
+        assert!(dl_args.stop);
+        assert_eq!(dl_args.output, std::path::PathBuf::from("curb.ccm"));
+        assert_eq!(dl_args.csv, Some(std::path::PathBuf::from("curb.csv")));
+        assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--arm", "--stop"]).is_err());
+        assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--start"]).is_err());
+
+        let s1 = TrailContactSampleV1 {
+            ts_us: 2_000,
+            seq: 1,
+            dt_us: 2_000,
+            flags: TrailContactSampleFlags::ELIGIBLE
+                | TrailContactSampleFlags::OBSERVER_VALID
+                | TrailContactSampleFlags::IMU_VALID,
+            a_free_raw_m_s2: Some(1.25),
+            accel_g: [0.0, 0.0, 1.0],
+            gyro_rad_s: [0.0, 0.0, 0.0],
+            quat_wxyz: Some([1.0, 0.0, 0.0, 0.0]),
+            v_vesc_m_s: 3.0,
+            i_q_meas_a: 12.0,
+            propulsion_gain_m_s2_per_a: Some(0.054),
+            r_slow_m_s2: Some(0.1),
+            latched: None,
+            landing_fallback: None,
+            held_dir: 1.0,
+        };
+        let encoded = s1.encode();
+        let mut page = vec![101_u8, 43, 0, 0, 0, 4];
+        page.extend_from_slice(&encoded);
+        let (offset, raw_bytes, decoded) =
+            super::deploy::decode_trail_contact_data_page(&page).expect("decodes 54 B page");
+        assert_eq!(offset, 4);
+        assert_eq!(raw_bytes.len(), TRAIL_CONTACT_SAMPLE_BYTES);
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].ts_us, 2_000);
+        assert!(
+            super::deploy::decode_trail_contact_data_page(&[101, 43, 0, 0, 0, 0, 1, 2]).is_err()
+        );
+
+        let hdr = TrailContactHeaderV1 {
+            sample_count: 1,
+            schema_version: 1,
+            sample_size: 54,
+            sample_rate_hz: 500,
+            decimation: 1,
+            config_crc32: ConfigCrc32::from_raw(0x1234_5678),
+            wheel_radius_m: 0.135,
+            rho_body_m: [-0.22, 0.0, 0.05],
+            trail_mode: TrailMode::ObserverOnly,
+        };
+        let info = TrailSessionInfoV1::from_resolved_config(
+            &TrailConfigV1::DEFAULT,
+            float_out_boy_protocol::trail::WheelRadius::DEFAULT,
+            float_out_boy_protocol::trail::TorqueConstant::DEFAULT,
+        );
+        let dump = super::deploy::FobContactDumpReport::new(
+            crate::package_transport::FirmwareVersion::new(7, 0),
+            info,
+            hdr,
+            raw_bytes,
+            decoded,
+        );
+        let ccm = dump.encode_ccm_bytes();
+        assert_eq!(
+            ccm.len(),
+            TRAIL_CONTACT_HEADER_BYTES + TRAIL_CONTACT_SAMPLE_BYTES
+        );
+        assert_eq!(
+            TrailContactHeaderV1::decode_response(&ccm[..TRAIL_CONTACT_HEADER_BYTES]),
+            Ok(hdr)
+        );
+        assert!(TrailContactSampleV1::decode(&ccm[TRAIL_CONTACT_HEADER_BYTES..]).is_ok());
+
+        let mut csv_buf = Vec::new();
+        super::write_fob_contact_dump_csv(&mut csv_buf, &dump).expect("write dump CSV");
+        let csv_text = String::from_utf8(csv_buf).expect("UTF-8 dump CSV");
+        let mut lines = csv_text.lines();
+        let meta = lines.next().expect("meta line");
+        assert!(meta.contains("profile=TrailContactInput sample_size=54 sample_rate_hz=500"));
+        assert_eq!(lines.next(), Some(super::CONTACT_DUMP_CSV_HEADER));
+        let row = lines.next().expect("sample row");
+        assert_eq!(
+            row.split(',').count(),
+            super::CONTACT_DUMP_CSV_HEADER.split(',').count()
         );
     }
 }
