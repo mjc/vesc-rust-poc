@@ -123,18 +123,21 @@ return null;}
 function getDisplayName(name){return pkgConfig.getLongName(name);}
 function getEnumNames(name){return pkgConfig.getParamEnumNames(name);}
 function getParamDecimals(name){return pkgConfig.getParamDecimalsDouble(name);}
-function paramIsTune(name){var tuneBlacklist=["tiltback_return_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","is_dutybeep_enabled","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","persistent_fatal_error","disabled","fault_adc1","fault_adc2","hertz","inputtilt_remote_type","inputtilt_deadband","is_footbeep_enabled","is_beeper_enabled","tiltback_hv","tiltback_lv","tiltback_speed",];return!name.startsWith("haptic.")&&!name.startsWith("hardware.")&&!tuneBlacklist.includes(name);}
+function paramIsTune(name){var tuneBlacklist=["tiltback_return_speed","tiltback_duty","tiltback_duty_angle","tiltback_duty_speed","is_dutybeep_enabled","tiltback_hv_angle","tiltback_hv_speed","tiltback_lv_angle","tiltback_lv_speed","persistent_fatal_error","disabled","fault_adc1","fault_adc2","hertz","inputtilt_remote_type","inputtilt_deadband","is_footbeep_enabled","is_beeper_enabled","tiltback_hv","tiltback_lv","tiltback_speed",];return!name.startsWith("haptic.")&&!name.startsWith("hardware.")&&!name.startsWith("bms.")&&!tuneBlacklist.includes(name);}
 function fetchConfig(tuneOnly){if(!checkConfig())return null;var settings={};for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let param of pkgConfig.getParamsFromSubgroup("General",subGroup)){if(tuneOnly&&!paramIsTune(param)){continue;}
 var value=getParamValue(param);if(value!==null){settings[param]=getParamValue(param);}}}
 return settings;}
 function versionCompatible(config){if(!config.package||![tuneManager.packageName,"Refloat"].includes(config.package.name)){VescIf.emitStatusMessage("Error: Backup belongs to another package",false);return false;}
 var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.formatVersionMajor||minor>tuneManager.formatVersionMinor){VescIf.emitStatusMessage("Error: Incompatible version: %1".arg(config.version),false);return false;}
 return true;}
+function clampParam(name,value){if(pkgConfig.isParamDouble(name)){return Math.min(Math.max(value,pkgConfig.getParamMinDouble(name)),pkgConfig.getParamMaxDouble(name));}else if(pkgConfig.isParamInt(name)){return Math.min(Math.max(value,pkgConfig.getParamMinInt(name)),pkgConfig.getParamMaxInt(name));}
+return value;}
+function setParamValue(name,value){value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}}
 function applyConfig(config){if(!checkConfig())return;if(!versionCompatible(config)){return;}
-for(let[key,value]of Object.entries(config.settings)){if(pkgConfig.isParamDouble(key)){pkgConfig.updateParamDouble(key,value);}else if(pkgConfig.isParamInt(key)){pkgConfig.updateParamInt(key,value);}else if(pkgConfig.isParamBool(key)){pkgConfig.updateParamBool(key,value);}else if(pkgConfig.isParamEnum(key)){pkgConfig.updateParamEnum(key,value);}else if(pkgConfig.isParamQString(key)){pkgConfig.updateParamString(key,value);}else if(pkgConfig.isParamBitfield(key)){pkgConfig.updateParamInt(key,value);}}
+for(let[key,value]of Object.entries(config.settings)){setParamValue(key,value);}
 writeConfig();}
 function diffConfig(other){var differs=[];var otherMissing=[];var otherSettings={};if(other&&other.settings){otherSettings=Object.assign({},other.settings);if(VescIf.customConfigsLoaded()){for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let paramName of pkgConfig.getParamsFromSubgroup("General",subGroup)){var value=getParamValue(paramName);if(value===null){continue;}
-if(otherSettings.hasOwnProperty(paramName)){var otherValue=otherSettings[paramName];if(value!==otherValue){differs.push({"name":paramName,"value":value,"otherValue":otherValue});}
+if(otherSettings.hasOwnProperty(paramName)){var otherValue=clampParam(paramName,otherSettings[paramName]);if(value!==otherValue){differs.push({"name":paramName,"value":value,"otherValue":otherValue});}
 delete otherSettings[paramName];}else{otherMissing.push(paramName);}}}}}
 return{"differs":differs,"missing":Object.values(otherSettings),"otherMissing":otherMissing,}}}
 Connections{id:commands
@@ -399,8 +402,8 @@ function torqueConstantRatio(){var[fwMajor,fwMinor]=board.getFwVersion();if(fwMa
 if(motorConfig.fluxLinkage<=0.001||motorConfig.motorPoles<=0){return 0;}
 return motorConfig.motorPoles*motorConfig.fluxLinkage/(30*0.027);}
 function roundParam(name,value){return Number(value.toFixed(packageConfig.getParamDecimals(name)));}
-function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":roundParam(name,tune.settings[name]*ratio)});}}
-for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":roundParam(name,tune.settings[name]/ratio)});}}
+function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]*ratio))});}}
+for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]/ratio))});}}
 return diff;}
 function applyTorqueConversion(tune,diff){for(let row of diff){tune.settings[row.name]=row.newValue;}
 delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();}
