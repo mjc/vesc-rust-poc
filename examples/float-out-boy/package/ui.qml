@@ -132,9 +132,9 @@ function paramIsTune(name){var tuneBlacklist=["hertz","inputtilt_remote_type","i
 function fetchConfig(tuneOnly){if(!checkConfig())return null;var settings={};for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let param of pkgConfig.getParamsFromSubgroup("General",subGroup)){if(tuneOnly&&!paramIsTune(param)){continue;}
 var value=getParamValue(param);if(value!==null){settings[param]=getParamValue(param);}}}
 return settings;}
-function isTuneConfig(config){if(!config||!config.settings||config.name==="Full Backup"){return false;}
-var keys=Array.isArray(config.settings)?config.settings.map(function(item){return item.name;}):Object.keys(config.settings);if(keys.length===0){return false;}
-for(var i=0;i<keys.length;i++){if(!paramIsTune(keys[i])&&!mainItem.trailSafetyOverrideKeys.includes(keys[i])){return false;}}
+function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!=="object"||config.name==="Full Backup"){return false;}
+var keys=Array.isArray(config.settings)?config.settings.map(function(item){return item&&typeof item.name==="string"?item.name:"";}):Object.keys(config.settings);if(keys.length===0){return false;}
+for(var i=0;i<keys.length;i++){if(!keys[i]||(!paramIsTune(keys[i])&&!mainItem.trailSafetyOverrideKeys.includes(keys[i]))){return false;}}
 return true;}
 function versionCompatible(config){if(!config.package||(config.package.name!==tuneManager.packageName&&!(config.package.name==="Refloat"&&isTuneConfig(config)))){VescIf.emitStatusMessage("Error: Backup belongs to another package",false);return false;}
 var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.formatVersionMajor||minor>tuneManager.formatVersionMinor){VescIf.emitStatusMessage("Error: Incompatible version: %1".arg(config.version),false);return false;}
@@ -487,7 +487,7 @@ else{var floatPattern=/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;var floatValue=
 return result;}
 readonly property var defaultTuneSettings:({"kp":20,"kp2":0.6,"ki":0.005,"ki_limit":30,"mahony_kp":2,"mahony_kp_roll":1.4,"kp_brake":1,"kp2_brake":1,"booster_angle":8,"booster_ramp":4,"booster_current":0,"brkbooster_angle":8,"brkbooster_ramp":4,"brkbooster_current":0,"tiltback_constant":0,"tiltback_constant_erpm":500,"tiltback_variable_max":0,"tiltback_variable":0.3,"tiltback_variable_erpm":0,"noseangling_speed":5,"torquetilt_strength":0.1,"torquetilt_strength_regen":0.1,"torquetilt_start_current":15,"torquetilt_angle_limit":8,"torque_tilt.filter.time_constant":0.2,"torque_tilt.filter.on_speed_time_constant":0.08,"torque_tilt.filter.off_speed_time_constant":0.16,"torque_tilt.filter.on_speed_limit":24,"torque_tilt.filter.off_speed_limit":24,"turntilt_strength":0,"turntilt_angle_limit":3,"turntilt_start_erpm":2000,"turn_tilt.filter.time_constant":0.2,"turntilt_erpm_boost":200,"turntilt_erpm_boost_end":5000,"turntilt_yaw_aggregate":90,"turntilt_start_angle":5,"atr_strength_up":1,"atr_strength_down":0.5,"atr_threshold_up":1.5,"atr_threshold_down":1.5,"atr_speed_boost":0.3,"atr_angle_limit":8,"atr.filter.time_constant":0.3,"atr.filter.on_speed_time_constant":0.1,"atr.filter.off_speed_time_constant":0.01,"atr.filter.on_speed_limit":24,"atr.filter.off_speed_limit":24,"atr.transition_boost":2,"atr_amps_accel_ratio":9,"atr_amps_decel_ratio":8,"atr_filter":5,"braketilt_strength":0,"braketilt_lingering":2})
 function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOldFormat(cfg);var merged={};var defKeys=Object.keys(defaultTuneSettings);for(var i=0;i<defKeys.length;i++){merged[defKeys[i]]=defaultTuneSettings[defKeys[i]];}var raw=norm.settings||norm.params||{};var rawKeys=Object.keys(raw);for(var j=0;j<rawKeys.length;j++){var k=rawKeys[j];if(defaultTuneSettings.hasOwnProperty(k)||mainItem.trailSafetyOverrideKeys.includes(k)){merged[k]=raw[k];}}var out=Object.assign({},norm);out.settings=merged;return out;}
-function trailFeelSafeModeConfirmed(){var liveAge=Date.now()-state.trailLastTelemetryMs;return state.trailMode===0&&state.trailModeConfirmed&&VescIf.isPortConnected()&&state.commsState===state.comms_Initialized&&state.pkgState!==state.s_Running&&state.pkgState!==state.s_Disconnected&&state.pkgState!==state.s_Connecting&&state.trailTelemetryValid&&liveAge>=0&&liveAge<=1000&&state.trailTelemetryIntervalValid&&state.trailIntervalSamples>0&&state.trailTelemetryMode===0&&!state.trailTelemetryRunning&&!state.trailConfigPending&&!state.trailConfigWritePending;}
+function trailFeelSafeModeConfirmed(){var liveAge=Date.now()-state.trailLastTelemetryMs;return state.trailMode===0&&state.trailModeConfirmed&&VescIf.isPortConnected()&&state.commsState===state.comms_Initialized&&state.pkgState!==state.s_Running&&state.pkgState!==state.s_Disconnected&&state.pkgState!==state.s_Connecting&&state.trailTelemetryValid&&state.trailTelemetryAgeMs<=1000&&liveAge>=0&&liveAge<=1000&&state.trailTelemetryIntervalValid&&state.trailIntervalSamples>0&&state.trailTelemetryMode===0&&!state.trailTelemetryRunning&&!state.trailConfigPending&&!state.trailConfigWritePending;}
 function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var raw=cfg.settings||cfg.params||cfg;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
 if(!p||typeof p!=="object")return[];var w=[];function numeric(name){if(!p.hasOwnProperty(name))return null;var n=p[name];return typeof n==="number"&&Number.isFinite(n)?n:NaN;}
 var kp=numeric("kp"),kp2=numeric("kp2"),ki=numeric("ki");if((kp!==null&&!Number.isFinite(kp))||(kp2!==null&&!Number.isFinite(kp2))||(ki!==null&&!Number.isFinite(ki))){w.push("Invalid numeric tune values");}else if((kp!==null&&kp>30)||(kp2!==null&&kp2>1.0)||(ki!==null&&ki>0.02)){w.push("High PID gains (kp/kp2/ki)");}
@@ -2134,7 +2134,7 @@ property var description:config&&config.description?config.description:""
 property var effectiveConfig:config?(isTune?tuneManager.mergeTuneWithDefaults(config):config):null
 property var diff:effectiveConfig?packageConfig.diffConfig(effectiveConfig).differs:[]
 property var trailWarnings:config&&!tuneManager.trailFeelSafeModeConfirmed()?tuneManager.trailFeelTuneWarnings(config,isTune):[]
-property var invalidConfigValues:effectiveConfig?packageConfig.configValidationErrors(effectiveConfig):[]
+property var invalidConfigValues:config?packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(config)):[]
 onDiffChanged:{applyConfigDiff.setModel(diff);Qt.callLater(syncApplyButtonLabel);}
 onInvalidConfigValuesChanged:{Qt.callLater(syncApplyButtonLabel);}
 onTrailWarningsChanged:{Qt.callLater(syncApplyButtonLabel);}
@@ -2930,7 +2930,7 @@ rightInset:0
 topInset:0
 bottomInset:0
 onPressAndHold:{editTuneDialog.show(slot,tuneName);}
-onClicked:{if(tuneName){var tune=tuneManager.loadTune(slot);var merged=tuneManager.mergeTuneWithDefaults(tune);if(tuneManager.trailFeelApplyBlocked(tune,true)){applyConfigDialog.show(tune,false,true);}else{packageConfig.applyConfig(merged);}}}
+onClicked:{if(tuneName){var tune=tuneManager.loadTune(slot);if(packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(tune)).length>0||tuneManager.trailFeelApplyBlocked(tune,true)){applyConfigDialog.show(tune,false,true);}else{packageConfig.applyConfig(tuneManager.mergeTuneWithDefaults(tune));}}}
 contentItem:Item{anchors.fill:parent
 anchors.margins:parent.buttonItemMargin
 clip:true

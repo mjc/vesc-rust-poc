@@ -2795,6 +2795,19 @@ mod tests {
             FLOAT_OUT_BOY_QML
                 .contains("state.invalidateTrailModeConfirmation();state.trailConfigCrc32=0")
         );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\""
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "property var invalidConfigValues:config?packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(config)):[]"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(tune)).length>0||tuneManager.trailFeelApplyBlocked(tune,true)"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("state.trailTelemetryAgeMs<=1000&&liveAge>=0&&liveAge<=1000")
+        );
     }
 
     #[test]
