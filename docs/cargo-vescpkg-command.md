@@ -56,7 +56,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
 | `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
 | `fob-trail-log` | read-only, package-specific | Poll `TrailSessionInfo` and bounded `TrailTelemetry` frames into a decoded host CSV file |
-| `fob-trail-dump` | package-specific | Select `TrailTuning` (`--arm`) or `Compact` (`--compact`) CCM recorder profile, or download retained `TrailTuning` samples to CSV |
+| `fob-trail-dump` | package-specific | Arm `TrailTuning` (Profile `1`, `--arm`, with optional `--decimation` and `--start`) CCM recorder, or download retained `TrailTuning` samples to CSV |
 | `fob-contact-log` | read-only, package-specific | Poll `TrailSessionInfo` and command `48` `TrailContactTelemetry` frames into CSV with an episode summary (works without CCM) |
 | `fob-contact-dump` | package-specific | Select `TrailContactInput` (Profile `2`) with optional trigger flags/holdoff, or download 54-byte CCM samples to `.ccm` or CSV (requires firmware CCM bit `31`) |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
