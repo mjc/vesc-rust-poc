@@ -4,10 +4,11 @@ use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
 use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
 use vescpkg_rs::prelude::{
     BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DVoltage,
-    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault, Frequency,
-    InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit,
-    MotorTemperature, QCurrent, QVoltage, SampleRate, SignedRatio, SignedTripDistance,
-    TemperatureLimitStart, TotalMotorCurrent, VehicleSpeed,
+    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault,
+    FluxLinkage, Frequency, Inductance, InputCurrent, InputVoltage, MosfetTemperature,
+    MotorCurrent, MotorCurrentLimit, MotorTemperature, QCurrent, QVoltage, Ratio, Resistance,
+    SampleRate, SignedRatio, SignedTripDistance, TemperatureLimitStart, TotalMotorCurrent,
+    VehicleSpeed,
 };
 use vescpkg_rs::{DirectionalCurrentLimits, MotorTelemetry};
 
@@ -34,13 +35,13 @@ pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) mosfet_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
     pub(super) motor_temperature_limit_start: TemperatureLimitStart,
     pub(super) motor_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
-    pub(super) temp_accel_dec: f32,
+    pub(super) temp_accel_dec: Ratio,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,
     pub(super) wheel_radius: Option<crate::trail::WheelRadius>,
-    pub(super) foc_motor_r_ohm: f32,
-    pub(super) foc_motor_l_h: f32,
-    pub(super) foc_motor_flux_linkage_wb: f32,
+    pub(super) foc_motor_r: Resistance,
+    pub(super) foc_motor_l: Inductance,
+    pub(super) foc_motor_flux_linkage: FluxLinkage,
     #[cfg(test)]
     pub(super) initialized: bool,
 }
@@ -79,7 +80,7 @@ pub(in crate::package) fn snapshot_motor_config(
         mosfet_temperature_limit_end: settings.mosfet_temperature_end(),
         motor_temperature_limit_start: telemetry.motor_temperature_limit_start(),
         motor_temperature_limit_end: settings.motor_temperature_end(),
-        temp_accel_dec: settings.temperature_acceleration_decrease().as_ratio(),
+        temp_accel_dec: settings.temperature_acceleration_decrease(),
         battery_cell_count: telemetry.battery_cell_count(),
         motor_torque_constant: Some(
             crate::motor_torque::motor_torque_constant_from_firmware_config(
@@ -88,9 +89,9 @@ pub(in crate::package) fn snapshot_motor_config(
             ),
         ),
         wheel_radius: wheel_radius_from_firmware_diameter(settings.wheel_diameter()),
-        foc_motor_r_ohm: settings.foc_motor_resistance().as_ohms(),
-        foc_motor_l_h: settings.foc_motor_inductance().as_henries(),
-        foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().as_webers(),
+        foc_motor_r: settings.foc_motor_resistance(),
+        foc_motor_l: settings.foc_motor_inductance(),
+        foc_motor_flux_linkage: settings.foc_motor_flux_linkage(),
         #[cfg(test)]
         initialized: true,
     }

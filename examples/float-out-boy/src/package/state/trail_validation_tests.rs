@@ -855,16 +855,18 @@ fn step_hv_collapse_tick(
             propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
             ff_derate: 0.0,
             hw: HardwareHeadroomInput {
-                v_bus_v: if tick >= 600 {
+                v_bus: InputVoltage::from_volts(if tick >= 600 {
                     80.0
                 } else if tick >= 400 {
                     84.5
                 } else {
                     72.0
-                },
-                v_hv_start_v: 86.0,
+                }),
+                v_hv_start: Voltage::from_volts(86.0),
                 bms_hv_alert: tick >= 600,
-                omega_e_rad_s: (plant.v_true_m_s / PLANT_WHEEL_R_M) * 15.0,
+                electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
+                    ((plant.v_true_m_s / PLANT_WHEEL_R_M) * 15.0) * (60.0 / core::f32::consts::TAU),
+                ),
                 ..HardwareHeadroomInput::default()
             },
         },
@@ -923,8 +925,9 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
         InputCurrent::new(Current::from_amps(45.0)),
         InputCurrent::new(Current::from_amps(35.0)),
     );
-    state.motor_config.foc_motor_r_ohm = 0.075;
-    state.motor_config.foc_motor_flux_linkage_wb = 0.025;
+    state.motor_config.foc_motor_r = vescpkg_rs::prelude::Resistance::from_ohms(0.075);
+    state.motor_config.foc_motor_flux_linkage =
+        vescpkg_rs::prelude::FluxLinkage::from_webers(0.025);
     state
         .all_data_payloads
         .set_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(84.0)));
@@ -1337,8 +1340,11 @@ fn shadow_eval_online_id_stays_isolated_and_clears_on_disable_or_reset() {
     };
 
     let hw = state.trail_hardware_headroom_input();
-    assert_f32_eq!(hw.r_pack_ohm, state.trail_config.r_pack_default_ohm);
-    assert_f32_eq!(hw.foc_motor_r_ohm, state.motor_config.foc_motor_r_ohm);
+    assert_f32_eq!(hw.r_pack.as_ohms(), state.trail_config.r_pack_default_ohm);
+    assert_f32_eq!(
+        hw.foc_motor_r.as_ohms(),
+        state.motor_config.foc_motor_r.as_ohms()
+    );
 
     // Ticking while shadow_eval is false clears stale `trail_online_id_output` immediately.
     state.refresh_imu_runtime_state(&firmware.imu(), TimestampTicks::from_ticks(1_000));
@@ -2582,10 +2588,10 @@ fn phase3_hard_hv_exit_holds_early_hv_without_debounce_unwind() {
     );
     assert!(
         state
-            .trail_voc_est_v
-            .is_some_and(|v_oc| v_oc < hard_hv_v - 1.5),
+            .trail_voc_est
+            .is_some_and(|v_oc| v_oc.as_volts() < hard_hv_v - 1.5),
         "expected estimator below immediate band, got {:?}",
-        state.trail_voc_est_v
+        state.trail_voc_est
     );
     let setpoint_before_drop = state.runtime_board_setpoint.as_degrees().abs();
     assert_early_hv_pushback(&state, true);
@@ -2627,7 +2633,10 @@ fn phase3_early_hv_triggers_before_esc_regen_cutoff_and_derates_margin() {
     .as_volts();
     let cut_start_v = hard_hv_v - 4.0;
     let cut_end_v = hard_hv_v - 2.5;
-    state.record_regen_cut_thresholds(cut_start_v, cut_end_v);
+    state.record_regen_cut_thresholds(
+        Voltage::from_volts(cut_start_v),
+        Voltage::from_volts(cut_end_v),
+    );
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
         InputCurrent::new(Current::from_amps(40.0)),
         InputCurrent::new(Current::from_amps(-20.0)),
@@ -3320,7 +3329,10 @@ fn phase3_regen_starvation_disabled_when_cutoff_thresholds_known_and_resets_on_g
 
     // 2) Once valid ESC regen-cutoff thresholds are known, inferred regen-starvation dwell is
     //    disabled well below cut_start_v.
-    state.record_regen_cut_thresholds(hard_hv_v - 2.0, hard_hv_v - 0.5);
+    state.record_regen_cut_thresholds(
+        Voltage::from_volts(hard_hv_v - 2.0),
+        Voltage::from_volts(hard_hv_v - 0.5),
+    );
     step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 50);
     assert_early_hv_pushback(&state, false);
 }
@@ -3460,7 +3472,10 @@ fn phase3_hv_margin_zero_preserves_esc_regen_cutoff_ramp_and_nan_voltage_clears_
         state.motor_config.battery_cell_count,
     )
     .as_volts();
-    state.record_regen_cut_thresholds(hard_hv_v - 4.0, hard_hv_v - 2.0);
+    state.record_regen_cut_thresholds(
+        Voltage::from_volts(hard_hv_v - 4.0),
+        Voltage::from_volts(hard_hv_v - 2.0),
+    );
     let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
     let mut tick_ms = 1_000_u32;
 
@@ -3690,16 +3705,26 @@ fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_mot
 
     // Unrelated motor-config edits (e.g. resistance) must preserve recorded LispBM
     // regen-cut thresholds; battery-config changes invalidate them until re-polled.
-    state.record_regen_cut_thresholds(66.0, 68.0);
-    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+    state.record_regen_cut_thresholds(Voltage::from_volts(66.0), Voltage::from_volts(68.0));
+    assert_eq!(
+        state.recorded_regen_cut_thresholds(),
+        Some((Voltage::from_volts(66.0), Voltage::from_volts(68.0)))
+    );
     let unchanged = state.motor_config;
     state.finish_aux_motor_config_refresh(unchanged, TimestampTicks::from_ticks(2_000));
-    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+    assert_eq!(
+        state.recorded_regen_cut_thresholds(),
+        Some((Voltage::from_volts(66.0), Voltage::from_volts(68.0)))
+    );
 
     let mut resistance_only = unchanged;
-    resistance_only.foc_motor_r_ohm += 0.01;
+    resistance_only.foc_motor_r =
+        vescpkg_rs::prelude::Resistance::from_ohms(resistance_only.foc_motor_r.as_ohms() + 0.01);
     state.finish_aux_motor_config_refresh(resistance_only, TimestampTicks::from_ticks(7_000));
-    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+    assert_eq!(
+        state.recorded_regen_cut_thresholds(),
+        Some((Voltage::from_volts(66.0), Voltage::from_volts(68.0)))
+    );
 
     let mut battery_edited = resistance_only;
     battery_edited.battery_cell_count = Some(BatteryCellCount::try_new(20).expect("20s"));

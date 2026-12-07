@@ -9,6 +9,12 @@ use crate::trail::physics::{BoardSpeed, RideCurrent};
 use crate::trail::{
     Acceleration, MotorCurrent, ObserverOutput, PropulsionGain, TrailConfigV1, VescSeconds,
 };
+use vescpkg_rs::DirectionalCurrentLimits;
+use vescpkg_rs::prelude::{
+    DCurrent, ElectricalSpeed, FluxLinkage, InputCurrent, InputVoltage, MosfetTemperature,
+    MotorCurrentLimit, MotorTemperature, Ratio, Resistance, TemperatureLimitEnd,
+    TemperatureLimitStart, Voltage,
+};
 
 const HANDTEST_CAP_A: f32 = 7.0;
 const FLYWHEEL_CAP_A: f32 = 40.0;
@@ -44,52 +50,48 @@ enum BatteryPowerFlow {
 /// Physical electrical, thermal, and hardware limits sampled for headroom evaluation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HardwareHeadroomInput {
-    /// Positive forward motor drive limit (`l_current_max`, `A >= 0`).
-    pub motor_current_max_a: f32,
-    /// Motor braking magnitude limit (`|l_current_min|`, `A >= 0`).
-    pub motor_current_min_a: f32,
-    /// Battery discharge current limit (`l_in_current_max`, `A >= 0`).
-    pub battery_drive_max_a: f32,
-    /// Battery regen current magnitude limit (`|l_in_current_min|`, `A >= 0`).
-    pub battery_regen_max_a: f32,
-    /// Instantaneous unfiltered battery current (`A`, positive = discharging).
-    pub i_batt_unfiltered_a: f32,
-    /// Instantaneous bus voltage (`V`).
-    pub v_bus_v: f32,
-    /// High-voltage pushback threshold (`V`). Zero disables HV regen clipping.
-    pub v_hv_start_v: f32,
-    /// Effective pack internal resistance (`Ohm`).
-    pub r_pack_ohm: f32,
-    /// Duty cycle limit with safety margin (`0.0..=1.0`).
-    pub duty_max_with_margin: f32,
-    /// Instantaneous raw motor duty magnitude (`0.0..=1.0`).
-    pub motor_duty_abs: f32,
-    /// MOSFET temperature (`C`), start limit (`C`), and end limit (`C`).
-    pub mosfet_temp_c: f32,
-    /// MOSFET temperature limit start (`C`).
-    pub mosfet_temp_start_c: f32,
-    /// MOSFET temperature limit end (`C`).
-    pub mosfet_temp_end_c: f32,
-    /// Motor temperature (`C`), start limit (`C`), and end limit (`C`).
-    pub motor_temp_c: f32,
-    /// Motor temperature limit start (`C`).
-    pub motor_temp_start_c: f32,
-    /// Motor temperature limit end (`C`).
-    pub motor_temp_end_c: f32,
-    /// Electrical angular speed `omega_e` (`rad/s`, signed with directional motor frame).
-    pub omega_e_rad_s: f32,
-    /// Effective stator resistance `R_s` (`Ohm`).
-    pub foc_motor_r_ohm: f32,
-    /// Effective flux linkage `psi_f` (`Wb`).
-    pub foc_flux_linkage_wb: f32,
-    /// Present FOC `I_d` current magnitude/value (`A`).
-    pub foc_i_d_a: f32,
+    /// Positive forward (`l_current_max`) and braking (`|l_current_min|`) motor current limits.
+    pub motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
+    /// Battery discharge (`l_in_current_max`) and regen (`l_in_current_min`) current limits.
+    pub battery_current_limits: DirectionalCurrentLimits<InputCurrent>,
+    /// Instantaneous unfiltered battery current (positive = discharging).
+    pub i_batt_unfiltered: InputCurrent,
+    /// Instantaneous bus voltage.
+    pub v_bus: InputVoltage,
+    /// High-voltage pushback threshold. Zero disables HV regen clipping.
+    pub v_hv_start: Voltage,
+    /// Effective pack internal resistance.
+    pub r_pack: Resistance,
+    /// Duty cycle limit with safety margin.
+    pub duty_max_with_margin: Ratio,
+    /// Instantaneous raw motor duty magnitude.
+    pub motor_duty_abs: Ratio,
+    /// MOSFET temperature.
+    pub mosfet_temp: MosfetTemperature,
+    /// MOSFET temperature limit start.
+    pub mosfet_temp_start: TemperatureLimitStart,
+    /// MOSFET temperature limit end.
+    pub mosfet_temp_end: TemperatureLimitEnd,
+    /// Motor temperature.
+    pub motor_temp: MotorTemperature,
+    /// Motor temperature limit start.
+    pub motor_temp_start: TemperatureLimitStart,
+    /// Motor temperature limit end.
+    pub motor_temp_end: TemperatureLimitEnd,
+    /// Electrical speed (signed with directional motor frame).
+    pub electrical_speed: ElectricalSpeed,
+    /// Effective stator resistance `R_s`.
+    pub foc_motor_r: Resistance,
+    /// Effective flux linkage `psi_f`.
+    pub foc_flux_linkage: FluxLinkage,
+    /// Present FOC `I_d` current.
+    pub foc_i_d: DCurrent,
     /// Firmware acceleration thermal foldback factor (`l_temp_accel_dec`, `0.0..=1.0`).
-    pub temp_accel_dec: f32,
+    pub temp_accel_dec: Ratio,
     /// True when package BMS cell over-voltage alert is active (including across stale timeout).
     pub bms_hv_alert: bool,
-    /// Pre-filtered package open-circuit voltage estimate (`V`). `None` uses `v_bus_v`.
-    pub v_oc_est_v: Option<f32>,
+    /// Pre-filtered package open-circuit voltage estimate. `None` uses `v_bus`.
+    pub v_oc_est: Option<Voltage>,
     /// Optional active unloaded/airborne forward-drive `I_q` ceiling (`None` when inactive).
     pub drive_cap_limit: Option<crate::trail::DriveCapLimit>,
 }
@@ -97,29 +99,33 @@ pub struct HardwareHeadroomInput {
 impl Default for HardwareHeadroomInput {
     fn default() -> Self {
         Self {
-            motor_current_max_a: 60.0,
-            motor_current_min_a: 60.0,
-            battery_drive_max_a: 45.0,
-            battery_regen_max_a: 35.0,
-            i_batt_unfiltered_a: 0.0,
-            v_bus_v: 72.0,
-            v_hv_start_v: 84.0,
-            r_pack_ohm: 0.18,
-            duty_max_with_margin: 0.90,
-            motor_duty_abs: 0.0,
-            mosfet_temp_c: 30.0,
-            mosfet_temp_start_c: 85.0,
-            mosfet_temp_end_c: 100.0,
-            motor_temp_c: 35.0,
-            motor_temp_start_c: 95.0,
-            motor_temp_end_c: 115.0,
-            omega_e_rad_s: 0.0,
-            foc_motor_r_ohm: 0.04,
-            foc_flux_linkage_wb: 0.012,
-            foc_i_d_a: 0.0,
-            temp_accel_dec: 0.0,
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(60.0),
+                MotorCurrentLimit::from_amps(60.0),
+            ),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(45.0),
+                InputCurrent::from_amps(35.0),
+            ),
+            i_batt_unfiltered: InputCurrent::ZERO,
+            v_bus: InputVoltage::from_volts(72.0),
+            v_hv_start: Voltage::from_volts(84.0),
+            r_pack: Resistance::from_ohms(0.18),
+            duty_max_with_margin: Ratio::from_ratio_const(0.90),
+            motor_duty_abs: Ratio::ZERO,
+            mosfet_temp: MosfetTemperature::from_degrees_celsius(30.0),
+            mosfet_temp_start: TemperatureLimitStart::from_degrees_celsius(85.0),
+            mosfet_temp_end: TemperatureLimitEnd::from_degrees_celsius(100.0),
+            motor_temp: MotorTemperature::from_degrees_celsius(35.0),
+            motor_temp_start: TemperatureLimitStart::from_degrees_celsius(95.0),
+            motor_temp_end: TemperatureLimitEnd::from_degrees_celsius(115.0),
+            electrical_speed: ElectricalSpeed::ZERO,
+            foc_motor_r: Resistance::from_ohms(0.04),
+            foc_flux_linkage: FluxLinkage::from_webers(0.012),
+            foc_i_d: DCurrent::ZERO,
+            temp_accel_dec: Ratio::ZERO,
             bms_hv_alert: false,
-            v_oc_est_v: None,
+            v_oc_est: None,
             drive_cap_limit: None,
         }
     }
@@ -163,11 +169,15 @@ impl OpenCircuitVoltageEstimator {
     #[must_use]
     pub fn update(
         &mut self,
-        dt_s: f32,
-        v_bus_v: f32,
-        i_batt_raw_a: f32,
-        r_pack_ohm: f32,
-    ) -> Option<f32> {
+        dt: VescSeconds,
+        v_bus: InputVoltage,
+        i_batt_raw: InputCurrent,
+        r_pack: Resistance,
+    ) -> Option<Voltage> {
+        let dt_s = dt.as_seconds();
+        let v_bus_v = v_bus.as_volts();
+        let i_batt_raw_a = i_batt_raw.as_amps();
+        let r_pack_ohm = r_pack.as_ohms();
         if !dt_s.is_finite()
             || dt_s <= 0.0
             || !v_bus_v.is_finite()
@@ -213,7 +223,7 @@ impl OpenCircuitVoltageEstimator {
                 (v_bus_lp_v, i_batt_lp_a)
             }
         };
-        Some(v_bus_lp + i_batt_lp * r_eff)
+        Some(Voltage::from_volts(v_bus_lp + i_batt_lp * r_eff))
     }
 }
 
@@ -404,23 +414,20 @@ impl TrailCurrentAllocator {
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, mut input: AllocatorInput) -> AllocatorOutput {
-        let r_pack = if input.hw.r_pack_ohm.is_finite() && input.hw.r_pack_ohm > 0.01 {
-            input.hw.r_pack_ohm
+        let r_pack = if input.hw.r_pack.is_finite() && input.hw.r_pack.as_ohms() > 0.01 {
+            input.hw.r_pack
         } else {
-            config.r_pack_default_ohm
+            Resistance::from_ohms(config.r_pack_default_ohm)
         };
-        let local_voc = self.voc_estimator.update(
-            input.dt.as_seconds(),
-            input.hw.v_bus_v,
-            input.hw.i_batt_unfiltered_a,
-            r_pack,
-        );
+        let local_voc =
+            self.voc_estimator
+                .update(input.dt, input.hw.v_bus, input.hw.i_batt_unfiltered, r_pack);
         if input
             .hw
-            .v_oc_est_v
-            .is_none_or(|v| !v.is_finite() || v <= 1.0)
+            .v_oc_est
+            .is_none_or(|v| !v.is_finite() || v.as_volts() <= 1.0)
         {
-            input.hw.v_oc_est_v = local_voc.filter(|&v| v.is_finite() && v > 1.0);
+            input.hw.v_oc_est = local_voc.filter(|v| v.is_finite() && v.as_volts() > 1.0);
         }
         let bounds = precompute_motor_bounds(config, &input.hw, input.observer.v_board, input.mode);
         self.step_with_bounds(
@@ -734,21 +741,21 @@ fn thermal_scale(temp_c: f32, start_c: f32, end_c: f32) -> f32 {
 }
 
 fn compute_battery_headroom(hw: &HardwareHeadroomInput, power_flow: BatteryPowerFlow) -> f32 {
-    let i_batt = if hw.i_batt_unfiltered_a.is_finite() {
-        hw.i_batt_unfiltered_a
+    let i_batt = if hw.i_batt_unfiltered.as_amps().is_finite() {
+        hw.i_batt_unfiltered.as_amps()
     } else {
         0.0
     };
     match power_flow {
         BatteryPowerFlow::Drive => {
-            let i_batt_max = hw.battery_drive_max_a.max(0.0);
+            let i_batt_max = hw.battery_current_limits.positive().as_amps().max(0.0);
             if i_batt_max <= 1.0e-3 {
                 return 0.0;
             }
             ((i_batt_max - i_batt.max(0.0)) / i_batt_max).clamp(0.0, 1.0)
         }
         BatteryPowerFlow::Regen => {
-            let i_batt_regen = hw.battery_regen_max_a.abs();
+            let i_batt_regen = hw.battery_current_limits.negative().as_amps().abs();
             if i_batt_regen <= 1.0e-3 {
                 return 0.0;
             }
@@ -766,7 +773,7 @@ fn compute_advisory_hv_ff_headroom(
     if hw.bms_hv_alert {
         return (0.0, 0.0);
     }
-    if !(hw.v_hv_start_v.is_finite() && hw.v_hv_start_v > 1.0) {
+    if !(hw.v_hv_start.is_finite() && hw.v_hv_start.as_volts() > 1.0) {
         let h_regen = if i_batt_regen_allow > 1.0e-3 {
             1.0
         } else {
@@ -774,21 +781,21 @@ fn compute_advisory_hv_ff_headroom(
         };
         return (i_batt_regen_allow, h_regen);
     }
-    let r_pack = if hw.r_pack_ohm.is_finite() && hw.r_pack_ohm > 0.01 {
-        hw.r_pack_ohm
+    let r_pack = if hw.r_pack.is_finite() && hw.r_pack.as_ohms() > 0.01 {
+        hw.r_pack
     } else {
-        config.r_pack_default_ohm
+        Resistance::from_ohms(config.r_pack_default_ohm)
     };
     let v_oc = hw
-        .v_oc_est_v
-        .filter(|&v| v.is_finite() && v > 1.0)
-        .unwrap_or(v_bus);
-    let hv_ceil = hw.v_hv_start_v - config.hv_margin_v.max(0.0);
-    let margin_v = hv_ceil - v_oc;
-    let hv_amps = if margin_v <= 0.0 {
+        .v_oc_est
+        .filter(|v| v.is_finite() && v.as_volts() > 1.0)
+        .unwrap_or_else(|| Voltage::from_volts(v_bus));
+    let hv_ceil = hw.v_hv_start - Voltage::from_volts(config.hv_margin_v.max(0.0));
+    let margin = hv_ceil - v_oc;
+    let hv_amps = if margin.as_volts() <= 0.0 {
         0.0
     } else {
-        (margin_v / r_pack).clamp(0.0, i_batt_regen_allow)
+        (margin / r_pack).as_amps().clamp(0.0, i_batt_regen_allow)
     };
     let norm_h = if i_batt_regen_allow > 1.0e-3 {
         (hv_amps / i_batt_regen_allow).clamp(0.0, 1.0)
@@ -799,37 +806,26 @@ fn compute_advisory_hv_ff_headroom(
 }
 
 fn thermal_motor_current_caps(hw: &HardwareHeadroomInput) -> (f32, f32, f32) {
-    let t_fet = thermal_scale(
-        hw.mosfet_temp_c,
-        hw.mosfet_temp_start_c,
-        hw.mosfet_temp_end_c,
-    );
-    let t_mot = thermal_scale(hw.motor_temp_c, hw.motor_temp_start_c, hw.motor_temp_end_c);
+    let mosfet_temp_c = hw.mosfet_temp.as_degrees_celsius();
+    let mosfet_start_c = hw.mosfet_temp_start.as_degrees_celsius();
+    let mosfet_end_c = hw.mosfet_temp_end.as_degrees_celsius();
+    let motor_temp_c = hw.motor_temp.as_degrees_celsius();
+    let motor_start_c = hw.motor_temp_start.as_degrees_celsius();
+    let motor_end_c = hw.motor_temp_end.as_degrees_celsius();
+
+    let t_fet = thermal_scale(mosfet_temp_c, mosfet_start_c, mosfet_end_c);
+    let t_mot = thermal_scale(motor_temp_c, motor_start_c, motor_end_c);
     let h_temp = t_fet.min(t_mot);
 
-    let l_max = hw.motor_current_max_a.abs();
-    let l_min = hw.motor_current_min_a.abs();
+    let l_max = hw.motor_current_limits.positive().as_amps().abs();
+    let l_min = hw.motor_current_limits.negative().as_amps().abs();
     let l_peak = l_max.max(l_min);
     // VESC forms one shared peak thermal envelope before clipping individual signs, then
     // applies earlier `l_temp_accel_dec` foldback exclusively to acceleration/drive (`mc_interface.c:2331-2412`).
     let maxc = (l_peak * t_fet).min(l_peak * t_mot);
-    let accel_dec = if hw.temp_accel_dec.is_finite() {
-        hw.temp_accel_dec.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let t_fet_accel = accel_thermal_scale(
-        hw.mosfet_temp_c,
-        hw.mosfet_temp_start_c,
-        hw.mosfet_temp_end_c,
-        accel_dec,
-    );
-    let t_mot_accel = accel_thermal_scale(
-        hw.motor_temp_c,
-        hw.motor_temp_start_c,
-        hw.motor_temp_end_c,
-        accel_dec,
-    );
+    let accel_dec = hw.temp_accel_dec.as_ratio();
+    let t_fet_accel = accel_thermal_scale(mosfet_temp_c, mosfet_start_c, mosfet_end_c, accel_dec);
+    let t_mot_accel = accel_thermal_scale(motor_temp_c, motor_start_c, motor_end_c, accel_dec);
     let l_max_th = l_max
         .min(maxc)
         .min(l_max * t_fet_accel)
@@ -851,23 +847,25 @@ fn compute_signed_motor_bounds(
     };
 
     let (h_temp, l_max_th, l_min_th) = thermal_motor_current_caps(hw);
-    let l_max = hw.motor_current_max_a.abs();
+    let l_max = hw.motor_current_limits.positive().as_amps().abs();
 
-    let v_bus = if hw.v_bus_v.is_finite() && hw.v_bus_v > 1.0 {
-        hw.v_bus_v
+    let v_bus_raw = hw.v_bus.as_volts();
+    let v_bus = if v_bus_raw.is_finite() && v_bus_raw > 1.0 {
+        v_bus_raw
     } else {
         0.0
     };
-    let i_batt_drive_allow = hw.battery_drive_max_a.abs();
-    let i_batt_regen_allow = hw.battery_regen_max_a.abs();
+    let i_batt_drive_allow = hw.battery_current_limits.positive().as_amps().abs();
+    let i_batt_regen_allow = hw.battery_current_limits.negative().as_amps().abs();
 
     let (i_motor_batt_drive, i_motor_batt_regen) =
         compute_batt_to_motor_caps(hw, mode, v_bus, i_batt_drive_allow, i_batt_regen_allow);
 
     // Blend requested motor envelope near electrical + board standstill BEFORE intersecting
     // enforceable limits so gyro-canceled rock cases with real wheel spin keep `l_min_th`.
-    let elec_blend = if hw.omega_e_rad_s.is_finite() {
-        smooth_alpha_window(hw.omega_e_rad_s.abs(), 1.0, 3.0)
+    let omega_e_rad_s = hw.electrical_speed.as_radians_per_second();
+    let elec_blend = if omega_e_rad_s.is_finite() {
+        smooth_alpha_window(omega_e_rad_s.abs(), 1.0, 3.0)
     } else {
         1.0
     };
@@ -897,21 +895,20 @@ fn compute_signed_motor_bounds(
         .min(i_motor_hv_regen)
         .min(brake_core_cap);
 
-    let forward_electrical_polarity =
-        if hw.omega_e_rad_s.is_finite() && hw.omega_e_rad_s.abs() > 1.0e-3 {
-            hw.omega_e_rad_s >= 0.0
-        } else {
-            v_board.as_meters_per_second() >= 0.0
-        };
+    let forward_electrical_polarity = if omega_e_rad_s.is_finite() && omega_e_rad_s.abs() > 1.0e-3 {
+        omega_e_rad_s >= 0.0
+    } else {
+        v_board.as_meters_per_second() >= 0.0
+    };
     let (i_min_motor_a, i_max_motor_a, i_min_ff_a, i_max_ff_a) = if forward_electrical_polarity {
         (-brake_core_cap, drive_core_cap, -brake_ff_cap, drive_ff_cap)
     } else {
         (-drive_core_cap, brake_core_cap, -drive_ff_cap, brake_ff_cap)
     };
 
-    let h_duty = if hw.duty_max_with_margin > 1.0e-3 {
-        ((hw.duty_max_with_margin - hw.motor_duty_abs.abs()) / hw.duty_max_with_margin)
-            .clamp(0.0, 1.0)
+    let duty_max = hw.duty_max_with_margin.as_ratio();
+    let h_duty = if duty_max > 1.0e-3 {
+        ((duty_max - hw.motor_duty_abs.as_ratio().abs()) / duty_max).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -941,10 +938,14 @@ fn compute_batt_to_motor_caps(
         return (f32::INFINITY, f32::INFINITY);
     }
 
-    let r_s = hw.foc_motor_r_ohm.max(0.002);
+    let r_s = hw.foc_motor_r.as_ohms().max(0.002);
     let a_quad = 1.5 * r_s;
-    let p_copper_d = 1.5 * r_s * hw.foc_i_d_a * hw.foc_i_d_a;
-    let b_mag = (1.5 * hw.omega_e_rad_s.abs() * hw.foc_flux_linkage_wb.max(0.0)).max(0.0);
+    let foc_i_d_a = hw.foc_i_d.as_amps();
+    let p_copper_d = 1.5 * r_s * foc_i_d_a * foc_i_d_a;
+    let b_mag = (1.5
+        * hw.electrical_speed.as_radians_per_second().abs()
+        * hw.foc_flux_linkage.as_webers().max(0.0))
+    .max(0.0);
 
     let p_drive_net = (v_bus * i_batt_drive_allow - p_copper_d).max(0.0);
     let disc_drive = b_mag * b_mag + 4.0 * a_quad * p_drive_net;
@@ -1013,6 +1014,12 @@ mod tests {
     use super::*;
     use crate::trail::{AngularVelocity, Speed, VehicleSpeed};
 
+    fn erpm_from_rad_s(omega_e_rad_s: f32) -> ElectricalSpeed {
+        ElectricalSpeed::from_revolutions_per_minute(
+            omega_e_rad_s * (60.0 / core::f32::consts::TAU),
+        )
+    }
+
     fn running_observer(v_m_s: f32, r_slow: f32, r_transient: f32) -> ObserverOutput {
         ObserverOutput {
             valid: true,
@@ -1042,8 +1049,10 @@ mod tests {
             ..TrailConfigV1::DEFAULT
         };
         let hw = HardwareHeadroomInput {
-            motor_current_max_a: 10.0,
-            motor_current_min_a: 10.0,
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(10.0),
+                MotorCurrentLimit::from_amps(10.0),
+            ),
             ..HardwareHeadroomInput::default()
         };
         let out = alloc.step(
@@ -1077,11 +1086,13 @@ mod tests {
         };
         // Freshly charged resting 20S pack (84.0 V) hits advisory hv_ceil = 86.0 - 2.0 = 84.0 V.
         let hw = HardwareHeadroomInput {
-            v_bus_v: 84.0,
-            v_hv_start_v: 86.0,
-            omega_e_rad_s: 400.0,
-            motor_current_max_a: 60.0,
-            motor_current_min_a: 60.0,
+            v_bus: InputVoltage::from_volts(84.0),
+            v_hv_start: Voltage::from_volts(86.0),
+            electrical_speed: erpm_from_rad_s(400.0),
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(60.0),
+                MotorCurrentLimit::from_amps(60.0),
+            ),
             ..HardwareHeadroomInput::default()
         };
         let out = alloc.step(
@@ -1117,7 +1128,7 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    v_bus_v: 72.0,
+                    v_bus: InputVoltage::from_volts(72.0),
                     bms_hv_alert: true,
                     ..hw
                 },
@@ -1150,11 +1161,16 @@ mod tests {
         let mut alloc = TrailCurrentAllocator::new();
         let cfg = TrailConfigV1::DEFAULT;
         let hw = HardwareHeadroomInput {
-            v_bus_v: 72.0,
-            battery_regen_max_a: 0.0,
-            omega_e_rad_s: 400.0,
-            motor_current_max_a: 60.0,
-            motor_current_min_a: 60.0,
+            v_bus: InputVoltage::from_volts(72.0),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(45.0),
+                InputCurrent::ZERO,
+            ),
+            electrical_speed: erpm_from_rad_s(400.0),
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(60.0),
+                MotorCurrentLimit::from_amps(60.0),
+            ),
             ..HardwareHeadroomInput::default()
         };
         for speed in [5.0_f32, 0.25, 0.1] {
@@ -1195,7 +1211,7 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    omega_e_rad_s: -400.0,
+                    electrical_speed: erpm_from_rad_s(-400.0),
                     ..hw
                 },
             },
@@ -1206,7 +1222,7 @@ mod tests {
 
         // Stock `lo_in_current_min / mod_q` gives zero I_d copper credit on regen.
         let with_id = HardwareHeadroomInput {
-            foc_i_d_a: 40.0,
+            foc_i_d: DCurrent::from_amps(40.0),
             ..hw
         };
         let with_id_out = alloc.step(
@@ -1229,14 +1245,18 @@ mod tests {
     #[test]
     fn vesc_thermal_envelope_and_accel_dec_preserve_braking() {
         let hw = HardwareHeadroomInput {
-            motor_current_max_a: 100.0,
-            motor_current_min_a: 50.0,
-            mosfet_temp_c: 85.0,
-            mosfet_temp_start_c: 85.0,
-            mosfet_temp_end_c: 100.0,
-            temp_accel_dec: 0.15,
-            battery_drive_max_a: 200.0,
-            battery_regen_max_a: 200.0,
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(100.0),
+                MotorCurrentLimit::from_amps(50.0),
+            ),
+            mosfet_temp: MosfetTemperature::from_degrees_celsius(85.0),
+            mosfet_temp_start: TemperatureLimitStart::from_degrees_celsius(85.0),
+            mosfet_temp_end: TemperatureLimitEnd::from_degrees_celsius(100.0),
+            temp_accel_dec: Ratio::from_ratio_const(0.15),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(200.0),
+                InputCurrent::from_amps(200.0),
+            ),
             ..HardwareHeadroomInput::default()
         };
         let bounds = precompute_motor_bounds(
@@ -1253,7 +1273,7 @@ mod tests {
         let mid_bounds = precompute_motor_bounds(
             &TrailConfigV1::DEFAULT,
             &HardwareHeadroomInput {
-                mosfet_temp_c: 92.5,
+                mosfet_temp: MosfetTemperature::from_degrees_celsius(92.5),
                 ..hw
             },
             BoardSpeed::from_meters_per_second(4.0),
@@ -1360,18 +1380,47 @@ mod tests {
     #[test]
     fn open_circuit_voltage_estimator_matches_upstream_lag_and_guards_reset() {
         let mut est = OpenCircuitVoltageEstimator::new();
+        let dt = VescSeconds::from_seconds(0.002);
+        let r_pack = Resistance::from_ohms(0.18);
         // Prime at 83.8 V open circuit.
-        let v0 = est.update(0.002, 83.8, 0.0, 0.18);
-        assert_eq!(v0, Some(83.8));
+        let v0 = est.update(
+            dt,
+            InputVoltage::from_volts(83.8),
+            InputCurrent::ZERO,
+            r_pack,
+        );
+        assert_eq!(v0, Some(Voltage::from_volts(83.8)));
         // Apply a 10 A regen step while VESC's 0.02-filtered v_bus has only ticked slightly (~83.836 V after 2 ms).
         let v1 = est
-            .update(0.002, 83.836, -10.0, 0.18)
-            .expect("valid sample");
+            .update(
+                dt,
+                InputVoltage::from_volts(83.836),
+                InputCurrent::from_amps(-10.0),
+                r_pack,
+            )
+            .expect("valid sample")
+            .as_volts();
         // Must NOT drop to ~82.0 V to invent fake regen headroom.
         assert!(v1 > 83.0 && v1 < 83.9, "unexpected OCV jump: {v1}");
         // Invalid sample clears filter priming.
-        assert_eq!(est.update(0.002, 0.0, -5.0, 0.18), None);
-        assert_eq!(est.update(0.002, 72.0, 0.0, 0.18), Some(72.0));
+        assert_eq!(
+            est.update(
+                dt,
+                InputVoltage::ZERO,
+                InputCurrent::from_amps(-5.0),
+                r_pack
+            ),
+            None
+        );
+        assert_eq!(
+            est.update(
+                dt,
+                InputVoltage::from_volts(72.0),
+                InputCurrent::ZERO,
+                r_pack
+            ),
+            Some(Voltage::from_volts(72.0))
+        );
     }
 
     #[test]
@@ -1431,8 +1480,10 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    motor_current_max_a: 60.0,
-                    motor_current_min_a: 25.0,
+                    motor_current_limits: DirectionalCurrentLimits::new(
+                        MotorCurrentLimit::from_amps(60.0),
+                        MotorCurrentLimit::from_amps(25.0),
+                    ),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1495,6 +1546,21 @@ mod tests {
     #[test]
     fn f2b_standstill_and_micro_creep_keep_symmetric_torque_with_zero_regen() {
         let cfg = TrailConfigV1::DEFAULT;
+        let motor_60a = DirectionalCurrentLimits::new(
+            MotorCurrentLimit::from_amps(60.0),
+            MotorCurrentLimit::from_amps(60.0),
+        );
+        let zero_regen =
+            DirectionalCurrentLimits::new(InputCurrent::from_amps(45.0), InputCurrent::ZERO);
+        let creep_hw = |omega_e_rad_s| HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(72.0),
+            battery_current_limits: zero_regen,
+            electrical_speed: erpm_from_rad_s(omega_e_rad_s),
+            foc_flux_linkage: FluxLinkage::from_webers(0.025),
+            foc_motor_r: Resistance::from_ohms(0.03),
+            motor_current_limits: motor_60a,
+            ..HardwareHeadroomInput::default()
+        };
 
         // At electrical standstill (`omega_e = 0`) there is no back-EMF, so both directions
         // discharge the battery through copper loss and retain full balancing authority even
@@ -1502,11 +1568,10 @@ mod tests {
         let standstill = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_regen_max_a: 0.0,
-                omega_e_rad_s: 0.0,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
+                v_bus: InputVoltage::from_volts(72.0),
+                battery_current_limits: zero_regen,
+                electrical_speed: ElectricalSpeed::ZERO,
+                motor_current_limits: motor_60a,
                 ..HardwareHeadroomInput::default()
             },
             BoardSpeed::ZERO,
@@ -1520,12 +1585,13 @@ mod tests {
         let zero_discharge_standstill = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_drive_max_a: 0.0,
-                battery_regen_max_a: 20.0,
-                omega_e_rad_s: 0.0,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
+                v_bus: InputVoltage::from_volts(72.0),
+                battery_current_limits: DirectionalCurrentLimits::new(
+                    InputCurrent::ZERO,
+                    InputCurrent::from_amps(20.0),
+                ),
+                electrical_speed: ElectricalSpeed::ZERO,
+                motor_current_limits: motor_60a,
                 ..HardwareHeadroomInput::default()
             },
             BoardSpeed::ZERO,
@@ -1539,16 +1605,7 @@ mod tests {
         // then smoothly tapers to zero once genuine regen capability builds with speed.
         let micro_creep = precompute_motor_bounds(
             &cfg,
-            &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_regen_max_a: 0.0,
-                omega_e_rad_s: 0.105,
-                foc_flux_linkage_wb: 0.025,
-                foc_motor_r_ohm: 0.03,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
-                ..HardwareHeadroomInput::default()
-            },
+            &creep_hw(0.105),
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
@@ -1557,16 +1614,7 @@ mod tests {
 
         let mid_creep = precompute_motor_bounds(
             &cfg,
-            &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_regen_max_a: 0.0,
-                omega_e_rad_s: 0.56,
-                foc_flux_linkage_wb: 0.025,
-                foc_motor_r_ohm: 0.03,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
-                ..HardwareHeadroomInput::default()
-            },
+            &creep_hw(0.56),
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
@@ -1574,16 +1622,7 @@ mod tests {
 
         let full_regen_cap = precompute_motor_bounds(
             &cfg,
-            &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_regen_max_a: 0.0,
-                omega_e_rad_s: 2.28,
-                foc_flux_linkage_wb: 0.025,
-                foc_motor_r_ohm: 0.03,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
-                ..HardwareHeadroomInput::default()
-            },
+            &creep_hw(2.28),
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
@@ -1600,11 +1639,16 @@ mod tests {
         let cross_sign = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                battery_regen_max_a: 0.0,
-                omega_e_rad_s: 120.0,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
+                v_bus: InputVoltage::from_volts(72.0),
+                battery_current_limits: DirectionalCurrentLimits::new(
+                    InputCurrent::from_amps(45.0),
+                    InputCurrent::ZERO,
+                ),
+                electrical_speed: erpm_from_rad_s(120.0),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(60.0),
+                    MotorCurrentLimit::from_amps(60.0),
+                ),
                 ..HardwareHeadroomInput::default()
             },
             BoardSpeed::from_meters_per_second(-0.3),
@@ -1641,14 +1685,18 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    v_bus_v: 72.0,
-                    v_hv_start_v: 0.0,
-                    battery_drive_max_a: 40.0,
-                    battery_regen_max_a: 5.0,
-                    i_batt_unfiltered_a: -5.0,
-                    omega_e_rad_s: 120.0,
-                    motor_current_max_a: 60.0,
-                    motor_current_min_a: 60.0,
+                    v_bus: InputVoltage::from_volts(72.0),
+                    v_hv_start: Voltage::ZERO,
+                    battery_current_limits: DirectionalCurrentLimits::new(
+                        InputCurrent::from_amps(40.0),
+                        InputCurrent::from_amps(5.0),
+                    ),
+                    i_batt_unfiltered: InputCurrent::from_amps(-5.0),
+                    electrical_speed: erpm_from_rad_s(120.0),
+                    motor_current_limits: DirectionalCurrentLimits::new(
+                        MotorCurrentLimit::from_amps(60.0),
+                        MotorCurrentLimit::from_amps(60.0),
+                    ),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1679,9 +1727,9 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    v_bus_v: 72.0,
-                    v_oc_est_v: None,
-                    v_hv_start_v: 84.0,
+                    v_bus: InputVoltage::from_volts(72.0),
+                    v_oc_est: None,
+                    v_hv_start: Voltage::from_volts(84.0),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1700,9 +1748,9 @@ mod tests {
                     propulsion_gain: PropulsionGain::try_new(0.1),
                     ff_derate: 0.0,
                     hw: HardwareHeadroomInput {
-                        v_bus_v: 85.0,
-                        v_oc_est_v: Some(72.0),
-                        v_hv_start_v: 84.0,
+                        v_bus: InputVoltage::from_volts(85.0),
+                        v_oc_est: Some(Voltage::from_volts(72.0)),
+                        v_hv_start: Voltage::from_volts(84.0),
                         ..HardwareHeadroomInput::default()
                     },
                 },
@@ -1720,9 +1768,9 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    v_bus_v: 85.0,
-                    v_oc_est_v: None,
-                    v_hv_start_v: 84.0,
+                    v_bus: InputVoltage::from_volts(85.0),
+                    v_oc_est: None,
+                    v_hv_start: Voltage::from_volts(84.0),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1752,9 +1800,12 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    i_batt_unfiltered_a: 5.0,
-                    battery_drive_max_a: 45.0,
-                    omega_e_rad_s: 60.0,
+                    i_batt_unfiltered: InputCurrent::from_amps(5.0),
+                    battery_current_limits: DirectionalCurrentLimits::new(
+                        InputCurrent::from_amps(45.0),
+                        InputCurrent::from_amps(35.0),
+                    ),
+                    electrical_speed: erpm_from_rad_s(60.0),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1772,9 +1823,12 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 hw: HardwareHeadroomInput {
-                    i_batt_unfiltered_a: 45.0,
-                    battery_drive_max_a: 45.0,
-                    omega_e_rad_s: 60.0,
+                    i_batt_unfiltered: InputCurrent::from_amps(45.0),
+                    battery_current_limits: DirectionalCurrentLimits::new(
+                        InputCurrent::from_amps(45.0),
+                        InputCurrent::from_amps(35.0),
+                    ),
+                    electrical_speed: erpm_from_rad_s(60.0),
                     ..HardwareHeadroomInput::default()
                 },
             },
@@ -1828,10 +1882,10 @@ mod tests {
         let dec1 = precompute_motor_bounds(
             &TrailConfigV1::DEFAULT,
             &HardwareHeadroomInput {
-                mosfet_temp_c: 80.0,
-                mosfet_temp_start_c: 85.0,
-                mosfet_temp_end_c: 100.0,
-                temp_accel_dec: 1.0,
+                mosfet_temp: MosfetTemperature::from_degrees_celsius(80.0),
+                mosfet_temp_start: TemperatureLimitStart::from_degrees_celsius(85.0),
+                mosfet_temp_end: TemperatureLimitEnd::from_degrees_celsius(100.0),
+                temp_accel_dec: Ratio::FULL,
                 ..HardwareHeadroomInput::default()
             },
             BoardSpeed::from_meters_per_second(4.0),
@@ -1842,9 +1896,11 @@ mod tests {
         let rock_spin = precompute_motor_bounds(
             &TrailConfigV1::DEFAULT,
             &HardwareHeadroomInput {
-                omega_e_rad_s: 22.5,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 25.0,
+                electrical_speed: erpm_from_rad_s(22.5),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(60.0),
+                    MotorCurrentLimit::from_amps(25.0),
+                ),
                 ..HardwareHeadroomInput::default()
             },
             BoardSpeed::ZERO,
@@ -1859,12 +1915,16 @@ mod tests {
         let fwd_capped = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                omega_e_rad_s: 150.0,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
-                battery_drive_max_a: 45.0,
-                battery_regen_max_a: 35.0,
+                v_bus: InputVoltage::from_volts(72.0),
+                electrical_speed: erpm_from_rad_s(150.0),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(60.0),
+                    MotorCurrentLimit::from_amps(60.0),
+                ),
+                battery_current_limits: DirectionalCurrentLimits::new(
+                    InputCurrent::from_amps(45.0),
+                    InputCurrent::from_amps(35.0),
+                ),
                 drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
                 ..HardwareHeadroomInput::default()
             },
@@ -1878,12 +1938,16 @@ mod tests {
         let rev_capped = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {
-                v_bus_v: 72.0,
-                omega_e_rad_s: -150.0,
-                motor_current_max_a: 60.0,
-                motor_current_min_a: 60.0,
-                battery_drive_max_a: 45.0,
-                battery_regen_max_a: 35.0,
+                v_bus: InputVoltage::from_volts(72.0),
+                electrical_speed: erpm_from_rad_s(-150.0),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(60.0),
+                    MotorCurrentLimit::from_amps(60.0),
+                ),
+                battery_current_limits: DirectionalCurrentLimits::new(
+                    InputCurrent::from_amps(45.0),
+                    InputCurrent::from_amps(35.0),
+                ),
                 drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
                 ..HardwareHeadroomInput::default()
             },

@@ -779,12 +779,13 @@ fn early_hv_state(
         0.0
     };
     let high_v = signals.high_voltage_threshold.as_volts();
-    let v_bus_v = signals.battery_voltage.as_volts();
-    let v_oc_v = state
-        .trail_voc_est_v
-        .filter(|&v| v.is_finite() && v > 1.0)
-        .unwrap_or(v_bus_v);
-    let v_eff_v = v_bus_v.max(v_oc_v);
+    let v_bus = signals.battery_voltage;
+    let v_bus_v = v_bus.as_volts();
+    let v_oc = state
+        .trail_voc_est
+        .filter(|v| v.is_finite() && v.as_volts() > 1.0)
+        .unwrap_or(v_bus);
+    let v_eff_v = v_bus.max(v_oc).as_volts();
     if !crate::trail::all_finite(&[high_v, v_bus_v, v_eff_v]) || high_v <= 1.0 {
         return None;
     }
@@ -798,8 +799,8 @@ fn early_hv_state(
     let fob_early_v = (high_v - margin_v).max(1.0);
     let (early_threshold_v, span_v, eff_regen_max_a) = match state.trail_regen_cut {
         Some(cut) => {
-            let cut_start_v = cut.start_v();
-            let cut_end_v = cut.end_v();
+            let cut_start_v = cut.start().as_volts();
+            let cut_end_v = cut.end().as_volts();
             let effective_early_v = fob_early_v.min(cut_start_v);
             let effective_ceil_v = high_v.min(cut_end_v).max(effective_early_v);
             let span_v = if effective_ceil_v > effective_early_v {
@@ -1328,23 +1329,19 @@ fn refresh_voc_and_hv_hysteresis(
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
 ) -> ProtectionSignals {
-    let v_bus_v = state
-        .all_data_payloads
-        .motor_battery_voltage()
-        .voltage()
-        .as_volts();
-    state.trail_voc_est_v = state
+    let v_bus = state.all_data_payloads.motor_battery_voltage().voltage();
+    state.trail_voc_est = state
         .trail_voc_estimator
         .update(
-            elapsed.as_seconds(),
-            v_bus_v,
-            state.trail_motor_id_sample.i_batt_unfiltered.as_amps(),
-            state.trail_config.r_pack_default_ohm,
+            elapsed,
+            vescpkg_rs::prelude::InputVoltage::new(v_bus),
+            state.trail_motor_id_sample.i_batt_unfiltered,
+            vescpkg_rs::prelude::Resistance::from_ohms(state.trail_config.r_pack_default_ohm),
         )
-        .filter(|&v| v.is_finite() && v > 1.0);
+        .filter(|v| v.is_finite() && v.as_volts() > 1.0);
     let signals = protection_signals(state);
     let high_v = signals.high_voltage_threshold.as_volts();
-    let v_eff_v = v_bus_v.max(state.trail_voc_est_v.unwrap_or(v_bus_v));
+    let v_eff_v = v_bus.max(state.trail_voc_est.unwrap_or(v_bus)).as_volts();
     let duty_abs = state.motor_duty_raw.as_ratio().abs();
     let erpm = state
         .all_data_payloads
@@ -2440,15 +2437,9 @@ fn update_trail_online_id_experiment(
             foc_v_d: motor.foc_v_d,
             foc_v_q: motor.foc_v_q,
             electrical_speed: vescpkg_rs::prelude::ElectricalSpeed::new(phase.motor_erpm),
-            foc_motor_l: vescpkg_rs::prelude::Inductance::from_henries(
-                state.motor_config.foc_motor_l_h,
-            ),
-            foc_motor_flux_linkage: vescpkg_rs::prelude::FluxLinkage::from_webers(
-                state.motor_config.foc_motor_flux_linkage_wb,
-            ),
-            foc_motor_r: vescpkg_rs::prelude::Resistance::from_ohms(
-                state.motor_config.foc_motor_r_ohm,
-            ),
+            foc_motor_l: state.motor_config.foc_motor_l,
+            foc_motor_flux_linkage: state.motor_config.foc_motor_flux_linkage,
+            foc_motor_r: state.motor_config.foc_motor_r,
             f_z_world_max: Some(f_z_world_max),
             slip_imu: state.trail_imu_exp_output.slip_imu,
         },
