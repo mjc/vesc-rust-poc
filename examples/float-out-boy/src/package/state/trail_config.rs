@@ -851,9 +851,9 @@ mod tests {
         );
         let expected_ff_req = (0.2 * 0.40) / expected_k_a;
         assert!(
-            (state.trail_allocator_output.i_load_ff_req_a - expected_ff_req).abs() < 1.0e-3,
-            "i_load_ff_req_a={} expected={expected_ff_req}",
-            state.trail_allocator_output.i_load_ff_req_a
+            (state.trail_allocator_output.i_load_ff_req.as_amps() - expected_ff_req).abs() < 1.0e-3,
+            "i_load_ff_req={} expected={expected_ff_req}",
+            state.trail_allocator_output.i_load_ff_req.as_amps()
         );
     }
 

@@ -1364,11 +1364,8 @@ fn refresh_voc_and_hv_hysteresis(
         .as_amps()
         * travel_sign;
     let i_batt = state.trail_motor_id_sample.i_batt_unfiltered_a;
-    let imu_accel_g = crate::trail::BodyAccelG::from_imu(imu.acceleration).as_array();
     let thresh = crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
-    let imu_norm_sq = imu_accel_g[0] * imu_accel_g[0]
-        + imu_accel_g[1] * imu_accel_g[1]
-        + imu_accel_g[2] * imu_accel_g[2];
+    let imu_norm_sq = imu.acceleration.norm_sq_g();
     let sample_freefall = !imu_norm_sq.is_finite() || imu_norm_sq < thresh * thresh;
     let latch_freefall = state
         .trail_imu_fast_latch
@@ -1612,7 +1609,7 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         crate::trail::BoardSpeed::ZERO,
         state.all_data_payloads.ride_state().mode(),
     );
-    state.trail_i_fb_filtered_a = 0.0;
+    state.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
     state.trail_shadow.reset();
     state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
     reset_trail_experiments(state);
@@ -1899,7 +1896,7 @@ fn step_trail_phase2_modules(
             r_slow: observer.r_slow,
             balance_pitch: phase.balance_pitch,
             setpoint_brake_free,
-            i_fb_filtered: crate::trail::RideCurrent::from_amps(state.trail_i_fb_filtered_a),
+            i_fb_filtered: state.trail_i_fb_filtered,
             kp_eff_a_per_deg,
         },
     );
@@ -2175,12 +2172,7 @@ fn update_trail_online_id_experiment(
     }
 
     let motor = state.trail_motor_id_sample;
-    let roll = if state.trail_shadow_ahrs_output.valid {
-        Angle::from_degrees(state.trail_shadow_ahrs_output.roll_aided_deg)
-    } else {
-        phase.imu_roll
-    };
-    let yaw_rate = online_id_world_yaw_rate(state, imu);
+    let (roll, yaw_rate) = online_id_roll_and_world_yaw_rate(state, imu, phase.imu_roll);
     let f_z_world_max = state
         .trail_imu_fast_latch
         .peek()
@@ -2216,37 +2208,40 @@ fn update_trail_online_id_experiment(
     );
 }
 
-fn online_id_world_yaw_rate(
+fn online_id_aided_orientation(
+    state: &FloatOutBoyPackageState,
+) -> Option<crate::trail::KinematicsAidedOrientation> {
+    state.trail_active_ahrs_orientation.or_else(|| {
+        state
+            .trail_shadow_ahrs_output
+            .valid
+            .then(|| state.trail_shadow_ahrs.aided_orientation())
+            .flatten()
+    })
+}
+
+fn online_id_roll_and_world_yaw_rate(
     state: &FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-) -> crate::trail::WorldYawRate {
-    let orientation_quat = state
-        .trail_active_ahrs_orientation
-        .or_else(|| {
-            state
-                .trail_shadow_ahrs_output
-                .valid
-                .then(|| state.trail_shadow_ahrs.aided_orientation())
-                .flatten()
-        })
-        .map_or_else(
-            || state.balance_filter.orientation().quaternion(),
-            |aided| aided.as_imu_orientation().quaternion(),
-        );
-    crate::trail::world_yaw_rate(
-        orientation_quat,
-        crate::trail::BodyGyroRadS::from_imu(imu.angular_rate),
-    )
-    .unwrap_or(crate::trail::WorldYawRate::from_radians_per_second(
-        f32::NAN,
-    ))
+    unaided_roll: Angle,
+) -> (Angle, crate::trail::WorldYawRate) {
+    let aided = online_id_aided_orientation(state);
+    let orientation = aided.map_or_else(
+        || state.balance_filter.orientation(),
+        crate::trail::KinematicsAidedOrientation::as_imu_orientation,
+    );
+    let roll = aided.map_or(unaided_roll, |ori| ori.as_imu_orientation().roll());
+    let yaw_rate = orientation.world_yaw_rate(imu.angular_rate).unwrap_or(
+        crate::trail::WorldYawRate::from_radians_per_second(f32::NAN),
+    );
+    (roll, yaw_rate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         FloatOutBoyPackageState, ImuRuntimeSnapshot, exceeds_low_voltage_sag_ratio,
-        online_id_world_yaw_rate,
+        online_id_roll_and_world_yaw_rate,
     };
     use vescpkg_rs::prelude::{
         AccelerationG, Angle, AngularVelocity, Current, ImuAcceleration, ImuAccelerationX,
@@ -2296,10 +2291,56 @@ mod tests {
                 ImuAngularRateYaw::new(AngularVelocity::ZERO),
             ),
         };
-        let yaw = online_id_world_yaw_rate(&state, &imu);
+        let yaw = online_id_roll_and_world_yaw_rate(&state, &imu, Angle::ZERO).1;
         assert!(
             (yaw.as_radians_per_second() + 0.5).abs() < 1.0e-5,
             "expected world yaw -0.5 rad/s from pitched roll rate, got {yaw:?}"
         );
+    }
+
+    #[test]
+    fn online_id_uses_active_aided_roll_when_shadow_ahrs_is_inactive() {
+        let mut state =
+            FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+        let bank_deg = 22.5_f32;
+        let half = 0.5 * bank_deg.to_radians();
+        let rolled = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(half.cos()),
+            ImuQuaternionX::new(half.sin()),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        ));
+        state.trail_active_ahrs_orientation = Some(
+            crate::trail::KinematicsAidedOrientation::from_active_aided(rolled),
+        );
+        state.trail_shadow_ahrs_output.valid = false;
+        let imu = ImuRuntimeSnapshot {
+            is_ready: true,
+            pitch: Angle::ZERO,
+            roll: Angle::from_degrees(2.0),
+            yaw: Angle::ZERO,
+            acceleration: ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::ZERO),
+                ImuAccelerationY::new(AccelerationG::ZERO),
+                ImuAccelerationZ::new(AccelerationG::ONE),
+            ),
+            angular_rate: ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(AngularVelocity::ZERO),
+                ImuAngularRatePitch::new(AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(AngularVelocity::ZERO),
+            ),
+        };
+        let washed_out_phase_roll = Angle::from_degrees(2.0);
+        let (roll, _) = online_id_roll_and_world_yaw_rate(&state, &imu, washed_out_phase_roll);
+        assert!(
+            (roll.as_degrees() - bank_deg).abs() < 1.0e-4,
+            "expected active aided roll {bank_deg} deg, got {}",
+            roll.as_degrees()
+        );
+
+        state.trail_active_ahrs_orientation = None;
+        let (fallback_roll, _) =
+            online_id_roll_and_world_yaw_rate(&state, &imu, washed_out_phase_roll);
+        assert_eq!(fallback_roll, washed_out_phase_roll);
     }
 }

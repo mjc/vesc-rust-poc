@@ -1,7 +1,7 @@
 //! Isolated shadow evaluation branch comparing active vs shadow `theta_load` & PID current (`Trail Feel` Wave 3).
 
 use crate::balance::{LoopConfig, LoopInput, LoopState};
-use crate::protocol::FloatOutBoyMode;
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::setpoint::SetpointInput;
 use crate::trail::{ObserverOutput, TrailConfigV1, TrailLoadSetpointState, TrailMode};
 use vescpkg_rs::DirectionalCurrentLimits;
@@ -195,9 +195,13 @@ impl ShadowEvalState {
             input.elapsed,
         );
         self.loop_state = output.state;
-        let i_cmd_shadow = self
-            .loop_state
-            .smooth_current(output.target_current, input.elapsed);
+        // Shadow evaluation only runs when `input.eligible` is true, which requires `Upright`.
+        let i_cmd_shadow = self.loop_state.smooth_current(
+            output
+                .target_current
+                .into_motor_current(FloatOutBoyDarkRideState::Upright),
+            input.elapsed,
+        );
 
         ShadowEvalOutput {
             shadow_active: true,
@@ -274,7 +278,12 @@ mod tests {
             elapsed,
         );
         *active_loop = output.state;
-        active_loop.smooth_current(output.target_current, elapsed)
+        active_loop.smooth_current(
+            output
+                .target_current
+                .into_motor_current(FloatOutBoyDarkRideState::Upright),
+            elapsed,
+        )
     }
 
     fn make_shadow_input<'a>(

@@ -366,8 +366,8 @@ fn o5_o6_unload_and_zero_crossing() {
             hw: HardwareHeadroomInput::default(),
         },
     );
-    assert_f32_eq!(unload.i_hit_ff_req_a, 0.0);
-    assert_f32_eq!(unload.i_ff_granted_a, 0.0);
+    assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
+    assert_f32_eq!(unload.i_ff_granted.as_amps(), 0.0);
 
     let grade_5 = 5.0_f32.to_radians();
     let g_sin_5 = GRAVITY_M_S2 * vescpkg_rs::sin(grade_5);
@@ -544,7 +544,7 @@ fn assert_protection_clears_optional_terms(
             hw: HardwareHeadroomInput::default(),
         },
     );
-    assert_f32_eq!(alloc_prot.i_ff_granted_a, 0.0);
+    assert_f32_eq!(alloc_prot.i_ff_granted.as_amps(), 0.0);
 
     let mut ends = (1.0_f32, 1.0_f32, 1.0_f32);
     for _ in 0..400 {
@@ -745,12 +745,16 @@ fn s2_and_l1_two_rate_coherence_reconstruction_and_disabled_observer_parity() {
     let expected_sp_deg =
         dis.setpoints.board().as_degrees() + tf.theta_load + tf.theta_brake + tf.theta_turn;
     assert!((tf.setpoints.board().as_degrees() - expected_sp_deg).abs() < 1.0e-3);
-    let expected_pre_ema = (tf.allocator.i_fb_granted_motor_a + tf.allocator.i_ff_granted_a)
-        .clamp(tf.allocator.i_min_motor_a, tf.allocator.i_max_motor_a);
-    assert!((tf.allocator.target_motor_a - expected_pre_ema).abs() < 1.0e-3);
+    let expected_pre_ema = (tf.allocator.i_fb_granted_motor + tf.allocator.i_ff_granted)
+        .as_amps()
+        .clamp(
+            tf.allocator.i_min_motor.as_amps(),
+            tf.allocator.i_max_motor.as_amps(),
+        );
+    assert!((tf.allocator.target_motor.as_amps() - expected_pre_ema).abs() < 1.0e-3);
     assert!(
-        tf.commanded_current.current().as_amps() >= tf.allocator.i_min_motor_a - 1.0e-4
-            && tf.commanded_current.current().as_amps() <= tf.allocator.i_max_motor_a + 1.0e-4
+        tf.commanded_current.as_amps() >= tf.allocator.i_min_motor.as_amps() - 1.0e-4
+            && tf.commanded_current.as_amps() <= tf.allocator.i_max_motor.as_amps() + 1.0e-4
     );
     assert!(tf.gains.m_p > 1.05 && tf.gains.m_r > 1.04 && tf.gains.m_i > 1.04);
 }
@@ -862,7 +866,7 @@ fn step_hv_collapse_tick(
             },
         },
     );
-    let next_ema = clamp_post_ema_motor_current(alloc_out.emitted_motor_a, &alloc_out);
+    let next_ema = clamp_post_ema_motor_current(alloc_out.emitted_motor, &alloc_out).as_amps();
     (alloc_out, next_ema)
 }
 
@@ -882,11 +886,11 @@ fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
             assert!(alloc_out.h_regen.abs() < 1.0e-6);
         }
         if tick >= 400 {
-            assert!(alloc_out.i_ff_granted_a.abs() < 1.0e-6);
-            assert!(alloc_out.i_min_motor_a < -20.0);
+            assert!(alloc_out.i_ff_granted.as_amps().abs() < 1.0e-6);
+            assert!(alloc_out.i_min_motor.as_amps() < -20.0);
             assert!(
-                ema_a >= alloc_out.i_min_motor_a - 1.0e-5
-                    && ema_a <= alloc_out.i_max_motor_a + 1.0e-5
+                ema_a >= alloc_out.i_min_motor.as_amps() - 1.0e-5
+                    && ema_a <= alloc_out.i_max_motor.as_amps() + 1.0e-5
             );
         }
         plant.step_closed_loop_pitch(ema_a, -1.5, dt);
@@ -935,7 +939,7 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
         FloatOutBoyMode::Normal,
     );
     assert!(bounds_full.h_regen.abs() < 1.0e-6);
-    assert!(bounds_full.i_min_motor_a <= -40.0);
+    assert!(bounds_full.i_min_motor.as_amps() <= -40.0);
 
     // Trigger BMS CELL_OVER_VOLTAGE (4.35 V > 4.30 V) then age past 5 s stale threshold.
     let bms_cfg = decoded.bms();
@@ -981,7 +985,7 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
         FloatOutBoyMode::Normal,
     );
     assert!(bounds_stale.h_regen.abs() < 1.0e-6);
-    assert!(bounds_stale.i_min_motor_a <= -40.0);
+    assert!(bounds_stale.i_min_motor.as_amps() <= -40.0);
 
     // Fresh non-stale BMS sample with normal cells (4.10 V) clears the latched HV alert cleanly.
     state.bms.record_sample(
@@ -1027,7 +1031,7 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
 }
 
 fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32) {
-    state.trail_i_fb_filtered_a = -30.0;
+    state.trail_i_fb_filtered = RideCurrent::from_amps(-30.0);
     state.trail_observer_output = ObserverOutput {
         valid: true,
         v_board: BoardSpeed::from_meters_per_second(4.0),
@@ -1556,7 +1560,7 @@ fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
         TimestampTicks::from_ticks(1_042),
     );
     let handoff_cmd = firmware.commanded_current().current().as_amps();
-    assert!(state.trail_allocator_output.emitted_motor_a.abs() > 0.0);
+    assert!(state.trail_allocator_output.emitted_motor.as_amps().abs() > 0.0);
     assert!(
         handoff_cmd * legacy_cmd > 0.0
             && (handoff_cmd - legacy_cmd).abs() <= legacy_cmd.abs() * 0.25,
@@ -1629,7 +1633,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
         TimestampTicks::from_ticks(1_020),
     );
     assert_eq!(state.trail_active_config, next);
-    assert!(state.trail_bounds.i_max_motor_a > 0.0);
+    assert!(state.trail_bounds.i_max_motor.as_amps() > 0.0);
     state.handle_imu_control_sample_with_inputs(
         sample,
         Angle::from_degrees(3.0),
@@ -1637,7 +1641,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
         &firmware.motor(),
         TimestampTicks::from_ticks(1_022),
     );
-    assert!(state.trail_allocator_output.emitted_motor_a.abs() > 0.0);
+    assert!(state.trail_allocator_output.emitted_motor.as_amps().abs() > 0.0);
 
     // Mid-ride parameter update while already in TrailFeel must likewise wait for main refresh
     // before altering what the IMU loop reads.
@@ -1913,7 +1917,7 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         confidence: 1.0,
         ..Default::default()
     };
-    brk_state.trail_i_fb_filtered_a = -25.0;
+    brk_state.trail_i_fb_filtered = RideCurrent::from_amps(-25.0);
     brk_state.refresh_motor_config_runtime_state(&brake_fw.telemetry(), brake_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut dt_ticks = 2_000_u32;
@@ -2083,7 +2087,7 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
         40,
     );
     assert!(!state.trail_unloaded_guard_output.spinup_cap_active);
-    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+    assert!(state.trail_bounds.i_max_motor.as_amps() > 50.0);
 
     firmware = inject_spinup_burst(&mut state, firmware, drive_sample, &mut tick_ms);
     assert_eq!(
@@ -2091,8 +2095,8 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
         FloatOutBoyWheelSlipState::Detected
     );
     assert!(state.trail_unloaded_guard_output.spinup_cap_active);
-    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
-    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor.as_amps()));
+    assert!(state.trail_bounds.i_min_motor.as_amps() <= -50.0);
 
     let drive_cmd = state
         .run_trail_feel_imu_control_step(
@@ -2142,7 +2146,7 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
         FloatOutBoyWheelSlipState::Detected
     );
     assert!(!state.trail_unloaded_guard_output.spinup_cap_active);
-    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+    assert!(state.trail_bounds.i_max_motor.as_amps() > 50.0);
 
     // Trigger IMU timeout cleanup and confirm unloaded guard state resets cleanly.
     state.trail_unloaded_guard_output = crate::trail::UnloadedDriveGuardOutput {
@@ -2227,7 +2231,7 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
         crate::trail::LandingPhase::Grounded
     );
     assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
-    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+    assert!(state.trail_bounds.i_max_motor.as_amps() > 50.0);
 
     step_phase3_ticks(
         &mut state,
@@ -2242,8 +2246,8 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
         crate::trail::LandingPhase::InAir
     );
     assert!(state.trail_unloaded_guard_output.airborne_cap_active);
-    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
-    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor.as_amps()));
+    assert!(state.trail_bounds.i_min_motor.as_amps() <= -50.0);
 
     // Mid-air duty pushback / high duty must not disarm the airborne detector or release the cap.
     // Hold 0.90 duty long enough for the 1 Hz duty EMA to exceed duty_pushback_threshold so the
@@ -2272,7 +2276,7 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
         crate::trail::LandingPhase::InAir
     );
     assert!(state.trail_unloaded_guard_output.airborne_cap_active);
-    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor.as_amps()));
 
     // Mid-release on touchdown must ramp smoothly after soft ground recovery (150 ms = 75 ticks)
     // rather than snapping immediately to full limits.
@@ -2286,9 +2290,9 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
     );
     assert!(state.trail_unloaded_guard_output.airborne_cap_active);
     assert!(
-        (16.0..50.0).contains(&state.trail_bounds.i_max_motor_a),
+        (16.0..50.0).contains(&state.trail_bounds.i_max_motor.as_amps()),
         "expected intermediate touchdown release cap, got {}",
-        state.trail_bounds.i_max_motor_a
+        state.trail_bounds.i_max_motor.as_amps()
     );
 
     step_phase3_ticks(
@@ -2300,7 +2304,7 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
         90,
     );
     assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
-    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+    assert!(state.trail_bounds.i_max_motor.as_amps() > 50.0);
 }
 
 #[track_caller]
@@ -2377,7 +2381,7 @@ fn phase3_early_hv_pushback_engages_before_hard_hv_and_recovers_cleanly() {
     step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 40);
     assert_early_hv_pushback(&state, true);
     assert!(state.runtime_board_setpoint.as_degrees() > 0.05);
-    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+    assert!(state.trail_bounds.i_min_motor.as_amps() <= -50.0);
 
     // Dipping into [early_threshold_v - 0.5, early_threshold_v] holds pushback latched cleanly.
     firmware =
@@ -2991,11 +2995,11 @@ fn phase3_post_vibration_drive_cap_clamps_motor_tone_during_airborne_cap() {
         25,
     );
     assert!(state.trail_unloaded_guard_output.airborne_cap_active);
-    let cap_a = state.trail_bounds.i_max_motor_a;
+    let cap_a = state.trail_bounds.i_max_motor.as_amps();
     assert!((10.0..=20.0).contains(&cap_a));
 
     // Request current near the cap with a strong +15 A motor tone pulse; apply_motor_control
-    // must clamp the final post-tone drive command to `trail_bounds.i_max_motor_a`.
+    // must clamp the final post-tone drive command to `trail_bounds.i_max_motor`.
     state.motor_control.play_tone(
         vescpkg_rs::Frequency::from_hertz(250.0),
         MotorCurrent::new(Current::from_amps(15.0)),
