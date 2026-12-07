@@ -348,7 +348,8 @@ pub use packet::OwnedPacketRegistration;
 pub use packet::{PacketCodec, PacketError, PacketHandler, PacketRegistration};
 pub use plot::{Plot, PlotError};
 pub use runtime::{
-    PackageRuntimeState, PackageStateAccess, PackageStateStore, PackageStopDisposition,
+    MAX_RETAINED_TOMBSTONE_GENERATIONS, PackageRuntimeState, PackageStateAccess, PackageStateStore,
+    PackageStopDisposition,
 };
 pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
@@ -433,16 +434,16 @@ pub mod prelude {
         InputError, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispContextId, LispCtx,
         LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
         LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
-        MAX_APP_DATA_PAYLOAD_LEN, MotorCommandError, MotorControl, MotorControlRunState,
-        MotorKinematics, MotorOutput, MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity,
-        NvmEffects, NvmError, NvmOffset, Output, PackageRuntimeState, PackageStart,
-        PackageStartError, PackageStateAccess, PackageStateStore, PackageStopDisposition,
-        PacketCodec, PacketError, PacketHandler, PacketRegistration, PacketWriter,
-        ParkingBrakeMode, PersistedLoadOutcome, PersistedValue, Plot, PlotError, PpmSnapshot,
-        PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, RemoteInputSnapshot, RingCursor,
-        SampleRateTracker, SampleRateTrackingPolicy, SemaphoreWaitOutcome, SettingsError,
-        SettingsMut, ShutdownInhibit, SmoothSetpoint, SmoothSetpointConfig,
-        SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew,
+        MAX_APP_DATA_PAYLOAD_LEN, MAX_RETAINED_TOMBSTONE_GENERATIONS, MotorCommandError,
+        MotorControl, MotorControlRunState, MotorKinematics, MotorOutput, MotorReleaseOutcome,
+        MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset, Output,
+        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
+        PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
+        PacketRegistration, PacketWriter, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
+        Plot, PlotError, PpmSnapshot, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease,
+        RemoteInputSnapshot, RingCursor, SampleRateTracker, SampleRateTrackingPolicy,
+        SemaphoreWaitOutcome, SettingsError, SettingsMut, ShutdownInhibit, SmoothSetpoint,
+        SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew,
         StatefulCallbackContext, StatefulCustomConfigCallback, StatefulLbmExtension,
         StatefulPackageStart, StatelessFirmwareThread, StatelessThreadContext, Terminal,
         TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration, ThreadContext,

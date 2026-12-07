@@ -1,13 +1,42 @@
 //! Package state shared by startup and firmware callbacks.
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use core::any::TypeId;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+
+/// Maximum number of package runtime generations retained as `STOPPED`
+/// tombstones in one host loader slot fixture within a single `LispBM` session.
+///
+/// Each `unload-native-lib` / `load-native-lib` cycle in the same loader slot
+/// drops and frees `T`, the 511-byte `AppDataReplyBuffer`, `ThreadGroup`
+/// handles, and both `RuntimeMutex` OS handles (`state_lock` and
+/// `app_data_reply_buffer_lock`), leaving only a minimal `STOPPED`
+/// `FirmwareRuntimeHeader` tombstone so late callbacks fail closed before
+/// touching any payload or mutex.
+///
+/// # VESC / provider synchronization boundaries
+///
+/// - **Host (`test` / `test-support`)**: `vescpkg-rs` tracks per-slot reload
+///   generations and active headers strictly in trusted host-owned slot
+///   metadata (never dereferencing untrusted `LibInfo.arg` pointers) and fails
+///   closed with [`crate::PackageStartError::ReloadTombstoneLimitReached`] once
+///   a slot reaches this bound, even if a prior C package set `LibInfo.arg =
+///   NULL` or left a foreign pointer.
+/// - **ARM firmware**: ARM native packages cannot hold writable `.bss`/`.data`
+///   statics, and `VESC_IF` (`vesc_c_if.h`) provides no loader-slot provenance,
+///   session-scoped slot storage, `LibInfo.arg` clearing, extension
+///   unregistration, or callback-exit barrier. Therefore ARM `init` never
+///   dereferences stale `LibInfo.arg` (using `stop_fun == NULL` as the sole
+///   slot-ownership check) and reclaims the full payload + OS mutexes on every
+///   stop while retaining the minimal `FirmwareRuntimeHeader` tombstone;
+///   enforcing a per-slot generation budget across reloads or reclaiming the
+///   tombstone header itself on ARM requires VESC loader support.
+pub const MAX_RETAINED_TOMBSTONE_GENERATIONS: usize = 32;
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,7 +128,7 @@ impl RuntimeLifecycle {
         }
     }
 
-    #[cfg(any(test, target_arch = "arm"))]
+    #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     const fn new_installing() -> Self {
         Self {
             phase: AtomicU8::new(LifecyclePhase::Installing.as_raw()),
@@ -252,8 +281,10 @@ impl RuntimeLifecycle {
 /// On host builds it uses an atomic spinlock so cross-thread host tests get
 /// real mutual exclusion without perturbing `FirmwareTest`'s user-mutex counters.
 struct RuntimeMutex {
-    #[cfg(target_arch = "arm")]
+    #[cfg(any(test, target_arch = "arm"))]
     os_mutex: Option<NonNull<core::ffi::c_void>>,
+    #[cfg(test)]
+    os_mutex_free: Option<unsafe fn(*mut core::ffi::c_void)>,
     fallback_lock: AtomicBool,
 }
 
@@ -320,13 +351,22 @@ impl Drop for HeaderEntryStateLockGuard<'_> {
     }
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(any(test, target_arch = "arm"))]
 impl Drop for RuntimeMutex {
     fn drop(&mut self) {
         if let Some(handle) = self.os_mutex {
+            #[cfg(target_arch = "arm")]
             // SAFETY: `handle` was allocated by `mutex_create`, no guard
             // can outlive `self`, and it is freed exactly once here.
-            unsafe { crate::ffi::free(handle.as_ptr()) };
+            unsafe {
+                crate::ffi::free(handle.as_ptr());
+            }
+            #[cfg(all(test, not(target_arch = "arm")))]
+            if let Some(free) = self.os_mutex_free {
+                // SAFETY: `handle` was allocated by the test mutex hook paired
+                // with `free`, no guard can outlive `self`, and it is freed once.
+                unsafe { free(handle.as_ptr()) };
+            }
         }
     }
 }
@@ -335,6 +375,10 @@ impl RuntimeMutex {
     #[cfg(not(target_arch = "arm"))]
     const fn new_const() -> Self {
         Self {
+            #[cfg(test)]
+            os_mutex: None,
+            #[cfg(test)]
+            os_mutex_free: None,
             fallback_lock: AtomicBool::new(false),
         }
     }
@@ -345,9 +389,15 @@ impl RuntimeMutex {
         // SAFETY: `mutex_create` takes no pointers and returns `None` or null when
         // unavailable or OOM, in which case `fallback_lock` is used instead.
         let os_mutex = unsafe { crate::ffi::mutex_create() }.and_then(NonNull::new);
+        #[cfg(all(test, not(target_arch = "arm")))]
+        let (os_mutex, os_mutex_free) = test_mutex_hooks::create();
         Self {
-            #[cfg(target_arch = "arm")]
+            #[cfg(any(test, target_arch = "arm"))]
             os_mutex,
+            #[cfg(all(test, target_arch = "arm"))]
+            os_mutex_free: None,
+            #[cfg(all(test, not(target_arch = "arm")))]
+            os_mutex_free,
             fallback_lock: AtomicBool::new(false),
         }
     }
@@ -439,6 +489,16 @@ impl CallbackRegistrations {
         if self.custom_config {
             // SAFETY: this clears the package callbacks recorded in `self`.
             unsafe { bindings.clear_custom_configs() };
+        }
+    }
+
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn release_host_slots(self) {
+        if self.app_data {
+            release_app_data_registration();
+        }
+        if self.custom_config {
+            release_custom_config_registration();
         }
     }
 }
@@ -593,6 +653,7 @@ pub(crate) fn release_custom_config_registration() {
 }
 
 /// Release callback slots owned by the package lifecycle.
+#[cfg(target_arch = "arm")]
 pub(crate) fn release_callback_registrations() {
     release_app_data_registration();
     release_custom_config_registration();
@@ -603,6 +664,7 @@ pub(crate) fn release_callback_registrations() {
 #[derive(Clone, Copy)]
 pub(crate) struct CallbackRecorder {
     state: NonNull<core::ffi::c_void>,
+    header: NonNull<FirmwareRuntimeHeader>,
     finish_start: unsafe fn(NonNull<core::ffi::c_void>, bool) -> bool,
     app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
     clear_app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
@@ -648,7 +710,10 @@ impl CallbackRecorder {
 
 #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 impl CallbackRecorder {
-    pub(crate) fn new<T: crate::PackageRuntimeState>(state: NonNull<T>) -> Self {
+    pub(crate) fn new<T: crate::PackageRuntimeState>(
+        state: NonNull<T>,
+        header: NonNull<FirmwareRuntimeHeader>,
+    ) -> Self {
         unsafe fn app_data<T: crate::PackageRuntimeState>(
             state: NonNull<core::ffi::c_void>,
         ) -> bool {
@@ -681,6 +746,7 @@ impl CallbackRecorder {
 
         Self {
             state: state.cast(),
+            header,
             finish_start: finish_start::<T>,
             app_data: app_data::<T>,
             clear_app_data: clear_app_data::<T>,
@@ -692,7 +758,13 @@ impl CallbackRecorder {
 
     pub(crate) fn finish_start(self, started: bool) -> bool {
         // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.finish_start)(self.state, started) }
+        let running = unsafe { (self.finish_start)(self.state, started) };
+        // SAFETY: `self.header` points to the live `FirmwareRuntimeHeader` allocated
+        // for this package generation.
+        let _ = unsafe { self.header.as_ref() }
+            .lifecycle
+            .finish_start(running);
+        running
     }
 
     pub(crate) fn record_app_data(self) -> bool {
@@ -823,10 +895,17 @@ const _: () = {
     assert!(core::mem::size_of::<PackageStateStore<()>>() == 0);
 };
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 const RUNTIME_MAGIC: u32 = 0x5652_5354;
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
+#[cfg_attr(
+    not(target_arch = "arm"),
+    allow(
+        dead_code,
+        reason = "host builds retain ARM callback-flag fields in FirmwareRuntimeHeader for layout parity"
+    )
+)]
 pub(crate) struct CallbackFlags {
     pub(crate) can_sid_registered: AtomicBool,
     pub(crate) can_eid_registered: AtomicBool,
@@ -846,7 +925,7 @@ pub(crate) struct CallbackFlags {
     pub(crate) terminal_active: AtomicBool,
 }
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 impl CallbackFlags {
     pub(crate) const fn new() -> Self {
         Self {
@@ -869,6 +948,7 @@ impl CallbackFlags {
         }
     }
 
+    #[cfg(any(test, target_arch = "arm"))]
     pub(crate) fn disable_all(&self) {
         self.can_sid_active.store(false, Ordering::Release);
         self.can_eid_active.store(false, Ordering::Release);
@@ -881,15 +961,37 @@ impl CallbackFlags {
     }
 }
 
-/// Tiny fixed-size admission and lifecycle header stored in `LibInfo.arg` on ARM.
+/// Tiny fixed-size admission and lifecycle header stored in `LibInfo.arg`.
 ///
-/// Because VESC cannot unregister `LispBM` extensions or guarantee that no
-/// late callback reads `ARG`, this small header stays allocated as a `STOPPED`
-/// tombstone after `stop()`. All large runtime state (`T`, 511-byte
-/// `AppDataReplyBuffer`, `ThreadGroup`, and `ChibiOS` mutex handles) lives in a
-/// separate [`FirmwareRuntimePayload<T>`] heap block that is dropped and freed
-/// back to the VESC heap once active guards drain.
-#[cfg(any(test, target_arch = "arm"))]
+/// # Why tombstones are retained until session restart
+///
+/// VESC cannot unregister `LispBM` extensions or provide a loader-side barrier
+/// proving every late callback has left erased package code and stopped reading
+/// `ARG`. Therefore, this small header stays allocated as a `STOPPED` tombstone
+/// after `stop()` so late callbacks fail closed on `header.lifecycle` before
+/// touching any payload or mutex.
+///
+/// All large runtime state (`T`, 511-byte `AppDataReplyBuffer`, `ThreadGroup`,
+/// and `ChibiOS` mutex handles) lives in [`FirmwareRuntimePayload<T>`], which is
+/// dropped and freed back to the VESC heap once active guards drain.
+///
+/// # VESC / provider synchronization boundary
+///
+/// Because ARM native packages cannot hold writable `.bss`/`.data` statics and
+/// `VESC_IF` (`vesc_c_if.h`) exposes no loader-slot provenance or session-scoped
+/// storage, ARM `init` never dereferences stale `LibInfo.arg` (using
+/// `stop_fun == NULL` as the sole slot-ownership check). Full tombstone
+/// reclamation, per-slot generation bounds on device, and `LibInfo.arg`
+/// sanitization across foreign C libraries require VESC loader support
+/// (extension unregistration, callback-drain barrier, and clearing `LibInfo.arg`).
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
+#[cfg_attr(
+    not(target_arch = "arm"),
+    allow(
+        dead_code,
+        reason = "host builds retain the exact ARM tombstone header layout for size and lifecycle parity"
+    )
+)]
 #[repr(C)]
 pub(crate) struct FirmwareRuntimeHeader {
     magic: u32,
@@ -897,16 +999,29 @@ pub(crate) struct FirmwareRuntimeHeader {
     lifecycle: RuntimeLifecycle,
     payload: AtomicPtr<core::ffi::c_void>,
     gpio_leases: AtomicU32,
+    #[cfg_attr(
+        not(all(not(test), target_arch = "arm", feature = "alloc")),
+        allow(
+            dead_code,
+            reason = "ws2812 leases are only read on ARM builds with the alloc feature"
+        )
+    )]
     ws2812_leases: AtomicU8,
     data_recorder_claimed: AtomicBool,
     callback_flags: CallbackFlags,
 }
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 // SAFETY: every field in `FirmwareRuntimeHeader` is immutable (`magic`,
 // `state_type`) or synchronized atomically (`lifecycle`, `payload`, leases,
 // `callback_flags`).
 unsafe impl Sync for FirmwareRuntimeHeader {}
+
+#[cfg(target_arch = "arm")]
+const _: () = {
+    assert!(core::mem::size_of::<FirmwareRuntimeHeader>() <= 64);
+    assert!(core::mem::align_of::<FirmwareRuntimeHeader>() >= 4);
+};
 
 /// Heap-allocated runtime payload owned by [`FirmwareRuntimeHeader`] while active
 /// and dropped + freed on package `stop()` once active guards drain.
@@ -996,6 +1111,44 @@ unsafe fn aligned_block_raw<U>(aligned: NonNull<U>) -> *mut core::ffi::c_void {
     unsafe { backlink.read() }
 }
 
+#[cfg(all(test, not(target_arch = "arm")))]
+mod test_mutex_hooks {
+    use core::cell::Cell;
+    use core::ffi::c_void;
+    use core::ptr::NonNull;
+
+    type CreateFn = unsafe fn() -> *mut c_void;
+    type FreeFn = unsafe fn(*mut c_void);
+
+    std::thread_local! {
+        static HOOKS: Cell<Option<(CreateFn, FreeFn)>> = const { Cell::new(None) };
+    }
+
+    pub(super) struct Guard(Option<(CreateFn, FreeFn)>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOKS.with(|cell| cell.set(self.0));
+        }
+    }
+
+    pub(super) unsafe fn install(create_fn: CreateFn, free_fn: FreeFn) -> Guard {
+        let prev = HOOKS.with(|cell| cell.replace(Some((create_fn, free_fn))));
+        Guard(prev)
+    }
+
+    pub(super) fn create() -> (Option<NonNull<c_void>>, Option<FreeFn>) {
+        HOOKS.with(|cell| match cell.get() {
+            Some((create_fn, free_fn)) => {
+                // SAFETY: caller installed a paired `create_fn`/`free_fn` via `install`.
+                let ptr = NonNull::new(unsafe { create_fn() });
+                (ptr, ptr.map(|_| free_fn))
+            }
+            None => (None, None),
+        })
+    }
+}
+
 #[cfg(any(test, target_arch = "arm"))]
 /// Allocate and initialize the split `FirmwareRuntimeHeader` + `FirmwareRuntimePayload<T>`.
 ///
@@ -1062,6 +1215,25 @@ pub(crate) unsafe fn allocate_and_install_firmware_runtime_with<T: 'static>(
     Some(header_ptr)
 }
 
+#[cfg(all(test, not(target_arch = "arm")))]
+/// Allocate and initialize the split runtime with explicit mutex hooks.
+///
+/// # Safety
+///
+/// `malloc`, `free`, and `mutex_create` must be a matching allocator/mutex
+/// pair where handles returned by `mutex_create` can be released by `free`.
+unsafe fn allocate_and_install_firmware_runtime_with_hooks<T: 'static>(
+    malloc: unsafe fn(usize) -> *mut core::ffi::c_void,
+    free: unsafe fn(*mut core::ffi::c_void),
+    mutex_create: unsafe fn() -> *mut core::ffi::c_void,
+    initialize: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+) -> Option<NonNull<FirmwareRuntimeHeader>> {
+    // SAFETY: caller upholds the allocator and mutex-create/free contracts.
+    let _guard = unsafe { test_mutex_hooks::install(mutex_create, free) };
+    // SAFETY: caller upholds the allocator contract.
+    unsafe { allocate_and_install_firmware_runtime_with(malloc, free, initialize) }
+}
+
 #[cfg(target_arch = "arm")]
 /// Allocate and install a split firmware runtime using `VESC_IF->malloc`/`free`.
 pub(crate) fn allocate_and_install_firmware_runtime<T: 'static>(
@@ -1077,6 +1249,190 @@ pub(crate) fn allocate_and_install_firmware_runtime<T: 'static>(
         )
     }
     .map(NonNull::cast)
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+struct HostSlotRecord {
+    generations: usize,
+    active_header: Option<NonNull<FirmwareRuntimeHeader>>,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+struct HostHeaderRecord {
+    header: NonNull<FirmwareRuntimeHeader>,
+    slot_addr: usize,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+struct HostSlotRegistry {
+    slots: crate::rust_alloc::collections::BTreeMap<usize, HostSlotRecord>,
+    headers: crate::rust_alloc::collections::BTreeMap<usize, HostHeaderRecord>,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+impl HostSlotRegistry {
+    const fn new() -> Self {
+        Self {
+            slots: crate::rust_alloc::collections::BTreeMap::new(),
+            headers: crate::rust_alloc::collections::BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+struct HostSlotRegistryCell {
+    lock: RuntimeMutex,
+    registry: UnsafeCell<HostSlotRegistry>,
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+// SAFETY: every access to `registry` holds `self.lock`.
+unsafe impl Sync for HostSlotRegistryCell {}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+static HOST_SLOTS: HostSlotRegistryCell = HostSlotRegistryCell {
+    lock: RuntimeMutex::new_const(),
+    registry: UnsafeCell::new(HostSlotRegistry::new()),
+};
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+fn with_host_slot_registry<R>(f: impl FnOnce(&mut HostSlotRegistry) -> R) -> R {
+    let _guard = HOST_SLOTS.lock.lock();
+    // SAFETY: `_guard` provides exclusive access to `HOST_SLOTS.registry`.
+    f(unsafe { &mut *HOST_SLOTS.registry.get() })
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+/// Verify a host loader slot is eligible for a new runtime installation without
+/// dereferencing untrusted `LibInfo.arg` pointers.
+pub(crate) fn prepare_host_slot_install(
+    info: &crate::ffi::LibInfo,
+) -> Result<(), crate::PackageStartError> {
+    let slot_addr = core::ptr::from_ref(info).addr();
+    with_host_slot_registry(|registry| {
+        let Some(slot) = registry.slots.get(&slot_addr) else {
+            return Ok(());
+        };
+        if let Some(active) = slot.active_header
+            && let Some(record) = registry.headers.get(&active.as_ptr().addr())
+        {
+            // SAFETY: `record.header` was allocated by `alloc_and_register_host_runtime_header`
+            // and stays retained as a `'static` tombstone for the host session.
+            let header = unsafe { record.header.as_ref() };
+            if header.lifecycle.load_phase() != LifecyclePhase::Stopped {
+                return Err(crate::PackageStartError::StateAlreadyInstalled);
+            }
+        }
+        if slot.generations >= MAX_RETAINED_TOMBSTONE_GENERATIONS {
+            return Err(crate::PackageStartError::ReloadTombstoneLimitReached);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn alloc_and_register_host_runtime_header<T: 'static>(
+    info: &crate::ffi::LibInfo,
+    state: NonNull<T>,
+) -> NonNull<FirmwareRuntimeHeader> {
+    let slot_addr = core::ptr::from_ref(info).addr();
+    let boxed = crate::rust_alloc::boxed::Box::new(FirmwareRuntimeHeader {
+        magic: RUNTIME_MAGIC,
+        state_type: TypeId::of::<T>(),
+        lifecycle: RuntimeLifecycle::new_installing(),
+        payload: AtomicPtr::new(state.as_ptr().cast()),
+        gpio_leases: AtomicU32::new(0),
+        ws2812_leases: AtomicU8::new(0),
+        data_recorder_claimed: AtomicBool::new(false),
+        callback_flags: CallbackFlags::new(),
+    });
+    // SAFETY: `Box::into_raw` returns a non-null aligned pointer retained in
+    // `HOST_SLOTS.headers` as the slot's reload tombstone for the host session.
+    let header = unsafe { NonNull::new_unchecked(crate::rust_alloc::boxed::Box::into_raw(boxed)) };
+    with_host_slot_registry(|registry| {
+        registry.headers.insert(
+            header.as_ptr().addr(),
+            HostHeaderRecord { header, slot_addr },
+        );
+        let slot = registry.slots.entry(slot_addr).or_insert(HostSlotRecord {
+            generations: 0,
+            active_header: None,
+        });
+        slot.generations = slot.generations.saturating_add(1);
+        slot.active_header = Some(header);
+    });
+    header
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn host_header_and_state_for_stop<T: 'static>(
+    arg: NonNull<core::ffi::c_void>,
+) -> Option<(&'static FirmwareRuntimeHeader, NonNull<T>)> {
+    let header = with_host_slot_registry(|registry| {
+        let record = registry.headers.get(&arg.as_ptr().addr())?;
+        // SAFETY: `record.header` was allocated by `alloc_and_register_host_runtime_header`
+        // and stays retained for `'static` in `HOST_SLOTS.headers`.
+        Some(unsafe { record.header.as_ref() })
+    })?;
+    if header.state_type != TypeId::of::<T>() {
+        return None;
+    }
+    let state = NonNull::new(header.payload.load(Ordering::Acquire).cast::<T>())?;
+    Some((header, state))
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn finish_stop_host_header<T: 'static>(
+    header: &'static FirmwareRuntimeHeader,
+) -> Option<NonNull<T>> {
+    let state = header.finish_stop_host::<T>();
+    let header_addr = core::ptr::from_ref(header).addr();
+    with_host_slot_registry(|registry| {
+        if let Some(record) = registry.headers.get(&header_addr)
+            && let Some(slot) = registry.slots.get_mut(&record.slot_addr)
+            && slot.active_header.map(|ptr| ptr.as_ptr().addr()) == Some(header_addr)
+        {
+            slot.active_header = None;
+        }
+    });
+    state
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+pub(crate) fn unregister_host_loader_slot(info: &crate::ffi::LibInfo) {
+    let slot_addr = core::ptr::from_ref(info).addr();
+    let arg_addr = NonNull::new(info.arg).map(|ptr| ptr.as_ptr().addr());
+    with_host_slot_registry(|registry| {
+        registry.slots.remove(&slot_addr);
+        if let Some(arg_addr) = arg_addr
+            && let Some(record) = registry.headers.get(&arg_addr)
+        {
+            let recorded_slot = record.slot_addr;
+            registry.slots.remove(&recorded_slot);
+        }
+    });
+}
+
+#[cfg(all(not(target_arch = "arm"), test))]
+pub(crate) fn probe_live_host_header_for_tests<T: 'static>(
+    arg: *mut core::ffi::c_void,
+) -> Option<()> {
+    let ptr = NonNull::new(arg)?;
+    let header = with_host_slot_registry(|registry| {
+        let record = registry.headers.get(&ptr.as_ptr().addr())?;
+        // SAFETY: `record.header` stays retained for `'static` in `HOST_SLOTS.headers`.
+        Some(unsafe { record.header.as_ref() })
+    })?;
+    if header.state_type != TypeId::of::<T>() {
+        return None;
+    }
+    if !header.lifecycle.is_admitting() {
+        return None;
+    }
+    if header.payload.load(Ordering::Acquire).is_null() {
+        return None;
+    }
+    Some(())
 }
 
 #[cfg(any(test, target_arch = "arm"))]
@@ -1145,8 +1501,25 @@ unsafe fn firmware_runtime_header_from_handle<T: 'static>(
     (header.state_type == TypeId::of::<T>()).then_some(header)
 }
 
-#[cfg(any(test, target_arch = "arm"))]
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 impl FirmwareRuntimeHeader {
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn begin_stop(&self) -> bool {
+        self.lifecycle.begin_stop()
+    }
+
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn finish_stop_host<T: 'static>(&self) -> Option<NonNull<T>> {
+        if self.state_type != TypeId::of::<T>() {
+            return None;
+        }
+        self.lifecycle.drain_active();
+        let state = NonNull::new(self.payload.swap(core::ptr::null_mut(), Ordering::AcqRel))
+            .map(NonNull::cast::<T>);
+        self.lifecycle.mark_stopped();
+        state
+    }
+
     /// Borrow the typed payload while the caller holds a live [`LifecycleEntry`]
     /// or exclusive stop ownership before `payload` is cleared.
     ///
@@ -1155,6 +1528,7 @@ impl FirmwareRuntimeHeader {
     /// `T` must match `self.state_type`, and the caller must ensure `payload`
     /// cannot be freed for the returned borrow's lifetime (e.g., by holding a
     /// `LifecycleEntry` or executing inside `stop` prior to `finish_stop`).
+    #[cfg(any(test, target_arch = "arm"))]
     unsafe fn payload_ref<T: 'static>(&self) -> Option<&FirmwareRuntimePayload<T>> {
         let ptr = NonNull::new(self.payload.load(Ordering::Acquire))?;
         // SAFETY: `self.state_type == TypeId::of::<T>()` guarantees the heap
@@ -1814,12 +2188,21 @@ impl<T: Send + 'static> PackageStateStore<T> {
             .update_callbacks(&self.slot.lifecycle, update)
     }
 
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    #[cfg(all(not(target_arch = "arm"), test))]
     pub(crate) fn take_callbacks(&self, state: NonNull<T>) -> CallbackRegistrations {
         if !self.slot.owns(state) {
             return CallbackRegistrations::default();
         }
         self.slot.meta.take_callbacks()
+    }
+
+    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+    pub(crate) fn take_callbacks_for_stop(&self, state: NonNull<T>) -> CallbackRegistrations {
+        if self.slot.owns(state) || self.slot.state.load(Ordering::Acquire).is_null() {
+            self.slot.meta.take_callbacks()
+        } else {
+            CallbackRegistrations::default()
+        }
     }
 
     #[cfg(target_arch = "arm")]
@@ -3003,5 +3386,276 @@ mod tests {
         assert!(runtime.record_app_data_callback(installed_id));
 
         runtime.clear();
+    }
+
+    unsafe fn tracking_mutex_create() -> *mut c_void {
+        // Synthetic 24-byte ChibiOS `mutex_t` allocation backed by `tracking_malloc`.
+        // SAFETY: `tracking_malloc` and `tracking_free` are paired under `TrackingAllocatorGuard`.
+        unsafe { tracking_malloc(24) }
+    }
+
+    struct LargeReloadState {
+        _pad: [u8; 2048],
+        generation: u16,
+        drops: &'static AtomicUsize,
+    }
+
+    impl Drop for LargeReloadState {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn run_reload_generation(
+        alloc: &TrackingAllocatorGuard,
+        info: &mut vescpkg_rs_sys::LibInfo,
+        expected_gen: usize,
+        header_block: usize,
+        drops: &'static AtomicUsize,
+    ) -> NonNull<FirmwareRuntimeHeader> {
+        super::prepare_host_slot_install(info).expect("generation within in-session bound");
+
+        let allocs_before = alloc.alloc_count();
+        // SAFETY: `tracking_malloc`/`tracking_free`/`tracking_mutex_create` share `TrackingAllocatorGuard`.
+        let header_ptr = unsafe {
+            super::allocate_and_install_firmware_runtime_with_hooks::<LargeReloadState>(
+                tracking_malloc,
+                tracking_free,
+                tracking_mutex_create,
+                |slot| {
+                    slot.write(LargeReloadState {
+                        _pad: [0x3c; 2048],
+                        generation: expected_gen as u16,
+                        drops,
+                    });
+                },
+            )
+        }
+        .expect("allocated split runtime");
+        // 1 payload + 2 ChibiOS mutex handles + 1 tombstone header = 4 allocations.
+        assert_eq!(alloc.alloc_count() - allocs_before, 4);
+        assert_eq!(alloc.live_count(), expected_gen + 3);
+
+        // Register in trusted host slot metadata using a fake state ptr for slot accounting.
+        let host_header =
+            super::alloc_and_register_host_runtime_header(info, header_ptr.cast::<u8>());
+        // SAFETY: `host_header` stays retained in `HOST_SLOTS.headers`.
+        assert!(unsafe { host_header.as_ref() }.lifecycle.finish_start(true));
+        info.arg = header_ptr.as_ptr().cast();
+        // SAFETY: `header_ptr` stays live until test cleanup.
+        let header = unsafe { header_ptr.as_ref() };
+        assert!(header.lifecycle.finish_start(true));
+
+        let handle = header_ptr.cast::<LargeReloadState>();
+        assert_eq!(
+            PackageStateStore::<LargeReloadState>::with_app_data_reply_buffer(
+                ExpectedState::Exact(handle),
+                |_| expected_gen as u32
+            ),
+            Some(expected_gen as u32)
+        );
+        {
+            let entry = header.lifecycle.enter().expect("admitted while running");
+            // SAFETY: `entry` keeps payload live.
+            let payload =
+                unsafe { header.payload_ref::<LargeReloadState>() }.expect("payload live");
+            // SAFETY: exclusively checked inside test while holding payload.
+            let state_ref = unsafe { &*payload.state.get() };
+            assert_eq!(state_ref.generation, expected_gen as u16);
+            drop(entry);
+        }
+
+        // Simulate VESC unload: stop drains and frees payload + reply buffer + 2 mutexes,
+        // leaving only the `STOPPED` tombstone header while VESC clears `stop_fun = NULL`.
+        assert!(header.lifecycle.begin_stop());
+        let taken = header
+            .finish_stop_and_take_payload::<LargeReloadState>()
+            .expect("payload reclaimed on stop");
+        // SAFETY: stop drained active guards and transferred exclusive ownership.
+        unsafe { drop_and_free_firmware_payload_with(taken, tracking_free) };
+        // SAFETY: `host_header` stays retained in `HOST_SLOTS.headers`.
+        let _ = super::finish_stop_host_header::<u8>(unsafe { host_header.as_ref() });
+        info.stop_fun = None;
+
+        assert_eq!(drops.load(Ordering::Acquire), expected_gen);
+        assert_eq!(alloc.live_count(), expected_gen);
+        assert_eq!(alloc.live_bytes(), expected_gen * header_block);
+        header_ptr
+    }
+
+    fn assert_tombstone_inert(header_ptr: NonNull<FirmwareRuntimeHeader>) {
+        // SAFETY: every tombstone stays live until cleanup.
+        let header = unsafe { header_ptr.as_ref() };
+        assert_eq!(header.lifecycle.load_phase(), LifecyclePhase::Stopped);
+        assert!(header.payload.load(Ordering::Acquire).is_null());
+        assert!(header.lifecycle.enter().is_none());
+        let handle = header_ptr.cast::<LargeReloadState>();
+        assert!(
+            PackageStateStore::<LargeReloadState>::running_firmware_header(ExpectedState::Exact(
+                handle
+            ))
+            .is_none()
+        );
+        assert!(
+            PackageStateStore::<LargeReloadState>::with_app_data_reply_buffer(
+                ExpectedState::Exact(handle),
+                |_| ()
+            )
+            .is_none()
+        );
+    }
+
+    struct HostSlotGuard(vescpkg_rs_sys::LibInfo);
+    impl Drop for HostSlotGuard {
+        fn drop(&mut self) {
+            super::unregister_host_loader_slot(&self.0);
+        }
+    }
+
+    #[test]
+    fn repeated_reload_cycles_free_payload_and_mutexes_and_bound_tombstone_bytes() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        DROPS.store(0, Ordering::Release);
+
+        let header_size = core::mem::size_of::<FirmwareRuntimeHeader>();
+        let header_block =
+            aligned_block_size::<FirmwareRuntimeHeader>().expect("aligned header block size");
+        assert!(
+            header_size <= 72,
+            "unexpectedly large header: {header_size}"
+        );
+        assert!(
+            header_block < 128,
+            "unexpectedly large header block: {header_block}"
+        );
+
+        let alloc = TrackingAllocatorGuard::new();
+        let mut info = HostSlotGuard(vescpkg_rs_sys::LibInfo {
+            stop_fun: None,
+            arg: core::ptr::null_mut(),
+            base_addr: 0x2000,
+        });
+        let mut retained_tombstones = std::vec::Vec::new();
+
+        for expected_gen in 1..=super::MAX_RETAINED_TOMBSTONE_GENERATIONS {
+            retained_tombstones.push(run_reload_generation(
+                &alloc,
+                &mut info.0,
+                expected_gen,
+                header_block,
+                &DROPS,
+            ));
+        }
+
+        // Next in-session load into the same slot hits the bound and fails closed with zero allocs.
+        let allocs_at_bound = alloc.alloc_count();
+        assert_eq!(
+            super::prepare_host_slot_install(&info.0),
+            Err(crate::PackageStartError::ReloadTombstoneLimitReached)
+        );
+        assert_eq!(alloc.alloc_count(), allocs_at_bound);
+        assert_eq!(
+            alloc.live_count(),
+            super::MAX_RETAINED_TOMBSTONE_GENERATIONS
+        );
+        assert_eq!(
+            alloc.live_bytes(),
+            super::MAX_RETAINED_TOMBSTONE_GENERATIONS * header_block
+        );
+
+        for header_ptr in &retained_tombstones {
+            assert_tombstone_inert(*header_ptr);
+        }
+
+        super::unregister_host_loader_slot(&info.0);
+        for header_ptr in retained_tombstones {
+            // SAFETY: test cleanup frees every retained tombstone header.
+            unsafe { free_test_header(header_ptr) };
+        }
+        assert_eq!(alloc.live_count(), 0);
+    }
+
+    #[test]
+    fn host_slot_budget_tracks_slot_metadata_without_dereferencing_untrusted_arg() {
+        let mut info = HostSlotGuard(vescpkg_rs_sys::LibInfo {
+            stop_fun: None,
+            arg: core::ptr::null_mut(),
+            base_addr: 0x2000,
+        });
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+
+        // Unaligned, 4-byte, and 64-byte foreign `arg` pointers left by a prior C occupant
+        // must never be dereferenced during init or stop lookup.
+        let unaligned = NonNull::new(core::ptr::without_provenance_mut::<c_void>(1)).unwrap();
+        assert!(super::host_header_and_state_for_stop::<State>(unaligned).is_none());
+        info.0.arg = unaligned.as_ptr();
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+
+        let mut foreign_u32 = 0xdead_beef_u32;
+        let foreign_u32_ptr = NonNull::from(&mut foreign_u32).cast::<c_void>();
+        assert!(super::host_header_and_state_for_stop::<State>(foreign_u32_ptr).is_none());
+        info.0.arg = foreign_u32_ptr.as_ptr();
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+
+        let mut foreign_words = [0x1234_5678_u64; 8];
+        let foreign_words_ptr = NonNull::from(&mut foreign_words).cast::<c_void>();
+        assert!(super::host_header_and_state_for_stop::<State>(foreign_words_ptr).is_none());
+        info.0.arg = foreign_words_ptr.as_ptr();
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+
+        // Install an active host header; overwriting `stop_fun = None` without stopping it
+        // still fails closed with `StateAlreadyInstalled`.
+        let state = Box::into_raw(Box::new(State { value: 1 }));
+        let state_ptr = NonNull::new(state).unwrap();
+        let header_ptr = super::alloc_and_register_host_runtime_header(&info.0, state_ptr);
+        info.0.arg = header_ptr.as_ptr().cast();
+        // SAFETY: `header_ptr` stays retained in `HOST_SLOTS.headers`.
+        let header = unsafe { header_ptr.as_ref() };
+        assert_eq!(
+            super::prepare_host_slot_install(&info.0),
+            Err(crate::PackageStartError::StateAlreadyInstalled)
+        );
+        assert!(header.lifecycle.finish_start(true));
+        assert_eq!(
+            super::prepare_host_slot_install(&info.0),
+            Err(crate::PackageStartError::StateAlreadyInstalled)
+        );
+
+        // Stop the header and reclaim the state box.
+        assert!(header.begin_stop());
+        let taken = super::finish_stop_host_header::<State>(header).expect("stopped state");
+        assert_eq!(taken, state_ptr);
+        // SAFETY: `taken` was allocated via `Box::into_raw` above.
+        drop(unsafe { Box::from_raw(taken.as_ptr()) });
+
+        // Simulate a replacement C package that sets `info.arg = NULL` or a 4-byte ptr
+        // and clears `info.stop_fun = None`: the host slot budget MUST NOT reset.
+        info.0.arg = core::ptr::null_mut();
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+        info.0.arg = foreign_u32_ptr.as_ptr();
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+
+        for _ in 2..=super::MAX_RETAINED_TOMBSTONE_GENERATIONS {
+            assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+            let s = NonNull::new(Box::into_raw(Box::new(State { value: 2 }))).unwrap();
+            let h = super::alloc_and_register_host_runtime_header(&info.0, s);
+            // SAFETY: `h` stays retained in `HOST_SLOTS.headers`.
+            let h_ref = unsafe { h.as_ref() };
+            assert!(h_ref.lifecycle.finish_start(true));
+            assert!(h_ref.begin_stop());
+            let taken = super::finish_stop_host_header::<State>(h_ref).expect("stopped state");
+            // SAFETY: `taken` was allocated via `Box::into_raw` above.
+            drop(unsafe { Box::from_raw(taken.as_ptr()) });
+            // Replacement C package clears `arg = NULL`.
+            info.0.arg = core::ptr::null_mut();
+        }
+
+        assert_eq!(
+            super::prepare_host_slot_install(&info.0),
+            Err(crate::PackageStartError::ReloadTombstoneLimitReached)
+        );
+        super::unregister_host_loader_slot(&info.0);
+        assert_eq!(super::prepare_host_slot_install(&info.0), Ok(()));
+        super::unregister_host_loader_slot(&info.0);
     }
 }

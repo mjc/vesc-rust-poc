@@ -1186,8 +1186,13 @@ mod tests {
         assert!(buffer.storage.is_empty());
     }
 
+    static WS2812_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn ws2812_strip_enforces_exclusive_pin_and_shared_timer_leasing() {
+        let _lock = WS2812_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
         // Rejects invalid pulse counts without consuming a lease.
@@ -1250,6 +1255,9 @@ mod tests {
 
     #[test]
     fn ws2812_strip_paint_quiesce_and_restart_manage_pulse_buffer_safely() {
+        let _lock = WS2812_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
         let mut strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
@@ -1326,6 +1334,9 @@ mod tests {
 
     #[test]
     fn ws2812_strip_failed_setup_rolls_back_and_failed_close_allows_retry() {
+        let _lock = WS2812_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
         set_host_fail_setup(true);
@@ -1365,6 +1376,9 @@ mod tests {
 
     #[test]
     fn ws2812_strip_drop_retains_buffer_and_lease_when_teardown_fails() {
+        let _lock = WS2812_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
         let strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)

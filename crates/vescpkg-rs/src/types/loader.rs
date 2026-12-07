@@ -71,6 +71,13 @@ impl Default for LoaderInfo {
     }
 }
 
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+impl Drop for LoaderInfo {
+    fn drop(&mut self) {
+        crate::runtime::unregister_host_loader_slot(&self.0);
+    }
+}
+
 /// Runtime address of the loaded native package program.
 ///
 /// C map: this is the Rust package-author wrapper for `PROG_ADDR` from
