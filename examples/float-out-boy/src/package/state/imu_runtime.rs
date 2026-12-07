@@ -821,7 +821,7 @@ fn early_hv_state(
         }
         None => (fob_early_v, margin_v, regen_max_a),
     };
-    let i_batt = state.trail_motor_id_sample.i_batt_unfiltered_a;
+    let i_batt = state.trail_motor_id_sample.i_batt_unfiltered.as_amps();
     let low_regen_limit = eff_regen_max_a <= 1.0 && i_batt.is_finite() && i_batt < -0.5;
     let regen_starved = state.trail_regen_cut_elapsed_s.unwrap_or(0.0) >= REGEN_CUT_CONFIRM_S;
     let tight_regen = low_regen_limit || regen_starved;
@@ -1338,7 +1338,7 @@ fn refresh_voc_and_hv_hysteresis(
         .update(
             elapsed.as_seconds(),
             v_bus_v,
-            state.trail_motor_id_sample.i_batt_unfiltered_a,
+            state.trail_motor_id_sample.i_batt_unfiltered.as_amps(),
             state.trail_config.r_pack_default_ohm,
         )
         .filter(|&v| v.is_finite() && v > 1.0);
@@ -1363,7 +1363,7 @@ fn refresh_voc_and_hv_hysteresis(
         .current()
         .as_amps()
         * travel_sign;
-    let i_batt = state.trail_motor_id_sample.i_batt_unfiltered_a;
+    let i_batt = state.trail_motor_id_sample.i_batt_unfiltered.as_amps();
     let thresh = crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
     let imu_norm_sq = imu.acceleration.norm_sq_g();
     let sample_freefall = !imu_norm_sq.is_finite() || imu_norm_sq < thresh * thresh;
@@ -2433,16 +2433,22 @@ fn update_trail_online_id_experiment(
             wheel_radius: plant.wheel_radius,
             yaw_rate,
             roll,
-            v_bus_v: motor.v_bus_v,
-            i_batt_unfiltered_a: motor.i_batt_unfiltered_a,
-            foc_i_d_a: motor.foc_i_d_a,
-            foc_i_q_a: motor.foc_i_q_a,
-            foc_v_d_v: motor.foc_v_d_v,
-            foc_v_q_v: motor.foc_v_q_v,
-            erpm: phase.motor_erpm.as_revolutions_per_minute(),
-            foc_motor_l_h: state.motor_config.foc_motor_l_h,
-            foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
-            foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
+            v_bus: motor.v_bus,
+            i_batt_unfiltered: motor.i_batt_unfiltered,
+            foc_i_d: motor.foc_i_d,
+            foc_i_q: motor.foc_i_q,
+            foc_v_d: motor.foc_v_d,
+            foc_v_q: motor.foc_v_q,
+            electrical_speed: vescpkg_rs::prelude::ElectricalSpeed::new(phase.motor_erpm),
+            foc_motor_l: vescpkg_rs::prelude::Inductance::from_henries(
+                state.motor_config.foc_motor_l_h,
+            ),
+            foc_motor_flux_linkage: vescpkg_rs::prelude::FluxLinkage::from_webers(
+                state.motor_config.foc_motor_flux_linkage_wb,
+            ),
+            foc_motor_r: vescpkg_rs::prelude::Resistance::from_ohms(
+                state.motor_config.foc_motor_r_ohm,
+            ),
             f_z_world_max: Some(f_z_world_max),
             slip_imu: state.trail_imu_exp_output.slip_imu,
         },

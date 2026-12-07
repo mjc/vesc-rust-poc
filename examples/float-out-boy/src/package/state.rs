@@ -1324,7 +1324,7 @@ impl FloatOutBoyPackageState {
                 .negative()
                 .current()
                 .as_amps(),
-            i_batt_unfiltered_a: self.trail_motor_id_sample.i_batt_unfiltered_a,
+            i_batt_unfiltered_a: self.trail_motor_id_sample.i_batt_unfiltered.as_amps(),
             v_bus_v: self
                 .all_data_payloads
                 .motor_battery_voltage()
@@ -1364,7 +1364,10 @@ impl FloatOutBoyPackageState {
                 * (core::f32::consts::TAU / 60.0),
             foc_motor_r_ohm,
             foc_flux_linkage_wb: self.motor_config.foc_motor_flux_linkage_wb,
-            foc_i_d_a: self.trail_motor_id_sample.foc_i_d_a.unwrap_or(0.0),
+            foc_i_d_a: self
+                .trail_motor_id_sample
+                .foc_i_d
+                .map_or(0.0, vescpkg_rs::prelude::DCurrent::as_amps),
             temp_accel_dec: self.motor_config.temp_accel_dec,
             bms_hv_alert: self.bms.is_hv_alert_active(),
             v_oc_est_v: self.trail_voc_est_v,

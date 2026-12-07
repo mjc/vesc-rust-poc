@@ -17,12 +17,12 @@ const MOTOR_DATA_EMA_CUTOFF: Frequency = Frequency::from_hertz(1.0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(in crate::package) struct TrailOnlineIdMotorSample {
-    pub(in crate::package) v_bus_v: f32,
-    pub(in crate::package) i_batt_unfiltered_a: f32,
-    pub(in crate::package) foc_i_d_a: Option<f32>,
-    pub(in crate::package) foc_i_q_a: Option<f32>,
-    pub(in crate::package) foc_v_d_v: Option<f32>,
-    pub(in crate::package) foc_v_q_v: Option<f32>,
+    pub(in crate::package) v_bus: InputVoltage,
+    pub(in crate::package) i_batt_unfiltered: InputCurrent,
+    pub(in crate::package) foc_i_d: Option<DCurrent>,
+    pub(in crate::package) foc_i_q: Option<QCurrent>,
+    pub(in crate::package) foc_v_d: Option<DVoltage>,
+    pub(in crate::package) foc_v_q: Option<QVoltage>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -180,12 +180,12 @@ pub(super) fn refresh(
     // in `third_party/float-out-boy/src/motor_data.c:128-133`.
     state.motor_kinematics.0.record(motor_erpm, elapsed);
     state.trail_motor_id_sample = TrailOnlineIdMotorSample {
-        v_bus_v: telemetry.input_voltage.voltage().as_volts(),
-        i_batt_unfiltered_a: telemetry.battery_current_unfiltered.current().as_amps(),
-        foc_i_d_a: telemetry.d_axis_current.map(|c| c.current().as_amps()),
-        foc_i_q_a: telemetry.q_axis_current.map(|c| c.current().as_amps()),
-        foc_v_d_v: telemetry.d_axis_voltage.map(|v| v.voltage().as_volts()),
-        foc_v_q_v: telemetry.q_axis_voltage.map(|v| v.voltage().as_volts()),
+        v_bus: telemetry.input_voltage,
+        i_batt_unfiltered: telemetry.battery_current_unfiltered,
+        foc_i_d: telemetry.d_axis_current,
+        foc_i_q: telemetry.q_axis_current,
+        foc_v_d: telemetry.d_axis_voltage,
+        foc_v_q: telemetry.q_axis_voltage,
     };
     state.all_data_payloads.update_motor_fields(
         BatteryVoltage::new(telemetry.input_voltage.voltage()),
