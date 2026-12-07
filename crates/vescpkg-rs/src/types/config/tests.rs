@@ -3,8 +3,8 @@ use super::{
     BatteryCellCount, CustomConfigCursor, CustomConfigDurationField,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
     CustomConfigImage, CustomConfigResetField, CustomConfigSampleRateField,
-    CustomConfigScaledField, CustomConfigVoltageField, CustomConfigWireByteField, GearRatio,
-    MotorPoleCount, WireByte,
+    CustomConfigScaledField, CustomConfigVoltageField, CustomConfigWireByteField,
+    CustomConfigWireU16Field, GearRatio, MotorPoleCount, WireByte,
 };
 use crate::{Angle, ElectricalSpeed, Frequency, SampleRate, VescSeconds, Voltage};
 
@@ -60,6 +60,30 @@ fn generated_config_image_fields_read_through_typed_wrapper() {
     assert!(image.enabled());
     assert_eq!(image.angle(), Angle::from_degrees(2.5));
     assert_eq!(image.byte(), 25);
+}
+
+#[test]
+fn wire_u16_field_reads_writes_and_handles_out_of_range() {
+    crate::generated_custom_config_view! {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct WireU16View<'a>(&'a CustomConfigImage<4>);
+        len: 4;
+        fields {
+            BOOST_FIELD: CustomConfigWireU16Field => boost -> u16, offset: 1;
+            OOB_FIELD: CustomConfigWireU16Field => oob -> u16, offset: 3;
+        }
+    }
+
+    let mut image = CustomConfigImage::from_raw_bytes([0, 0x01, 0x2C, 0]);
+    let view = WireU16View(&image);
+    assert_eq!(view.boost(), 300);
+    assert_eq!(view.oob(), 0);
+    assert_eq!(WireU16View::OOB_FIELD.read(&image), None);
+
+    let mut editor = image.editor();
+    assert!(editor.set(WireU16View::BOOST_FIELD, 10_000));
+    assert!(!editor.set(WireU16View::OOB_FIELD, 1));
+    assert_eq!(WireU16View(&image).boost(), 10_000);
 }
 
 #[test]

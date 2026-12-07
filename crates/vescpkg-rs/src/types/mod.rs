@@ -55,8 +55,8 @@ pub use config::{
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
     CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
     CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
-    CustomConfigWireByteField, CustomConfigWritableField, GearRatio, GearRatioError, ImuAhrsMode,
-    MotorPoleCount, MotorPoleCountError, ShutdownMode, WireByte,
+    CustomConfigWireByteField, CustomConfigWireU16Field, CustomConfigWritableField, GearRatio,
+    GearRatioError, ImuAhrsMode, MotorPoleCount, MotorPoleCountError, ShutdownMode, WireByte,
 };
 pub use control::{
     AngleCurrentGain, IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, PidScale,

@@ -480,6 +480,47 @@ impl CustomConfigWireByteField {
     }
 }
 
+/// Generated raw big-endian unsigned 16-bit custom-config field descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct CustomConfigWireU16Field(CustomConfigOffset);
+
+impl CustomConfigWireU16Field {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __from_generated<const LEN: usize>(offset: usize) -> Self {
+        Self(generated_offset::<LEN>(offset, 2))
+    }
+
+    /// Return this generated field as a raw unsigned two-byte destination.
+    #[must_use]
+    pub const fn raw_field(self) -> CustomConfigRawField<2> {
+        CustomConfigRawField(self.0)
+    }
+
+    /// Read the big-endian `u16` directly from the image.
+    #[must_use]
+    pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<u16> {
+        image.be_u16_at(self.0.get()?)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn __read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> u16 {
+        self.read(image).unwrap_or_default()
+    }
+
+    /// Write the big-endian `u16` into the field's generated storage.
+    pub fn write<const LEN: usize>(
+        self,
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        value: u16,
+    ) -> Option<()> {
+        editor.set_be_u16_at(self.0, value)
+    }
+}
+
 /// Generated enum custom-config field descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -984,4 +1025,5 @@ writable_config_fields! {
     CustomConfigSampleRateField => crate::SampleRate;
     CustomConfigFlagField => bool;
     CustomConfigWireByteField => WireByte;
+    CustomConfigWireU16Field => u16;
 }
