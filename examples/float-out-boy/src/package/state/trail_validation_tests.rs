@@ -50,8 +50,8 @@ fn calibrated_trail_config(mode: TrailMode) -> TrailConfigV1 {
         rolling_resistance_accel_m_s2: PLANT_RR_A,
         aero_drag_coeff_n_per_mps2: PLANT_AERO_C,
         observer_tau_s: 0.05,
-        load_gain_deg_per_m_s2: 1.5,
-        theta_load_max_deg: 5.0,
+        load_gain_up_deg_per_m_s2: 1.5,
+        theta_load_max_up_deg: 5.0,
         ff_load_gain: 0.25,
         ff_hit_gain: 0.20,
         ff_slew_a_per_s: 400.0,
@@ -1279,7 +1279,8 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
         assert!(state.store_serialized_config(config_bytes.as_bytes()));
         state.trail_config = TrailConfigV1 {
             mode,
-            load_gain_deg_per_m_s2: 0.0,
+            load_gain_up_deg_per_m_s2: 0.0,
+            load_gain_down_deg_per_m_s2: 0.0,
             ff_load_gain: 0.0,
             ff_hit_gain: 0.0,
             theta_brake_max_deg: 0.0,
@@ -3785,10 +3786,10 @@ fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
     s.trail_config = TrailConfigV1 {
         mode: TrailMode::ObserverOnly,
         shadow_eval,
-        load_gain_deg_per_m_s2: 1.5,
+        load_gain_up_deg_per_m_s2: 1.5,
         load_velocity_damping_deg_per_m_s: 0.0,
         load_deadband_m_s2: 0.05,
-        theta_load_max_deg: 4.0,
+        theta_load_max_up_deg: 4.0,
         theta_load_rate_deg_per_s: 20.0,
         theta_load_release_rate_deg_per_s: 20.0,
         rolling_resistance_accel_m_s2: 0.0,

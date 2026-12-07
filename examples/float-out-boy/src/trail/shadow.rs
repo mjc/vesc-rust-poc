@@ -406,9 +406,9 @@ mod tests {
         let cfg = TrailConfigV1 {
             mode: TrailMode::ObserverOnly,
             shadow_eval: true,
-            load_gain_deg_per_m_s2: 1.5,
+            load_gain_up_deg_per_m_s2: 1.5,
             load_velocity_damping_deg_per_m_s: 0.0,
-            theta_load_max_deg: 4.0,
+            theta_load_max_up_deg: 4.0,
             load_deadband_m_s2: 0.05,
             theta_load_rate_deg_per_s: 20.0,
             theta_load_release_rate_deg_per_s: 20.0,
@@ -493,9 +493,9 @@ mod tests {
         let cfg = TrailConfigV1 {
             mode: TrailMode::ObserverOnly,
             shadow_eval: true,
-            load_gain_deg_per_m_s2: 2.0,
+            load_gain_up_deg_per_m_s2: 2.0,
             load_velocity_damping_deg_per_m_s: 0.0,
-            theta_load_max_deg: 3.0,
+            theta_load_max_up_deg: 3.0,
             load_deadband_m_s2: 0.0,
             theta_load_rate_deg_per_s: 60.0,
             theta_load_release_rate_deg_per_s: 60.0,

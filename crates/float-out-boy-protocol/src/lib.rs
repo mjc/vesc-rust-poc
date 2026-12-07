@@ -278,4 +278,5 @@ macro_rules! trail_bitmask {
 pub(crate) use trail_bitmask;
 
 pub mod trail;
+pub mod trail_presets;
 pub mod trail_telemetry;

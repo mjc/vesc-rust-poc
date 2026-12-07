@@ -398,8 +398,8 @@ impl TrailSessionInfoV1 {
             mass_kg: config.mass_kg,
             torque_constant_nm_per_a: torque_constant.as_nm_per_a(),
             observer_tau_s: config.observer_tau_s,
-            load_gain_deg_per_m_s2: config.load_gain_deg_per_m_s2,
-            theta_load_max_deg: config.theta_load_max_deg,
+            load_gain_deg_per_m_s2: config.load_gain_up_deg_per_m_s2,
+            theta_load_max_deg: config.theta_load_max_up_deg,
         }
     }
 
@@ -1323,8 +1323,8 @@ mod tests {
             mass_kg: 90.0,
             torque_constant_nm_per_a: 0.45,
             observer_tau_s: 0.11,
-            load_gain_deg_per_m_s2: 1.2,
-            theta_load_max_deg: 4.0,
+            load_gain_up_deg_per_m_s2: 1.2,
+            theta_load_max_up_deg: 4.0,
             ..TrailConfigV1::DEFAULT
         };
         let radius = cfg.wheel_radius_override().expect("explicit wheel radius");

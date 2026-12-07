@@ -39,10 +39,11 @@ pub use experiments_imu::{
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
 pub use float_out_boy_protocol::trail::{
     TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TorqueConstant, TrailConfigAckStatus,
-    TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1, TrailMode, WheelRadius,
-    decode_get_trail_config_response, decode_set_trail_config_response,
-    encode_get_trail_config_response, encode_get_trail_config_response_into,
-    encode_set_trail_config_response, encode_set_trail_config_response_into,
+    TrailConfigError, TrailConfigField, TrailConfigFlags, TrailConfigV1, TrailMode,
+    TrailRidePreset, WheelRadius, decode_get_trail_config_response,
+    decode_set_trail_config_response, encode_get_trail_config_response,
+    encode_get_trail_config_response_into, encode_set_trail_config_response,
+    encode_set_trail_config_response_into,
 };
 pub use float_out_boy_protocol::trail_telemetry::{
     DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
