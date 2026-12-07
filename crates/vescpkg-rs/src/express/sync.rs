@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::ExpressRuntime;
-use vescpkg_rs_sys::express::ExpressCallError;
+use vescpkg_rs_sys::express::{ExpressCallError, MutexUnlock};
 
 /// Error returned while creating an Express synchronization handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,26 +79,26 @@ impl<'a, T> ExpressMutex<'a, T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressCallError`] when the `mutex_lock` slot is absent.
+    /// Returns [`ExpressCallError`] when the `mutex_lock` or `mutex_unlock`
+    /// slot is absent.
     pub fn with_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, ExpressCallError> {
         struct UnlockGuard<'mutex, 'runtime> {
             handle: &'mutex RawExpressMutex<'runtime>,
             locked: &'mutex AtomicBool,
+            unlock: MutexUnlock,
         }
 
         impl Drop for UnlockGuard<'_, '_> {
             fn drop(&mut self) {
                 self.locked.store(false, Ordering::Release);
                 // SAFETY: `self.handle.handle` is a live firmware mutex locked when
-                // this guard was created.
-                let _ = unsafe {
-                    self.handle
-                        .runtime
-                        .mutex_unlock(self.handle.handle.as_ptr())
-                };
+                // this guard was created, and `self.unlock` was resolved from
+                // `self.handle.runtime` with the `MutexUnlock` C ABI.
+                unsafe { (self.unlock)(self.handle.handle.as_ptr()) };
             }
         }
 
+        let unlock = self.handle.runtime.resolve_mutex_unlock()?;
         // SAFETY: `self.handle.handle` is a live non-null mutex handle created by `self.handle.runtime`.
         unsafe { self.handle.runtime.mutex_lock(self.handle.handle.as_ptr()) }?;
         while self
@@ -111,6 +111,7 @@ impl<'a, T> ExpressMutex<'a, T> {
         let guard = UnlockGuard {
             handle: &self.handle,
             locked: &self.locked,
+            unlock,
         };
         // SAFETY: firmware `mutex_lock` and `self.locked` ensure exclusive access
         // to `self.data`, and `&mut T` ends before `guard` drops.
@@ -209,5 +210,64 @@ impl Drop for ExpressSemaphore<'_> {
     fn drop(&mut self) {
         // SAFETY: `self.handle` was created by `self.runtime.semaphore_create` and is released once on drop.
         let _ = unsafe { self.runtime.free(self.handle.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::UnsafeCell;
+    use core::ffi::c_void;
+    use core::ptr::NonNull;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::{ExpressMutex, RawExpressMutex};
+    use crate::express::{
+        EXPRESS_C_IF_VERSION, EXPRESS_IF_SLOT_COUNT, ExpressCallError, ExpressInterface,
+        ExpressRuntime, ExpressSlot,
+    };
+
+    #[test]
+    fn with_lock_resolves_mutex_unlock_before_locking() {
+        static LOCK_CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn stub_mutex_lock(_: *mut c_void) {
+            LOCK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let mut words = [0_u32; EXPRESS_IF_SLOT_COUNT];
+        words[0] = EXPRESS_C_IF_VERSION;
+        words[ExpressSlot::MutexCreate.index()] = 0x1000;
+        words[ExpressSlot::MutexLock.index()] =
+            u32::try_from(stub_mutex_lock as *const () as usize).unwrap_or(0x2000);
+
+        let interface = ExpressInterface::from_words(&words).expect("valid version");
+        assert!(interface.has_function(ExpressSlot::MutexCreate));
+        assert!(interface.has_function(ExpressSlot::MutexLock));
+        assert!(!interface.has_function(ExpressSlot::MutexUnlock));
+
+        // SAFETY: `interface` has a validated v1 header word; `MutexUnlock` and `Free`
+        // are absent so neither slot is invoked.
+        let runtime = unsafe { ExpressRuntime::from_interface(interface) };
+        let mutex = ExpressMutex {
+            data: UnsafeCell::new(7_u32),
+            locked: AtomicBool::new(false),
+            handle: RawExpressMutex {
+                runtime,
+                handle: NonNull::dangling(),
+            },
+        };
+
+        let result = mutex.with_lock(|value| {
+            *value += 1;
+            *value
+        });
+        assert_eq!(
+            result,
+            Err(ExpressCallError {
+                slot: ExpressSlot::MutexUnlock
+            })
+        );
+        assert_eq!(LOCK_CALLS.load(Ordering::Relaxed), 0);
+        assert!(!mutex.locked.load(Ordering::Relaxed));
+        assert_eq!(mutex.into_inner(), 7);
     }
 }

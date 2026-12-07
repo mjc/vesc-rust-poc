@@ -950,12 +950,14 @@ pub unsafe fn malloc(bytes: usize) -> *mut c_void {
     call_required!(resolve_malloc, bytes)
 }
 
-/// Free memory allocated by [`malloc`].
+/// Free memory allocated by [`malloc`] or a handle returned by
+/// [`mutex_create`] or [`sem_create`].
 ///
 /// # Safety
 ///
 /// The VESC function table must be valid, and `pointer` must be null or a live
-/// allocation returned by firmware [`malloc`] that has not already been freed.
+/// allocation or handle returned by firmware [`malloc`], [`mutex_create`], or
+/// [`sem_create`] that has not already been freed.
 pub unsafe fn free(pointer: *mut c_void) {
     call_required!(resolve_free, pointer);
 }

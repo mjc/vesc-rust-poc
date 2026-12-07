@@ -1024,7 +1024,7 @@ pub(crate) fn set_analog_voltages(adc1: f32, adc2: f32) {
 
 pub unsafe fn mutex_create() -> Option<*mut c_void> {
     if MUTEX_CREATE_FAILURE.load(Ordering::Relaxed) {
-        return None;
+        return Some(core::ptr::null_mut());
     }
     Some(core::ptr::addr_of!(MUTEX_TOKEN).cast::<c_void>().cast_mut())
 }
@@ -1039,7 +1039,7 @@ pub unsafe fn mutex_unlock(_mutex: *mut c_void) {
 
 pub unsafe fn sem_create() -> Option<*mut c_void> {
     if SEMAPHORE_CREATE_FAILURE.load(Ordering::Relaxed) {
-        return None;
+        return Some(core::ptr::null_mut());
     }
     Some(
         core::ptr::addr_of!(SEMAPHORE_TOKEN)
@@ -2125,7 +2125,7 @@ pub unsafe fn foc_stop_audio(reset: bool) -> Option<()> {
     if reset {
         FOC_AUDIO_TABLE_INSTALLED.store(false, Ordering::Relaxed);
     }
-    FOC_AUDIO_AVAILABLE.load(Ordering::Relaxed).then_some(())
+    Some(())
 }
 
 pub unsafe fn foc_stop_audio_available() -> bool {

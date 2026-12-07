@@ -268,6 +268,12 @@ pub struct ExpressRelocationIter<'a> {
     next: usize,
 }
 
+impl ExpressRelocationIter<'_> {
+    const fn remaining(&self) -> usize {
+        self.container.relocation_count().saturating_sub(self.next)
+    }
+}
+
 impl Iterator for ExpressRelocationIter<'_> {
     type Item = ExpressRelocation;
 
@@ -276,11 +282,16 @@ impl Iterator for ExpressRelocationIter<'_> {
         self.next = self.next.saturating_add(1);
         Some(relocation)
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.remaining();
+        (remaining, Some(remaining))
+    }
 }
 
 impl ExactSizeIterator for ExpressRelocationIter<'_> {
     fn len(&self) -> usize {
-        self.container.relocation_count().saturating_sub(self.next)
+        self.remaining()
     }
 }
 
@@ -322,4 +333,63 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     let (array, _) = bytes.get(offset..)?.split_first_chunk::<4>()?;
     Some(u32::from_le_bytes(*array))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_container(relocations: &[u32]) -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        bytes.extend_from_slice(&EXPRESS_NATIVE_LIB_RELOC_MAGIC.to_be_bytes());
+        bytes.extend_from_slice(&2_u32.to_le_bytes());
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(relocations.len()).unwrap().to_le_bytes());
+        for reloc in relocations {
+            bytes.extend_from_slice(&reloc.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0_u8; 16]);
+        bytes
+    }
+
+    #[test]
+    fn relocation_iter_size_hint_matches_exact_size_contract() {
+        let empty_bytes = sample_container(&[]);
+        let empty = ExpressNativeContainer::parse(&empty_bytes).unwrap();
+        let mut empty_iter = empty.relocations();
+        assert_eq!(empty_iter.size_hint(), (0, Some(0)));
+        assert_eq!(empty_iter.len(), 0);
+        assert_eq!(empty_iter.clone().step_by(1).len(), 0);
+        assert_eq!(empty_iter.next(), None);
+        assert_eq!(empty_iter.size_hint(), (0, Some(0)));
+
+        let bytes = sample_container(&[0x0000_0000, 0x4000_0004]);
+        let container = ExpressNativeContainer::parse(&bytes).unwrap();
+        let mut iter = container.relocations();
+
+        assert_eq!(iter.size_hint(), (2, Some(2)));
+        assert_eq!(iter.len(), 2);
+        assert_eq!(iter.clone().step_by(1).len(), 2);
+
+        let first = iter.next().unwrap();
+        assert_eq!(first.offset(), 0);
+        assert!(!first.patches_data());
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert_eq!(iter.len(), 1);
+        assert_eq!(iter.clone().step_by(1).len(), 1);
+
+        let second = iter.next().unwrap();
+        assert_eq!(second.offset(), 4);
+        assert!(second.patches_data());
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.clone().step_by(1).len(), 0);
+
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.step_by(1).len(), 0);
+    }
 }

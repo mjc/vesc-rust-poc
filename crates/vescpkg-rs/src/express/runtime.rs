@@ -305,18 +305,10 @@ impl<'a> ExpressRuntime<'a> {
         Ok(())
     }
 
-    /// Unlock a firmware mutex handle.
-    ///
-    /// # Safety
-    ///
-    /// `mutex` must be a live handle returned by [`Self::mutex_create`] and
-    /// currently locked by the calling thread.
-    pub(crate) unsafe fn mutex_unlock(self, mutex: LibMutex) -> Result<(), ExpressCallError> {
+    /// Resolve the firmware mutex unlock entrypoint.
+    pub(crate) fn resolve_mutex_unlock(self) -> Result<MutexUnlock, ExpressCallError> {
         // SAFETY: `self` was constructed from a valid v1 Express table where `MutexUnlock` matches `MutexUnlock`.
-        let unlock: MutexUnlock = unsafe { self.interface.function(ExpressSlot::MutexUnlock) }?;
-        // SAFETY: the caller guarantees `mutex` is a live handle currently held by this thread.
-        unsafe { unlock(mutex) };
-        Ok(())
+        unsafe { self.interface.function(ExpressSlot::MutexUnlock) }
     }
 
     pub(crate) fn semaphore_create(self) -> Result<LibSemaphore, ExpressCallError> {
