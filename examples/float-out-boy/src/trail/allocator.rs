@@ -50,9 +50,12 @@ enum BatteryPowerFlow {
 /// Physical electrical, thermal, and hardware limits sampled for headroom evaluation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HardwareHeadroomInput {
-    /// Positive forward (`l_current_max`) and braking (`|l_current_min|`) motor current limits.
+    /// Forward (`positive`) and braking (`negative`) motor current limits; accepts raw signed
+    /// firmware limits or positive magnitudes since `.abs()` is taken on construction and internally.
     pub motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
-    /// Battery discharge (`l_in_current_max`) and regen (`l_in_current_min`) current limits.
+    /// Battery discharge (`l_in_current_max`, `positive`) and regen (`l_in_current_min`, `negative`)
+    /// current limits; `.negative()` accepts raw signed firmware limits (from `state.rs`) or positive
+    /// magnitudes (as in `Default`) since `.abs()` is taken internally.
     pub battery_current_limits: DirectionalCurrentLimits<InputCurrent>,
     /// Instantaneous unfiltered battery current (positive = discharging).
     pub i_batt_unfiltered: InputCurrent,
@@ -90,7 +93,9 @@ pub struct HardwareHeadroomInput {
     pub temp_accel_dec: Ratio,
     /// True when package BMS cell over-voltage alert is active (including across stale timeout).
     pub bms_hv_alert: bool,
-    /// Pre-filtered package open-circuit voltage estimate. `None` uses `v_bus`.
+    /// Pre-filtered package open-circuit voltage estimate. When `None` (or non-finite / `<= 1.0 V`),
+    /// `precompute_motor_bounds` falls back to `v_bus`, whereas `TrailCurrentAllocator::step` falls back
+    /// to its internal `voc_estimator` before `v_bus`.
     pub v_oc_est: Option<Voltage>,
     /// Optional active unloaded/airborne forward-drive `I_q` ceiling (`None` when inactive).
     pub drive_cap_limit: Option<crate::trail::DriveCapLimit>,
@@ -908,7 +913,7 @@ fn compute_signed_motor_bounds(
 
     let duty_max = hw.duty_max_with_margin.as_ratio();
     let h_duty = if duty_max > 1.0e-3 {
-        ((duty_max - hw.motor_duty_abs.as_ratio().abs()) / duty_max).clamp(0.0, 1.0)
+        ((duty_max - hw.motor_duty_abs.as_ratio()) / duty_max).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -1564,7 +1569,7 @@ mod tests {
 
         // At electrical standstill (`omega_e = 0`) there is no back-EMF, so both directions
         // discharge the battery through copper loss and retain full balancing authority even
-        // when `battery_regen_max_a = 0.0`.
+        // when `battery_current_limits.negative() == InputCurrent::ZERO`.
         let standstill = precompute_motor_bounds(
             &cfg,
             &HardwareHeadroomInput {

@@ -16,6 +16,7 @@ arithmetic-side-effects-allowed = [
   "vescpkg_rs::PropulsionGain",
   "vescpkg_rs::RateCurrentGain",
   "vescpkg_rs::Ratio",
+  "vescpkg_rs::Resistance",
   "vescpkg_rs::Rpm",
   "vescpkg_rs::SampleRate",
   "vescpkg_rs::SignedRatio",

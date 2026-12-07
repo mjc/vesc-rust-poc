@@ -109,6 +109,7 @@ fn angular_velocity_units_convert_between_degrees_and_radians_once_at_boundaries
 
 #[test]
 fn rpm_converts_to_radians_per_second() {
+    assert_f32_eq!(Rpm::ZERO.as_radians_per_second(), 0.0);
     assert_f32_eq!(
         Rpm::from_revolutions_per_minute(60.0).as_radians_per_second(),
         core::f32::consts::TAU
@@ -116,6 +117,11 @@ fn rpm_converts_to_radians_per_second() {
     assert_f32_eq!(
         Rpm::from_revolutions_per_minute(-30.0).as_radians_per_second(),
         -core::f32::consts::PI
+    );
+    assert!(
+        Rpm::from_revolutions_per_minute(f32::NAN)
+            .as_radians_per_second()
+            .is_nan()
     );
 }
 
@@ -276,6 +282,20 @@ fn electrical_units_support_obvious_no_panic_arithmetic() {
     assert_f32_eq!(
         (Voltage::from_volts(12.0) / Resistance::from_ohms(0.5)).as_amps(),
         24.0
+    );
+
+    let zero_ohm_pos = (Voltage::from_volts(12.0) / Resistance::ZERO).as_amps();
+    assert!(zero_ohm_pos.is_infinite() && zero_ohm_pos.is_sign_positive());
+    assert!((Voltage::ZERO / Resistance::ZERO).as_amps().is_nan());
+    assert!(
+        (Voltage::from_volts(f32::NAN) / Resistance::from_ohms(0.5))
+            .as_amps()
+            .is_nan()
+    );
+    assert!(
+        (Voltage::from_volts(12.0) / Resistance::from_ohms(f32::NAN))
+            .as_amps()
+            .is_nan()
     );
 }
 
