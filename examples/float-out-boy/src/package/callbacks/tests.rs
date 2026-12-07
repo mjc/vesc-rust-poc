@@ -48,28 +48,20 @@ fn last_log(firmware: &FirmwareTest) -> Vec<u8> {
 }
 
 #[test]
-fn app_data_callback_logs_exact_truncated_header_lengths_before_dispatch() {
+fn app_data_callback_silently_ignores_malformed_headers_before_dispatch() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut context = TestCallbackContext::new(&mut state);
 
-    for (packet, expected) in [
-        (
-            [].as_slice(),
-            b"Received command data too short: 0 bytes.".as_slice(),
-        ),
-        (
-            [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID].as_slice(),
-            b"Received command data too short: 1 byte.".as_slice(),
-        ),
-        (
-            [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID - 1, 0].as_slice(),
-            b"Invalid Package ID: 100".as_slice(),
-        ),
+    for packet in [
+        [].as_slice(),
+        [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID].as_slice(),
+        [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID - 1, 0].as_slice(),
     ] {
         let outcome = context.app_data::<FloatOutBoyAppData>(packet);
         assert_eq!(outcome.state_phase_count(), 0);
-        assert_eq!(last_log(&firmware), expected);
+        assert_eq!(outcome.reply(), None);
+        assert!(last_log(&firmware).is_empty());
     }
 }
 
@@ -500,7 +492,7 @@ fn assert_query_callback_cases(
 }
 
 fn phased_query_test_firmware() -> FirmwareTest {
-    let firmware = FirmwareTest::new()
+    FirmwareTest::new()
         .with_input_voltage_and_temperatures(
             vescpkg_rs::prelude::InputVoltage::new(vescpkg_rs::prelude::Voltage::from_volts(74.5)),
             vescpkg_rs::prelude::MosfetTemperature::new(
@@ -512,9 +504,7 @@ fn phased_query_test_firmware() -> FirmwareTest {
         )
         .with_battery_level_remaining(vescpkg_rs::prelude::WattHoursRemaining::new(
             vescpkg_rs::prelude::Energy::from_watt_hours(180.0),
-        ));
-    firmware.set_gnss_available(true);
-    firmware
+        ))
 }
 
 #[test]
@@ -673,8 +663,8 @@ fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
     gnss_selected.extend_from_slice(&0_u32.to_be_bytes());
     gnss_selected.extend_from_slice(&(1_u32 << 9).to_be_bytes());
     let outcome = context.app_data::<FloatOutBoyAppData>(&gnss_selected);
-    assert_eq!(outcome.state_phase_count(), 0);
-    assert_eq!(outcome.reply(), None);
+    assert_eq!(outcome.state_phase_count(), 1);
+    assert!(outcome.reply().is_some());
 
     let outcome = context.app_data::<FloatOutBoyAppData>(&[
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,

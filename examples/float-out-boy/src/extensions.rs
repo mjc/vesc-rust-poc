@@ -1,15 +1,12 @@
 //! `LispBM` extensions required by Float Out Boy's package loader.
 //!
-//! Float Out Boy `v1.2.1` (`0ef6e99d8701`) defines `ext_set_fw_version` in
-//! `third_party/float-out-boy/src/main.c:2305-2313`, `ext_bms` in
-//! `third_party/float-out-boy/src/main.c:2315-2331`, and registers both names in
-//! `third_party/float-out-boy/src/main.c:2458-2459`. The Lisp loader calls them immediately
-//! after native load in `third_party/float-out-boy/lisp/package.lisp:4-17`.
+//! Float Out Boy `v1.2.1` (`0ef6e99d8701`) defines `ext_bms` in
+//! `third_party/float-out-boy/src/main.c:2315-2331` and registers it in
+//! `third_party/float-out-boy/src/main.c:2459`. The Lisp loader calls it
+//! immediately after native load in `third_party/float-out-boy/lisp/package.lisp:8-17`.
 
 use crate::package::FloatOutBoyPackageState;
 
-#[cfg(test)]
-use vescpkg_rs::FirmwareVersion;
 use vescpkg_rs::{BmsSample, ExtensionDescriptor, LispArgs, LispValue};
 
 fn float_out_boy_bms_sample_from_lisp_args(args: LispArgs<'_>) -> Option<BmsSample> {
@@ -37,46 +34,12 @@ pub(crate) fn ext_bms(state: &mut FloatOutBoyPackageState, args: LispArgs<'_>) -
     LispValue::from(enabled)
 }
 
-/// Called from Float Out Boy's Lisp loader to pass firmware version components.
-///
-/// Upstream stores these components into `Data` at `third_party/float-out-boy/src/main.c:2305-2311`.
-/// The loader-only Rust candidate has no upstream `Data` allocation/`ARG`
-/// install from `third_party/float-out-boy/src/main.c:2419-2432`, so it stores only this narrow state.
-fn ext_set_fw_version(state: &mut FloatOutBoyPackageState, args: LispArgs<'_>) -> LispValue {
-    #[cfg(test)]
-    if let Some((major, minor, beta)) = args.extract_prefix::<(i32, i32, i32)>() {
-        record_float_out_boy_firmware_version(state, &[major, minor, beta]);
-    }
-    #[cfg(not(test))]
-    let _ = (state, args);
-    LispValue::from(true)
-}
-
-#[cfg(test)]
-fn record_float_out_boy_firmware_version(
-    state: &mut FloatOutBoyPackageState,
-    args: &[i32],
-) -> bool {
-    // Float Out Boy v1.2.1 only updates version state when `argn > 2` at
-    // `third_party/float-out-boy/src/main.c:2306-2310`; shorter calls still
-    // return true at `third_party/float-out-boy/src/main.c:2311`.
-    args.get(..3)
-        .and_then(|values| <&[i32; 3]>::try_from(values).ok())
-        .is_some_and(|&[major, minor, beta]| {
-            state.record_firmware_version(FirmwareVersion::new(major, minor, beta));
-            true
-        })
-}
-
-/// Return the native extension descriptors required by upstream `package.lisp`.
-fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageState>; 2] {
-    [
-        ExtensionDescriptor::stateful_fn(
-            vescpkg_rs::extension_name!("ext-set-fw-version"),
-            ext_set_fw_version,
-        ),
-        ExtensionDescriptor::stateful_fn(vescpkg_rs::extension_name!("ext-bms"), ext_bms),
-    ]
+/// Return the native extension descriptors required by `code.lisp`.
+fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageState>; 1] {
+    [ExtensionDescriptor::stateful_fn(
+        vescpkg_rs::extension_name!("ext-bms"),
+        ext_bms,
+    )]
 }
 
 /// Register Float Out Boy's loader extensions with runtime names and handlers.

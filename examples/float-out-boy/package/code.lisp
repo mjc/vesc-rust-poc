@@ -2,7 +2,6 @@
 (load-native-lib package-lib)
 
 (define fw-ver (sysinfo 'fw-ver))
-(apply ext-set-fw-version fw-ver)
 
 ; Start the BMS polling loop in a thread if enabled
 (if (ext-bms)

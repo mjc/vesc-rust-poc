@@ -22,47 +22,16 @@ pub(crate) fn handle_float_out_boy_app_data_packet(
 
 pub(crate) struct FloatOutBoyAppData;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FloatOutBoyCommandHeaderError {
-    Truncated(usize),
-    InvalidPackageId(u8),
-}
-
-fn float_out_boy_command(
-    bytes: &[u8],
-) -> Result<Option<(FloatOutBoyAppDataCommand, &[u8])>, FloatOutBoyCommandHeaderError> {
+fn float_out_boy_command(bytes: &[u8]) -> Option<(FloatOutBoyAppDataCommand, &[u8])> {
     let [package_id, command, payload @ ..] = bytes else {
-        return Err(FloatOutBoyCommandHeaderError::Truncated(bytes.len()));
+        return None;
     };
     if *package_id != FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID {
-        return Err(FloatOutBoyCommandHeaderError::InvalidPackageId(*package_id));
+        return None;
     }
-    Ok(FloatOutBoyAppDataCommand::try_from(*command)
+    FloatOutBoyAppDataCommand::try_from(*command)
         .ok()
-        .map(|command| (command, payload)))
-}
-
-#[inline(never)]
-fn log_float_out_boy_command_header_error(
-    effects: &vescpkg_rs::FirmwareEffects,
-    error: FloatOutBoyCommandHeaderError,
-) {
-    match error {
-        FloatOutBoyCommandHeaderError::Truncated(len) => {
-            let message = if len == 0 {
-                c"Received command data too short: 0 bytes."
-            } else {
-                c"Received command data too short: 1 byte."
-            };
-            let _ = effects.log_cstr(message);
-        }
-        FloatOutBoyCommandHeaderError::InvalidPackageId(package_id) => {
-            let mut log = vescpkg_rs::FirmwareLog::<32>::new();
-            log.write_bytes(b"Invalid Package ID: ");
-            log.write_u8_decimal(package_id);
-            let _ = log.flush(effects);
-        }
-    }
+        .map(|command| (command, payload))
 }
 
 fn finish_restored_config(
@@ -331,14 +300,9 @@ fn handle_phased_info_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
-    let gnss_active = context
-        .firmware()
-        .gnss()
-        .snapshot()
-        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
     let snapshot = context.with_state(FloatOutBoyPackageState::info_snapshot);
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_info_snapshot(snapshot, gnss_active, payload, &mut write_reply)
+    super::state::reply_info_snapshot(snapshot, false, payload, &mut write_reply)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -376,26 +340,11 @@ fn handle_phased_realtime_selected_packet(
     let Some(request) = crate::protocol::FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
         return false;
     };
-    let gnss = if request.selects_gnss() {
-        let Ok(snapshot) = context.firmware().gnss().snapshot() else {
-            return false;
-        };
-        Some(snapshot)
-    } else {
-        None
-    };
     let sampled = super::state::RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
     let timestamp = now();
     let snapshot = context.with_state(FloatOutBoyPackageState::realtime_selected_snapshot);
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_realtime_selected(
-        request,
-        snapshot,
-        sampled,
-        gnss,
-        timestamp,
-        &mut write_reply,
-    )
+    super::state::reply_realtime_selected(request, snapshot, sampled, timestamp, &mut write_reply)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -443,7 +392,6 @@ fn handle_phased_query_packet(
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> Option<bool> {
     match command {
-        FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => Some(true),
         FloatOutBoyAppDataCommand::RealtimeDataIds => {
             Some(handle_phased_realtime_ids_packet(reply))
         }
@@ -589,16 +537,8 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
         // `third_party/float-out-boy/src/main.c:2143-2225`.
         let firmware = context.firmware();
         let mut now = || firmware.clock().now();
-        let bytes = packet.as_bytes();
-        let (command, payload) = match float_out_boy_command(bytes) {
-            Ok(Some(command)) => command,
-            Ok(None) => return,
-            Err(error) => {
-                context.with_effects(|effects| {
-                    log_float_out_boy_command_header_error(effects, error);
-                });
-                return;
-            }
+        let Some((command, payload)) = float_out_boy_command(packet.as_bytes()) else {
+            return;
         };
         if handle_effectful_float_out_boy_packet(context, reply, command, payload, &mut now)
             .is_some()

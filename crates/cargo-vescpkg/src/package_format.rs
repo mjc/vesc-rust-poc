@@ -72,13 +72,19 @@ enum PackageField<'a> {
     Bool { key: &'static str, value: bool },
 }
 
-/// Builds compressed VESC package bytes from source package inputs using default options.
+/// Builds compressed VESC package bytes from source package inputs with Lisp compaction enabled.
 ///
 /// The VESC wire `description` field is rendered HTML derived from
 /// `description_md`; the original markdown is also emitted as `description_md`.
 #[cfg(test)]
 pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
-    build_vesc_package_with_options(input, VescPackageBuildOptions::default())
+    build_vesc_package_with_options(
+        input,
+        VescPackageBuildOptions {
+            reduce_lisp: true,
+            ..VescPackageBuildOptions::default()
+        },
+    )
 }
 
 /// Builds compressed VESC package bytes from source package inputs with explicit options.
@@ -1288,7 +1294,6 @@ property string pkgName: "/* New */"
                 .any(|w| w == target_bytes)
         );
     }
-
     #[test]
     fn q_compress_validates_qt_zlib_framing_for_fast_and_zopfli() {
         use std::io::Read;
@@ -1405,6 +1410,48 @@ property string pkgName: "/* New */"
         assert_eq!(
             Package::from_bytes(&direct_fast).expect("decode direct fast"),
             Package::from_bytes(&direct_zopfli).expect("decode direct zopfli")
+        );
+    }
+
+    #[test]
+    fn build_vesc_package_compacts_lisp_comments_and_whitespace_by_default() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        fs::write(dir.path().join("pkg.bin"), [0x7f, b';', b' ', 0x00]).expect("write bin");
+        fs::write(
+            dir.path().join("bms.lisp"),
+            "; bms comment\n(defun bms-loop ()   (sleep 0.2))\n",
+        )
+        .expect("write bms lisp");
+
+        let pkg_bytes = super::build_vesc_package(&super::VescPackageInput {
+            name: "Compacted",
+            description_md: "# Compacted\n",
+            lisp_source: "; loader comment\n(import \"pkg.bin\" 'pkg)\n(import \"bms.lisp\" 'bms)\n",
+            lisp_editor_path: dir.path(),
+            qml_file: "Item {}\n",
+            pkg_desc_qml: "Item {}\n",
+            qml_is_fullscreen: false,
+        })
+        .expect("build vesc package");
+
+        let decoded = Package::from_bytes(&pkg_bytes).expect("decode package");
+        assert!(
+            !decoded
+                .lisp_data
+                .windows(b"loader comment".len())
+                .any(|w| w == b"loader comment")
+        );
+        assert!(
+            !decoded
+                .lisp_data
+                .windows(b"bms comment".len())
+                .any(|w| w == b"bms comment")
+        );
+        assert!(
+            decoded
+                .lisp_data
+                .windows(b"(defun bms-loop () (sleep 0.2))\0".len())
+                .any(|w| w == b"(defun bms-loop () (sleep 0.2))\0")
         );
     }
 }

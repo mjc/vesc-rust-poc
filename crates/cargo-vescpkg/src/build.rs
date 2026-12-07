@@ -195,7 +195,7 @@ fn build_package_bytes(
             qml_is_fullscreen: package.qml_fullscreen,
         },
         VescPackageBuildOptions {
-            reduce_lisp: false,
+            reduce_lisp: true,
             compression,
         },
     )
@@ -1045,26 +1045,32 @@ mod tests {
     }
 
     fn integer_parameter_blocks(xml: &str) -> Vec<(String, &str)> {
+        let params_start = xml.find("<Params>").expect("<Params> start") + "<Params>".len();
+        let params_end = xml[params_start..]
+            .find("</Params>")
+            .expect("</Params> end")
+            + params_start;
+        let mut cursor = params_start;
         let mut blocks = Vec::new();
-        let mut offset = 0;
-        for line in xml.split_inclusive('\n') {
-            let trimmed = line.trim();
-            if line.starts_with("        <")
-                && !trimmed.starts_with("</")
-                && let Some(name) = trimmed
-                    .strip_prefix('<')
-                    .and_then(|value| value.strip_suffix('>'))
-            {
-                let closing = format!("        </{name}>");
-                let remaining = &xml[offset..];
-                if let Some(end) = remaining.find(&closing) {
-                    let block = &remaining[..end + closing.len()];
-                    if xml_tag_value(block, "type") == Some("2") {
-                        blocks.push((name.to_owned(), block));
-                    }
-                }
+        while cursor < params_end {
+            let Some(open_rel) = xml[cursor..params_end].find('<') else {
+                break;
+            };
+            let open = cursor + open_rel;
+            let Some(gt_rel) = xml[open..params_end].find('>') else {
+                break;
+            };
+            let name = &xml[open + 1..open + gt_rel];
+            let closing = format!("</{name}>");
+            let close_rel = xml[open + gt_rel + 1..params_end]
+                .find(&closing)
+                .expect("parameter closing tag");
+            let block_end = open + gt_rel + 1 + close_rel + closing.len();
+            let block = &xml[open..block_end];
+            if xml_tag_value(block, "type") == Some("2") {
+                blocks.push((name.to_owned(), block));
             }
-            offset += line.len();
+            cursor = block_end;
         }
         blocks
     }
@@ -1184,19 +1190,18 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_config_xml_explains_startup_and_runtime_light_behavior() {
+    fn float_out_boy_config_xml_strips_description_tooltips_while_keeping_params() {
         let xml = float_out_boy_config_xml();
+        assert!(!xml.contains("<description"));
+        assert!(!xml.contains("</description>"));
+
         let simple_start = xml_parameter(&xml, "startup_simplestart_enabled");
         let leds_on = xml_parameter(&xml, "leds.on");
         let headlights_on = xml_parameter(&xml, "leds.headlights_on");
 
-        assert!(simple_start.contains("still allowing heel-lift dismounts"));
-        assert!(simple_start.contains("disabled for one second from the last disengagement"));
-        assert!(leds_on.contains("can be toggled via a button in Float Out Boy UI"));
-        assert!(leds_on.contains("until the next board restart"));
-        assert!(headlights_on.contains("LEFT LEFT RIGHT"));
-        assert!(headlights_on.contains("RIGHT RIGHT LEFT"));
-        assert!(headlights_on.contains("until the next board restart"));
+        assert!(simple_start.contains("<longName>Enable Simple Start</longName>"));
+        assert!(leds_on.contains("<longName>LEDs On</longName>"));
+        assert!(headlights_on.contains("<longName>Headlights On</longName>"));
     }
 
     #[test]
@@ -1205,7 +1210,7 @@ mod tests {
         let utilization = xml_parameter(&xml, "leds.status.motor_utilization_threshold");
 
         assert!(utilization.contains("<valDouble>0.6</valDouble>"));
-        assert!(utilization.contains("maximum of duty cycle, motor current saturation"));
+        assert!(!utilization.contains("<description"));
         assert!(xml.contains("<leds.status.red_bar_percentage>"));
         assert!(!xml.contains("<leds.status.duty_threshold>"));
     }
