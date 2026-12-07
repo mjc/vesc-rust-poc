@@ -180,9 +180,9 @@ impl embedded_io::Read for UartSession {
                     Ok(None) if count > 0 => return Ok(count),
                     Ok(None) => {
                         #[cfg(target_arch = "arm")]
-                        // SAFETY: `vesc_sleep_us` yields to ChibiOS while waiting for UART RX.
+                        // SAFETY: `sleep_us` yields to ChibiOS while waiting for UART RX.
                         unsafe {
-                            crate::ffi::vesc_sleep_us(100);
+                            crate::ffi::sleep_us(100);
                         }
                         #[cfg(not(target_arch = "arm"))]
                         core::hint::spin_loop();

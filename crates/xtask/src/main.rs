@@ -759,16 +759,16 @@ fn resolve_sysroot_llvm_dir(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn verify_thumb_dispatch(manifest: &str, disassembly: &str) -> Result<(), String> {
-    for (symbol, slot_module) in [
+    for (symbol, slot_name) in [
         ("sleep_us", "sleep_us"),
         ("can_transmit_sid", "can_transmit_sid"),
-        ("can_status_msg_id", "can_get_status_msg_id"),
+        ("can_get_status_msg_id", "can_get_status_msg_id"),
         ("printf", "printf"),
         ("f_i", "f_i"),
-        ("vesc_system_time_ticks", "system_time_ticks"),
-        ("vesc_thread_set_priority", "thread_set_priority"),
+        ("system_time_ticks", "system_time_ticks"),
+        ("thread_set_priority", "thread_set_priority"),
     ] {
-        let slot = manifest_slot_index(manifest, slot_module)?;
+        let slot = manifest_slot_index(manifest, slot_name)?;
         let expected_offset = format!("#0x{:x}", slot * 4);
         let block = function_disassembly(disassembly, symbol).ok_or_else(|| {
             format!("missing `{symbol}` disassembly block in thumb-dispatch-smoke")
@@ -783,22 +783,22 @@ fn verify_thumb_dispatch(manifest: &str, disassembly: &str) -> Result<(), String
         }
     }
 
-    let sleep_block = function_disassembly(disassembly, "vesc_sleep_us")
-        .ok_or_else(|| "missing `vesc_sleep_us` disassembly block".to_owned())?;
+    let sleep_block = function_disassembly(disassembly, "sleep_us")
+        .ok_or_else(|| "missing `sleep_us` disassembly block".to_owned())?;
     if !contains_bx_r1(&sleep_block) {
-        return Err("`vesc_sleep_us` missing `bx r1` indirect branch".to_owned());
+        return Err("`sleep_us` missing `bx r1` indirect branch".to_owned());
     }
 
-    let ticks_block = function_disassembly(disassembly, "vesc_system_time_ticks")
-        .ok_or_else(|| "missing `vesc_system_time_ticks` disassembly block".to_owned())?;
+    let ticks_block = function_disassembly(disassembly, "system_time_ticks")
+        .ok_or_else(|| "missing `system_time_ticks` disassembly block".to_owned())?;
     if !ticks_block.contains("cbz") || !ticks_block.contains("blx") {
-        return Err("`vesc_system_time_ticks` missing `cbz`/`blx` dispatch sequence".to_owned());
+        return Err("`system_time_ticks` missing `cbz`/`blx` dispatch sequence".to_owned());
     }
 
-    let status_block = function_disassembly(disassembly, "can_status_msg_id")
-        .ok_or_else(|| "missing `can_status_msg_id` disassembly block".to_owned())?;
+    let status_block = function_disassembly(disassembly, "can_get_status_msg_id")
+        .ok_or_else(|| "missing `can_get_status_msg_id` disassembly block".to_owned())?;
     if !status_block.contains("cbz") {
-        return Err("`can_status_msg_id` missing `cbz` null check".to_owned());
+        return Err("`can_get_status_msg_id` missing `cbz` null check".to_owned());
     }
     Ok(())
 }
@@ -826,52 +826,35 @@ fn contains_bx_r1(block: &str) -> bool {
     })
 }
 
-fn manifest_slot_index(manifest: &str, module: &str) -> Result<usize, String> {
-    let header = format!("pub(crate) mod {module} {{");
-    let mut in_module = false;
+fn manifest_slot_index(manifest: &str, slot_name: &str) -> Result<usize, String> {
+    let prefix = format!("crate::VescIfSlot::with_header_line(\"{slot_name}\",");
     for line in manifest.lines() {
-        let trimmed = line.trim();
-        if let Some(after_header) = trimmed.strip_prefix(&header) {
-            if let Some(index) = parse_index_line(after_header, module)? {
-                return Ok(index);
-            }
-            in_module = true;
+        let Some((_, after)) = line.split_once(&prefix) else {
             continue;
+        };
+        let digits: String = after
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if digits.is_empty() {
+            return Err(format!(
+                "invalid byte offset for `{slot_name}` ({line}): missing digits"
+            ));
         }
-        if !in_module {
-            continue;
+        let byte_offset = digits
+            .parse::<usize>()
+            .map_err(|error| format!("invalid byte offset for `{slot_name}` ({line}): {error}"))?;
+        if byte_offset % 4 != 0 {
+            return Err(format!(
+                "unaligned byte offset `{byte_offset}` for `{slot_name}`"
+            ));
         }
-        if trimmed.starts_with('}') {
-            break;
-        }
-        if let Some(index) = parse_index_line(trimmed, module)? {
-            return Ok(index);
-        }
+        return Ok(byte_offset / 4);
     }
     Err(format!(
-        "failed to resolve INDEX for `pub(crate) mod {module}` in generated c_vesc_if.rs"
+        "failed to resolve slot `{slot_name}` in generated c_vesc_if.rs"
     ))
-}
-
-fn parse_index_line(text: &str, module: &str) -> Result<Option<usize>, String> {
-    let Some((_, rhs)) = text.split_once("pub(crate) const INDEX:") else {
-        return Ok(None);
-    };
-    let value_part = rhs.split_once('=').map_or(rhs, |(_, after)| after);
-    let digits: String = value_part
-        .trim()
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    if digits.is_empty() {
-        return Err(format!(
-            "invalid INDEX integer in `{module}` ({text}): missing digits"
-        ));
-    }
-    digits
-        .parse::<usize>()
-        .map(Some)
-        .map_err(|error| format!("invalid INDEX integer in `{module}` ({text}): {error}"))
 }
 
 fn function_disassembly(disassembly: &str, symbol: &str) -> Option<String> {
@@ -1048,14 +1031,12 @@ mod tests {
     };
 
     #[test]
-    fn manifest_slot_index_parses_generated_module_constant() {
+    fn manifest_slot_index_parses_generated_all_slots_entry() {
         let manifest = "\
-pub(crate) mod other {
-    pub(crate) const INDEX: usize = 99;
-}
-pub(crate) mod sleep_us {
-    pub(crate) const INDEX: usize = 12;
-}
+pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 2] = [
+    crate::VescIfSlot::with_header_line(\"other\", 396, 100),
+    crate::VescIfSlot::with_header_line(\"sleep_us\", 48, 105),
+];
 ";
         assert_eq!(manifest_slot_index(manifest, "sleep_us").expect("slot"), 12);
         assert!(manifest_slot_index(manifest, "missing").is_err());
@@ -1064,39 +1045,41 @@ pub(crate) mod sleep_us {
     #[test]
     fn function_disassembly_extracts_exact_block() {
         let asm = "\
-00000000 <vesc_sleep_us>:
+00000000 <sleep_us>:
    0: ldr.w r1, [r0, #0x30]
    4: bx r1
 
-00000008 <can_status_msg_id>:
+00000008 <can_get_status_msg_id>:
    8: cbz r1, 0x10
 ";
-        let block = function_disassembly(asm, "vesc_sleep_us").expect("sleep block");
+        let block = function_disassembly(asm, "sleep_us").expect("sleep block");
         assert!(block.contains("ldr.w r1, [r0, #0x30]"));
         assert!(contains_bx_r1(&block));
-        assert!(!block.contains("can_status_msg_id"));
+        assert!(!block.contains("can_get_status_msg_id"));
     }
 
     #[test]
     fn thumb_dispatch_smoke_validator_enforces_offsets_and_branches() {
         let manifest = "\
-pub(crate) mod sleep_us { pub(crate) const INDEX: usize = 1; }
-pub(crate) mod can_transmit_sid { pub(crate) const INDEX: usize = 2; }
-pub(crate) mod can_get_status_msg_id { pub(crate) const INDEX: usize = 3; }
-pub(crate) mod printf { pub(crate) const INDEX: usize = 4; }
-pub(crate) mod f_i { pub(crate) const INDEX: usize = 5; }
-pub(crate) mod system_time_ticks { pub(crate) const INDEX: usize = 6; }
-pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
+pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
+    crate::VescIfSlot::with_header_line(\"sleep_us\", 4, 10),
+    crate::VescIfSlot::with_header_line(\"can_transmit_sid\", 8, 11),
+    crate::VescIfSlot::with_header_line(\"can_get_status_msg_id\", 12, 12),
+    crate::VescIfSlot::with_header_line(\"printf\", 16, 13),
+    crate::VescIfSlot::with_header_line(\"f_i\", 20, 14),
+    crate::VescIfSlot::with_header_line(\"system_time_ticks\", 24, 15),
+    crate::VescIfSlot::with_header_line(\"thread_set_priority\", 28, 16),
+];
 ";
         let asm = "\
-0 <vesc_sleep_us>:
+0 <sleep_us>:
   ldr.w r1, [r0, #0x4]
   bx r1
 
 10 <can_transmit_sid>:
   ldr.w r1, [r0, #0x8]
 
-20 <can_status_msg_id>:
+20 <can_get_status_msg_id>:
   ldr.w r1, [r0, #0xc]
   cbz r1, 0x24
 
@@ -1106,12 +1089,12 @@ pub(crate) mod thread_set_priority { pub(crate) const INDEX: usize = 7; }
 40 <f_i>:
   ldr.w r1, [r0, #0x14]
 
-50 <vesc_system_time_ticks>:
+50 <system_time_ticks>:
   ldr.w r1, [r0, #0x18]
   cbz r1, 0x56
   blx r1
 
-60 <vesc_thread_set_priority>:
+60 <thread_set_priority>:
   ldr.w r1, [r0, #0x1c]
 ";
         verify_thumb_dispatch(manifest, asm).expect("valid thumb dispatch");

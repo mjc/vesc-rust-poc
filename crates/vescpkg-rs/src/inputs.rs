@@ -188,11 +188,11 @@ impl FirmwareInputs {
     /// Copy the remote-control state before returning it to package code.
     pub fn remote(&self) -> Result<RemoteInputSnapshot, InputError> {
         #[cfg(any(test, not(feature = "test-support")))]
-        // SAFETY: `remote_state` takes no pointers and copies firmware remote state by value.
-        let raw = unsafe { crate::ffi::remote_state() };
+        // SAFETY: `get_remote_state` takes no pointers and copies firmware remote state by value.
+        let raw = unsafe { crate::ffi::get_remote_state() };
         #[cfg(all(not(test), feature = "test-support"))]
-        // SAFETY: `remote_state` takes no pointers and copies the test remote state by value.
-        let raw = unsafe { crate::ffi::remote_state() }.ok_or(InputError::Unsupported)?;
+        // SAFETY: `get_remote_state` takes no pointers and copies the test remote state by value.
+        let raw = unsafe { crate::ffi::get_remote_state() }.ok_or(InputError::Unsupported)?;
         let age = decode_age(raw.age_s)?;
         Ok(RemoteInputSnapshot {
             joystick_x: JoystickX::new(decode_ratio(raw.js_x)?),

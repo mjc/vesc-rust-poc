@@ -1,31 +1,18 @@
 //! Generate VESC firmware function-table descriptors from the pinned upstream header.
 
-use std::{collections::HashSet, env, fmt::Write as _, fs, path::PathBuf};
+use std::{env, fmt::Write as _, fs, path::PathBuf};
 
-use quote::ToTokens;
-use syn::{Fields, GenericArgument, Item, PathArguments, Type};
+#[path = "src/classifier.rs"]
+mod classifier;
+
+use classifier::{SlotDeclaration, SlotKind, slots_from_bindings};
 
 const HEADER_REPO: &str = "https://github.com/vedderb/bldc";
 const HEADER_COMMIT: &str = "0fc12dab64f2c06c2801bfdebf61256b0989ee06";
 const HEADER_PATH: &str = "lispBM/c_libs/vesc_c_if.h";
 const VENDORED_HEADER_PATH: &str = "vendor/vesc_pkg_lib/vesc_c_if.h";
 
-#[derive(Clone, Copy)]
-enum SlotKind {
-    Function,
-    Scalar,
-}
-
-struct SlotDeclaration {
-    c_name: String,
-    index: usize,
-    kind: SlotKind,
-    signature: String,
-    line: usize,
-}
-
 fn main() {
-    verify_function_classifier();
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let header = manifest_dir.join(VENDORED_HEADER_PATH);
     let workspace_header = manifest_dir.join("../..").join(HEADER_PATH);
@@ -35,9 +22,9 @@ fn main() {
     let bindings_path = out_dir.join("bindings.rs");
 
     println!("cargo::rustc-check-cfg=cfg(coverage)");
-    println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo::rerun-if-changed={}", header.display());
     if workspace_header.exists() {
-        println!("cargo:rerun-if-changed={}", workspace_header.display());
+        println!("cargo::rerun-if-changed={}", workspace_header.display());
         assert_eq!(
             fs::read(&header).expect("read vendored VESC header"),
             fs::read(&workspace_header).expect("read pinned VESC header"),
@@ -64,14 +51,22 @@ fn main() {
 
     let mut slots = slots_from_bindings(&generated_bindings);
     let header_source = fs::read_to_string(&header).expect("read vendored VESC header");
+    let struct_lines = vesc_c_if_struct_lines(&header_source);
     for slot in &mut slots {
-        slot.line = header_source
-            .lines()
-            .position(|line| {
+        slot.line = struct_lines
+            .iter()
+            .find_map(|&(line_number, line)| {
                 line.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
                     .any(|word| word == slot.c_name)
+                    .then_some(line_number)
             })
-            .map_or(0, |line| line + 1);
+            .unwrap_or_else(|| {
+                panic!(
+                    "failed to find `{}` inside `typedef struct {{ ... }} vesc_c_if;` in {}",
+                    slot.c_name,
+                    header.display()
+                )
+            });
     }
     assert!(
         !slots.is_empty(),
@@ -83,102 +78,21 @@ fn main() {
     fs::write(raw_slots, generated_raw_slots(&slots)).expect("write generated raw slots");
 }
 
-fn slots_from_bindings(bindings: &str) -> Vec<SlotDeclaration> {
-    let file = syn::parse_file(bindings).expect("parse generated VESC Rust bindings");
-    let function_aliases = function_aliases(&file);
-    let table = file
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            Item::Struct(item) if item.ident == "vesc_c_if" => Some(item),
-            _ => None,
-        })
-        .expect("bindgen must generate vesc_c_if");
-    let Fields::Named(fields) = table.fields else {
-        panic!("bindgen vesc_c_if must have named fields");
-    };
-
-    fields
-        .named
-        .into_iter()
+fn vesc_c_if_struct_lines(header_source: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<(usize, &str)> = header_source
+        .lines()
         .enumerate()
-        .map(|(index, field)| SlotDeclaration {
-            c_name: field.ident.expect("named VESC_IF field").to_string(),
-            index,
-            kind: if is_function_type(&field.ty, &function_aliases) {
-                SlotKind::Function
-            } else {
-                SlotKind::Scalar
-            },
-            signature: field.ty.to_token_stream().to_string(),
-            line: 0,
-        })
-        .collect()
-}
-
-fn function_aliases(file: &syn::File) -> HashSet<String> {
-    let aliases = file
-        .items
+        .map(|(index, line)| (index + 1, line))
+        .collect();
+    let end_index = lines
         .iter()
-        .filter_map(|item| match item {
-            Item::Type(item) => Some((item.ident.to_string(), &item.ty)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let mut functions = HashSet::new();
-
-    loop {
-        let previous_len = functions.len();
-        for (name, ty) in &aliases {
-            if is_function_type(ty, &functions) {
-                functions.insert(name.clone());
-            }
-        }
-        if functions.len() == previous_len {
-            return functions;
-        }
-    }
-}
-
-fn verify_function_classifier() {
-    let fixture = r#"
-        pub type ScalarOption = Option<u32>;
-        pub type Callback = Option<unsafe extern "C" fn()>;
-        pub type CallbackAlias = Callback;
-        pub struct vesc_c_if {
-            pub scalar: ScalarOption,
-            pub callback: CallbackAlias,
-            pub direct: Option<unsafe extern "C" fn()>,
-        }
-    "#;
-    let slots = slots_from_bindings(fixture);
-    assert_eq!(slots.len(), 3, "classifier fixture must cover every field");
-    assert!(matches!(slots[0].kind, SlotKind::Scalar));
-    assert!(matches!(slots[1].kind, SlotKind::Function));
-    assert!(matches!(slots[2].kind, SlotKind::Function));
-}
-
-fn is_function_type(ty: &Type, function_aliases: &HashSet<String>) -> bool {
-    match ty {
-        Type::FnPtr(_) => true,
-        Type::Paren(paren) => is_function_type(&paren.elem, function_aliases),
-        Type::Path(path) => path.path.segments.last().is_some_and(|segment| {
-            if function_aliases.contains(&segment.ident.to_string()) {
-                return true;
-            }
-            if segment.ident != "Option" {
-                return false;
-            }
-            let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-                return false;
-            };
-            arguments.args.iter().any(|argument| match argument {
-                GenericArgument::Type(inner) => is_function_type(inner, function_aliases),
-                _ => false,
-            })
-        }),
-        _ => false,
-    }
+        .position(|(_, line)| line.trim() == "} vesc_c_if;")
+        .expect("locate `} vesc_c_if;` terminator in header");
+    let start_index = lines[..end_index]
+        .iter()
+        .rposition(|(_, line)| line.trim() == "typedef struct {")
+        .expect("locate `typedef struct {` opening `vesc_c_if` in header");
+    lines[start_index + 1..end_index].to_vec()
 }
 
 #[expect(
@@ -322,8 +236,6 @@ fn generated_rust(slots: &[SlotDeclaration]) -> String {
     }
     rust.push_str("];\n\n");
 
-    rust.push_str("pub(crate) const SLOTS: [crate::VescIfSlot; FIELD_COUNT] = ALL_SLOTS;\n\n");
-
     rust.push_str(
         "pub(crate) fn presence(table: &crate::bindgen::vesc_c_if) -> crate::VescIfPresence {\n",
     );
@@ -376,26 +288,6 @@ fn generated_rust(slots: &[SlotDeclaration]) -> String {
     rust.push_str("    };\n");
     rust.push_str("}\n");
     rust.push_str("pub(crate) use define_vesc_if_callable_names;\n\n");
-
-    for slot in slots {
-        writeln!(rust, "pub(crate) mod {} {{", slot.c_name).expect("write generated Rust");
-        writeln!(
-            rust,
-            "    pub(crate) const NAME: &str = \"{}\";",
-            slot.c_name
-        )
-        .expect("write generated Rust");
-        writeln!(rust, "    pub(crate) const INDEX: usize = {};", slot.index)
-            .expect("write generated Rust");
-        rust.push_str("    pub(crate) const VESC32_BYTE_OFFSET: usize = INDEX * 4;\n");
-        writeln!(
-            rust,
-            "    pub(crate) const HEADER_LINE: usize = {};",
-            slot.line
-        )
-        .expect("write generated Rust");
-        rust.push_str("}\n\n");
-    }
 
     rust
 }

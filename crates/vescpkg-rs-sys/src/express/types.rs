@@ -7,7 +7,7 @@
 
 /// Breaking layout version at the first Express interface slot.
 pub const EXPRESS_C_IF_VERSION: u32 = 1;
-/// Relocatable native-library container magic.
+/// Execute-in-place (XIP) native-library image magic.
 pub const EXPRESS_NATIVE_LIB_MAGIC: u32 = 0xCAFE_BABE;
 /// Relocatable native-library container magic used by the relocation format.
 pub const EXPRESS_NATIVE_LIB_RELOC_MAGIC: u32 = 0xCAFE_BABF;
@@ -133,17 +133,27 @@ impl ExpressWord {
 /// A non-null 32-bit target address held in an Express table slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct ExpressAddress(u32);
+pub struct ExpressAddress(core::num::NonZeroU32);
 
 impl ExpressAddress {
     /// Create an address from the 32-bit firmware representation.
-    pub(crate) const fn new(value: u32) -> Self {
-        Self(value)
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        match core::num::NonZeroU32::new(value) {
+            Some(non_zero) => Some(Self(non_zero)),
+            None => None,
+        }
     }
 
     /// Return the target address without treating it as a host pointer.
     #[must_use]
     pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+
+    /// Return the underlying non-zero 32-bit target address.
+    #[must_use]
+    pub const fn as_non_zero(self) -> core::num::NonZeroU32 {
         self.0
     }
 }
@@ -181,13 +191,18 @@ impl ExpressLibInfo {
 #[derive(Debug)]
 #[repr(C)]
 pub struct ExpressFlatValueRaw {
-    pub(crate) buf: *mut u8,
-    pub(crate) buf_size: u32,
-    pub(crate) buf_pos: u32,
+    /// Firmware-allocated buffer pointer.
+    pub buf: *mut u8,
+    /// Allocated capacity of `buf` in bytes.
+    pub buf_size: u32,
+    /// Current write offset in `buf`.
+    pub buf_pos: u32,
 }
 
 impl ExpressFlatValueRaw {
-    pub(crate) const fn empty() -> Self {
+    /// Return an empty, null-backed flat-value descriptor.
+    #[must_use]
+    pub const fn empty() -> Self {
         Self {
             buf: core::ptr::null_mut(),
             buf_size: 0,

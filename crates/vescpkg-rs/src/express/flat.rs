@@ -1,10 +1,9 @@
-//! Ownership-scoped flattened `LispBM` values for Express.
+//! Typestate flattened `LispBM` values for Express.
 
-use super::functions::{
-    FB, FCons, FFloat, FI, FI32, FI64, FLbmArray, FSym, FU32, FU64, Free, LbmFinishFlatten,
-    LbmStartFlatten,
+use vescpkg_rs_sys::express::{
+    ExpressCallError, ExpressFlatValueRaw, ExpressInterface, ExpressSlot, FB, FCons, FFloat, FI,
+    FI32, FI64, FLbmArray, FSym, FU32, FU64, Free, LbmFinishFlatten, LbmStartFlatten,
 };
-use super::{ExpressCallError, ExpressInterface, ExpressSlot};
 
 /// Error returned while constructing or appending to a flat `LispBM` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,18 +23,17 @@ pub enum ExpressLispMessageError {
     Rejected,
 }
 
-/// Firmware-owned flattened `LispBM` value under construction.
+/// Open flattened `LispBM` builder backed by a firmware-allocated buffer.
 ///
-/// The buffer is released through the Express `free` slot if the value is
-/// dropped before ownership is transferred to `LispBM`.
-#[must_use]
-pub struct ExpressFlatValue<'a> {
+/// The buffer is freed through Express `free` if dropped before
+/// [`Self::finish`] produces an [`ExpressFlatValue`].
+#[must_use = "finish or transfer the flat value builder instead of discarding it"]
+pub struct ExpressFlatValueBuilder<'a> {
     interface: ExpressInterface<'a>,
-    pub(crate) raw: super::types::ExpressFlatValueRaw,
-    finished: bool,
+    raw: ExpressFlatValueRaw,
 }
 
-impl<'a> ExpressFlatValue<'a> {
+impl<'a> ExpressFlatValueBuilder<'a> {
     pub(crate) fn start(
         interface: ExpressInterface<'a>,
         buffer_size: usize,
@@ -43,33 +41,22 @@ impl<'a> ExpressFlatValue<'a> {
         // SAFETY: `interface` was adopted by `ExpressLisp::from_interface` for a live v1 Express table where `LbmStartFlatten` matches its C ABI.
         let start: LbmStartFlatten = unsafe { interface.function(ExpressSlot::LbmStartFlatten) }
             .map_err(ExpressFlatValueError::Unavailable)?;
-        let mut raw = super::types::ExpressFlatValueRaw::empty();
+        let mut raw = ExpressFlatValueRaw::empty();
         // SAFETY: `&mut raw` is valid writable storage for one `ExpressFlatValueRaw`.
         if unsafe { start(&raw mut raw, buffer_size) } {
-            Ok(Self {
-                interface,
-                raw,
-                finished: false,
-            })
+            Ok(Self { interface, raw })
         } else {
             Err(ExpressFlatValueError::Rejected)
         }
-    }
-
-    /// Return whether firmware has finished this flat value.
-    #[must_use]
-    pub const fn is_finished(&self) -> bool {
-        self.finished
     }
 
     /// Append a cons marker.
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_cons(&mut self) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FCons` matches `FCons`.
         let push: FCons = unsafe { self.interface.function(ExpressSlot::FCons) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -81,10 +68,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_symbol(&mut self, symbol: u32) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FSym` matches `FSym`.
         let push: FSym = unsafe { self.interface.function(ExpressSlot::FSym) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -96,10 +82,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_i(&mut self, value: i32) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FI` matches `FI`.
         let push: FI = unsafe { self.interface.function(ExpressSlot::FI) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -111,10 +96,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_byte(&mut self, value: u8) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FB` matches `FB`.
         let push: FB = unsafe { self.interface.function(ExpressSlot::FB) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -126,10 +110,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_i32(&mut self, value: i32) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FI32` matches `FI32`.
         let push: FI32 = unsafe { self.interface.function(ExpressSlot::FI32) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -141,10 +124,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_u32(&mut self, value: u32) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FU32` matches `FU32`.
         let push: FU32 = unsafe { self.interface.function(ExpressSlot::FU32) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -156,10 +138,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_float(&mut self, value: f32) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FFloat` matches `FFloat`.
         let push: FFloat = unsafe { self.interface.function(ExpressSlot::FFloat) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -171,10 +152,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_i64(&mut self, value: i64) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FI64` matches `FI64`.
         let push: FI64 = unsafe { self.interface.function(ExpressSlot::FI64) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -186,10 +166,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished, the
-    /// slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when the slot is absent or firmware
+    /// rejects the append.
     pub fn push_u64(&mut self, value: u64) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         // SAFETY: `self.interface` is a live v1 Express table where `FU64` matches `FU64`.
         let push: FU64 = unsafe { self.interface.function(ExpressSlot::FU64) }
             .map_err(ExpressFlatValueError::Unavailable)?;
@@ -201,10 +180,9 @@ impl<'a> ExpressFlatValue<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`ExpressFlatValueError`] when the value is already finished,
-    /// `bytes.len()` exceeds `u32::MAX`, the slot is absent, or firmware rejects the append.
+    /// Returns [`ExpressFlatValueError`] when `bytes.len()` exceeds `u32::MAX`,
+    /// the slot is absent, or firmware rejects the append.
     pub fn push_byte_array(&mut self, bytes: &[u8]) -> Result<(), ExpressFlatValueError> {
-        self.ensure_open()?;
         let count = u32::try_from(bytes.len()).map_err(|_| ExpressFlatValueError::Rejected)?;
         // SAFETY: `self.interface` is a live v1 Express table where `FLbmArray` matches `FLbmArray`.
         let push: FLbmArray = unsafe { self.interface.function(ExpressSlot::FLbmArray) }
@@ -214,75 +192,104 @@ impl<'a> ExpressFlatValue<'a> {
         accepted(unsafe { push(&raw mut self.raw, count, bytes.as_ptr().cast_mut()) })
     }
 
-    /// Finish this value before transferring it to `LispBM`.
+    /// Finish this value and transition into a finalized [`ExpressFlatValue`].
     ///
     /// # Errors
     ///
     /// Returns [`ExpressFlatValueError`] when the finish slot is absent or
-    /// firmware rejects finalization.
-    pub fn finish(&mut self) -> Result<(), ExpressFlatValueError> {
-        if self.finished {
-            return Ok(());
-        }
+    /// firmware rejects finalization. On failure the underlying firmware buffer
+    /// is freed automatically.
+    pub fn finish(mut self) -> Result<ExpressFlatValue<'a>, ExpressFlatValueError> {
         // SAFETY: `self.interface` is a live v1 Express table where `LbmFinishFlatten` matches its C ABI.
         let finish: LbmFinishFlatten =
             unsafe { self.interface.function(ExpressSlot::LbmFinishFlatten) }
                 .map_err(ExpressFlatValueError::Unavailable)?;
         // SAFETY: `self.raw` is an open flat-value buffer owned exclusively by `self`.
         accepted(unsafe { finish(&raw mut self.raw) })?;
-        self.finished = true;
-        Ok(())
+        let raw = core::mem::replace(&mut self.raw, ExpressFlatValueRaw::empty());
+        Ok(ExpressFlatValue {
+            interface: self.interface,
+            raw,
+        })
+    }
+}
+
+impl Drop for ExpressFlatValueBuilder<'_> {
+    fn drop(&mut self) {
+        free_flat_buffer(self.interface, &mut self.raw);
+    }
+}
+
+/// Finalized flattened `LispBM` value ready to transfer to a waiting context.
+///
+/// The buffer is freed through Express `free` if dropped before ownership is
+/// handed off to firmware.
+#[must_use = "transfer the finished flat value to a context instead of discarding it"]
+pub struct ExpressFlatValue<'a> {
+    interface: ExpressInterface<'a>,
+    raw: ExpressFlatValueRaw,
+}
+
+impl ExpressFlatValue<'_> {
+    pub(crate) fn raw_mut(&mut self) -> &mut ExpressFlatValueRaw {
+        &mut self.raw
     }
 
     pub(crate) fn relinquish(&mut self) {
         self.raw.buf = core::ptr::null_mut();
     }
+}
 
-    fn ensure_open(&self) -> Result<(), ExpressFlatValueError> {
-        (!self.finished)
-            .then_some(())
-            .ok_or(ExpressFlatValueError::Rejected)
+impl Drop for ExpressFlatValue<'_> {
+    fn drop(&mut self) {
+        free_flat_buffer(self.interface, &mut self.raw);
     }
+}
+
+fn free_flat_buffer(interface: ExpressInterface<'_>, raw: &mut ExpressFlatValueRaw) {
+    if raw.buf.is_null() {
+        return;
+    }
+    // SAFETY: `interface` is a live v1 Express table where `Free` matches `Free`.
+    let Ok(free) = (unsafe { interface.function::<Free>(ExpressSlot::Free) }) else {
+        return;
+    };
+    // SAFETY: `raw.buf` was allocated by `lbm_start_flatten` and has not been relinquished to LispBM.
+    unsafe { free(raw.buf.cast()) };
+    raw.buf = core::ptr::null_mut();
 }
 
 fn accepted(result: bool) -> Result<(), ExpressFlatValueError> {
     result.then_some(()).ok_or(ExpressFlatValueError::Rejected)
 }
 
-impl Drop for ExpressFlatValue<'_> {
-    fn drop(&mut self) {
-        if self.raw.buf.is_null() {
-            return;
-        }
-        // SAFETY: `self.interface` is a live v1 Express table where `Free` matches `Free`.
-        let Ok(free) = (unsafe { self.interface.function::<Free>(ExpressSlot::Free) }) else {
-            return;
-        };
-        // SAFETY: `self.raw.buf` was allocated by `lbm_start_flatten` and has not been relinquished to LispBM.
-        unsafe { free(self.raw.buf.cast()) };
-        self.raw.buf = core::ptr::null_mut();
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ExpressFlatValue, ExpressFlatValueError};
-    use crate::express::ExpressInterface;
-
-    fn finished_value() -> ExpressFlatValue<'static> {
-        static WORDS: [u32; 1] = [1];
-        let interface = ExpressInterface::from_words(&WORDS).expect("version");
-        ExpressFlatValue {
-            interface,
-            raw: super::super::types::ExpressFlatValueRaw::empty(),
-            finished: true,
-        }
-    }
+    use super::{ExpressFlatValue, ExpressFlatValueBuilder, ExpressFlatValueError};
+    use vescpkg_rs_sys::express::{
+        EXPRESS_C_IF_VERSION, ExpressCallError, ExpressFlatValueRaw, ExpressInterface, ExpressSlot,
+    };
 
     #[test]
-    fn finished_values_reject_appends_and_finish_is_idempotent() {
-        let mut value = finished_value();
-        assert_eq!(value.push_i(1), Err(ExpressFlatValueError::Rejected));
-        assert_eq!(value.finish(), Ok(()));
+    fn builder_reports_missing_finish_slot_and_drops_cleanly() {
+        let interface = ExpressInterface::from_words(&[EXPRESS_C_IF_VERSION]).expect("version");
+        let builder = ExpressFlatValueBuilder {
+            interface,
+            raw: ExpressFlatValueRaw::empty(),
+        };
+        assert_eq!(
+            builder.finish().err(),
+            Some(ExpressFlatValueError::Unavailable(ExpressCallError {
+                slot: ExpressSlot::LbmFinishFlatten
+            }))
+        );
+
+        let mut finished = ExpressFlatValue {
+            interface,
+            raw: ExpressFlatValueRaw::empty(),
+        };
+        assert!(finished.raw_mut().buf.is_null());
+        finished.relinquish();
+        assert!(finished.raw_mut().buf.is_null());
     }
 }

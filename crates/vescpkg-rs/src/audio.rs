@@ -115,9 +115,7 @@ impl FocAudio {
     /// Stop active FOC audio output with an explicit reset policy.
     pub fn stop(&self, mode: FocAudioStopMode) -> Result<(), FocAudioError> {
         // SAFETY: `foc_stop_audio` takes a boolean scalar with no pointer preconditions.
-        unsafe { crate::ffi::foc_stop_audio(mode.resets()) }
-            .then_some(())
-            .ok_or(FocAudioError::Unavailable)
+        unsafe { crate::ffi::foc_stop_audio(mode.resets()) }.ok_or(FocAudioError::Unavailable)
     }
 
     /// Play static signed 8-bit samples at a checked sample rate.

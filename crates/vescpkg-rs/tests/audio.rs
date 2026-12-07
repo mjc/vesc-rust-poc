@@ -118,11 +118,45 @@ fn firmware_audio_reports_absent_optional_slots() {
         audio.set_sample_table(channel, &[0.1, 0.2]),
         Err(vescpkg_rs::FocAudioError::Unavailable)
     ));
+    assert_eq!(audio.stop(FocAudioStopMode::Reset), Ok(()));
+    firmware.set_audio_stop_available(false);
     assert_eq!(
         audio.stop(FocAudioStopMode::Reset),
         Err(vescpkg_rs::FocAudioError::Unavailable)
     );
+    // SAFETY: probing the sample-table pointer when no table is installed returns `None`.
     assert!(unsafe { audio.sample_table_ptr(channel) }.is_none());
+}
+
+#[test]
+fn stop_audio_applies_reset_independent_of_general_audio_availability() {
+    static SAMPLES: [f32; 2] = [0.1, 0.2];
+    let firmware = FirmwareTest::new();
+    let audio = firmware.audio();
+    let channel = AudioChannel::try_new(1).unwrap();
+    let table = audio
+        .set_sample_table(channel, &SAMPLES)
+        .expect("initial audio table lease");
+
+    firmware.set_audio_available(false);
+    firmware.set_audio_stop_available(false);
+    assert_eq!(
+        audio.stop(FocAudioStopMode::Reset),
+        Err(vescpkg_rs::FocAudioError::Unavailable)
+    );
+
+    firmware.set_audio_stop_available(true);
+    assert_eq!(audio.stop(FocAudioStopMode::Preserve), Ok(()));
+    firmware.set_audio_available(true);
+    // SAFETY: `table` still owns the installed sample table after a preserve stop.
+    assert!(unsafe { audio.sample_table_ptr(channel) }.is_some());
+
+    firmware.set_audio_available(false);
+    assert_eq!(audio.stop(FocAudioStopMode::Reset), Ok(()));
+    firmware.set_audio_available(true);
+    // SAFETY: `FocAudioStopMode::Reset` cleared the installed table even while general audio was unavailable.
+    assert!(unsafe { audio.sample_table_ptr(channel) }.is_none());
+    drop(table);
 }
 
 #[test]

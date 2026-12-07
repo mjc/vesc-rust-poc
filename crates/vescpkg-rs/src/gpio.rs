@@ -45,16 +45,16 @@ pub enum GpioMode {
 impl GpioMode {
     #[cfg(not(test))]
     const fn firmware_mode(self) -> VescPinMode {
-        VescPinMode(match self {
-            Self::Input => 0,
-            Self::InputPullUp => 1,
-            Self::InputPullDown => 2,
-            Self::Output => 3,
-            Self::OpenDrain => 4,
-            Self::OpenDrainPullUp => 5,
-            Self::OpenDrainPullDown => 6,
-            Self::Analog => 7,
-        })
+        match self {
+            Self::Input => VescPinMode::INPUT_NOPULL,
+            Self::InputPullUp => VescPinMode::INPUT_PULL_UP,
+            Self::InputPullDown => VescPinMode::INPUT_PULL_DOWN,
+            Self::Output => VescPinMode::OUTPUT,
+            Self::OpenDrain => VescPinMode::OUTPUT_OPEN_DRAIN,
+            Self::OpenDrainPullUp => VescPinMode::OUTPUT_OPEN_DRAIN_PULL_UP,
+            Self::OpenDrainPullDown => VescPinMode::OUTPUT_OPEN_DRAIN_PULL_DOWN,
+            Self::Analog => VescPinMode::ANALOG,
+        }
     }
 
     const fn accepts_digital_read(self) -> bool {
@@ -92,17 +92,17 @@ impl_error!(GpioError {
 /// A firmware analog-input pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct AnalogPin(i32);
+pub struct AnalogPin(u32);
 
 impl AnalogPin {
     /// VESC's first external analog input.
-    pub const ADC1: Self = Self(7);
+    pub const ADC1: Self = Self(VescPin::ADC1.0);
     /// VESC's second external analog input.
-    pub const ADC2: Self = Self(8);
+    pub const ADC2: Self = Self(VescPin::ADC2.0);
 
     /// Resolve a firmware ADC enum value without exposing the raw pin.
     #[must_use]
-    pub const fn from_raw(raw: i32) -> Option<Self> {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             7 => Some(Self::ADC1),
             8 => Some(Self::ADC2),
@@ -122,35 +122,35 @@ pub struct DigitalPin(VescPin);
 
 impl DigitalPin {
     /// VESC communication receive pin.
-    pub const COMM_RX: Self = Self(VescPin(0));
+    pub const COMM_RX: Self = Self(VescPin::COMM_RX);
     /// VESC communication transmit pin.
-    pub const COMM_TX: Self = Self(VescPin(1));
+    pub const COMM_TX: Self = Self(VescPin::COMM_TX);
     /// VESC SWD data pin.
-    pub const SWDIO: Self = Self(VescPin(2));
+    pub const SWDIO: Self = Self(VescPin::SWDIO);
     /// VESC SWD clock pin.
-    pub const SWCLK: Self = Self(VescPin(3));
+    pub const SWCLK: Self = Self(VescPin::SWCLK);
     /// VESC Hall sensor 1 pin.
-    pub const HALL1: Self = Self(VescPin(4));
+    pub const HALL1: Self = Self(VescPin::HALL1);
     /// VESC Hall sensor 2 pin.
-    pub const HALL2: Self = Self(VescPin(5));
+    pub const HALL2: Self = Self(VescPin::HALL2);
     /// VESC Hall sensor 3 pin.
-    pub const HALL3: Self = Self(VescPin(6));
+    pub const HALL3: Self = Self(VescPin::HALL3);
     /// VESC Hall sensor 4 pin.
-    pub const HALL4: Self = Self(VescPin(9));
+    pub const HALL4: Self = Self(VescPin::HALL4);
     /// VESC Hall sensor 5 pin.
-    pub const HALL5: Self = Self(VescPin(10));
+    pub const HALL5: Self = Self(VescPin::HALL5);
     /// VESC Hall sensor 6 pin.
-    pub const HALL6: Self = Self(VescPin(11));
+    pub const HALL6: Self = Self(VescPin::HALL6);
     /// VESC's Servo/PPM pin.
-    pub const PPM: Self = Self(VescPin(12));
+    pub const PPM: Self = Self(VescPin::PPM);
     /// VESC hardware pin 1.
-    pub const HW_1: Self = Self(VescPin(13));
+    pub const HW_1: Self = Self(VescPin::HW_1);
     /// VESC hardware pin 2.
-    pub const HW_2: Self = Self(VescPin(14));
+    pub const HW_2: Self = Self(VescPin::HW_2);
 
     /// Resolve a pinned VESC digital-pin enum value without exposing the raw pin.
     #[must_use]
-    pub const fn from_raw(raw: i32) -> Option<Self> {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             0 => Some(Self::COMM_RX),
             1 => Some(Self::COMM_TX),
@@ -454,11 +454,8 @@ impl Drop for AnalogGpioLease<'_> {
     }
 }
 
-fn claim(leases: &AtomicU32, pin: i32) -> Result<u32, GpioError> {
-    let Some(token) = (pin >= 0)
-        .then_some(1_u32.checked_shl(pin.cast_unsigned()))
-        .flatten()
-    else {
+fn claim(leases: &AtomicU32, pin: u32) -> Result<u32, GpioError> {
+    let Some(token) = 1_u32.checked_shl(pin) else {
         return Err(GpioError::FirmwareRejected);
     };
     let mut used = leases.load(Ordering::Acquire);
@@ -550,7 +547,7 @@ fn write(_gpio: &Gpio, pin: VescPin, level: DigitalOutputLevel) -> bool {
 #[derive(Default)]
 struct TestGpio {
     analog_pair_calls: core::cell::Cell<usize>,
-    last_pin: core::cell::Cell<i32>,
+    last_pin: core::cell::Cell<u32>,
     analog_pair: core::cell::Cell<(f32, f32)>,
 }
 

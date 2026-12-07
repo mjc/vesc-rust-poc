@@ -1107,3 +1107,29 @@ fn escape_ctx<'a>(args: LispArgs<'a>) -> LispCtx<'a> {
     args.ctx()
 }
 ```
+
+Mutably borrowing an `ExpressAllocation` as initialized bytes requires `unsafe`:
+
+```compile_fail
+fn borrow_mut(alloc: &mut vescpkg_rs::express::ExpressAllocation<'_>) {
+    let _ = alloc.as_mut_slice();
+}
+```
+
+`ExpressFlatValueBuilder` must be finished before `unblock_context_flat`, and finished `ExpressFlatValue` rejects appends:
+
+```compile_fail
+use vescpkg_rs::express::{ExpressFlatValueBuilder, ExpressLisp};
+
+fn unblock_unfinished<'a>(lisp: ExpressLisp<'a>, builder: ExpressFlatValueBuilder<'a>) {
+    let _ = lisp.unblock_context_flat(1, builder);
+}
+```
+
+```compile_fail
+use vescpkg_rs::express::ExpressFlatValue;
+
+fn append_finished(mut flat: ExpressFlatValue<'_>) {
+    let _ = flat.push_i(1);
+}
+```

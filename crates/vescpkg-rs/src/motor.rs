@@ -122,12 +122,15 @@ fn motor_release_outcome(released: bool) -> MotorReleaseOutcome {
     }
 }
 
-const CFG_PARAM_L_CURRENT_MAX: core::ffi::c_int = 0;
-const CFG_PARAM_L_CURRENT_MIN: core::ffi::c_int = 1;
-const CFG_PARAM_L_TEMP_FET_START: core::ffi::c_int = 16;
-const CFG_PARAM_L_TEMP_MOTOR_START: core::ffi::c_int = 18;
-const CFG_PARAM_L_MAX_DUTY: core::ffi::c_int = 22;
-const CFG_PARAM_SI_BATTERY_CELLS: core::ffi::c_int = 43;
+const CFG_PARAM_L_CURRENT_MAX: vescpkg_rs_sys::CfgParam = vescpkg_rs_sys::CfgParam::L_CURRENT_MAX;
+const CFG_PARAM_L_CURRENT_MIN: vescpkg_rs_sys::CfgParam = vescpkg_rs_sys::CfgParam::L_CURRENT_MIN;
+const CFG_PARAM_L_TEMP_FET_START: vescpkg_rs_sys::CfgParam =
+    vescpkg_rs_sys::CfgParam::L_TEMP_FET_START;
+const CFG_PARAM_L_TEMP_MOTOR_START: vescpkg_rs_sys::CfgParam =
+    vescpkg_rs_sys::CfgParam::L_TEMP_MOTOR_START;
+const CFG_PARAM_L_MAX_DUTY: vescpkg_rs_sys::CfgParam = vescpkg_rs_sys::CfgParam::L_MAX_DUTY;
+const CFG_PARAM_SI_BATTERY_CELLS: vescpkg_rs_sys::CfgParam =
+    vescpkg_rs_sys::CfgParam::SI_BATTERY_CELLS;
 
 /// Motor telemetry operations backed by firmware slots.
 pub trait MotorTelemetryBindings {
@@ -694,7 +697,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
         // `:434`). Keep the raw integer conversion private to this boundary so
         // unknown firmware values cannot leak into the public SDK API.
         // SAFETY: `mc_get_fault` takes no pointers and returns a firmware fault code scalar.
-        FirmwareFault::from_raw_code(unsafe { crate::ffi::mc_get_fault() }.0)
+        FirmwareFault::from_raw_code(unsafe { crate::ffi::mc_get_fault() }.0.cast_signed())
     }
 
     fn firmware_fault_description(&self) -> Option<&str> {
@@ -708,7 +711,7 @@ impl MotorTelemetryBindings for RealMotorTelemetryBindings {
     }
 
     fn firmware_fault_description_for(&self, code: FirmwareFaultWireCode) -> Option<&str> {
-        let fault = vescpkg_rs_sys::FaultCode(i32::from(code.wire_code()));
+        let fault = vescpkg_rs_sys::FaultCode(u32::from(code.wire_code()));
         // SAFETY: `mc_fault_to_string` takes a scalar fault code and returns null or a static C string.
         let ptr = unsafe { crate::ffi::mc_fault_to_string(fault) };
         // SAFETY: Firmware `mc_fault_to_string` returns null or a static

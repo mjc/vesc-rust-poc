@@ -45,14 +45,6 @@ The mock firmware table remains test-only:
 let _table = vescpkg_rs_sys::test_support::empty_table();
 ```
 
-Mutably borrowing an `ExpressAllocation` as initialized bytes requires `unsafe`:
-
-```compile_fail
-fn borrow_mut(alloc: &mut vescpkg_rs_sys::express::ExpressAllocation<'_>) {
-    let _ = alloc.as_mut_slice();
-}
-```
-
 Resolving an Express function pointer rejects non-pointer-sized target types at compile time:
 
 ```compile_fail

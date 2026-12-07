@@ -35,7 +35,7 @@ fn yield_wait() {
     // ISR callbacks (such as `PwmCallbackHandler`) are stateless and only read
     // lock-free atomics in `CallbackFlags`.
     unsafe {
-        crate::ffi::vesc_sleep_us(1);
+        crate::ffi::sleep_us(1);
     }
     #[cfg(not(target_arch = "arm"))]
     core::hint::spin_loop();
@@ -249,9 +249,9 @@ impl Drop for HeaderStateLockGuard<'_> {
 impl Drop for RuntimeMutex {
     fn drop(&mut self) {
         if let Some(handle) = self.os_mutex {
-            // SAFETY: `handle` was allocated by `vesc_mutex_create`, no guard
+            // SAFETY: `handle` was allocated by `mutex_create`, no guard
             // can outlive `self`, and it is freed exactly once here.
-            unsafe { crate::ffi::vesc_free(handle.as_ptr()) };
+            unsafe { crate::ffi::free(handle.as_ptr()) };
         }
     }
 }
@@ -267,9 +267,9 @@ impl RuntimeMutex {
     #[cfg(any(test, target_arch = "arm"))]
     fn new() -> Self {
         #[cfg(target_arch = "arm")]
-        // SAFETY: `vesc_mutex_create` takes no pointers and returns null when
+        // SAFETY: `mutex_create` takes no pointers and returns `None` or null when
         // unavailable or OOM, in which case `fallback_lock` is used instead.
-        let os_mutex = NonNull::new(unsafe { crate::ffi::vesc_mutex_create() });
+        let os_mutex = unsafe { crate::ffi::mutex_create() }.and_then(NonNull::new);
         Self {
             #[cfg(target_arch = "arm")]
             os_mutex,
@@ -283,7 +283,7 @@ impl RuntimeMutex {
         if let Some(handle) = self.os_mutex {
             // SAFETY: `handle` is a live ChibiOS mutex owned by `self` and
             // every caller executes in ChibiOS thread context.
-            unsafe { crate::ffi::vesc_mutex_lock(handle.as_ptr()) };
+            unsafe { crate::ffi::mutex_lock(handle.as_ptr()) };
             return;
         }
         while self
@@ -299,10 +299,10 @@ impl RuntimeMutex {
     #[inline(never)]
     unsafe fn unlock_raw(&self) {
         if let Some(handle) = self.os_mutex {
-            // SAFETY: `handle` was created by `vesc_mutex_create` and locked
+            // SAFETY: `handle` was created by `mutex_create` and locked
             // by the caller; `os_mutex` is immutable for the lifetime of
             // `RuntimeMutex`, and unlocks occur in LIFO order.
-            unsafe { crate::ffi::vesc_mutex_unlock(handle.as_ptr()) };
+            unsafe { crate::ffi::mutex_unlock(handle.as_ptr()) };
             return;
         }
         self.fallback_lock.store(false, Ordering::Release);
@@ -990,12 +990,12 @@ pub(crate) unsafe fn allocate_and_install_firmware_runtime_with<T: 'static>(
 pub(crate) fn allocate_and_install_firmware_runtime<T: 'static>(
     initialize: impl FnOnce(&mut core::mem::MaybeUninit<T>),
 ) -> Option<NonNull<T>> {
-    // SAFETY: `vesc_malloc` and `vesc_free` are the matching firmware allocator
+    // SAFETY: `malloc` and `free` are the matching firmware allocator
     // pair while `VESC_IF` is live during package startup.
     unsafe {
         allocate_and_install_firmware_runtime_with::<T>(
-            crate::ffi::vesc_malloc,
-            crate::ffi::vesc_free,
+            crate::ffi::malloc,
+            crate::ffi::free,
             initialize,
         )
     }
@@ -1033,8 +1033,8 @@ pub(crate) unsafe fn drop_and_free_firmware_payload_with<T>(
 pub(crate) unsafe fn drop_and_free_firmware_payload<T>(
     payload: NonNull<FirmwareRuntimePayload<T>>,
 ) {
-    // SAFETY: `payload` was allocated via `vesc_malloc` and is exclusively owned.
-    unsafe { drop_and_free_firmware_payload_with(payload, crate::ffi::vesc_free) };
+    // SAFETY: `payload` was allocated via `malloc` and is exclusively owned.
+    unsafe { drop_and_free_firmware_payload_with(payload, crate::ffi::free) };
 }
 
 #[cfg(any(test, target_arch = "arm"))]
@@ -1199,9 +1199,9 @@ fn current_firmware_header() -> Option<&'static FirmwareRuntimeHeader> {
     // SAFETY: `package_start!` emits `__vescpkg_program_address` in every ARM
     // native package image.
     let prog_addr = unsafe { __vescpkg_program_address() };
-    // SAFETY: `prog_addr` is this loaded package's base address; `vesc_get_arg`
+    // SAFETY: `prog_addr` is this loaded package's base address; `get_arg`
     // returns null or the loader's argument pointer slot for this package.
-    let slot = unsafe { crate::ffi::vesc_get_arg(prog_addr) };
+    let slot = unsafe { crate::ffi::get_arg(prog_addr) };
     // SAFETY: a non-null slot is loader-owned storage for one pointer; reading
     // copies the pointer value without taking ownership of the slot.
     let arg = unsafe { NonNull::new(slot)?.as_ptr().read() };

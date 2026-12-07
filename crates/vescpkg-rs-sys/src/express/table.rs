@@ -12,316 +12,165 @@ pub enum ExpressSlotKind {
     Function,
 }
 
-/// A named slot in the pinned Express v1 table.
-///
-/// The discriminants are part of the Express ABI and intentionally do not
-/// share the STM32 slot manifest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
-#[expect(
-    missing_docs,
-    reason = "slot names are documented by the pinned Express header"
-)]
-pub enum ExpressSlot {
-    IfVersion = 0,
-    LbmAddExtension,
-    LbmSetErrorReason,
-    LbmAddSymbolConst,
-    LbmGetSymbolByName,
-    LbmBlockCtxFromExtension,
-    LbmUnblockCtx,
-    LbmUnblockCtxUnboxed,
-    LbmGetCurrentCid,
-    LbmSendMessage,
-    LbmPauseEvalWithGc,
-    LbmContinueEval,
-    LbmEvalIsPaused,
-    LbmCons,
-    LbmCar,
-    LbmCdr,
-    LbmListDestructiveReverse,
-    LbmCreateByteArray,
-    LbmEncI,
-    LbmEncU,
-    LbmEncChar,
-    LbmEncFloat,
-    LbmEncU32,
-    LbmEncI32,
-    LbmEncSym,
-    LbmDecAsFloat,
-    LbmDecAsU32,
-    LbmDecAsI32,
-    LbmDecChar,
-    LbmDecStr,
-    LbmDecSym,
-    LbmIsByteArray,
-    LbmIsCons,
-    LbmIsNumber,
-    LbmIsChar,
-    LbmIsSymbol,
-    LbmIsSymbolNil,
-    LbmIsSymbolTrue,
-    LbmEncSymNil,
-    LbmEncSymTrue,
-    LbmEncSymTerror,
-    LbmEncSymEerror,
-    LbmEncSymMerror,
-    LbmStartFlatten,
-    LbmFinishFlatten,
-    FCons,
-    FSym,
-    FI,
-    FB,
-    FI32,
-    FU32,
-    FFloat,
-    FI64,
-    FU64,
-    FLbmArray,
-    SleepMs,
-    SleepUs,
-    SystemTime,
-    TsToAgeS,
-    SystemTimeTicks,
-    SleepTicks,
-    TimerTimeNow,
-    TimerSecondsElapsedSince,
-    TimerSleep,
-    Printf,
-    Malloc,
-    Free,
-    Spawn,
-    RequestTerminate,
-    ShouldTerminate,
-    ThreadSetPriority,
-    GetArg,
-    MutexCreate,
-    MutexLock,
-    MutexUnlock,
-    SemCreate,
-    SemWait,
-    SemSignal,
-    SemWaitTo,
-    SemReset,
-}
-
-impl ExpressSlot {
-    /// Every v1 slot in source order.
-    pub const ALL: [Self; EXPRESS_IF_SLOT_COUNT] = [
-        Self::IfVersion,
-        Self::LbmAddExtension,
-        Self::LbmSetErrorReason,
-        Self::LbmAddSymbolConst,
-        Self::LbmGetSymbolByName,
-        Self::LbmBlockCtxFromExtension,
-        Self::LbmUnblockCtx,
-        Self::LbmUnblockCtxUnboxed,
-        Self::LbmGetCurrentCid,
-        Self::LbmSendMessage,
-        Self::LbmPauseEvalWithGc,
-        Self::LbmContinueEval,
-        Self::LbmEvalIsPaused,
-        Self::LbmCons,
-        Self::LbmCar,
-        Self::LbmCdr,
-        Self::LbmListDestructiveReverse,
-        Self::LbmCreateByteArray,
-        Self::LbmEncI,
-        Self::LbmEncU,
-        Self::LbmEncChar,
-        Self::LbmEncFloat,
-        Self::LbmEncU32,
-        Self::LbmEncI32,
-        Self::LbmEncSym,
-        Self::LbmDecAsFloat,
-        Self::LbmDecAsU32,
-        Self::LbmDecAsI32,
-        Self::LbmDecChar,
-        Self::LbmDecStr,
-        Self::LbmDecSym,
-        Self::LbmIsByteArray,
-        Self::LbmIsCons,
-        Self::LbmIsNumber,
-        Self::LbmIsChar,
-        Self::LbmIsSymbol,
-        Self::LbmIsSymbolNil,
-        Self::LbmIsSymbolTrue,
-        Self::LbmEncSymNil,
-        Self::LbmEncSymTrue,
-        Self::LbmEncSymTerror,
-        Self::LbmEncSymEerror,
-        Self::LbmEncSymMerror,
-        Self::LbmStartFlatten,
-        Self::LbmFinishFlatten,
-        Self::FCons,
-        Self::FSym,
-        Self::FI,
-        Self::FB,
-        Self::FI32,
-        Self::FU32,
-        Self::FFloat,
-        Self::FI64,
-        Self::FU64,
-        Self::FLbmArray,
-        Self::SleepMs,
-        Self::SleepUs,
-        Self::SystemTime,
-        Self::TsToAgeS,
-        Self::SystemTimeTicks,
-        Self::SleepTicks,
-        Self::TimerTimeNow,
-        Self::TimerSecondsElapsedSince,
-        Self::TimerSleep,
-        Self::Printf,
-        Self::Malloc,
-        Self::Free,
-        Self::Spawn,
-        Self::RequestTerminate,
-        Self::ShouldTerminate,
-        Self::ThreadSetPriority,
-        Self::GetArg,
-        Self::MutexCreate,
-        Self::MutexLock,
-        Self::MutexUnlock,
-        Self::SemCreate,
-        Self::SemWait,
-        Self::SemSignal,
-        Self::SemWaitTo,
-        Self::SemReset,
-    ];
-
-    /// Return the ABI index of this named slot.
-    #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::as_conversions,
-            reason = "ExpressSlot is repr(usize) with explicit ABI discriminants"
-        )
-    )]
-    pub const fn index(self) -> usize {
-        self as usize
-    }
-
-    /// Return the originating C declaration name for this slot.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::IfVersion => "if_version",
-            Self::LbmAddExtension => "lbm_add_extension",
-            Self::LbmSetErrorReason => "lbm_set_error_reason",
-            Self::LbmAddSymbolConst => "lbm_add_symbol_const",
-            Self::LbmGetSymbolByName => "lbm_get_symbol_by_name",
-            Self::LbmBlockCtxFromExtension => "lbm_block_ctx_from_extension",
-            Self::LbmUnblockCtx => "lbm_unblock_ctx",
-            Self::LbmUnblockCtxUnboxed => "lbm_unblock_ctx_unboxed",
-            Self::LbmGetCurrentCid => "lbm_get_current_cid",
-            Self::LbmSendMessage => "lbm_send_message",
-            Self::LbmPauseEvalWithGc => "lbm_pause_eval_with_gc",
-            Self::LbmContinueEval => "lbm_continue_eval",
-            Self::LbmEvalIsPaused => "lbm_eval_is_paused",
-            Self::LbmCons => "lbm_cons",
-            Self::LbmCar => "lbm_car",
-            Self::LbmCdr => "lbm_cdr",
-            Self::LbmListDestructiveReverse => "lbm_list_destructive_reverse",
-            Self::LbmCreateByteArray => "lbm_create_byte_array",
-            Self::LbmEncI => "lbm_enc_i",
-            Self::LbmEncU => "lbm_enc_u",
-            Self::LbmEncChar => "lbm_enc_char",
-            Self::LbmEncFloat => "lbm_enc_float",
-            Self::LbmEncU32 => "lbm_enc_u32",
-            Self::LbmEncI32 => "lbm_enc_i32",
-            Self::LbmEncSym => "lbm_enc_sym",
-            Self::LbmDecAsFloat => "lbm_dec_as_float",
-            Self::LbmDecAsU32 => "lbm_dec_as_u32",
-            Self::LbmDecAsI32 => "lbm_dec_as_i32",
-            Self::LbmDecChar => "lbm_dec_char",
-            Self::LbmDecStr => "lbm_dec_str",
-            Self::LbmDecSym => "lbm_dec_sym",
-            Self::LbmIsByteArray => "lbm_is_byte_array",
-            Self::LbmIsCons => "lbm_is_cons",
-            Self::LbmIsNumber => "lbm_is_number",
-            Self::LbmIsChar => "lbm_is_char",
-            Self::LbmIsSymbol => "lbm_is_symbol",
-            Self::LbmIsSymbolNil => "lbm_is_symbol_nil",
-            Self::LbmIsSymbolTrue => "lbm_is_symbol_true",
-            Self::LbmEncSymNil => "lbm_enc_sym_nil",
-            Self::LbmEncSymTrue => "lbm_enc_sym_true",
-            Self::LbmEncSymTerror => "lbm_enc_sym_terror",
-            Self::LbmEncSymEerror => "lbm_enc_sym_eerror",
-            Self::LbmEncSymMerror => "lbm_enc_sym_merror",
-            Self::LbmStartFlatten => "lbm_start_flatten",
-            Self::LbmFinishFlatten => "lbm_finish_flatten",
-            Self::FCons => "f_cons",
-            Self::FSym => "f_sym",
-            Self::FI => "f_i",
-            Self::FB => "f_b",
-            Self::FI32 => "f_i32",
-            Self::FU32 => "f_u32",
-            Self::FFloat => "f_float",
-            Self::FI64 => "f_i64",
-            Self::FU64 => "f_u64",
-            Self::FLbmArray => "f_lbm_array",
-            Self::SleepMs => "sleep_ms",
-            Self::SleepUs => "sleep_us",
-            Self::SystemTime => "system_time",
-            Self::TsToAgeS => "ts_to_age_s",
-            Self::SystemTimeTicks => "system_time_ticks",
-            Self::SleepTicks => "sleep_ticks",
-            Self::TimerTimeNow => "timer_time_now",
-            Self::TimerSecondsElapsedSince => "timer_seconds_elapsed_since",
-            Self::TimerSleep => "timer_sleep",
-            Self::Printf => "printf",
-            Self::Malloc => "malloc",
-            Self::Free => "free",
-            Self::Spawn => "spawn",
-            Self::RequestTerminate => "request_terminate",
-            Self::ShouldTerminate => "should_terminate",
-            Self::ThreadSetPriority => "thread_set_priority",
-            Self::GetArg => "get_arg",
-            Self::MutexCreate => "mutex_create",
-            Self::MutexLock => "mutex_lock",
-            Self::MutexUnlock => "mutex_unlock",
-            Self::SemCreate => "sem_create",
-            Self::SemWait => "sem_wait",
-            Self::SemSignal => "sem_signal",
-            Self::SemWaitTo => "sem_wait_to",
-            Self::SemReset => "sem_reset",
+macro_rules! define_express_slots {
+    ($(($idx:literal, $variant:ident, $c_name:literal, $kind:ident)),+ $(,)?) => {
+        /// A named slot in the pinned Express v1 table.
+        ///
+        /// The discriminants are part of the Express ABI and intentionally do not
+        /// share the STM32 slot manifest.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(usize)]
+        #[expect(
+            missing_docs,
+            reason = "slot names are documented by the pinned Express header"
+        )]
+        pub enum ExpressSlot {
+            $($variant = $idx,)+
         }
-    }
 
-    /// Return the pinned ABI kind for this slot.
-    #[must_use]
-    pub const fn kind(self) -> ExpressSlotKind {
-        match self {
-            Self::IfVersion
-            | Self::LbmEncSymNil
-            | Self::LbmEncSymTrue
-            | Self::LbmEncSymTerror
-            | Self::LbmEncSymEerror
-            | Self::LbmEncSymMerror => ExpressSlotKind::Scalar,
-            _ => ExpressSlotKind::Function,
+        impl ExpressSlot {
+            /// Every v1 slot in source order.
+            pub const ALL: [Self; EXPRESS_IF_SLOT_COUNT] = [$(Self::$variant,)+];
+
+            /// Return the ABI index of this named slot.
+            #[must_use]
+            pub const fn index(self) -> usize {
+                match self {
+                    $(Self::$variant => $idx,)+
+                }
+            }
+
+            /// Return the originating C declaration name for this slot.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $c_name,)+
+                }
+            }
+
+            /// Return the pinned ABI kind for this slot.
+            #[must_use]
+            pub const fn kind(self) -> ExpressSlotKind {
+                match self {
+                    $(Self::$variant => ExpressSlotKind::$kind,)+
+                }
+            }
+
+            /// Return whether this slot contains a nullable function pointer.
+            #[must_use]
+            pub const fn is_callable(self) -> bool {
+                matches!(self.kind(), ExpressSlotKind::Function)
+            }
         }
-    }
 
-    /// Return whether this slot contains a nullable function pointer.
-    #[must_use]
-    pub const fn is_callable(self) -> bool {
-        matches!(self.kind(), ExpressSlotKind::Function)
-    }
+        /// Return the pinned kind of an Express slot, if it is in the v1 table.
+        #[must_use]
+        pub const fn express_slot_kind(index: usize) -> Option<ExpressSlotKind> {
+            match index {
+                $($idx => Some(ExpressSlotKind::$kind),)+
+                _ => None,
+            }
+        }
+    };
 }
 
-/// Return the pinned kind of an Express slot, if it is in the v1 table.
-#[must_use]
-pub const fn express_slot_kind(index: usize) -> Option<ExpressSlotKind> {
-    if index >= EXPRESS_IF_SLOT_COUNT {
-        return None;
-    }
-    match index {
-        0 | 38 | 39 | 40 | 41 | 42 => Some(ExpressSlotKind::Scalar),
-        _ => Some(ExpressSlotKind::Function),
-    }
-}
+define_express_slots!(
+    (0, IfVersion, "if_version", Scalar),
+    (1, LbmAddExtension, "lbm_add_extension", Function),
+    (2, LbmSetErrorReason, "lbm_set_error_reason", Function),
+    (3, LbmAddSymbolConst, "lbm_add_symbol_const", Function),
+    (4, LbmGetSymbolByName, "lbm_get_symbol_by_name", Function),
+    (
+        5,
+        LbmBlockCtxFromExtension,
+        "lbm_block_ctx_from_extension",
+        Function
+    ),
+    (6, LbmUnblockCtx, "lbm_unblock_ctx", Function),
+    (7, LbmUnblockCtxUnboxed, "lbm_unblock_ctx_unboxed", Function),
+    (8, LbmGetCurrentCid, "lbm_get_current_cid", Function),
+    (9, LbmSendMessage, "lbm_send_message", Function),
+    (10, LbmPauseEvalWithGc, "lbm_pause_eval_with_gc", Function),
+    (11, LbmContinueEval, "lbm_continue_eval", Function),
+    (12, LbmEvalIsPaused, "lbm_eval_is_paused", Function),
+    (13, LbmCons, "lbm_cons", Function),
+    (14, LbmCar, "lbm_car", Function),
+    (15, LbmCdr, "lbm_cdr", Function),
+    (
+        16,
+        LbmListDestructiveReverse,
+        "lbm_list_destructive_reverse",
+        Function
+    ),
+    (17, LbmCreateByteArray, "lbm_create_byte_array", Function),
+    (18, LbmEncI, "lbm_enc_i", Function),
+    (19, LbmEncU, "lbm_enc_u", Function),
+    (20, LbmEncChar, "lbm_enc_char", Function),
+    (21, LbmEncFloat, "lbm_enc_float", Function),
+    (22, LbmEncU32, "lbm_enc_u32", Function),
+    (23, LbmEncI32, "lbm_enc_i32", Function),
+    (24, LbmEncSym, "lbm_enc_sym", Function),
+    (25, LbmDecAsFloat, "lbm_dec_as_float", Function),
+    (26, LbmDecAsU32, "lbm_dec_as_u32", Function),
+    (27, LbmDecAsI32, "lbm_dec_as_i32", Function),
+    (28, LbmDecChar, "lbm_dec_char", Function),
+    (29, LbmDecStr, "lbm_dec_str", Function),
+    (30, LbmDecSym, "lbm_dec_sym", Function),
+    (31, LbmIsByteArray, "lbm_is_byte_array", Function),
+    (32, LbmIsCons, "lbm_is_cons", Function),
+    (33, LbmIsNumber, "lbm_is_number", Function),
+    (34, LbmIsChar, "lbm_is_char", Function),
+    (35, LbmIsSymbol, "lbm_is_symbol", Function),
+    (36, LbmIsSymbolNil, "lbm_is_symbol_nil", Function),
+    (37, LbmIsSymbolTrue, "lbm_is_symbol_true", Function),
+    (38, LbmEncSymNil, "lbm_enc_sym_nil", Scalar),
+    (39, LbmEncSymTrue, "lbm_enc_sym_true", Scalar),
+    (40, LbmEncSymTerror, "lbm_enc_sym_terror", Scalar),
+    (41, LbmEncSymEerror, "lbm_enc_sym_eerror", Scalar),
+    (42, LbmEncSymMerror, "lbm_enc_sym_merror", Scalar),
+    (43, LbmStartFlatten, "lbm_start_flatten", Function),
+    (44, LbmFinishFlatten, "lbm_finish_flatten", Function),
+    (45, FCons, "f_cons", Function),
+    (46, FSym, "f_sym", Function),
+    (47, FI, "f_i", Function),
+    (48, FB, "f_b", Function),
+    (49, FI32, "f_i32", Function),
+    (50, FU32, "f_u32", Function),
+    (51, FFloat, "f_float", Function),
+    (52, FI64, "f_i64", Function),
+    (53, FU64, "f_u64", Function),
+    (54, FLbmArray, "f_lbm_array", Function),
+    (55, SleepMs, "sleep_ms", Function),
+    (56, SleepUs, "sleep_us", Function),
+    (57, SystemTime, "system_time", Function),
+    (58, TsToAgeS, "ts_to_age_s", Function),
+    (59, SystemTimeTicks, "system_time_ticks", Function),
+    (60, SleepTicks, "sleep_ticks", Function),
+    (61, TimerTimeNow, "timer_time_now", Function),
+    (
+        62,
+        TimerSecondsElapsedSince,
+        "timer_seconds_elapsed_since",
+        Function
+    ),
+    (63, TimerSleep, "timer_sleep", Function),
+    (64, Printf, "printf", Function),
+    (65, Malloc, "malloc", Function),
+    (66, Free, "free", Function),
+    (67, Spawn, "spawn", Function),
+    (68, RequestTerminate, "request_terminate", Function),
+    (69, ShouldTerminate, "should_terminate", Function),
+    (70, ThreadSetPriority, "thread_set_priority", Function),
+    (71, GetArg, "get_arg", Function),
+    (72, MutexCreate, "mutex_create", Function),
+    (73, MutexLock, "mutex_lock", Function),
+    (74, MutexUnlock, "mutex_unlock", Function),
+    (75, SemCreate, "sem_create", Function),
+    (76, SemWait, "sem_wait", Function),
+    (77, SemSignal, "sem_signal", Function),
+    (78, SemWaitTo, "sem_wait_to", Function),
+    (79, SemReset, "sem_reset", Function),
+);
 
 /// Borrowed Express table after its breaking layout version has been checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,13 +239,10 @@ impl<'a> ExpressTable<'a> {
     /// pointer or making a call through an unverified ABI.
     #[must_use]
     pub fn function_address(self, index: usize) -> Option<ExpressAddress> {
-        if !matches!(express_slot_kind(index), Some(ExpressSlotKind::Function)) {
+        if express_slot_kind(index) != Some(ExpressSlotKind::Function) {
             return None;
         }
-        match self.words.get(index) {
-            Some(0) | None => None,
-            Some(word) => Some(ExpressAddress::new(*word)),
-        }
+        self.words.get(index).copied().and_then(ExpressAddress::new)
     }
 
     /// Return a named Express function slot when firmware exposes it and it is

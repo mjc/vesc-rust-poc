@@ -601,10 +601,10 @@ impl Drop for CanReceiverGuard {
         active.store(false, Ordering::Release);
         let cleared = if self.extended {
             // SAFETY: passing `None` clears the firmware's extended-ID CAN receive callback slot.
-            unsafe { crate::ffi::can_set_eid_callback(None) }
+            unsafe { crate::ffi::can_set_eid_cb(None) }
         } else {
             // SAFETY: passing `None` clears the firmware's standard-ID CAN receive callback slot.
-            unsafe { crate::ffi::can_set_sid_callback(None) }
+            unsafe { crate::ffi::can_set_sid_cb(None) }
         };
         if cleared.is_some() {
             registered.store(false, Ordering::Release);
@@ -662,7 +662,7 @@ impl CanBus {
         active.store(true, Ordering::Release);
         // SAFETY: `callback` obeys VESC's CAN receiver C ABI and remains valid
         // until the returned guard clears it on drop.
-        if unsafe { crate::ffi::can_set_sid_callback(Some(callback)) }.is_none() {
+        if unsafe { crate::ffi::can_set_sid_cb(Some(callback)) }.is_none() {
             active.store(false, Ordering::Release);
             registered.store(false, Ordering::Release);
             return Err(CanError::Unsupported);
@@ -710,7 +710,7 @@ impl CanBus {
         active.store(true, Ordering::Release);
         // SAFETY: `callback` obeys VESC's CAN receiver C ABI and remains valid
         // until the returned guard clears it on drop.
-        if unsafe { crate::ffi::can_set_eid_callback(Some(callback)) }.is_none() {
+        if unsafe { crate::ffi::can_set_eid_cb(Some(callback)) }.is_none() {
             active.store(false, Ordering::Release);
             registered.store(false, Ordering::Release);
             return Err(CanError::Unsupported);
@@ -727,7 +727,7 @@ impl CanBus {
         // SAFETY: `can_ping` takes a scalar controller ID and returns a value-copied result.
         let (ok, hardware) =
             unsafe { crate::ffi::can_ping(controller.as_u8()) }.ok_or(CanError::Unsupported)?;
-        ok.then(|| CanHardwareType::from_raw(hardware.0))
+        ok.then(|| CanHardwareType::from_raw(hardware.raw().cast_signed()))
             .ok_or(CanError::PingFailed)
     }
 
@@ -876,7 +876,7 @@ impl CanBus {
     #[must_use]
     pub fn status(&self, controller: CanControllerId) -> Option<CanStatus> {
         // SAFETY: `can_status_msg_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),
@@ -890,7 +890,7 @@ impl CanBus {
     #[must_use]
     pub fn status2(&self, controller: CanControllerId) -> Option<CanStatus2> {
         // SAFETY: `can_status_msg_2_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_2_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_2_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus2 {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),
@@ -903,7 +903,7 @@ impl CanBus {
     #[must_use]
     pub fn status3(&self, controller: CanControllerId) -> Option<CanStatus3> {
         // SAFETY: `can_status_msg_3_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_3_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_3_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus3 {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),
@@ -920,7 +920,7 @@ impl CanBus {
     #[must_use]
     pub fn status4(&self, controller: CanControllerId) -> Option<CanStatus4> {
         // SAFETY: `can_status_msg_4_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_4_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_4_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus4 {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),
@@ -939,7 +939,7 @@ impl CanBus {
     #[must_use]
     pub fn status5(&self, controller: CanControllerId) -> Option<CanStatus5> {
         // SAFETY: `can_status_msg_5_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_5_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_5_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus5 {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),
@@ -954,7 +954,7 @@ impl CanBus {
     #[must_use]
     pub fn status6(&self, controller: CanControllerId) -> Option<CanStatus6> {
         // SAFETY: `can_status_msg_6_id` takes a scalar controller ID and copies the status record.
-        let raw = unsafe { crate::ffi::can_status_msg_6_id(i32::from(controller.as_u8())) }?;
+        let raw = unsafe { crate::ffi::can_get_status_msg_6_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus6 {
             controller,
             received_at: TimestampTicks::from_ticks(raw.rx_time),

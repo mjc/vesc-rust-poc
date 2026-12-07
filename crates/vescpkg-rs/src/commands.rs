@@ -103,7 +103,7 @@ impl Commands {
         Self::process_with(packet, |data, length, reply_fn| {
             // SAFETY: `data` points to `length` writable packet bytes for this
             // call, and `reply_fn` is the relocated static C ABI trampoline.
-            unsafe { crate::ffi::commands_process_packet(data, length, reply_fn) }
+            unsafe { crate::ffi::commands_process_packet(data, length, reply_fn) }.is_some()
         })
     }
 
@@ -185,7 +185,7 @@ impl<H: CommandReplyHandler> Drop for CommandReplyLease<H> {
     fn drop(&mut self) {
         self.release(|reply_fn| {
             // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
-            unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }
+            unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some()
         });
     }
 }
