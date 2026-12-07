@@ -5,5 +5,12 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+float-out-boy-protocol = { path = "../float-out-boy-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vesc-protocol = { path = "../vesc-protocol" }
+vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["math"] }
+
 [lints]
 workspace = true

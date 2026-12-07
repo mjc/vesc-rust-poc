@@ -10,8 +10,8 @@ use crate::trail::{
     OnlineIdOutput, ShadowAhrsOutput, TrailConfigV1, TrailMode, trail_control_eligibility,
 };
 use float_out_boy_protocol::trail_telemetry::{
-    TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CURVATURE_VALID, TRAIL_EXP_IMU_VALID,
-    TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID,
+    TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CONTACT_VALID, TRAIL_EXP_CURVATURE_VALID,
+    TRAIL_EXP_IMU_VALID, TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID,
     TRAIL_GATE_CONFIG_PERSIST_FAILED, TRAIL_GATE_MODE_ELIGIBLE, TRAIL_GATE_MODE_ENABLED,
     TRAIL_GATE_NOT_REVERSE_STOP, TRAIL_GATE_OBSERVER_VALID, TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT,
     TRAIL_GATE_RUNNING, TRAIL_GATE_SHADOW_ACTIVE, TRAIL_GATE_SHADOW_ENABLED,
@@ -102,6 +102,8 @@ pub struct TrailExperimentsSnapshot {
     pub ahrs: ShadowAhrsOutput,
     /// Online RLS / `R_pack` / `R_s` shadow estimator outputs.
     pub online_id: OnlineIdOutput,
+    /// Whether the unified 3-channel contact observer produced a valid output this tick.
+    pub contact_valid: bool,
 }
 
 /// Complete single-tick state fed into [`TrailTelemetryAccumulator::record_tick`].
@@ -145,6 +147,9 @@ pub const fn build_experiments_valid_mask(exp: &TrailExperimentsSnapshot) -> Tra
     }
     if exp.online_id.r_s_valid {
         mask.insert(TRAIL_EXP_RS_VALID);
+    }
+    if exp.contact_valid {
+        mask.insert(TRAIL_EXP_CONTACT_VALID);
     }
     mask
 }
@@ -282,6 +287,7 @@ enum IntervalExtrema {
 
 const ONLINE_ID_VALID_BITS: u32 =
     TRAIL_EXP_RLS_VALID.bits() | TRAIL_EXP_RPACK_VALID.bits() | TRAIL_EXP_RS_VALID.bits();
+const LATEST_VALID_BITS: u32 = ONLINE_ID_VALID_BITS | TRAIL_EXP_CONTACT_VALID.bits();
 
 impl IntervalExtrema {
     fn fold(
@@ -307,11 +313,11 @@ impl IntervalExtrema {
                 metrics.sample_count = metrics.sample_count.saturating_add(1);
                 metrics.latched_gate_mask |= gate_mask;
                 metrics.latched_limit_mask |= limit_mask;
-                // Keep online-ID validity bits reflecting the latest tick so an estimator
-                // reset mid-interval cannot pair a stale `RLS_VALID` bit with an unconverged prior.
-                let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
+                // Keep online-ID and contact validity bits reflecting the latest tick so an
+                // estimator reset mid-interval cannot pair stale valid bits with reset outputs.
+                let non_latest = metrics.latched_experiments_mask.bits() & !LATEST_VALID_BITS;
                 metrics.latched_experiments_mask =
-                    TrailExperimentsMask::from_bits(non_online_id | exp_mask.bits());
+                    TrailExperimentsMask::from_bits(non_latest | exp_mask.bits());
                 metrics.a_load_min_m_s2 = metrics.a_load_min_m_s2.min(a_load);
                 metrics.a_load_max_m_s2 = metrics.a_load_max_m_s2.max(a_load);
                 metrics.i_q_meas_min_a = metrics.i_q_meas_min_a.min(i_q);
@@ -468,10 +474,9 @@ impl TrailTelemetryAccumulator {
         let (accel_norm_min, f_z_world_max) = metrics
             .imu_extrema
             .unwrap_or((AccelerationG::ZERO, Acceleration::ZERO));
-        let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
-        let latest_online_id = self.latest.experiments_valid_mask.bits() & ONLINE_ID_VALID_BITS;
-        let experiments_valid_mask =
-            TrailExperimentsMask::from_bits(non_online_id | latest_online_id);
+        let non_latest = metrics.latched_experiments_mask.bits() & !LATEST_VALID_BITS;
+        let latest_valid = self.latest.experiments_valid_mask.bits() & LATEST_VALID_BITS;
+        let experiments_valid_mask = TrailExperimentsMask::from_bits(non_latest | latest_valid);
         let out = TrailTelemetryV1 {
             device_time_us,
             imu_seq,
@@ -586,6 +591,7 @@ mod tests {
                 }),
                 curvature_grad_rate: 0.15,
             },
+            contact_valid: false,
             imu_latched: Some((
                 AccelerationG::from_g(if is_spike { 0.25 } else { 0.99 }),
                 Acceleration::from_meters_per_second_squared(if is_spike { 21.0 } else { 9.9 }),
@@ -830,5 +836,71 @@ mod tests {
         let cleared = acc.take_snapshot(30_000, 3, 2, 0);
         assert!(!cleared.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));
         assert_f32_eq!(cleared.rls_k_a_est, 0.0);
+    }
+
+    #[test]
+    fn contact_valid_bit_reflects_latest_tick_and_retains_on_empty_poll() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let clean_ride = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 0.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                contact_valid: true,
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 0.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                contact_valid: false,
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        let mid_reset = acc.take_snapshot(10_000, 2, 1, 0);
+        assert!(
+            !mid_reset
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_CONTACT_VALID),
+            "mid-interval drop to contact_valid=false must clear CONTACT_VALID"
+        );
+
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 0.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                contact_valid: true,
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        let valid_first = acc.take_snapshot(20_000, 3, 2, 0);
+        assert!(
+            valid_first
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_CONTACT_VALID)
+        );
+        let empty_second = acc.take_snapshot(25_000, 3, 2, 0);
+        assert_eq!(empty_second.interval_sample_count, 0);
+        assert!(
+            empty_second
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_CONTACT_VALID)
+        );
     }
 }

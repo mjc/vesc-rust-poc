@@ -6,6 +6,7 @@ use crate::trail::{
     FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TorqueConstant,
     TrailConfigV1, TrailMode, WheelRadius, crc32_ieee,
 };
+pub use crate::trail_contact::*;
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use vesc_protocol::buffer::{
     BeReader, BeWriter, CursorError, LeReader, LeWriter, ReadBoolError, saturating_round_f32_to_i16,
@@ -36,6 +37,8 @@ vesc_protocol::wire_enum! {
         Compact = 0,
         /// Fixed-point 31-byte Trail Feel tuning profile with raw `u32` gate and limit bitmasks.
         TrailTuning = 1,
+        /// Fixed-point 54-byte raw contact observer input profile (`500 Hz` LE wrapping ring).
+        TrailContactInput = 2,
     }
 }
 
@@ -270,6 +273,8 @@ crate::trail_bitmask! {
     const RPACK_VALID = 1 << 5;
     /// `experiments_valid_mask` bit 6: low-speed steady `r_s_est_ohm` estimator has a valid estimate.
     const RS_VALID = 1 << 6;
+    /// `experiments_valid_mask` bit 7: unified 3-channel contact observer emitted a valid sample.
+    const CONTACT_VALID = 1 << 7;
     /// `experiments_valid_mask` bit 31: diagnostic high-bit mask marker.
     const HIGH_BIT_DIAG = 1 << 31;
 }
@@ -345,6 +350,8 @@ pub const TRAIL_EXP_RLS_VALID: TrailExperimentsMask = TrailExperimentsMask::RLS_
 pub const TRAIL_EXP_RPACK_VALID: TrailExperimentsMask = TrailExperimentsMask::RPACK_VALID;
 /// `experiments_valid_mask` bit 6: low-speed steady `r_s_est_ohm` estimator has a valid estimate.
 pub const TRAIL_EXP_RS_VALID: TrailExperimentsMask = TrailExperimentsMask::RS_VALID;
+/// `experiments_valid_mask` bit 7: unified 3-channel contact observer emitted a valid sample.
+pub const TRAIL_EXP_CONTACT_VALID: TrailExperimentsMask = TrailExperimentsMask::CONTACT_VALID;
 /// `experiments_valid_mask` bit 31: diagnostic high-bit mask marker.
 pub const TRAIL_EXP_HIGH_BIT_DIAG: TrailExperimentsMask = TrailExperimentsMask::HIGH_BIT_DIAG;
 

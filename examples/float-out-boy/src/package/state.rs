@@ -81,7 +81,9 @@ pub(in crate::package) use config_storage::{
     FirmwareImuMigration, FloatOutBoyConfigLoadOutcome, float_out_boy_eeprom_image,
 };
 use darkride::DarkRide;
-use data_recorder::FloatOutBoyDataRecorder;
+use data_recorder::{
+    ContactRecorderConfigSignature, FloatOutBoyContactDataRecorder, FloatOutBoyDataRecorder,
+};
 pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
 use flywheel::FloatOutBoyFlywheelRuntime;
 pub(in crate::package) use haptic_feedback::HapticAudioCommand as FloatOutBoyHapticAudioCommand;
@@ -376,6 +378,13 @@ impl EarlyHvPushbackStatus {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TrailContactActivity {
+    #[default]
+    Idle,
+    Active,
+}
+
 /// Float Out Boy package state.
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -425,6 +434,11 @@ pub struct FloatOutBoyPackageState {
     trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample,
     trail_firmware_log_ticks: WrappingTimer,
     trail_telemetry: crate::trail::TrailTelemetryAccumulator,
+    trail_contact: crate::trail::TrailContactObserver,
+    trail_contact_output: crate::trail::ContactOutput,
+    trail_contact_telemetry: crate::trail::TrailContactTelemetryAccumulator,
+    trail_contact_activity: TrailContactActivity,
+    trail_rho_body: crate::trail::BodyLeverArmM,
     trail_device_clock_anchor: Option<TimestampTicks>,
     trail_device_time_us: u64,
     trail_imu_seq: u32,
@@ -433,6 +447,11 @@ pub struct FloatOutBoyPackageState {
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
+    trail_contact_recorder: FloatOutBoyContactDataRecorder,
+    trail_contact_trigger_mask: float_out_boy_protocol::trail_contact::ContactFlags,
+    trail_contact_trigger_holdoff_ms: u16,
+    trail_contact_trigger_holdoff_remaining_us: Option<u32>,
+    trail_contact_armed_config: Option<ContactRecorderConfigSignature>,
     data_recorder_profile: float_out_boy_protocol::trail_telemetry::DataRecorderProfile,
     data_recorder_sample_rate_hz: u16,
     data_recorder_capture_decimation: core::num::NonZeroU8,
@@ -546,6 +565,11 @@ impl FloatOutBoyPackageState {
             trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample::default(),
             trail_firmware_log_ticks: WrappingTimer::default(),
             trail_telemetry: crate::trail::TrailTelemetryAccumulator::new(),
+            trail_contact: crate::trail::TrailContactObserver::new(),
+            trail_contact_output: crate::trail::ContactOutput::default(),
+            trail_contact_telemetry: crate::trail::TrailContactTelemetryAccumulator::new(),
+            trail_contact_activity: TrailContactActivity::Idle,
+            trail_rho_body: crate::trail::BodyLeverArmM::ZERO,
             trail_device_clock_anchor: Option::default(),
             trail_device_time_us: 0,
             trail_imu_seq: 0,
@@ -554,6 +578,11 @@ impl FloatOutBoyPackageState {
             config_eeprom_read_state: ConfigEepromReadState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
+            trail_contact_recorder: data_recorder::default_trail_contact_recorder(),
+            trail_contact_trigger_mask: float_out_boy_protocol::trail_contact::ContactFlags::EMPTY,
+            trail_contact_trigger_holdoff_ms: 0,
+            trail_contact_trigger_holdoff_remaining_us: Option::default(),
+            trail_contact_armed_config: Option::default(),
             data_recorder_profile: data_recorder::default_data_recorder_profile(),
             data_recorder_sample_rate_hz: 620,
             data_recorder_capture_decimation: core::num::NonZeroU8::MIN,
@@ -1881,6 +1910,12 @@ impl FloatOutBoyPackageState {
             }
             FloatOutBoyAppDataCommand::TrailTelemetry => {
                 let encoded = self.take_trail_telemetry_snapshot(now()).encode_response();
+                reply(&encoded)
+            }
+            FloatOutBoyAppDataCommand::TrailContactTelemetry => {
+                let encoded = self
+                    .take_trail_contact_telemetry_snapshot(now())
+                    .encode_response();
                 reply(&encoded)
             }
             _ => false,

@@ -304,14 +304,14 @@ impl FloatOutBoyPackageState {
     fn realtime_header_snapshot(&self) -> RealtimeHeaderSnapshot {
         RealtimeHeaderSnapshot {
             fatal_error: self.alert_tracker.fatal_error(),
-            data_recorder: self.data_recorder.available_flags(),
+            data_recorder: self.data_recorder_available_flags(),
         }
     }
 
     pub(in crate::package) fn info_snapshot(&self) -> InfoSnapshot {
         InfoSnapshot {
             hardware_led_mode_id: self.serialized_config.hardware_led_mode().id(),
-            data_recorder_capable: self.data_recorder.has_capability(),
+            data_recorder_capable: self.data_recorder_has_capability(),
         }
     }
 

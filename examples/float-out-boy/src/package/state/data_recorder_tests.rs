@@ -821,3 +821,266 @@ fn trail_tuning_recorder_rejects_data_page_while_recording_is_active() {
     );
     assert_eq!(after_header.len(), 1);
 }
+
+#[cfg(test)]
+fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPackageState {
+    use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+    use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
+    use float_out_boy_protocol::trail_contact::TRAIL_CONTACT_SAMPLE_BYTES;
+
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    ));
+    state.initialize_data_recorder(Some(vescpkg_rs::FirmwareDataRecorderBuffer::for_test(
+        capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
+    )));
+    state.trail_config = crate::trail::TrailConfigV1 {
+        mode: crate::trail::TrailMode::ObserverOnly,
+        wheel_radius_m: 0.133,
+        ..crate::trail::TrailConfigV1::DEFAULT
+    };
+    state.trail_active_config = state.trail_config;
+    state
+}
+
+#[test]
+fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
+    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
+    use float_out_boy_protocol::trail_contact::{
+        TRAIL_CONTACT_HEADER_PROFILE_TAG, TRAIL_CONTACT_SAMPLE_BYTES, TrailContactHeaderV1,
+        TrailContactSampleV1,
+    };
+    use float_out_boy_protocol::trail_telemetry::{
+        DataRecorderProfile, decode_data_recorder_profile_ack,
+    };
+    use vescpkg_rs::prelude::*;
+
+    let mut state = make_contact_recorder_test_state(10);
+    let (_, ack2) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    assert_eq!(
+        decode_data_recorder_profile_ack(&ack2[0]),
+        Ok(DataRecorderProfile::TrailContactInput)
+    );
+    assert!(state.data_recorder_has_capability());
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
+    );
+    assert!(state.data_recorder_has_capability());
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+
+    for tick in 0_u32..10 {
+        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+    }
+    assert_eq!(state.trail_contact_recorder_len(), 0);
+
+    let (first, last) = {
+        let fw = FirmwareTest::new();
+        fw.set_imu_ready(true);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let elapsed = VescSeconds::from_seconds(0.002);
+        for step in 0_u32..14 {
+            let _ = tick_float_out_boy_main_thread_with_elapsed(
+                &mut state,
+                &fw.telemetry(),
+                &fw.imu(),
+                &fw.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks((step + 1) * 20),
+                elapsed,
+            );
+        }
+        drop(fw);
+
+        let (_, blocked) = handle(
+            &mut state,
+            &request(
+                FloatOutBoyAppDataCommand::DataRecordRequest,
+                &[2, 2, 0, 0, 0, 0],
+            ),
+        );
+        assert!(blocked.is_empty());
+
+        let (_, hdr_pkt) = handle(
+            &mut state,
+            &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+        );
+        assert_eq!(hdr_pkt[0][6], TRAIL_CONTACT_HEADER_PROFILE_TAG);
+        let hdr = TrailContactHeaderV1::decode_response(&hdr_pkt[0]).expect("header decodes");
+        assert_eq!(
+            (hdr.sample_count, hdr.sample_rate_hz, hdr.decimation),
+            (10, 500, 1)
+        );
+
+        let (_, page0) = handle(
+            &mut state,
+            &request(
+                FloatOutBoyAppDataCommand::DataRecordRequest,
+                &[2, 2, 0, 0, 0, 0],
+            ),
+        );
+        assert_eq!(page0[0].len(), 6 + 9 * TRAIL_CONTACT_SAMPLE_BYTES);
+        let first = TrailContactSampleV1::decode(&page0[0][6..6 + TRAIL_CONTACT_SAMPLE_BYTES])
+            .expect("first sample decodes");
+        let (_, page1) = handle(
+            &mut state,
+            &request(
+                FloatOutBoyAppDataCommand::DataRecordRequest,
+                &[2, 2, 0, 0, 0, 9],
+            ),
+        );
+        assert_eq!(page1[0].len(), 6 + TRAIL_CONTACT_SAMPLE_BYTES);
+        let last = TrailContactSampleV1::decode(&page1[0][6..6 + TRAIL_CONTACT_SAMPLE_BYTES])
+            .expect("last sample decodes");
+        (first, last)
+    };
+    assert_eq!(last.seq, first.seq.wrapping_add(9));
+}
+
+#[cfg(test)]
+fn step_profile2_freefall_ticks(state: &mut FloatOutBoyPackageState, tick: &mut u32, count: u16) {
+    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
+    use vescpkg_rs::prelude::*;
+    let elapsed = VescSeconds::from_seconds(0.002);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let freefall = vescpkg_rs::ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::ZERO),
+            ImuAccelerationY::new(AccelerationG::ZERO),
+            ImuAccelerationZ::new(AccelerationG::from_g(0.15)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        elapsed,
+    );
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    for _ in 0..count {
+        *tick += 20;
+        state.handle_imu_control_sample_with_inputs(
+            freefall,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(*tick),
+        );
+        let _ = tick_float_out_boy_main_thread_with_elapsed(
+            state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(*tick),
+            elapsed,
+        );
+    }
+}
+
+#[test]
+fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_reset() {
+    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
+    use float_out_boy_protocol::trail_contact::{
+        ContactFlags, encode_trail_contact_trigger_payload,
+    };
+    use vescpkg_rs::prelude::*;
+
+    let mut state = make_contact_recorder_test_state(64);
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    let trigger_payload =
+        encode_trail_contact_trigger_payload(ContactFlags::AIRBORNE_CONFIRMED, 20);
+    let _ = handle(
+        &mut state,
+        &request(
+            FloatOutBoyAppDataCommand::DataRecordRequest,
+            &trigger_payload,
+        ),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+
+    let mut tick = 0_u32;
+    step_profile2_freefall_ticks(&mut state, &mut tick, 45);
+    assert!(
+        !state
+            .data_recorder_available_flags()
+            .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
+    );
+    assert!(state.trail_contact_recorder_len() > 25);
+
+    let gen_before = state.trail_contact_telemetry.reset_generation();
+    let no_trig = encode_trail_contact_trigger_payload(ContactFlags::EMPTY, 0);
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &no_trig),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    let elapsed = VescSeconds::from_seconds(0.002);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    {
+        let fw = FirmwareTest::new();
+        fw.set_imu_ready(true);
+        tick += 20;
+        let _ = tick_float_out_boy_main_thread_with_elapsed(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick),
+            elapsed,
+        );
+        assert!(
+            state
+                .data_recorder_available_flags()
+                .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
+        );
+        state.trail_config.wheel_radius_m = 0.145;
+        tick += 20;
+        let _ = tick_float_out_boy_main_thread_with_elapsed(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick),
+            elapsed,
+        );
+    }
+    assert!(
+        !state
+            .data_recorder_available_flags()
+            .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
+    );
+    assert_eq!(state.trail_contact_telemetry.reset_generation(), gen_before);
+}

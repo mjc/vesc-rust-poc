@@ -167,6 +167,23 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
         self.clear();
     }
 
+    /// Forget all committed records and replace storage, returning the prior storage.
+    #[must_use]
+    pub fn swap_storage(&mut self, storage: S) -> S {
+        self.clear();
+        core::mem::replace(&mut self.storage, storage)
+    }
+
+    /// Forget all committed records and take the storage, leaving [`Default::default()`].
+    #[must_use]
+    pub fn take_storage(&mut self) -> S
+    where
+        S: Default,
+    {
+        self.clear();
+        core::mem::take(&mut self.storage)
+    }
+
     /// Forget all committed records without modifying storage bytes.
     pub fn clear(&mut self) {
         self.cursor.clear();
@@ -255,6 +272,23 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     /// Replace the backing storage and forget all prior records.
     pub fn replace_storage(&mut self, storage: S) {
         self.records.replace_storage(storage);
+    }
+
+    /// Forget prior records, restart decimation, and swap storage, returning the prior storage.
+    #[must_use]
+    pub fn swap_storage(&mut self, storage: S) -> S {
+        self.decimation_counter = 0;
+        self.records.swap_storage(storage)
+    }
+
+    /// Forget prior records, restart decimation, and take storage, leaving [`Default::default()`].
+    #[must_use]
+    pub fn take_storage(&mut self) -> S
+    where
+        S: Default,
+    {
+        self.decimation_counter = 0;
+        self.records.take_storage()
     }
 
     /// Forget prior records and restart the every-N sample counter.
@@ -450,8 +484,26 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
 
     /// Replace storage, clear prior records, and stop recording.
     pub fn replace_storage(&mut self, storage: S) {
-        self.records.replace_storage(storage);
+        let _ = self.swap_storage(storage);
+    }
+
+    /// Stop recording, clear prior records, and swap storage, returning the prior storage.
+    #[must_use]
+    pub fn swap_storage(&mut self, storage: S) -> S {
         self.stop();
+        self.last_timestamp = TimestampTicks::from_ticks(0);
+        self.records.swap_storage(storage)
+    }
+
+    /// Stop recording, clear prior records, and take storage, leaving [`Default::default()`].
+    #[must_use]
+    pub fn take_storage(&mut self) -> S
+    where
+        S: Default,
+    {
+        self.stop();
+        self.last_timestamp = TimestampTicks::from_ticks(0);
+        self.records.take_storage()
     }
 
     /// Return whether at least one complete record fits in storage.
@@ -523,6 +575,16 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
             return false;
         };
         target.copy_from_slice(&timestamp.to_be_bytes());
+        self.records.push(&sample)
+    }
+
+    /// Append a pre-encoded sample directly when recording is active and decimation is due,
+    /// without modifying leading timestamp bytes.
+    #[must_use]
+    pub fn sample_raw(&mut self, sample: [u8; RECORD_SIZE]) -> bool {
+        if !self.flags.contains(DataRecorderFlags::RECORDING) || !self.records.sample_due() {
+            return false;
+        }
         self.records.push(&sample)
     }
 
@@ -1393,5 +1455,71 @@ mod tests {
                 .len(),
             32_768
         );
+    }
+
+    #[test]
+    fn sample_raw_preserves_little_endian_bytes_across_wrap_around() {
+        let mut recorder = DataRecorder::<[u8; 16], 8>::new([0; 16], NonZeroU16::new(500).unwrap());
+        assert!(!recorder.sample_raw([1, 2, 3, 4, 5, 6, 7, 8]));
+
+        recorder.start();
+        // Leading LE u32 timestamps including 0, non-monotonic, and wrap-around must stay verbatim.
+        let s0 = [0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+        let s1 = [0x01, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44];
+        let s2 = [0x00, 0x00, 0x00, 0x00, 0x55, 0x66, 0x77, 0x88];
+        assert!(recorder.sample_raw(s0));
+        assert!(recorder.sample_raw(s1));
+        assert!(recorder.sample_raw(s2));
+
+        assert_eq!(recorder.records().len(), 2);
+        assert_eq!(recorder.records().get(0), Some(s1));
+        assert_eq!(recorder.records().get(1), Some(s2));
+    }
+
+    #[test]
+    fn take_storage_and_swap_storage_transfer_buffer_ownership_cleanly() {
+        let buf = FirmwareDataRecorderBuffer::for_test(216);
+        let mut rec_a = DataRecorder::<Option<FirmwareDataRecorderBuffer>, 31>::new(
+            Some(buf),
+            NonZeroU16::new(620).unwrap(),
+        );
+        rec_a.start();
+        assert!(rec_a.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(
+            rec_a.sample(
+                [0, 0, 0, 1]
+                    .into_iter()
+                    .chain([7; 27])
+                    .collect::<std::vec::Vec<_>>()
+                    .try_into()
+                    .unwrap()
+            )
+        );
+
+        let moved = rec_a.take_storage();
+        assert!(moved.is_some());
+        assert!(!rec_a.has_capability());
+        assert!(!rec_a.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(rec_a.records().is_empty());
+
+        let mut rec_b = DataRecorder::<Option<FirmwareDataRecorderBuffer>, 54>::new(
+            None,
+            NonZeroU16::new(500).unwrap(),
+        );
+        let prev_b = rec_b.swap_storage(moved);
+        assert!(prev_b.is_none());
+        assert!(rec_b.has_capability());
+        assert_eq!(rec_b.records().capacity(), 4);
+
+        rec_b.start();
+        let raw = [0x2a_u8; 54];
+        assert!(rec_b.sample_raw(raw));
+        assert_eq!(rec_b.records().get(0), Some(raw));
+
+        let returned = rec_b.swap_storage(None);
+        assert!(returned.is_some());
+        assert!(!rec_b.has_capability());
+        assert!(!rec_b.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(rec_b.records().is_empty());
     }
 }

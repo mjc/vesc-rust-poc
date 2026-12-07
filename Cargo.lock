@@ -1783,6 +1783,13 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "float-out-boy-protocol",
+ "serde",
+ "serde_json",
+ "vesc-protocol",
+ "vescpkg-rs",
+]
 
 [[package]]
 name = "zlib-rs"

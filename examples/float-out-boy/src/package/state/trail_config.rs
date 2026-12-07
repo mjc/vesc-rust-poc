@@ -83,6 +83,7 @@ impl FloatOutBoyPackageState {
             imu_latched,
             ahrs: self.trail_shadow_ahrs_output,
             online_id: self.trail_online_id_output,
+            contact_valid: self.trail_contact_output.valid,
         };
         let tick = TrailControlTickSnapshot {
             config: &self.trail_config,
@@ -137,6 +138,14 @@ impl FloatOutBoyPackageState {
             self.trail_main_seq,
             motor_age_ms,
         )
+    }
+
+    pub(in crate::package) fn take_trail_contact_telemetry_snapshot(
+        &mut self,
+        now: TimestampTicks,
+    ) -> float_out_boy_protocol::trail_contact::TrailContactTelemetryV1 {
+        let device_time_us = self.record_trail_clock_tick(now);
+        self.trail_contact_telemetry.take_snapshot(device_time_us)
     }
 
     pub(in crate::package) fn apply_persisted_trail_config_if_current(

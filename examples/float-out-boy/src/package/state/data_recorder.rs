@@ -6,6 +6,10 @@ use crate::protocol::{
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
+use float_out_boy_protocol::trail_contact::{
+    CONTACT_TELEMETRY_SCHEMA_VERSION, ContactFlags, TRAIL_CONTACT_SAMPLE_BYTES,
+    TRAIL_CONTACT_TRIGGER_SUBCOMMAND, TrailContactHeaderV1, TrailContactSampleV1,
+};
 use float_out_boy_protocol::trail_telemetry::{
     DATA_RECORDER_PROFILE_SUBCOMMAND, DataRecorderProfile, TRAIL_TELEMETRY_SCHEMA_VERSION,
     TRAIL_TUNING_SAMPLE_BYTES, TrailTuningFastFields, TrailTuningHeaderV1,
@@ -19,6 +23,7 @@ const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALT
 pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
 pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
 const DEFAULT_SAMPLE_RATE_HZ: NonZeroU16 = NonZeroU16::new(620).unwrap();
+const CONTACT_SAMPLE_RATE_HZ: NonZeroU16 = NonZeroU16::new(500).unwrap();
 const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
 const TEST_SAMPLE_CAPACITY: usize = 24;
@@ -26,13 +31,22 @@ const TEST_SAMPLE_CAPACITY: usize = 24;
 type DataRecorderStorage = Option<vescpkg_rs::FirmwareDataRecorderBuffer>;
 
 pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMPLE_SIZE>;
+pub(super) type FloatOutBoyContactDataRecorder =
+    DataRecorder<DataRecorderStorage, TRAIL_CONTACT_SAMPLE_BYTES>;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ContactRecorderConfigSignature {
+    config_crc32: u32,
+    wheel_radius_m_bits: u32,
+    rho_body_m_bits: [u32; 3],
+}
 
 #[cfg(test)]
 pub(super) fn test_data_recorder_buffer() -> vescpkg_rs::FirmwareDataRecorderBuffer {
     vescpkg_rs::FirmwareDataRecorderBuffer::for_test(TEST_SAMPLE_CAPACITY * SAMPLE_SIZE)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) enum DataRecorderReplySnapshot {
     None,
     ProfileAck(DataRecorderProfile),
@@ -46,6 +60,7 @@ pub(in crate::package) enum DataRecorderReplySnapshot {
         count: u32,
     },
     TrailTuningHeader(TrailTuningHeaderV1),
+    TrailContactHeader(TrailContactHeaderV1),
     Data {
         offset: u32,
         sample_len: usize,
@@ -89,6 +104,7 @@ impl DataRecorderReplySnapshot {
                 Some(HEADER_RESPONSE_LEN)
             }
             Self::TrailTuningHeader(header) => header.encode_response_into(response),
+            Self::TrailContactHeader(header) => header.encode_response_into(response),
             Self::Data { offset, sample_len } => {
                 response[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
                 response[1] = FloatOutBoyAppDataCommand::DataRecordData.id();
@@ -105,23 +121,87 @@ pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
     DataRecorder::new(None, DEFAULT_SAMPLE_RATE_HZ)
 }
 
+pub(super) const fn default_trail_contact_recorder() -> FloatOutBoyContactDataRecorder {
+    DataRecorder::new(None, CONTACT_SAMPLE_RATE_HZ)
+}
+
 pub(super) const fn default_data_recorder_profile() -> DataRecorderProfile {
     DataRecorderProfile::Compact
 }
 
 impl FloatOutBoyPackageState {
+    pub(super) fn data_recorder_available_flags(&self) -> DataRecorderFlags {
+        match self.data_recorder_profile {
+            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+                self.data_recorder.available_flags()
+            }
+            DataRecorderProfile::TrailContactInput => self.trail_contact_recorder.available_flags(),
+        }
+    }
+
+    pub(super) fn data_recorder_has_capability(&self) -> bool {
+        match self.data_recorder_profile {
+            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+                self.data_recorder.has_capability()
+            }
+            DataRecorderProfile::TrailContactInput => self.trail_contact_recorder.has_capability(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn trail_contact_recorder_len(&self) -> usize {
+        self.trail_contact_recorder.records().len()
+    }
+
     pub(crate) fn stop_data_recorder(&mut self) {
-        self.data_recorder.replace_storage(None);
+        let _ = self.data_recorder.take_storage();
+        let _ = self.trail_contact_recorder.take_storage();
+        self.trail_contact_trigger_holdoff_remaining_us = None;
+        self.trail_contact_armed_config = None;
     }
 
     pub(crate) fn initialize_data_recorder(
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) {
-        self.data_recorder.initialize(
-            buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
-            TARGET_RECORDING_SECONDS,
+        let _ = self.data_recorder.take_storage();
+        let _ = self.trail_contact_recorder.take_storage();
+        self.trail_contact_trigger_holdoff_remaining_us = None;
+        self.trail_contact_armed_config = None;
+        match self.data_recorder_profile {
+            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+                self.data_recorder.initialize(
+                    buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
+                    TARGET_RECORDING_SECONDS,
+                );
+            }
+            DataRecorderProfile::TrailContactInput => {
+                let _ = self.trail_contact_recorder.swap_storage(
+                    buffer.filter(|buffer| buffer.len() >= TRAIL_CONTACT_SAMPLE_BYTES),
+                );
+                self.configure_contact_recorder_fixed_500hz();
+            }
+        }
+    }
+
+    fn configure_contact_recorder_fixed_500hz(&mut self) {
+        let records = self.trail_contact_recorder.records_mut();
+        records.set_decimation(core::num::NonZeroU8::MIN);
+        records.configure_sample_rate(
+            SampleRate::from_hertz(f32::from(CONTACT_SAMPLE_RATE_HZ.get())),
+            None,
         );
+        records.set_decimation(core::num::NonZeroU8::MIN);
+    }
+
+    fn current_contact_recorder_config_signature(&self) -> ContactRecorderConfigSignature {
+        let info = self.trail_session_info();
+        let rho = self.trail_rho_body.as_array();
+        ContactRecorderConfigSignature {
+            config_crc32: info.config_crc32,
+            wheel_radius_m_bits: info.wheel_radius_m.to_bits(),
+            rho_body_m_bits: [rho[0].to_bits(), rho[1].to_bits(), rho[2].to_bits()],
+        }
     }
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
@@ -152,6 +232,57 @@ impl FloatOutBoyPackageState {
         match self.data_recorder_profile {
             DataRecorderProfile::Compact => self.sample_compact_data_recorder(timestamp),
             DataRecorderProfile::TrailTuning => self.sample_trail_tuning_data_recorder(timestamp),
+            DataRecorderProfile::TrailContactInput => {}
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn sample_trail_contact_data_recorder(&mut self, sample: TrailContactSampleV1) {
+        if self.data_recorder_profile != DataRecorderProfile::TrailContactInput
+            || !self
+                .trail_contact_recorder
+                .flags()
+                .contains(DataRecorderFlags::RECORDING)
+        {
+            return;
+        }
+        let current_sig = self.current_contact_recorder_config_signature();
+        if let Some(armed_sig) = self.trail_contact_armed_config {
+            if armed_sig != current_sig {
+                self.trail_contact_recorder.stop();
+                self.trail_contact_trigger_holdoff_remaining_us = None;
+                self.trail_contact_armed_config = None;
+                return;
+            }
+        } else {
+            self.trail_contact_armed_config = Some(current_sig);
+        }
+
+        let _ = self.trail_contact_recorder.sample_raw(sample.encode());
+
+        if let Some(rem_us) = self.trail_contact_trigger_holdoff_remaining_us {
+            let next_us = rem_us.saturating_sub(u32::from(sample.dt_us));
+            if next_us == 0 {
+                self.trail_contact_recorder.stop();
+                self.trail_contact_trigger_holdoff_remaining_us = None;
+                self.trail_contact_armed_config = None;
+            } else {
+                self.trail_contact_trigger_holdoff_remaining_us = Some(next_us);
+            }
+        } else if !self.trail_contact_trigger_mask.is_empty()
+            && self
+                .trail_contact_output
+                .flags
+                .intersects(self.trail_contact_trigger_mask)
+        {
+            let holdoff_us = u32::from(self.trail_contact_trigger_holdoff_ms).saturating_mul(1_000);
+            if holdoff_us == 0 {
+                self.trail_contact_recorder.stop();
+                self.trail_contact_trigger_holdoff_remaining_us = None;
+                self.trail_contact_armed_config = None;
+            } else {
+                self.trail_contact_trigger_holdoff_remaining_us = Some(holdoff_us);
+            }
         }
     }
 
@@ -209,14 +340,40 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn trigger_data_recorder(&mut self, engage: bool) {
-        let starting = engage
-            && self
-                .data_recorder
-                .flags()
-                .contains(DataRecorderFlags::AUTOSTART);
-        self.data_recorder.trigger(engage);
-        if starting {
-            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+        match self.data_recorder_profile {
+            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+                let starting = engage
+                    && self
+                        .data_recorder
+                        .flags()
+                        .contains(DataRecorderFlags::AUTOSTART);
+                self.data_recorder.trigger(engage);
+                if starting {
+                    self.data_recorder_capture_decimation =
+                        self.data_recorder.records().decimation();
+                }
+            }
+            DataRecorderProfile::TrailContactInput => {
+                let starting = engage
+                    && self
+                        .trail_contact_recorder
+                        .flags()
+                        .contains(DataRecorderFlags::AUTOSTART);
+                let stopping = !engage
+                    && self
+                        .trail_contact_recorder
+                        .flags()
+                        .contains(DataRecorderFlags::AUTOSTOP);
+                self.trail_contact_recorder.trigger(engage);
+                if starting {
+                    self.trail_contact_trigger_holdoff_remaining_us = None;
+                    self.trail_contact_armed_config =
+                        Some(self.current_contact_recorder_config_signature());
+                } else if stopping {
+                    self.trail_contact_trigger_holdoff_remaining_us = None;
+                    self.trail_contact_armed_config = None;
+                }
+            }
         }
     }
 
@@ -225,12 +382,70 @@ impl FloatOutBoyPackageState {
             && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
             && next_profile != self.data_recorder_profile
         {
-            self.data_recorder.stop();
-            self.data_recorder.records_mut().reset();
+            let prev_is_contact =
+                self.data_recorder_profile == DataRecorderProfile::TrailContactInput;
+            let next_is_contact = next_profile == DataRecorderProfile::TrailContactInput;
+            if prev_is_contact {
+                self.trail_contact_recorder.stop();
+                self.trail_contact_recorder.records_mut().reset();
+            } else {
+                self.data_recorder.stop();
+                self.data_recorder.records_mut().reset();
+            }
+            self.trail_contact_trigger_holdoff_remaining_us = None;
+            self.trail_contact_armed_config = None;
+            if prev_is_contact != next_is_contact {
+                if next_is_contact {
+                    let storage = self
+                        .data_recorder
+                        .take_storage()
+                        .filter(|buf| buf.len() >= TRAIL_CONTACT_SAMPLE_BYTES);
+                    let _ = self.trail_contact_recorder.swap_storage(storage);
+                    self.configure_contact_recorder_fixed_500hz();
+                } else {
+                    let storage = self
+                        .trail_contact_recorder
+                        .take_storage()
+                        .filter(|buf| buf.len() >= SAMPLE_SIZE);
+                    let _ = self.data_recorder.swap_storage(storage);
+                    self.data_recorder.records_mut().configure_sample_rate(
+                        SampleRate::from_hertz(f32::from(self.data_recorder_sample_rate_hz)),
+                        Some(TARGET_RECORDING_SECONDS),
+                    );
+                }
+            }
             self.data_recorder_profile = next_profile;
-            self.data_recorder_capture_decimation = self.data_recorder.records().decimation();
+            self.data_recorder_capture_decimation = if next_is_contact {
+                self.trail_contact_recorder.records().decimation()
+            } else {
+                self.data_recorder.records().decimation()
+            };
         }
         DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile)
+    }
+
+    fn handle_contact_trigger_subcommand(&mut self, rest: &[u8]) -> DataRecorderReplySnapshot {
+        if let [mask_0, mask_1, holdoff_0, holdoff_1] = rest {
+            let mask_bits = u16::from_le_bytes([*mask_0, *mask_1]);
+            let holdoff_ms = u16::from_le_bytes([*holdoff_0, *holdoff_1]);
+            self.trail_contact_trigger_mask = ContactFlags::from_bits(mask_bits);
+            self.trail_contact_trigger_holdoff_ms = holdoff_ms;
+            self.trail_contact_trigger_holdoff_remaining_us = None;
+        }
+        self.contact_recorder_status_snapshot()
+    }
+
+    fn contact_recorder_status_snapshot(&self) -> DataRecorderReplySnapshot {
+        let duration = self
+            .trail_contact_recorder
+            .records()
+            .recording_duration_centiseconds();
+        DataRecorderReplySnapshot::Status {
+            capability: u8::from(self.trail_contact_recorder.has_capability()),
+            flags: self.trail_contact_recorder.flags().bits(),
+            decimation: self.trail_contact_recorder.records().decimation().get(),
+            duration,
+        }
     }
 
     pub(in crate::package) fn prepare_data_recorder_reply(
@@ -238,13 +453,19 @@ impl FloatOutBoyPackageState {
         payload: &[u8],
         data_buffer: &mut [u8],
     ) -> DataRecorderReplySnapshot {
-        if !self.data_recorder.has_capability() {
+        if !self.data_recorder_has_capability() {
             return DataRecorderReplySnapshot::None;
         }
-        if let [1, subcommand, rest @ ..] = payload
-            && *subcommand == DATA_RECORDER_PROFILE_SUBCOMMAND
-        {
-            return self.handle_profile_subcommand(rest);
+        if let [1, subcommand, rest @ ..] = payload {
+            if *subcommand == DATA_RECORDER_PROFILE_SUBCOMMAND {
+                return self.handle_profile_subcommand(rest);
+            }
+            if *subcommand == TRAIL_CONTACT_TRIGGER_SUBCOMMAND {
+                return self.handle_contact_trigger_subcommand(rest);
+            }
+        }
+        if self.data_recorder_profile == DataRecorderProfile::TrailContactInput {
+            return self.prepare_trail_contact_recorder_reply(payload, data_buffer);
         }
         let was_recording = self
             .data_recorder
@@ -291,6 +512,7 @@ impl FloatOutBoyPackageState {
                             decimation: self.data_recorder_capture_decimation,
                         })
                     }
+                    DataRecorderProfile::TrailContactInput => DataRecorderReplySnapshot::None,
                 }
             }
             vescpkg_rs::DataRecorderReply::Data(offset) => {
@@ -312,6 +534,78 @@ impl FloatOutBoyPackageState {
                     index = index.saturating_add(1);
                 }
                 if self.data_recorder.records().is_empty() {
+                    DataRecorderReplySnapshot::None
+                } else {
+                    DataRecorderReplySnapshot::Data { offset, sample_len }
+                }
+            }
+        }
+    }
+
+    fn prepare_trail_contact_recorder_reply(
+        &mut self,
+        payload: &[u8],
+        data_buffer: &mut [u8],
+    ) -> DataRecorderReplySnapshot {
+        let reply = self.trail_contact_recorder.handle_request(payload);
+        if let [1, 1, value, ..] = payload {
+            self.trail_contact_trigger_holdoff_remaining_us = None;
+            if *value > 0 {
+                self.trail_contact_armed_config =
+                    Some(self.current_contact_recorder_config_signature());
+                self.configure_contact_recorder_fixed_500hz();
+            } else {
+                self.trail_contact_armed_config = None;
+            }
+        } else if let [1, 4, ..] = payload {
+            self.trail_contact_recorder
+                .records_mut()
+                .set_decimation(core::num::NonZeroU8::MIN);
+        } else if let [2, 1, ..] = payload {
+            self.trail_contact_trigger_holdoff_remaining_us = None;
+            self.trail_contact_armed_config = None;
+        }
+        match reply {
+            vescpkg_rs::DataRecorderReply::None => DataRecorderReplySnapshot::None,
+            vescpkg_rs::DataRecorderReply::Status => self.contact_recorder_status_snapshot(),
+            vescpkg_rs::DataRecorderReply::Header => {
+                let count =
+                    u32::try_from(self.trail_contact_recorder.records().len()).unwrap_or(u32::MAX);
+                let info = self.trail_session_info();
+                DataRecorderReplySnapshot::TrailContactHeader(TrailContactHeaderV1 {
+                    sample_count: count,
+                    schema_version: u8::try_from(CONTACT_TELEMETRY_SCHEMA_VERSION).unwrap_or(1),
+                    sample_size: u8::try_from(TRAIL_CONTACT_SAMPLE_BYTES).unwrap_or(54),
+                    sample_rate_hz: CONTACT_SAMPLE_RATE_HZ.get(),
+                    decimation: self.trail_contact_recorder.records().decimation().get(),
+                    config_crc32: info.config_crc32,
+                    wheel_radius_m: info.wheel_radius_m,
+                    rho_body_m: self.trail_rho_body.as_array(),
+                    trail_mode: self.trail_active_config.mode,
+                })
+            }
+            vescpkg_rs::DataRecorderReply::Data(offset) => {
+                if self
+                    .trail_contact_recorder
+                    .flags()
+                    .contains(DataRecorderFlags::RECORDING)
+                {
+                    return DataRecorderReplySnapshot::None;
+                }
+                let mut sample_len = 0_usize;
+                let mut index = usize::try_from(offset).unwrap_or(usize::MAX);
+                for target in data_buffer.as_chunks_mut::<TRAIL_CONTACT_SAMPLE_BYTES>().0 {
+                    if !self
+                        .trail_contact_recorder
+                        .records()
+                        .read_into(index, target)
+                    {
+                        break;
+                    }
+                    sample_len = sample_len.saturating_add(TRAIL_CONTACT_SAMPLE_BYTES);
+                    index = index.saturating_add(1);
+                }
+                if sample_len == 0 {
                     DataRecorderReplySnapshot::None
                 } else {
                     DataRecorderReplySnapshot::Data { offset, sample_len }

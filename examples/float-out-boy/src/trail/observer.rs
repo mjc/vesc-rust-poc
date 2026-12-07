@@ -48,6 +48,9 @@ pub struct ObserverOutput {
     pub gyro_axle: AngularVelocity,
     /// Filtered measured longitudinal acceleration.
     pub a_meas_board: Acceleration,
+    /// Raw pre-filter flat-ground predicted acceleration (`k_a * i_q - f_aero/m - a_rr * held_dir`),
+    /// or [`Acceleration::ZERO`] when unprimed, ineligible, or `propulsion_gain` is `None`.
+    pub a_free_raw: Acceleration,
     /// Filtered flat-ground predicted free-rolling acceleration.
     pub a_free_board: Acceleration,
     /// Estimated longitudinal load acceleration `a_free - a_meas` (`+` = uphill when moving forward).
@@ -282,6 +285,11 @@ fn advance_primed_filter(
         r_raw_vesc: input.v_vesc,
         gyro_axle: input.gyro_axle,
         a_meas_board: Acceleration::from_meters_per_second_squared(*a_meas_filt_m_s2),
+        a_free_raw: if effective_gain.is_some() {
+            Acceleration::from_meters_per_second_squared(a_free_raw)
+        } else {
+            Acceleration::ZERO
+        },
         a_free_board: Acceleration::from_meters_per_second_squared(*a_free_filt_m_s2),
         a_load: Acceleration::from_meters_per_second_squared(a_load),
         r_slow: Acceleration::from_meters_per_second_squared(*r_slow_m_s2),
