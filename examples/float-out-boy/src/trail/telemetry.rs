@@ -462,6 +462,10 @@ impl TrailTelemetryAccumulator {
             IntervalExtrema::Active(metrics) => metrics,
         };
         let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((0.0, 0.0));
+        let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
+        let latest_online_id = self.latest.experiments_valid_mask.bits() & ONLINE_ID_VALID_BITS;
+        let experiments_valid_mask =
+            TrailExperimentsMask::from_bits(non_online_id | latest_online_id);
         let out = TrailTelemetryV1 {
             device_time_us,
             imu_seq,
@@ -475,7 +479,7 @@ impl TrailTelemetryAccumulator {
             i_q_meas_min_a: metrics.i_q_meas_min_a,
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
-            experiments_valid_mask: metrics.latched_experiments_mask,
+            experiments_valid_mask,
             accel_norm_min_g,
             f_z_world_max_mps2,
             ..self.latest
@@ -655,8 +659,8 @@ mod tests {
         assert_eq!(empty_next.latched_limit_mask, TrailLimitMask::EMPTY);
         assert_eq!(empty_next.latched_gate_mask, TrailGateMask::EMPTY);
         assert_eq!(
-            empty_next.experiments_valid_mask,
-            TrailExperimentsMask::EMPTY
+            empty_next.experiments_valid_mask.bits(),
+            ONLINE_ID_VALID_BITS
         );
         assert_f32_eq!(empty_next.a_load_max_m_s2, 0.0);
         assert_f32_eq!(empty_next.accel_norm_min_g, 0.0);
@@ -787,6 +791,23 @@ mod tests {
                 ..TrailExperimentsSnapshot::default()
             },
         });
+        // Second read on an empty interval preserves latest online-ID validity paired with cached k_a.
+        let first_valid = acc.take_snapshot(25_000, 3, 2, 0);
+        assert!(
+            first_valid
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_RLS_VALID)
+        );
+        assert_f32_eq!(first_valid.rls_k_a_est, 0.059);
+        let second_empty = acc.take_snapshot(26_000, 3, 2, 0);
+        assert_eq!(second_empty.interval_sample_count, 0);
+        assert!(
+            second_empty
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_RLS_VALID)
+        );
+        assert_f32_eq!(second_empty.rls_k_a_est, 0.059);
+
         acc.clear_online_id_validity();
         let cleared = acc.take_snapshot(30_000, 3, 2, 0);
         assert!(!cleared.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));

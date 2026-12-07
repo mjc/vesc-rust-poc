@@ -2282,6 +2282,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(defaultTuneSettings.hasOwnProperty(k))"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property var defaultTuneSettings:("));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
         assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg,isTune)"));
         assert!(FLOAT_OUT_BOY_QML.contains("brkbooster_current"));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));

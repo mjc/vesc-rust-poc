@@ -227,6 +227,7 @@ impl TrailShadowAhrs {
             rate.yaw().as_radians_per_second(),
         ]);
         if !accel_ok || !gyro_ok {
+            self.reset();
             return ShadowAhrsOutput::default();
         }
         let (unaided, aided, aid_status) = match &mut self.state {
@@ -309,16 +310,21 @@ fn step_aided_filter(
         return true;
     }
 
-    let next_hold = match *aid_status {
-        ShadowAhrsAidStatus::Aided if dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S => Some(dt_s),
-        ShadowAhrsAidStatus::GyroHold { elapsed_s }
-            if elapsed_s + dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S =>
-        {
-            Some(elapsed_s + dt_s)
+    let aiding_enabled = input.strength.is_finite() && input.strength > 0.0;
+    let next_hold = if aiding_enabled {
+        match *aid_status {
+            ShadowAhrsAidStatus::Aided if dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S => Some(dt_s),
+            ShadowAhrsAidStatus::GyroHold { elapsed_s }
+                if elapsed_s + dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S =>
+            {
+                Some(elapsed_s + dt_s)
+            }
+            ShadowAhrsAidStatus::Aided
+            | ShadowAhrsAidStatus::GyroHold { .. }
+            | ShadowAhrsAidStatus::Unaided => None,
         }
-        ShadowAhrsAidStatus::Aided
-        | ShadowAhrsAidStatus::GyroHold { .. }
-        | ShadowAhrsAidStatus::Unaided => None,
+    } else {
+        None
     };
     if let Some(elapsed_s) = next_hold {
         aided.configure(MahonyPitchGain::new(0.0), MahonyRollGain::new(0.0));
@@ -838,5 +844,69 @@ mod tests {
             });
         }
         assert_eq!(slip_shadow.aided_orientation(), None);
+    }
+
+    #[test]
+    fn shadow_ahrs_clears_hold_on_zero_strength_and_resets_on_nonfinite_imu() {
+        let level_sample = make_sample([0.0, 0.0, 1.0], [0.0; 3], 0.002);
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+
+        // Explicitly setting strength = 0.0 after an aided tick must drop immediately to Unaided
+        // (no gyro hold), and a non-finite IMU sample must reset shadow state across the gap.
+        let mut zero_strength = TrailShadowAhrs::new();
+        let _ = zero_strength.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: Ratio::from_ratio_const(1.0),
+            sample: level_sample,
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 2.0,
+            a_meas_board_m_s2: 0.0,
+            strength: 1.0,
+        });
+        assert!(zero_strength.aided_orientation().is_some());
+        let _ = zero_strength.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: Ratio::from_ratio_const(1.0),
+            sample: level_sample,
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 2.0,
+            a_meas_board_m_s2: 0.0,
+            strength: 0.0,
+        });
+        assert_eq!(zero_strength.aided_orientation(), None);
+
+        let _ = zero_strength.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: Ratio::from_ratio_const(1.0),
+            sample: level_sample,
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 2.0,
+            a_meas_board_m_s2: 0.0,
+            strength: 1.0,
+        });
+        assert!(zero_strength.aided_orientation().is_some());
+        let nan_sample = make_sample([f32::NAN, 0.0, 1.0], [0.0; 3], 0.002);
+        let _ = zero_strength.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: Ratio::from_ratio_const(1.0),
+            sample: nan_sample,
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 2.0,
+            a_meas_board_m_s2: 0.0,
+            strength: 1.0,
+        });
+        assert_eq!(zero_strength.aided_orientation(), None);
     }
 }

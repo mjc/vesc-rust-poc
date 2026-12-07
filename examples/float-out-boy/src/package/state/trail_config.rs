@@ -183,7 +183,8 @@ impl FloatOutBoyPackageState {
             || prev.calibration_id != next.calibration_id;
         if plant_changed {
             self.trail_online_id.reset();
-            self.trail_observer_output.propulsion_gain = None;
+            self.trail_observer.reset();
+            self.trail_observer_output = crate::trail::ObserverOutput::default();
             self.trail_telemetry.clear_online_id_validity();
         }
         if self.all_data_payloads.ride_state().run_state()

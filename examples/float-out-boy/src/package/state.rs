@@ -790,7 +790,8 @@ impl FloatOutBoyPackageState {
         let next_plant = self.trail_plant_params(&self.trail_config);
         if prev_plant != next_plant {
             self.trail_online_id.reset();
-            self.trail_observer_output.propulsion_gain = None;
+            self.trail_observer.reset();
+            self.trail_observer_output = crate::trail::ObserverOutput::default();
             self.trail_online_id_output = self.trail_online_id.persisted_output(&self.trail_config);
             self.trail_telemetry.clear_online_id_validity();
         }

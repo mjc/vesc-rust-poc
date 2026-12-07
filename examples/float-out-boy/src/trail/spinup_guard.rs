@@ -29,6 +29,8 @@ const SLIP_TC_MIN_HOLD_S: f32 = 0.06;
 const SLIP_TC_CLEAR_RATIO: f32 = 0.60;
 const SLIP_TC_CLEAR_DWELL_S: f32 = 0.06;
 const SLIP_TC_PITCH_FLOOR_MIN_A: f32 = 15.0;
+const SLIP_TC_TRAVEL_DIR_SPEED_M_S: f32 = 0.15;
+const SLIP_TC_TRAVEL_DIR_HOLD_S: f32 = 0.50;
 
 /// Validated non-negative finite forward-drive motor current ceiling in amperes.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -192,6 +194,54 @@ enum SlipTcPhase {
     },
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum LastTravelDirection {
+    #[default]
+    Unknown,
+    Forward {
+        hold_s: f32,
+    },
+    Reverse {
+        hold_s: f32,
+    },
+}
+
+impl LastTravelDirection {
+    fn update(&mut self, observer_valid: bool, v_board_m_s: f32, dt_s: f32) {
+        if !observer_valid || !v_board_m_s.is_finite() {
+            *self = Self::Unknown;
+            return;
+        }
+        if v_board_m_s >= SLIP_TC_TRAVEL_DIR_SPEED_M_S {
+            *self = Self::Forward {
+                hold_s: SLIP_TC_TRAVEL_DIR_HOLD_S,
+            };
+        } else if v_board_m_s <= -SLIP_TC_TRAVEL_DIR_SPEED_M_S {
+            *self = Self::Reverse {
+                hold_s: SLIP_TC_TRAVEL_DIR_HOLD_S,
+            };
+        } else if dt_s > 0.0 {
+            *self = match *self {
+                Self::Forward { hold_s } if hold_s > dt_s => Self::Forward {
+                    hold_s: hold_s - dt_s,
+                },
+                Self::Reverse { hold_s } if hold_s > dt_s => Self::Reverse {
+                    hold_s: hold_s - dt_s,
+                },
+                Self::Unknown | Self::Forward { .. } | Self::Reverse { .. } => Self::Unknown,
+            };
+        }
+    }
+
+    const fn sign(self) -> f32 {
+        match self {
+            Self::Unknown => 0.0,
+            Self::Forward { .. } => 1.0,
+            Self::Reverse { .. } => -1.0,
+        }
+    }
+}
+
 /// Stateful anti-chatter unloaded spin-up, confirmed-airborne, and `slip_imu` traction guard.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailUnloadedDriveGuard {
@@ -201,6 +251,7 @@ pub struct TrailUnloadedDriveGuard {
     slip_tc_phase: SlipTcPhase,
     slip_tc_impact_blank_s: f32,
     slip_tc_ramp: ReleaseRamp,
+    last_travel_dir: LastTravelDirection,
 }
 
 impl TrailUnloadedDriveGuard {
@@ -214,6 +265,7 @@ impl TrailUnloadedDriveGuard {
             slip_tc_phase: SlipTcPhase::Idle,
             slip_tc_impact_blank_s: 0.0,
             slip_tc_ramp: ReleaseRamp { current_cap: None },
+            last_travel_dir: LastTravelDirection::Unknown,
         }
     }
 
@@ -275,6 +327,7 @@ impl TrailUnloadedDriveGuard {
             self.slip_tc_phase = SlipTcPhase::Idle;
             self.slip_tc_impact_blank_s = 0.0;
             self.slip_tc_ramp.reset();
+            self.last_travel_dir = LastTravelDirection::Unknown;
             None
         };
 
@@ -423,6 +476,13 @@ impl TrailUnloadedDriveGuard {
         }
         let impact_blanked = self.slip_tc_impact_blank_s > 0.0;
 
+        self.last_travel_dir
+            .update(input.observer_valid, input.v_board_m_s, step_dt);
+        let reliable_dir = if input.held_dir.is_finite() && input.held_dir.abs() >= 0.5 {
+            input.held_dir
+        } else {
+            self.last_travel_dir.sign()
+        };
         let threshold = config.slip_tc_threshold_m_s2.clamp(0.3, 4.0);
         let clear_thresh = threshold * SLIP_TC_CLEAR_RATIO;
         let unloaded_freefall = input.landing_phase == LandingPhase::InAir
@@ -431,7 +491,7 @@ impl TrailUnloadedDriveGuard {
             });
         let drive_spin = if input.observer_valid && !unloaded_freefall {
             input.slip_imu.and_then(|slip| {
-                slip.drive_wheelspin_mps2(input.v_board_m_s, input.held_dir, input.i_q_meas_a)
+                slip.drive_wheelspin_mps2(input.v_board_m_s, reliable_dir, input.i_q_meas_a)
             })
         } else {
             None
@@ -1125,6 +1185,53 @@ mod tests {
                 },
             );
             assert!(!out.slip_tc_active);
+        }
+    }
+
+    #[test]
+    fn slip_tc_rejects_moving_to_locked_wheel_braking_skid_through_observer() {
+        let cfg = TrailConfigV1 {
+            slip_tc_enable: true,
+            slip_tc_threshold_m_s2: 0.9,
+            slip_tc_derate_max: 0.5,
+            ..TrailConfigV1::DEFAULT
+        };
+        let mut obs = crate::trail::LongitudinalLoadObserver::new();
+        let mut locked_guard = TrailUnloadedDriveGuard::new();
+        for step in 0..80 {
+            let v = if step < 25 { 2.5 } else { 0.0 };
+            let i_q = if step < 25 { 8.0 } else { -18.0 };
+            let obs_out = obs.step(
+                &cfg,
+                crate::trail::ObserverInput {
+                    dt_s: 0.002,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: v,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: i_q,
+                    motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
+                },
+            );
+            if step >= 25 {
+                assert!(obs_out.held_dir.abs() < 1e-4);
+            }
+            let out = locked_guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    observer_valid: obs_out.valid,
+                    slip_imu: LongitudinalSlip::try_new(if step < 25 { 0.0 } else { 2.5 }),
+                    v_board_m_s: obs_out.v_board_m_s,
+                    held_dir: obs_out.held_dir,
+                    i_q_meas_a: i_q,
+                    ..base_input()
+                },
+            );
+            assert!(
+                !out.slip_tc_active,
+                "moving-to-locked braking skid at step={step} must not arm slip TC"
+            );
         }
     }
 
