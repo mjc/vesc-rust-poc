@@ -100,7 +100,7 @@ impl MotorControl {
             self.stop_tone();
             return;
         }
-        let half_period = rate / (2.0 * hz);
+        let half_period = sample_rate / (frequency * 2.0);
         if !half_period.is_finite() {
             self.stop_tone();
             return;

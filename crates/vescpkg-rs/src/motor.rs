@@ -116,7 +116,7 @@ impl<T: Copy> DirectionalCurrentLimits<T> {
 pub fn current_limit_saturation(current: Current, limit: Current) -> Ratio {
     let limit = limit.abs();
     if limit.is_positive() {
-        Ratio::clamped(current.abs().as_amps() / limit.as_amps())
+        Ratio::clamped(current.abs() / limit)
     } else {
         Ratio::ZERO
     }

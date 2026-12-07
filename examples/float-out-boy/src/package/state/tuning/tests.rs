@@ -1,4 +1,5 @@
 use super::{tune_angle_from, tune_booster_current, tune_brake_gain, tune_torque_tilt_strength};
+use crate::config::TorqueTiltStrength;
 use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte};
 
 #[test]
@@ -27,7 +28,7 @@ fn tune_nibble_keeps_exact_endpoints_without_primitive_conversions() {
     );
     assert_eq!(
         tune_torque_tilt_strength(WireByte::new(9)),
-        PidScale::new((9.0 / 10.0) * 0.3),
+        TorqueTiltStrength::new((9.0 / 10.0) * 0.3),
     );
     assert_eq!(
         tune_brake_gain(WireByte::new(6)),

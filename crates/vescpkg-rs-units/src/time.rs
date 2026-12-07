@@ -170,6 +170,54 @@ impl SampleRate {
     }
 }
 
+impl core::ops::Mul<VescSeconds> for Frequency {
+    type Output = f32;
+
+    fn mul(self, rhs: VescSeconds) -> Self::Output {
+        self.as_hertz() * rhs.as_seconds()
+    }
+}
+
+impl core::ops::Mul<Frequency> for VescSeconds {
+    type Output = f32;
+
+    fn mul(self, rhs: Frequency) -> Self::Output {
+        self.as_seconds() * rhs.as_hertz()
+    }
+}
+
+impl core::ops::Mul<VescSeconds> for SampleRate {
+    type Output = f32;
+
+    fn mul(self, rhs: VescSeconds) -> Self::Output {
+        self.as_hertz() * rhs.as_seconds()
+    }
+}
+
+impl core::ops::Mul<SampleRate> for VescSeconds {
+    type Output = f32;
+
+    fn mul(self, rhs: SampleRate) -> Self::Output {
+        self.as_seconds() * rhs.as_hertz()
+    }
+}
+
+impl core::ops::Div<SampleRate> for Frequency {
+    type Output = f32;
+
+    fn div(self, rhs: SampleRate) -> Self::Output {
+        self.as_hertz() / rhs.as_hertz()
+    }
+}
+
+impl core::ops::Div<Frequency> for SampleRate {
+    type Output = f32;
+
+    fn div(self, rhs: Frequency) -> Self::Output {
+        self.as_hertz() / rhs.as_hertz()
+    }
+}
+
 // A firmware tick counter has 32 integer bits, while `f32` stores 24 significant
 // bits. Converting a large counter therefore rounds away some low-order ticks.
 // That is intentional here: VESC exposes this boundary as floating-point

@@ -68,7 +68,9 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         #[cfg(not(test))]
         return FirmwareImuMigration;
     };
-    if gain.value() <= 1.0 {
+    if vescpkg_rs::ImuMahonyProportionalGain::try_new(1.0)
+        .is_some_and(|threshold| gain <= threshold)
+    {
         #[cfg(test)]
         return FirmwareImuMigration::NotRequired;
         #[cfg(not(test))]

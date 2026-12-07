@@ -244,10 +244,9 @@ fn sample_stable_rate(
         return StableRateOutcome::Settling;
     }
 
-    let current_filter = filter_frequency.as_hertz();
-    let changed = !current_filter.is_finite()
-        || current_filter <= 0.0
-        || (1.0 - frequency / current_filter).abs() > policy.minimum_relative_change.as_ratio();
+    let changed = !filter_frequency.is_finite()
+        || !filter_frequency.is_positive()
+        || (1.0 - observed / *filter_frequency).abs() > policy.minimum_relative_change.as_ratio();
     if changed {
         *filter_frequency = observed;
         StableRateOutcome::Changed(*filter_frequency)

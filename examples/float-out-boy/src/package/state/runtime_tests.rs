@@ -1190,7 +1190,7 @@ fn running_nose_angling_changes_the_production_setpoint_like_float_out_boy() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_RATE_FIELD,
-            PidScale::new(1.0)
+            crate::config::TiltbackVariableRate::new(1.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
@@ -1237,7 +1237,7 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            PidScale::new(0.1)
+            crate::config::TorqueTiltStrength::new(0.1)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
@@ -1249,11 +1249,11 @@ fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
-            PidScale::new(1.0)
+            crate::config::AtrStrength::new(1.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD,
-            PidScale::new(1.0)
+            crate::config::AtrStrength::new(1.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
@@ -1726,7 +1726,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            PidScale::new(0.5)
+            crate::config::TorqueTiltStrength::new(0.5)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
@@ -2721,7 +2721,7 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            PidScale::new(0.1)
+            crate::config::TorqueTiltStrength::new(0.1)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,

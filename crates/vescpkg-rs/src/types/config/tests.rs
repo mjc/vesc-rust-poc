@@ -585,6 +585,47 @@ fn gear_ratio_rejects_non_finite_values() {
 }
 
 #[test]
+fn gear_ratio_composes_with_ratio_and_typed_motion_and_torque() {
+    let underdrive = GearRatio::try_from(crate::Ratio::from_ratio_const(0.5)).expect("valid");
+    assert_eq!(
+        underdrive.as_ratio(),
+        Some(crate::Ratio::from_ratio_const(0.5))
+    );
+    assert!(GearRatio::try_from(crate::Ratio::ZERO).is_err());
+
+    let reduction = GearRatio::try_new(2.5).expect("valid");
+    assert_eq!(reduction.as_ratio(), None);
+    assert_eq!(GearRatio::UNITY.as_ratio(), Some(crate::Ratio::FULL));
+    assert_f32_eq!(
+        (crate::Rpm::from_revolutions_per_minute(1_000.0) * reduction).as_revolutions_per_minute(),
+        2_500.0
+    );
+    assert_f32_eq!(
+        (crate::Rpm::from_revolutions_per_minute(2_500.0) / reduction).as_revolutions_per_minute(),
+        1_000.0
+    );
+    assert_f32_eq!(
+        (crate::Speed::from_meters_per_second(10.0) / reduction).as_meters_per_second(),
+        4.0
+    );
+    assert_f32_eq!(
+        (crate::Distance::from_meters(10.0) / reduction).as_meters(),
+        4.0
+    );
+    assert_f32_eq!(
+        (crate::MotorTorque::from_newton_meters(4.0) * reduction).as_newton_meters(),
+        10.0
+    );
+    assert_eq!(
+        crate::MotorTorqueConstant::UNITY
+            .with_gear_ratio(reduction)
+            .expect("valid")
+            .as_newton_meters_per_amp(),
+        2.5
+    );
+}
+
+#[test]
 fn battery_cell_count_and_pole_count_reject_zero_and_scale_voltage() {
     assert_eq!(
         BatteryCellCount::try_new(0)

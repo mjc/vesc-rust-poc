@@ -1100,7 +1100,7 @@ struct FloatOutBoyLedOverlay {
 
 impl FloatOutBoyLedOverlay {
     fn brightness(self, dim: f32) -> Ratio {
-        Ratio::clamped(self.brightness.as_ratio() * dim)
+        self.brightness.scaled_by(dim)
     }
 }
 

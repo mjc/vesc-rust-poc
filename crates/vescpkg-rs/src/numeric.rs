@@ -75,7 +75,7 @@ impl BiquadLowPass {
     pub fn configure(&mut self, frequency: Frequency, sample_rate: SampleRate, quality: f32) {
         let cutoff = frequency.as_hertz();
         let rate = sample_rate.as_hertz();
-        let ratio = cutoff / rate;
+        let ratio = frequency / sample_rate;
         let valid = cutoff.is_finite()
             && cutoff > 0.0
             && rate.is_finite()
@@ -185,7 +185,7 @@ impl MotorKinematicsConfig {
         sample_rate: SampleRate,
     ) {
         let smoothing = Ratio::clamped(ema_alpha(self.absolute_speed_cutoff, sample_rate));
-        let normalized_cutoff = self.acceleration_cutoff.as_hertz() / sample_rate.as_hertz();
+        let normalized_cutoff = self.acceleration_cutoff / sample_rate;
         let window = if normalized_cutoff.is_finite() && normalized_cutoff > 0.0 {
             usize::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
                 crate::sqrt(0.196_202 + normalized_cutoff * normalized_cutoff) / normalized_cutoff,
@@ -231,17 +231,13 @@ impl<const N: usize> MotorKinematics<N> {
 
     /// Record one electrical motor-speed sample using measured elapsed time.
     pub fn record(&mut self, motor_erpm: Rpm, elapsed: VescSeconds) {
-        let previous_abs_erpm = self.smoothed_abs_erpm.as_revolutions_per_minute();
-        let current_abs_erpm = motor_erpm.abs().as_revolutions_per_minute();
-        self.smoothed_abs_erpm = Rpm::from_revolutions_per_minute(
-            previous_abs_erpm
-                + self.absolute_speed_smoothing.as_ratio() * (current_abs_erpm - previous_abs_erpm),
-        );
+        self.smoothed_abs_erpm = self
+            .smoothed_abs_erpm
+            .lerp(motor_erpm.abs(), self.absolute_speed_smoothing.as_ratio());
 
         let delta = motor_erpm - self.last_erpm;
         self.last_erpm = motor_erpm;
-        let seconds = elapsed.as_seconds();
-        if !seconds.is_finite() || seconds <= 0.0 {
+        if !elapsed.is_finite() || !elapsed.is_positive() {
             return;
         }
         let current = delta / elapsed;
@@ -311,23 +307,12 @@ impl WrappedAngleMotion {
         } else if delta > Angle::from_degrees(180.0) {
             delta -= Angle::from_degrees(360.0);
         }
-        let seconds = elapsed.as_seconds();
-        if !seconds.is_finite() || seconds <= 0.0 {
+        if !elapsed.is_finite() || !elapsed.is_positive() {
             return;
         }
-        let limit = rate_limit.abs().as_degrees_per_second();
-        let raw_rate = delta.as_degrees() / seconds;
-        let limited = if raw_rate < -limit {
-            -limit
-        } else if raw_rate > limit {
-            limit
-        } else {
-            raw_rate
-        };
-        self.rate = AngularVelocity::from_degrees_per_second(
-            self.rate.as_degrees_per_second() * smoothing.complement().as_ratio()
-                + limited * smoothing.as_ratio(),
-        );
+        let limit = rate_limit.abs();
+        let limited = (delta / elapsed).clamp(-limit, limit);
+        self.rate = self.rate * smoothing.complement() + limited * smoothing;
         if self.rate.is_negative() != self.aggregate.is_negative() {
             self.aggregate = Angle::ZERO;
         }

@@ -29,8 +29,13 @@ use vescpkg_rs::{
 
 mod flywheel;
 mod handtest_safety;
+mod ride_policy;
 
 pub(crate) use flywheel::FloatOutBoyFlywheelConfig;
+pub(crate) use ride_policy::{
+    AtrAmpsRatio, AtrSpeedBoost, AtrStrength, AtrTransitionBoost, BrakeTiltLingering,
+    BrakeTiltStrength, TiltbackVariableRate, TorqueTiltStrength, TurnTiltStrength,
+};
 
 // Pinned Refloat cutoff generated custom-config XML blob. The checked source is
 // `conf/settings.xml`; upstream generates the equivalent data from that file via
@@ -116,7 +121,7 @@ impl FloatOutBoyConfigImage {
         PERSISTENT_FATAL_ERROR_FIELD: CustomConfigFlagField => persistent_fatal_error -> bool, offset: 86;
         TILTBACK_CONSTANT_ANGLE_FIELD: CustomConfigScaledField<Angle> => tiltback_constant -> Angle, offset: 87, scale: 1000.0;
         TILTBACK_CONSTANT_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_constant_erpm -> ElectricalSpeed, offset: 89;
-        TILTBACK_VARIABLE_RATE_FIELD: CustomConfigScaledField<PidScale> => tiltback_variable -> PidScale, offset: 91, scale: 1000.0;
+        TILTBACK_VARIABLE_RATE_FIELD: CustomConfigScaledField<TiltbackVariableRate> => tiltback_variable -> TiltbackVariableRate, offset: 91, scale: 1000.0;
         TILTBACK_VARIABLE_MAX_FIELD: CustomConfigScaledField<Angle> => tiltback_variable_max -> Angle, offset: 93, scale: 100.0;
         TILTBACK_VARIABLE_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_variable_erpm -> ElectricalSpeed, offset: 95;
         NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 97, scale: 100.0;
@@ -181,23 +186,23 @@ impl FloatOutBoyConfigImage {
     fn has_valid_semantics(&self) -> bool {
         let balance = self.balance();
         let haptic = self.haptic();
-        (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
-            && (0.0..=30.0).contains(&self.high_voltage_pushback_speed().as_degrees_per_second())
-            && (0.0..=30.0).contains(&self.low_voltage_pushback_speed().as_degrees_per_second())
+        (VescSeconds::from_seconds(0.01)..=VescSeconds::from_seconds(4.0))
+            .contains(&balance.atr_filter_time_constant())
+            && (AngularVelocity::ZERO..=AngularVelocity::from_degrees_per_second(30.0))
+                .contains(&self.high_voltage_pushback_speed())
+            && (AngularVelocity::ZERO..=AngularVelocity::from_degrees_per_second(30.0))
+                .contains(&self.low_voltage_pushback_speed())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(&self.0)
-                .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
+                .is_some_and(|deadband| deadband >= Ratio::ZERO && deadband < Ratio::FULL)
             && self.input_tilt_remote_type() <= 2
             && u8::from(self.motor_control().parking_brake_mode()) <= 2
             && validate_led_config(self.as_bytes()).is_some()
-            && balance
-                .turn_tilt_erpm_boost_end()
-                .as_revolutions_per_minute()
-                > 0.0
-            && balance.turn_tilt_yaw_aggregate().as_degrees() > 0.0
-            && haptic.duty_frequency().as_hertz() > 0.0
-            && haptic.error_frequency().as_hertz() > 0.0
-            && haptic.vibrate_frequency().as_hertz() > 0.0
+            && balance.turn_tilt_erpm_boost_end().is_positive()
+            && balance.turn_tilt_yaw_aggregate().is_positive()
+            && haptic.duty_frequency().is_positive()
+            && haptic.error_frequency().is_positive()
+            && haptic.vibrate_frequency().is_positive()
     }
 
     pub(crate) const fn as_bytes(&self) -> &[u8; FLOAT_OUT_BOY_CONFIG_LEN] {
@@ -624,25 +629,25 @@ vescpkg_rs::generated_custom_config_view! {
         TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD: CustomConfigScaledField<AngularVelocity> => torque_tilt_filter_off_speed_limit -> AngularVelocity, offset: 36, scale: 100.0;
         TURN_TILT_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => turn_tilt_filter_time_constant -> VescSeconds, offset: 38, scale: 1000.0;
         REMOTE_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => remote_filter_time_constant -> VescSeconds, offset: 40, scale: 1000.0;
-        TORQUE_TILT_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => torque_tilt_strength -> PidScale, offset: 139, scale: 1000.0;
-        TORQUE_TILT_REGEN_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => torque_tilt_regen_strength -> PidScale, offset: 141, scale: 1000.0;
-        TURN_TILT_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => turn_tilt_strength -> PidScale, offset: 143, scale: 100.0;
+        TORQUE_TILT_STRENGTH_FIELD: CustomConfigScaledField<TorqueTiltStrength> => torque_tilt_strength -> TorqueTiltStrength, offset: 139, scale: 1000.0;
+        TORQUE_TILT_REGEN_STRENGTH_FIELD: CustomConfigScaledField<TorqueTiltStrength> => torque_tilt_regen_strength -> TorqueTiltStrength, offset: 141, scale: 1000.0;
+        TURN_TILT_STRENGTH_FIELD: CustomConfigScaledField<TurnTiltStrength> => turn_tilt_strength -> TurnTiltStrength, offset: 143, scale: 100.0;
         TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => turn_tilt_angle_limit -> Angle, offset: 145, scale: 100.0;
         TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<Angle> => turn_tilt_start_angle -> Angle, offset: 147, scale: 100.0;
         TURN_TILT_START_ERPM_FIELD: CustomConfigElectricalSpeedField => turn_tilt_start_erpm -> ElectricalSpeed, offset: 149;
         TURN_TILT_START_ERPM_BOOST_END_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_end -> Rpm, offset: 153, map: ElectricalSpeed::rpm;
         TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> Angle, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
-        ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<PidScale> => atr_strength_up -> PidScale, offset: 156, scale: 1000.0;
-        ATR_STRENGTH_DOWN_FIELD: CustomConfigScaledField<PidScale> => atr_strength_down -> PidScale, offset: 158, scale: 1000.0;
+        ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<AtrStrength> => atr_strength_up -> AtrStrength, offset: 156, scale: 1000.0;
+        ATR_STRENGTH_DOWN_FIELD: CustomConfigScaledField<AtrStrength> => atr_strength_down -> AtrStrength, offset: 158, scale: 1000.0;
         ATR_THRESHOLD_UP_FIELD: CustomConfigScaledField<Angle> => atr_threshold_up -> Angle, offset: 160, scale: 100.0;
         ATR_THRESHOLD_DOWN_FIELD: CustomConfigScaledField<Angle> => atr_threshold_down -> Angle, offset: 162, scale: 100.0;
-        ATR_SPEED_BOOST_FIELD: CustomConfigScaledField<PidScale> => atr_speed_boost -> PidScale, offset: 164, scale: 10000.0;
+        ATR_SPEED_BOOST_FIELD: CustomConfigScaledField<AtrSpeedBoost> => atr_speed_boost -> AtrSpeedBoost, offset: 164, scale: 10000.0;
         ATR_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => atr_angle_limit -> Angle, offset: 166, scale: 100.0;
-        ATR_TRANSITION_BOOST_FIELD: CustomConfigScaledField<PidScale> => atr_transition_boost -> PidScale, offset: 168, scale: 1000.0;
-        ATR_AMPS_ACCEL_RATIO_FIELD: CustomConfigScaledField<PidScale> => atr_amps_accel_ratio -> PidScale, offset: 172, scale: 100.0;
-        ATR_AMPS_DECEL_RATIO_FIELD: CustomConfigScaledField<PidScale> => atr_amps_decel_ratio -> PidScale, offset: 174, scale: 100.0;
-        BRAKE_TILT_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => brake_tilt_strength -> PidScale, offset: 176, scale: 100.0;
-        BRAKE_TILT_LINGERING_FIELD: CustomConfigScaledField<PidScale> => brake_tilt_lingering -> PidScale, offset: 178, scale: 1000.0;
+        ATR_TRANSITION_BOOST_FIELD: CustomConfigScaledField<AtrTransitionBoost> => atr_transition_boost -> AtrTransitionBoost, offset: 168, scale: 1000.0;
+        ATR_AMPS_ACCEL_RATIO_FIELD: CustomConfigScaledField<AtrAmpsRatio> => atr_amps_accel_ratio -> AtrAmpsRatio, offset: 172, scale: 100.0;
+        ATR_AMPS_DECEL_RATIO_FIELD: CustomConfigScaledField<AtrAmpsRatio> => atr_amps_decel_ratio -> AtrAmpsRatio, offset: 174, scale: 100.0;
+        BRAKE_TILT_STRENGTH_FIELD: CustomConfigScaledField<BrakeTiltStrength> => brake_tilt_strength -> BrakeTiltStrength, offset: 176, scale: 100.0;
+        BRAKE_TILT_LINGERING_FIELD: CustomConfigScaledField<BrakeTiltLingering> => brake_tilt_lingering -> BrakeTiltLingering, offset: 178, scale: 1000.0;
     }
 }
 

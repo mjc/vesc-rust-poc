@@ -104,8 +104,7 @@ pub(super) fn update_haptic_feedback(
                 config.min_strength(),
                 config.max_strength_speed(),
                 config.strength_curvature(),
-            )
-            .as_ratio();
+            );
             let (frequency, voltage) = match kind {
                 HapticFeedbackType::DutySpeed | HapticFeedbackType::DutyContinuous => {
                     (config.duty_frequency(), config.duty_strength())
@@ -118,7 +117,7 @@ pub(super) fn update_haptic_feedback(
             };
             let foc_audio = voltage.is_positive().then(|| HapticAudioCommand::Play {
                 frequency,
-                voltage: Voltage::from_volts(voltage.as_volts() * strength),
+                voltage: voltage * strength,
             });
             let vibrate_strength = config.vibrate_strength();
             if vibrate_strength.is_positive() {

@@ -547,15 +547,11 @@ impl CustomConfigResetField {
     }
 }
 
-mod private {
-    pub trait Sealed {}
-}
-
 /// Semantic value encoded as a scaled signed 16-bit big-endian custom-config field.
 ///
 /// C map: Float Out Boy decodes generated float16 values in big-endian order
 /// at `third_party/float-out-boy/src/conf/buffer.c:182-210`.
-pub trait CustomConfigScaledValue: private::Sealed + Sized {
+pub trait CustomConfigScaledValue: Sized {
     /// Decode a scaled wire value into this semantic type, rejecting invalid values.
     fn decode_scaled(value: f32) -> Option<Self>;
 
@@ -890,8 +886,6 @@ macro_rules! generated_custom_config_image_fields {
 
 macro_rules! impl_scaled_config_value {
     ($($value:ty => ($decode:expr, $encode:expr);)*) => {$(
-        impl private::Sealed for $value {}
-
         impl CustomConfigScaledValue for $value {
             fn decode_scaled(value: f32) -> Option<Self> {
                 ($decode)(value)
@@ -908,8 +902,6 @@ macro_rules! impl_scaled_config_value {
 fn decode_ratio_or_zero(value: f32) -> crate::Ratio {
     crate::Ratio::from_ratio(value).unwrap_or(crate::Ratio::ZERO)
 }
-
-impl private::Sealed for crate::Ratio {}
 
 impl CustomConfigScaledValue for crate::Ratio {
     fn decode_scaled(value: f32) -> Option<Self> {

@@ -219,7 +219,7 @@ impl AxisMahony {
     }
 
     fn integrate_gyro(&mut self, gyro: [AngularVelocity; 3], dt: crate::VescSeconds) {
-        let half_dt = dt.as_seconds() * 0.5;
+        let half_dt = (dt * 0.5).as_seconds();
         let rotation = [
             gyro[0].as_radians_per_second() * half_dt,
             gyro[1].as_radians_per_second() * half_dt,
@@ -256,8 +256,8 @@ impl AxisMahony {
         smoothing: Ratio,
         falloff: f32,
     ) -> f32 {
-        self.accel_magnitude = self.accel_magnitude * smoothing.complement().as_ratio()
-            + magnitude * smoothing.as_ratio();
+        self.accel_magnitude =
+            self.accel_magnitude * smoothing.complement() + magnitude * smoothing;
         (1.0 - falloff * crate::sqrt((self.accel_magnitude.as_g() - 1.0).abs())).max(0.0)
     }
 

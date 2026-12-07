@@ -756,8 +756,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn accept_imu_callback_sample(
         sample_age: vescpkg_rs::VescSeconds,
     ) -> bool {
-        let age = sample_age.as_seconds();
-        age.is_finite() && age >= 0.0 && age < IMU_TIMEOUT.as_seconds()
+        sample_age.is_finite() && !sample_age.is_negative() && sample_age < IMU_TIMEOUT
     }
 
     #[cfg(test)]
@@ -916,8 +915,7 @@ impl FloatOutBoyPackageState {
             || ride_state.setpoint_adjustment().is_pushback()
             || centering
             || ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
-            || self.motor_duty_raw.as_ratio().abs()
-                >= self.serialized_config.duty_pushback_threshold().as_ratio();
+            || self.motor_duty_raw >= self.serialized_config.duty_pushback_threshold();
         let ff_permitted_gate = if crate::trail::trail_control_eligibility(ride_state).is_eligible()
             && !protection_active
         {
@@ -1481,10 +1479,9 @@ impl FloatOutBoyPackageState {
         let payloads = &self.all_data_payloads;
         let ride_state = payloads.ride_state();
         let (motor_saturation, battery_saturation) = self.current_saturations();
-        let duty_solid_threshold = Ratio::clamped(
-            self.runtime_duty_pushback_threshold().as_ratio()
-                + config.haptic().duty_solid_offset().as_ratio(),
-        );
+        let duty_solid_threshold = self
+            .runtime_duty_pushback_threshold()
+            .saturating_add(config.haptic().duty_solid_offset());
         let duty_cycle = payloads.duty_cycle().magnitude();
         let speed = payloads.vehicle_speed().speed();
         update_haptic_feedback(
