@@ -2476,7 +2476,7 @@ mod tests {
             "normalized=migrateTune(normalized);normalized.package={\"name\":packageName,\"version\":packageVersion}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "var imported=tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText)));if(!packageConfig.versionCompatible(imported)){applyConfigDialog.close();return;}"
+            "var imported=tuneManager.convertFromOldFormat(JSON.parse(request.responseText));var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));"
@@ -2600,7 +2600,8 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x100)!==0"));
         assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x200)!==0"));
         assert!(
-            FLOAT_OUT_BOY_QML.contains("state.trailConfigLoaded=false;state.trailConfigRaw=null")
+            FLOAT_OUT_BOY_QML
+                .contains("state.invalidateTrailModeConfirmation();state.trailConfigCrc32=0")
         );
         assert!(
             FLOAT_OUT_BOY_QML
@@ -2619,7 +2620,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("function buildTrailCsv()"));
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<38){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("function mergeTuneWithDefaults(cfg)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(defaultTuneSettings.hasOwnProperty(k))"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(defaultTuneSettings.hasOwnProperty(k)||mainItem.trailSafetyOverrideKeys.includes(k))"));
         assert!(FLOAT_OUT_BOY_QML.contains("readonly property var defaultTuneSettings:("));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
@@ -2628,12 +2629,6 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
         assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "Incompatible with Trail Feel. Switch Trail Mode to Disabled (Safe Mode) to ride this legacy Refloat tune safely."
-        ));
-        assert!(FLOAT_OUT_BOY_QML.contains("Legacy Refloat tune — warn in TrailFeel"));
-        assert!(FLOAT_OUT_BOY_QML.contains("TrailFeel-safe"));
-
         // Verify `defaultTuneSettings` in `ui.qml` contains the exact ride-tune defaults from `settings.xml`.
         let marker = "readonly property var defaultTuneSettings:(";
         let start = FLOAT_OUT_BOY_QML
@@ -2660,6 +2655,177 @@ mod tests {
         assert_eq!(obj.get("tiltback_constant"), Some(&serde_json::json!(0)));
         assert!(!obj.contains_key("tiltback_hv"));
         assert!(!obj.contains_key("fault_adc1"));
+    }
+
+    #[test]
+    fn float_out_boy_qml_has_mass_hint_presets_and_wrapped_copy() {
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Light\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Medium\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Heavy\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=60.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=85.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=110.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("width:parent.width-0.4*mainItem.unit"));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("wrapMode:Text.WordWrap\ntext:\"Optional total rider + board mass hint")
+        );
+    }
+
+    #[test]
+    fn float_out_boy_qml_blocks_incompatible_tunes_outside_confirmed_safe_mode() {
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelSafeModeConfirmed(){var liveAge=Date.now()-state.trailLastTelemetryMs;"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelApplyBlocked(cfg,isTune){if(isTune===undefined){isTune=packageConfig.isTuneConfig(cfg);}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("mainItem.trailSafetyOverrideKeys.includes(keys[i])"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "if(isTune){w.push(\"Safety/fault/voltage/duty limit overrides\");break;}"
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("typeof n===\"number\"&&Number.isFinite(n)?n:NaN;"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var current=packageConfig.getParamValue(name)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function applyConfig(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(tuneManager.trailFeelApplyBlocked(config))"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(trailWarnings.length>0||tuneManager.trailFeelApplyBlocked(config,isTune))"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length>0||applyConfigDialog.invalidConfigValues.length>0?0:Dialog.Apply")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("state.trailModeConfirmed=false;state.trailTelemetryValid=false;state.trailConfigPending=true;"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailModeConfirmed=ackStatus!==4;"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property bool trailModeConfirmed:false"));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(tune,true)"));
+    }
+
+    #[test]
+    fn float_out_boy_qml_rejects_invalid_config_types_and_requires_live_safe_mode_proof() {
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "readonly property var trailSafetyOverrideKeys:[\"tiltback_return_speed\""
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("\"is_dutybeep_enabled\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("mainItem.trailSafetyOverrideKeys.includes(name)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("mainItem.trailSafetyOverrideKeys.includes(k)"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("var tuneSafetyOverrides="));
+        assert!(FLOAT_OUT_BOY_QML.contains("function isParamValueValid(name,value)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("typeof value===\"number\"&&Number.isFinite(value)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("typeof value===\"boolean\""));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("Number.isInteger(value)&&value>=0&&value<enumNames.length")
+        );
+
+        assert!(FLOAT_OUT_BOY_QML.contains("function configValidationErrors(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function applyConfig(config)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(!setParamValue(key,value)){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("return\"[invalid value]\""));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("applyConfigDialog.invalidConfigValues.length>0?0:Dialog.Apply")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "function onPortConnectedChanged(){state.invalidateTrailModeConfirmation();if(VescIf.isPortConnected()){commands.sendGetTrailConfig();commands.sendTrailTelemetry();}}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "function onUnintentionalBleDisconnect(){state.invalidateTrailModeConfirmation();}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryMode=dv.getUint8(24)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryRunning=(trailGateMask&0x2)!==0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var liveAge=Date.now()-state.trailLastTelemetryMs"));
+        assert!(FLOAT_OUT_BOY_QML.contains("liveAge>=0&&liveAge<=1000"));
+        assert!(FLOAT_OUT_BOY_QML.contains("state.pkgState!==state.s_Running&&state.pkgState!==state.s_Disconnected&&state.pkgState!==state.s_Connecting"));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("state.trailTelemetryIntervalValid&&state.trailIntervalSamples>0")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("trailTelemetryIntervalValid=trailIntervalSamples>0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("visible:!tuneManager.trailFeelSafeModeConfirmed()"));
+        assert!(FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length===0&&applyConfigDialog.invalidConfigValues.length===0"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending"
+        ));
+    }
+
+    #[test]
+    fn float_out_boy_qml_validates_legacy_imports_and_archive_tokens_before_conversion() {
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "function configValidationErrors(config){if(!pkgConfig||!config||!config.settings"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "getParamType(keys[i])!==null&&!isParamValueValid(keys[i],config.settings[keys[i]])"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("tune=convertFromOldFormat(tune);if(packageConfig.configValidationErrors(tune).length>0){return tune;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("function show(tune,ratio,acceptAction){tune=tuneManager.convertFromOldFormat(tune);var invalid=packageConfig.configValidationErrors(tune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function applyTorqueConversion(tune,diff){if(packageConfig.configValidationErrors(tune).length>0)return false;"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("var boolToken=token.toLowerCase();if(boolToken===\"0\")")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("else if(boolToken===\"false\"){result[j].settings[name]=false;}")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("/^-?\\d+$/.test(token)&&Number.isSafeInteger(Number(token))")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("var floatPattern=/^-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("floatPattern.test(token)&&Number.isFinite(floatValue)?floatValue:token")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("onInvalidConfigValuesChanged:{Qt.callLater(syncApplyButtonLabel);}")
+        );
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "visible:mainItem.state.trailRlsValid&&mainItem.state.trailLearnedMassKg"
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("Math.round(mainItem.state.trailLearnedMassKg*2)/2"));
+        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||tuneArchiveDialog.visible"));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("state.invalidateTrailModeConfirmation();state.trailConfigCrc32=0")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\""
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "property var invalidConfigValues:config?packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(config)):[]"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(tune)).length>0||tuneManager.trailFeelApplyBlocked(tune,true)"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("state.trailTelemetryAgeMs<=1000&&liveAge>=0&&liveAge<=1000")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(state.trailConfigWritePending){state.trailConfigWriteStatus=\"Write already pending\";return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus!==0&&trailExpectedWriteCrc<0){trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus===4&&trailPendingWriteCount>1){trailPendingWriteCount--;trailModeConfirmed=false;return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus!==0&&ackStatus!==4&&recvdCrc!==trailExpectedWriteCrc){trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus!==0){trailExpectedWriteCrc=-1;trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.commsState===mainItem.state.comms_Initialized&&!mainItem.state.trailConfigWritePending"
+        ));
     }
 
     #[test]
