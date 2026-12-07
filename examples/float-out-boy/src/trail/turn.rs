@@ -7,16 +7,17 @@
 use crate::trail::TrailConfigV1;
 
 const GRAVITY_M_S2: f32 = 9.80665;
-const TAU_YAW_S: f32 = 0.04;
+const TAU_YAW_S: f32 = 0.12;
 const TAU_TURN_CONF_S: f32 = 0.08;
 const V_TURN_MIN_M_S: f32 = 0.5;
 const V_TURN_LOW_M_S: f32 = 1.5;
 const V_TURN_HIGH_M_S: f32 = 12.0;
 const V_TURN_MAX_M_S: f32 = 16.0;
 const R_TURN_REF_M_S2: f32 = 2.5;
+const TURN_C_DEADBAND_G: f32 = 0.10;
 const TURN_TERRAIN_FLOOR: f32 = 0.25;
-const TURN_RATE_ENTER_DEG_PER_S: f32 = 15.0;
-const TURN_RATE_EXIT_DEG_PER_S: f32 = 20.0;
+const TURN_RATE_ENTER_DEG_PER_S: f32 = 10.0;
+const TURN_RATE_EXIT_DEG_PER_S: f32 = 15.0;
 const FF_DERATE_MAX: f32 = 0.75;
 const ROUGH_TRANSIENT_REF_M_S2: f32 = 2.5;
 
@@ -123,6 +124,7 @@ impl TrailTurnState {
         let a_lat_m_s2 = (input.v_board_m_s * self.omega_z_filt_rad_s).abs();
         let c_max = config.turn_c_max_g.max(0.1);
         let c_yaw = (a_lat_m_s2 / GRAVITY_M_S2).clamp(0.0, c_max);
+        let c_eff = (c_yaw - TURN_C_DEADBAND_G).max(0.0);
 
         // Compute soft-guarded `c_roll` strictly finite even approaching 90 deg roll;
         // rely on `c_yaw` primarily because centrifugal vector alignment washes out AHRS roll.
@@ -156,7 +158,7 @@ impl TrailTurnState {
             0.0
         } else {
             dir * config.turn_k_deg_per_g.max(0.0)
-                * c_yaw
+                * c_eff
                 * speed_env
                 * terrain_mod
                 * self.turn_conf
@@ -175,7 +177,7 @@ impl TrailTurnState {
             input.dt_s,
         );
 
-        let ff_derate = (config.turn_ff_derate_gain.max(0.0) * c_yaw * self.turn_conf)
+        let ff_derate = (config.turn_ff_derate_gain.max(0.0) * c_eff * self.turn_conf)
             .clamp(0.0, FF_DERATE_MAX);
 
         TurnOutput {
@@ -428,5 +430,82 @@ mod tests {
         assert!(rev_climb < 0.0);
         assert!(rev_descent < 0.0);
         assert!(rev_climb.abs() < rev_descent.abs() * 0.6);
+    }
+
+    #[test]
+    fn straight_line_micro_weave_deadbanded_and_sustained_carve_preserved() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let mut straight = TrailTurnState::new();
+        let dt_s = 0.002;
+        for tick in 0_u16..2000 {
+            let t_s = f32::from(tick) * dt_s;
+            let omega_z = 0.15 * (core::f32::consts::TAU * 1.2 * t_s).sin();
+            let out = straight.step(
+                &cfg,
+                TurnInput {
+                    dt_s,
+                    mode_enabled: true,
+                    protection_active: false,
+                    quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                    gyro_rad_s: [0.0, 0.0, omega_z],
+                    roll_rad: 0.0,
+                    wheelslip: false,
+                    v_board_m_s: 4.7,
+                    held_dir: 1.0,
+                    r_slow_m_s2: 0.0,
+                    r_transient_m_s2: 0.0,
+                },
+            );
+            assert_f32_eq!(out.theta_turn_deg, 0.0);
+            assert_f32_eq!(out.ff_derate, 0.0);
+        }
+
+        // Sustained real carve (v = 4.0 m/s, omega_z = 0.8 rad/s -> a_lat ~ 0.33 g) lifts cleanly
+        // in forward travel and produces symmetric negative tilt in reverse.
+        let mut fwd = TrailTurnState::new();
+        let fwd_out = run_turn_ticks(
+            &mut fwd,
+            &cfg,
+            TurnInput {
+                dt_s,
+                mode_enabled: true,
+                protection_active: false,
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                gyro_rad_s: [0.0, 0.0, 0.8],
+                roll_rad: 0.3,
+                wheelslip: false,
+                v_board_m_s: 4.0,
+                held_dir: 1.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+            },
+            600,
+        );
+        assert!(fwd_out.a_lat_g > 0.30);
+        assert!(fwd_out.theta_turn_deg > 0.0);
+        assert!(fwd_out.ff_derate > 0.0);
+
+        let mut rev = TrailTurnState::new();
+        let rev_out = run_turn_ticks(
+            &mut rev,
+            &cfg,
+            TurnInput {
+                dt_s,
+                mode_enabled: true,
+                protection_active: false,
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                gyro_rad_s: [0.0, 0.0, 0.8],
+                roll_rad: 0.3,
+                wheelslip: false,
+                v_board_m_s: -4.0,
+                held_dir: -1.0,
+                r_slow_m_s2: 0.0,
+                r_transient_m_s2: 0.0,
+            },
+            600,
+        );
+        assert!(rev_out.theta_turn_deg < 0.0);
+        assert!((rev_out.theta_turn_deg + fwd_out.theta_turn_deg).abs() < 1.0e-3);
+        assert!((rev_out.ff_derate - fwd_out.ff_derate).abs() < 1.0e-3);
     }
 }
