@@ -3,9 +3,9 @@ use core::time::Duration;
 use super::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude, Longitude, Percent, Power,
-    PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
-    SampleRate, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, Torque, VescSeconds,
-    Voltage,
+    PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
+    STANDARD_GRAVITY_MPS2, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
+    TimestampTicks, Torque, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -104,6 +104,24 @@ fn angular_velocity_units_convert_between_degrees_and_radians_once_at_boundaries
             - core::f32::consts::PI)
             .abs()
             < f32::EPSILON
+    );
+}
+
+#[test]
+fn rpm_converts_to_radians_per_second() {
+    assert_f32_eq!(Rpm::ZERO.as_radians_per_second(), 0.0);
+    assert_f32_eq!(
+        Rpm::from_revolutions_per_minute(60.0).as_radians_per_second(),
+        core::f32::consts::TAU
+    );
+    assert_f32_eq!(
+        Rpm::from_revolutions_per_minute(-30.0).as_radians_per_second(),
+        -core::f32::consts::PI
+    );
+    assert!(
+        Rpm::from_revolutions_per_minute(f32::NAN)
+            .as_radians_per_second()
+            .is_nan()
     );
 }
 
@@ -252,13 +270,33 @@ fn energy_divided_by_distance_reports_ride_efficiency_without_manual_conversion(
 fn electrical_units_support_obvious_no_panic_arithmetic() {
     let voltage = Voltage::from_volts(50.4);
     let current = Current::from_amps(10.0);
+    let resistance = voltage / current;
     let power = voltage * current;
 
     assert_f32_eq!(power.as_watts(), 504.0);
     assert_f32_eq!((current * voltage).as_watts(), 504.0);
     assert_f32_eq!((power / voltage).as_amps(), 10.0);
     assert_f32_eq!((power / current).as_volts(), 50.4);
-    assert_f32_eq!((voltage / current).as_ohms(), 5.04);
+    assert_f32_eq!(resistance.as_ohms(), 5.04);
+    assert_f32_eq!((voltage / resistance).as_amps(), 10.0);
+    assert_f32_eq!(
+        (Voltage::from_volts(12.0) / Resistance::from_ohms(0.5)).as_amps(),
+        24.0
+    );
+
+    let zero_ohm_pos = (Voltage::from_volts(12.0) / Resistance::ZERO).as_amps();
+    assert!(zero_ohm_pos.is_infinite() && zero_ohm_pos.is_sign_positive());
+    assert!((Voltage::ZERO / Resistance::ZERO).as_amps().is_nan());
+    assert!(
+        (Voltage::from_volts(f32::NAN) / Resistance::from_ohms(0.5))
+            .as_amps()
+            .is_nan()
+    );
+    assert!(
+        (Voltage::from_volts(12.0) / Resistance::from_ohms(f32::NAN))
+            .as_amps()
+            .is_nan()
+    );
 }
 
 #[test]

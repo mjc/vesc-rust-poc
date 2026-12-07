@@ -872,10 +872,10 @@ mod tests {
         }
 
         assert!(ahrs_out.valid && ahrs_out.aid_applied);
-        assert!(ahrs_out.pitch_unaided_deg > -1.5);
+        assert!(ahrs_out.pitch_unaided.as_degrees() > -1.5);
         assert!(unaided_out.slip_imu_mps2 < -0.5);
         assert_eq!(unaided_out.slip_imu, None);
-        assert!((ahrs_out.pitch_aided_deg - (-5.0)).abs() < 0.2);
+        assert!((ahrs_out.pitch_aided.as_degrees() - (-5.0)).abs() < 0.2);
         assert!(aided_out.slip_imu_mps2.abs() < 0.02);
         assert!(aided_out.slip_imu.is_some());
         assert!((aided_out.f_z_world.as_meters_per_second_squared() - GRAVITY_M_S2).abs() < 0.01);

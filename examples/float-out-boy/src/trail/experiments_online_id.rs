@@ -11,6 +11,10 @@ use crate::trail::{
     Acceleration, Angle, DirectionalMotorCurrent, PropulsionGain, TorqueConstant, TrailConfigV1,
     VescSeconds, WheelRadius,
 };
+use vescpkg_rs::prelude::{
+    DCurrent, DVoltage, ElectricalSpeed, FluxLinkage, Inductance, InputCurrent, InputVoltage,
+    QCurrent, QVoltage, Resistance,
+};
 
 const DELTA_KA_TAU_HP_S: f32 = 1.2;
 const DELTA_KA_FORGET_TAU_S: f32 = 120.0;
@@ -85,26 +89,26 @@ pub struct OnlineIdInput {
     pub yaw_rate: WorldYawRate,
     /// Board roll angle used to gate upright RLS updates.
     pub roll: Angle,
-    /// Input/battery bus voltage (`V`).
-    pub v_bus_v: f32,
-    /// Unfiltered battery current (`A`).
-    pub i_batt_unfiltered_a: f32,
-    /// Optional FOC d-axis current (`A`).
-    pub foc_i_d_a: Option<f32>,
-    /// Optional FOC q-axis current (`A`).
-    pub foc_i_q_a: Option<f32>,
-    /// Optional FOC d-axis voltage (`V`).
-    pub foc_v_d_v: Option<f32>,
-    /// Optional FOC q-axis voltage (`V`).
-    pub foc_v_q_v: Option<f32>,
-    /// Electrical speed magnitude/signed in ERPM.
-    pub erpm: f32,
-    /// Configured FOC stator inductance (`H`).
-    pub foc_motor_l_h: f32,
-    /// Configured FOC flux linkage (`Wb`).
-    pub foc_motor_flux_linkage_wb: f32,
-    /// Configured nominal FOC stator resistance (`Ohm`) used as safe initial prior.
-    pub foc_motor_r_ohm: f32,
+    /// Input/battery bus voltage.
+    pub v_bus: InputVoltage,
+    /// Unfiltered battery current.
+    pub i_batt_unfiltered: InputCurrent,
+    /// Optional FOC d-axis current.
+    pub foc_i_d: Option<DCurrent>,
+    /// Optional FOC q-axis current.
+    pub foc_i_q: Option<QCurrent>,
+    /// Optional FOC d-axis voltage.
+    pub foc_v_d: Option<DVoltage>,
+    /// Optional FOC q-axis voltage.
+    pub foc_v_q: Option<QVoltage>,
+    /// Electrical motor speed.
+    pub electrical_speed: ElectricalSpeed,
+    /// Configured FOC stator inductance.
+    pub foc_motor_l: Inductance,
+    /// Configured FOC flux linkage.
+    pub foc_motor_flux_linkage: FluxLinkage,
+    /// Configured nominal FOC stator resistance used as safe initial prior.
+    pub foc_motor_r: Resistance,
     /// Optional peak world vertical specific force across the interval for bump rejection.
     pub f_z_world_max: Option<Acceleration>,
     /// Validated kinematics-aided longitudinal slip discrepancy for loose-surface rejection.
@@ -571,8 +575,9 @@ impl TrailOnlineIdTracker {
             [0.0, RLS_INIT_COV_ARR, 0.0],
             [0.0, 0.0, RLS_INIT_COV_KV],
         ];
-        if input.foc_motor_r_ohm.is_finite() && input.foc_motor_r_ohm > 0.0 {
-            self.r_s_est_ohm = input.foc_motor_r_ohm;
+        let r_ohm = input.foc_motor_r.as_ohms();
+        if r_ohm.is_finite() && r_ohm > 0.0 {
+            self.r_s_est_ohm = r_ohm;
         }
         self.set_flag(STATUS_CONFIG_INIT);
     }
@@ -810,10 +815,9 @@ impl TrailOnlineIdTracker {
     }
 
     fn update_r_pack(&mut self, input: &OnlineIdInput) {
-        if !input.v_bus_v.is_finite()
-            || !input.i_batt_unfiltered_a.is_finite()
-            || input.v_bus_v < RPACK_MIN_VBUS_V
-        {
+        let v_bus_v = input.v_bus.as_volts();
+        let i_batt_a = input.i_batt_unfiltered.as_amps();
+        if !v_bus_v.is_finite() || !i_batt_a.is_finite() || v_bus_v < RPACK_MIN_VBUS_V {
             return;
         }
 
@@ -821,10 +825,10 @@ impl TrailOnlineIdTracker {
         if self.has_flag(STATUS_RPACK_PRIMED) {
             let alpha_fast = crate::trail::lpf_alpha(dt_s, RPACK_TAU_FAST_S);
             let alpha_base = crate::trail::lpf_alpha(dt_s, RPACK_TAU_BASE_S);
-            self.v_bus_fast_v += alpha_fast * (input.v_bus_v - self.v_bus_fast_v);
-            self.v_bus_base_v += alpha_base * (input.v_bus_v - self.v_bus_base_v);
-            self.i_batt_fast_a += alpha_fast * (input.i_batt_unfiltered_a - self.i_batt_fast_a);
-            self.i_batt_base_a += alpha_base * (input.i_batt_unfiltered_a - self.i_batt_base_a);
+            self.v_bus_fast_v += alpha_fast * (v_bus_v - self.v_bus_fast_v);
+            self.v_bus_base_v += alpha_base * (v_bus_v - self.v_bus_base_v);
+            self.i_batt_fast_a += alpha_fast * (i_batt_a - self.i_batt_fast_a);
+            self.i_batt_base_a += alpha_base * (i_batt_a - self.i_batt_base_a);
 
             let di_batt = self.i_batt_fast_a - self.i_batt_base_a;
             let dv_bus = self.v_bus_fast_v - self.v_bus_base_v;
@@ -836,20 +840,20 @@ impl TrailOnlineIdTracker {
                 }
             }
         } else {
-            self.v_bus_fast_v = input.v_bus_v;
-            self.v_bus_base_v = input.v_bus_v;
-            self.i_batt_fast_a = input.i_batt_unfiltered_a;
-            self.i_batt_base_a = input.i_batt_unfiltered_a;
+            self.v_bus_fast_v = v_bus_v;
+            self.v_bus_base_v = v_bus_v;
+            self.i_batt_fast_a = i_batt_a;
+            self.i_batt_base_a = i_batt_a;
             self.set_flag(STATUS_RPACK_PRIMED);
         }
     }
 
     fn update_foc(&mut self, input: &OnlineIdInput) -> f32 {
         let (Some(i_d), Some(i_q), Some(v_d), Some(v_q)) = (
-            input.foc_i_d_a,
-            input.foc_i_q_a,
-            input.foc_v_d_v,
-            input.foc_v_q_v,
+            input.foc_i_d.map(DCurrent::as_amps),
+            input.foc_i_q.map(QCurrent::as_amps),
+            input.foc_v_d.map(DVoltage::as_volts),
+            input.foc_v_q.map(QVoltage::as_volts),
         ) else {
             self.prev_foc_i_q_a = None;
             return 0.0;
@@ -860,9 +864,10 @@ impl TrailOnlineIdTracker {
             return 0.0;
         }
 
-        let duty_pred = if input.v_bus_v.is_finite() && input.v_bus_v > 1.0 {
+        let v_bus_v = input.v_bus.as_volts();
+        let duty_pred = if v_bus_v.is_finite() && v_bus_v > 1.0 {
             let v_mag = vescpkg_rs::sqrt(v_d * v_d + v_q * v_q);
-            (SQRT_3 * v_mag / input.v_bus_v).clamp(0.0, 1.0)
+            (SQRT_3 * v_mag / v_bus_v).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -873,21 +878,19 @@ impl TrailOnlineIdTracker {
             .is_some_and(|prev| ((i_q - prev) / dt_s).abs() <= RS_MAX_DIQ_DT_A_S);
         self.prev_foc_i_q_a = Some(i_q);
 
-        let omega_e = input.erpm * (core::f32::consts::TAU / 60.0);
+        let omega_e = input.electrical_speed.as_radians_per_second();
+        let flux_wb = input.foc_motor_flux_linkage.as_webers();
+        let l_h = input.foc_motor_l.as_henries();
         if !steady_current
             || i_q.abs() < RS_MIN_IQ_A
             || i_d.abs() > RS_MAX_ID_A
-            || !crate::trail::all_finite(&[
-                omega_e,
-                input.foc_motor_flux_linkage_wb,
-                input.foc_motor_l_h,
-            ])
+            || !crate::trail::all_finite(&[omega_e, flux_wb, l_h])
             || omega_e.abs() > RS_MAX_OMEGA_E_RAD_S
         {
             return duty_pred;
         }
 
-        let back_emf_v = omega_e * (input.foc_motor_flux_linkage_wb + input.foc_motor_l_h * i_d);
+        let back_emf_v = omega_e * (flux_wb + l_h * i_d);
         let r_s_inst = ((v_q - back_emf_v) / i_q).clamp(0.002, 0.5);
         if r_s_inst.is_finite() {
             self.update_flagged_estimate(false, STATUS_RS_VALID, r_s_inst, dt_s, 0.25);
@@ -1004,8 +1007,12 @@ mod tests {
                 make_observer_test_input(dt_s, v_m_s, i_q_cmd, 0.4, WheelRadius::DEFAULT),
             );
             let i_batt = if (step / 175) % 2 == 1 { 24.0 } else { 0.0 };
-            let erpm = if step < 400 { 200.0 } else { v_m_s * 1_200.0 };
-            let omega_e = erpm * (core::f32::consts::TAU / 60.0);
+            let erpm = ElectricalSpeed::from_revolutions_per_minute(if step < 400 {
+                200.0
+            } else {
+                v_m_s * 1_200.0
+            });
+            let omega_e = erpm.as_radians_per_second();
             out = tracker.step(
                 &cfg,
                 OnlineIdInput {
@@ -1021,16 +1028,16 @@ mod tests {
                     wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate: WorldYawRate::ZERO,
                     roll: Angle::ZERO,
-                    v_bus_v: v_ocv - pack_res * i_batt,
-                    i_batt_unfiltered_a: i_batt,
-                    foc_i_d_a: Some(0.0),
-                    foc_i_q_a: Some(i_q_cmd),
-                    foc_v_d_v: Some(0.0),
-                    foc_v_q_v: Some(stator_res * i_q_cmd + omega_e * psi_f),
-                    erpm,
-                    foc_motor_l_h: 0.000_05,
-                    foc_motor_flux_linkage_wb: psi_f,
-                    foc_motor_r_ohm: 0.04,
+                    v_bus: InputVoltage::from_volts(v_ocv - pack_res * i_batt),
+                    i_batt_unfiltered: InputCurrent::from_amps(i_batt),
+                    foc_i_d: Some(DCurrent::ZERO),
+                    foc_i_q: Some(QCurrent::from_amps(i_q_cmd)),
+                    foc_v_d: Some(DVoltage::ZERO),
+                    foc_v_q: Some(QVoltage::from_volts(stator_res * i_q_cmd + omega_e * psi_f)),
+                    electrical_speed: erpm,
+                    foc_motor_l: Inductance::from_henries(0.000_05),
+                    foc_motor_flux_linkage: FluxLinkage::from_webers(psi_f),
+                    foc_motor_r: Resistance::from_ohms(0.04),
                     f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
@@ -1079,16 +1086,16 @@ mod tests {
                     wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate: WorldYawRate::from_radians_per_second(0.8),
                     roll: Angle::from_degrees(18.0),
-                    v_bus_v: 72.0,
-                    i_batt_unfiltered_a: 5.0,
-                    foc_i_d_a: None,
-                    foc_i_q_a: None,
-                    foc_v_d_v: None,
-                    foc_v_q_v: None,
-                    erpm: 4_000.0,
-                    foc_motor_l_h: 0.0,
-                    foc_motor_flux_linkage_wb: 0.01,
-                    foc_motor_r_ohm: 0.04,
+                    v_bus: InputVoltage::from_volts(72.0),
+                    i_batt_unfiltered: InputCurrent::from_amps(5.0),
+                    foc_i_d: None,
+                    foc_i_q: None,
+                    foc_v_d: None,
+                    foc_v_q: None,
+                    electrical_speed: ElectricalSpeed::from_revolutions_per_minute(4_000.0),
+                    foc_motor_l: Inductance::ZERO,
+                    foc_motor_flux_linkage: FluxLinkage::from_webers(0.01),
+                    foc_motor_r: Resistance::from_ohms(0.04),
                     f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
@@ -1141,16 +1148,16 @@ mod tests {
                     wheel_radius: WheelRadius::DEFAULT,
                     yaw_rate: WorldYawRate::ZERO,
                     roll: Angle::ZERO,
-                    v_bus_v: v_bus,
-                    i_batt_unfiltered_a: i_batt,
-                    foc_i_d_a: None,
-                    foc_i_q_a: None,
-                    foc_v_d_v: None,
-                    foc_v_q_v: None,
-                    erpm: 4_000.0,
-                    foc_motor_l_h: 0.0,
-                    foc_motor_flux_linkage_wb: 0.01,
-                    foc_motor_r_ohm: 0.04,
+                    v_bus: InputVoltage::from_volts(v_bus),
+                    i_batt_unfiltered: InputCurrent::from_amps(i_batt),
+                    foc_i_d: None,
+                    foc_i_q: None,
+                    foc_v_d: None,
+                    foc_v_q: None,
+                    electrical_speed: ElectricalSpeed::from_revolutions_per_minute(4_000.0),
+                    foc_motor_l: Inductance::ZERO,
+                    foc_motor_flux_linkage: FluxLinkage::from_webers(0.01),
+                    foc_motor_r: Resistance::from_ohms(0.04),
                     f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
                     slip_imu: Some(LongitudinalSlip::ZERO),
                 },
@@ -1181,16 +1188,18 @@ mod tests {
             wheel_radius: WheelRadius::DEFAULT,
             yaw_rate: WorldYawRate::from_radians_per_second(yaw_rate_rad_s),
             roll: Angle::from_degrees(roll_deg),
-            v_bus_v: 72.0,
-            i_batt_unfiltered_a: 0.0,
-            foc_i_d_a: None,
-            foc_i_q_a: None,
-            foc_v_d_v: None,
-            foc_v_q_v: None,
-            erpm: v_board.as_meters_per_second() * 1_200.0,
-            foc_motor_l_h: 0.000_05,
-            foc_motor_flux_linkage_wb: 0.012,
-            foc_motor_r_ohm: 0.04,
+            v_bus: InputVoltage::from_volts(72.0),
+            i_batt_unfiltered: InputCurrent::ZERO,
+            foc_i_d: None,
+            foc_i_q: None,
+            foc_v_d: None,
+            foc_v_q: None,
+            electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
+                v_board.as_meters_per_second() * 1_200.0,
+            ),
+            foc_motor_l: Inductance::from_henries(0.000_05),
+            foc_motor_flux_linkage: FluxLinkage::from_webers(0.012),
+            foc_motor_r: Resistance::from_ohms(0.04),
             f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
             slip_imu: Some(LongitudinalSlip::ZERO),
         }

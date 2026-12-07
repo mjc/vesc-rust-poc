@@ -5,7 +5,7 @@
 //! `a_lat / g`, attenuates cleanly on hills/rough chatter, and derates optional FF only.
 
 use crate::trail::physics::{BoardSpeed, BodyGyroRadS, GRAVITY_M_S2, WorldYawRate, world_yaw_rate};
-use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
+use crate::trail::{Acceleration, AccelerationG, Angle, TrailConfigV1, VescSeconds};
 use vescpkg_rs::prelude::ImuQuaternion;
 const TAU_YAW_S: f32 = 0.12;
 const TAU_TURN_CONF_S: f32 = 0.08;
@@ -54,13 +54,13 @@ pub struct TurnOutput {
     /// World-vertical yaw rate (unclamped across Euler wrap).
     pub omega_z_world: WorldYawRate,
     /// Physically normalized lateral acceleration `|v * omega_z| / g` capped at `turn_c_max_g`.
-    pub a_lat_g: f32,
+    pub a_lat: AccelerationG,
     /// Turn confidence `[0.0, 1.0]` (attenuated by rough chatter or wheelslip).
     pub turn_conf: f32,
     /// Optional-feedforward derate fraction `[0.0, 0.75]` during hard carves.
     pub ff_derate: f32,
-    /// Symmetric-left/right carve nose-up setpoint offset (`deg`).
-    pub theta_turn_deg: f32,
+    /// Symmetric-left/right carve nose-up setpoint offset.
+    pub theta_turn: Angle,
 }
 
 /// Stateful world-yaw lateral acceleration carve compensator.
@@ -89,13 +89,13 @@ impl TrailTurnState {
         self.theta_turn_deg = 0.0;
     }
 
-    /// Return the currently applied turn nose-up offset in degrees.
+    /// Return the currently applied turn nose-up offset.
     #[must_use]
-    pub const fn current_theta_turn_deg(&self) -> f32 {
-        self.theta_turn_deg
+    pub const fn current_theta_turn(&self) -> Angle {
+        Angle::from_degrees(self.theta_turn_deg)
     }
 
-    /// Advance world-yaw carve estimation and emit `theta_turn_deg` and `ff_derate`.
+    /// Advance world-yaw carve estimation and emit `theta_turn` and `ff_derate`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: TurnInput) -> TurnOutput {
         let dt_s = input.dt.as_seconds();
@@ -184,10 +184,10 @@ impl TrailTurnState {
 
         TurnOutput {
             omega_z_world: WorldYawRate::from_radians_per_second(self.omega_z_filt_rad_s),
-            a_lat_g: c_yaw,
+            a_lat: AccelerationG::from_g(c_yaw),
             turn_conf: self.turn_conf,
             ff_derate,
-            theta_turn_deg: self.theta_turn_deg,
+            theta_turn: Angle::from_degrees(self.theta_turn_deg),
         }
     }
 }
@@ -265,12 +265,12 @@ mod tests {
             500,
         );
 
-        assert!(left_out.theta_turn_deg > 1.5);
+        assert!(left_out.theta_turn.as_degrees() > 1.5);
         assert!(
-            (left_out.theta_turn_deg - right_out.theta_turn_deg).abs() < 1.0e-3,
+            (left_out.theta_turn.as_degrees() - right_out.theta_turn.as_degrees()).abs() < 1.0e-3,
             "left={} right={}",
-            left_out.theta_turn_deg,
-            right_out.theta_turn_deg
+            left_out.theta_turn.as_degrees(),
+            right_out.theta_turn.as_degrees()
         );
         assert!(left_out.ff_derate > 0.1 && left_out.ff_derate <= 0.75);
 
@@ -294,7 +294,9 @@ mod tests {
             },
             500,
         );
-        assert!((rev_out.theta_turn_deg + left_out.theta_turn_deg).abs() < 1.0e-3);
+        assert!(
+            (rev_out.theta_turn.as_degrees() + left_out.theta_turn.as_degrees()).abs() < 1.0e-3
+        );
 
         // Near-90 deg extreme roll remains finite and well-behaved.
         let extreme = left.step(
@@ -313,7 +315,7 @@ mod tests {
                 r_transient: Acceleration::ZERO,
             },
         );
-        assert!(extreme.theta_turn_deg.is_finite());
+        assert!(extreme.theta_turn.as_degrees().is_finite());
         assert!(extreme.ff_derate.is_finite());
     }
 
@@ -342,7 +344,7 @@ mod tests {
             },
             300,
         );
-        assert_f32_eq!(pure_roll.theta_turn_deg, 0.0);
+        assert_f32_eq!(pure_roll.theta_turn.as_degrees(), 0.0);
 
         // Establish steady turn assist, then introduce a rough chatter transient -> smooth decay.
         let clean = run_turn_ticks(
@@ -384,7 +386,7 @@ mod tests {
             200,
         );
         assert!(rough.turn_conf < 0.35);
-        assert!(rough.theta_turn_deg < clean.theta_turn_deg * 0.5);
+        assert!(rough.theta_turn.as_degrees() < clean.theta_turn.as_degrees() * 0.5);
     }
 
     #[test]
@@ -415,7 +417,8 @@ mod tests {
                 },
                 500,
             )
-            .theta_turn_deg
+            .theta_turn
+            .as_degrees()
         };
 
         // In reverse, `r_slow < 0` is uphill (attenuated more by `turn_atten_up = 0.8`),
@@ -452,7 +455,7 @@ mod tests {
                     r_transient: Acceleration::ZERO,
                 },
             );
-            assert_f32_eq!(out.theta_turn_deg, 0.0);
+            assert_f32_eq!(out.theta_turn.as_degrees(), 0.0);
             assert_f32_eq!(out.ff_derate, 0.0);
         }
 
@@ -477,8 +480,8 @@ mod tests {
             },
             600,
         );
-        assert!(fwd_out.a_lat_g > 0.30);
-        assert!(fwd_out.theta_turn_deg > 0.0);
+        assert!(fwd_out.a_lat.as_g() > 0.30);
+        assert!(fwd_out.theta_turn.as_degrees() > 0.0);
         assert!(fwd_out.ff_derate > 0.0);
 
         let mut rev = TrailTurnState::new();
@@ -500,8 +503,8 @@ mod tests {
             },
             600,
         );
-        assert!(rev_out.theta_turn_deg < 0.0);
-        assert!((rev_out.theta_turn_deg + fwd_out.theta_turn_deg).abs() < 1.0e-3);
+        assert!(rev_out.theta_turn.as_degrees() < 0.0);
+        assert!((rev_out.theta_turn.as_degrees() + fwd_out.theta_turn.as_degrees()).abs() < 1.0e-3);
         assert!((rev_out.ff_derate - fwd_out.ff_derate).abs() < 1.0e-3);
     }
 }

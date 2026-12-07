@@ -4,10 +4,11 @@ use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
 use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
 use vescpkg_rs::prelude::{
     BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DVoltage,
-    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault, Frequency,
-    InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit,
-    MotorTemperature, QCurrent, QVoltage, SampleRate, SignedRatio, SignedTripDistance,
-    TemperatureLimitStart, TotalMotorCurrent, VehicleSpeed,
+    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault,
+    FluxLinkage, Frequency, Inductance, InputCurrent, InputVoltage, MosfetTemperature,
+    MotorCurrent, MotorCurrentLimit, MotorTemperature, QCurrent, QVoltage, Ratio, Resistance,
+    SampleRate, SignedRatio, SignedTripDistance, TemperatureLimitStart, TotalMotorCurrent,
+    VehicleSpeed,
 };
 use vescpkg_rs::{DirectionalCurrentLimits, MotorTelemetry};
 
@@ -17,12 +18,12 @@ const MOTOR_DATA_EMA_CUTOFF: Frequency = Frequency::from_hertz(1.0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(in crate::package) struct TrailOnlineIdMotorSample {
-    pub(in crate::package) v_bus_v: f32,
-    pub(in crate::package) i_batt_unfiltered_a: f32,
-    pub(in crate::package) foc_i_d_a: Option<f32>,
-    pub(in crate::package) foc_i_q_a: Option<f32>,
-    pub(in crate::package) foc_v_d_v: Option<f32>,
-    pub(in crate::package) foc_v_q_v: Option<f32>,
+    pub(in crate::package) v_bus: InputVoltage,
+    pub(in crate::package) i_batt_unfiltered: InputCurrent,
+    pub(in crate::package) foc_i_d: Option<DCurrent>,
+    pub(in crate::package) foc_i_q: Option<QCurrent>,
+    pub(in crate::package) foc_v_d: Option<DVoltage>,
+    pub(in crate::package) foc_v_q: Option<QVoltage>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -34,13 +35,13 @@ pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) mosfet_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
     pub(super) motor_temperature_limit_start: TemperatureLimitStart,
     pub(super) motor_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
-    pub(super) temp_accel_dec: f32,
+    pub(super) temp_accel_dec: Ratio,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,
     pub(super) wheel_radius: Option<crate::trail::WheelRadius>,
-    pub(super) foc_motor_r_ohm: f32,
-    pub(super) foc_motor_l_h: f32,
-    pub(super) foc_motor_flux_linkage_wb: f32,
+    pub(super) foc_motor_r: Resistance,
+    pub(super) foc_motor_l: Inductance,
+    pub(super) foc_motor_flux_linkage: FluxLinkage,
     #[cfg(test)]
     pub(super) initialized: bool,
 }
@@ -79,7 +80,7 @@ pub(in crate::package) fn snapshot_motor_config(
         mosfet_temperature_limit_end: settings.mosfet_temperature_end(),
         motor_temperature_limit_start: telemetry.motor_temperature_limit_start(),
         motor_temperature_limit_end: settings.motor_temperature_end(),
-        temp_accel_dec: settings.temperature_acceleration_decrease().as_ratio(),
+        temp_accel_dec: settings.temperature_acceleration_decrease(),
         battery_cell_count: telemetry.battery_cell_count(),
         motor_torque_constant: Some(
             crate::motor_torque::motor_torque_constant_from_firmware_config(
@@ -88,9 +89,9 @@ pub(in crate::package) fn snapshot_motor_config(
             ),
         ),
         wheel_radius: wheel_radius_from_firmware_diameter(settings.wheel_diameter()),
-        foc_motor_r_ohm: settings.foc_motor_resistance().as_ohms(),
-        foc_motor_l_h: settings.foc_motor_inductance().as_henries(),
-        foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().as_webers(),
+        foc_motor_r: settings.foc_motor_resistance(),
+        foc_motor_l: settings.foc_motor_inductance(),
+        foc_motor_flux_linkage: settings.foc_motor_flux_linkage(),
         #[cfg(test)]
         initialized: true,
     }
@@ -180,12 +181,12 @@ pub(super) fn refresh(
     // in `third_party/float-out-boy/src/motor_data.c:128-133`.
     state.motor_kinematics.0.record(motor_erpm, elapsed);
     state.trail_motor_id_sample = TrailOnlineIdMotorSample {
-        v_bus_v: telemetry.input_voltage.voltage().as_volts(),
-        i_batt_unfiltered_a: telemetry.battery_current_unfiltered.current().as_amps(),
-        foc_i_d_a: telemetry.d_axis_current.map(|c| c.current().as_amps()),
-        foc_i_q_a: telemetry.q_axis_current.map(|c| c.current().as_amps()),
-        foc_v_d_v: telemetry.d_axis_voltage.map(|v| v.voltage().as_volts()),
-        foc_v_q_v: telemetry.q_axis_voltage.map(|v| v.voltage().as_volts()),
+        v_bus: telemetry.input_voltage,
+        i_batt_unfiltered: telemetry.battery_current_unfiltered,
+        foc_i_d: telemetry.d_axis_current,
+        foc_i_q: telemetry.q_axis_current,
+        foc_v_d: telemetry.d_axis_voltage,
+        foc_v_q: telemetry.q_axis_voltage,
     };
     state.all_data_payloads.update_motor_fields(
         BatteryVoltage::new(telemetry.input_voltage.voltage()),

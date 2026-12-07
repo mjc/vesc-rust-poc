@@ -74,10 +74,25 @@ fn ext_set_regen_cut_records_valid_thresholds_and_ignores_invalid() {
         super::ExtSetRegenCut::call(&mut state, vescpkg_rs::LispArgs::from_values(&valid)),
         vescpkg_rs::LispValue::true_value()
     );
-    assert_eq!(state.recorded_regen_cut_thresholds(), Some((74.0, 76.0)));
+    assert_eq!(
+        state.recorded_regen_cut_thresholds(),
+        Some((
+            vescpkg_rs::prelude::Voltage::from_volts(74.0),
+            vescpkg_rs::prelude::Voltage::from_volts(76.0)
+        ))
+    );
 
-    state.record_regen_cut_thresholds(74.25, 75.5);
-    assert_eq!(state.recorded_regen_cut_thresholds(), Some((74.25, 75.5)));
+    state.record_regen_cut_thresholds(
+        vescpkg_rs::prelude::Voltage::from_volts(74.25),
+        vescpkg_rs::prelude::Voltage::from_volts(75.5),
+    );
+    assert_eq!(
+        state.recorded_regen_cut_thresholds(),
+        Some((
+            vescpkg_rs::prelude::Voltage::from_volts(74.25),
+            vescpkg_rs::prelude::Voltage::from_volts(75.5)
+        ))
+    );
 
     let disabled = [
         vescpkg_rs::LispValue::from_i32(0),

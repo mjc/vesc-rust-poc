@@ -74,6 +74,14 @@ impl Div<Current> for Voltage {
     }
 }
 
+impl Div<Resistance> for Voltage {
+    type Output = Current;
+
+    fn div(self, rhs: Resistance) -> Self::Output {
+        Current::from_amps(self.as_volts() / rhs.as_ohms())
+    }
+}
+
 impl Mul<Resistance> for Current {
     type Output = Voltage;
 

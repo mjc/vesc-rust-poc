@@ -267,6 +267,14 @@ mod trail_anti_windup_tests {
         st
     }
 
+    fn symmetric_motor_limits(amps: f32) -> HardwareHeadroomInput {
+        let limit = vescpkg_rs::prelude::MotorCurrentLimit::from_amps(amps);
+        HardwareHeadroomInput {
+            motor_current_limits: DirectionalCurrentLimits::new(limit, limit),
+            ..HardwareHeadroomInput::default()
+        }
+    }
+
     #[test]
     fn optional_ff_clip_never_unwinds_integral_and_ki_zero_clears_stale_integral() {
         let cfg = test_loop_config(0.05);
@@ -277,11 +285,7 @@ mod trail_anti_windup_tests {
             ff_slew_a_per_s: 2_000.0,
             ..TrailConfigV1::DEFAULT
         };
-        let hw = HardwareHeadroomInput {
-            motor_current_max_a: 10.0,
-            motor_current_min_a: 10.0,
-            ..HardwareHeadroomInput::default()
-        };
+        let hw = symmetric_motor_limits(10.0);
         let bounds = precompute_motor_bounds(
             &trail_cfg,
             &hw,
@@ -318,11 +322,7 @@ mod trail_anti_windup_tests {
         assert!(st.pid.integral_torque.as_newton_meters() > 0.0);
 
         let mut stale = seeded_state(20.0, 3.0);
-        let hw20 = HardwareHeadroomInput {
-            motor_current_max_a: 20.0,
-            motor_current_min_a: 20.0,
-            ..HardwareHeadroomInput::default()
-        };
+        let hw20 = symmetric_motor_limits(20.0);
         stale.advance_balance_loop_in_place_with_trail(
             &test_loop_config(0.0),
             &test_loop_input(10.0, 20.0),
@@ -362,11 +362,7 @@ mod trail_anti_windup_tests {
             anti_windup_gain: 5.0,
             ..TrailConfigV1::DEFAULT
         };
-        let hw = HardwareHeadroomInput {
-            motor_current_max_a: 20.0,
-            motor_current_min_a: 20.0,
-            ..HardwareHeadroomInput::default()
-        };
+        let hw = symmetric_motor_limits(20.0);
         let bounds =
             precompute_motor_bounds(&trail_cfg, &hw, BoardSpeed::ZERO, FloatOutBoyMode::Normal);
 
@@ -417,11 +413,7 @@ mod trail_anti_windup_tests {
             anti_windup_gain: 5.0,
             ..TrailConfigV1::DEFAULT
         };
-        let hw = HardwareHeadroomInput {
-            motor_current_max_a: 10.0,
-            motor_current_min_a: 10.0,
-            ..HardwareHeadroomInput::default()
-        };
+        let hw = symmetric_motor_limits(10.0);
         let bounds = precompute_motor_bounds(
             &trail_cfg,
             &hw,

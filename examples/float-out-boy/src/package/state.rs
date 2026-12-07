@@ -18,8 +18,8 @@ use vescpkg_rs::prelude::OdometerMeters;
 #[cfg(test)]
 use vescpkg_rs::prelude::SignedRatio;
 use vescpkg_rs::prelude::{
-    Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
-    Ratio, Rpm, TimestampTicks, VescSeconds,
+    Angle, BatteryVoltage, Current, DCurrent, Distance, InputVoltage, MosfetTemperature,
+    MotorCurrent, MotorTemperature, Ratio, Resistance, Rpm, TimestampTicks, VescSeconds, Voltage,
 };
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
@@ -263,28 +263,30 @@ impl TestDiagnostics {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RegenCutThresholds {
-    start_v: f32,
-    end_v: f32,
+    start: Voltage,
+    end: Voltage,
 }
 
 impl RegenCutThresholds {
     #[must_use]
-    pub(crate) fn try_new(start_v: f32, end_v: f32) -> Option<Self> {
+    pub(crate) fn try_new(start: Voltage, end: Voltage) -> Option<Self> {
+        let start_v = start.as_volts();
+        let end_v = end.as_volts();
         if start_v.is_finite() && end_v.is_finite() && start_v > 1.0 && end_v > start_v {
-            Some(Self { start_v, end_v })
+            Some(Self { start, end })
         } else {
             None
         }
     }
 
     #[must_use]
-    pub(crate) const fn start_v(self) -> f32 {
-        self.start_v
+    pub(crate) const fn start(self) -> Voltage {
+        self.start
     }
 
     #[must_use]
-    pub(crate) const fn end_v(self) -> f32 {
-        self.end_v
+    pub(crate) const fn end(self) -> Voltage {
+        self.end
     }
 }
 
@@ -414,7 +416,7 @@ pub struct FloatOutBoyPackageState {
     trail_allocator_output: crate::trail::AllocatorOutput,
     trail_bounds: crate::trail::PrecomputedMotorBounds,
     trail_voc_estimator: crate::trail::OpenCircuitVoltageEstimator,
-    trail_voc_est_v: Option<f32>,
+    trail_voc_est: Option<Voltage>,
     trail_unloaded_guard: crate::trail::TrailUnloadedDriveGuard,
     trail_unloaded_guard_output: crate::trail::UnloadedDriveGuardOutput,
     trail_early_hv_status: EarlyHvPushbackStatus,
@@ -546,7 +548,7 @@ impl FloatOutBoyPackageState {
             trail_allocator_output: crate::trail::AllocatorOutput::default(),
             trail_bounds: crate::trail::PrecomputedMotorBounds::default(),
             trail_voc_estimator: crate::trail::OpenCircuitVoltageEstimator::new(),
-            trail_voc_est_v: Option::default(),
+            trail_voc_est: Option::default(),
             trail_unloaded_guard: crate::trail::TrailUnloadedDriveGuard::new(),
             trail_unloaded_guard_output: crate::trail::UnloadedDriveGuardOutput::default(),
             trail_early_hv_status: EarlyHvPushbackStatus::default(),
@@ -837,16 +839,16 @@ impl FloatOutBoyPackageState {
         self.diagnostics.aux_backup_failures
     }
 
-    pub(crate) fn record_regen_cut_thresholds(&mut self, start_v: f32, end_v: f32) {
-        self.trail_regen_cut = RegenCutThresholds::try_new(start_v, end_v);
+    pub(crate) fn record_regen_cut_thresholds(&mut self, start: Voltage, end: Voltage) {
+        self.trail_regen_cut = RegenCutThresholds::try_new(start, end);
         if self.trail_regen_cut.is_some() {
             self.trail_regen_cut_elapsed_s = None;
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn recorded_regen_cut_thresholds(&self) -> Option<(f32, f32)> {
-        self.trail_regen_cut.map(|cut| (cut.start_v(), cut.end_v()))
+    pub(crate) fn recorded_regen_cut_thresholds(&self) -> Option<(Voltage, Voltage)> {
+        self.trail_regen_cut.map(|cut| (cut.start(), cut.end()))
     }
     pub(crate) fn record_bms_sample(&mut self, sample: BmsSample) {
         self.bms.record_sample(sample);
@@ -1290,84 +1292,34 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) fn trail_hardware_headroom_input(&self) -> crate::trail::HardwareHeadroomInput {
-        let v_hv_start_v = imu_runtime::pack_voltage_threshold(
+        let v_hv_start = imu_runtime::pack_voltage_threshold(
             self.serialized_config.high_voltage_threshold(),
             self.motor_config.battery_cell_count,
-        )
-        .as_volts();
+        );
         // Isolate active allocator limits from shadow `online_id` estimates so
         // `shadow_eval` remains strictly observational and cannot perturb control bounds.
-        let r_pack_ohm = self.trail_config.r_pack_default_ohm;
-        let foc_motor_r_ohm = self.motor_config.foc_motor_r_ohm;
         crate::trail::HardwareHeadroomInput {
-            motor_current_max_a: self
-                .motor_config
-                .motor_current_limits
-                .positive()
-                .current()
-                .as_amps(),
-            motor_current_min_a: self
-                .motor_config
-                .motor_current_limits
-                .negative()
-                .current()
-                .as_amps(),
-            battery_drive_max_a: self
-                .motor_config
-                .battery_current_limits
-                .positive()
-                .current()
-                .as_amps(),
-            battery_regen_max_a: self
-                .motor_config
-                .battery_current_limits
-                .negative()
-                .current()
-                .as_amps(),
-            i_batt_unfiltered_a: self.trail_motor_id_sample.i_batt_unfiltered_a,
-            v_bus_v: self
-                .all_data_payloads
-                .motor_battery_voltage()
-                .voltage()
-                .as_volts(),
-            v_hv_start_v,
-            r_pack_ohm,
-            duty_max_with_margin: self.motor_config.duty_max_with_margin.ratio().as_ratio(),
-            motor_duty_abs: self.motor_duty_raw.as_ratio().abs(),
-            mosfet_temp_c: self.mosfet_temperature.temperature().as_degrees_celsius(),
-            mosfet_temp_start_c: self
-                .motor_config
-                .mosfet_temperature_limit_start
-                .temperature()
-                .as_degrees_celsius(),
-            mosfet_temp_end_c: self
-                .motor_config
-                .mosfet_temperature_limit_end
-                .temperature()
-                .as_degrees_celsius(),
-            motor_temp_c: self.motor_temperature.temperature().as_degrees_celsius(),
-            motor_temp_start_c: self
-                .motor_config
-                .motor_temperature_limit_start
-                .temperature()
-                .as_degrees_celsius(),
-            motor_temp_end_c: self
-                .motor_config
-                .motor_temperature_limit_end
-                .temperature()
-                .as_degrees_celsius(),
-            omega_e_rad_s: self
-                .all_data_payloads
-                .electrical_speed()
-                .rpm()
-                .as_revolutions_per_minute()
-                * (core::f32::consts::TAU / 60.0),
-            foc_motor_r_ohm,
-            foc_flux_linkage_wb: self.motor_config.foc_motor_flux_linkage_wb,
-            foc_i_d_a: self.trail_motor_id_sample.foc_i_d_a.unwrap_or(0.0),
+            motor_current_limits: self.motor_config.motor_current_limits,
+            battery_current_limits: self.motor_config.battery_current_limits,
+            i_batt_unfiltered: self.trail_motor_id_sample.i_batt_unfiltered,
+            v_bus: InputVoltage::new(self.all_data_payloads.motor_battery_voltage().voltage()),
+            v_hv_start,
+            r_pack: Resistance::from_ohms(self.trail_config.r_pack_default_ohm),
+            duty_max_with_margin: self.motor_config.duty_max_with_margin.ratio(),
+            motor_duty_abs: self.motor_duty_raw,
+            mosfet_temp: self.mosfet_temperature,
+            mosfet_temp_start: self.motor_config.mosfet_temperature_limit_start,
+            mosfet_temp_end: self.motor_config.mosfet_temperature_limit_end,
+            motor_temp: self.motor_temperature,
+            motor_temp_start: self.motor_config.motor_temperature_limit_start,
+            motor_temp_end: self.motor_config.motor_temperature_limit_end,
+            electrical_speed: self.all_data_payloads.electrical_speed(),
+            foc_motor_r: self.motor_config.foc_motor_r,
+            foc_flux_linkage: self.motor_config.foc_motor_flux_linkage,
+            foc_i_d: self.trail_motor_id_sample.foc_i_d.unwrap_or(DCurrent::ZERO),
             temp_accel_dec: self.motor_config.temp_accel_dec,
             bms_hv_alert: self.bms.is_hv_alert_active(),
-            v_oc_est_v: self.trail_voc_est_v,
+            v_oc_est: self.trail_voc_est,
             drive_cap_limit: self.trail_unloaded_guard_output.drive_cap_limit,
         }
     }
@@ -1375,7 +1327,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn reset_trail_protection_runtime(&mut self) {
         self.trail_unloaded_guard.reset();
         self.trail_unloaded_guard_output = crate::trail::UnloadedDriveGuardOutput::default();
-        self.trail_voc_est_v = None;
+        self.trail_voc_est = None;
         self.trail_early_hv_status = EarlyHvPushbackStatus::Inactive;
         self.trail_early_hv_ticks.disarm();
         self.trail_regen_cut_elapsed_s = None;

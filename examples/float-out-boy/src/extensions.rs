@@ -41,7 +41,10 @@ impl vescpkg_rs::StatefulLbmExtension for ExtSetRegenCut {
 
     fn call(state: &mut Self::State, args: LispArgs<'_>) -> LispValue {
         if let Some((start_v, end_v)) = args.extract_prefix::<(f32, f32)>() {
-            state.record_regen_cut_thresholds(start_v, end_v);
+            state.record_regen_cut_thresholds(
+                vescpkg_rs::prelude::Voltage::from_volts(start_v),
+                vescpkg_rs::prelude::Voltage::from_volts(end_v),
+            );
         }
         LispValue::true_value()
     }
