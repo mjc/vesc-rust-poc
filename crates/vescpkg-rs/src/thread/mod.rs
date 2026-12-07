@@ -524,6 +524,7 @@ impl<S: 'static> ThreadSpec<S> {
     /// Build spawn settings for a stateful typed firmware thread with a compile-time working area.
     ///
     /// Stack-audit metadata is emitted when the returned spec is passed to `spawn_threads`.
+    #[must_use]
     pub const fn stateful<T, const WORKING_AREA_BYTES: usize>(
         name: ThreadName,
     ) -> TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatefulThread>
@@ -537,9 +538,10 @@ impl<S: 'static> ThreadSpec<S> {
         }
     }
 
-    /// Build spawn settings for a typed firmware thread that ignores package state.
+    /// Build spawn settings for a stateless typed firmware thread with a compile-time working area.
     ///
     /// Stack-audit metadata is emitted when the returned spec is passed to `spawn_threads`.
+    #[must_use]
     pub const fn stateless<T, const WORKING_AREA_BYTES: usize>(
         name: ThreadName,
     ) -> TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatelessThread>
