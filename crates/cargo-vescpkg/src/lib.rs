@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use package_format::PackageCompression;
 
 mod build;
 mod elf_audit;
@@ -72,6 +73,9 @@ struct BuildArgs {
     profile: String,
     #[arg(long)]
     features: Option<String>,
+    /// Compression strategy for `.vescpkg` and QML `qCompress` payloads.
+    #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
+    compression: PackageCompression,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -297,6 +301,9 @@ struct SizeReportArgs {
     /// Emit machine-readable JSON instead of text tables.
     #[arg(long)]
     json: bool,
+    /// Compression strategy for `--build` archives and QML `qCompress` measurement.
+    #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
+    compression: PackageCompression,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -306,6 +313,9 @@ struct PackagePackArgs {
     output: Option<PathBuf>,
     #[arg(long)]
     reduce_lisp: bool,
+    /// Compression strategy for the `.vescpkg` `qCompress` archive stream.
+    #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
+    compression: PackageCompression,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -315,6 +325,9 @@ struct PackageInstallArgs {
     device: DeviceArgs,
     #[arg(long)]
     skip_qml: bool,
+    /// Compression strategy for the QML App UI `qCompress` upload payload.
+    #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
+    compression: PackageCompression,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -1096,6 +1109,7 @@ fn run_control_loop_probe(command: DeviceArgs) -> ExitCode {
 
 fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
     let target = command.device.into_target();
+    let compression = command.build.compression;
     let package_path = match build_package(command.build) {
         Ok(package_path) => package_path,
         Err(error) => {
@@ -1105,6 +1119,7 @@ fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
     };
     let options = package_install::PackageInstallOptions {
         skip_qml: command.skip_qml,
+        compression,
     };
     match package_install::install_over_ble_with_options(&package_path, target.clone(), options) {
         Ok(report) => println!("Installed {}", report.package_name),
@@ -1131,11 +1146,13 @@ fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
 }
 
 fn run_deploy(command: DeployArgs) -> ExitCode {
+    let compression = command.build.compression;
     match build_package(command.build) {
         Ok(package_path) => run_package_install(PackageInstallArgs {
             package_path,
             device: command.device,
             skip_qml: command.skip_qml,
+            compression,
         }),
         Err(error) => {
             eprintln!("deploy failed: {error}");
@@ -1213,6 +1230,7 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             vescpkg,
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
+            compression: args.compression,
         }
     } else {
         let root = match std::env::current_dir() {
@@ -1228,6 +1246,7 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             target: args.target.clone(),
             profile: args.profile.clone(),
             features: args.features.clone(),
+            compression: args.compression,
         };
         let paths = match build::resolve_package_artifacts(&root, &options, args.build) {
             Ok(paths) => paths,
@@ -1255,6 +1274,7 @@ fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             vescpkg,
             compare_vescpkg_path: args.compare.clone(),
             top_symbols_limit: args.top,
+            compression: args.compression,
         }
     };
 
@@ -1290,6 +1310,7 @@ fn build_package(args: BuildArgs) -> Result<PathBuf, String> {
         target: args.target,
         profile: args.profile,
         features: args.features,
+        compression: args.compression,
     };
     build::build_package(&root, &options).map_err(|error| error.to_string())
 }
@@ -1311,6 +1332,7 @@ fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
         command.output.as_deref(),
         package_format::VescPackageBuildOptions {
             reduce_lisp: command.reduce_lisp,
+            compression: command.compression,
         },
     ) {
         Ok(report) => {
@@ -1334,6 +1356,7 @@ fn run_package_install(command: PackageInstallArgs) -> ExitCode {
     let target = command.device.into_target();
     let options = package_install::PackageInstallOptions {
         skip_qml: command.skip_qml,
+        compression: command.compression,
     };
     match package_install::install_over_ble_with_options(command.package_path, target, options) {
         Ok(report) => {
@@ -1390,8 +1413,8 @@ pub mod vesc_uart;
 #[cfg(test)]
 mod tests {
     use super::{
-        BuildArgs, Command, DeployArgs, DeviceArgs, PackageEraseArgs, PackageInstallArgs,
-        PackagePackArgs, deploy, parse_args, write_fob_log_output,
+        BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
+        PackageInstallArgs, PackagePackArgs, deploy, parse_args, write_fob_log_output,
     };
     use std::path::PathBuf;
     use std::time::Duration;
@@ -1433,6 +1456,20 @@ mod tests {
         assert_eq!(args.package, "minimal-package");
         assert_eq!(args.target, "thumbv7em-none-eabihf");
         assert_eq!(args.profile, "release");
+        assert_eq!(args.compression, PackageCompression::Zopfli);
+
+        let Command::Build(fast_args) = parse_args([
+            "cargo-vescpkg",
+            "build",
+            "-p",
+            "minimal-package",
+            "--compression",
+            "fast",
+        ])
+        .expect("parse fast build command") else {
+            panic!("expected build command");
+        };
+        assert_eq!(fast_args.compression, PackageCompression::Fast);
     }
 
     #[test]
@@ -1718,6 +1755,7 @@ mod tests {
                     target: "thumbv7em-none-eabihf".to_owned(),
                     profile: "release".to_owned(),
                     features: None,
+                    compression: PackageCompression::Zopfli,
                 },
                 device: DeviceArgs {
                     device_name: Some("Floatwheel PintV".to_owned()),
@@ -1744,6 +1782,7 @@ mod tests {
                     target: "thumbv7em-none-eabihf".to_owned(),
                     profile: "release".to_owned(),
                     features: None,
+                    compression: PackageCompression::Zopfli,
                 },
                 device: DeviceArgs {
                     device_name: None,
@@ -1794,6 +1833,7 @@ mod tests {
                     descriptor_path: "pkgdesc.qml".into(),
                     output: Some("out/refloat.vescpkg".into()),
                     reduce_lisp: false,
+                    compression: PackageCompression::Zopfli,
                 })
             );
         }
@@ -1803,12 +1843,15 @@ mod tests {
                 "package-pack",
                 "pkgdesc.qml",
                 "--reduce-lisp",
+                "--compression",
+                "fast",
             ])
             .expect("package pack reduce lisp"),
             Command::PackagePack(PackagePackArgs {
                 descriptor_path: "pkgdesc.qml".into(),
                 output: None,
                 reduce_lisp: true,
+                compression: PackageCompression::Fast,
             })
         );
         assert_eq!(
@@ -1819,6 +1862,8 @@ mod tests {
                 "--address",
                 "AA:BB:CC:DD:EE:FF",
                 "--skip-qml",
+                "--compression",
+                "fast",
             ])
             .expect("package install"),
             Command::PackageInstall(PackageInstallArgs {
@@ -1830,6 +1875,7 @@ mod tests {
                     usb: false,
                 },
                 skip_qml: true,
+                compression: PackageCompression::Fast,
             })
         );
         assert_eq!(
@@ -1872,6 +1918,7 @@ mod tests {
                     target: "thumbv7em-none-eabihf".to_owned(),
                     profile: "release".to_owned(),
                     features: None,
+                    compression: PackageCompression::Zopfli,
                 },
                 device: DeviceArgs {
                     device_name: Some("VESC BLE UART".to_owned()),
@@ -1889,6 +1936,8 @@ mod tests {
                 "-p",
                 "vesc-example-loopback",
                 "--skip-qml",
+                "--compression",
+                "fast",
             ])
             .expect("deploy skip-qml"),
             Command::Deploy(DeployArgs {
@@ -1898,6 +1947,7 @@ mod tests {
                     target: "thumbv7em-none-eabihf".to_owned(),
                     profile: "release".to_owned(),
                     features: None,
+                    compression: PackageCompression::Fast,
                 },
                 device: DeviceArgs {
                     device_name: None,
@@ -2350,6 +2400,15 @@ mod tests {
         );
         assert_eq!(args.top, 15);
         assert!(args.json);
+        assert_eq!(args.compression, PackageCompression::Zopfli);
+
+        let Command::SizeReport(fast_args) =
+            parse_args(["cargo-vescpkg", "size-report", "--compression", "fast"])
+                .expect("size-report fast compression parses")
+        else {
+            panic!("expected SizeReport command");
+        };
+        assert_eq!(fast_args.compression, PackageCompression::Fast);
 
         assert!(
             parse_args([

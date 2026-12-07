@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::path::{Component, Path, PathBuf};
 
 use flate2::{Compression, write::ZlibEncoder};
@@ -32,11 +33,23 @@ pub struct VescPackageInput<'a> {
     pub qml_is_fullscreen: bool,
 }
 
+/// Compression strategy used for Qt `qCompress`-framed VESC payloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum PackageCompression {
+    /// High-effort Zopfli zlib compression for minimum archive and upload sizes.
+    #[default]
+    Zopfli,
+    /// Fast zlib level-9 compression via `flate2` for rapid development iteration.
+    Fast,
+}
+
 /// Options controlling how a VESC package archive is encoded.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VescPackageBuildOptions {
     /// Strip `;` comments and redundant whitespace from Lisp scripts before packing.
     pub reduce_lisp: bool,
+    /// Compression strategy used for the outer `.vescpkg` `qCompress` stream.
+    pub compression: PackageCompression,
 }
 
 /// Summary of packing a `.vescpkg` archive from a `pkgdesc.qml` descriptor.
@@ -59,15 +72,28 @@ enum PackageField<'a> {
     Bool { key: &'static str, value: bool },
 }
 
-/// Builds compressed VESC package bytes from source package inputs.
+/// Builds compressed VESC package bytes from source package inputs using default options.
 ///
 /// The VESC wire `description` field is rendered HTML derived from
 /// `description_md`; the original markdown is also emitted as `description_md`.
+#[cfg(test)]
 pub fn build_vesc_package(input: &VescPackageInput<'_>) -> io::Result<Vec<u8>> {
-    let lisp_data = pack_lisp_imports_with_options(input.lisp_source, false, |path| {
-        join_relative(input.lisp_editor_path, path, "Lisp import")
-    })?;
-    encode_package(input, &lisp_data)
+    build_vesc_package_with_options(input, VescPackageBuildOptions::default())
+}
+
+/// Builds compressed VESC package bytes from source package inputs with explicit options.
+///
+/// The VESC wire `description` field is rendered HTML derived from
+/// `description_md`; the original markdown is also emitted as `description_md`.
+pub fn build_vesc_package_with_options(
+    input: &VescPackageInput<'_>,
+    options: VescPackageBuildOptions,
+) -> io::Result<Vec<u8>> {
+    let lisp_data =
+        pack_lisp_imports_with_options(input.lisp_source, options.reduce_lisp, |path| {
+            join_relative(input.lisp_editor_path, path, "Lisp import")
+        })?;
+    encode_package(input, &lisp_data, options.compression)
 }
 
 /// Packs and validates a `.vescpkg` archive described by an external `pkgdesc.qml`.
@@ -144,12 +170,7 @@ pub fn pack_vesc_package_from_descriptor_with_options(
         pkg_desc_qml: &pkg_desc_qml,
         qml_is_fullscreen,
     };
-    let bytes = build_vesc_package_with_import_roots(
-        &input,
-        &pkg_root,
-        options.reduce_lisp,
-        &mut consumed,
-    )?;
+    let bytes = build_vesc_package_with_import_roots(&input, &pkg_root, options, &mut consumed)?;
     let decoded = crate::package::Package::from_bytes(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
 
@@ -229,55 +250,62 @@ fn write_package(destination: &Path, consumed: &[PathBuf], bytes: &[u8]) -> io::
 fn build_vesc_package_with_import_roots(
     input: &VescPackageInput<'_>,
     pkg_root: &Path,
-    reduce_lisp: bool,
+    options: VescPackageBuildOptions,
     consumed: &mut Vec<PathBuf>,
 ) -> io::Result<Vec<u8>> {
     let lisp_data = if input.lisp_source.is_empty() {
         Vec::new()
     } else {
-        pack_lisp_imports_with_options(input.lisp_source, reduce_lisp, |path| {
+        pack_lisp_imports_with_options(input.lisp_source, options.reduce_lisp, |path| {
             let resolved = resolve_package_import(input.lisp_editor_path, pkg_root, path)?;
             consumed.push(resolved.clone());
             Ok(resolved)
         })?
     };
-    encode_package(input, &lisp_data)
+    encode_package(input, &lisp_data, options.compression)
 }
 
-fn encode_package(input: &VescPackageInput<'_>, lisp_data: &[u8]) -> io::Result<Vec<u8>> {
+fn encode_package(
+    input: &VescPackageInput<'_>,
+    lisp_data: &[u8],
+    compression: PackageCompression,
+) -> io::Result<Vec<u8>> {
     validate_vesc_lisp_data_len(lisp_data.len())?;
 
     let description_html = markdown_description_html(input.description_md);
-    encode_package_fields([
-        PackageField::Text {
-            key: "name",
-            value: input.name,
-        },
-        PackageField::Text {
-            key: "description",
-            value: &description_html,
-        },
-        PackageField::Text {
-            key: "description_md",
-            value: input.description_md,
-        },
-        PackageField::Bytes {
-            key: "lispData",
-            value: lisp_data,
-        },
-        PackageField::Text {
-            key: "qmlFile",
-            value: input.qml_file,
-        },
-        PackageField::Text {
-            key: "pkgDescQml",
-            value: input.pkg_desc_qml,
-        },
-        PackageField::Bool {
-            key: "qmlIsFullscreen",
-            value: input.qml_is_fullscreen,
-        },
-    ])
+    encode_package_fields(
+        [
+            PackageField::Text {
+                key: "name",
+                value: input.name,
+            },
+            PackageField::Text {
+                key: "description",
+                value: &description_html,
+            },
+            PackageField::Text {
+                key: "description_md",
+                value: input.description_md,
+            },
+            PackageField::Bytes {
+                key: "lispData",
+                value: lisp_data,
+            },
+            PackageField::Text {
+                key: "qmlFile",
+                value: input.qml_file,
+            },
+            PackageField::Text {
+                key: "pkgDescQml",
+                value: input.pkg_desc_qml,
+            },
+            PackageField::Bool {
+                key: "qmlIsFullscreen",
+                value: input.qml_is_fullscreen,
+            },
+        ],
+        compression,
+    )
 }
 
 pub(crate) fn descriptor_string_property<'a>(
@@ -432,13 +460,14 @@ fn validate_vesc_lisp_data_len(len: usize) -> io::Result<()> {
 
 fn encode_package_fields<'a>(
     fields: impl IntoIterator<Item = PackageField<'a>>,
+    compression: PackageCompression,
 ) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     append_string(&mut data, PACKAGE_MAGIC);
     fields
         .into_iter()
         .try_for_each(|field| field.append_to(&mut data))?;
-    q_compress(&data)
+    q_compress(&data, compression)
 }
 
 impl PackageField<'_> {
@@ -486,11 +515,22 @@ fn append_i16_be(buf: &mut Vec<u8>, value: i16) {
     buf.extend_from_slice(&value.to_be_bytes());
 }
 
-fn q_compress(data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(data)?;
-    let compressed = encoder.finish()?;
+const ZOPFLI_ITERATION_COUNT: NonZeroU64 = NonZeroU64::new(15).unwrap();
+const ZOPFLI_ITERATIONS_WITHOUT_IMPROVEMENT: NonZeroU64 = NonZeroU64::new(u64::MAX).unwrap();
+const ZOPFLI_MAX_BLOCK_SPLITS: u16 = 15;
 
+const fn zopfli_options() -> zopfli::Options {
+    // 15 iterations with 15 block splits captures ~99.5% of Zopfli's max
+    // compression while keeping release builds around ~1s; note `zopfli` 0.8.4
+    // treats `maximum_block_splits == 0` as disabling block splitting.
+    zopfli::Options {
+        iteration_count: ZOPFLI_ITERATION_COUNT,
+        iterations_without_improvement: ZOPFLI_ITERATIONS_WITHOUT_IMPROVEMENT,
+        maximum_block_splits: ZOPFLI_MAX_BLOCK_SPLITS,
+    }
+}
+
+pub(crate) fn q_compress(data: &[u8], compression: PackageCompression) -> io::Result<Vec<u8>> {
     let uncompressed_len = u32::try_from(data.len()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -498,9 +538,18 @@ fn q_compress(data: &[u8]) -> io::Result<Vec<u8>> {
         )
     })?;
 
-    let mut output = Vec::with_capacity(4 + compressed.len());
+    let mut output = Vec::with_capacity(4 + data.len().min(64 * 1024));
     output.extend_from_slice(&uncompressed_len.to_be_bytes());
-    output.extend_from_slice(&compressed);
+    match compression {
+        PackageCompression::Zopfli => {
+            zopfli::compress(zopfli_options(), zopfli::Format::Zlib, data, &mut output)?;
+        }
+        PackageCompression::Fast => {
+            let mut encoder = ZlibEncoder::new(output, Compression::best());
+            encoder.write_all(data)?;
+            output = encoder.finish()?;
+        }
+    }
     Ok(output)
 }
 
@@ -808,10 +857,12 @@ mod tests {
     use crate::package::Package;
 
     use super::{
-        VESC_LISP_DATA_LIMIT, VESC_STM32_LISP_FLASH_BYTES, VESC_TOOL_LISP_UPLOAD_HEADROOM_BYTES,
-        VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES, VescPackageBuildOptions, compact_lisp_source,
-        pack_vesc_package_from_descriptor, pack_vesc_package_from_descriptor_with_options,
-        parse_import_line, validate_vesc_lisp_data_len,
+        PackageCompression, VESC_LISP_DATA_LIMIT, VESC_STM32_LISP_FLASH_BYTES,
+        VESC_TOOL_LISP_UPLOAD_HEADROOM_BYTES, VESC_TOOL_LISP_UPLOAD_PREFIX_BYTES,
+        VescPackageBuildOptions, VescPackageInput, build_vesc_package_with_options,
+        compact_lisp_source, pack_vesc_package_from_descriptor,
+        pack_vesc_package_from_descriptor_with_options, parse_import_line, q_compress,
+        validate_vesc_lisp_data_len,
     };
 
     #[test]
@@ -1170,7 +1221,10 @@ property string pkgName: "/* New */"
         let slim = pack_vesc_package_from_descriptor_with_options(
             &descriptor,
             Some(&slim_out),
-            VescPackageBuildOptions { reduce_lisp: true },
+            VescPackageBuildOptions {
+                reduce_lisp: true,
+                ..VescPackageBuildOptions::default()
+            },
         )
         .expect("slim");
 
@@ -1219,7 +1273,10 @@ property string pkgName: "/* New */"
         pack_vesc_package_from_descriptor_with_options(
             &descriptor,
             Some(&slim_out),
-            VescPackageBuildOptions { reduce_lisp: true },
+            VescPackageBuildOptions {
+                reduce_lisp: true,
+                ..VescPackageBuildOptions::default()
+            },
         )
         .expect("pack with symlinked .bin import");
 
@@ -1229,6 +1286,125 @@ property string pkgName: "/* New */"
                 .lisp_data
                 .windows(target_bytes.len())
                 .any(|w| w == target_bytes)
+        );
+    }
+
+    #[test]
+    fn q_compress_validates_qt_zlib_framing_for_fast_and_zopfli() {
+        use std::io::Read;
+
+        let mut payload = Vec::new();
+        for i in 0..120 {
+            payload.extend_from_slice(
+                format!(
+                    "Item {{ id: item_{i}; width: 320; height: 240; text: \"Float Out Boy\" }}\n"
+                )
+                .as_bytes(),
+            );
+        }
+
+        let fast = q_compress(&payload, PackageCompression::Fast).expect("fast q_compress");
+        let zopfli = q_compress(&payload, PackageCompression::Zopfli).expect("zopfli q_compress");
+
+        for encoded in [&fast, &zopfli] {
+            assert!(encoded.len() >= 6);
+            assert_eq!(
+                u32::from_be_bytes(encoded[..4].try_into().unwrap()) as usize,
+                payload.len()
+            );
+            // Standard zlib header (CMF=0x78 deflate/32KiB, FCHECK multiple of 31).
+            assert_eq!(encoded[4], 0x78);
+            assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]) % 31, 0);
+
+            let mut decoded = Vec::new();
+            flate2::read::ZlibDecoder::new(&encoded[4..])
+                .read_to_end(&mut decoded)
+                .expect("valid zlib stream");
+            assert_eq!(decoded, payload);
+        }
+        assert!(
+            zopfli.len() <= fast.len(),
+            "zopfli ({}) should be <= fast ({})",
+            zopfli.len(),
+            fast.len()
+        );
+    }
+
+    #[test]
+    fn build_and_pack_support_fast_and_zopfli_with_exact_roundtrip() {
+        let (root, descriptor) = qml_fixture(
+            "property string pkgLisp: \"main.lisp\"\nproperty string pkgQml: \"ui.qml\"",
+        );
+        let qml = "import QtQuick 2.15\n".to_owned()
+            + &"Rectangle { color: \"#112233\"; width: 100; height: 50 }\n".repeat(60);
+        let lisp = "(defun step () (print \"ok\"))\n".repeat(40);
+        fs::write(root.path().join("ui.qml"), &qml).unwrap();
+        fs::write(root.path().join("main.lisp"), &lisp).unwrap();
+
+        let fast_out = root.path().join("fast.vescpkg");
+        let zopfli_out = root.path().join("zopfli.vescpkg");
+        let fast_report = pack_vesc_package_from_descriptor_with_options(
+            &descriptor,
+            Some(&fast_out),
+            VescPackageBuildOptions {
+                reduce_lisp: false,
+                compression: PackageCompression::Fast,
+            },
+        )
+        .expect("pack fast");
+        let zopfli_report = pack_vesc_package_from_descriptor_with_options(
+            &descriptor,
+            Some(&zopfli_out),
+            VescPackageBuildOptions {
+                reduce_lisp: false,
+                compression: PackageCompression::Zopfli,
+            },
+        )
+        .expect("pack zopfli");
+
+        assert!(zopfli_report.package_bytes_len <= fast_report.package_bytes_len);
+
+        let fast_pkg = Package::read(&fast_out).expect("decode fast");
+        let zopfli_pkg = Package::read(&zopfli_out).expect("decode zopfli");
+        assert_eq!(fast_pkg, zopfli_pkg);
+        assert_eq!(zopfli_pkg.qml_app_ui.unwrap().source, qml);
+
+        let direct_fast = build_vesc_package_with_options(
+            &VescPackageInput {
+                name: "Example",
+                description_md: "# Example\n",
+                lisp_source: &lisp,
+                lisp_editor_path: root.path(),
+                qml_file: &qml,
+                pkg_desc_qml: "Item {}",
+                qml_is_fullscreen: false,
+            },
+            VescPackageBuildOptions {
+                reduce_lisp: false,
+                compression: PackageCompression::Fast,
+            },
+        )
+        .expect("direct fast");
+        let direct_zopfli = build_vesc_package_with_options(
+            &VescPackageInput {
+                name: "Example",
+                description_md: "# Example\n",
+                lisp_source: &lisp,
+                lisp_editor_path: root.path(),
+                qml_file: &qml,
+                pkg_desc_qml: "Item {}",
+                qml_is_fullscreen: false,
+            },
+            VescPackageBuildOptions {
+                reduce_lisp: false,
+                compression: PackageCompression::Zopfli,
+            },
+        )
+        .expect("direct zopfli");
+        assert!(direct_zopfli.len() <= direct_fast.len());
+        assert_eq!(
+            Package::from_bytes(&direct_fast).expect("decode direct fast"),
+            Package::from_bytes(&direct_zopfli).expect("decode direct zopfli")
         );
     }
 }

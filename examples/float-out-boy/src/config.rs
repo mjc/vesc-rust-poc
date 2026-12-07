@@ -37,13 +37,14 @@ pub(crate) use ride_policy::{
     BrakeTiltStrength, TiltbackVariableRate, TorqueTiltStrength, TurnTiltStrength,
 };
 
-// Pinned Refloat cutoff generated custom-config XML blob. The checked source is
-// `conf/settings.xml`; upstream generates the equivalent data from that file via
-// `third_party/float-out-boy/src/Makefile:28-31` and exposes `data_float_out_boy_config_` through `get_cfg_xml` at
+// Pinned Refloat cutoff generated custom-config XML blob, Zopfli-compressed in
+// Qt `qCompress` format from `conf/settings.xml`; upstream generates the
+// equivalent data via `third_party/float-out-boy/src/Makefile:28-31` and
+// exposes `data_float_out_boy_config_` through `get_cfg_xml` at
 // `third_party/float-out-boy/src/main.c:2388-2396`.
 vescpkg_rs::firmware_section_static!(
     ".text.float_out_boy_config_xml",
-    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 28_075] = *include_bytes!("conf/float_out_boy_config.dat")
+    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 27_080] = *include_bytes!("conf/float_out_boy_config.dat")
 );
 
 // Pinned Refloat cutoff generated serialized default custom config. Upstream

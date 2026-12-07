@@ -5,10 +5,7 @@
 //! and operator-facing recovery behavior.
 
 use std::fmt;
-use std::io::Write;
 use std::path::Path;
-
-use flate2::{Compression, write::ZlibEncoder};
 
 use crate::loopback::LoopbackTarget;
 use crate::package_transport::BtlePackageInstallTransport;
@@ -16,6 +13,7 @@ use crate::package_transport::BtlePackageInstallTransport;
 const PACKAGE_ERASE_BYTES: usize = 16;
 
 pub use crate::package::Package as VescPackage;
+pub use crate::package_format::PackageCompression;
 
 /// Steps emitted while installing or erasing a package over the firmware transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +67,8 @@ impl PackageInstallStep {
 pub struct PackageInstallOptions {
     /// Skip erasing and uploading QML when the controller already has a QML App UI.
     pub skip_qml: bool,
+    /// Compression strategy used for the QML App UI `qCompress` upload payload.
+    pub compression: PackageCompression,
 }
 
 /// Summary of the package operations issued to the target.
@@ -385,7 +385,8 @@ pub fn install_package_with_options<T: PackageInstallTransport>(
             .qml_app_ui
             .as_ref()
             .map(|app_ui| {
-                qml_compress(&app_ui.source).map(|qml| (qml, app_ui.mode.is_fullscreen()))
+                qml_compress(&app_ui.source, options.compression)
+                    .map(|qml| (qml, app_ui.mode.is_fullscreen()))
             })
             .transpose()?
     };
@@ -486,21 +487,14 @@ fn checked_package(package: &VescPackage) -> Result<&VescPackage, PackageInstall
     Ok(package)
 }
 
-pub(crate) fn qml_compress(script: &str) -> Result<Vec<u8>, PackageInstallError> {
+pub(crate) fn qml_compress(
+    script: &str,
+    compression: PackageCompression,
+) -> Result<Vec<u8>, PackageInstallError> {
     // Source: third_party/vesc_tool/codeloader.cpp:750-754.
     let raw = format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}");
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder
-        .write_all(raw.as_bytes())
-        .map_err(|error| PackageInstallError::Io(error.to_string()))?;
-    let compressed = encoder
-        .finish()
-        .map_err(|error| PackageInstallError::Io(error.to_string()))?;
-    let len = u32::try_from(raw.len()).map_err(|_| {
-        PackageInstallError::Io("QML payload exceeds qCompress length limit".to_owned())
-    })?;
-
-    Ok(len.to_be_bytes().into_iter().chain(compressed).collect())
+    crate::package_format::q_compress(raw.as_bytes(), compression)
+        .map_err(|error| PackageInstallError::Io(error.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -540,9 +534,9 @@ fn step_error(step: impl AsRef<str>, error: PackageInstallError) -> PackageInsta
 #[cfg(test)]
 mod tests {
     use super::{
-        PackageInstallAction, PackageInstallAttempt, PackageInstallError, PackageInstallOptions,
-        PackageInstallStep, PackageInstallTransport, decode_package, erase_package,
-        install_package, install_package_with_options,
+        PackageCompression, PackageInstallAction, PackageInstallAttempt, PackageInstallError,
+        PackageInstallOptions, PackageInstallStep, PackageInstallTransport, decode_package,
+        erase_package, install_package, install_package_with_options,
     };
     use flate2::{Compression, write::ZlibEncoder};
     use std::cell::{Cell, RefCell};
@@ -752,7 +746,7 @@ mod tests {
         let package = decode_package(&build_package_bytes()).expect("package");
         let transport = FakePackageInstallTransport::default();
         let qml = package.qml_app_ui.as_ref().expect("QML App UI");
-        let qml = super::qml_compress(&qml.source).expect("qml");
+        let qml = super::qml_compress(&qml.source, PackageCompression::default()).expect("qml");
 
         let report = install_package(&package, &transport).expect("report");
 
@@ -837,7 +831,7 @@ mod tests {
         let transport = FakePackageInstallTransport::default();
         transport.reject_erase_lisp();
         let qml = package.qml_app_ui.as_ref().expect("QML App UI");
-        let qml = super::qml_compress(&qml.source).expect("qml");
+        let qml = super::qml_compress(&qml.source, PackageCompression::default()).expect("qml");
 
         let error = install_package(&package, &transport).expect_err("install should fail");
 
@@ -919,7 +913,10 @@ mod tests {
         let report = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect("install with skip_qml");
 
@@ -947,7 +944,10 @@ mod tests {
         let error = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect_err("skip_qml without existing QML must fail");
 
@@ -975,7 +975,10 @@ mod tests {
         let report = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect("skip_qml should preserve existing device QML for lisp-only package");
 
@@ -1010,7 +1013,10 @@ mod tests {
         let error = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect_err("skip_qml without existing QML must fail for lisp-only package too");
 
@@ -1030,7 +1036,10 @@ mod tests {
         let error = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect_err("has_qml_app error must abort before Lisp erase");
 
@@ -1054,7 +1063,10 @@ mod tests {
         let error = install_package_with_options(
             &package,
             &transport,
-            PackageInstallOptions { skip_qml: true },
+            PackageInstallOptions {
+                skip_qml: true,
+                ..PackageInstallOptions::default()
+            },
         )
         .expect_err("missing QML after reload must fail verification");
 
@@ -1073,5 +1085,32 @@ mod tests {
             PackageInstallError::Device("timed out waiting for a BLE reply".to_owned()),
         );
         assert!(error.to_string().contains("erase Lisp 407 bytes"));
+    }
+
+    #[test]
+    fn qml_compress_produces_qt_zlib_payload_for_fast_and_zopfli() {
+        use std::io::Read;
+
+        let script = "Item {\n    width: 320\n    height: 240\n}\n".repeat(40);
+        let expected_raw =
+            format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}");
+
+        let fast = super::qml_compress(&script, PackageCompression::Fast).expect("fast qml");
+        let zopfli = super::qml_compress(&script, PackageCompression::Zopfli).expect("zopfli qml");
+
+        for encoded in [&fast, &zopfli] {
+            assert_eq!(
+                u32::from_be_bytes(encoded[..4].try_into().unwrap()) as usize,
+                expected_raw.len()
+            );
+            assert_eq!(encoded[4], 0x78);
+            assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]) % 31, 0);
+            let mut decoded = String::new();
+            flate2::read::ZlibDecoder::new(&encoded[4..])
+                .read_to_string(&mut decoded)
+                .expect("valid zlib QML stream");
+            assert_eq!(decoded, expected_raw);
+        }
+        assert!(zopfli.len() <= fast.len());
     }
 }
