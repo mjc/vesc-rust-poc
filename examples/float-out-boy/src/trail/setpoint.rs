@@ -106,11 +106,22 @@ impl TrailLoadSetpointState {
             }
             0.0
         } else {
-            let abs_load = input.observer.a_load_m_s2.abs();
+            let d = input.observer.held_dir;
+            // Suppress active-launch acceleration overshoot (inverted-pendulum leg extension where
+            // the board accelerates faster than `a_free` in the travel direction), while preserving
+            // braking and downhill coasting/braking (`d * a_free <= 0.0`) plus uphill/mat load (`d * a_load >= 0.0`).
+            let a_load = if d * input.observer.a_free_board_m_s2 > 0.0
+                && d * input.observer.a_load_m_s2 < 0.0
+            {
+                0.0
+            } else {
+                input.observer.a_load_m_s2
+            };
+            let abs_load = a_load.abs();
             let a_eff = if abs_load <= config.load_deadband_m_s2 {
                 0.0
             } else {
-                (abs_load - config.load_deadband_m_s2).copysign(input.observer.a_load_m_s2)
+                (abs_load - config.load_deadband_m_s2).copysign(a_load)
             };
             let raw = input.observer.s_v
                 * (config.load_gain_deg_per_m_s2 * a_eff
@@ -444,5 +455,119 @@ mod tests {
         // Release rate is 20 deg/s -> 0.04 deg step from 2.5 to 2.46 instead of snapping to 0.5.
         assert_f32_eq!(stepped.theta_load_deg, 2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
+    }
+
+    fn pintv_launch_test_config() -> TrailConfigV1 {
+        TrailConfigV1 {
+            mass_kg: 80.3,
+            load_gain_deg_per_m_s2: 0.8,
+            load_deadband_m_s2: 0.35,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        }
+    }
+
+    #[test]
+    fn hard_forward_and_reverse_launch_overshoot_produce_zero_dip() {
+        let cfg = pintv_launch_test_config();
+        let dt = 0.002_f32;
+        let tau_slow_s = 0.35_f32;
+        let alpha_slow = 1.0 - vescpkg_rs::exp(-dt / tau_slow_s);
+
+        for (held_dir, v_board, a_free, a_meas, a_load) in [
+            (1.0_f32, 2.5_f32, 0.91_f32, 1.74_f32, -0.83_f32),
+            (-1.0_f32, -2.5_f32, -0.91_f32, -1.74_f32, 0.83_f32),
+        ] {
+            let mut sp = TrailLoadSetpointState::new();
+            let mut r_slow = 0.0_f32;
+            // 0.4 s launch pulse (200 ticks at 500 Hz).
+            for _ in 0..200 {
+                r_slow += alpha_slow * (a_load - r_slow);
+                let out = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: ObserverOutput {
+                            valid: true,
+                            v_board_m_s: v_board,
+                            a_meas_board_m_s2: a_meas,
+                            a_free_board_m_s2: a_free,
+                            a_load_m_s2: a_load,
+                            r_slow_m_s2: r_slow,
+                            r_transient_m_s2: a_load - r_slow,
+                            confidence: 1.0,
+                            s_v: 1.0,
+                            held_dir,
+                            ..ObserverOutput::default()
+                        },
+                    },
+                );
+                assert_f32_eq!(out.target_deg, 0.0);
+                assert_f32_eq!(out.theta_load_deg, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn braking_uphill_and_downhill_coasting_are_unchanged_by_launch_suppression() {
+        let cfg = pintv_launch_test_config();
+        let dt = 0.002_f32;
+        let cases = [
+            // Hard forward braking: held_dir=+1, a_free=-2.47, a_meas=-4.67, a_load=+2.20
+            (1.0_f32, 3.0_f32, -2.47_f32, -4.67_f32, 2.20_f32, 1.48_f32),
+            // Hard reverse braking: held_dir=-1, a_free=+2.47, a_meas=+4.67, a_load=-2.20
+            (-1.0_f32, -3.0_f32, 2.47_f32, 4.67_f32, -2.20_f32, -1.48_f32),
+            // Sustained uphill / mat hit: held_dir=+1, a_free=+1.2, a_meas=+0.3, a_load=+0.9
+            (1.0_f32, 3.0_f32, 1.2_f32, 0.3_f32, 0.9_f32, 0.44_f32),
+            // Downhill coasting/braking: held_dir=+1, a_free=-1.0, a_meas=0.0, a_load=-1.0
+            (1.0_f32, 3.0_f32, -1.0_f32, 0.0_f32, -1.0_f32, -0.52_f32),
+        ];
+
+        for (held_dir, v_board, a_free, a_meas, a_load, expected_target_deg) in cases {
+            let mut sp = TrailLoadSetpointState::new();
+            let mut baseline_sp = TrailLoadSetpointState::new();
+            let obs = ObserverOutput {
+                valid: true,
+                v_board_m_s: v_board,
+                a_meas_board_m_s2: a_meas,
+                a_free_board_m_s2: a_free,
+                a_load_m_s2: a_load,
+                confidence: 1.0,
+                s_v: 1.0,
+                held_dir,
+                ..ObserverOutput::default()
+            };
+            let baseline_obs = ObserverOutput {
+                a_free_board_m_s2: 0.0,
+                held_dir: 0.0,
+                ..obs
+            };
+            let mut last = SetpointOutput::default();
+            for _ in 0..200 {
+                last = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: obs,
+                    },
+                );
+                let base = baseline_sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: baseline_obs,
+                    },
+                );
+                assert_eq!(last, base);
+            }
+            assert!((last.target_deg - expected_target_deg).abs() < 1.0e-5);
+            assert!((last.theta_load_deg - expected_target_deg).abs() < 1.0e-5);
+        }
     }
 }

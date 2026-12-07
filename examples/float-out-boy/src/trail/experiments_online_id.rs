@@ -5,9 +5,12 @@
 
 use crate::trail::{TrailConfigV1, WheelRadius};
 
-const RLS_FORGETTING_LAMBDA: f32 = 0.996;
+const RLS_FORGET_TAU_S: f32 = 15.0;
 const RLS_MIN_DENOM: f32 = 1.0e-5;
-const RLS_MAX_COVARIANCE: f32 = 50.0;
+const RLS_INIT_COV_KA: f32 = 0.05;
+const RLS_INIT_COV_ARR: f32 = 0.25;
+const RLS_INIT_COV_KV: f32 = 0.5;
+const RLS_MAX_COVARIANCE: f32 = 0.5;
 const RLS_AERO_FEATURE_SCALE: f32 = 0.01;
 
 const KA_MIN: f32 = 0.02;
@@ -17,10 +20,13 @@ const ARR_MAX: f32 = 1.5;
 const KV_MIN: f32 = 0.0;
 const KV_MAX: f32 = 0.05;
 
-const STRAIGHT_MAX_YAW_RAD_S: f32 = 0.35;
-const STRAIGHT_MAX_ROLL_DEG: f32 = 10.0;
+const STRAIGHT_MAX_YAW_RAD_S: f32 = 0.25;
+const STRAIGHT_MAX_ROLL_DEG: f32 = 6.0;
 const RLS_MIN_EXCITATION_IQ_A: f32 = 2.0;
 const RLS_MIN_EXCITATION_ACCEL_M_S2: f32 = 0.35;
+const RLS_MIN_ACTIVE_IQ_A: f32 = 2.0;
+const RLS_MAX_ACCEL_M_S2: f32 = 2.2;
+const RLS_HUBER_ERR_M_S2: f32 = 0.4;
 
 const RPACK_TAU_FAST_S: f32 = 0.03;
 const RPACK_TAU_BASE_S: f32 = 0.80;
@@ -151,7 +157,11 @@ impl TrailOnlineIdTracker {
             status_flags: 0,
             rls_updates: 0,
             theta_scaled: [0.1, 0.15, 0.4],
-            cov: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+            cov: [
+                [RLS_INIT_COV_KA, 0.0, 0.0],
+                [0.0, RLS_INIT_COV_ARR, 0.0],
+                [0.0, 0.0, RLS_INIT_COV_KV],
+            ],
             phi_filt: [0.0; 3],
             i_q_slow_a: 0.0,
             rls_iq_min: f32::INFINITY,
@@ -232,7 +242,11 @@ impl TrailOnlineIdTracker {
             roll_drag_0,
             aero_k_0 / RLS_AERO_FEATURE_SCALE,
         ];
-        self.cov = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+        self.cov = [
+            [RLS_INIT_COV_KA, 0.0, 0.0],
+            [0.0, RLS_INIT_COV_ARR, 0.0],
+            [0.0, 0.0, RLS_INIT_COV_KV],
+        ];
         if input.foc_motor_r_ohm.is_finite() && input.foc_motor_r_ohm > 0.0 {
             self.r_s_est_ohm = input.foc_motor_r_ohm;
         }
@@ -320,15 +334,34 @@ impl TrailOnlineIdTracker {
         let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
             && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;
         let moving = input.v_board_m_s.abs() >= config.min_speed_m_s.max(0.5);
+        let accel_ok = input.a_meas_board_m_s2.abs() <= RLS_MAX_ACCEL_M_S2;
+        let active_current = phi0.abs() >= RLS_MIN_ACTIVE_IQ_A;
         let excited = (phi0 - self.i_q_slow_a).abs() >= RLS_MIN_EXCITATION_IQ_A
             || input.a_meas_board_m_s2.abs() >= RLS_MIN_EXCITATION_ACCEL_M_S2;
 
-        if !straight || !moving || !excited {
+        if !straight || !moving || !accel_ok || !active_current || !excited {
+            return;
+        }
+
+        let lambda = vescpkg_rs::exp(-input.dt_s / RLS_FORGET_TAU_S);
+        if !lambda.is_finite() || lambda <= 0.1 {
             return;
         }
 
         let phi = self.phi_filt;
         let y = input.a_meas_board_m_s2;
+        let y_hat = dot3(&phi, &self.theta_scaled);
+        let raw_err = y - y_hat;
+        if !raw_err.is_finite() {
+            return;
+        }
+        let abs_err = raw_err.abs();
+        let weight = if abs_err <= RLS_HUBER_ERR_M_S2 {
+            1.0
+        } else {
+            let ratio = RLS_HUBER_ERR_M_S2 / abs_err;
+            ratio * ratio
+        };
 
         let p_phi = [
             dot3(&self.cov[0], &phi),
@@ -337,27 +370,21 @@ impl TrailOnlineIdTracker {
         ];
 
         let quad = dot3(&phi, &p_phi);
-        let denom = RLS_FORGETTING_LAMBDA + quad;
+        let denom = lambda + weight * quad;
         if !denom.is_finite() || denom <= RLS_MIN_DENOM {
             return;
         }
-        let inv_denom = 1.0 / denom;
+        let gain_scale = weight / denom;
         let k = [
-            p_phi[0] * inv_denom,
-            p_phi[1] * inv_denom,
-            p_phi[2] * inv_denom,
+            p_phi[0] * gain_scale,
+            p_phi[1] * gain_scale,
+            p_phi[2] * gain_scale,
         ];
 
-        let y_hat = dot3(&phi, &self.theta_scaled);
-        let err = y - y_hat;
-        if !err.is_finite() {
-            return;
-        }
-
         self.theta_scaled = [
-            (self.theta_scaled[0] + k[0] * err).clamp(KA_MIN, KA_MAX),
-            (self.theta_scaled[1] + k[1] * err).clamp(ARR_MIN, ARR_MAX),
-            (self.theta_scaled[2] + k[2] * err).clamp(
+            (self.theta_scaled[0] + k[0] * raw_err).clamp(KA_MIN, KA_MAX),
+            (self.theta_scaled[1] + k[1] * raw_err).clamp(ARR_MIN, ARR_MAX),
+            (self.theta_scaled[2] + k[2] * raw_err).clamp(
                 KV_MIN / RLS_AERO_FEATURE_SCALE,
                 KV_MAX / RLS_AERO_FEATURE_SCALE,
             ),
@@ -367,17 +394,36 @@ impl TrailOnlineIdTracker {
         let row0 = self.cov[0];
         let row1 = self.cov[1];
         let row2 = self.cov[2];
-        let n00 = diag_cov(row0[0], k[0], p_phi[0]);
-        let n01 = sym_offdiag_cov(row0[1], row1[0], (k[0], p_phi[1]), (k[1], p_phi[0]));
-        let n02 = sym_offdiag_cov(row0[2], row2[0], (k[0], p_phi[2]), (k[2], p_phi[0]));
-        let n11 = diag_cov(row1[1], k[1], p_phi[1]);
-        let n12 = sym_offdiag_cov(row1[2], row2[1], (k[1], p_phi[2]), (k[2], p_phi[1]));
-        let n22 = diag_cov(row2[2], k[2], p_phi[2]);
+        let inv_lambda = 1.0 / lambda;
+        let n00 = diag_cov(row0[0], k[0], p_phi[0], inv_lambda, RLS_INIT_COV_KA);
+        let n01 = sym_offdiag_cov(
+            row0[1],
+            row1[0],
+            (k[0], p_phi[1]),
+            (k[1], p_phi[0]),
+            inv_lambda,
+        );
+        let n02 = sym_offdiag_cov(
+            row0[2],
+            row2[0],
+            (k[0], p_phi[2]),
+            (k[2], p_phi[0]),
+            inv_lambda,
+        );
+        let n11 = diag_cov(row1[1], k[1], p_phi[1], inv_lambda, RLS_INIT_COV_ARR);
+        let n12 = sym_offdiag_cov(
+            row1[2],
+            row2[1],
+            (k[1], p_phi[2]),
+            (k[2], p_phi[1]),
+            inv_lambda,
+        );
+        let n22 = diag_cov(row2[2], k[2], p_phi[2], inv_lambda, RLS_MAX_COVARIANCE);
         self.cov = [[n00, n01, n02], [n01, n11, n12], [n02, n12, n22]];
 
         self.rls_updates = self.rls_updates.saturating_add(1);
         let v_sq = input.v_board_m_s * input.v_board_m_s;
-        track_span(&mut self.rls_iq_min, &mut self.rls_iq_max, input.i_q_meas_a);
+        track_span(&mut self.rls_iq_min, &mut self.rls_iq_max, phi0);
         track_span(&mut self.rls_vsq_min, &mut self.rls_vsq_max, v_sq);
         track_span(
             &mut self.rls_accel_min,
@@ -511,13 +557,19 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn diag_cov(r_ii: f32, k_i: f32, p_i: f32) -> f32 {
-    ((r_ii - k_i * p_i) * (1.0 / RLS_FORGETTING_LAMBDA)).clamp(1.0e-5, RLS_MAX_COVARIANCE)
+fn diag_cov(r_ii: f32, k_i: f32, p_i: f32, inv_lambda: f32, max_cov: f32) -> f32 {
+    ((r_ii - k_i * p_i) * inv_lambda).clamp(1.0e-5, max_cov)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn sym_offdiag_cov(r_ij: f32, r_ji: f32, (k_i, p_j): (f32, f32), (k_j, p_i): (f32, f32)) -> f32 {
-    0.5 * ((r_ij - k_i * p_j) + (r_ji - k_j * p_i)) * (1.0 / RLS_FORGETTING_LAMBDA)
+fn sym_offdiag_cov(
+    r_ij: f32,
+    r_ji: f32,
+    (k_i, p_j): (f32, f32),
+    (k_j, p_i): (f32, f32),
+    inv_lambda: f32,
+) -> f32 {
+    0.5 * ((r_ij - k_i * p_j) + (r_ji - k_j * p_i)) * inv_lambda
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -739,5 +791,281 @@ mod tests {
             assert!(!out.rls_valid);
             assert!(!out.r_pack_valid);
         }
+    }
+
+    fn make_online_id_test_input(
+        dt_s: f32,
+        observer_valid: bool,
+        (v_board_m_s, a_meas_board_m_s2, held_dir): (f32, f32, f32),
+        i_q_meas_a: f32,
+        yaw_rate_rad_s: f32,
+        roll_deg: f32,
+    ) -> OnlineIdInput {
+        OnlineIdInput {
+            dt_s,
+            eligible: true,
+            observer_valid,
+            wheelslip: false,
+            v_board_m_s,
+            a_meas_board_m_s2,
+            held_dir,
+            i_q_meas_a,
+            torque_constant_nm_per_a: 0.4,
+            wheel_radius: WheelRadius::DEFAULT,
+            yaw_rate_rad_s,
+            roll_deg,
+            v_bus_v: 72.0,
+            i_batt_unfiltered_a: 0.0,
+            foc_i_d_a: None,
+            foc_i_q_a: None,
+            foc_v_d_v: None,
+            foc_v_q_v: None,
+            erpm: v_board_m_s * 1_200.0,
+            foc_motor_l_h: 0.000_05,
+            foc_motor_flux_linkage_wb: 0.012,
+            foc_motor_r_ohm: 0.04,
+        }
+    }
+
+    #[test]
+    fn rls_throttle_liftoff_does_not_explode_ka() {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailOnlineIdTracker::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let dt_s = 0.002_f32;
+        let true_k_a = 0.055_f32;
+        let true_a_rr = 0.20_f32;
+        let true_k_v = 0.004_f32;
+        let mut v_m_s = 2.0_f32;
+        let mut out = OnlineIdOutput::default();
+
+        // Phase 1: genuine flat-ground excitation so RLS converges on `true_k_a`.
+        for step in 0_u16..1_500 {
+            let t = f32::from(step) * dt_s;
+            let i_q_cmd = 14.0 + 16.0 * (2.5 * t).sin();
+            let a_true = true_k_a * i_q_cmd - true_a_rr - true_k_v * v_m_s * v_m_s.abs();
+            v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
+            let obs = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: v_m_s,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: i_q_cmd,
+                    motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
+                },
+            );
+            out = tracker.step(
+                &cfg,
+                make_online_id_test_input(
+                    dt_s,
+                    obs.valid,
+                    (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                    i_q_cmd,
+                    0.0,
+                    0.0,
+                ),
+            );
+        }
+        assert!(out.rls_valid);
+        assert!(
+            (out.rls_k_a_est - true_k_a).abs() < 0.005,
+            "pre-liftoff k_a={} expected={true_k_a}",
+            out.rls_k_a_est
+        );
+
+        // Phase 2: repeated throttle lift-offs (+25 A -> 0 A, and +2.9 A -> -0.4 A) while
+        // `a_meas` decays with `observer_tau_s = 0.12 s`.
+        for cycle in 0_u8..4 {
+            let lift_steps = if cycle % 2 == 0 { 200_u16 } else { 150_u16 };
+            for step in 0_u16..350 {
+                let i_q_cmd = if step < 150 {
+                    25.0
+                } else if cycle % 2 == 0 {
+                    0.0
+                } else if step < 160 {
+                    2.9
+                } else {
+                    -0.4
+                };
+                let a_true = true_k_a * i_q_cmd - true_a_rr - true_k_v * v_m_s * v_m_s.abs();
+                v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
+                let obs = observer.step(
+                    &cfg,
+                    ObserverInput {
+                        dt_s,
+                        eligible: true,
+                        wheelslip: false,
+                        v_vesc_m_s: v_m_s,
+                        gyro_axle_rad_s: 0.0,
+                        i_q_meas_a: i_q_cmd,
+                        motor_torque_constant_nm_per_a: 0.4,
+                        wheel_radius: WheelRadius::DEFAULT,
+                    },
+                );
+                // Inject a +0.22 m/s^2 residual offset on the +2.9 -> -0.4 lift-off window
+                // matching the Run 4 hardware lag symptom.
+                let a_meas = if cycle % 2 == 1 && step >= 150 && step < lift_steps + 100 {
+                    obs.a_meas_board_m_s2.max(0.22)
+                } else {
+                    obs.a_meas_board_m_s2
+                };
+                out = tracker.step(
+                    &cfg,
+                    make_online_id_test_input(
+                        dt_s,
+                        obs.valid,
+                        (obs.v_board_m_s, a_meas, obs.held_dir),
+                        i_q_cmd,
+                        0.0,
+                        0.0,
+                    ),
+                );
+                assert!(
+                    (out.rls_k_a_est - true_k_a).abs() < 0.005,
+                    "cycle={cycle} step={step} k_a={} expected={true_k_a}",
+                    out.rls_k_a_est
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rls_rejects_hard_brake_jerk_aided_carving_circle_and_bump_impulse() {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut tracker = TrailOnlineIdTracker::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let dt_s = 0.002_f32;
+        let true_k_a = 0.055_f32;
+        let true_a_rr = 0.20_f32;
+        let true_k_v = 0.004_f32;
+        let mut v_m_s = 2.0_f32;
+        let mut out = OnlineIdOutput::default();
+
+        for step in 0_u16..1_500 {
+            let t = f32::from(step) * dt_s;
+            let i_q_cmd = 14.0 + 16.0 * (2.5 * t).sin();
+            let a_true = true_k_a * i_q_cmd - true_a_rr - true_k_v * v_m_s * v_m_s.abs();
+            v_m_s = (v_m_s + a_true * dt_s).clamp(0.8, 9.0);
+            let obs = observer.step(
+                &cfg,
+                ObserverInput {
+                    dt_s,
+                    eligible: true,
+                    wheelslip: false,
+                    v_vesc_m_s: v_m_s,
+                    gyro_axle_rad_s: 0.0,
+                    i_q_meas_a: i_q_cmd,
+                    motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: WheelRadius::DEFAULT,
+                },
+            );
+            out = tracker.step(
+                &cfg,
+                make_online_id_test_input(
+                    dt_s,
+                    obs.valid,
+                    (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                    i_q_cmd,
+                    0.0,
+                    0.0,
+                ),
+            );
+        }
+        let baseline_ka = out.rls_k_a_est;
+        let baseline_arr = out.rls_a_rr_est;
+        assert!((baseline_ka - true_k_a).abs() < 0.005);
+
+        // Hard pendulum brake jerk: |a_meas| = 4.5 m/s^2, i_q = -50 A must be completely gated out.
+        for _ in 0..250 {
+            let brake_out = tracker.step(
+                &cfg,
+                make_online_id_test_input(dt_s, true, (4.0, -4.5, 1.0), -50.0, 0.0, 0.0),
+            );
+            assert_f32_eq!(brake_out.rls_k_a_est, baseline_ka);
+            assert_f32_eq!(brake_out.rls_a_rr_est, baseline_arr);
+        }
+
+        // Carving circle with aided roll = 8.3 deg (even at low yaw rate) must be gated out.
+        for _ in 0..500 {
+            let carve_out = tracker.step(
+                &cfg,
+                make_online_id_test_input(dt_s, true, (4.0, 0.25, 1.0), 18.0, 0.15, 8.3),
+            );
+            assert_f32_eq!(carve_out.rls_k_a_est, baseline_ka);
+            assert_f32_eq!(carve_out.rls_a_rr_est, baseline_arr);
+        }
+
+        // 0.5 s mat/bump disturbance within accel gate must not yank `k_a` wildly.
+        let mut bump_out = out;
+        for _ in 0..250 {
+            bump_out = tracker.step(
+                &cfg,
+                make_online_id_test_input(dt_s, true, (4.0, 1.8, 1.0), 10.0, 0.0, 0.0),
+            );
+        }
+        assert!(
+            (bump_out.rls_k_a_est - baseline_ka).abs() < 0.005,
+            "bump shifted k_a from {baseline_ka} to {}",
+            bump_out.rls_k_a_est
+        );
+    }
+
+    #[test]
+    fn rls_dt_scaled_forgetting_is_consistent_across_tick_rates() {
+        let run_at_dt = |dt_s: f32, steps: u16| -> OnlineIdOutput {
+            let mut observer = LongitudinalLoadObserver::new();
+            let mut tracker = TrailOnlineIdTracker::new();
+            let cfg = TrailConfigV1::DEFAULT;
+            let mut v_m_s = 2.0_f32;
+            let mut out = OnlineIdOutput::default();
+            for step in 0..steps {
+                let t = f32::from(step) * dt_s;
+                let i_q_cmd = 12.0 + 20.0 * (2.2 * t).sin();
+                let a_true = 0.068 * i_q_cmd - 0.22 - 0.006 * v_m_s * v_m_s.abs();
+                v_m_s = (v_m_s + a_true * dt_s).clamp(0.6, 9.0);
+                let obs = observer.step(
+                    &cfg,
+                    ObserverInput {
+                        dt_s,
+                        eligible: true,
+                        wheelslip: false,
+                        v_vesc_m_s: v_m_s,
+                        gyro_axle_rad_s: 0.0,
+                        i_q_meas_a: i_q_cmd,
+                        motor_torque_constant_nm_per_a: 0.4,
+                        wheel_radius: WheelRadius::DEFAULT,
+                    },
+                );
+                out = tracker.step(
+                    &cfg,
+                    make_online_id_test_input(
+                        dt_s,
+                        obs.valid,
+                        (obs.v_board_m_s, obs.a_meas_board_m_s2, obs.held_dir),
+                        i_q_cmd,
+                        0.0,
+                        0.0,
+                    ),
+                );
+            }
+            out
+        };
+
+        let out_500hz = run_at_dt(0.002, 2_500);
+        let out_250hz = run_at_dt(0.004, 1_250);
+        assert!(out_500hz.rls_valid);
+        assert!(out_250hz.rls_valid);
+        assert!((out_500hz.rls_k_a_est - 0.068).abs() < 0.005);
+        assert!((out_250hz.rls_k_a_est - 0.068).abs() < 0.005);
+        assert!(
+            (out_500hz.rls_k_a_est - out_250hz.rls_k_a_est).abs() < 0.002,
+            "500Hz={} 250Hz={}",
+            out_500hz.rls_k_a_est,
+            out_250hz.rls_k_a_est
+        );
     }
 }

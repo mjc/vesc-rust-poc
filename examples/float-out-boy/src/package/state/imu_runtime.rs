@@ -2125,7 +2125,11 @@ fn update_trail_shadow_experiments(
     }
 
     let motor = state.trail_motor_id_sample;
-    let roll_deg = phase.imu_roll.as_degrees();
+    let roll_deg = if state.trail_shadow_ahrs_output.valid {
+        state.trail_shadow_ahrs_output.roll_aided_deg
+    } else {
+        phase.imu_roll.as_degrees()
+    };
     state.trail_online_id_output = state.trail_online_id.step(
         &state.trail_config,
         crate::trail::OnlineIdInput {
