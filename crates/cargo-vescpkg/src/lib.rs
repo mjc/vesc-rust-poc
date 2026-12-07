@@ -1397,55 +1397,59 @@ struct ContactLogEpisodeSummary {
     unloaded_spin_max_episode_ms: u16,
     reset_count: u64,
     last_reset_generation: u16,
+    prev_reset_generation: Option<u16>,
 }
 
+impl ContactLogEpisodeSummary {
+    fn push_sample(&mut self, sample: &deploy::FobContactLogSample) {
+        let t = sample.telemetry();
+        self.total_samples = self
+            .total_samples
+            .saturating_add(u64::from(t.interval_sample_count));
+        self.unloaded_spin_episodes = self
+            .unloaded_spin_episodes
+            .saturating_add(u64::from(t.unloaded_spin_episodes));
+        self.airborne_episodes = self
+            .airborne_episodes
+            .saturating_add(u64::from(t.airborne_episodes));
+        self.obstacle_episodes_total = self
+            .obstacle_episodes_total
+            .saturating_add(u64::from(t.obstacle_episodes_total));
+        self.obstacle_episodes_ge_80ms = self
+            .obstacle_episodes_ge_80ms
+            .saturating_add(u64::from(t.obstacle_episodes_ge_80ms));
+        self.obstacle_max_episode_ms = self.obstacle_max_episode_ms.max(t.obstacle_max_episode_ms);
+        self.unloaded_spin_max_episode_ms = self
+            .unloaded_spin_max_episode_ms
+            .max(t.unloaded_spin_max_episode_ms);
+        if let Some(prev) = self.prev_reset_generation
+            && t.reset_generation != prev
+        {
+            self.reset_count = self.reset_count.saturating_add(1);
+        }
+        self.prev_reset_generation = Some(t.reset_generation);
+        self.last_reset_generation = t.reset_generation;
+    }
+}
+
+#[cfg(test)]
 fn summarize_contact_log_episodes(
     samples: &[deploy::FobContactLogSample],
 ) -> ContactLogEpisodeSummary {
     let mut summary = ContactLogEpisodeSummary::default();
-    let mut prev_reset_generation: Option<u16> = None;
     for sample in samples {
-        let t = sample.telemetry();
-        summary.total_samples = summary
-            .total_samples
-            .saturating_add(u64::from(t.interval_sample_count));
-        summary.unloaded_spin_episodes = summary
-            .unloaded_spin_episodes
-            .saturating_add(u64::from(t.unloaded_spin_episodes));
-        summary.airborne_episodes = summary
-            .airborne_episodes
-            .saturating_add(u64::from(t.airborne_episodes));
-        summary.obstacle_episodes_total = summary
-            .obstacle_episodes_total
-            .saturating_add(u64::from(t.obstacle_episodes_total));
-        summary.obstacle_episodes_ge_80ms = summary
-            .obstacle_episodes_ge_80ms
-            .saturating_add(u64::from(t.obstacle_episodes_ge_80ms));
-        summary.obstacle_max_episode_ms = summary
-            .obstacle_max_episode_ms
-            .max(t.obstacle_max_episode_ms);
-        summary.unloaded_spin_max_episode_ms = summary
-            .unloaded_spin_max_episode_ms
-            .max(t.unloaded_spin_max_episode_ms);
-        if let Some(prev) = prev_reset_generation
-            && t.reset_generation != prev
-        {
-            summary.reset_count = summary.reset_count.saturating_add(1);
-        }
-        prev_reset_generation = Some(t.reset_generation);
-        summary.last_reset_generation = t.reset_generation;
+        summary.push_sample(sample);
     }
     summary
 }
 
 const CONTACT_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,interval_sample_count,reset_generation,regime_latest,valid_latest,flags_latest,flags_latched,normal_load_g_latest,obstacle_memory_latest,traction_coupling_min,runaway_spin_max,obstacle_contact_max,admittance_excess_max_mps2,slip_med_max_mps2,kinematics_aid_trust_latest,apparent_mass_ratio_latest,unloaded_spin_episodes,airborne_episodes,obstacle_episodes_total,obstacle_episodes_ge_80ms,obstacle_max_episode_ms,unloaded_spin_max_episode_ms";
 
-fn write_fob_contact_log_csv(
+fn write_fob_contact_log_header(
     output: &mut impl std::io::Write,
-    report: &deploy::FobContactLogReport,
+    fw: package_transport::FirmwareVersion,
+    info: float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1,
 ) -> std::io::Result<()> {
-    let fw = report.firmware_version();
-    let info = report.session_info();
     writeln!(
         output,
         "# command=48 firmware={}.{} mode={:?} shadow_eval={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={}",
@@ -1458,79 +1462,94 @@ fn write_fob_contact_log_csv(
         info.mass_kg,
         info.torque_constant_nm_per_a,
     )?;
-    writeln!(output, "{CONTACT_LOG_CSV_HEADER}")?;
+    writeln!(output, "{CONTACT_LOG_CSV_HEADER}")
+}
+
+fn write_fob_contact_log_row(
+    output: &mut impl std::io::Write,
+    sample: &deploy::FobContactLogSample,
+) -> std::io::Result<()> {
+    let t = sample.telemetry();
+    writeln!(
+        output,
+        "{},{},{},{},{},{},0x{:04x},0x{:04x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{}",
+        sample.elapsed().as_millis(),
+        t.device_time_us,
+        t.interval_sample_count,
+        t.reset_generation,
+        u8::from(t.regime_latest),
+        u8::from(t.valid_latest),
+        t.flags_latest.bits(),
+        t.flags_latched.bits(),
+        t.normal_load_g_latest,
+        t.obstacle_memory_latest,
+        t.traction_coupling_min,
+        t.runaway_spin_max,
+        t.obstacle_contact_max,
+        t.admittance_excess_max_mps2,
+        t.slip_med_max_mps2,
+        t.kinematics_aid_trust_latest,
+        t.apparent_mass_ratio_latest,
+        t.unloaded_spin_episodes,
+        t.airborne_episodes,
+        t.obstacle_episodes_total,
+        t.obstacle_episodes_ge_80ms,
+        t.obstacle_max_episode_ms,
+        t.unloaded_spin_max_episode_ms,
+    )
+}
+
+#[cfg(test)]
+fn write_fob_contact_log_csv(
+    output: &mut impl std::io::Write,
+    report: &deploy::FobContactLogReport,
+) -> std::io::Result<()> {
+    write_fob_contact_log_header(output, report.firmware_version(), report.session_info())?;
     for sample in report.samples() {
-        let t = sample.telemetry();
-        writeln!(
-            output,
-            "{},{},{},{},{},{},0x{:04x},0x{:04x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{}",
-            sample.elapsed().as_millis(),
-            t.device_time_us,
-            t.interval_sample_count,
-            t.reset_generation,
-            u8::from(t.regime_latest),
-            u8::from(t.valid_latest),
-            t.flags_latest.bits(),
-            t.flags_latched.bits(),
-            t.normal_load_g_latest,
-            t.obstacle_memory_latest,
-            t.traction_coupling_min,
-            t.runaway_spin_max,
-            t.obstacle_contact_max,
-            t.admittance_excess_max_mps2,
-            t.slip_med_max_mps2,
-            t.kinematics_aid_trust_latest,
-            t.apparent_mass_ratio_latest,
-            t.unloaded_spin_episodes,
-            t.airborne_episodes,
-            t.obstacle_episodes_total,
-            t.obstacle_episodes_ge_80ms,
-            t.obstacle_max_episode_ms,
-            t.unloaded_spin_max_episode_ms,
-        )?;
+        write_fob_contact_log_row(output, sample)?;
     }
     output.flush()
 }
 
-fn run_fob_contact_log(command: FobContactLogArgs) -> ExitCode {
-    let report = match deploy::run_fob_contact_log_probe(
-        command.device.into_target(),
-        usize::from(command.samples.get()),
-        Duration::from_millis(u64::from(command.interval_ms.get())),
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            eprintln!("contact log failed: {error}");
-            return ExitCode::from(1);
-        }
-    };
+struct ContactLogCsvSink<W: std::io::Write> {
+    writer: W,
+    summary: ContactLogEpisodeSummary,
+}
 
-    let file = match std::fs::File::create(&command.output) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!(
-                "contact log failed to create {}: {error}",
-                command.output.display()
-            );
-            return ExitCode::from(1);
-        }
-    };
-    let mut output = std::io::BufWriter::new(file);
-    if let Err(error) = write_fob_contact_log_csv(&mut output, &report) {
-        eprintln!(
-            "contact log failed to write {}: {error}",
-            command.output.display()
-        );
-        return ExitCode::from(1);
+impl<W: std::io::Write> ContactLogCsvSink<W> {
+    fn start(
+        mut writer: W,
+        fw: package_transport::FirmwareVersion,
+        info: float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1,
+        first_sample: &deploy::FobContactLogSample,
+    ) -> std::io::Result<Self> {
+        write_fob_contact_log_header(&mut writer, fw, info)?;
+        write_fob_contact_log_row(&mut writer, first_sample)?;
+        writer.flush()?;
+        let mut summary = ContactLogEpisodeSummary::default();
+        summary.push_sample(first_sample);
+        Ok(Self { writer, summary })
     }
 
-    let fw = report.firmware_version();
-    let summary = summarize_contact_log_episodes(report.samples());
+    fn push_sample(&mut self, sample: &deploy::FobContactLogSample) -> std::io::Result<()> {
+        write_fob_contact_log_row(&mut self.writer, sample)?;
+        self.writer.flush()?;
+        self.summary.push_sample(sample);
+        Ok(())
+    }
+}
+
+fn print_fob_contact_log_summary(
+    fw: package_transport::FirmwareVersion,
+    polls_captured: usize,
+    summary: &ContactLogEpisodeSummary,
+    output_path: &Path,
+) {
     println!(
         "contact log: firmware={}.{} polls={} control_ticks={} spin_ep={} (max_ms={}) air_ep={} obs_ep={} (ge_80ms={} max_ms={}) resets={} (gen={}) output={}",
         fw.major(),
         fw.minor(),
-        report.samples().len(),
+        polls_captured,
         summary.total_samples,
         summary.unloaded_spin_episodes,
         summary.unloaded_spin_max_episode_ms,
@@ -1540,8 +1559,70 @@ fn run_fob_contact_log(command: FobContactLogArgs) -> ExitCode {
         summary.obstacle_max_episode_ms,
         summary.reset_count,
         summary.last_reset_generation,
-        command.output.display(),
+        output_path.display(),
     );
+}
+
+fn run_fob_contact_log(command: FobContactLogArgs) -> ExitCode {
+    let sink: std::cell::RefCell<Option<ContactLogCsvSink<std::io::BufWriter<std::fs::File>>>> =
+        std::cell::RefCell::new(None);
+    let outcome =
+        match deploy::run_fob_contact_log_stream(
+            command.device.into_target(),
+            usize::from(command.samples.get()),
+            Duration::from_millis(u64::from(command.interval_ms.get())),
+            |fw, info, first_sample| {
+                let file = std::fs::File::create(&command.output).map_err(|error| {
+                    deploy::DeployError::Transport(package_install::PackageInstallError::Io(
+                        format!("failed to create {}: {error}", command.output.display()),
+                    ))
+                })?;
+                let writer = std::io::BufWriter::new(file);
+                let created =
+                    ContactLogCsvSink::start(writer, fw, info, first_sample).map_err(|error| {
+                        deploy::DeployError::Transport(package_install::PackageInstallError::Io(
+                            format!("failed to write {}: {error}", command.output.display()),
+                        ))
+                    })?;
+                *sink.borrow_mut() = Some(created);
+                Ok(())
+            },
+            |sample| {
+                let mut guard = sink.borrow_mut();
+                let active = guard.as_mut().ok_or_else(|| {
+                    deploy::DeployError::Transport(package_install::PackageInstallError::Io(
+                        "contact log stream delivered sample before start".to_owned(),
+                    ))
+                })?;
+                active.push_sample(sample).map_err(|error| {
+                    deploy::DeployError::Transport(package_install::PackageInstallError::Io(
+                        format!("failed to write {}: {error}", command.output.display()),
+                    ))
+                })
+            },
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                eprintln!("contact log failed: {error}");
+                return ExitCode::from(1);
+            }
+        };
+
+    let summary = sink.into_inner().map(|s| s.summary).unwrap_or_default();
+    print_fob_contact_log_summary(
+        outcome.firmware_version,
+        outcome.polls_captured,
+        &summary,
+        &command.output,
+    );
+    if let Some(error) = outcome.interrupted_by {
+        eprintln!(
+            "contact log interrupted after {} poll(s) (partial CSV preserved at {}): {error}",
+            outcome.polls_captured,
+            command.output.display(),
+        );
+        return ExitCode::from(1);
+    }
     ExitCode::SUCCESS
 }
 
@@ -3716,6 +3797,22 @@ mod tests {
         let row2 = lines.next().expect("row 2");
         assert_eq!(row2.split(',').count(), 23);
         assert!(row2.contains(",NaN,NaN,"));
+
+        // Verify incremental streaming sink matches write_fob_contact_log_csv byte-for-byte
+        // and ContactLogEpisodeSummary::push_sample matches summarize_contact_log_episodes.
+        let streamed_buf = Vec::new();
+        let mut sink = super::ContactLogCsvSink::start(
+            streamed_buf,
+            report.firmware_version(),
+            report.session_info(),
+            &report.samples()[0],
+        )
+        .expect("start streaming sink");
+        for sample in &report.samples()[1..] {
+            sink.push_sample(sample).expect("push streaming sample");
+        }
+        assert_eq!(sink.summary, summary);
+        assert_eq!(String::from_utf8(sink.writer).expect("UTF-8"), text);
     }
 
     #[test]

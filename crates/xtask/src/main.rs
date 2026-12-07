@@ -23,6 +23,7 @@ macro_rules! assert_f32_eq {
 }
 
 mod contact_replay;
+mod contact_score;
 mod trail;
 
 const ARM_TARGET: &str = "thumbv7em-none-eabihf";
@@ -97,6 +98,7 @@ Tasks:
   safe-example-check           verify safe examples deny/forbid unsafe and avoid -sys
   fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
   fob-contact-replay [ARGS...] replay Profile 2 54 B CCM dumps or lossless JSON/bin fixtures
+  fob-contact-score [ARGS...]  score one or more fob-contact-log CSV captures against Phase 2 gates
   test                         cargo nextest run --workspace --features test-support
   release-eeprom-test          release EEPROM lock regression test
   math-test                    vescpkg-rs math feature test suite
@@ -276,6 +278,7 @@ fn run_task(task: &str, rest: &[String]) -> Result<(), String> {
         }
         "fob-elf-audit" => run_fob_elf_audit(&root, rest),
         "fob-contact-replay" => contact_replay::run_fob_contact_replay(rest),
+        "fob-contact-score" => contact_score::run_fob_contact_score(rest),
         "package" => {
             ensure_no_extra_args(task, rest)?;
             run_check(&root)?;
