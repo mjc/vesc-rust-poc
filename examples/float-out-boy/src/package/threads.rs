@@ -34,15 +34,15 @@ const FLOAT_OUT_BOY_WORKING_AREA_BYTES: usize = 3_072;
 /// and retains 2656 usable bytes after VESC/ChibiOS working-area overhead. VESC
 /// forwards these byte counts directly to chThdCreateStatic at
 /// third_party/vesc/lispBM/lispif_c_lib.c:98-125.
-fn float_out_boy_runtime_threads() -> [vescpkg_rs::ThreadSpec<FloatOutBoyPackageState>; 2] {
-    [
-        vescpkg_rs::ThreadSpec::new::<FloatOutBoyMainThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+fn float_out_boy_runtime_threads() -> impl vescpkg_rs::ThreadSpecGroup<FloatOutBoyPackageState> {
+    (
+        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyMainThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB main"),
         ),
-        vescpkg_rs::ThreadSpec::new::<FloatOutBoyAuxThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyAuxThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB aux"),
         ),
-    ]
+    )
 }
 
 /// Run Float Out Boy's source-backed main thread tick loop.

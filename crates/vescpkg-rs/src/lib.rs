@@ -355,9 +355,10 @@ pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
 pub use thread::{
-    Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, StatelessFirmwareThread,
-    StatelessThreadContext, ThreadContext, ThreadError, ThreadName, ThreadSpec,
-    ThreadWorkingAreaSize, ThreadWorkingAreaSizeError,
+    Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, SpawnThreadSpec,
+    StatefulThread, StatelessFirmwareThread, StatelessThread, StatelessThreadContext,
+    ThreadContext, ThreadError, ThreadName, ThreadSpec, ThreadSpecGroup, ThreadWorkingAreaSize,
+    ThreadWorkingAreaSizeError, TypedThreadSpec,
 };
 pub use timer::{
     FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
@@ -444,11 +445,12 @@ pub mod prelude {
         RemoteInputSnapshot, RingCursor, SampleRateTracker, SampleRateTrackingPolicy,
         SemaphoreWaitOutcome, SettingsError, SettingsMut, ShutdownInhibit, SmoothSetpoint,
         SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew,
-        StatefulCallbackContext, StatefulCustomConfigCallback, StatefulLbmExtension,
-        StatefulPackageStart, StatelessFirmwareThread, StatelessThreadContext, Terminal,
-        TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration, ThreadContext,
-        ThreadError, ThreadName, ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError,
-        TimeoutSnapshot, TimerInstant, TypedPwmCallbackLease, Uart, UartDuplexMode, UartError,
+        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
+        StatelessThread, StatelessThreadContext, Terminal, TerminalArgs, TerminalError,
+        TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
+        ThreadSpecGroup, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot,
+        TimerInstant, TypedPwmCallbackLease, TypedThreadSpec, Uart, UartDuplexMode, UartError,
         UartSession, Unconfigured, VescPackage, WrappedAngleMotion, WrappingTimer, angle_step,
         current_limit_saturation, ema_alpha, expire_timer_whole_seconds, haptic_strength_scale,
         register_imu_read_callback, slew_toward, timer_older, timer_older_whole_seconds,

@@ -810,33 +810,22 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
     /// # Errors
     ///
     /// Returns [`PackageStartError`] when a thread cannot be spawned or retained.
-    pub fn spawn_threads<const N: usize>(
-        &mut self,
-        specs: [crate::ThreadSpec<S>; N],
-    ) -> Result<(), PackageStartError> {
-        const {
-            assert!(
-                N <= crate::thread::MAX_PACKAGE_THREADS,
-                "cannot spawn more than MAX_PACKAGE_THREADS (20) threads in one call"
-            );
-        }
+    pub fn spawn_threads<G>(&mut self, specs: G) -> Result<(), PackageStartError>
+    where
+        G: crate::thread::ThreadSpecGroup<S>,
+    {
         self.spawn_threads_with_bindings(specs, crate::thread::RealThreadBindings)
     }
 
-    pub(crate) fn spawn_threads_with_bindings<B, const N: usize>(
+    pub(crate) fn spawn_threads_with_bindings<B, G>(
         &mut self,
-        specs: [crate::ThreadSpec<S>; N],
+        specs: G,
         bindings: B,
     ) -> Result<(), PackageStartError>
     where
         B: crate::thread::ThreadBindings,
+        G: crate::thread::ThreadSpecGroup<S>,
     {
-        const {
-            assert!(
-                N <= crate::thread::MAX_PACKAGE_THREADS,
-                "cannot spawn more than MAX_PACKAGE_THREADS (20) threads in one call"
-            );
-        }
         let state = self.state;
         let expected = crate::runtime::ExpectedState::Exact(state);
         #[cfg(not(target_arch = "arm"))]

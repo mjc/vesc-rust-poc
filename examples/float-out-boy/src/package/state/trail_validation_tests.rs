@@ -2692,8 +2692,15 @@ fn phase3_early_hv_detects_unexposed_esc_regen_cutoff_on_stock_fw() {
     firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
     step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 45);
 
-    // Healthy braking (-10 A, -5 A) and negative-I_batt mismatch (-1 A, -2 A) stay inactive.
-    for (i_dir, i_batt, count) in [(-10.0, -5.0, 40), (-1.0, -2.0, 40)] {
+    // Healthy braking (-10 A, -5 A), negative-I_batt mismatch (-1 A, -2 A), and sustained
+    // motoring current (positive directional or battery current) must all stay inactive.
+    for (i_dir, i_batt, count) in [
+        (-10.0, -5.0, 40),
+        (-1.0, -2.0, 40),
+        (8.0, 3.0, 40),
+        (8.0, 0.0, 40),
+        (-1.0, 3.0, 40),
+    ] {
         firmware = step_phase3_regen_ticks(
             &mut state,
             firmware,
@@ -2847,7 +2854,11 @@ fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
         vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
         vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(1.0)),
     );
-    for masked_accel in [phase3_freefall_imu_sample().acceleration(), nan_accel] {
+    for (boundary_accel, expect_active) in [
+        (phase3_freefall_imu_sample().acceleration(), false),
+        (nan_accel, false),
+        (ground_sample.acceleration(), true),
+    ] {
         air_fw.set_imu_acceleration(ground_sample.acceleration());
         air_fw = step_phase3_regen_ticks(
             &mut air_state,
@@ -2856,11 +2867,11 @@ fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
             ground_sample,
             pitch,
             &mut tick_ms,
-            29,
+            30,
         );
         assert_early_hv_pushback(&air_state, false);
 
-        tick_ms += 2;
+        tick_ms += 20;
         air_state.handle_imu_control_sample_with_inputs(
             ground_sample,
             pitch,
@@ -2868,7 +2879,7 @@ fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
             &air_fw.motor(),
             TimestampTicks::from_ticks(tick_ms),
         );
-        air_fw.set_imu_acceleration(masked_accel);
+        air_fw.set_imu_acceleration(boundary_accel);
         let _ = tick_float_out_boy_main_thread_with(
             &mut air_state,
             &air_fw.telemetry(),
@@ -2878,7 +2889,7 @@ fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
             adc,
             TimestampTicks::from_ticks(tick_ms),
         );
-        assert_early_hv_pushback(&air_state, false);
+        assert_early_hv_pushback(&air_state, expect_active);
     }
 
     // Continuing freefall confirms `InAir` and keeps Early HV suppressed.
@@ -3630,16 +3641,22 @@ fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_mot
     step_phase3_ticks(&mut state, &firmware, pitch_sample, pitch, &mut tick_ms, 2);
     assert_early_hv_pushback(&state, true);
 
-    // Stale LispBM regen-cut thresholds clear on live firmware motor-config changes.
+    // Unrelated motor-config edits (e.g. resistance) must preserve recorded LispBM
+    // regen-cut thresholds; battery-config changes invalidate them until re-polled.
     state.record_regen_cut_thresholds(66.0, 68.0);
     assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
     let unchanged = state.motor_config;
     state.finish_aux_motor_config_refresh(unchanged, TimestampTicks::from_ticks(2_000));
     assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
 
-    let mut edited = unchanged;
-    edited.foc_motor_r_ohm += 0.01;
-    state.finish_aux_motor_config_refresh(edited, TimestampTicks::from_ticks(7_000));
+    let mut resistance_only = unchanged;
+    resistance_only.foc_motor_r_ohm += 0.01;
+    state.finish_aux_motor_config_refresh(resistance_only, TimestampTicks::from_ticks(7_000));
+    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+
+    let mut battery_edited = resistance_only;
+    battery_edited.battery_cell_count = Some(BatteryCellCount::try_new(20).expect("20s"));
+    state.finish_aux_motor_config_refresh(battery_edited, TimestampTicks::from_ticks(12_000));
     assert_eq!(state.recorded_regen_cut_thresholds(), None);
 }
 

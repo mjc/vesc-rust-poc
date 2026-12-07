@@ -102,10 +102,11 @@ struct CargoArtifacts {
     out_dir: Option<PathBuf>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DisassembledCallee {
     live_stack_bytes: usize,
-    address: Option<u64>,
+    entry_address: Option<u64>,
+    target_address: Option<u64>,
     name: String,
 }
 
@@ -113,6 +114,8 @@ struct DisassembledCallee {
 struct DisassembledFunction {
     address: Option<u64>,
     name: String,
+    instructions: Vec<ParsedInstruction>,
+    parse_error: Option<String>,
     stack_bytes: usize,
     callees: Vec<DisassembledCallee>,
 }
@@ -758,13 +761,13 @@ pub(crate) fn validate_native_stack(elf: &Path) -> Result<(), BuildError> {
             .arg(elf),
     )?;
     let report = String::from_utf8_lossy(&output.stdout);
-    let functions = disassembled_functions(&report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_loader_init_stack_functions(&functions, &mut memo)?;
-    validate_app_data_callback_stack_functions(&functions, &audit_records, &mut memo)?;
-    validate_imu_callback_stack_functions(&functions, &audit_records, &mut memo)?;
-    validate_firmware_thread_stack_functions(&functions, &audit_records, true, &mut memo)?;
-    validate_lbm_extension_stack_functions(&functions, &mut memo)
+    let functions = disassembled_functions(&report);
+    let mut cache = StackAuditCache::default();
+    validate_loader_init_stack_functions(&functions, &mut cache)?;
+    validate_app_data_callback_stack_functions(&functions, &audit_records, &mut cache)?;
+    validate_imu_callback_stack_functions(&functions, &audit_records, &mut cache)?;
+    validate_firmware_thread_stack_functions(&functions, &audit_records, true, &mut cache)?;
+    validate_lbm_extension_stack_functions(&functions, &mut cache)
 }
 
 fn strip_thumb_width_suffix(mnemonic: &str) -> &str {
@@ -905,12 +908,38 @@ enum TableDispatchKind {
     Halfword,
 }
 
+#[derive(Clone, Copy)]
+struct ItMask {
+    /// `true` = Then slot (base condition holds), `false` = Else slot (inverse condition holds).
+    slots: [bool; 4],
+    len: usize,
+}
+
+fn parse_it_mask(mnemonic: &str) -> Option<ItMask> {
+    let suffix = mnemonic.strip_prefix("it")?;
+    if suffix.len() > 3 || !suffix.bytes().all(|byte| byte == b't' || byte == b'e') {
+        return None;
+    }
+    let mut slots = [false; 4];
+    slots[0] = true;
+    for (idx, byte) in suffix.bytes().enumerate() {
+        slots[idx + 1] = byte == b't';
+    }
+    Some(ItMask {
+        slots,
+        len: 1 + suffix.len(),
+    })
+}
+
 struct ParsedInstruction {
     address: Option<u64>,
     push_bytes: usize,
     pop_bytes: usize,
+    predicated_pop_bytes: usize,
+    predicated_terminates: bool,
     terminates_block: bool,
     is_data: bool,
+    it_mask: Option<ItMask>,
     branch: Option<ParsedBranch>,
     table_dispatch: Option<TableDispatchKind>,
     data_bytes: Vec<u8>,
@@ -918,7 +947,11 @@ struct ParsedInstruction {
 
 enum BranchEdge<'a> {
     Intra(Option<usize>),
-    External { address: Option<u64>, name: &'a str },
+    External {
+        entry_address: Option<u64>,
+        target_address: Option<u64>,
+        name: &'a str,
+    },
 }
 
 fn parse_data_directive_bytes(mnemonic: &str, operand: Option<&str>) -> Option<Vec<u8>> {
@@ -977,16 +1010,37 @@ fn parse_instruction_line(
             address,
             push_bytes: 0,
             pop_bytes: 0,
+            predicated_pop_bytes: 0,
+            predicated_terminates: false,
             terminates_block: true,
             is_data: true,
+            it_mask: None,
             branch: None,
             table_dispatch: None,
             data_bytes,
         }));
     }
 
+    if let Some(it_mask) = parse_it_mask(mnemonic) {
+        return Ok(Some(ParsedInstruction {
+            address,
+            push_bytes: 0,
+            pop_bytes: 0,
+            predicated_pop_bytes: 0,
+            predicated_terminates: false,
+            terminates_block: false,
+            is_data: false,
+            it_mask: Some(it_mask),
+            branch: None,
+            table_dispatch: None,
+            data_bytes: Vec::new(),
+        }));
+    }
+
     let mut push_bytes = 0usize;
     let mut pop_bytes = 0usize;
+    let mut predicated_pop_bytes = 0usize;
+    let mut predicated_terminates = false;
     let mut modeled_sp_write = false;
 
     let saves_registers = mnemonic.starts_with("push")
@@ -1017,6 +1071,8 @@ fn parse_instruction_line(
             Some(SignedStackImmediate::Pop(bytes)) => {
                 if ["ldr", "ldr.w", "ldrd", "str", "str.w", "strd"].contains(&mnemonic) {
                     pop_bytes += bytes;
+                } else if matches_thumb_mnemonic_stem(mnemonic, &["ldr", "ldrd", "str", "strd"]) {
+                    predicated_pop_bytes += bytes;
                 }
             }
             None => {
@@ -1077,6 +1133,8 @@ fn parse_instruction_line(
                 };
                 if SP_ADD_MNEMONICS.contains(&mnemonic) {
                     pop_bytes += bytes;
+                } else if matches_thumb_mnemonic_stem(mnemonic, &["add", "adds", "addw"]) {
+                    predicated_pop_bytes += bytes;
                 }
                 modeled_sp_write = true;
             }
@@ -1089,6 +1147,8 @@ fn parse_instruction_line(
                 };
                 if SP_ADD_MNEMONICS.contains(&mnemonic) {
                     pop_bytes += bytes;
+                } else if matches_thumb_mnemonic_stem(mnemonic, &["add", "adds", "addw"]) {
+                    predicated_pop_bytes += bytes;
                 }
                 modeled_sp_write = true;
             }
@@ -1135,12 +1195,24 @@ fn parse_instruction_line(
             .map(str::trim)
             .any(|register| register == "pc");
         modeled_sp_write = true;
-    } else if fields.get(mnemonic_index + 1) == Some(&"sp!,")
-        && line.contains('{')
-        && matches_thumb_mnemonic_stem(mnemonic, &["ldm", "ldmia", "ldmfd", "vldmia"])
+    } else if let Some(registers) = line
+        .split_once('{')
+        .and_then(|(_, registers)| registers.split_once('}'))
+        .map(|(registers, _)| registers)
+        && (matches_thumb_mnemonic_stem(mnemonic, &["pop", "vpop"])
+            || (fields.get(mnemonic_index + 1) == Some(&"sp!,")
+                && matches_thumb_mnemonic_stem(mnemonic, &["ldm", "ldmia", "ldmfd", "vldmia"])))
     {
-        // Predicated incrementing load-multiple releases SP when taken without shrinking
-        // fall-through depth; its register list already passed the `sp` check above.
+        // Predicated pop / load-multiple releases SP only on the active IT-block path;
+        // its register list already passed the `sp` check above.
+        predicated_pop_bytes += saved_register_bytes(registers);
+        if registers
+            .split(',')
+            .map(str::trim)
+            .any(|register| register == "pc")
+        {
+            predicated_terminates = true;
+        }
         modeled_sp_write = true;
     }
 
@@ -1158,15 +1230,20 @@ fn parse_instruction_line(
                 push_bytes += bytes;
             }
             Some(SignedStackImmediate::Pop(bytes)) => {
+                let loads_pc = mnemonic.starts_with("ldr")
+                    && before_sp
+                        .split_whitespace()
+                        .last()
+                        .is_some_and(|tok| tok.trim_end_matches(',') == "pc");
                 if ["ldr", "ldr.w", "ldrd", "str", "str.w", "strd"].contains(&mnemonic) {
                     pop_bytes += bytes;
-                    if mnemonic.starts_with("ldr")
-                        && before_sp
-                            .split_whitespace()
-                            .last()
-                            .is_some_and(|tok| tok.trim_end_matches(',') == "pc")
-                    {
+                    if loads_pc {
                         pops_pc = true;
+                    }
+                } else if matches_thumb_mnemonic_stem(mnemonic, &["ldr", "ldrd", "str", "strd"]) {
+                    predicated_pop_bytes += bytes;
+                    if loads_pc {
+                        predicated_terminates = true;
                     }
                 }
             }
@@ -1230,19 +1307,26 @@ fn parse_instruction_line(
     };
 
     // Any unconditional `bx` (including indirect tail calls like `bx r3` / `bx ip`)
-    // terminates the current basic block; predicated `bxeq`/`bxne` have distinct mnemonics.
+    // terminates the current basic block; predicated `bxeq`/`bxne` terminate only
+    // their active IT-block path.
     let is_unconditional_bx = base_mnemonic == "bx";
+    let is_predicated_bx = !is_unconditional_bx && matches_thumb_mnemonic_stem(mnemonic, &["bx"]);
+    let is_predicated_tail_branch = branch.as_ref().is_some_and(|b| b.is_tail_branch);
     let terminates_block = pops_pc
         || is_unconditional_bx
         || is_unconditional_branch(mnemonic)
         || table_dispatch.is_some();
+    predicated_terminates |= is_predicated_bx || is_predicated_tail_branch;
 
     Ok(Some(ParsedInstruction {
         address,
         push_bytes,
         pop_bytes,
+        predicated_pop_bytes,
+        predicated_terminates,
         terminates_block,
         is_data: false,
+        it_mask: None,
         branch,
         table_dispatch,
         data_bytes: Vec::new(),
@@ -1319,7 +1403,8 @@ fn resolve_table_dispatch_targets(
 }
 
 fn classify_branch<'a>(
-    function: &DisassembledFunction,
+    function_name: &str,
+    function_address: Option<u64>,
     addr_to_idx: &HashMap<u64, usize>,
     branch: &'a ParsedBranch,
 ) -> BranchEdge<'a> {
@@ -1335,7 +1420,8 @@ fn classify_branch<'a>(
     };
     if !branch.is_tail_branch {
         return BranchEdge::External {
-            address: entry_address,
+            entry_address,
+            target_address: branch.target_address,
             name: callee,
         };
     }
@@ -1345,19 +1431,20 @@ fn classify_branch<'a>(
     {
         return BranchEdge::Intra(Some(target_idx));
     }
-    if callee == function.name
+    if callee == function_name
         && symbol_offset.is_some()
-        && (entry_address.is_none() || entry_address == function.address)
+        && (entry_address.is_none() || entry_address == function_address)
     {
         return BranchEdge::Intra(None);
     }
-    if callee == function.name
-        && (branch.target_address.is_none() || branch.target_address == function.address)
+    if callee == function_name
+        && (branch.target_address.is_none() || branch.target_address == function_address)
     {
         return BranchEdge::Intra(Some(0));
     }
     BranchEdge::External {
-        address: entry_address,
+        entry_address,
+        target_address: branch.target_address,
         name: callee,
     }
 }
@@ -1390,12 +1477,14 @@ fn relax_cfg_depth(
     Ok(())
 }
 
-fn solve_function_stack_cfg(
-    function: &mut DisassembledFunction,
+fn solve_function_stack_cfg_from(
+    function_name: &str,
+    function_address: Option<u64>,
     instructions: &[ParsedInstruction],
-) -> Result<(), BuildError> {
-    if instructions.is_empty() {
-        return Ok(());
+    start_idx: usize,
+) -> Result<(usize, Vec<DisassembledCallee>), BuildError> {
+    if instructions.is_empty() || start_idx >= instructions.len() {
+        return Ok((0, Vec::new()));
     }
     let count = instructions.len();
     let mut addr_to_idx = HashMap::with_capacity(count);
@@ -1407,45 +1496,126 @@ fn solve_function_stack_cfg(
     let edges: Vec<Option<BranchEdge<'_>>> = instructions
         .iter()
         .map(|insn| {
-            insn.branch
-                .as_ref()
-                .map(|branch| classify_branch(function, &addr_to_idx, branch))
+            insn.branch.as_ref().map(|branch| {
+                classify_branch(function_name, function_address, &addr_to_idx, branch)
+            })
         })
         .collect();
     let table_edges: Vec<Vec<usize>> = instructions
         .iter()
         .enumerate()
         .map(|(idx, insn)| match insn.table_dispatch {
-            Some(kind) => resolve_table_dispatch_targets(
-                &function.name,
-                idx,
-                instructions,
-                &addr_to_idx,
-                kind,
-            ),
+            Some(kind) => {
+                resolve_table_dispatch_targets(function_name, idx, instructions, &addr_to_idx, kind)
+            }
             None => Ok(Vec::new()),
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut depth_in = vec![None; count];
+    let mut it_active_depth: Vec<Option<usize>> = vec![None; count];
+    let mut it_interior = vec![false; count];
     let mut relax_counts = vec![0usize; count];
     let mut queue = VecDeque::new();
     let max_relaxations = count.saturating_mul(4).max(32);
 
-    depth_in[0] = Some(0);
-    queue.push_back(0);
+    depth_in[start_idx] = Some(0);
+    queue.push_back(start_idx);
     let mut max_stack = 0usize;
 
     loop {
         while let Some(idx) = queue.pop_front() {
             let entry_depth = depth_in[idx].unwrap_or(0);
+            if let Some(mask) = instructions[idx].it_mask {
+                let mut then_depth = Some(entry_depth);
+                let mut else_depth = Some(entry_depth);
+                let mut end_idx = idx + 1;
+                for slot_idx in 0..mask.len {
+                    let cur = idx + 1 + slot_idx;
+                    if cur >= count || instructions[cur].is_data {
+                        break;
+                    }
+                    it_interior[cur] = true;
+                    end_idx = cur + 1;
+                    let active = if mask.slots[slot_idx] {
+                        &mut then_depth
+                    } else {
+                        &mut else_depth
+                    };
+                    if let Some(cur_depth) = *active {
+                        let after_push = cur_depth + instructions[cur].push_bytes;
+                        max_stack = max_stack.max(after_push);
+                        it_active_depth[cur] = Some(
+                            it_active_depth[cur].map_or(cur_depth, |prev| prev.max(cur_depth)),
+                        );
+                        let pop =
+                            instructions[cur].pop_bytes + instructions[cur].predicated_pop_bytes;
+                        let after_pop = after_push.saturating_sub(pop);
+                        if let Some(BranchEdge::Intra(Some(target_idx))) = &edges[cur] {
+                            relax_cfg_depth(
+                                function_name,
+                                &mut depth_in,
+                                &mut relax_counts,
+                                &mut queue,
+                                max_relaxations,
+                                *target_idx,
+                                after_pop,
+                            )?;
+                        }
+                        for &target_idx in &table_edges[cur] {
+                            relax_cfg_depth(
+                                function_name,
+                                &mut depth_in,
+                                &mut relax_counts,
+                                &mut queue,
+                                max_relaxations,
+                                target_idx,
+                                after_pop,
+                            )?;
+                        }
+                        if instructions[cur].terminates_block
+                            || instructions[cur].predicated_terminates
+                        {
+                            *active = None;
+                        } else {
+                            *active = Some(after_pop);
+                        }
+                    }
+                }
+                if end_idx < count {
+                    if let Some(depth) = then_depth {
+                        relax_cfg_depth(
+                            function_name,
+                            &mut depth_in,
+                            &mut relax_counts,
+                            &mut queue,
+                            max_relaxations,
+                            end_idx,
+                            depth,
+                        )?;
+                    }
+                    if let Some(depth) = else_depth {
+                        relax_cfg_depth(
+                            function_name,
+                            &mut depth_in,
+                            &mut relax_counts,
+                            &mut queue,
+                            max_relaxations,
+                            end_idx,
+                            depth,
+                        )?;
+                    }
+                }
+                continue;
+            }
+
             let after_push = entry_depth + instructions[idx].push_bytes;
             max_stack = max_stack.max(after_push);
             let depth_out = after_push.saturating_sub(instructions[idx].pop_bytes);
 
             if let Some(BranchEdge::Intra(Some(target_idx))) = &edges[idx] {
                 relax_cfg_depth(
-                    &function.name,
+                    function_name,
                     &mut depth_in,
                     &mut relax_counts,
                     &mut queue,
@@ -1456,7 +1626,7 @@ fn solve_function_stack_cfg(
             }
             for &target_idx in &table_edges[idx] {
                 relax_cfg_depth(
-                    &function.name,
+                    function_name,
                     &mut depth_in,
                     &mut relax_counts,
                     &mut queue,
@@ -1467,7 +1637,7 @@ fn solve_function_stack_cfg(
             }
             if !instructions[idx].terminates_block && idx + 1 < count {
                 relax_cfg_depth(
-                    &function.name,
+                    function_name,
                     &mut depth_in,
                     &mut relax_counts,
                     &mut queue,
@@ -1479,11 +1649,12 @@ fn solve_function_stack_cfg(
         }
 
         // Preserve conservative accounting for indirect jump-table blocks or detached
-        // basic blocks that have no explicit direct branch edge targeting them.
-        if let Some(unreached) = depth_in
-            .iter()
-            .enumerate()
-            .position(|(idx, depth)| depth.is_none() && !instructions[idx].is_data)
+        // basic blocks when analyzing a full function entry (`start_idx == 0`).
+        // Mid-function cross-symbol entries must not pull in unreachable prologue blocks.
+        if start_idx == 0
+            && let Some(unreached) = depth_in.iter().enumerate().position(|(idx, depth)| {
+                depth.is_none() && !instructions[idx].is_data && !it_interior[idx]
+            })
         {
             depth_in[unreached] = Some(max_stack);
             queue.push_back(unreached);
@@ -1492,25 +1663,52 @@ fn solve_function_stack_cfg(
         }
     }
 
-    function.stack_bytes = (0..count)
-        .map(|idx| depth_in[idx].unwrap_or(0) + instructions[idx].push_bytes)
-        .max()
-        .unwrap_or(0);
-
+    let mut stack_bytes = 0usize;
+    let mut callees = Vec::new();
     for (idx, edge) in edges.into_iter().enumerate() {
-        if let Some(BranchEdge::External { address, name }) = edge {
-            function.callees.push(DisassembledCallee {
-                live_stack_bytes: depth_in[idx].unwrap_or(0) + instructions[idx].push_bytes,
-                address,
+        let effective_in = depth_in[idx].into_iter().chain(it_active_depth[idx]).max();
+        let Some(entry_depth) = effective_in else {
+            continue;
+        };
+        let live_stack_bytes = entry_depth + instructions[idx].push_bytes;
+        stack_bytes = stack_bytes.max(live_stack_bytes);
+        if let Some(BranchEdge::External {
+            entry_address,
+            target_address,
+            name,
+        }) = edge
+        {
+            callees.push(DisassembledCallee {
+                live_stack_bytes,
+                entry_address,
+                target_address,
                 name: name.to_owned(),
             });
         }
     }
 
-    Ok(())
+    Ok((stack_bytes, callees))
 }
 
-fn disassembled_functions(report: &str) -> Result<Vec<DisassembledFunction>, BuildError> {
+fn finalize_disassembled_function(
+    function: &mut DisassembledFunction,
+    instructions: Vec<ParsedInstruction>,
+) {
+    if function.parse_error.is_none() {
+        match solve_function_stack_cfg_from(&function.name, function.address, &instructions, 0) {
+            Ok((stack_bytes, callees)) => {
+                function.stack_bytes = stack_bytes;
+                function.callees = callees;
+            }
+            Err(BuildError(error)) => {
+                function.parse_error = Some(error);
+            }
+        }
+    }
+    function.instructions = instructions;
+}
+
+fn disassembled_functions(report: &str) -> Vec<DisassembledFunction> {
     let mut functions = Vec::new();
     let mut current_instructions = Vec::new();
 
@@ -1524,8 +1722,7 @@ fn disassembled_functions(report: &str) -> Result<Vec<DisassembledFunction>, Bui
             && let Some(name) = name.strip_suffix(">:")
         {
             if let Some(prev) = functions.last_mut() {
-                solve_function_stack_cfg(prev, &current_instructions)?;
-                current_instructions.clear();
+                finalize_disassembled_function(prev, std::mem::take(&mut current_instructions));
             }
             functions.push(DisassembledFunction {
                 address: u64::from_str_radix(address, 16).ok(),
@@ -1535,19 +1732,26 @@ fn disassembled_functions(report: &str) -> Result<Vec<DisassembledFunction>, Bui
             continue;
         }
 
-        let Some(function) = functions.last() else {
+        let Some(function) = functions.last_mut() else {
             continue;
         };
-        if let Some(parsed) = parse_instruction_line(&function.name, line)? {
-            current_instructions.push(parsed);
+        if function.parse_error.is_some() {
+            continue;
+        }
+        match parse_instruction_line(&function.name, line) {
+            Ok(Some(parsed)) => current_instructions.push(parsed),
+            Ok(None) => {}
+            Err(BuildError(error)) => {
+                function.parse_error = Some(error);
+            }
         }
     }
 
     if let Some(last) = functions.last_mut() {
-        solve_function_stack_cfg(last, &current_instructions)?;
+        finalize_disassembled_function(last, current_instructions);
     }
 
-    Ok(functions)
+    functions
 }
 
 fn strip_rust_symbol_hash(name: &str) -> &str {
@@ -1561,69 +1765,200 @@ fn strip_rust_symbol_hash(name: &str) -> &str {
     }
 }
 
-fn stack_through_index(
-    index: usize,
-    functions: &[DisassembledFunction],
-    active: &mut Vec<(usize, usize)>,
-    memo: &mut [Option<usize>],
-    live_on_entry: usize,
-) -> Result<(usize, bool), BuildError> {
-    if let Some(&(_, entry_live)) = active
-        .iter()
-        .find(|&&(active_index, _)| active_index == index)
-    {
-        let cycle_growth = live_on_entry - entry_live;
-        if cycle_growth > 0 {
-            let name = functions
-                .get(index)
-                .map_or("<unknown>", |function| function.name.as_str());
-            return Err(BuildError(format!(
-                "recursive call cycle through `{name}` adds {cycle_growth} bytes of stack per iteration"
-            )));
+type CallNode = (usize, usize);
+
+struct NodeSummary {
+    stack_bytes: usize,
+    callees: Vec<DisassembledCallee>,
+}
+
+#[derive(Default)]
+struct StackAuditCache {
+    memo: HashMap<CallNode, usize>,
+    sub_entries: HashMap<CallNode, Result<NodeSummary, String>>,
+}
+
+impl StackAuditCache {
+    fn node_summary(
+        &mut self,
+        node: CallNode,
+        functions: &[DisassembledFunction],
+    ) -> Result<(usize, Vec<DisassembledCallee>), BuildError> {
+        let Some(function) = functions.get(node.0) else {
+            return Ok((0, Vec::new()));
+        };
+        if let Some(error) = &function.parse_error {
+            return Err(BuildError(error.clone()));
         }
-        return Ok((0, true));
+        if node.1 == 0 {
+            return Ok((function.stack_bytes, function.callees.clone()));
+        }
+        let cached = self.sub_entries.entry(node).or_insert_with(|| {
+            solve_function_stack_cfg_from(
+                &function.name,
+                function.address,
+                &function.instructions,
+                node.1,
+            )
+            .map(|(stack_bytes, callees)| NodeSummary {
+                stack_bytes,
+                callees,
+            })
+            .map_err(|BuildError(err)| err)
+        });
+        match cached {
+            Ok(summary) => Ok((summary.stack_bytes, summary.callees.clone())),
+            Err(error) => Err(BuildError(error.clone())),
+        }
     }
-    if let Some(Some(cached)) = memo.get(index) {
-        return Ok((*cached, false));
-    }
-    let Some(function) = functions.get(index) else {
-        return Ok((0, false));
-    };
-    active.push((index, live_on_entry));
-    let mut callee_stack = 0_usize;
-    let mut hit_cycle = false;
-    for callee in &function.callees {
-        let target_index = callee
-            .address
+
+    fn resolve_callee(
+        callee: &DisassembledCallee,
+        functions: &[DisassembledFunction],
+    ) -> Option<CallNode> {
+        let target_fn_idx = callee
+            .entry_address
             .and_then(|addr| {
                 functions
                     .iter()
                     .position(|candidate| candidate.address == Some(addr))
             })
             .or_else(|| {
+                callee.target_address.and_then(|addr| {
+                    functions.iter().position(|candidate| {
+                        candidate
+                            .instructions
+                            .iter()
+                            .any(|insn| insn.address == Some(addr))
+                    })
+                })
+            })
+            .or_else(|| {
                 functions
                     .iter()
                     .position(|candidate| candidate.name == callee.name)
-            });
-        let (target_stack, child_cycle) = match target_index {
-            Some(target) => stack_through_index(
-                target,
-                functions,
-                active,
-                memo,
-                live_on_entry + callee.live_stack_bytes,
-            )?,
-            None => (0, false),
+            })?;
+        let target_fn = &functions[target_fn_idx];
+        let start_idx = callee
+            .target_address
+            .filter(|&addr| Some(addr) != target_fn.address)
+            .and_then(|addr| {
+                target_fn
+                    .instructions
+                    .iter()
+                    .position(|insn| insn.address == Some(addr))
+            })
+            .unwrap_or(0);
+        Some((target_fn_idx, start_idx))
+    }
+
+    fn stack_through_index(
+        &mut self,
+        root_fn: usize,
+        functions: &[DisassembledFunction],
+    ) -> Result<usize, BuildError> {
+        let root = (root_fn, 0);
+        if let Some(&cached) = self.memo.get(&root) {
+            return Ok(cached);
+        }
+
+        struct TarjanState {
+            next_index: usize,
+            indices: HashMap<CallNode, usize>,
+            lowlink: HashMap<CallNode, usize>,
+            stack: Vec<CallNode>,
+            on_stack: std::collections::HashSet<CallNode>,
+            summaries: HashMap<CallNode, (usize, Vec<(usize, CallNode)>)>,
+        }
+
+        fn strongconnect(
+            v: CallNode,
+            functions: &[DisassembledFunction],
+            cache: &mut StackAuditCache,
+            state: &mut TarjanState,
+        ) -> Result<(), BuildError> {
+            let idx = state.next_index;
+            state.next_index += 1;
+            state.indices.insert(v, idx);
+            state.lowlink.insert(v, idx);
+            state.stack.push(v);
+            state.on_stack.insert(v);
+
+            let (local_stack, raw_callees) = cache.node_summary(v, functions)?;
+            let mut resolved_edges = Vec::with_capacity(raw_callees.len());
+            for callee in &raw_callees {
+                if let Some(target) = StackAuditCache::resolve_callee(callee, functions) {
+                    resolved_edges.push((callee.live_stack_bytes, target));
+                }
+            }
+
+            for &(_, target) in &resolved_edges {
+                if cache.memo.contains_key(&target) {
+                    continue;
+                }
+                if !state.indices.contains_key(&target) {
+                    strongconnect(target, functions, cache, state)?;
+                    let target_low = state.lowlink[&target];
+                    let v_low = state.lowlink.get_mut(&v).expect("visited node lowlink");
+                    *v_low = (*v_low).min(target_low);
+                } else if state.on_stack.contains(&target) {
+                    let target_idx = state.indices[&target];
+                    let v_low = state.lowlink.get_mut(&v).expect("visited node lowlink");
+                    *v_low = (*v_low).min(target_idx);
+                }
+            }
+
+            state.summaries.insert(v, (local_stack, resolved_edges));
+
+            if state.lowlink[&v] == state.indices[&v] {
+                let mut scc_members = Vec::new();
+                while let Some(member) = state.stack.pop() {
+                    state.on_stack.remove(&member);
+                    scc_members.push(member);
+                    if member == v {
+                        break;
+                    }
+                }
+                let scc_set: std::collections::HashSet<CallNode> =
+                    scc_members.iter().copied().collect();
+                let mut scc_max = 0usize;
+                for &member in &scc_members {
+                    let (member_stack, edges) = &state.summaries[&member];
+                    scc_max = scc_max.max(*member_stack);
+                    for &(edge_live, target) in edges {
+                        if scc_set.contains(&target) {
+                            if edge_live > 0 {
+                                let name = functions
+                                    .get(member.0)
+                                    .map_or("<unknown>", |f| f.name.as_str());
+                                return Err(BuildError(format!(
+                                    "recursive call cycle through `{name}` adds {edge_live} bytes of stack per iteration"
+                                )));
+                            }
+                        } else {
+                            let target_stack = cache.memo.get(&target).copied().unwrap_or(0);
+                            scc_max = scc_max.max(edge_live + target_stack);
+                        }
+                    }
+                }
+                for member in scc_members {
+                    cache.memo.insert(member, scc_max);
+                }
+            }
+            Ok(())
+        }
+
+        let mut tarjan = TarjanState {
+            next_index: 0,
+            indices: HashMap::new(),
+            lowlink: HashMap::new(),
+            stack: Vec::new(),
+            on_stack: std::collections::HashSet::new(),
+            summaries: HashMap::new(),
         };
-        hit_cycle |= child_cycle;
-        callee_stack = callee_stack.max(callee.live_stack_bytes + target_stack);
+        strongconnect(root, functions, self, &mut tarjan)?;
+        Ok(self.memo.get(&root).copied().unwrap_or(0))
     }
-    active.pop();
-    let total = function.stack_bytes.max(callee_stack);
-    if !hit_cycle && let Some(slot) = memo.get_mut(index) {
-        *slot = Some(total);
-    }
-    Ok((total, hit_cycle))
 }
 
 fn find_function_by_audit_addr(
@@ -1643,14 +1978,14 @@ fn find_function_by_audit_addr(
 
 #[cfg(test)]
 fn validate_loader_init_stack_report(report: &str) -> Result<(), BuildError> {
-    let functions = disassembled_functions(report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_loader_init_stack_functions(&functions, &mut memo)
+    let functions = disassembled_functions(report);
+    let mut cache = StackAuditCache::default();
+    validate_loader_init_stack_functions(&functions, &mut cache)
 }
 
 fn validate_loader_init_stack_functions(
     functions: &[DisassembledFunction],
-    memo: &mut [Option<usize>],
+    cache: &mut StackAuditCache,
 ) -> Result<(), BuildError> {
     let mut checked = false;
     for (index, initializer) in functions
@@ -1659,6 +1994,9 @@ fn validate_loader_init_stack_functions(
         .filter(|(_, function)| ["init", "package_lib_init"].contains(&function.name.as_str()))
     {
         checked = true;
+        if let Some(error) = &initializer.parse_error {
+            return Err(BuildError(error.clone()));
+        }
         if initializer.stack_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} uses {} bytes of stack; VESC native library init permits at most the {LOADER_INIT_STACK_BUDGET}-byte package budget within its {VESC_EVALUATOR_USABLE_STACK_BYTES} bytes of usable stack",
@@ -1666,8 +2004,7 @@ fn validate_loader_init_stack_functions(
             )));
         }
 
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack, exceeding the {LOADER_INIT_STACK_BUDGET}-byte package init budget ({VESC_EVALUATOR_FIRMWARE_STACK_RESERVE_BYTES} bytes reserved for LispBM within VESC's {VESC_EVALUATOR_USABLE_STACK_BYTES}-byte eval_thread_wa)",
@@ -1686,15 +2023,15 @@ fn validate_loader_init_stack_functions(
 
 #[cfg(test)]
 fn validate_app_data_callback_stack_report(report: &str) -> Result<(), BuildError> {
-    let functions = disassembled_functions(report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_app_data_callback_stack_functions(&functions, &[], &mut memo)
+    let functions = disassembled_functions(report);
+    let mut cache = StackAuditCache::default();
+    validate_app_data_callback_stack_functions(&functions, &[], &mut cache)
 }
 
 fn validate_app_data_callback_stack_functions(
     functions: &[DisassembledFunction],
     audit_records: &[ElfStackAuditRecord],
-    memo: &mut [Option<usize>],
+    cache: &mut StackAuditCache,
 ) -> Result<(), BuildError> {
     let mut indices = BTreeSet::new();
     for record in audit_records {
@@ -1713,8 +2050,7 @@ fn validate_app_data_callback_stack_functions(
     }
     for index in indices {
         let callback = &functions[index];
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > APP_DATA_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack; cargo-vescpkg permits at most {APP_DATA_CALLBACK_STACK_BUDGET} package bytes so {VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_PACKET_THREAD_STACK_BYTES}-byte UART/USB packet thread",
@@ -1727,15 +2063,15 @@ fn validate_app_data_callback_stack_functions(
 
 #[cfg(test)]
 fn validate_imu_callback_stack_report(report: &str) -> Result<(), BuildError> {
-    let functions = disassembled_functions(report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_imu_callback_stack_functions(&functions, &[], &mut memo)
+    let functions = disassembled_functions(report);
+    let mut cache = StackAuditCache::default();
+    validate_imu_callback_stack_functions(&functions, &[], &mut cache)
 }
 
 fn validate_imu_callback_stack_functions(
     functions: &[DisassembledFunction],
     audit_records: &[ElfStackAuditRecord],
-    memo: &mut [Option<usize>],
+    cache: &mut StackAuditCache,
 ) -> Result<(), BuildError> {
     let mut indices = BTreeSet::new();
     for record in audit_records {
@@ -1750,8 +2086,7 @@ fn validate_imu_callback_stack_functions(
     }
     for index in indices {
         let callback = &functions[index];
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > VESC_IMU_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {VESC_IMU_CALLBACK_STACK_BUDGET}-byte IMU callback budget; {VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_IMU_THREAD_STACK_BYTES}-byte IMU thread",
@@ -1764,16 +2099,16 @@ fn validate_imu_callback_stack_functions(
 
 #[cfg(test)]
 fn validate_firmware_thread_stack_report(report: &str) -> Result<(), BuildError> {
-    let functions = disassembled_functions(report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_firmware_thread_stack_functions(&functions, &[], false, &mut memo)
+    let functions = disassembled_functions(report);
+    let mut cache = StackAuditCache::default();
+    validate_firmware_thread_stack_functions(&functions, &[], false, &mut cache)
 }
 
 fn validate_firmware_thread_stack_functions(
     functions: &[DisassembledFunction],
     audit_records: &[ElfStackAuditRecord],
     require_thread_audit: bool,
-    memo: &mut [Option<usize>],
+    cache: &mut StackAuditCache,
 ) -> Result<(), BuildError> {
     let mut audited_indices = BTreeSet::new();
     for record in audit_records {
@@ -1792,8 +2127,7 @@ fn validate_firmware_thread_stack_functions(
                     thread.name
                 ))
             })?;
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > usable_budget {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding its {usable_budget}-byte usable stack budget ({working_area_bytes}-byte working area minus {F407_THREAD_OVERHEAD_BYTES}-byte ChibiOS overhead)",
@@ -1812,8 +2146,7 @@ fn validate_firmware_thread_stack_functions(
                 thread.name
             )));
         }
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > FIRMWARE_THREAD_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {FIRMWARE_THREAD_STACK_BUDGET}-byte spawned thread budget",
@@ -1826,22 +2159,21 @@ fn validate_firmware_thread_stack_functions(
 
 #[cfg(test)]
 fn validate_lbm_extension_stack_report(report: &str) -> Result<(), BuildError> {
-    let functions = disassembled_functions(report)?;
-    let mut memo = vec![None; functions.len()];
-    validate_lbm_extension_stack_functions(&functions, &mut memo)
+    let functions = disassembled_functions(report);
+    let mut cache = StackAuditCache::default();
+    validate_lbm_extension_stack_functions(&functions, &mut cache)
 }
 
 fn validate_lbm_extension_stack_functions(
     functions: &[DisassembledFunction],
-    memo: &mut [Option<usize>],
+    cache: &mut StackAuditCache,
 ) -> Result<(), BuildError> {
     for (index, extension) in functions
         .iter()
         .enumerate()
         .filter(|(_, function)| function.name.contains("lbm_extension_handler"))
     {
-        let (call_chain_bytes, _) =
-            stack_through_index(index, functions, &mut Vec::new(), memo, 0)?;
+        let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack, exceeding the {LOADER_INIT_STACK_BUDGET}-byte LispBM extension budget within VESC's {VESC_EVALUATOR_USABLE_STACK_BYTES}-byte eval_thread_wa",
@@ -3075,6 +3407,51 @@ mod tests {
             .expect_err("predicated bleq call must be tracked in call graph");
         assert!(err.to_string().contains("1216 bytes"), "{err}");
 
+        let predicated_release_and_tail_branch = "\
+00001000 <init>:\n\
+    1000:\tb510      \tpush\t{r4, lr}\n\
+    1002:\tf5ad 7d16 \tsub.w\tsp, sp, #600\n\
+    1006:\tbf04      \tittt\teq\n\
+    1008:\tf50d 7d16 \taddeq.w\tsp, sp, #600\n\
+    100c:\te8bd 4010 \tldmiaeq.w\tsp!, {r4, lr}\n\
+    1010:\tf000 b801 \tbeq.w\t2000 <helper>\n\
+    1014:\tf50d 7d16 \tadd.w\tsp, sp, #600\n\
+    1018:\tbd10      \tpop\t{r4, pc}\n\
+00002000 <helper>:\n\
+    2000:\tb510      \tpush\t{r4, lr}\n\
+    2002:\tf5ad 7d16 \tsub.w\tsp, sp, #600\n";
+        assert!(
+            validate_loader_init_stack_report(predicated_release_and_tail_branch).is_ok(),
+            "predicated IT-block frame release before tail branch must not double-count released frame"
+        );
+
+        let predicated_release_ne_path_still_calls = "\
+00001000 <init>:\n\
+    1000:\tb510      \tpush\t{r4, lr}\n\
+    1002:\tf5ad 7d16 \tsub.w\tsp, sp, #600\n\
+    1006:\tbf04      \tittt\teq\n\
+    1008:\tf50d 7d16 \taddeq.w\tsp, sp, #600\n\
+    100c:\te8bd 4010 \tldmiaeq.w\tsp!, {r4, lr}\n\
+    1010:\tf000 b801 \tbeq.w\t2000 <helper>\n\
+    1014:\tf000 f801 \tbl\t2000 <helper>\n\
+00002000 <helper>:\n\
+    2000:\tb510      \tpush\t{r4, lr}\n\
+    2002:\tf5ad 7d16 \tsub.w\tsp, sp, #600\n";
+        let err = validate_loader_init_stack_report(predicated_release_ne_path_still_calls)
+            .expect_err("NE fall-through path keeps its frame live when calling helper");
+        assert!(err.to_string().contains("1216 bytes"), "{err}");
+
+        let unreachable_dynamic_sp = "\
+00001000 <init>:\n\
+    1000:\tb510      \tpush\t{r4, lr}\n\
+    1002:\tbd10      \tpop\t{r4, pc}\n\
+00002000 <unreached_shutdown_handler>:\n\
+    2000:\t44a5      \tadd\tsp, r4\n";
+        assert!(
+            validate_loader_init_stack_report(unreachable_dynamic_sp).is_ok(),
+            "unsupported stack adjustment in an unreachable function must not fail audited entrypoints"
+        );
+
         let dynamic_sub_sp = "\
 00001000 <init>:\n\
     1000:\tb510      \tpush\t{r4, lr}\n\
@@ -3188,33 +3565,33 @@ mod tests {
 00003000 <vescpkg_rs::thread::firmware_thread_entry::<SmallWorker>>:\n\
     3000: b510 push {r4, lr}\n\
     3002: f5ad 7d80 sub.w sp, sp, #700\n";
-        let functions = super::disassembled_functions(report).expect("parse functions");
+        let functions = super::disassembled_functions(report);
 
-        let mut memo = vec![None; functions.len()];
+        let mut cache = super::StackAuditCache::default();
         let err = super::validate_app_data_callback_stack_functions(
             &functions,
             &[super::ElfStackAuditRecord {
                 kind: super::ElfStackAuditKind::PacketCallback,
                 func_addr: 0x1000,
             }],
-            &mut memo,
+            &mut cache,
         )
         .expect_err("explicit-name packet callback must be audited by metadata");
         assert!(err.to_string().contains("read_settings"), "{err}");
 
-        let mut memo = vec![None; functions.len()];
+        let mut cache = super::StackAuditCache::default();
         let err = super::validate_imu_callback_stack_functions(
             &functions,
             &[super::ElfStackAuditRecord {
                 kind: super::ElfStackAuditKind::ImuCallback,
                 func_addr: 0x2000,
             }],
-            &mut memo,
+            &mut cache,
         )
         .expect_err("explicit-name IMU callback must be audited by metadata");
         assert!(err.to_string().contains("sensor_poll"), "{err}");
 
-        let mut memo = vec![None; functions.len()];
+        let mut cache = super::StackAuditCache::default();
         let err = super::validate_firmware_thread_stack_functions(
             &functions,
             &[super::ElfStackAuditRecord {
@@ -3224,12 +3601,12 @@ mod tests {
                 func_addr: 0x3000,
             }],
             true,
-            &mut memo,
+            &mut cache,
         )
         .expect_err("1024-byte thread working area allows only 608 usable bytes");
         assert!(err.to_string().contains("608-byte"), "{err}");
 
-        let mut memo = vec![None; functions.len()];
+        let mut cache = super::StackAuditCache::default();
         super::validate_firmware_thread_stack_functions(
             &functions,
             &[super::ElfStackAuditRecord {
@@ -3239,13 +3616,14 @@ mod tests {
                 func_addr: 0x3000,
             }],
             true,
-            &mut memo,
+            &mut cache,
         )
         .expect("1536-byte working area (1120 usable bytes) accommodates 708-byte thread");
 
-        let mut memo = vec![None; functions.len()];
-        let err = super::validate_firmware_thread_stack_functions(&functions, &[], true, &mut memo)
-            .expect_err("ELF with unannotated firmware_thread_entry must fail");
+        let mut cache = super::StackAuditCache::default();
+        let err =
+            super::validate_firmware_thread_stack_functions(&functions, &[], true, &mut cache)
+                .expect_err("ELF with unannotated firmware_thread_entry must fail");
         assert!(err.to_string().contains("ThreadSpawn"), "{err}");
     }
 
@@ -3348,13 +3726,62 @@ mod tests {
     1002: b088 sub sp, #32\n\
     1004: b008 add sp, #32\n\
     1006: e8bd 4010 ldmia.w sp!, {r4, lr}\n\
-    100a: f000 b801 b.w 2004 <helper+0x4>\n\
+    100a: f000 b801 b.w 2002 <helper+0x2>\n\
 00002000 <helper>:\n\
     2000: b510 push {r4, lr}\n\
-    2002: f5ad 7d82 sub.w sp, sp, #1040\n";
-        let err = validate_loader_init_stack_report(cross_symbol_offset_tail)
-            .expect_err("cross-symbol tail branch with +0x offset must audit target symbol");
-        assert!(err.to_string().contains("1048 bytes"), "{err}");
+    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
+    2006: 4770 bx lr\n";
+        let err = validate_loader_init_stack_report(cross_symbol_offset_tail).expect_err(
+            "cross-symbol tail branch to <helper+0x2> must charge stack from 2002 onward",
+        );
+        assert!(err.to_string().contains("1040 bytes"), "{err}");
+
+        let cross_symbol_shared_epilogue = "\
+00001000 <init>:\n\
+    1000: f000 b801 b.w 2006 <helper+0x6>\n\
+00002000 <helper>:\n\
+    2000: b510 push {r4, lr}\n\
+    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
+    2006: 4770 bx lr\n";
+        assert!(
+            validate_loader_init_stack_report(cross_symbol_shared_epilogue).is_ok(),
+            "cross-symbol tail branch to shared bx lr epilogue must not charge skipped prologue"
+        );
+
+        // 30-level diamond feeding a zero-growth cycle must finish in linear O(V + E) time.
+        let mut diamond = String::from(
+            "00001000 <init>:\n\
+             \x20   1000: f000 f801 bl 2000 <lvl_0>\n\
+             \x20   1004: f000 f801 bl 2000 <lvl_0>\n",
+        );
+        for level in 0..30_u32 {
+            let addr = 0x2000 + level * 0x10;
+            let next_addr = addr + 0x10;
+            let next_name = if level + 1 == 30 {
+                "cycle_a".to_owned()
+            } else {
+                format!("lvl_{}", level + 1)
+            };
+            diamond.push_str(&format!(
+                "{addr:08x} <lvl_{level}>:\n\
+                 \x20   {a0:x}: f000 f801 bl {next_addr:x} <{next_name}>\n\
+                 \x20   {a1:x}: f000 f801 bl {next_addr:x} <{next_name}>\n",
+                a0 = addr,
+                a1 = addr + 4,
+            ));
+        }
+        let cyc_a = 0x2000 + 30 * 0x10;
+        let cyc_b = cyc_a + 0x10;
+        diamond.push_str(&format!(
+            "{cyc_a:08x} <cycle_a>:\n\
+             \x20   {cyc_a:x}: f000 b801 b.w {cyc_b:x} <cycle_b>\n\
+             {cyc_b:08x} <cycle_b>:\n\
+             \x20   {cyc_b:x}: f000 b801 b.w {cyc_a:x} <cycle_a>\n"
+        ));
+        assert!(
+            validate_loader_init_stack_report(&diamond).is_ok(),
+            "diamond call graph into zero-growth cycle must evaluate linearly without hanging"
+        );
 
         let post_indexed_str_release = "\
 00001000 <init>:\n\
@@ -3434,11 +3861,11 @@ mod tests {
 00003000 <pkg::helper>:\n\
     3000: b510 push {r4, lr}\n\
     3002: b082 sub sp, #8\n\
-    3004: f5ad 7d80 sub.w sp, sp, #1024\n";
+    3004: f5ad 7d81 sub.w sp, sp, #1032\n";
         let err = validate_loader_init_stack_report(cross_symbol_collision).expect_err(
             "cross-symbol +0x4 tail branch must resolve exact entry 0x3000 on name collision",
         );
-        assert!(err.to_string().contains("1040 bytes"), "{err}");
+        assert!(err.to_string().contains("1032 bytes"), "{err}");
 
         let same_name_cross_symbol = "\
 00001000 <init>:\n\
@@ -3450,11 +3877,11 @@ mod tests {
 00003000 <pkg::helper>:\n\
     3000: b510 push {r4, lr}\n\
     3002: b082 sub sp, #8\n\
-    3004: f5ad 7d80 sub.w sp, sp, #1024\n";
+    3004: f5ad 7d81 sub.w sp, sp, #1032\n";
         let err = validate_loader_init_stack_report(same_name_cross_symbol).expect_err(
             "colliding pkg::helper at 0x2000 branching to 0x3004 <pkg::helper+0x4> must resolve 0x3000",
         );
-        assert!(err.to_string().contains("1040 bytes"), "{err}");
+        assert!(err.to_string().contains("1032 bytes"), "{err}");
     }
 
     #[test]

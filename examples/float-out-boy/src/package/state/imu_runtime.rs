@@ -1396,7 +1396,9 @@ fn refresh_voc_and_hv_hysteresis(
         && duty_abs >= 0.25
         && cmd_dir_a < -8.0
         && meas_dir_a > -2.0
-        && i_batt > -0.75;
+        && meas_dir_a < 2.0
+        && i_batt > -0.75
+        && i_batt < 1.0;
     // On the first qualifying sample (`None`), arm the dwell timer at `0.0` instead of
     // crediting the preceding non-qualifying interval; accumulate only between consecutive
     // qualifying samples separated by at most `REGEN_CUT_MAX_CONTINUOUS_DT_S`.

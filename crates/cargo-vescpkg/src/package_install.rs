@@ -518,6 +518,12 @@ pub(crate) fn qml_compress(
     compression: PackageCompression,
 ) -> Result<Vec<u8>, PackageInstallError> {
     let raw = qml_with_vesc_imports(script);
+    if raw.len() > MAX_DECOMPRESSED_QML_BYTES {
+        return Err(PackageInstallError::Device(format!(
+            "QML source length {} exceeds {MAX_DECOMPRESSED_QML_BYTES} bytes",
+            raw.len()
+        )));
+    }
     crate::package_format::q_compress(raw.as_bytes(), compression)
         .map_err(|error| PackageInstallError::Io(error.to_string()))
 }
@@ -1184,5 +1190,8 @@ mod tests {
         bad_len[3] ^= 1;
         assert!(super::qml_uncompress(&bad_len).is_err());
         assert!(super::qml_uncompress(&[0, 0, 0]).is_err());
+
+        let oversized = "a".repeat(super::MAX_DECOMPRESSED_QML_BYTES);
+        assert!(super::qml_compress(&oversized, PackageCompression::Fast).is_err());
     }
 }

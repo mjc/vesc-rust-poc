@@ -821,13 +821,17 @@ fn decode_qml_escape(rest: &str) -> Option<(Option<char>, usize)> {
         }
         'u' => {
             let tail = &rest[after_first..];
-            if let Some(braced) = tail.strip_prefix('{')
-                && let Some(end) = braced.find('}')
-                && (1..=6).contains(&end)
-                && let Some((value, _)) = decode_hex_digits(braced, end)
-                && let Some(ch) = char::from_u32(value)
-            {
-                return Some((Some(ch), after_first + 1 + end + 1));
+            if let Some(braced) = tail.strip_prefix('{') {
+                let search_len = braced.len().min(7);
+                if let Some(end) = braced.as_bytes()[..search_len]
+                    .iter()
+                    .position(|&byte| byte == b'}')
+                    && (1..=6).contains(&end)
+                    && let Some((value, _)) = decode_hex_digits(braced, end)
+                    && let Some(ch) = char::from_u32(value)
+                {
+                    return Some((Some(ch), after_first + 1 + end + 1));
+                }
             }
             if let Some((high, len)) = decode_hex_digits(tail, 4) {
                 let consumed = after_first + len;
@@ -1808,6 +1812,15 @@ mod tests {
                 "Item { function h(obj) { var a = obj.do / 2; var chars = [.../property string tabTitle: \"Fake\"/.source]; property string tabTitle: \"Float Out Boy\"; var b = `${obj.do / 2 + '\\'' / 1}` / 2; } }"
             ),
             Some("Float Out Boy".to_owned())
+        );
+        // Unclosed braced unicode escapes must scan in O(n) without searching to EOF.
+        let unclosed = format!(
+            "Item {{ property string spam: \"{}\"; property string tabTitle: \"OK\\u{{1F600}}\" }}",
+            "\\u{".repeat(20_000)
+        );
+        assert_eq!(
+            super::extract_qml_tab_title(&unclosed),
+            Some("OK😀".to_owned())
         );
     }
 }

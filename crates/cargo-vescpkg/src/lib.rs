@@ -527,6 +527,46 @@ fn validate_qml_read_paths(output: Option<&Path>, package: Option<&Path>) -> Res
     Ok(())
 }
 
+fn write_file_atomically(output_path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = output_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+
+    let (temp_path, mut file) = loop {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".cargo-vescpkg-tmp-{pid}-{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let write_result = file.write_all(contents).and_then(|()| file.flush());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp_path, output_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn run_qml_read(command: &QmlReadArgs) -> ExitCode {
     if let Err(error) =
         validate_qml_read_paths(command.output.as_deref(), command.vescpkg.as_deref())
@@ -579,7 +619,7 @@ fn run_qml_read(command: &QmlReadArgs) -> ExitCode {
             eprintln!("qml-read: controller returned no QML App UI to write");
             return ExitCode::from(1);
         };
-        if let Err(error) = std::fs::write(output_path, qml_text) {
+        if let Err(error) = write_file_atomically(output_path, qml_text.as_bytes()) {
             eprintln!(
                 "qml-read failed to write {}: {error}",
                 output_path.display()
@@ -2961,6 +3001,31 @@ mod tests {
             assert!(super::validate_qml_read_paths(Some(&symlink), Some(&pkg)).is_err());
         }
         assert!(super::validate_qml_read_paths(Some(&other), Some(&pkg)).is_ok());
+
+        // Atomic write must replace symlink/hardlink directory entries rather than truncating `pkg`.
+        let alias_target = dir.path().join("alias-out.qml");
+        std::fs::hard_link(&pkg, &alias_target).expect("create alias hard link");
+        super::write_file_atomically(&alias_target, b"Item {}").expect("atomic write");
+        assert_eq!(std::fs::read(&pkg).expect("read pkg"), b"vescpkg");
+        assert_eq!(
+            std::fs::read(&alias_target).expect("read output"),
+            b"Item {}"
+        );
+        #[cfg(unix)]
+        {
+            let sym_out = dir.path().join("sym-out.qml");
+            std::os::unix::fs::symlink(&pkg, &sym_out).expect("create alias symlink");
+            super::write_file_atomically(&sym_out, b"Item { id: x }")
+                .expect("atomic symlink write");
+            assert_eq!(
+                std::fs::read(&pkg).expect("read pkg after symlink write"),
+                b"vescpkg"
+            );
+            assert_eq!(
+                std::fs::read(&sym_out).expect("read sym output"),
+                b"Item { id: x }"
+            );
+        }
 
         assert_eq!(super::first_byte_mismatch(b"abc", b"abc"), None);
         assert_eq!(

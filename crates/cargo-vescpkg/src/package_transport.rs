@@ -90,8 +90,8 @@ const ESP32_JTAG_PID: u16 = 0x1001;
 const LISP_UPLOAD_LIMIT_ESP32: usize = 1024 * 512 - 6;
 const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
 // Source: third_party/vesc_tool/vescinterface.cpp:4120-4126 reads QML App UI
-// starting with a 10-byte probe followed by 400-byte chunks (5 retries, 1500 ms).
-const QML_READ_PROBE_CHUNK_SIZE: usize = 10;
+// in 400-byte chunks (5 retries, 1500 ms). Probe `(len=0, offset=0)` first to
+// obtain the exact flash slot length before requesting payload bytes.
 const QML_READ_CHUNK_SIZE: usize = 400;
 const QML_READ_ATTEMPTS: usize = 5;
 const QML_READ_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -398,11 +398,18 @@ pub(crate) struct VescSession {
     link: SessionLink,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
-    fw_info: FwVersionInfo,
+    fw_info: Option<FwVersionInfo>,
     session_unusable: bool,
 }
 
 impl VescSession {
+    fn require_fw_info(&self) -> Result<FwVersionInfo, PackageInstallError> {
+        self.fw_info.ok_or_else(|| {
+            PackageInstallError::Device(
+                "firmware metadata unavailable: session opened without preflight".to_owned(),
+            )
+        })
+    }
     fn transport_chunk_summary(&self) -> String {
         match &self.link {
             SessionLink::Ble { peripheral, .. } => {
@@ -1124,19 +1131,19 @@ impl BtlePackageInstallTransport {
     ///
     /// # Errors
     ///
-    /// Returns an error when no BLE session is open.
+    /// Returns an error when no BLE session is open or preflight has not populated firmware metadata.
     pub fn firmware_version(&self) -> Result<FirmwareVersion, PackageInstallError> {
-        self.with_session(|session| Ok(session.fw_info.version))
+        self.with_session(|session| Ok(session.require_fw_info()?.version))
     }
 
     /// Return firmware QML and custom-config metadata captured during preflight.
     ///
     /// # Errors
     ///
-    /// Returns an error when no BLE session is open.
+    /// Returns an error when no BLE session is open or preflight has not populated firmware metadata.
     pub fn qml_app_metadata(&self) -> Result<QmlAppMetadata, PackageInstallError> {
         self.with_session(|session| {
-            let info = session.fw_info;
+            let info = session.require_fw_info()?;
             Ok(QmlAppMetadata {
                 version: info.version,
                 custom_config_num: info.custom_config_num,
@@ -1148,20 +1155,27 @@ impl BtlePackageInstallTransport {
 
     /// Read back the raw `qCompress`-encoded QML App UI payload via `COMM_GET_QML_UI_APP`.
     ///
+    /// Probes `(len = 0, offset = 0)` first to obtain the exact flash slot length before
+    /// requesting payload bytes so short malformed slots do not stall waiting for extra bytes.
+    ///
     /// # Errors
     ///
     /// Returns an error when BLE reads fail, time out, or return malformed chunk headers.
     pub fn read_qml_app(&self) -> Result<Vec<u8>, PackageInstallError> {
-        let (total_len, first_chunk) = self.read_qml_app_chunk(QML_READ_PROBE_CHUNK_SIZE, 0)?;
+        let (total_len, probe_chunk) = self.read_qml_app_chunk(0, 0)?;
         if total_len == 0 {
             return Ok(Vec::new());
         }
         if total_len > QML_READ_MAX_SIZE {
             return Err(malformed_reply("device reported QML App size above limit"));
         }
+        if !probe_chunk.is_empty() {
+            return Err(malformed_reply(
+                "device returned unexpected QML App bytes on length probe",
+            ));
+        }
 
         let mut data = Vec::with_capacity(total_len);
-        data.extend_from_slice(&first_chunk);
         while data.len() < total_len {
             let offset = data.len();
             let request_len = (total_len - offset).min(QML_READ_CHUNK_SIZE);
@@ -1174,10 +1188,10 @@ impl BtlePackageInstallTransport {
             if chunk.is_empty() {
                 return Err(malformed_reply("device returned an empty QML App chunk"));
             }
+            if chunk.len() > total_len - offset {
+                return Err(malformed_reply("device returned extra QML App bytes"));
+            }
             data.extend_from_slice(&chunk);
-        }
-        if data.len() != total_len {
-            return Err(malformed_reply("device returned extra QML App bytes"));
         }
 
         Ok(data)
@@ -1280,7 +1294,7 @@ impl BtlePackageInstallTransport {
                 return Err(error);
             }
         };
-        session.fw_info = fw_info;
+        session.fw_info = Some(fw_info);
         if let SessionLink::Ble { peripheral, .. } = &session.link {
             self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
         }
@@ -1720,7 +1734,7 @@ const fn max_attempts_nonzero(max_attempts: usize) -> usize {
 
 impl PackageInstallTransport for BtlePackageInstallTransport {
     fn has_qml_app(&self) -> Result<bool, PackageInstallError> {
-        self.with_session(|session| Ok(session.fw_info.has_qml_app()))
+        self.with_session(|session| Ok(session.require_fw_info()?.has_qml_app()))
     }
 
     fn erase_qml(&self, bytes: usize) -> Result<(), PackageInstallError> {
@@ -1757,7 +1771,7 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
     }
 
     fn upload_lisp(&self, lisp: &[u8]) -> Result<(), PackageInstallError> {
-        let hw_type = self.with_session(|session| Ok(session.fw_info.hw_type))?;
+        let hw_type = self.with_session(|session| Ok(session.require_fw_info()?.hw_type))?;
         let payload = build_lisp_upload_payload(lisp, hw_type)?;
         self.upload_code(COMM_LISP_WRITE_CODE, &payload, "Uploading Lisp")?;
 
@@ -1781,7 +1795,7 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
         self.with_spinner_stages("Reloading package state", |reporter| {
             thread::sleep(POST_PACKAGE_INSTALL_SETTLE);
             self.with_session(|session| {
-                session.fw_info = session.query_fw_info_with_retries(
+                session.fw_info = Some(session.query_fw_info_with_retries(
                     FW_VERSION_OPEN_ATTEMPTS,
                     FW_VERSION_OPEN_RETRY_DELAY,
                     |attempt, attempts| {
@@ -1789,7 +1803,7 @@ impl PackageInstallTransport for BtlePackageInstallTransport {
                             "Retrying VESC firmware info ({attempt}/{attempts})"
                         ));
                     },
-                )?;
+                )?);
                 Ok(())
             })
         })
@@ -2085,13 +2099,7 @@ fn open_polled_serial_session<T: PolledSerialPort>(port: T) -> VescSession {
         }),
         responses: responses_rx,
         decoder: PacketDecoder::default(),
-        fw_info: FwVersionInfo {
-            version: FirmwareVersion { major: 0, minor: 0 },
-            hw_type: HwType::Vesc,
-            custom_config_num: 0,
-            qml_app_flags: 0,
-            hw_conf_crc: None,
-        },
+        fw_info: None,
         session_unusable: false,
     }
 }
@@ -2132,13 +2140,7 @@ fn open_serial_stream_session(
         }),
         responses: responses_rx,
         decoder: PacketDecoder::default(),
-        fw_info: FwVersionInfo {
-            version: FirmwareVersion { major: 0, minor: 0 },
-            hw_type: HwType::Vesc,
-            custom_config_num: 0,
-            qml_app_flags: 0,
-            hw_conf_crc: None,
-        },
+        fw_info: None,
         session_unusable: false,
     }
 }
@@ -2340,13 +2342,7 @@ async fn open_ble_session(
         },
         responses: responses_rx,
         decoder: PacketDecoder::default(),
-        fw_info: FwVersionInfo {
-            version: FirmwareVersion { major: 0, minor: 0 },
-            hw_type: HwType::Vesc,
-            custom_config_num: 0,
-            qml_app_flags: 0,
-            hw_conf_crc: None,
-        },
+        fw_info: None,
         session_unusable: false,
     })
 }
@@ -2982,6 +2978,73 @@ mod tests {
             super::parse_qml_app_chunk(&empty, 0).expect("empty qml"),
             (0, Vec::new())
         );
+
+        // Session opened without preflight must not return default zeros as firmware metadata.
+        let (_tx, rx) = mpsc::channel();
+        let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        let unpreflighted = super::open_serial_stream_session(
+            Box::new(ChannelReader::new(rx, Duration::from_millis(10))),
+            Box::new(FailingWriter {
+                writes: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+        );
+        *transport.session.borrow_mut() = Some(unpreflighted);
+        assert!(transport.qml_app_metadata().is_err());
+        assert!(transport.firmware_version().is_err());
+
+        // `read_qml_app` must probe `(len = 0, offset = 0)` before requesting payload bytes so an
+        // 8-byte flash slot succeeds without ever requesting 10 bytes.
+        struct ShortQmlResponder {
+            slot: Vec<u8>,
+            tx: mpsc::Sender<Vec<u8>>,
+            decoder: PacketDecoder,
+            requests: std::sync::Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+        }
+        impl std::io::Write for ShortQmlResponder {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                for packet in self.decoder.push(buf).expect("decode") {
+                    if packet.first() == Some(&super::COMM_GET_QML_UI_APP) && packet.len() == 9 {
+                        let req_len = i32::from_be_bytes(packet[1..5].try_into().unwrap());
+                        let req_off = i32::from_be_bytes(packet[5..9].try_into().unwrap());
+                        self.requests.lock().unwrap().push((req_len, req_off));
+                        let total = i32::try_from(self.slot.len()).unwrap();
+                        // Match VESC 6.06/7.00 firmware: ignore requests whose range exceeds slot.
+                        if req_off >= 0 && req_len >= 0 && (req_off + req_len) <= total {
+                            let start = usize::try_from(req_off).unwrap();
+                            let end = start + usize::try_from(req_len).unwrap();
+                            let mut payload = vec![super::COMM_GET_QML_UI_APP];
+                            payload.extend_from_slice(&total.to_be_bytes());
+                            payload.extend_from_slice(&req_off.to_be_bytes());
+                            payload.extend_from_slice(&self.slot[start..end]);
+                            let _ = self.tx.send(encode_packet(&payload));
+                        }
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (qml_tx, qml_rx) = mpsc::channel();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let slot = vec![0, 0, 0, 4, 0xde, 0xad, 0xbe, 0xef];
+        let qml_session = super::open_serial_stream_session(
+            Box::new(ChannelReader::new(qml_rx, Duration::from_millis(50))),
+            Box::new(ShortQmlResponder {
+                slot: slot.clone(),
+                tx: qml_tx,
+                decoder: PacketDecoder::default(),
+                requests: std::sync::Arc::clone(&requests),
+            }),
+        );
+        let qml_transport = super::BtlePackageInstallTransport::new().expect("create transport");
+        *qml_transport.session.borrow_mut() = Some(qml_session);
+        let read_back = qml_transport
+            .read_qml_app()
+            .expect("8-byte slot should read after zero-length probe");
+        assert_eq!(read_back, slot);
+        assert_eq!(*requests.lock().unwrap(), vec![(0, 0), (8, 0)]);
     }
 
     #[test]

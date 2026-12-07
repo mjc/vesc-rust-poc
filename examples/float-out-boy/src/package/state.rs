@@ -782,7 +782,9 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) {
         let prev_plant = self.trail_plant_params(&self.trail_config);
-        if config != self.motor_config {
+        if config.battery_cell_count != self.motor_config.battery_cell_count
+            || config.battery_current_limits != self.motor_config.battery_current_limits
+        {
             self.trail_regen_cut = None;
             self.trail_regen_cut_elapsed_s = None;
         }
