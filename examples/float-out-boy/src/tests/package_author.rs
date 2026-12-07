@@ -212,7 +212,8 @@ fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
     );
     assert_eq!(
         FloatOutBoyAppDataCommand::try_from(200)
-            .expect_err("unstable command should stay explicit"),
+            .expect_err("unstable command should stay explicit")
+            .get(),
         200
     );
 }

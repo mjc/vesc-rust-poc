@@ -1,4 +1,539 @@
-//! VESC firmware buffer-compatible primitive encoders.
+//! VESC firmware buffer-compatible primitive encoders and checked endian slice cursors.
+
+/// Error returned when a checked slice cursor lacks enough bytes for an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorError {
+    remaining: usize,
+    needed: usize,
+}
+
+impl CursorError {
+    /// Construct a cursor error from the remaining byte count and requested width.
+    #[must_use]
+    pub const fn new(remaining: usize, needed: usize) -> Self {
+        Self { remaining, needed }
+    }
+
+    /// Remaining unread or unwritten bytes available in the cursor.
+    #[must_use]
+    pub const fn remaining(self) -> usize {
+        self.remaining
+    }
+
+    /// Number of bytes required by the failed operation.
+    #[must_use]
+    pub const fn needed(self) -> usize {
+        self.needed
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for CursorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "buffer cursor out of bounds: {} byte(s) remaining, need {}",
+            self.remaining, self.needed
+        )
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for CursorError {}
+
+/// Error returned when decoding a strict `0 | 1` wire boolean from a cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadBoolError {
+    /// The cursor had no bytes remaining.
+    Eof(CursorError),
+    /// The wire byte was neither `0` nor `1`.
+    InvalidValue(u8),
+}
+
+impl From<CursorError> for ReadBoolError {
+    fn from(error: CursorError) -> Self {
+        Self::Eof(error)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for ReadBoolError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Eof(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidValue(value) => write!(f, "invalid wire boolean byte: {value}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for ReadBoolError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Eof(error) => Some(error),
+            Self::InvalidValue(_) => None,
+        }
+    }
+}
+
+/// Decode a strict `0 | 1` wire boolean byte.
+#[must_use]
+pub const fn decode_wire_bool(byte: u8) -> Option<bool> {
+    match byte {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SliceReader<'a> {
+    buf: &'a [u8],
+}
+
+impl<'a> SliceReader<'a> {
+    const fn new(buf: &'a [u8]) -> Self {
+        Self { buf }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.buf.len()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    const fn rest(&self) -> &'a [u8] {
+        self.buf
+    }
+
+    fn read_array<const N: usize>(&mut self) -> Result<[u8; N], CursorError> {
+        let Some((head, tail)) = self.buf.split_first_chunk::<N>() else {
+            return Err(CursorError::new(self.buf.len(), N));
+        };
+        self.buf = tail;
+        Ok(*head)
+    }
+
+    fn read_slice(&mut self, len: usize) -> Result<&'a [u8], CursorError> {
+        let Some((head, tail)) = self.buf.split_at_checked(len) else {
+            return Err(CursorError::new(self.buf.len(), len));
+        };
+        self.buf = tail;
+        Ok(head)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, CursorError> {
+        let [byte] = self.read_array::<1>()?;
+        Ok(byte)
+    }
+
+    fn read_i8(&mut self) -> Result<i8, CursorError> {
+        Ok(i8::from_le_bytes(self.read_array::<1>()?))
+    }
+
+    fn read_bool(&mut self) -> Result<bool, ReadBoolError> {
+        let byte = self.read_u8()?;
+        decode_wire_bool(byte).ok_or(ReadBoolError::InvalidValue(byte))
+    }
+}
+
+#[derive(Debug)]
+struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    written: usize,
+}
+
+impl<'a> SliceWriter<'a> {
+    const fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, written: 0 }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.buf.len()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    const fn written(&self) -> usize {
+        self.written
+    }
+
+    fn write_array<const N: usize>(&mut self, bytes: [u8; N]) -> Result<(), CursorError> {
+        if self.buf.len() < N {
+            return Err(CursorError::new(self.buf.len(), N));
+        }
+        let buf = core::mem::take(&mut self.buf);
+        let Some((head, tail)) = buf.split_first_chunk_mut::<N>() else {
+            return Err(CursorError::new(0, N));
+        };
+        *head = bytes;
+        self.buf = tail;
+        self.written = self.written.saturating_add(N);
+        Ok(())
+    }
+
+    fn write_bytes(&mut self, src: &[u8]) -> Result<(), CursorError> {
+        let len = src.len();
+        if self.buf.len() < len {
+            return Err(CursorError::new(self.buf.len(), len));
+        }
+        let buf = core::mem::take(&mut self.buf);
+        let Some((head, tail)) = buf.split_at_mut_checked(len) else {
+            return Err(CursorError::new(0, len));
+        };
+        for (dst, &byte) in head.iter_mut().zip(src) {
+            *dst = byte;
+        }
+        self.buf = tail;
+        self.written = self.written.saturating_add(len);
+        Ok(())
+    }
+}
+
+macro_rules! define_reader {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident => $from_bytes:ident;
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy)]
+        pub struct $name<'a>(SliceReader<'a>);
+
+        impl<'a> $name<'a> {
+            /// Create a checked cursor over `bytes`.
+            #[must_use]
+            pub const fn new(bytes: &'a [u8]) -> Self {
+                Self(SliceReader::new(bytes))
+            }
+
+            /// Return the number of unread bytes remaining.
+            #[must_use]
+            pub const fn remaining(&self) -> usize {
+                self.0.remaining()
+            }
+
+            /// Return whether all input bytes have been consumed.
+            #[must_use]
+            pub const fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+
+            /// Borrow the remaining unread slice without advancing.
+            #[must_use]
+            pub const fn rest(&self) -> &'a [u8] {
+                self.0.rest()
+            }
+
+            /// Read a fixed-size byte array and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than `N` bytes remain.
+            pub fn read_array<const N: usize>(&mut self) -> Result<[u8; N], CursorError> {
+                self.0.read_array::<N>()
+            }
+
+            /// Read a subslice of `len` bytes and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than `len` bytes remain.
+            pub fn read_slice(&mut self, len: usize) -> Result<&'a [u8], CursorError> {
+                self.0.read_slice(len)
+            }
+
+            /// Read one `u8` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] at EOF.
+            pub fn read_u8(&mut self) -> Result<u8, CursorError> {
+                self.0.read_u8()
+            }
+
+            /// Read one `i8` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] at EOF.
+            pub fn read_i8(&mut self) -> Result<i8, CursorError> {
+                self.0.read_i8()
+            }
+
+            /// Read a strict `0 | 1` boolean byte and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`ReadBoolError::Eof`] at EOF or [`ReadBoolError::InvalidValue`] for values other than `0 | 1`.
+            pub fn read_bool(&mut self) -> Result<bool, ReadBoolError> {
+                self.0.read_bool()
+            }
+
+            /// Read one `u16` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than two bytes remain.
+            pub fn read_u16(&mut self) -> Result<u16, CursorError> {
+                Ok(u16::$from_bytes(self.0.read_array::<2>()?))
+            }
+
+            /// Read one `i16` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than two bytes remain.
+            pub fn read_i16(&mut self) -> Result<i16, CursorError> {
+                Ok(i16::$from_bytes(self.0.read_array::<2>()?))
+            }
+
+            /// Read one `u32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than four bytes remain.
+            pub fn read_u32(&mut self) -> Result<u32, CursorError> {
+                Ok(u32::$from_bytes(self.0.read_array::<4>()?))
+            }
+
+            /// Read one `i32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than four bytes remain.
+            pub fn read_i32(&mut self) -> Result<i32, CursorError> {
+                Ok(i32::$from_bytes(self.0.read_array::<4>()?))
+            }
+
+            /// Read one `u64` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than eight bytes remain.
+            pub fn read_u64(&mut self) -> Result<u64, CursorError> {
+                Ok(u64::$from_bytes(self.0.read_array::<8>()?))
+            }
+
+            /// Read one `i64` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than eight bytes remain.
+            pub fn read_i64(&mut self) -> Result<i64, CursorError> {
+                Ok(i64::$from_bytes(self.0.read_array::<8>()?))
+            }
+
+            /// Read one IEEE-754 `f32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] when fewer than four bytes remain.
+            pub fn read_f32(&mut self) -> Result<f32, CursorError> {
+                Ok(f32::$from_bytes(self.0.read_array::<4>()?))
+            }
+        }
+    };
+}
+
+macro_rules! define_writer {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident => $to_bytes:ident;
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug)]
+        pub struct $name<'a>(SliceWriter<'a>);
+
+        impl<'a> $name<'a> {
+            /// Create a checked cursor writing into `out`.
+            #[must_use]
+            pub const fn new(out: &'a mut [u8]) -> Self {
+                Self(SliceWriter::new(out))
+            }
+
+            /// Return the remaining writable capacity in bytes.
+            #[must_use]
+            pub const fn remaining(&self) -> usize {
+                self.0.remaining()
+            }
+
+            /// Return whether no writable capacity remains.
+            #[must_use]
+            pub const fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+
+            /// Return the total number of bytes written through this cursor.
+            #[must_use]
+            pub const fn written(&self) -> usize {
+                self.0.written()
+            }
+
+            /// Write a byte slice and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] without advancing if remaining space is smaller than `bytes.len()`.
+            pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CursorError> {
+                self.0.write_bytes(bytes)
+            }
+
+            /// Write one `u8` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if no space remains.
+            pub fn write_u8(&mut self, value: u8) -> Result<(), CursorError> {
+                self.0.write_array([value])
+            }
+
+            /// Write one `i8` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if no space remains.
+            pub fn write_i8(&mut self, value: i8) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write a `bool` as `0_u8` or `1_u8` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if no space remains.
+            pub fn write_bool(&mut self, value: bool) -> Result<(), CursorError> {
+                self.write_u8(u8::from(value))
+            }
+
+            /// Write one `u16` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than two bytes remain.
+            pub fn write_u16(&mut self, value: u16) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one `i16` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than two bytes remain.
+            pub fn write_i16(&mut self, value: i16) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one `u32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than four bytes remain.
+            pub fn write_u32(&mut self, value: u32) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one `i32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than four bytes remain.
+            pub fn write_i32(&mut self, value: i32) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one `u64` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than eight bytes remain.
+            pub fn write_u64(&mut self, value: u64) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one `i64` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than eight bytes remain.
+            pub fn write_i64(&mut self, value: i64) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+
+            /// Write one IEEE-754 `f32` and advance the cursor.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CursorError`] if fewer than four bytes remain.
+            pub fn write_f32(&mut self, value: f32) -> Result<(), CursorError> {
+                self.0.write_array(value.$to_bytes())
+            }
+        }
+    };
+}
+
+define_reader! {
+    /// Checked little-endian slice-advancing reader.
+    pub struct LeReader => from_le_bytes;
+}
+
+define_reader! {
+    /// Checked big-endian slice-advancing reader.
+    pub struct BeReader => from_be_bytes;
+}
+
+define_writer! {
+    /// Checked little-endian slice-advancing writer.
+    pub struct LeWriter => to_le_bytes;
+}
+
+define_writer! {
+    /// Checked big-endian slice-advancing writer.
+    pub struct BeWriter => to_be_bytes;
+}
+
+impl BeReader<'_> {
+    /// Read VESC's big-endian automatic 32-bit float representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CursorError`] when fewer than four bytes remain.
+    pub fn read_float32_auto(&mut self) -> Result<f32, CursorError> {
+        self.read_u32().map(f32::from_bits)
+    }
+}
+
+impl BeWriter<'_> {
+    /// Write VESC's big-endian automatic 32-bit float representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CursorError`] if fewer than four bytes remain.
+    pub fn write_float32_auto(&mut self, value: f32) -> Result<(), CursorError> {
+        self.write_u32(float32_auto_bits(value))
+    }
+
+    /// Write VESC's big-endian automatic 16-bit float representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CursorError`] if fewer than two bytes remain.
+    pub fn write_float16_auto(&mut self, value: f32) -> Result<(), CursorError> {
+        self.write_u16(float16_auto_bits(value))
+    }
+
+    /// Write a scaled, rounded, saturating big-endian signed 16-bit integer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CursorError`] if fewer than two bytes remain.
+    pub fn write_scaled_i16(&mut self, value: f32, scale: f32) -> Result<(), CursorError> {
+        self.write_i16(saturating_round_f32_to_i16(value * scale))
+    }
+}
 
 /// Fixed-capacity writer using VESC's incrementing-index overflow convention.
 ///
@@ -202,17 +737,18 @@ fn append_bytes<const N: usize>(
     index: &mut usize,
     bytes: [u8; N],
 ) -> Option<()> {
-    let end = index.checked_add(N)?;
-    buffer.get_mut(*index..end)?.copy_from_slice(&bytes);
-    *index = end;
+    let tail = buffer.get_mut(*index..)?;
+    let mut writer = BeWriter::new(tail);
+    writer.write_bytes(&bytes).ok()?;
+    *index = index.checked_add(N)?;
     Some(())
 }
 
 fn read_be<const N: usize>(buffer: &[u8], index: &mut usize) -> Option<[u8; N]> {
-    let end = index.checked_add(N)?;
-    let bytes = buffer.get(*index..end)?;
-    let value = bytes.try_into().ok()?;
-    *index = end;
+    let tail = buffer.get(*index..)?;
+    let mut reader = BeReader::new(tail);
+    let value = reader.read_array::<N>().ok()?;
+    *index = index.checked_add(N)?;
     Some(value)
 }
 
@@ -338,11 +874,83 @@ pub const fn flag_if(condition: bool, mask: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::{
-        FixedBuffer, append_float32_auto, append_i16, append_i32, append_u32, flag_if,
+        BeReader, BeWriter, CursorError, FixedBuffer, LeReader, LeWriter, ReadBoolError,
+        append_float32_auto, append_i16, append_i32, append_u32, decode_wire_bool, flag_if,
         float16_auto_bits, read_float32_auto, read_i32, read_u32, saturating_round_f32_to_i16,
         saturating_trunc_f32_to_i16, saturating_trunc_f32_to_u8, saturating_trunc_f32_to_u32,
         truncating_u64_to_u32,
     };
+
+    #[test]
+    fn le_and_be_cursors_round_trip_and_check_bounds() {
+        let mut le_buf = [0_u8; 20];
+        {
+            let mut w = LeWriter::new(&mut le_buf);
+            w.write_u8(0x12).expect("u8");
+            w.write_bool(true).expect("bool");
+            w.write_i16(-1234).expect("i16");
+            w.write_u32(0x1234_5678).expect("u32");
+            w.write_u64(0x0102_0304_0506_0708).expect("u64");
+            w.write_f32(-3.5).expect("f32");
+            assert_eq!(w.written(), 20);
+            assert!(w.is_empty());
+            assert_eq!(w.write_u8(1), Err(CursorError::new(0, 1)));
+        }
+
+        let mut r = LeReader::new(&le_buf);
+        assert_eq!(r.read_u8(), Ok(0x12));
+        assert_eq!(r.read_bool(), Ok(true));
+        assert_eq!(r.read_i16(), Ok(-1234));
+        assert_eq!(r.read_u32(), Ok(0x1234_5678));
+        assert_eq!(r.read_u64(), Ok(0x0102_0304_0506_0708));
+        assert_eq!(r.read_f32(), Ok(-3.5));
+        assert!(r.is_empty());
+        assert_eq!(r.read_u16(), Err(CursorError::new(0, 2)));
+
+        let mut be_buf = [0_u8; 10];
+        {
+            let mut w = BeWriter::new(&mut be_buf);
+            w.write_u16(0x1234).expect("u16");
+            w.write_float32_auto(1.5).expect("f32_auto");
+            w.write_float16_auto(1.0).expect("f16_auto");
+            w.write_scaled_i16(-12.39, 10.0).expect("scaled_i16");
+            assert_eq!(w.written(), 10);
+        }
+        assert_eq!(&be_buf[..2], &[0x12, 0x34]);
+        let mut br = BeReader::new(&be_buf);
+        assert_eq!(br.read_u16(), Ok(0x1234));
+        assert_eq!(br.read_float32_auto(), Ok(1.5));
+        assert_eq!(br.read_u16(), Ok(0x3c00));
+        assert_eq!(br.read_i16(), Ok(-124));
+    }
+
+    #[test]
+    fn strict_bool_decoding_rejects_non_binary_bytes() {
+        assert_eq!(decode_wire_bool(0), Some(false));
+        assert_eq!(decode_wire_bool(1), Some(true));
+        assert_eq!(decode_wire_bool(2), None);
+        assert_eq!(decode_wire_bool(0xff), None);
+
+        let mut reader = LeReader::new(&[0, 1, 2]);
+        assert_eq!(reader.read_bool(), Ok(false));
+        assert_eq!(reader.read_bool(), Ok(true));
+        assert_eq!(reader.read_bool(), Err(ReadBoolError::InvalidValue(2)));
+        assert_eq!(
+            reader.read_bool(),
+            Err(ReadBoolError::Eof(CursorError::new(0, 1)))
+        );
+    }
+
+    #[test]
+    fn writer_rejects_overflow_without_modifying_buffer() {
+        let mut bytes = [0xaa_u8; 3];
+        let mut writer = LeWriter::new(&mut bytes);
+        writer.write_u8(0x11).expect("first byte");
+        assert_eq!(writer.write_u32(0x1234_5678), Err(CursorError::new(2, 4)));
+        assert_eq!(writer.written(), 1);
+        assert_eq!(writer.remaining(), 2);
+        assert_eq!(bytes, [0x11, 0xaa, 0xaa]);
+    }
 
     #[test]
     fn fixed_buffer_preserves_incrementing_partial_overflow_writes() {

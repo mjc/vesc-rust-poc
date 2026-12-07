@@ -153,7 +153,7 @@ enum CliTrailMode {
     TrailFeel,
 }
 
-impl From<CliTrailMode> for vesc_protocol::trail::TrailMode {
+impl From<CliTrailMode> for float_out_boy_protocol::trail::TrailMode {
     fn from(mode: CliTrailMode) -> Self {
         match mode {
             CliTrailMode::Disabled => Self::Disabled,
@@ -507,12 +507,36 @@ fn write_fob_log_csv(
     Ok(())
 }
 
+fn derive_cli_ka_prior(
+    wheel_diameter_m: f32,
+    motor_poles: u16,
+    gear_ratio: f32,
+    flux_linkage_wb: f32,
+    total_mass_kg: f32,
+) -> Option<vescpkg_rs_units::PropulsionGain> {
+    if motor_poles < 2
+        || !wheel_diameter_m.is_finite()
+        || wheel_diameter_m <= 0.01
+        || !gear_ratio.is_finite()
+        || gear_ratio <= 0.0
+        || !flux_linkage_wb.is_finite()
+        || flux_linkage_wb <= 0.001
+        || !total_mass_kg.is_finite()
+        || total_mass_kg < 20.0
+    {
+        return None;
+    }
+    let wheel_radius_m = 0.5 * wheel_diameter_m;
+    let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
+    vescpkg_rs_units::PropulsionGain::try_new(k_t / (wheel_radius_m * total_mass_kg))
+}
+
 fn apply_trail_config_patch(
-    current: vesc_protocol::trail::TrailConfigV1,
+    current: float_out_boy_protocol::trail::TrailConfigV1,
     args: &FobTrailConfigArgs,
-) -> Result<vesc_protocol::trail::TrailConfigV1, String> {
+) -> Result<float_out_boy_protocol::trail::TrailConfigV1, String> {
     let mut next = if args.reset_defaults {
-        vesc_protocol::trail::TrailConfigV1::DEFAULT
+        float_out_boy_protocol::trail::TrailConfigV1::DEFAULT
     } else {
         current
     };
@@ -573,14 +597,8 @@ fn apply_trail_config_patch(
             .ok_or_else(|| "--seed-ka-prior requires --flux-linkage-wb".to_owned())?;
         let gear = args.gear_ratio.unwrap_or(1.0);
         let wheel_diameter_m = args.wheel_diameter_m.unwrap_or(2.0 * next.wheel_radius_m);
-        let _ka_prior = vesc_protocol::trail::derive_ka_prior(
-            wheel_diameter_m,
-            poles,
-            gear,
-            flux_wb,
-            next.mass_kg,
-        )
-        .ok_or_else(|| "invalid physics inputs for --seed-ka-prior".to_owned())?;
+        let _ka_prior = derive_cli_ka_prior(wheel_diameter_m, poles, gear, flux_wb, next.mass_kg)
+            .ok_or_else(|| "invalid physics inputs for --seed-ka-prior".to_owned())?;
         next.wheel_radius_m = 0.5 * wheel_diameter_m;
         next.torque_constant_nm_per_a = 1.5 * 0.5 * f32::from(poles) * flux_wb * gear;
     }
@@ -606,10 +624,10 @@ fn print_trail_config_report(report: &deploy::FobTrailConfigProbeReport) {
         );
     }
     let ka_prior = if cfg.torque_constant_nm_per_a > 0.0 {
-        vesc_protocol::trail::PropulsionGain::try_new(
+        vescpkg_rs_units::PropulsionGain::try_new(
             cfg.torque_constant_nm_per_a / (cfg.wheel_radius_m * cfg.mass_kg),
         )
-        .map_or(0.0, vesc_protocol::trail::PropulsionGain::as_m_s2_per_a)
+        .map_or(0.0, vescpkg_rs_units::PropulsionGain::as_m_s2_per_a)
     } else {
         0.0
     };
@@ -781,11 +799,10 @@ fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode {
         };
     }
 
-    let decimation = command.decimation.map(NonZeroU8::get);
     let report = match deploy::run_fob_trail_dump_probe(
         command.device.into_target(),
         command.arm,
-        decimation,
+        command.decimation,
         command.start,
     ) {
         Ok(report) => report,
@@ -881,8 +898,8 @@ fn write_fob_trail_dump_csv(
             elapsed_us,
             u8::from(sample.mode),
             u8::from(sample.observer_valid),
-            u8::from(sample.running),
-            u8::from(sample.shadow_eval),
+            u8::from(sample.running()),
+            u8::from(sample.shadow_eval()),
             sample.gate_mask,
             sample.limit_mask,
             sample.v_board_m_s,
@@ -922,20 +939,20 @@ fn run_fob_trail_config(command: FobTrailConfigArgs) -> ExitCode {
 }
 
 fn exit_code_for_trail_config_ack(
-    ack_status: Option<vesc_protocol::trail::TrailConfigAckStatus>,
+    ack_status: Option<float_out_boy_protocol::trail::TrailConfigAckStatus>,
 ) -> ExitCode {
     match ack_status {
         Some(
-            vesc_protocol::trail::TrailConfigAckStatus::RejectedInvalidPayload
-            | vesc_protocol::trail::TrailConfigAckStatus::AppliedPersistenceFailed,
+            float_out_boy_protocol::trail::TrailConfigAckStatus::RejectedInvalidPayload
+            | float_out_boy_protocol::trail::TrailConfigAckStatus::AppliedPersistenceFailed,
         ) => {
             eprintln!("trail config update did not complete cleanly: {ack_status:?}");
             ExitCode::from(1)
         }
         None
         | Some(
-            vesc_protocol::trail::TrailConfigAckStatus::AppliedAndPersisted
-            | vesc_protocol::trail::TrailConfigAckStatus::AppliedInMemoryOnly,
+            float_out_boy_protocol::trail::TrailConfigAckStatus::AppliedAndPersisted
+            | float_out_boy_protocol::trail::TrailConfigAckStatus::AppliedInMemoryOnly,
         ) => ExitCode::SUCCESS,
     }
 }
@@ -2016,10 +2033,15 @@ mod tests {
             panic!("expected FobTrailConfig command");
         };
         assert!(args.has_mutations());
-        let patched =
-            super::apply_trail_config_patch(vesc_protocol::trail::TrailConfigV1::DEFAULT, &args)
-                .expect("valid patch");
-        assert_eq!(patched.mode, vesc_protocol::trail::TrailMode::ObserverOnly);
+        let patched = super::apply_trail_config_patch(
+            float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
+            &args,
+        )
+        .expect("valid patch");
+        assert_eq!(
+            patched.mode,
+            float_out_boy_protocol::trail::TrailMode::ObserverOnly
+        );
         assert!(patched.shadow_eval);
         assert_eq!(patched.calibration_id, 12);
         assert_eq!(patched.load_gain_deg_per_m_s2, 1.25);
@@ -2033,7 +2055,7 @@ mod tests {
         };
         assert!(
             super::apply_trail_config_patch(
-                vesc_protocol::trail::TrailConfigV1::DEFAULT,
+                float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
                 &bad_args
             )
             .is_err()
@@ -2056,7 +2078,7 @@ mod tests {
             panic!("expected FobTrailConfig command");
         };
         let seeded = super::apply_trail_config_patch(
-            vesc_protocol::trail::TrailConfigV1::DEFAULT,
+            float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
             &seed_args,
         )
         .expect("valid seed ka prior");
@@ -2084,66 +2106,70 @@ mod tests {
         assert_eq!(args.samples.get(), 50);
         assert_eq!(args.interval_ms.get(), 20);
 
-        let info = vesc_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
-            &vesc_protocol::trail::TrailConfigV1::DEFAULT,
+        let info = float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
+            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
         );
-        let sample = vesc_protocol::trail_telemetry::TrailTelemetryV1 {
-            schema_version: 1,
-            device_time_us: 20_000,
-            imu_seq: 40,
-            main_seq: 10,
-            motor_sample_age_ms: 1,
-            interval_sample_count: 10,
-            mode: vesc_protocol::trail::TrailMode::ObserverOnly,
-            observer_valid: true,
-            ride_state_raw: 0x0201,
-            gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_005F),
-            limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0001),
-            latched_gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(
-                0x8000_007F,
-            ),
-            latched_limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(
-                0x8000_0101,
-            ),
-            v_vesc_m_s: 3.5,
-            gyro_axle_rad_s: 0.25,
-            v_board_m_s: 3.46675,
-            i_q_meas_a: 18.0,
-            a_meas_board_m_s2: 0.1,
-            a_free_board_m_s2: 1.5,
-            a_load_m_s2: 1.4,
-            s_v: 1.0,
-            theta_load_active_deg: 0.0,
-            theta_load_shadow_deg: -1.12,
-            setpoint_active_deg: 0.5,
-            setpoint_shadow_deg: -0.62,
-            i_cmd_active_a: 12.0,
-            i_cmd_shadow_a: 9.5,
-            a_load_min_m_s2: -0.2,
-            a_load_max_m_s2: 2.0,
-            i_q_meas_min_a: 2.0,
-            i_q_meas_max_a: 25.0,
-            theta_load_peak_abs_deg: 1.12,
-            experiments_valid_mask: vesc_protocol::trail_telemetry::TrailExperimentsMask::from_bits(
-                0x0000_005F,
-            ),
-            accel_norm_g: 1.0,
-            accel_norm_min_g: 0.92,
-            f_z_world_mps2: 9.81,
-            f_z_world_max_mps2: 11.4,
-            slip_imu_mps2: 0.05,
-            curvature_grad_rate: 0.12,
-            pitch_aided_deg: 1.2,
-            roll_aided_deg: -6.0,
-            pitch_unaided_deg: 2.8,
-            roll_unaided_deg: -3.2,
-            rls_k_a_est: 0.095,
-            rls_a_rr_est: 0.14,
-            rls_k_v_est: 0.004,
-            r_pack_ohm: 0.21,
-            r_s_est_ohm: 0.045,
-            foc_duty_pred: 0.22,
-        };
+        let sample =
+            float_out_boy_protocol::trail_telemetry::TrailTelemetryV1 {
+                schema_version: 1,
+                device_time_us: 20_000,
+                imu_seq: 40,
+                main_seq: 10,
+                motor_sample_age_ms: 1,
+                interval_sample_count: 10,
+                mode: float_out_boy_protocol::trail::TrailMode::ObserverOnly,
+                observer_valid: true,
+                ride_state_raw: 0x0201,
+                gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(
+                    0x8000_005F,
+                ),
+                limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(
+                    0x8000_0001,
+                ),
+                latched_gate_mask:
+                    float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_007F),
+                latched_limit_mask:
+                    float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0101),
+                v_vesc_m_s: 3.5,
+                gyro_axle_rad_s: 0.25,
+                v_board_m_s: 3.46675,
+                i_q_meas_a: 18.0,
+                a_meas_board_m_s2: 0.1,
+                a_free_board_m_s2: 1.5,
+                a_load_m_s2: 1.4,
+                s_v: 1.0,
+                theta_load_active_deg: 0.0,
+                theta_load_shadow_deg: -1.12,
+                setpoint_active_deg: 0.5,
+                setpoint_shadow_deg: -0.62,
+                i_cmd_active_a: 12.0,
+                i_cmd_shadow_a: 9.5,
+                a_load_min_m_s2: -0.2,
+                a_load_max_m_s2: 2.0,
+                i_q_meas_min_a: 2.0,
+                i_q_meas_max_a: 25.0,
+                theta_load_peak_abs_deg: 1.12,
+                experiments_valid_mask:
+                    float_out_boy_protocol::trail_telemetry::TrailExperimentsMask::from_bits(
+                        0x0000_005F,
+                    ),
+                accel_norm_g: 1.0,
+                accel_norm_min_g: 0.92,
+                f_z_world_mps2: 9.81,
+                f_z_world_max_mps2: 11.4,
+                slip_imu_mps2: 0.05,
+                curvature_grad_rate: 0.12,
+                pitch_aided_deg: 1.2,
+                roll_aided_deg: -6.0,
+                pitch_unaided_deg: 2.8,
+                roll_unaided_deg: -3.2,
+                rls_k_a_est: 0.095,
+                rls_a_rr_est: 0.14,
+                rls_k_v_est: 0.004,
+                r_pack_ohm: 0.21,
+                r_s_est_ohm: 0.045,
+                foc_duty_pred: 0.22,
+            };
         let report = super::deploy::FobTrailLogReport::new(
             crate::package_transport::FirmwareVersion::new(6, 5),
             info,
@@ -2201,14 +2227,16 @@ mod tests {
         assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--start"]).is_err());
         assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--decimation", "2"]).is_err());
 
-        let sample = vesc_protocol::trail_telemetry::TrailTuningSampleV1 {
+        let sample = float_out_boy_protocol::trail_telemetry::TrailTuningSampleV1 {
             timestamp_ticks: 1000,
-            mode: vesc_protocol::trail::TrailMode::TrailFeel,
+            mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
             observer_valid: true,
-            running: true,
-            shadow_eval: true,
-            gate_mask: vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF),
-            limit_mask: vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305),
+            gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(
+                0x8000_00DF,
+            ),
+            limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(
+                0x8000_0305,
+            ),
             v_board_m_s: 4.5,
             i_q_meas_a: 22.0,
             a_load_m_s2: 1.85,
@@ -2227,22 +2255,22 @@ mod tests {
         assert_eq!(decoded.len(), 1);
         assert_eq!(
             decoded[0].gate_mask,
-            vesc_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF)
+            float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF)
         );
         assert_eq!(
             decoded[0].limit_mask,
-            vesc_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305)
+            float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305)
         );
 
-        let info = vesc_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
-            &vesc_protocol::trail::TrailConfigV1::DEFAULT,
+        let info = float_out_boy_protocol::trail_telemetry::TrailSessionInfoV1::from_config(
+            &float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
         );
-        let hdr = vesc_protocol::trail_telemetry::TrailTuningHeaderV1 {
+        let hdr = float_out_boy_protocol::trail_telemetry::TrailTuningHeaderV1 {
             sample_count: 1,
             schema_version: 1,
             sample_size: 31,
             sample_rate_hz: 620,
-            decimation: 1,
+            decimation: std::num::NonZeroU8::MIN,
         };
         let report = super::deploy::FobTrailDumpReport::new(
             crate::package_transport::FirmwareVersion::new(6, 5),
@@ -2269,7 +2297,7 @@ mod tests {
 
     #[test]
     fn fob_trail_config_exit_code_fails_on_reject_or_persistence_failure() {
-        use vesc_protocol::trail::TrailConfigAckStatus;
+        use float_out_boy_protocol::trail::TrailConfigAckStatus;
 
         assert_eq!(
             super::exit_code_for_trail_config_ack(None),

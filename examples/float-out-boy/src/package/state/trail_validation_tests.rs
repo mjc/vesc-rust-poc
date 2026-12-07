@@ -1624,7 +1624,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
 fn regression_session_info_startup_race_and_parked_retry_backoff() {
     use crate::package::test_support::sample_all_data_payloads_with_ride_state;
     use crate::protocol::FloatOutBoyMode;
-    use vesc_protocol::trail_telemetry::TRAIL_GATE_CONFIG_PERSIST_FAILED;
+    use float_out_boy_protocol::trail_telemetry::TRAIL_GATE_CONFIG_PERSIST_FAILED;
 
     let mut state =
         FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(

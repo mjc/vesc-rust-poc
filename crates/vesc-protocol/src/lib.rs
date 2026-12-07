@@ -1,15 +1,12 @@
-//! Typed `no_std` protocol values for host tools and device-side VESC packages.
+//! Typed `no_std` general VESC framing and wire-cursor primitives for host tools and packages.
 //!
 //! Device builds must stay `no_std` and must not link `alloc` or `std`.
 //!
-//! The normal API uses project-owned Rust types such as [`WireVersion`],
-//! [`WireCommand`], and [`Frame`]. Primitive wire bytes are only exposed at
-//! explicit encode/decode boundaries through standard conversions such as
-//! [`TryFrom`] and [`From`].
-//!
-//! This crate owns the protocol/wire contract. Reusable physical units belong
-//! in the current `vescpkg-rs-units` crate, and VESC-domain semantic values belong in
-//! the `vescpkg-rs` package layer.
+//! This crate owns general VESC framing (`app_data`), checked endian slice
+//! cursors (`LeReader`, `BeReader`, `LeWriter`, `BeWriter`), VESC buffer
+//! primitive encodings, and the [`wire_enum!`] macro. Domain-specific package
+//! protocols belong in their own crates (such as `float-out-boy-protocol`), and
+//! example smoke-test protocols are gated behind opt-in Cargo features.
 
 #![no_std]
 #![deny(warnings, clippy::pedantic)]
@@ -40,28 +37,66 @@
 #[cfg(test)]
 extern crate std;
 
-/// Fixed-shape VESC app-data request parsing.
+/// Fixed-shape VESC app-data request and header parsing.
 pub mod app_data;
-/// Restrained FOC-audio smoke-test wire helpers.
+/// Restrained FOC-audio smoke-test wire helpers (opt-in feature `audio-smoke`).
+#[cfg(feature = "audio-smoke")]
 pub mod audio_smoke;
-/// BLE loopback wire-format helpers and response handling.
+/// BLE loopback wire-format helpers and response handling (opt-in feature `ble-loopback`).
+#[cfg(feature = "ble-loopback")]
 pub mod ble_loopback;
-/// VESC firmware buffer-compatible primitive encoders.
+/// VESC firmware buffer-compatible primitive encoders and checked slice cursors.
 pub mod buffer;
-/// No-actuation control-loop probe and package wire helpers.
+/// No-actuation control-loop probe and package wire helpers (opt-in feature `control-loop`).
+#[cfg(feature = "control-loop")]
 pub mod control_loop;
 mod declaration_macros;
-/// Trail Feel configuration and telemetry wire codecs.
-pub mod trail;
-/// Trail Feel session header and interval-latched telemetry wire codecs.
-pub mod trail_telemetry;
+
+pub use buffer::{BeReader, BeWriter, CursorError, LeReader, LeWriter, ReadBoolError};
+
+/// Error returned when a wire byte does not match a known [`wire_enum!`] variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnknownWireId(u8);
+
+impl UnknownWireId {
+    /// Construct an unknown-wire-ID error from the rejected byte.
+    #[must_use]
+    pub const fn new(id: u8) -> Self {
+        Self(id)
+    }
+
+    /// Return the rejected wire byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<UnknownWireId> for u8 {
+    #[inline]
+    fn from(error: UnknownWireId) -> Self {
+        error.0
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::fmt::Display for UnknownWireId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "unknown wire ID: {}", self.0)
+    }
+}
+
+#[cfg(any(test, feature = "fmt"))]
+impl core::error::Error for UnknownWireId {}
 
 /// Version tag carried by the shared loopback wire frame.
 ///
 /// Keep this in sync with the device-side and host-side loopback handlers.
+#[cfg(feature = "ble-loopback")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireVersion(u8);
 
+#[cfg(feature = "ble-loopback")]
 impl WireVersion {
     /// Current loopback wire protocol version.
     pub const CURRENT: Self = Self(1);
@@ -79,91 +114,34 @@ impl WireVersion {
     }
 }
 
+#[cfg(feature = "ble-loopback")]
 impl From<WireVersion> for u8 {
     fn from(version: WireVersion) -> Self {
         version.get()
     }
 }
 
-/// Error returned when a primitive command code is not recognized.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidWireCommand(u8);
+/// Error returned when a loopback wire command code is not recognized.
+#[cfg(feature = "ble-loopback")]
+pub type InvalidWireCommand = UnknownWireId;
 
-impl InvalidWireCommand {
-    /// Create an invalid command marker from the rejected wire value.
-    #[must_use]
-    pub const fn new(code: u8) -> Self {
-        Self(code)
-    }
-
-    /// Explicitly extract the rejected primitive command code.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl From<InvalidWireCommand> for u8 {
-    fn from(command: InvalidWireCommand) -> Self {
-        command.get()
-    }
-}
-
-#[cfg(any(test, feature = "fmt"))]
-impl core::fmt::Display for InvalidWireCommand {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "invalid wire command: {}", self.0)
-    }
-}
-
-#[cfg(any(test, feature = "fmt"))]
-impl core::error::Error for InvalidWireCommand {}
-
-/// Command codes understood by the shared loopback wire protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WireCommand {
-    /// Request a no-op round trip.
-    Ping,
-    /// Echo the payload bytes back to the caller.
-    Echo,
-    /// Return status data for the current loopback endpoint.
-    Status,
-    /// Tear down the loopback session.
-    Teardown,
-}
-
-impl WireCommand {
-    const fn wire_value(self) -> u8 {
-        match self {
-            Self::Ping => 1,
-            Self::Echo => 2,
-            Self::Status => 3,
-            Self::Teardown => 4,
-        }
-    }
-}
-
-impl TryFrom<u8> for WireCommand {
-    type Error = InvalidWireCommand;
-
-    fn try_from(code: u8) -> Result<Self, Self::Error> {
-        match code {
-            1 => Ok(Self::Ping),
-            2 => Ok(Self::Echo),
-            3 => Ok(Self::Status),
-            4 => Ok(Self::Teardown),
-            _ => Err(InvalidWireCommand::new(code)),
-        }
-    }
-}
-
-impl From<WireCommand> for u8 {
-    fn from(command: WireCommand) -> Self {
-        command.wire_value()
+#[cfg(feature = "ble-loopback")]
+wire_enum! {
+    /// Command codes understood by the shared loopback wire protocol.
+    pub enum WireCommand {
+        /// Request a no-op round trip.
+        Ping = 1,
+        /// Echo the payload bytes back to the caller.
+        Echo = 2,
+        /// Return status data for the current loopback endpoint.
+        Status = 3,
+        /// Tear down the loopback session.
+        Teardown = 4,
     }
 }
 
 /// A borrowed loopback frame with a version, command, and payload slice.
+#[cfg(feature = "ble-loopback")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame<'a> {
     /// Wire protocol version for this frame.
@@ -174,6 +152,7 @@ pub struct Frame<'a> {
     payload: &'a [u8],
 }
 
+#[cfg(feature = "ble-loopback")]
 impl<'a> Frame<'a> {
     /// Construct a frame from its parts.
     #[must_use]
@@ -204,7 +183,7 @@ impl<'a> Frame<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ble-loopback"))]
 mod tests {
     use super::{Frame, WireCommand, WireVersion};
 
@@ -217,6 +196,7 @@ mod tests {
     #[test]
     fn maps_command_codes_round_trip() {
         assert_eq!(u8::from(WireCommand::Ping), 1);
+        assert_eq!(WireCommand::from_wire_id(4), Some(WireCommand::Teardown));
         assert_eq!(WireCommand::try_from(4), Ok(WireCommand::Teardown));
         assert_eq!(
             WireCommand::try_from(99).map_err(super::InvalidWireCommand::get),

@@ -112,8 +112,8 @@ pub use electrical::{
 };
 pub use gnss::{Height, Latitude, Longitude};
 pub use motion::{
-    AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, Distance, OdometerMeters, Rpm,
-    RpmPerSecond, Speed, TachometerSteps,
+    AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, Distance, OdometerMeters,
+    PropulsionGain, PropulsionGainError, Rpm, RpmPerSecond, Speed, TachometerSteps,
 };
 pub use ratio::{Percent, Ratio, SignedRatio};
 pub use temperature::Temperature;
@@ -127,9 +127,10 @@ pub mod prelude {
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount,
         BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
         DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
-        Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio,
-        Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed,
-        SystemTicks, TachometerSteps, Temperature, TimestampTicks, VescSeconds, Voltage,
+        Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, PropulsionGain,
+        PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
+        SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, VescSeconds,
+        Voltage,
     };
 }
 

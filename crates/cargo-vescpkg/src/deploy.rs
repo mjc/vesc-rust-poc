@@ -3,23 +3,24 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use vesc_protocol::WireCommand;
-use vesc_protocol::ble_loopback::LoopbackPacket;
-use vesc_protocol::control_loop::{
-    CommandError as ControlLoopCommandError, ControlLoopStatus, encode_setpoint_command,
-    encode_status_command,
-};
-use vesc_protocol::trail::{
+use float_out_boy_protocol::trail::{
     FLOAT_OUT_BOY_PACKAGE_ID, TrailConfigAckStatus, TrailConfigV1,
     decode_get_trail_config_response, decode_set_trail_config_response,
     encode_get_trail_config_request, encode_set_trail_config_request,
 };
-use vesc_protocol::trail_telemetry::{
+use float_out_boy_protocol::trail_telemetry::{
     DATA_RECORDER_DATA_COMMAND, DATA_RECORDER_REQUEST_COMMAND, DataRecorderProfile,
     TRAIL_TUNING_SAMPLE_BYTES, TrailSessionInfoV1, TrailTelemetryV1, TrailTuningHeaderV1,
     TrailTuningSampleV1, decode_data_recorder_profile_ack, encode_data_recorder_select_profile,
     encode_trail_session_info_request, encode_trail_telemetry_request,
 };
+use vesc_protocol::app_data::parse_app_data_header;
+use vesc_protocol::ble_loopback::LoopbackPacket;
+use vesc_protocol::control_loop::{
+    CommandError as ControlLoopCommandError, ControlLoopStatus, encode_setpoint_command,
+    encode_status_command,
+};
+use vesc_protocol::{BeReader, WireCommand};
 
 use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
 use crate::package_install::PackageInstallError;
@@ -361,16 +362,23 @@ impl FobTrailDumpReport {
 pub fn decode_trail_tuning_data_page(
     response: &[u8],
 ) -> Result<(u32, Vec<TrailTuningSampleV1>), DeployError> {
-    if response.len() < 6
-        || response[0] != FLOAT_OUT_BOY_PACKAGE_ID
-        || response[1] != DATA_RECORDER_DATA_COMMAND
-    {
-        return Err(DeployError::Transport(PackageInstallError::Device(
-            format!("unexpected TrailTuning data page header: {response:02x?}"),
-        )));
-    }
-    let offset = u32::from_be_bytes([response[2], response[3], response[4], response[5]]);
-    let payload = &response[6..];
+    let payload = parse_app_data_header(
+        response,
+        FLOAT_OUT_BOY_PACKAGE_ID,
+        DATA_RECORDER_DATA_COMMAND,
+    )
+    .map_err(|_| {
+        DeployError::Transport(PackageInstallError::Device(format!(
+            "unexpected TrailTuning data page header: {response:02x?}"
+        )))
+    })?;
+    let mut reader = BeReader::new(payload);
+    let offset = reader.read_u32().map_err(|_| {
+        DeployError::Transport(PackageInstallError::Device(format!(
+            "unexpected TrailTuning data page header: {response:02x?}"
+        )))
+    })?;
+    let payload = reader.rest();
     if !payload.len().is_multiple_of(TRAIL_TUNING_SAMPLE_BYTES) {
         return Err(DeployError::Transport(PackageInstallError::Device(
             format!(
@@ -399,7 +407,7 @@ pub fn decode_trail_tuning_data_page(
 pub fn run_fob_trail_dump_probe(
     target: LoopbackTarget,
     arm_only: bool,
-    decimation: Option<u8>,
+    decimation: Option<std::num::NonZeroU8>,
     start: bool,
 ) -> Result<FobTrailDumpReport, DeployError> {
     let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
@@ -445,7 +453,7 @@ pub fn run_fob_trail_dump_probe(
                             DATA_RECORDER_REQUEST_COMMAND,
                             1,
                             4,
-                            div.max(1),
+                            div.get(),
                         ],
                         CUSTOM_APP_DATA_RESPONSE_TIMEOUT,
                     )
@@ -473,7 +481,7 @@ pub fn run_fob_trail_dump_probe(
                     schema_version: 1,
                     sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
                     sample_rate_hz: 620,
-                    decimation: decimation.unwrap_or(1),
+                    decimation: decimation.unwrap_or(std::num::NonZeroU8::MIN),
                 },
                 Vec::new(),
             ));
@@ -1244,14 +1252,10 @@ mod tests {
         validate_control_loop_statuses, validate_fob_realtime_response,
     };
     use std::time::{Duration, Instant};
-    use vesc_protocol::control_loop::{ControlLoopStatus, STATUS_BYTES, STATUS_COMMAND};
+    use vesc_protocol::control_loop::ControlLoopStatus;
 
     fn status(setpoint: i16, output: i16, tick_count: u32) -> ControlLoopStatus {
-        let mut response = [0_u8; STATUS_BYTES];
-        response[0] = STATUS_COMMAND;
-        response[1..3].copy_from_slice(&setpoint.to_le_bytes());
-        response[5..7].copy_from_slice(&output.to_le_bytes());
-        response[7..11].copy_from_slice(&tick_count.to_le_bytes());
+        let response = ControlLoopStatus::new(setpoint, 0, output, tick_count).encode();
         ControlLoopStatus::decode(&response).expect("valid status")
     }
 

@@ -482,7 +482,8 @@ fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
 
 #[test]
 fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
-    use vesc_protocol::trail_telemetry::{
+    use core::num::NonZeroU8;
+    use float_out_boy_protocol::trail_telemetry::{
         DataRecorderProfile, TrailTuningHeaderV1, decode_data_recorder_profile_ack,
     };
 
@@ -537,7 +538,7 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
             schema_version: 1,
             sample_size: 31,
             sample_rate_hz: 620,
-            decimation: 1,
+            decimation: NonZeroU8::MIN,
         })
     );
 
@@ -555,7 +556,7 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
 
 #[test]
 fn trail_tuning_profile_records_bit31_masks_and_wraps() {
-    use vesc_protocol::trail_telemetry::{
+    use float_out_boy_protocol::trail_telemetry::{
         TRAIL_LIMIT_HIGH_BIT_DIAG, TRAIL_TUNING_SAMPLE_BYTES, TrailTuningHeaderV1,
         TrailTuningSampleV1,
     };
@@ -642,11 +643,11 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     assert_eq!(first.timestamp_ticks, 104);
     assert_eq!(first.mode, crate::trail::TrailMode::TrailFeel);
     assert!(first.observer_valid);
-    assert!(first.shadow_eval);
+    assert!(first.shadow_eval());
     assert!(
-        first
-            .gate_mask
-            .contains(vesc_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT)
+        first.gate_mask.contains(
+            float_out_boy_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT
+        )
     );
     assert!(first.limit_mask.contains(TRAIL_LIMIT_HIGH_BIT_DIAG));
     assert!((first.v_board_m_s - 5.5).abs() <= 0.01);
@@ -659,7 +660,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
 
 #[test]
 fn data_recorder_falls_back_to_620hz_when_imu_filter_frequency_is_zero() {
-    use vesc_protocol::trail_telemetry::TrailTuningHeaderV1;
+    use float_out_boy_protocol::trail_telemetry::TrailTuningHeaderV1;
 
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::ZERO);
@@ -714,7 +715,7 @@ fn data_recorder_falls_back_to_620hz_when_imu_filter_frequency_is_zero() {
 
 #[test]
 fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_decimation() {
-    use vesc_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
+    use float_out_boy_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
 
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
@@ -771,7 +772,7 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     let decoded_hdr =
         TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
     assert_eq!(decoded_hdr.sample_count, 1);
-    assert_eq!(decoded_hdr.decimation, 1);
+    assert_eq!(decoded_hdr.decimation.get(), 1);
 
     let (_, page) = handle(
         &mut state,

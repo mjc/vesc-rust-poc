@@ -1,7 +1,7 @@
 //! Symmetric, bounded, rate-limited longitudinal load setpoint compensation (`Trail Feel` Wave 2).
 
 use crate::trail::{ObserverOutput, TrailConfigV1};
-use vesc_protocol::trail_telemetry::{
+use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_FIRST_TICK_MASKED, TRAIL_LIMIT_PROTECTION_RELEASE, TRAIL_LIMIT_SLEW_LIMITED,
     TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
 };

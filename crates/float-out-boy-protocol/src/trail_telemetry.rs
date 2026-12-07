@@ -1,10 +1,14 @@
 //! Shared `no_std` wire codecs for Trail Feel session info and interval-latched telemetry.
 
-use crate::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
-use crate::buffer::saturating_round_f32_to_i16;
+use core::num::NonZeroU8;
+
 use crate::trail::{
     FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND, TRAIL_TELEMETRY_COMMAND, TrailConfigV1,
-    TrailMode, read_array, read_f32_le, write_bytes,
+    TrailMode,
+};
+use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
+use vesc_protocol::buffer::{
+    BeReader, BeWriter, CursorError, LeReader, LeWriter, ReadBoolError, saturating_round_f32_to_i16,
 };
 
 /// Command ID for Float Out Boy data-recorder control and status requests.
@@ -23,23 +27,15 @@ pub const TRAIL_TUNING_HEADER_BYTES: usize = 12;
 /// Discriminator byte placed at header offset `6` to identify `TrailTuning` headers vs `Compact`.
 pub const TRAIL_TUNING_HEADER_PROFILE_TAG: u8 = 0x81;
 
-/// Selectable Float Out Boy CCM RAM data-recorder profile.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum DataRecorderProfile {
-    /// Default Float Out Boy 13-item `float16_auto` recorder format (backward compatible).
-    #[default]
-    Compact = 0,
-    /// Fixed-point 31-byte Trail Feel tuning profile with raw `u32` gate and limit bitmasks.
-    TrailTuning = 1,
-}
-
-impl From<DataRecorderProfile> for u8 {
-    fn from(profile: DataRecorderProfile) -> Self {
-        match profile {
-            DataRecorderProfile::Compact => 0,
-            DataRecorderProfile::TrailTuning => 1,
-        }
+vesc_protocol::wire_enum! {
+    /// Selectable Float Out Boy CCM RAM data-recorder profile.
+    #[derive(Default)]
+    pub enum DataRecorderProfile {
+        /// Default Float Out Boy 13-item `float16_auto` recorder format (backward compatible).
+        #[default]
+        Compact = 0,
+        /// Fixed-point 31-byte Trail Feel tuning profile with raw `u32` gate and limit bitmasks.
+        TrailTuning = 1,
     }
 }
 
@@ -90,6 +86,10 @@ pub enum TrailTelemetryError {
     UnsupportedVersion(u16),
     /// Unknown [`TrailMode`] discriminant.
     InvalidMode(u8),
+    /// A wire boolean field held a byte other than `0` or `1`.
+    InvalidBool(u8),
+    /// Sample flags byte had reserved bits set or disagreed with `gate_mask`.
+    InvalidFlags(u8),
 }
 
 #[cfg(any(test, feature = "fmt"))]
@@ -104,6 +104,8 @@ impl core::fmt::Display for TrailTelemetryError {
                 write!(f, "unsupported trail telemetry schema version: {version}")
             }
             Self::InvalidMode(mode) => write!(f, "invalid trail mode: {mode}"),
+            Self::InvalidBool(value) => write!(f, "invalid trail wire boolean: {value}"),
+            Self::InvalidFlags(flags) => write!(f, "invalid trail sample flags: 0x{flags:02x}"),
         }
     }
 }
@@ -137,6 +139,8 @@ pub enum TrailTuningHeaderError {
         /// Sample size byte reported by firmware.
         actual: u8,
     },
+    /// Reported decimation divider was zero.
+    InvalidDecimation,
 }
 
 #[cfg(any(test, feature = "fmt"))]
@@ -159,6 +163,7 @@ impl core::fmt::Display for TrailTuningHeaderError {
                     "invalid TrailTuning sample size: expected {expected} bytes, got {actual}"
                 )
             }
+            Self::InvalidDecimation => f.write_str("invalid TrailTuning decimation: must be >= 1"),
         }
     }
 }
@@ -166,226 +171,166 @@ impl core::fmt::Display for TrailTuningHeaderError {
 #[cfg(any(test, feature = "fmt"))]
 impl core::error::Error for TrailTuningHeaderError {}
 
-fn read_telemetry_array<const N: usize>(
-    bytes: &[u8],
-    offset: usize,
-) -> Result<[u8; N], TrailTelemetryError> {
-    read_array::<N>(bytes, offset).ok_or(TrailTelemetryError::InvalidLength {
-        actual: bytes.len(),
-    })
+const fn cursor_to_telemetry_err(
+    actual: usize,
+) -> impl Fn(CursorError) -> TrailTelemetryError + Copy {
+    move |_| TrailTelemetryError::InvalidLength { actual }
 }
 
-fn read_telemetry_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailTelemetryError> {
-    read_f32_le(bytes, offset).ok_or(TrailTelemetryError::InvalidLength {
-        actual: bytes.len(),
-    })
-}
-
-impl TryFrom<u8> for DataRecorderProfile {
-    type Error = DataRecorderProfileError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Compact),
-            1 => Ok(Self::TrailTuning),
-            other => Err(DataRecorderProfileError::InvalidProfile(other)),
-        }
+const fn bool_to_telemetry_err(
+    actual: usize,
+) -> impl Fn(ReadBoolError) -> TrailTelemetryError + Copy {
+    move |error| match error {
+        ReadBoolError::Eof(_) => TrailTelemetryError::InvalidLength { actual },
+        ReadBoolError::InvalidValue(value) => TrailTelemetryError::InvalidBool(value),
     }
 }
 
 /// Active schema version for [`TrailSessionInfoV1`] and [`TrailTelemetryV1`].
 pub const TRAIL_TELEMETRY_SCHEMA_VERSION: u16 = 1;
 
-macro_rules! trail_bitmask {
-    (
-        $(#[$meta:meta])*
-        $vis:vis struct $name:ident(u32);
-    ) => {
-        $(#[$meta])*
-        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-        #[repr(transparent)]
-        $vis struct $name(u32);
-
-        impl $name {
-            /// Empty bitmask with no bits set.
-            pub const EMPTY: Self = Self(0);
-
-            /// Construct a typed mask from raw `u32` wire bits.
-            #[must_use]
-            pub const fn from_bits(bits: u32) -> Self {
-                Self(bits)
-            }
-
-            /// Extract the raw `u32` wire bits.
-            #[must_use]
-            pub const fn bits(self) -> u32 {
-                self.0
-            }
-
-            /// Returns `true` when no bits are set.
-            #[must_use]
-            pub const fn is_empty(self) -> bool {
-                self.0 == 0
-            }
-
-            /// Returns `true` when every bit in `other` is set in `self`.
-            #[must_use]
-            pub const fn contains(self, other: Self) -> bool {
-                (self.0 & other.0) == other.0
-            }
-
-            /// Returns `true` when any bit in `other` is set in `self`.
-            #[must_use]
-            pub const fn intersects(self, other: Self) -> bool {
-                (self.0 & other.0) != 0
-            }
-
-            /// Return the bitwise OR of `self` and `other` in `const` contexts.
-            #[must_use]
-            pub const fn union(self, other: Self) -> Self {
-                Self(self.0 | other.0)
-            }
-
-            /// Set all bits from `other` into `self` in `const` contexts.
-            pub const fn insert(&mut self, other: Self) {
-                self.0 |= other.0;
-            }
-        }
-
-        impl core::ops::BitOr for $name {
-            type Output = Self;
-
-            #[inline]
-            fn bitor(self, rhs: Self) -> Self::Output {
-                Self(self.0 | rhs.0)
-            }
-        }
-
-        impl core::ops::BitOrAssign for $name {
-            #[inline]
-            fn bitor_assign(&mut self, rhs: Self) {
-                self.0 |= rhs.0;
-            }
-        }
-
-        impl core::ops::BitAnd for $name {
-            type Output = Self;
-
-            #[inline]
-            fn bitand(self, rhs: Self) -> Self::Output {
-                Self(self.0 & rhs.0)
-            }
-        }
-
-        impl core::ops::BitAndAssign for $name {
-            #[inline]
-            fn bitand_assign(&mut self, rhs: Self) {
-                self.0 &= rhs.0;
-            }
-        }
-
-        #[cfg(any(test, feature = "fmt"))]
-        impl core::fmt::LowerHex for $name {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                core::fmt::LowerHex::fmt(&self.0, f)
-            }
-        }
-
-        #[cfg(any(test, feature = "fmt"))]
-        impl core::fmt::UpperHex for $name {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                core::fmt::UpperHex::fmt(&self.0, f)
-            }
-        }
-
-        #[cfg(any(test, feature = "fmt"))]
-        impl core::fmt::Display for $name {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                write!(f, "0x{:08x}", self.0)
-            }
-        }
-    };
-}
-
-trail_bitmask! {
-    /// Strongly typed `u32` eligibility/gating bitmask (`TRAIL_GATE_*`).
+crate::trail_bitmask! {
+    /// Strongly typed `u32` eligibility/gating bitmask (`TrailGateMask::*`).
     pub struct TrailGateMask(u32);
+    /// `gate_mask` bit 0: configured `TrailMode` is `ObserverOnly` or `TrailFeel`.
+    const MODE_ENABLED = 1 << 0;
+    /// `gate_mask` bit 1: `run_state` is `Running`.
+    const RUNNING = 1 << 1;
+    /// `gate_mask` bit 2: ride mode is `Normal` or `HandTest`.
+    const MODE_ELIGIBLE = 1 << 2;
+    /// `gate_mask` bit 3: board orientation is `Upright`.
+    const UPRIGHT = 1 << 3;
+    /// `gate_mask` bit 4: `ReverseStop` is inactive.
+    const NOT_REVERSE_STOP = 1 << 4;
+    /// `gate_mask` bit 5: observer is primed and emitting valid `a_load`.
+    const OBSERVER_VALID = 1 << 5;
+    /// `gate_mask` bit 6: `shadow_eval` enabled in config.
+    const SHADOW_ENABLED = 1 << 6;
+    /// `gate_mask` bit 7: active `TrailFeel` compensation loop permitted.
+    const TRAIL_FEEL_ACTIVE = 1 << 7;
+    /// `gate_mask` bit 8: latest control tick actively evaluated the shadow branch (not bypassed).
+    const SHADOW_ACTIVE = 1 << 8;
+    /// `gate_mask` bit 9: deferred companion config EEPROM write reached terminal failure.
+    const CONFIG_PERSIST_FAILED = 1 << 9;
+    /// `gate_mask` bit 31: fault or active protection condition observed (tests bit-31 `u32` preservation).
+    const PROTECTION_OR_FAULT_PRESENT = 1 << 31;
 }
 
-trail_bitmask! {
-    /// Strongly typed `u32` limiter and protection event bitmask (`TRAIL_LIMIT_*`).
+crate::trail_bitmask! {
+    /// Strongly typed `u32` limiter and protection event bitmask (`TrailLimitMask::*`).
     pub struct TrailLimitMask(u32);
+    /// `limit_mask` bit 0: wheelslip detected.
+    const WHEELSLIP = 1 << 0;
+    /// `limit_mask` bit 1: duty pushback adjustment active.
+    const PUSHBACK_DUTY = 1 << 1;
+    /// `limit_mask` bit 2: speed pushback adjustment active.
+    const PUSHBACK_SPEED = 1 << 2;
+    /// `limit_mask` bit 3: high/low voltage pushback adjustment active.
+    const PUSHBACK_VOLTAGE = 1 << 3;
+    /// `limit_mask` bit 4: thermal pushback adjustment active.
+    const PUSHBACK_TEMP = 1 << 4;
+    /// `limit_mask` bit 5: error pushback adjustment active.
+    const PUSHBACK_ERROR = 1 << 5;
+    /// `limit_mask` bit 6: startup centering active.
+    const CENTERING = 1 << 6;
+    /// `limit_mask` bit 7: `theta_load` clamped to `theta_load_max_deg`.
+    const THETA_CLAMPED = 1 << 7;
+    /// `limit_mask` bit 8: `theta_load` rate limited by slew ceiling.
+    const SLEW_LIMITED = 1 << 8;
+    /// `limit_mask` bit 9: first tick after activation masked by protection/init guard.
+    const FIRST_TICK_MASKED = 1 << 9;
+    /// `limit_mask` bit 10: releasing toward zero under protective state.
+    const PROTECTION_RELEASE = 1 << 10;
+    /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
+    const HIGH_BIT_DIAG = 1 << 31;
 }
 
-trail_bitmask! {
-    /// Strongly typed `u32` shadow Phase-1 experiments validity bitmask (`TRAIL_EXP_*`).
+crate::trail_bitmask! {
+    /// Strongly typed `u32` shadow Phase-1 experiments validity bitmask (`TrailExperimentsMask::*`).
     pub struct TrailExperimentsMask(u32);
+    /// `experiments_valid_mask` bit 0: 620 Hz IMU experiments active with finite vectors.
+    const IMU_VALID = 1 << 0;
+    /// `experiments_valid_mask` bit 1: speed and steady-accel gates pass for `curvature_grad_rate`.
+    const CURVATURE_VALID = 1 << 1;
+    /// `experiments_valid_mask` bit 2: shadow AHRS comparators are primed.
+    const AHRS_VALID = 1 << 2;
+    /// `experiments_valid_mask` bit 3: shadow aided AHRS applied kinematic subtraction on tick.
+    const AHRS_AIDED = 1 << 3;
+    /// `experiments_valid_mask` bit 4: observability-gated 3-param RLS has converged/updated.
+    const RLS_VALID = 1 << 4;
+    /// `experiments_valid_mask` bit 5: `r_pack_ohm` step estimator has a valid resistance estimate.
+    const RPACK_VALID = 1 << 5;
+    /// `experiments_valid_mask` bit 6: low-speed steady `r_s_est_ohm` estimator has a valid estimate.
+    const RS_VALID = 1 << 6;
+    /// `experiments_valid_mask` bit 31: diagnostic high-bit mask marker.
+    const HIGH_BIT_DIAG = 1 << 31;
 }
 
 /// `gate_mask` bit 0: configured `TrailMode` is `ObserverOnly` or `TrailFeel`.
-pub const TRAIL_GATE_MODE_ENABLED: TrailGateMask = TrailGateMask::from_bits(1 << 0);
+pub const TRAIL_GATE_MODE_ENABLED: TrailGateMask = TrailGateMask::MODE_ENABLED;
 /// `gate_mask` bit 1: `run_state` is `Running`.
-pub const TRAIL_GATE_RUNNING: TrailGateMask = TrailGateMask::from_bits(1 << 1);
+pub const TRAIL_GATE_RUNNING: TrailGateMask = TrailGateMask::RUNNING;
 /// `gate_mask` bit 2: ride mode is `Normal` or `HandTest`.
-pub const TRAIL_GATE_MODE_ELIGIBLE: TrailGateMask = TrailGateMask::from_bits(1 << 2);
+pub const TRAIL_GATE_MODE_ELIGIBLE: TrailGateMask = TrailGateMask::MODE_ELIGIBLE;
 /// `gate_mask` bit 3: board orientation is `Upright`.
-pub const TRAIL_GATE_UPRIGHT: TrailGateMask = TrailGateMask::from_bits(1 << 3);
+pub const TRAIL_GATE_UPRIGHT: TrailGateMask = TrailGateMask::UPRIGHT;
 /// `gate_mask` bit 4: `ReverseStop` is inactive.
-pub const TRAIL_GATE_NOT_REVERSE_STOP: TrailGateMask = TrailGateMask::from_bits(1 << 4);
+pub const TRAIL_GATE_NOT_REVERSE_STOP: TrailGateMask = TrailGateMask::NOT_REVERSE_STOP;
 /// `gate_mask` bit 5: observer is primed and emitting valid `a_load`.
-pub const TRAIL_GATE_OBSERVER_VALID: TrailGateMask = TrailGateMask::from_bits(1 << 5);
+pub const TRAIL_GATE_OBSERVER_VALID: TrailGateMask = TrailGateMask::OBSERVER_VALID;
 /// `gate_mask` bit 6: `shadow_eval` enabled in config.
-pub const TRAIL_GATE_SHADOW_ENABLED: TrailGateMask = TrailGateMask::from_bits(1 << 6);
+pub const TRAIL_GATE_SHADOW_ENABLED: TrailGateMask = TrailGateMask::SHADOW_ENABLED;
 /// `gate_mask` bit 7: active `TrailFeel` compensation loop permitted.
-pub const TRAIL_GATE_TRAIL_FEEL_ACTIVE: TrailGateMask = TrailGateMask::from_bits(1 << 7);
+pub const TRAIL_GATE_TRAIL_FEEL_ACTIVE: TrailGateMask = TrailGateMask::TRAIL_FEEL_ACTIVE;
 /// `gate_mask` bit 8: latest control tick actively evaluated the shadow branch (not bypassed).
-pub const TRAIL_GATE_SHADOW_ACTIVE: TrailGateMask = TrailGateMask::from_bits(1 << 8);
+pub const TRAIL_GATE_SHADOW_ACTIVE: TrailGateMask = TrailGateMask::SHADOW_ACTIVE;
 /// `gate_mask` bit 9: deferred companion config EEPROM write reached terminal failure.
-pub const TRAIL_GATE_CONFIG_PERSIST_FAILED: TrailGateMask = TrailGateMask::from_bits(1 << 9);
+pub const TRAIL_GATE_CONFIG_PERSIST_FAILED: TrailGateMask = TrailGateMask::CONFIG_PERSIST_FAILED;
 /// `gate_mask` bit 31: fault or active protection condition observed (tests bit-31 `u32` preservation).
-pub const TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT: TrailGateMask = TrailGateMask::from_bits(1 << 31);
+pub const TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT: TrailGateMask =
+    TrailGateMask::PROTECTION_OR_FAULT_PRESENT;
 
 /// `limit_mask` bit 0: wheelslip detected.
-pub const TRAIL_LIMIT_WHEELSLIP: TrailLimitMask = TrailLimitMask::from_bits(1 << 0);
+pub const TRAIL_LIMIT_WHEELSLIP: TrailLimitMask = TrailLimitMask::WHEELSLIP;
 /// `limit_mask` bit 1: duty pushback adjustment active.
-pub const TRAIL_LIMIT_PUSHBACK_DUTY: TrailLimitMask = TrailLimitMask::from_bits(1 << 1);
+pub const TRAIL_LIMIT_PUSHBACK_DUTY: TrailLimitMask = TrailLimitMask::PUSHBACK_DUTY;
 /// `limit_mask` bit 2: speed pushback adjustment active.
-pub const TRAIL_LIMIT_PUSHBACK_SPEED: TrailLimitMask = TrailLimitMask::from_bits(1 << 2);
+pub const TRAIL_LIMIT_PUSHBACK_SPEED: TrailLimitMask = TrailLimitMask::PUSHBACK_SPEED;
 /// `limit_mask` bit 3: high/low voltage pushback adjustment active.
-pub const TRAIL_LIMIT_PUSHBACK_VOLTAGE: TrailLimitMask = TrailLimitMask::from_bits(1 << 3);
+pub const TRAIL_LIMIT_PUSHBACK_VOLTAGE: TrailLimitMask = TrailLimitMask::PUSHBACK_VOLTAGE;
 /// `limit_mask` bit 4: thermal pushback adjustment active.
-pub const TRAIL_LIMIT_PUSHBACK_TEMP: TrailLimitMask = TrailLimitMask::from_bits(1 << 4);
+pub const TRAIL_LIMIT_PUSHBACK_TEMP: TrailLimitMask = TrailLimitMask::PUSHBACK_TEMP;
 /// `limit_mask` bit 5: error pushback adjustment active.
-pub const TRAIL_LIMIT_PUSHBACK_ERROR: TrailLimitMask = TrailLimitMask::from_bits(1 << 5);
+pub const TRAIL_LIMIT_PUSHBACK_ERROR: TrailLimitMask = TrailLimitMask::PUSHBACK_ERROR;
 /// `limit_mask` bit 6: startup centering active.
-pub const TRAIL_LIMIT_CENTERING: TrailLimitMask = TrailLimitMask::from_bits(1 << 6);
+pub const TRAIL_LIMIT_CENTERING: TrailLimitMask = TrailLimitMask::CENTERING;
 /// `limit_mask` bit 7: `theta_load` clamped to `theta_load_max_deg`.
-pub const TRAIL_LIMIT_THETA_CLAMPED: TrailLimitMask = TrailLimitMask::from_bits(1 << 7);
+pub const TRAIL_LIMIT_THETA_CLAMPED: TrailLimitMask = TrailLimitMask::THETA_CLAMPED;
 /// `limit_mask` bit 8: `theta_load` rate limited by slew ceiling.
-pub const TRAIL_LIMIT_SLEW_LIMITED: TrailLimitMask = TrailLimitMask::from_bits(1 << 8);
+pub const TRAIL_LIMIT_SLEW_LIMITED: TrailLimitMask = TrailLimitMask::SLEW_LIMITED;
 /// `limit_mask` bit 9: first tick after activation masked by protection/init guard.
-pub const TRAIL_LIMIT_FIRST_TICK_MASKED: TrailLimitMask = TrailLimitMask::from_bits(1 << 9);
+pub const TRAIL_LIMIT_FIRST_TICK_MASKED: TrailLimitMask = TrailLimitMask::FIRST_TICK_MASKED;
 /// `limit_mask` bit 10: releasing toward zero under protective state.
-pub const TRAIL_LIMIT_PROTECTION_RELEASE: TrailLimitMask = TrailLimitMask::from_bits(1 << 10);
+pub const TRAIL_LIMIT_PROTECTION_RELEASE: TrailLimitMask = TrailLimitMask::PROTECTION_RELEASE;
 /// `limit_mask` bit 31: diagnostic high-bit limit latch marker.
-pub const TRAIL_LIMIT_HIGH_BIT_DIAG: TrailLimitMask = TrailLimitMask::from_bits(1 << 31);
+pub const TRAIL_LIMIT_HIGH_BIT_DIAG: TrailLimitMask = TrailLimitMask::HIGH_BIT_DIAG;
 
 /// `experiments_valid_mask` bit 0: 620 Hz IMU experiments active with finite vectors.
-pub const TRAIL_EXP_IMU_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 0);
+pub const TRAIL_EXP_IMU_VALID: TrailExperimentsMask = TrailExperimentsMask::IMU_VALID;
 /// `experiments_valid_mask` bit 1: speed and steady-accel gates pass for `curvature_grad_rate`.
-pub const TRAIL_EXP_CURVATURE_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 1);
+pub const TRAIL_EXP_CURVATURE_VALID: TrailExperimentsMask = TrailExperimentsMask::CURVATURE_VALID;
 /// `experiments_valid_mask` bit 2: shadow AHRS comparators are primed.
-pub const TRAIL_EXP_AHRS_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 2);
+pub const TRAIL_EXP_AHRS_VALID: TrailExperimentsMask = TrailExperimentsMask::AHRS_VALID;
 /// `experiments_valid_mask` bit 3: shadow aided AHRS applied kinematic subtraction on tick.
-pub const TRAIL_EXP_AHRS_AIDED: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 3);
+pub const TRAIL_EXP_AHRS_AIDED: TrailExperimentsMask = TrailExperimentsMask::AHRS_AIDED;
 /// `experiments_valid_mask` bit 4: observability-gated 3-param RLS has converged/updated.
-pub const TRAIL_EXP_RLS_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 4);
+pub const TRAIL_EXP_RLS_VALID: TrailExperimentsMask = TrailExperimentsMask::RLS_VALID;
 /// `experiments_valid_mask` bit 5: `r_pack_ohm` step estimator has a valid resistance estimate.
-pub const TRAIL_EXP_RPACK_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 5);
+pub const TRAIL_EXP_RPACK_VALID: TrailExperimentsMask = TrailExperimentsMask::RPACK_VALID;
 /// `experiments_valid_mask` bit 6: low-speed steady `r_s_est_ohm` estimator has a valid estimate.
-pub const TRAIL_EXP_RS_VALID: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 6);
+pub const TRAIL_EXP_RS_VALID: TrailExperimentsMask = TrailExperimentsMask::RS_VALID;
 /// `experiments_valid_mask` bit 31: diagnostic high-bit mask marker.
-pub const TRAIL_EXP_HIGH_BIT_DIAG: TrailExperimentsMask = TrailExperimentsMask::from_bits(1 << 31);
+pub const TRAIL_EXP_HIGH_BIT_DIAG: TrailExperimentsMask = TrailExperimentsMask::HIGH_BIT_DIAG;
 
 /// Session-level Trail Feel configuration summary returned by `TrailSessionInfo`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -421,17 +366,12 @@ impl TrailSessionInfoV1 {
     /// Build session metadata directly from active [`TrailConfigV1`].
     #[must_use]
     pub fn from_config(config: &TrailConfigV1) -> Self {
-        let encoded = config.encode();
-        let config_crc32 = encoded
-            .last_chunk::<4>()
-            .copied()
-            .map_or(0, u32::from_le_bytes);
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             mode: config.mode,
             shadow_eval: config.shadow_eval,
             calibration_id: config.calibration_id,
-            config_crc32,
+            config_crc32: config.crc32(),
             wheel_radius_m: config.wheel_radius_m,
             mass_kg: config.mass_kg,
             torque_constant_nm_per_a: config.torque_constant_nm_per_a,
@@ -444,23 +384,15 @@ impl TrailSessionInfoV1 {
     /// Encode `[101, 46, ...]` into `out`, returning bytes written (`38`).
     #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < Self::RESPONSE_BYTES {
-            return None;
-        }
-        let mut cursor = 0_usize;
-        write_bytes(
-            out,
-            &mut cursor,
-            &[FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_SESSION_INFO_COMMAND],
-        );
-        write_bytes(out, &mut cursor, &self.schema_version.to_le_bytes());
-        write_bytes(
-            out,
-            &mut cursor,
-            &[u8::from(self.mode), u8::from(self.shadow_eval)],
-        );
-        write_bytes(out, &mut cursor, &self.calibration_id.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.config_crc32.to_le_bytes());
+        let out = out.get_mut(..Self::RESPONSE_BYTES)?;
+        let mut writer = LeWriter::new(out);
+        writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+        writer.write_u8(TRAIL_SESSION_INFO_COMMAND).ok()?;
+        writer.write_u16(self.schema_version).ok()?;
+        writer.write_u8(self.mode.id()).ok()?;
+        writer.write_bool(self.shadow_eval).ok()?;
+        writer.write_u32(self.calibration_id).ok()?;
+        writer.write_u32(self.config_crc32).ok()?;
         for value in [
             self.wheel_radius_m,
             self.mass_kg,
@@ -469,9 +401,9 @@ impl TrailSessionInfoV1 {
             self.load_gain_deg_per_m_s2,
             self.theta_load_max_deg,
         ] {
-            write_bytes(out, &mut cursor, &value.to_le_bytes());
+            writer.write_f32(value).ok()?;
         }
-        Some(cursor)
+        Some(writer.written())
     }
 
     /// Encode the complete `[101, 46, ...]` response array.
@@ -486,7 +418,7 @@ impl TrailSessionInfoV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailTelemetryError`] when header, schema version, mode byte, or length fails.
+    /// Returns [`TrailTelemetryError`] when header, schema version, mode byte, bool byte, or length fails.
     pub fn decode_response(response: &[u8]) -> Result<Self, TrailTelemetryError> {
         let payload = parse_fixed_app_data_request::<{ Self::RESPONSE_BYTES - 2 }>(
             response,
@@ -494,32 +426,38 @@ impl TrailSessionInfoV1 {
             TRAIL_SESSION_INFO_COMMAND,
         )
         .map_err(TrailTelemetryError::Frame)?;
-        let schema_version = u16::from_le_bytes(read_telemetry_array::<2>(payload, 0)?);
+
+        let err = cursor_to_telemetry_err(response.len());
+        let mut reader = LeReader::new(payload);
+        let schema_version = reader.read_u16().map_err(err)?;
         if schema_version != TRAIL_TELEMETRY_SCHEMA_VERSION {
             return Err(TrailTelemetryError::UnsupportedVersion(schema_version));
         }
-        let mode_byte = payload[2];
-        let shadow_byte = payload[3];
-        let mode =
-            TrailMode::from_wire(mode_byte).ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
+        let mode_byte = reader.read_u8().map_err(err)?;
+        let mode = TrailMode::from_wire_id(mode_byte)
+            .ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
+        let shadow_eval = reader
+            .read_bool()
+            .map_err(bool_to_telemetry_err(response.len()))?;
+
         Ok(Self {
             schema_version,
             mode,
-            shadow_eval: shadow_byte != 0,
-            calibration_id: u32::from_le_bytes(read_telemetry_array::<4>(payload, 4)?),
-            config_crc32: u32::from_le_bytes(read_telemetry_array::<4>(payload, 8)?),
-            wheel_radius_m: read_telemetry_f32_le(payload, 12)?,
-            mass_kg: read_telemetry_f32_le(payload, 16)?,
-            torque_constant_nm_per_a: read_telemetry_f32_le(payload, 20)?,
-            observer_tau_s: read_telemetry_f32_le(payload, 24)?,
-            load_gain_deg_per_m_s2: read_telemetry_f32_le(payload, 28)?,
-            theta_load_max_deg: read_telemetry_f32_le(payload, 32)?,
+            shadow_eval,
+            calibration_id: reader.read_u32().map_err(err)?,
+            config_crc32: reader.read_u32().map_err(err)?,
+            wheel_radius_m: reader.read_f32().map_err(err)?,
+            mass_kg: reader.read_f32().map_err(err)?,
+            torque_constant_nm_per_a: reader.read_f32().map_err(err)?,
+            observer_tau_s: reader.read_f32().map_err(err)?,
+            load_gain_deg_per_m_s2: reader.read_f32().map_err(err)?,
+            theta_load_max_deg: reader.read_f32().map_err(err)?,
         })
     }
 }
 
 /// Instantaneous + interval-latched Trail Feel telemetry packet (`188` bytes total).
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailTelemetryV1 {
     /// Telemetry schema version (`1`).
     pub schema_version: u16,
@@ -585,7 +523,7 @@ pub struct TrailTelemetryV1 {
     pub i_q_meas_max_a: f32,
     /// Interval peak absolute `theta_load_active_deg` in degrees.
     pub theta_load_peak_abs_deg: f32,
-    /// Bitwise OR validity/gate mask for shadow Phase-1 experiments (`TRAIL_EXP_*`).
+    /// Bitwise OR validity/gate mask for shadow Phase-1 experiments (`TrailExperimentsMask::*`).
     pub experiments_valid_mask: TrailExperimentsMask,
     /// Latest specific force magnitude `||f_b||` in `g`.
     pub accel_norm_g: f32,
@@ -621,46 +559,89 @@ pub struct TrailTelemetryV1 {
     pub foc_duty_pred: f32,
 }
 
+impl Default for TrailTelemetryV1 {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 impl TrailTelemetryV1 {
     /// Fixed wire size of a complete `[101, 47, ...]` telemetry reply (`188` bytes).
     pub const RESPONSE_BYTES: usize = 188;
 
+    /// Zeroed telemetry snapshot carrying the active [`TRAIL_TELEMETRY_SCHEMA_VERSION`].
+    pub const DEFAULT: Self = Self {
+        schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
+        device_time_us: 0,
+        imu_seq: 0,
+        main_seq: 0,
+        motor_sample_age_ms: 0,
+        interval_sample_count: 0,
+        mode: TrailMode::Disabled,
+        observer_valid: false,
+        ride_state_raw: 0,
+        gate_mask: TrailGateMask::EMPTY,
+        limit_mask: TrailLimitMask::EMPTY,
+        latched_gate_mask: TrailGateMask::EMPTY,
+        latched_limit_mask: TrailLimitMask::EMPTY,
+        v_vesc_m_s: 0.0,
+        gyro_axle_rad_s: 0.0,
+        v_board_m_s: 0.0,
+        i_q_meas_a: 0.0,
+        a_meas_board_m_s2: 0.0,
+        a_free_board_m_s2: 0.0,
+        a_load_m_s2: 0.0,
+        s_v: 0.0,
+        theta_load_active_deg: 0.0,
+        theta_load_shadow_deg: 0.0,
+        setpoint_active_deg: 0.0,
+        setpoint_shadow_deg: 0.0,
+        i_cmd_active_a: 0.0,
+        i_cmd_shadow_a: 0.0,
+        a_load_min_m_s2: 0.0,
+        a_load_max_m_s2: 0.0,
+        i_q_meas_min_a: 0.0,
+        i_q_meas_max_a: 0.0,
+        theta_load_peak_abs_deg: 0.0,
+        experiments_valid_mask: TrailExperimentsMask::EMPTY,
+        accel_norm_g: 0.0,
+        accel_norm_min_g: 0.0,
+        f_z_world_mps2: 0.0,
+        f_z_world_max_mps2: 0.0,
+        slip_imu_mps2: 0.0,
+        curvature_grad_rate: 0.0,
+        pitch_aided_deg: 0.0,
+        roll_aided_deg: 0.0,
+        pitch_unaided_deg: 0.0,
+        roll_unaided_deg: 0.0,
+        rls_k_a_est: 0.0,
+        rls_a_rr_est: 0.0,
+        rls_k_v_est: 0.0,
+        r_pack_ohm: 0.0,
+        r_s_est_ohm: 0.0,
+        foc_duty_pred: 0.0,
+    };
+
     /// Encode `[101, 47, ...]` into `out`, returning `Some(RESPONSE_BYTES)` (`188`).
     #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < Self::RESPONSE_BYTES {
-            return None;
-        }
-        let mut cursor = 0_usize;
-        write_bytes(
-            out,
-            &mut cursor,
-            &[FLOAT_OUT_BOY_PACKAGE_ID, TRAIL_TELEMETRY_COMMAND],
-        );
-        write_bytes(out, &mut cursor, &self.schema_version.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.device_time_us.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.imu_seq.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.main_seq.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.motor_sample_age_ms.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.interval_sample_count.to_le_bytes());
-        write_bytes(
-            out,
-            &mut cursor,
-            &[u8::from(self.mode), u8::from(self.observer_valid)],
-        );
-        write_bytes(out, &mut cursor, &self.ride_state_raw.to_le_bytes());
-        write_bytes(out, &mut cursor, &self.gate_mask.bits().to_le_bytes());
-        write_bytes(out, &mut cursor, &self.limit_mask.bits().to_le_bytes());
-        write_bytes(
-            out,
-            &mut cursor,
-            &self.latched_gate_mask.bits().to_le_bytes(),
-        );
-        write_bytes(
-            out,
-            &mut cursor,
-            &self.latched_limit_mask.bits().to_le_bytes(),
-        );
+        let out = out.get_mut(..Self::RESPONSE_BYTES)?;
+        let mut writer = LeWriter::new(out);
+        writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+        writer.write_u8(TRAIL_TELEMETRY_COMMAND).ok()?;
+        writer.write_u16(self.schema_version).ok()?;
+        writer.write_u64(self.device_time_us).ok()?;
+        writer.write_u32(self.imu_seq).ok()?;
+        writer.write_u32(self.main_seq).ok()?;
+        writer.write_u16(self.motor_sample_age_ms).ok()?;
+        writer.write_u16(self.interval_sample_count).ok()?;
+        writer.write_u8(self.mode.id()).ok()?;
+        writer.write_bool(self.observer_valid).ok()?;
+        writer.write_u16(self.ride_state_raw).ok()?;
+        writer.write_u32(self.gate_mask.bits()).ok()?;
+        writer.write_u32(self.limit_mask.bits()).ok()?;
+        writer.write_u32(self.latched_gate_mask.bits()).ok()?;
+        writer.write_u32(self.latched_limit_mask.bits()).ok()?;
         for value in [
             self.v_vesc_m_s,
             self.gyro_axle_rad_s,
@@ -682,13 +663,9 @@ impl TrailTelemetryV1 {
             self.i_q_meas_max_a,
             self.theta_load_peak_abs_deg,
         ] {
-            write_bytes(out, &mut cursor, &value.to_le_bytes());
+            writer.write_f32(value).ok()?;
         }
-        write_bytes(
-            out,
-            &mut cursor,
-            &self.experiments_valid_mask.bits().to_le_bytes(),
-        );
+        writer.write_u32(self.experiments_valid_mask.bits()).ok()?;
         for value in [
             self.accel_norm_g,
             self.accel_norm_min_g,
@@ -707,9 +684,9 @@ impl TrailTelemetryV1 {
             self.r_s_est_ohm,
             self.foc_duty_pred,
         ] {
-            write_bytes(out, &mut cursor, &value.to_le_bytes());
+            writer.write_f32(value).ok()?;
         }
-        Some(cursor)
+        Some(writer.written())
     }
 
     /// Encode the full 188-byte telemetry response packet.
@@ -724,7 +701,7 @@ impl TrailTelemetryV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailTelemetryError`] if length, header, schema version, or mode byte is invalid.
+    /// Returns [`TrailTelemetryError`] if length, header, schema version, mode byte, or boolean byte is invalid.
     pub fn decode_response(response: &[u8]) -> Result<Self, TrailTelemetryError> {
         let payload = parse_fixed_app_data_request::<{ Self::RESPONSE_BYTES - 2 }>(
             response,
@@ -732,74 +709,78 @@ impl TrailTelemetryV1 {
             TRAIL_TELEMETRY_COMMAND,
         )
         .map_err(TrailTelemetryError::Frame)?;
-        let schema_version = u16::from_le_bytes(read_telemetry_array::<2>(payload, 0)?);
+
+        let err = cursor_to_telemetry_err(response.len());
+        let mut reader = LeReader::new(payload);
+        let schema_version = reader.read_u16().map_err(err)?;
         if schema_version != TRAIL_TELEMETRY_SCHEMA_VERSION {
             return Err(TrailTelemetryError::UnsupportedVersion(schema_version));
         }
-        let mode_byte = payload[22];
-        let valid_byte = payload[23];
-        let mode =
-            TrailMode::from_wire(mode_byte).ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
+
+        let device_time_us = reader.read_u64().map_err(err)?;
+        let imu_seq = reader.read_u32().map_err(err)?;
+        let main_seq = reader.read_u32().map_err(err)?;
+        let motor_sample_age_ms = reader.read_u16().map_err(err)?;
+        let interval_sample_count = reader.read_u16().map_err(err)?;
+        let mode_byte = reader.read_u8().map_err(err)?;
+        let mode = TrailMode::from_wire_id(mode_byte)
+            .ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
+        let observer_valid = reader
+            .read_bool()
+            .map_err(bool_to_telemetry_err(response.len()))?;
+
         Ok(Self {
             schema_version,
-            device_time_us: u64::from_le_bytes(read_telemetry_array::<8>(payload, 2)?),
-            imu_seq: u32::from_le_bytes(read_telemetry_array::<4>(payload, 10)?),
-            main_seq: u32::from_le_bytes(read_telemetry_array::<4>(payload, 14)?),
-            motor_sample_age_ms: u16::from_le_bytes(read_telemetry_array::<2>(payload, 18)?),
-            interval_sample_count: u16::from_le_bytes(read_telemetry_array::<2>(payload, 20)?),
+            device_time_us,
+            imu_seq,
+            main_seq,
+            motor_sample_age_ms,
+            interval_sample_count,
             mode,
-            observer_valid: valid_byte != 0,
-            ride_state_raw: u16::from_le_bytes(read_telemetry_array::<2>(payload, 24)?),
-            gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(read_telemetry_array::<4>(
-                payload, 26,
-            )?)),
-            limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(read_telemetry_array::<4>(
-                payload, 30,
-            )?)),
-            latched_gate_mask: TrailGateMask::from_bits(u32::from_le_bytes(
-                read_telemetry_array::<4>(payload, 34)?,
-            )),
-            latched_limit_mask: TrailLimitMask::from_bits(u32::from_le_bytes(
-                read_telemetry_array::<4>(payload, 38)?,
-            )),
-            v_vesc_m_s: read_telemetry_f32_le(payload, 42)?,
-            gyro_axle_rad_s: read_telemetry_f32_le(payload, 46)?,
-            v_board_m_s: read_telemetry_f32_le(payload, 50)?,
-            i_q_meas_a: read_telemetry_f32_le(payload, 54)?,
-            a_meas_board_m_s2: read_telemetry_f32_le(payload, 58)?,
-            a_free_board_m_s2: read_telemetry_f32_le(payload, 62)?,
-            a_load_m_s2: read_telemetry_f32_le(payload, 66)?,
-            s_v: read_telemetry_f32_le(payload, 70)?,
-            theta_load_active_deg: read_telemetry_f32_le(payload, 74)?,
-            theta_load_shadow_deg: read_telemetry_f32_le(payload, 78)?,
-            setpoint_active_deg: read_telemetry_f32_le(payload, 82)?,
-            setpoint_shadow_deg: read_telemetry_f32_le(payload, 86)?,
-            i_cmd_active_a: read_telemetry_f32_le(payload, 90)?,
-            i_cmd_shadow_a: read_telemetry_f32_le(payload, 94)?,
-            a_load_min_m_s2: read_telemetry_f32_le(payload, 98)?,
-            a_load_max_m_s2: read_telemetry_f32_le(payload, 102)?,
-            i_q_meas_min_a: read_telemetry_f32_le(payload, 106)?,
-            i_q_meas_max_a: read_telemetry_f32_le(payload, 110)?,
-            theta_load_peak_abs_deg: read_telemetry_f32_le(payload, 114)?,
-            experiments_valid_mask: TrailExperimentsMask::from_bits(u32::from_le_bytes(
-                read_telemetry_array::<4>(payload, 118)?,
-            )),
-            accel_norm_g: read_telemetry_f32_le(payload, 122)?,
-            accel_norm_min_g: read_telemetry_f32_le(payload, 126)?,
-            f_z_world_mps2: read_telemetry_f32_le(payload, 130)?,
-            f_z_world_max_mps2: read_telemetry_f32_le(payload, 134)?,
-            slip_imu_mps2: read_telemetry_f32_le(payload, 138)?,
-            curvature_grad_rate: read_telemetry_f32_le(payload, 142)?,
-            pitch_aided_deg: read_telemetry_f32_le(payload, 146)?,
-            roll_aided_deg: read_telemetry_f32_le(payload, 150)?,
-            pitch_unaided_deg: read_telemetry_f32_le(payload, 154)?,
-            roll_unaided_deg: read_telemetry_f32_le(payload, 158)?,
-            rls_k_a_est: read_telemetry_f32_le(payload, 162)?,
-            rls_a_rr_est: read_telemetry_f32_le(payload, 166)?,
-            rls_k_v_est: read_telemetry_f32_le(payload, 170)?,
-            r_pack_ohm: read_telemetry_f32_le(payload, 174)?,
-            r_s_est_ohm: read_telemetry_f32_le(payload, 178)?,
-            foc_duty_pred: read_telemetry_f32_le(payload, 182)?,
+            observer_valid,
+            ride_state_raw: reader.read_u16().map_err(err)?,
+            gate_mask: TrailGateMask::from_bits(reader.read_u32().map_err(err)?),
+            limit_mask: TrailLimitMask::from_bits(reader.read_u32().map_err(err)?),
+            latched_gate_mask: TrailGateMask::from_bits(reader.read_u32().map_err(err)?),
+            latched_limit_mask: TrailLimitMask::from_bits(reader.read_u32().map_err(err)?),
+            v_vesc_m_s: reader.read_f32().map_err(err)?,
+            gyro_axle_rad_s: reader.read_f32().map_err(err)?,
+            v_board_m_s: reader.read_f32().map_err(err)?,
+            i_q_meas_a: reader.read_f32().map_err(err)?,
+            a_meas_board_m_s2: reader.read_f32().map_err(err)?,
+            a_free_board_m_s2: reader.read_f32().map_err(err)?,
+            a_load_m_s2: reader.read_f32().map_err(err)?,
+            s_v: reader.read_f32().map_err(err)?,
+            theta_load_active_deg: reader.read_f32().map_err(err)?,
+            theta_load_shadow_deg: reader.read_f32().map_err(err)?,
+            setpoint_active_deg: reader.read_f32().map_err(err)?,
+            setpoint_shadow_deg: reader.read_f32().map_err(err)?,
+            i_cmd_active_a: reader.read_f32().map_err(err)?,
+            i_cmd_shadow_a: reader.read_f32().map_err(err)?,
+            a_load_min_m_s2: reader.read_f32().map_err(err)?,
+            a_load_max_m_s2: reader.read_f32().map_err(err)?,
+            i_q_meas_min_a: reader.read_f32().map_err(err)?,
+            i_q_meas_max_a: reader.read_f32().map_err(err)?,
+            theta_load_peak_abs_deg: reader.read_f32().map_err(err)?,
+            experiments_valid_mask: TrailExperimentsMask::from_bits(
+                reader.read_u32().map_err(err)?,
+            ),
+            accel_norm_g: reader.read_f32().map_err(err)?,
+            accel_norm_min_g: reader.read_f32().map_err(err)?,
+            f_z_world_mps2: reader.read_f32().map_err(err)?,
+            f_z_world_max_mps2: reader.read_f32().map_err(err)?,
+            slip_imu_mps2: reader.read_f32().map_err(err)?,
+            curvature_grad_rate: reader.read_f32().map_err(err)?,
+            pitch_aided_deg: reader.read_f32().map_err(err)?,
+            roll_aided_deg: reader.read_f32().map_err(err)?,
+            pitch_unaided_deg: reader.read_f32().map_err(err)?,
+            roll_unaided_deg: reader.read_f32().map_err(err)?,
+            rls_k_a_est: reader.read_f32().map_err(err)?,
+            rls_a_rr_est: reader.read_f32().map_err(err)?,
+            rls_k_v_est: reader.read_f32().map_err(err)?,
+            r_pack_ohm: reader.read_f32().map_err(err)?,
+            r_s_est_ohm: reader.read_f32().map_err(err)?,
+            foc_duty_pred: reader.read_f32().map_err(err)?,
         })
     }
 }
@@ -819,16 +800,12 @@ pub const fn encode_trail_telemetry_request() -> [u8; 2] {
 /// Encode a request `[101, 41, 1, 5, profile]` selecting the active CCM recorder profile.
 #[must_use]
 pub const fn encode_data_recorder_select_profile(profile: DataRecorderProfile) -> [u8; 5] {
-    let profile_byte = match profile {
-        DataRecorderProfile::Compact => 0,
-        DataRecorderProfile::TrailTuning => 1,
-    };
     [
         FLOAT_OUT_BOY_PACKAGE_ID,
         DATA_RECORDER_REQUEST_COMMAND,
         1,
         DATA_RECORDER_PROFILE_SUBCOMMAND,
-        profile_byte,
+        profile.id(),
     ]
 }
 
@@ -846,20 +823,31 @@ pub const fn encode_data_recorder_profile_ack(profile: DataRecorderProfile) -> [
 pub fn decode_data_recorder_profile_ack(
     response: &[u8],
 ) -> Result<DataRecorderProfile, DataRecorderProfileError> {
-    let raw: &[u8; 5] =
-        response
-            .try_into()
-            .map_err(|_| DataRecorderProfileError::InvalidLength {
-                actual: response.len(),
-            })?;
-    if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
-        || raw[1] != DATA_RECORDER_REQUEST_COMMAND
-        || raw[2] != 1
-        || raw[3] != DATA_RECORDER_PROFILE_SUBCOMMAND
-    {
+    let payload = parse_fixed_app_data_request::<3>(
+        response,
+        FLOAT_OUT_BOY_PACKAGE_ID,
+        DATA_RECORDER_REQUEST_COMMAND,
+    )
+    .map_err(|error| match error {
+        FixedAppDataRequestError::Length { actual } => {
+            DataRecorderProfileError::InvalidLength { actual }
+        }
+        FixedAppDataRequestError::PackageId { .. } | FixedAppDataRequestError::Command { .. } => {
+            DataRecorderProfileError::UnexpectedHeader
+        }
+    })?;
+    let mut reader = LeReader::new(payload);
+    let err = |_| DataRecorderProfileError::InvalidLength {
+        actual: response.len(),
+    };
+    let kind = reader.read_u8().map_err(err)?;
+    let subcommand = reader.read_u8().map_err(err)?;
+    if kind != 1 || subcommand != DATA_RECORDER_PROFILE_SUBCOMMAND {
         return Err(DataRecorderProfileError::UnexpectedHeader);
     }
-    DataRecorderProfile::try_from(raw[4])
+    let profile_byte = reader.read_u8().map_err(err)?;
+    DataRecorderProfile::from_wire_id(profile_byte)
+        .ok_or(DataRecorderProfileError::InvalidProfile(profile_byte))
 }
 
 /// Recorder header `[101, 42, ...]` emitted when `DataRecorderProfile::TrailTuning` is active.
@@ -874,7 +862,7 @@ pub struct TrailTuningHeaderV1 {
     /// Base capture frequency before decimation in Hz.
     pub sample_rate_hz: u16,
     /// Active subsample divider (`>= 1`).
-    pub decimation: u8,
+    pub decimation: NonZeroU8,
 }
 
 impl TrailTuningHeaderV1 {
@@ -892,53 +880,52 @@ impl TrailTuningHeaderV1 {
     /// Encode `[101, 42, ...]` into `out`, returning `Some(RESPONSE_BYTES)`.
     #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < Self::RESPONSE_BYTES {
-            return None;
-        }
-        let mut cursor = 0_usize;
-        write_bytes(
-            out,
-            &mut cursor,
-            &[FLOAT_OUT_BOY_PACKAGE_ID, DATA_RECORDER_HEADER_COMMAND],
-        );
-        write_bytes(out, &mut cursor, &self.sample_count.to_be_bytes());
-        write_bytes(
-            out,
-            &mut cursor,
-            &[
-                TRAIL_TUNING_HEADER_PROFILE_TAG,
-                self.schema_version,
-                self.sample_size,
-            ],
-        );
-        write_bytes(out, &mut cursor, &self.sample_rate_hz.to_be_bytes());
-        write_bytes(out, &mut cursor, &[self.decimation]);
-        Some(cursor)
+        let out = out.get_mut(..Self::RESPONSE_BYTES)?;
+        let mut writer = BeWriter::new(out);
+        writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+        writer.write_u8(DATA_RECORDER_HEADER_COMMAND).ok()?;
+        writer.write_u32(self.sample_count).ok()?;
+        writer.write_u8(TRAIL_TUNING_HEADER_PROFILE_TAG).ok()?;
+        writer.write_u8(self.schema_version).ok()?;
+        writer.write_u8(self.sample_size).ok()?;
+        writer.write_u16(self.sample_rate_hz).ok()?;
+        writer.write_u8(self.decimation.get()).ok()?;
+        Some(writer.written())
     }
 
     /// Decode a `TrailTuning` `[101, 42, ...]` header response.
     ///
     /// # Errors
     ///
-    /// Returns [`TrailTuningHeaderError`] on bad length, header tag, schema version, or sample size.
+    /// Returns [`TrailTuningHeaderError`] on bad length, header tag, schema version, sample size, or zero decimation.
     pub fn decode_response(response: &[u8]) -> Result<Self, TrailTuningHeaderError> {
-        let raw: &[u8; Self::RESPONSE_BYTES] =
-            response
-                .try_into()
-                .map_err(|_| TrailTuningHeaderError::InvalidLength {
-                    actual: response.len(),
-                })?;
-        if raw[0] != FLOAT_OUT_BOY_PACKAGE_ID
-            || raw[1] != DATA_RECORDER_HEADER_COMMAND
-            || raw[6] != TRAIL_TUNING_HEADER_PROFILE_TAG
-        {
+        let payload = parse_fixed_app_data_request::<{ Self::RESPONSE_BYTES - 2 }>(
+            response,
+            FLOAT_OUT_BOY_PACKAGE_ID,
+            DATA_RECORDER_HEADER_COMMAND,
+        )
+        .map_err(|error| match error {
+            FixedAppDataRequestError::Length { actual } => {
+                TrailTuningHeaderError::InvalidLength { actual }
+            }
+            FixedAppDataRequestError::PackageId { .. }
+            | FixedAppDataRequestError::Command { .. } => TrailTuningHeaderError::UnexpectedHeader,
+        })?;
+
+        let err = |_| TrailTuningHeaderError::InvalidLength {
+            actual: response.len(),
+        };
+        let mut reader = BeReader::new(payload);
+        let sample_count = reader.read_u32().map_err(err)?;
+        let profile_tag = reader.read_u8().map_err(err)?;
+        if profile_tag != TRAIL_TUNING_HEADER_PROFILE_TAG {
             return Err(TrailTuningHeaderError::UnexpectedHeader);
         }
-        let schema_version = raw[7];
+        let schema_version = reader.read_u8().map_err(err)?;
         if u16::from(schema_version) != TRAIL_TELEMETRY_SCHEMA_VERSION {
             return Err(TrailTuningHeaderError::UnsupportedVersion(schema_version));
         }
-        let sample_size = raw[8];
+        let sample_size = reader.read_u8().map_err(err)?;
         if usize::from(sample_size) != TRAIL_TUNING_SAMPLE_BYTES {
             let expected = u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(u8::MAX);
             return Err(TrailTuningHeaderError::InvalidSampleSize {
@@ -946,12 +933,15 @@ impl TrailTuningHeaderV1 {
                 actual: sample_size,
             });
         }
+        let sample_rate_hz = reader.read_u16().map_err(err)?;
+        let decimation = NonZeroU8::new(reader.read_u8().map_err(err)?)
+            .ok_or(TrailTuningHeaderError::InvalidDecimation)?;
         Ok(Self {
-            sample_count: u32::from_be_bytes([raw[2], raw[3], raw[4], raw[5]]),
+            sample_count,
             schema_version,
             sample_size,
-            sample_rate_hz: u16::from_be_bytes([raw[9], raw[10]]),
-            decimation: raw[11],
+            sample_rate_hz,
+            decimation,
         })
     }
 }
@@ -959,6 +949,7 @@ impl TrailTuningHeaderV1 {
 const FLAG_OBSERVER_VALID: u8 = 1 << 2;
 const FLAG_RUNNING: u8 = 1 << 3;
 const FLAG_SHADOW_EVAL: u8 = 1 << 4;
+const VALID_SAMPLE_FLAGS_MASK: u8 = 0x03 | FLAG_OBSERVER_VALID | FLAG_RUNNING | FLAG_SHADOW_EVAL;
 
 const SCALE_VEL_CENTI_MPS: f32 = 100.0;
 const SCALE_CURRENT_TWENTIETH_A: f32 = 50.0;
@@ -980,6 +971,10 @@ fn dequantize_scaled_i16(raw: i16, scale: f32) -> f32 {
 }
 
 /// Fixed-point 31-byte `TrailTuning` CCM RAM recorder sample with raw `u32` bitmasks.
+///
+/// The `running` and `shadow_eval` bits packed in the wire header byte mirror
+/// [`TrailGateMask::RUNNING`] and [`TrailGateMask::SHADOW_ENABLED`] in [`Self::gate_mask`],
+/// enforced on both encode and decode via [`Self::running`] and [`Self::shadow_eval`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailTuningSampleV1 {
     /// VESC timestamp ticks at capture (`10 kHz` / `100 us` per tick).
@@ -988,10 +983,6 @@ pub struct TrailTuningSampleV1 {
     pub mode: TrailMode,
     /// Observer primed/valid flag on sample capture.
     pub observer_valid: bool,
-    /// Balance loop engaged (`TRAIL_GATE_RUNNING`) on sample capture.
-    pub running: bool,
-    /// Shadow evaluation enabled (`TRAIL_GATE_SHADOW_ENABLED`) on sample capture.
-    pub shadow_eval: bool,
     /// Raw 32-bit eligibility/gate bitmask (preserves bit 31).
     pub gate_mask: TrailGateMask,
     /// Raw 32-bit limiter/protection bitmask (preserves bit 31).
@@ -1020,6 +1011,18 @@ impl TrailTuningSampleV1 {
     /// Fixed byte size per stored CCM sample (`31` bytes).
     pub const SAMPLE_BYTES: usize = TRAIL_TUNING_SAMPLE_BYTES;
 
+    /// Balance loop engaged (`TrailGateMask::RUNNING`) on sample capture.
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        self.gate_mask.contains(TrailGateMask::RUNNING)
+    }
+
+    /// Shadow evaluation enabled (`TrailGateMask::SHADOW_ENABLED`) on sample capture.
+    #[must_use]
+    pub const fn shadow_eval(&self) -> bool {
+        self.gate_mask.contains(TrailGateMask::SHADOW_ENABLED)
+    }
+
     /// Construct a `TrailTuningSampleV1` view from `&TrailTelemetryV1`.
     #[must_use]
     pub const fn from_telemetry(timestamp_ticks: u32, telemetry: &TrailTelemetryV1) -> Self {
@@ -1027,8 +1030,6 @@ impl TrailTuningSampleV1 {
             timestamp_ticks,
             mode: telemetry.mode,
             observer_valid: telemetry.observer_valid,
-            running: telemetry.gate_mask.contains(TRAIL_GATE_RUNNING),
-            shadow_eval: telemetry.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED),
             gate_mask: telemetry.gate_mask,
             limit_mask: telemetry.limit_mask,
             v_board_m_s: telemetry.v_board_m_s,
@@ -1050,8 +1051,6 @@ impl TrailTuningSampleV1 {
             self.timestamp_ticks,
             self.mode,
             self.observer_valid,
-            self.running,
-            self.shadow_eval,
             self.gate_mask,
             self.limit_mask,
             [
@@ -1072,103 +1071,104 @@ impl TrailTuningSampleV1 {
     ///
     /// # Errors
     ///
-    /// Returns [`TrailTelemetryError`] if slice length != `31` or mode bits are reserved (`3`).
+    /// Returns [`TrailTelemetryError`] if slice length != `31`, mode bits are reserved (`3`),
+    /// reserved flag bits are set, or header flag bits disagree with `gate_mask`.
     pub fn decode(raw: &[u8]) -> Result<Self, TrailTelemetryError> {
         let bytes: &[u8; Self::SAMPLE_BYTES] = raw
             .try_into()
             .map_err(|_| TrailTelemetryError::InvalidLength { actual: raw.len() })?;
-        let flags = bytes[4];
+        let err = cursor_to_telemetry_err(raw.len());
+        let mut reader = BeReader::new(bytes);
+
+        let timestamp_ticks = reader.read_u32().map_err(err)?;
+        let flags = reader.read_u8().map_err(err)?;
+        if flags & !VALID_SAMPLE_FLAGS_MASK != 0 {
+            return Err(TrailTelemetryError::InvalidFlags(flags));
+        }
         let mode_bits = flags & 0x03;
-        let mode =
-            TrailMode::from_wire(mode_bits).ok_or(TrailTelemetryError::InvalidMode(mode_bits))?;
+        let mode = TrailMode::from_wire_id(mode_bits)
+            .ok_or(TrailTelemetryError::InvalidMode(mode_bits))?;
+        let observer_valid = (flags & FLAG_OBSERVER_VALID) != 0;
+        let flag_running = (flags & FLAG_RUNNING) != 0;
+        let flag_shadow_eval = (flags & FLAG_SHADOW_EVAL) != 0;
+
+        let gate_mask = TrailGateMask::from_bits(reader.read_u32().map_err(err)?);
+        if flag_running != gate_mask.contains(TrailGateMask::RUNNING)
+            || flag_shadow_eval != gate_mask.contains(TrailGateMask::SHADOW_ENABLED)
+        {
+            return Err(TrailTelemetryError::InvalidFlags(flags));
+        }
+        let limit_mask = TrailLimitMask::from_bits(reader.read_u32().map_err(err)?);
+
         Ok(Self {
-            timestamp_ticks: u32::from_be_bytes(read_telemetry_array::<4>(bytes, 0)?),
+            timestamp_ticks,
             mode,
-            observer_valid: flags & FLAG_OBSERVER_VALID != 0,
-            running: flags & FLAG_RUNNING != 0,
-            shadow_eval: flags & FLAG_SHADOW_EVAL != 0,
-            gate_mask: TrailGateMask::from_bits(u32::from_be_bytes(read_telemetry_array::<4>(
-                bytes, 5,
-            )?)),
-            limit_mask: TrailLimitMask::from_bits(u32::from_be_bytes(read_telemetry_array::<4>(
-                bytes, 9,
-            )?)),
+            observer_valid,
+            gate_mask,
+            limit_mask,
             v_board_m_s: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 13)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_VEL_CENTI_MPS,
             ),
             i_q_meas_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 15)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_CURRENT_TWENTIETH_A,
             ),
             a_load_m_s2: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 17)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_ACCEL_HALF_THOUSANDTH_MPS2,
             ),
-            s_v: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 19)?),
-                SCALE_UNIT_MILLI,
-            ),
+            s_v: dequantize_scaled_i16(reader.read_i16().map_err(err)?, SCALE_UNIT_MILLI),
             theta_load_active_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 21)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_ANGLE_CENTI_DEG,
             ),
             setpoint_active_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 23)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_ANGLE_CENTI_DEG,
             ),
             setpoint_shadow_deg: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 25)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_ANGLE_CENTI_DEG,
             ),
             i_cmd_active_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 27)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_CURRENT_TWENTIETH_A,
             ),
             i_cmd_shadow_a: dequantize_scaled_i16(
-                i16::from_be_bytes(read_telemetry_array::<2>(bytes, 29)?),
+                reader.read_i16().map_err(err)?,
                 SCALE_CURRENT_TWENTIETH_A,
             ),
         })
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "direct scalar encoding avoids building an intermediate struct on the IMU stack"
-)]
 fn encode_trail_tuning_record_bytes(
     timestamp_ticks: u32,
     mode: TrailMode,
     observer_valid: bool,
-    running: bool,
-    shadow_eval: bool,
     gate_mask: TrailGateMask,
     limit_mask: TrailLimitMask,
     scaled_fields: [(f32, f32); 9],
 ) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
     let mut out = [0_u8; TRAIL_TUNING_SAMPLE_BYTES];
-    let mut cursor = 0_usize;
-    write_bytes(&mut out, &mut cursor, &timestamp_ticks.to_be_bytes());
-    let mut flags = u8::from(mode) & 0x03;
+    let mut writer = BeWriter::new(&mut out);
+    let _ = writer.write_u32(timestamp_ticks);
+    let mut flags = mode.id() & 0x03;
     if observer_valid {
         flags |= FLAG_OBSERVER_VALID;
     }
-    if running {
+    if gate_mask.contains(TrailGateMask::RUNNING) {
         flags |= FLAG_RUNNING;
     }
-    if shadow_eval {
+    if gate_mask.contains(TrailGateMask::SHADOW_ENABLED) {
         flags |= FLAG_SHADOW_EVAL;
     }
-    write_bytes(&mut out, &mut cursor, &[flags]);
-    write_bytes(&mut out, &mut cursor, &gate_mask.bits().to_be_bytes());
-    write_bytes(&mut out, &mut cursor, &limit_mask.bits().to_be_bytes());
+    let _ = writer.write_u8(flags);
+    let _ = writer.write_u32(gate_mask.bits());
+    let _ = writer.write_u32(limit_mask.bits());
     for (value, scale) in scaled_fields {
-        write_bytes(
-            &mut out,
-            &mut cursor,
-            &quantize_scaled_i16(value, scale).to_be_bytes(),
-        );
+        let _ = writer.write_i16(quantize_scaled_i16(value, scale));
     }
     out
 }
@@ -1178,9 +1178,9 @@ fn encode_trail_tuning_record_bytes(
 pub struct TrailTuningFastFields {
     /// Active [`TrailMode`] latched for this IMU tick.
     pub mode: TrailMode,
-    /// Active balance loop engagement flag (`TRAIL_GATE_RUNNING`).
+    /// Active balance loop engagement flag (`TrailGateMask::RUNNING`).
     pub running: bool,
-    /// Active shadow-eval flag (`TRAIL_GATE_SHADOW_ENABLED`).
+    /// Active shadow-eval flag (`TrailGateMask::SHADOW_ENABLED`).
     pub shadow_eval: bool,
     /// Current directional q-axis motor current `i_q_meas` in Amps.
     pub i_q_meas_a: f32,
@@ -1199,24 +1199,15 @@ pub fn encode_trail_tuning_sample_with_fast_fields(
     telemetry: &TrailTelemetryV1,
     fast: TrailTuningFastFields,
 ) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
-    let mut gate_bits = telemetry.gate_mask.bits();
-    if fast.running {
-        gate_bits |= TRAIL_GATE_RUNNING.bits();
-    } else {
-        gate_bits &= !TRAIL_GATE_RUNNING.bits();
-    }
-    if fast.shadow_eval {
-        gate_bits |= TRAIL_GATE_SHADOW_ENABLED.bits();
-    } else {
-        gate_bits &= !TRAIL_GATE_SHADOW_ENABLED.bits();
-    }
+    let gate_mask = telemetry
+        .gate_mask
+        .with_set(TrailGateMask::RUNNING, fast.running)
+        .with_set(TrailGateMask::SHADOW_ENABLED, fast.shadow_eval);
     encode_trail_tuning_record_bytes(
         timestamp_ticks,
         fast.mode,
         telemetry.observer_valid,
-        fast.running,
-        fast.shadow_eval,
-        TrailGateMask::from_bits(gate_bits),
+        gate_mask,
         telemetry.limit_mask,
         [
             (telemetry.v_board_m_s, SCALE_VEL_CENTI_MPS),
@@ -1244,8 +1235,8 @@ pub fn encode_trail_tuning_sample_from_telemetry(
         telemetry,
         TrailTuningFastFields {
             mode: telemetry.mode,
-            running: telemetry.gate_mask.contains(TRAIL_GATE_RUNNING),
-            shadow_eval: telemetry.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED),
+            running: telemetry.gate_mask.contains(TrailGateMask::RUNNING),
+            shadow_eval: telemetry.gate_mask.contains(TrailGateMask::SHADOW_ENABLED),
             i_q_meas_a: telemetry.i_q_meas_a,
             setpoint_active_deg: telemetry.setpoint_active_deg,
             i_cmd_active_a: telemetry.i_cmd_active_a,
@@ -1256,6 +1247,45 @@ pub fn encode_trail_tuning_sample_from_telemetry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_telemetry_round_trips_with_active_schema_version() {
+        let default = TrailTelemetryV1::default();
+        assert_eq!(default.schema_version, TRAIL_TELEMETRY_SCHEMA_VERSION);
+        let wire = default.encode_response();
+        assert_eq!(TrailTelemetryV1::decode_response(&wire), Ok(default));
+    }
+
+    #[test]
+    fn strict_boolean_decoding_rejects_non_binary_wire_bytes() {
+        let info = TrailSessionInfoV1::from_config(&TrailConfigV1::DEFAULT);
+        let mut info_wire = info.encode_response();
+        info_wire[5] = 2;
+        assert_eq!(
+            TrailSessionInfoV1::decode_response(&info_wire),
+            Err(TrailTelemetryError::InvalidBool(2))
+        );
+
+        let mut tel_wire = TrailTelemetryV1::default().encode_response();
+        tel_wire[25] = 7;
+        assert_eq!(
+            TrailTelemetryV1::decode_response(&tel_wire),
+            Err(TrailTelemetryError::InvalidBool(7))
+        );
+    }
+
+    #[test]
+    fn trail_bitmask_methods_and_associated_constants_work_in_const() {
+        const MASK: TrailGateMask = TrailGateMask::MODE_ENABLED
+            .with(TrailGateMask::RUNNING)
+            .with_set(TrailGateMask::SHADOW_ENABLED, true)
+            .without(TrailGateMask::RUNNING);
+        assert!(MASK.contains(TrailGateMask::MODE_ENABLED));
+        assert!(MASK.contains(TrailGateMask::SHADOW_ENABLED));
+        assert!(!MASK.contains(TrailGateMask::RUNNING));
+        assert!(!TrailGateMask::ALL.is_empty());
+        assert!(TrailGateMask::ALL.is_all());
+    }
 
     #[test]
     fn session_info_round_trips_exact_fields_and_crc() {
@@ -1318,9 +1348,9 @@ mod tests {
             i_q_meas_min_a: -5.0,
             i_q_meas_max_a: 35.0,
             theta_load_peak_abs_deg: 2.1,
-            experiments_valid_mask: TRAIL_EXP_HIGH_BIT_DIAG
-                | TRAIL_EXP_IMU_VALID
-                | TRAIL_EXP_RLS_VALID,
+            experiments_valid_mask: TrailExperimentsMask::HIGH_BIT_DIAG
+                | TrailExperimentsMask::IMU_VALID
+                | TrailExperimentsMask::RLS_VALID,
             accel_norm_g: 1.02,
             accel_norm_min_g: 0.35,
             f_z_world_mps2: 10.0,
@@ -1354,7 +1384,9 @@ mod tests {
         );
         assert_eq!(
             decoded.experiments_valid_mask,
-            TRAIL_EXP_HIGH_BIT_DIAG | TRAIL_EXP_IMU_VALID | TRAIL_EXP_RLS_VALID
+            TrailExperimentsMask::HIGH_BIT_DIAG
+                | TrailExperimentsMask::IMU_VALID
+                | TrailExperimentsMask::RLS_VALID
         );
     }
 
@@ -1373,11 +1405,19 @@ mod tests {
             schema_version: 1,
             sample_size: 31,
             sample_rate_hz: 620,
-            decimation: 2,
+            decimation: NonZeroU8::new(2).expect("non-zero"),
         };
         let encoded = hdr.encode_response();
         assert_eq!(encoded.len(), TrailTuningHeaderV1::RESPONSE_BYTES);
         assert_eq!(TrailTuningHeaderV1::decode_response(&encoded), Ok(hdr));
+
+        // Zero decimation on the wire is rejected.
+        let mut zero_dec = encoded;
+        zero_dec[11] = 0;
+        assert_eq!(
+            TrailTuningHeaderV1::decode_response(&zero_dec),
+            Err(TrailTuningHeaderError::InvalidDecimation)
+        );
 
         // Compact header byte 6 = item count (13 != 0x81) is rejected cleanly.
         let mut compact = encoded;
@@ -1402,13 +1442,13 @@ mod tests {
             Err(TrailTuningHeaderError::InvalidLength { actual: 4 })
         );
         assert_eq!(
-            DataRecorderProfile::try_from(7),
-            Err(DataRecorderProfileError::InvalidProfile(7))
+            DataRecorderProfile::try_from(7).map_err(vesc_protocol::UnknownWireId::get),
+            Err(7)
         );
     }
 
     #[test]
-    fn trail_tuning_sample_round_trips_and_preserves_bit_31_raw_u32_masks() {
+    fn trail_tuning_sample_round_trips_and_enforces_flag_mask_consistency() {
         let telemetry = TrailTelemetryV1 {
             mode: TrailMode::TrailFeel,
             observer_valid: true,
@@ -1431,8 +1471,8 @@ mod tests {
         assert_eq!(decoded.timestamp_ticks, 0x0102_0304);
         assert_eq!(decoded.mode, TrailMode::TrailFeel);
         assert!(decoded.observer_valid);
-        assert!(decoded.running);
-        assert!(decoded.shadow_eval);
+        assert!(decoded.running());
+        assert!(decoded.shadow_eval());
         assert_eq!(decoded.gate_mask, TrailGateMask::from_bits(0x8000_00DF));
         assert_eq!(decoded.limit_mask, TrailLimitMask::from_bits(0x8000_0305));
         assert!((decoded.v_board_m_s - (-6.42)).abs() <= 0.01);
@@ -1444,6 +1484,22 @@ mod tests {
         assert!((decoded.setpoint_shadow_deg - 0.50).abs() <= 0.01);
         assert!((decoded.i_cmd_active_a - 29.50).abs() <= 0.02);
         assert!((decoded.i_cmd_shadow_a - (-18.20)).abs() <= 0.02);
+
+        // Flag/mask disagreement is rejected.
+        let mut mismatched_flags = bytes;
+        mismatched_flags[4] &= !FLAG_RUNNING;
+        assert_eq!(
+            TrailTuningSampleV1::decode(&mismatched_flags),
+            Err(TrailTelemetryError::InvalidFlags(mismatched_flags[4]))
+        );
+
+        // Reserved flag bits are rejected.
+        let mut reserved_flags = bytes;
+        reserved_flags[4] |= 0x20;
+        assert_eq!(
+            TrailTuningSampleV1::decode(&reserved_flags),
+            Err(TrailTelemetryError::InvalidFlags(reserved_flags[4]))
+        );
 
         // Non-finite floats saturate deterministically to zero instead of garbage.
         let non_finite = TrailTuningSampleV1 {

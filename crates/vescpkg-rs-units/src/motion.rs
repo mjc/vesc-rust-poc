@@ -178,3 +178,63 @@ impl Div<SampleRate> for RpmPerSecond {
         Rpm::from_revolutions_per_minute(self.as_rpm_per_second() / rhs.as_hertz())
     }
 }
+
+/// Error returned when a propulsion gain is non-finite or non-positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropulsionGainError {
+    /// The supplied gain was NaN or infinite.
+    NonFinite,
+    /// The supplied gain was zero or negative.
+    NonPositive,
+}
+
+impl core::fmt::Display for PropulsionGainError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NonFinite => "propulsion gain must be finite",
+            Self::NonPositive => "propulsion gain must be positive",
+        })
+    }
+}
+
+impl core::error::Error for PropulsionGainError {}
+
+/// Longitudinal propulsion gain `k_a = K_t / (r_w * m)` in `(m/s^2) / A`.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub struct PropulsionGain(f32);
+
+impl PropulsionGain {
+    /// Construct a validated positive finite propulsion gain in `(m/s^2) / A`.
+    #[must_use]
+    pub const fn try_new(m_s2_per_a: f32) -> Option<Self> {
+        if m_s2_per_a.is_finite() && m_s2_per_a > 0.0 {
+            Some(Self(m_s2_per_a))
+        } else {
+            None
+        }
+    }
+
+    /// Return the propulsion gain in `(m/s^2) / A`.
+    #[must_use]
+    pub const fn as_m_s2_per_a(self) -> f32 {
+        self.0
+    }
+}
+
+impl TryFrom<f32> for PropulsionGain {
+    type Error = PropulsionGainError;
+
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        if !value.is_finite() {
+            return Err(PropulsionGainError::NonFinite);
+        }
+        Self::try_new(value).ok_or(PropulsionGainError::NonPositive)
+    }
+}
+
+impl From<PropulsionGain> for f32 {
+    fn from(gain: PropulsionGain) -> Self {
+        gain.0
+    }
+}

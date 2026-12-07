@@ -307,7 +307,7 @@ pub struct FloatOutBoyPackageState {
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
-    data_recorder_profile: vesc_protocol::trail_telemetry::DataRecorderProfile,
+    data_recorder_profile: float_out_boy_protocol::trail_telemetry::DataRecorderProfile,
     data_recorder_sample_rate_hz: u16,
     data_recorder_capture_decimation: u8,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,

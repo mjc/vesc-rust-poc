@@ -98,7 +98,7 @@ vesc_protocol::wire_enum! {
     }
 }
 
-vesc_protocol::typed_newtypes! {
+vescpkg_rs::typed_newtypes! {
     attributes { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
     /// Float Out Boy all-data request mode byte.
     #[derive(PartialOrd, Ord, Hash)]

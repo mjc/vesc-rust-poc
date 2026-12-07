@@ -1,8 +1,8 @@
 use super::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount, Charge, Current,
     DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude,
-    Longitude, Percent, Power, Ratio, Rpm, RpmPerSecond, SampleRate, Speed, SystemTicks,
-    Temperature, TimestampTicks, VescSeconds, Voltage,
+    Longitude, Percent, Power, PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond,
+    SampleRate, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -476,5 +476,28 @@ fn system_tick_duration_arithmetic_stays_typed() {
             .lerp(AngleDegrees::from_degrees(6.0), 0.25)
             .as_degrees(),
         3.0
+    );
+}
+
+#[test]
+fn propulsion_gain_validates_positive_finite_values() {
+    let gain = PropulsionGain::try_from(0.042).expect("positive finite gain");
+    assert_f32_eq!(gain.as_m_s2_per_a(), 0.042);
+    assert_f32_eq!(f32::from(gain), 0.042);
+    assert_eq!(
+        PropulsionGain::try_from(f32::NAN),
+        Err(PropulsionGainError::NonFinite)
+    );
+    assert_eq!(
+        PropulsionGain::try_from(f32::INFINITY),
+        Err(PropulsionGainError::NonFinite)
+    );
+    assert_eq!(
+        PropulsionGain::try_from(0.0),
+        Err(PropulsionGainError::NonPositive)
+    );
+    assert_eq!(
+        PropulsionGain::try_from(-0.1),
+        Err(PropulsionGainError::NonPositive)
     );
 }

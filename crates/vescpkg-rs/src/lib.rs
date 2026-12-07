@@ -105,6 +105,7 @@ mod bindings;
 mod bms;
 mod capabilities;
 mod data_recorder;
+mod declaration_macros;
 mod eeprom;
 mod encoder;
 pub mod express;
@@ -257,19 +258,16 @@ pub use data_recorder::{
 };
 pub use vesc_protocol::app_data as protocol_app_data;
 pub use vesc_protocol::buffer as protocol_buffer;
-pub use vesc_protocol::{
-    const_field_builders, const_field_getters, const_forward_getters, typed_field_groups,
-    typed_fields, typed_newtype, typed_newtypes, wire_enum,
-};
+pub use vesc_protocol::{UnknownWireId, wire_enum};
 pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
     AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount,
     BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
-    Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, Ratio, Resistance,
-    Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
-    Temperature, TimestampTicks, VescSeconds, Voltage,
+    Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, PropulsionGain,
+    PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
+    SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -404,9 +402,9 @@ pub mod prelude {
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BoundedUnitError, Charge,
         Current, DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance,
         FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity,
-        OdometerMeters, Percent, Power, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ,
-        SampleRate, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds,
-        Voltage,
+        OdometerMeters, Percent, Power, PropulsionGain, PropulsionGainError, Ratio, Resistance,
+        Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
+        Temperature, TimestampTicks, VescSeconds, Voltage,
     };
     pub use crate::{
         AbiError, AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler,
@@ -496,7 +494,8 @@ mod tests {
         RemoteAge, SystemDuration, ThreadPriority, TimeoutDuration, TotalMotorCurrent,
         TripDistance, VehicleSpeed, WattHoursDischarged, WheelDiameter,
     };
-    use vesc_protocol::{Frame as ProtocolFrame, WireCommand, WireVersion};
+    use vesc_protocol::app_data::parse_app_data_header;
+    use vesc_protocol::buffer::{BeReader, BeWriter};
     use vescpkg_rs_units::{
         AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, Current, Distance, Energy,
         FluxLinkage, Frequency, Inductance, Latitude, Longitude, Power, Ratio, Resistance, Rpm,
@@ -510,11 +509,16 @@ mod tests {
 
     #[test]
     fn device_side_can_use_the_shared_protocol_crate() {
-        let frame = ProtocolFrame::new(WireVersion::CURRENT, WireCommand::Ping, &[7, 8]);
+        let mut wire = [0_u8; 6];
+        let mut writer = BeWriter::new(&mut wire);
+        writer.write_u8(101).expect("package id");
+        writer.write_u8(7).expect("command id");
+        writer.write_u32(0x1234_5678).expect("payload");
 
-        assert_eq!(frame.version(), WireVersion::CURRENT);
-        assert_eq!(frame.command(), WireCommand::Ping);
-        assert_eq!(frame.payload(), &[7, 8]);
+        let payload = parse_app_data_header(&wire, 101, 7).expect("app-data header");
+        let mut reader = BeReader::new(payload);
+        assert_eq!(reader.read_u32(), Ok(0x1234_5678));
+        assert!(reader.is_empty());
     }
 
     #[test]

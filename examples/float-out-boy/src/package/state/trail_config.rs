@@ -480,7 +480,7 @@ mod tests {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
-        use vesc_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
+        use float_out_boy_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
         use vescpkg_rs::prelude::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(second.interval_sample_count, 0);
         assert_eq!(
             second.latched_gate_mask,
-            vesc_protocol::trail_telemetry::TrailGateMask::EMPTY
+            float_out_boy_protocol::trail_telemetry::TrailGateMask::EMPTY
         );
     }
 
@@ -578,7 +578,7 @@ mod tests {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
-        use vesc_protocol::trail_telemetry::TrailTelemetryV1;
+        use float_out_boy_protocol::trail_telemetry::TrailTelemetryV1;
         use vescpkg_rs::prelude::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
@@ -655,8 +655,8 @@ mod tests {
         assert!(!disabled_log);
         assert!(shadow_log);
         assert!(shadow_tel.experiments_valid_mask.contains(
-            vesc_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
-                | vesc_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID
+            float_out_boy_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
+                | float_out_boy_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID
         ));
         assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
         assert_f32_eq!(
