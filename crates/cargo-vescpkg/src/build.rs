@@ -2496,9 +2496,6 @@ mod tests {
             "c_REMOTE:15",
             "c_REALTIME_DATA_INTERNAL:31",
             "c_REALTIME_DATA_INTERNAL_IDS:32",
-            "c_DATA_RECORD:41",
-            "c_DATA_RECORD_HEADER:42",
-            "c_DATA_RECORD_DATA:43",
         ] {
             assert!(FLOAT_OUT_BOY_QML.contains(declaration));
         }
@@ -2508,8 +2505,8 @@ mod tests {
             "\"adc_right\"",
             "\"booster.torque\"",
             "\"atr.transition_boost\"",
-            "\"control.freq\"",
-            "\"state.sat\"",
+            "\"balance_current\"",
+            "\"remote.input\"",
         ] {
             assert!(FLOAT_OUT_BOY_QML.contains(name));
         }
@@ -2521,26 +2518,35 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_qml_downloads_records_by_offset_not_timestamp() {
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "if(offset!==undefined){if(offset!==data.length){return;}}else if(lastTime===sampleTime){return;}"
-        ));
-        assert!(FLOAT_OUT_BOY_QML.contains("Math.round(decimationSlider.value)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("recMenu.recordDuration*decimationSlider.value"));
-        assert!(FLOAT_OUT_BOY_QML.contains("c_DATA_RECORD_DATA"));
-    }
+    fn float_out_boy_qml_removes_legacy_charts_and_keeps_trail_csv_uploader() {
+        for removed in [
+            "c_DATA_RECORD",
+            "c_DATA_RECORD_HEADER",
+            "c_DATA_RECORD_DATA",
+            "rtPlot",
+            "recordedPlot",
+            "OverlayPlot",
+            "PlotData",
+            "RecordedPlotData",
+            "plotSeriesMetaData",
+            "plotMaxWindowMinutes",
+            "toggleDataPlotButton",
+            "sendDataRecordControl",
+        ] {
+            assert!(!FLOAT_OUT_BOY_QML.contains(removed));
+        }
 
-    #[test]
-    fn float_out_boy_qml_has_grouped_nan_safe_clipped_plots() {
-        assert!(FLOAT_OUT_BOY_QML.contains("\"scalingGroup\":\"current\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("\"scalingGroup\":\"pitch\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("function getMinMaxKey(seriesMd,index)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("if(!Number.isNaN(y))"));
-        assert!(FLOAT_OUT_BOY_QML.contains("component TapSlider:Item"));
-        assert!(FLOAT_OUT_BOY_QML.contains("component CloseToolButton:FloatingToolButton"));
-        assert!(FLOAT_OUT_BOY_QML.contains("var yBoundsTop=-yMax-0.001"));
-        assert!(FLOAT_OUT_BOY_QML.contains("var yBoundsBottom=-yMin+0.001"));
-        assert!(FLOAT_OUT_BOY_QML.contains("var yInBounds=y>=yBoundsTop&&y<=yBoundsBottom"));
+        for kept in [
+            "Column{id:debugColumn",
+            "CloseToolButton",
+            "trailUploadUrl",
+            "trailCsvRecording",
+            "uploadTrailCsv",
+            "buildTrailCsv",
+            "c_TRAIL_TELEMETRY:47",
+        ] {
+            assert!(FLOAT_OUT_BOY_QML.contains(kept));
+        }
     }
 
     #[test]

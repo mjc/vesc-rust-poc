@@ -32,10 +32,10 @@ vesc_protocol::wire_enum! {
     /// Selectable Float Out Boy CCM RAM data-recorder profile.
     #[derive(Default)]
     pub enum DataRecorderProfile {
-        /// Default Float Out Boy 13-item `float16_auto` recorder format (backward compatible).
-        #[default]
+        /// Legacy 13-item `float16_auto` recorder format (no longer emitted by firmware).
         Compact = 0,
         /// Fixed-point 31-byte Trail Feel tuning profile with raw `u32` gate and limit bitmasks.
+        #[default]
         TrailTuning = 1,
         /// Fixed-point 54-byte raw contact observer input profile (`500 Hz` LE wrapping ring).
         TrailContactInput = 2,

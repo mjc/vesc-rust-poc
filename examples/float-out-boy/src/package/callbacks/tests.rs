@@ -728,8 +728,12 @@ fn data_recorder_callback_preserves_header_and_paged_data() {
     let outcome = context.app_data::<FloatOutBoyAppData>(&header);
     assert_eq!(outcome.state_phase_count(), 1);
     let reply = outcome.reply().expect("header reply must be staged");
-    assert_eq!(reply.len(), 172);
-    assert_eq!(&reply[..6], &[101, 42, 0, 0, 0, 24]);
+    assert_eq!(reply.len(), 12);
+    assert_eq!(
+        float_out_boy_protocol::trail_telemetry::TrailTuningHeaderV1::decode_response(reply)
+            .map(|h| (h.sample_count, h.schema_version, h.sample_size)),
+        Ok((24, 1, 31))
+    );
 
     for (offset, expected_len, first_timestamp, last_timestamp) in
         [(0_u32, 502_usize, 1_u32, 16_u32), (16, 254, 17, 24)]

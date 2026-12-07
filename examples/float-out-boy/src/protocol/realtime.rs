@@ -94,7 +94,6 @@ macro_rules! realtime_data_items {
         project($payloads:ident, $live:ident);
         always { $( $always:ident => $always_id:literal => $always_value:expr, )+ }
         runtime { $( $runtime:ident => $runtime_id:literal => $runtime_value:expr, )+ }
-        recorded { $( $recorded:ident, )+ }
     ) => {
         /// Float Out Boy realtime-data item ID.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,10 +109,6 @@ macro_rules! realtime_data_items {
         /// Realtime-data items appended while running, in source order.
         pub const FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS: [FloatOutBoyRealtimeDataItem; 11] =
             [$(FloatOutBoyRealtimeDataItem::$runtime,)+];
-
-        /// Realtime-data items captured by the data recorder, in source order.
-        pub const FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS: [FloatOutBoyRealtimeDataItem; 13] =
-            [$(FloatOutBoyRealtimeDataItem::$recorded,)+];
 
         impl FloatOutBoyRealtimeDataItem {
             /// Return the pinned cutoff realtime-data string ID.
@@ -231,21 +226,6 @@ realtime_data_items! {
         AtrSpeedBoost => "atr.speed_boost" => live.atr_speed_boost().as_units(),
         AtrTransitionBoost => "atr.transition_boost" => live.atr_transition_boost().factor(),
         BoosterTorque => "booster.torque" => payloads.booster_torque().as_newton_meters(),
-    }
-    recorded {
-        ControlDt,
-        ControlFrequency,
-        MotorErpm,
-        MotorDirectionalCurrent,
-        MotorDutyCycle,
-        MotorBatteryVoltage,
-        ImuPitch,
-        ImuBalancePitch,
-        Setpoint,
-        AtrSetpoint,
-        TorqueTiltSetpoint,
-        BalanceCurrent,
-        AtrTransitionBoost,
     }
 }
 

@@ -70,18 +70,39 @@ fn package_stop_clears_live_recorder_activity() {
 
 #[test]
 fn recorder_samples_and_streams_source_wire_packets() {
+    use core::num::NonZeroU8;
+    use float_out_boy_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
+
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
+    );
     let _ = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     state.sample_data_recorder(TimestampTicks::from_ticks(0x0102_0304));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
+    );
 
     let (_, header) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
     );
-    assert_eq!(&header[0][..7], &[101, 42, 0, 0, 0, 1, 13]);
+    assert_eq!(
+        TrailTuningHeaderV1::decode_response(&header[0]),
+        Ok(TrailTuningHeaderV1 {
+            sample_count: 1,
+            schema_version: 1,
+            sample_size: 31,
+            sample_rate_hz: 620,
+            decimation: NonZeroU8::MIN,
+        })
+    );
 
     let (_, data) = handle(
         &mut state,
@@ -90,11 +111,10 @@ fn recorder_samples_and_streams_source_wire_packets() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    assert_eq!(
-        &data[0][..11],
-        &[101, 43, 0, 0, 0, 0, 1, 2, 3, 4, 0b0000_1101]
-    );
+    assert_eq!(&data[0][..10], &[101, 43, 0, 0, 0, 0, 1, 2, 3, 4]);
     assert_eq!(data[0].len(), 37);
+    let sample = TrailTuningSampleV1::decode(&data[0][6..37]).expect("valid sample");
+    assert_eq!(sample.timestamp_ticks, 0x0102_0304);
 }
 
 #[test]
@@ -210,6 +230,10 @@ fn recorder_makes_duplicate_and_regressing_timestamps_strictly_increasing() {
     for timestamp in [0, 0, 1, 1] {
         state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
     }
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
+    );
 
     let (_, data) = handle(
         &mut state,
@@ -388,6 +412,10 @@ fn empty_and_out_of_range_data_requests_match_refloat_response_policy() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     state.sample_data_recorder(TimestampTicks::from_ticks(1));
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
+    );
     let (_, out_of_range) = handle(
         &mut state,
         &request(
@@ -443,6 +471,10 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
     for timestamp in 1..=24 {
         state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
     }
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
+    );
 
     let (_, first_page) = handle(
         &mut state,
@@ -481,8 +513,9 @@ fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
 }
 
 #[test]
-fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
+fn trail_tuning_profile_is_default_and_rejects_legacy_compact_selection() {
     use core::num::NonZeroU8;
+    use float_out_boy_protocol::trail_contact::TrailContactHeaderV1;
     use float_out_boy_protocol::trail_telemetry::{
         DataRecorderProfile, TrailTuningHeaderV1, decode_data_recorder_profile_ack,
     };
@@ -494,10 +527,10 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5]),
     );
-    assert_eq!(query_default, [vec![101, 41, 1, 5, 0]]);
+    assert_eq!(query_default, [vec![101, 41, 1, 5, 1]]);
     assert_eq!(
         decode_data_recorder_profile_ack(&query_default[0]),
-        Ok(DataRecorderProfile::Compact)
+        Ok(DataRecorderProfile::TrailTuning)
     );
 
     let _ = handle(
@@ -513,7 +546,39 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
     );
-    assert_eq!(&pre_switch_hdr[0][2..6], &[0, 0, 0, 1]);
+    assert_eq!(
+        TrailTuningHeaderV1::decode_response(&pre_switch_hdr[0]).map(|h| h.sample_count),
+        Ok(1)
+    );
+
+    // Selecting legacy Compact (0) is ignored and preserves the active capture.
+    let (_, reject_compact) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
+    );
+    assert_eq!(reject_compact, [vec![101, 41, 1, 5, 1]]);
+    let (_, preserved_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(
+        TrailTuningHeaderV1::decode_response(&preserved_hdr[0]).map(|h| h.sample_count),
+        Ok(1)
+    );
+
+    let (_, switch_contact) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    assert_eq!(switch_contact, [vec![101, 41, 1, 5, 2]]);
+    let (_, contact_hdr) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    assert_eq!(
+        TrailContactHeaderV1::decode_response(&contact_hdr[0]).map(|h| h.sample_count),
+        Ok(0)
+    );
 
     let (_, switch_trail) = handle(
         &mut state,
@@ -541,17 +606,6 @@ fn trail_tuning_profile_selection_clears_buffer_and_restores_compact() {
             decimation: NonZeroU8::MIN,
         })
     );
-
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
-    );
-    let (_, compact_hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    assert_eq!(compact_hdr[0].len(), 172);
-    assert_eq!(compact_hdr[0][6], 13);
 }
 
 #[test]
@@ -1178,7 +1232,7 @@ fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
     );
     assert_eq!(
         decode_data_recorder_profile_ack(&ack[0]),
-        Ok(DataRecorderProfile::Compact)
+        Ok(DataRecorderProfile::TrailTuning)
     );
     assert!(
         small

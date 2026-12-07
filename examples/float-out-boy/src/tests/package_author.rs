@@ -5,12 +5,11 @@ use crate::leds::{
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
-    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
-    FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
-    FloatOutBoyAppDataCommand, FloatOutBoyBeepReason, FloatOutBoyChargingState,
-    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFootpadSample,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeDataHeader,
-    FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
+    FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads,
+    FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand, FloatOutBoyBeepReason,
+    FloatOutBoyChargingState, FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags,
+    FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
     FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoints,
     FloatOutBoyRealtimeTail, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
@@ -306,24 +305,6 @@ fn package_author_reads_realtime_data_item_ids_as_typed_contract() {
             "atr.speed_boost",
             "atr.transition_boost",
             "booster.torque",
-        ]
-    );
-    assert_eq!(
-        FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.map(FloatOutBoyRealtimeDataItem::id),
-        [
-            "control.dt",
-            "control.freq",
-            "erpm",
-            "dir_current",
-            "duty_cycle",
-            "batt_voltage",
-            "pitch",
-            "balance_pitch",
-            "setpoint",
-            "atr.setpoint",
-            "torque_tilt.setpoint",
-            "balance_current",
-            "atr.transition_boost",
         ]
     );
 }
