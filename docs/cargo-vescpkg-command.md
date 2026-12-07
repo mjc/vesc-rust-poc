@@ -76,14 +76,15 @@ Build options:
 - `--manifest-path <path>` selects another Cargo manifest;
 - `--target <triple>` defaults to `thumbv7em-none-eabihf`;
 - `--profile <name>` defaults to `release`;
-- `--features <list>` forwards Cargo's feature list unchanged.
+- `--features <list>` forwards Cargo's feature list unchanged;
+- `--compression <zopfli|fast>` selects Zopfli (`zopfli`, default) or fast level-9 `flate2` (`fast`) zlib compression for `.vescpkg` archives.
 
 The build consumes Cargo metadata and compiler-artifact JSON, links a single
 binary or static-library payload, rejects unsupported absolute data
 relocations, flattens the ARM ELF, stages the complete `package/` asset tree,
 and validates the assembled archive. It writes only Cargo target output.
 
-To inspect native ELF and `.vescpkg` sizes for a built Cargo package (pass `--build` to build first, `--compare <path>` to diff against a captured upstream `.vescpkg`, or `--json` for machine-readable output):
+To inspect native ELF and `.vescpkg` sizes for a built Cargo package (pass `--build` to build first, `--compare <path>` to diff against a captured upstream `.vescpkg`, `--compression <zopfli|fast>` for `--build` and QML `qCompress` measurement, or `--json` for machine-readable output):
 
 ```console
 cargo run -p cargo-vescpkg -- size-report -p vesc-example-float-out-boy --build
@@ -100,7 +101,8 @@ Pass `--reduce-lisp` to strip `;` comments and redundant whitespace from the
 primary `pkgLisp` source and from UTF-8 imports declared with a `.lisp` or
 `.lbm` extension before packing into the archive (non-UTF-8 payloads and
 other declared extensions such as `.bin` are left unchanged, and string or
-character literals are preserved).
+character literals are preserved). Pass `--compression fast` for rapid `flate2`
+iteration instead of the default `zopfli` compression.
 
 Declare `pkgName` and, unless you pass `--output <path>` (`-o`), `pkgOutput`.
 The optional `pkgDescriptionMd`, `pkgLisp`, and `pkgQml` properties default to
@@ -224,7 +226,10 @@ Pass `--skip-qml` to `package-install`, `deploy`, or `control-loop-deploy` to
 keep the QML App UI already stored on the controller instead of erasing and
 re-uploading it (or erasing it during a Lisp-only package install). The installer
 checks controller firmware metadata for QML App UI presence—not content
-parity—before touching Lisp flash.
+parity—before touching Lisp flash. Pass `--compression <zopfli|fast>` to
+`package-install`, `deploy`, or `control-loop-deploy` to select Zopfli
+(`zopfli`, default) or fast level-9 `flate2` (`fast`) compression for the
+uploaded QML `qCompress` payload (and the built `.vescpkg` on deploy).
 
 Build and install in one command:
 

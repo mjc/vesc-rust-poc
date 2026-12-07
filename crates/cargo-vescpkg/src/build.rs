@@ -6,7 +6,8 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 use crate::package_format::{
-    VescPackageInput, build_vesc_package, descriptor_bool_property, descriptor_string_property,
+    PackageCompression, VescPackageBuildOptions, VescPackageInput, build_vesc_package_with_options,
+    descriptor_bool_property, descriptor_string_property,
 };
 
 const DEFAULT_LOADER: &str = concat!(
@@ -44,6 +45,7 @@ pub(crate) struct BuildOptions {
     pub(crate) target: String,
     pub(crate) profile: String,
     pub(crate) features: Option<String>,
+    pub(crate) compression: PackageCompression,
 }
 
 #[derive(Debug)]
@@ -139,7 +141,7 @@ fn build_package_artifacts(
     if let Some(generated) = generated.as_ref() {
         stage_generated_assets(generated, &output_dir)?;
     }
-    let bytes = build_package_bytes(&package, &artifact_name, &output_dir)?;
+    let bytes = build_package_bytes(&package, &artifact_name, &output_dir, options.compression)?;
     let output = output_dir.join(format!("{artifact_name}.vescpkg"));
     fs::write(&output, bytes)?;
     write_build_stamp(&output_dir, &package.name, options, &artifacts.elf)?;
@@ -157,6 +159,7 @@ fn build_package_bytes(
     package: &PackageMetadata,
     artifact_name: &str,
     output_dir: &Path,
+    compression: PackageCompression,
 ) -> Result<Vec<u8>, BuildError> {
     let read = |name: &str| {
         let path = output_dir.join(name);
@@ -181,15 +184,21 @@ fn build_package_bytes(
         ),
     };
     validate_descriptor_fullscreen(&descriptor, package.qml_fullscreen)?;
-    build_vesc_package(&VescPackageInput {
-        name: &package.display_name,
-        description_md: &description_md,
-        lisp_source: &loader,
-        lisp_editor_path: output_dir,
-        qml_file: &qml,
-        pkg_desc_qml: &descriptor,
-        qml_is_fullscreen: package.qml_fullscreen,
-    })
+    build_vesc_package_with_options(
+        &VescPackageInput {
+            name: &package.display_name,
+            description_md: &description_md,
+            lisp_source: &loader,
+            lisp_editor_path: output_dir,
+            qml_file: &qml,
+            pkg_desc_qml: &descriptor,
+            qml_is_fullscreen: package.qml_fullscreen,
+        },
+        VescPackageBuildOptions {
+            reduce_lisp: false,
+            compression,
+        },
+    )
     .map_err(BuildError::from)
 }
 
@@ -445,6 +454,7 @@ pub(crate) fn audit_built_package_elf(
         target: target.to_owned(),
         profile: profile.to_owned(),
         features: None,
+        compression: PackageCompression::Fast,
     };
     let metadata = cargo_metadata(root, &options)?;
     let package = select_package(&metadata, package_name)?;
@@ -977,13 +987,13 @@ fn package_slug(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_DATA_CALLBACK_STACK_BUDGET, BuildOptions, PackageMetadata, PayloadKind,
-        VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES, VESC_PACKET_THREAD_STACK_BYTES, VESC_TARGET,
-        build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
-        package_slug, select_package, stage_generated_assets, staged_artifacts_match_stamp,
-        validate_app_data_callback_stack_report, validate_descriptor_fullscreen,
-        validate_imu_callback_stack_report, validate_loader_init_stack_report, validate_target,
-        write_build_stamp,
+        APP_DATA_CALLBACK_STACK_BUDGET, BuildOptions, PackageCompression, PackageMetadata,
+        PayloadKind, VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES, VESC_PACKET_THREAD_STACK_BYTES,
+        VESC_TARGET, build_package_bytes, cargo_build_command, cargo_message_artifacts,
+        command_failure_message, package_slug, select_package, stage_generated_assets,
+        staged_artifacts_match_stamp, validate_app_data_callback_stack_report,
+        validate_descriptor_fullscreen, validate_imu_callback_stack_report,
+        validate_loader_init_stack_report, validate_target, write_build_stamp,
     };
     use crate::package::Package;
     use crate::package_wire::parse_vescpkg;
@@ -1521,8 +1531,13 @@ mod tests {
             audit_builtins: false,
         };
 
-        let bytes = build_package_bytes(&package, "Fullscreen-fixture-0.1.0", temp.path())
-            .expect("build package");
+        let bytes = build_package_bytes(
+            &package,
+            "Fullscreen-fixture-0.1.0",
+            temp.path(),
+            PackageCompression::Fast,
+        )
+        .expect("build package");
         let decoded = Package::from_bytes(&bytes).expect("decode package");
 
         assert!(decoded.qml_app_ui.expect("QML app UI").mode.is_fullscreen());
@@ -1569,8 +1584,13 @@ mod tests {
             audit_builtins: false,
         };
 
-        let bytes = build_package_bytes(&package, "Float-Out-Boy-0.1.0", temp.path())
-            .expect("build package");
+        let bytes = build_package_bytes(
+            &package,
+            "Float-Out-Boy-0.1.0",
+            temp.path(),
+            PackageCompression::Fast,
+        )
+        .expect("build package");
         let descriptor = parse_vescpkg(&bytes)
             .expect("decode package")
             .into_iter()
@@ -1620,8 +1640,13 @@ mod tests {
             audit_builtins: false,
         };
 
-        let error = build_package_bytes(&package, "Fixture-0.1.0", temp.path())
-            .expect_err("stale descriptor path");
+        let error = build_package_bytes(
+            &package,
+            "Fixture-0.1.0",
+            temp.path(),
+            PackageCompression::Fast,
+        )
+        .expect_err("stale descriptor path");
 
         assert!(
             error
@@ -1777,6 +1802,7 @@ mod tests {
             target: VESC_TARGET.to_owned(),
             profile: "release".to_owned(),
             features: None,
+            compression: PackageCompression::Fast,
         };
 
         let command =
@@ -1818,6 +1844,7 @@ mod tests {
             target: VESC_TARGET.to_owned(),
             profile: "release".to_owned(),
             features: None,
+            compression: PackageCompression::Fast,
         };
 
         let command =
@@ -1979,6 +2006,7 @@ mod tests {
             target: "thumbv7em-none-eabihf".to_owned(),
             profile: "release".to_owned(),
             features: Some("beta, alpha".to_owned()),
+            compression: PackageCompression::Fast,
         };
         assert!(!staged_artifacts_match_stamp(
             &output_dir,

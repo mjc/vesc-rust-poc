@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::elf_audit::{ElfLoadedSymbol, ElfSectionSize, ElfSizeInspection, inspect_elf_sizes};
 use crate::package::Package;
+use crate::package_format::PackageCompression;
 use crate::package_install::qml_compress;
 
 /// VESC STM32 Lisp flash limit matching `package_format::VESC_LISP_DATA_LIMIT`.
@@ -301,6 +302,8 @@ pub struct SizeReportRequest {
     pub compare_vescpkg_path: Option<PathBuf>,
     /// Maximum number of top symbols to include.
     pub top_symbols_limit: usize,
+    /// Compression strategy used when measuring `qCompress` QML upload sizes.
+    pub compression: PackageCompression,
 }
 
 #[derive(Debug, Default)]
@@ -624,16 +627,32 @@ fn select_native_import_bytes(imports: &[LispImportSize]) -> Option<usize> {
 /// # Errors
 ///
 /// Returns an error if the archive cannot be parsed as a valid `.vescpkg` or if QML compression fails.
+#[cfg(test)]
 pub fn inspect_vescpkg_bytes(
     bytes: &[u8],
     path: Option<PathBuf>,
+) -> Result<PackageSizeSummary, String> {
+    inspect_vescpkg_bytes_with_compression(bytes, path, PackageCompression::default())
+}
+
+/// Decode a `.vescpkg` archive from raw bytes into a [`PackageSizeSummary`] using
+/// the requested QML compression strategy.
+///
+/// # Errors
+///
+/// Returns an error if the archive cannot be parsed as a valid `.vescpkg` or if QML compression fails.
+pub fn inspect_vescpkg_bytes_with_compression(
+    bytes: &[u8],
+    path: Option<PathBuf>,
+    compression: PackageCompression,
 ) -> Result<PackageSizeSummary, String> {
     let package = Package::from_bytes(bytes).map_err(|error| error.to_string())?;
     let (lisp_source_bytes, imports) = parse_lisp_data_imports(&package.lisp_data);
     let native_import_bytes = select_native_import_bytes(&imports);
     let (qml_bytes, qml_compressed_bytes) = match package.qml_app_ui.as_ref() {
         Some(app_ui) => {
-            let compressed = qml_compress(&app_ui.source).map_err(|error| error.to_string())?;
+            let compressed =
+                qml_compress(&app_ui.source, compression).map_err(|error| error.to_string())?;
             (app_ui.source.len(), compressed.len())
         }
         None => (0, 0),
@@ -658,15 +677,19 @@ pub fn inspect_vescpkg_bytes(
     })
 }
 
-/// Read and decode a `.vescpkg` file from disk into a [`PackageSizeSummary`].
+/// Read and decode a `.vescpkg` file from disk into a [`PackageSizeSummary`] using
+/// the requested QML compression strategy.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read or decoded.
-pub fn inspect_vescpkg_path(path: &Path) -> Result<PackageSizeSummary, String> {
+pub fn inspect_vescpkg_path(
+    path: &Path,
+    compression: PackageCompression,
+) -> Result<PackageSizeSummary, String> {
     let bytes =
         fs::read(path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
-    inspect_vescpkg_bytes(&bytes, Some(path.to_path_buf()))
+    inspect_vescpkg_bytes_with_compression(&bytes, Some(path.to_path_buf()), compression)
 }
 
 fn is_double_soft_float_leaf(token: &str, allow_bare: bool) -> bool {
@@ -1390,14 +1413,14 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
         VescpkgInput::None => None,
         VescpkgInput::Optional(path) => {
             if path.is_file() {
-                Some(inspect_vescpkg_path(path)?)
+                Some(inspect_vescpkg_path(path, request.compression)?)
             } else {
                 None
             }
         }
         VescpkgInput::Required(path) => {
             if path.is_file() {
-                Some(inspect_vescpkg_path(path)?)
+                Some(inspect_vescpkg_path(path, request.compression)?)
             } else {
                 return Err(format!("package archive `{}` not found", path.display()));
             }
@@ -1411,7 +1434,7 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
                         .to_owned(),
                 );
             }
-            Some(inspect_vescpkg_path(path)?)
+            Some(inspect_vescpkg_path(path, request.compression)?)
         }
         None => None,
     };
@@ -2073,6 +2096,7 @@ mod tests {
             vescpkg: VescpkgInput::None,
             compare_vescpkg_path: Some(upstream_path.clone()),
             top_symbols_limit: 10,
+            compression: PackageCompression::Fast,
         })
         .expect_err("compare without current package must fail");
         assert!(compare_err.contains("--compare"), "{compare_err}");
@@ -2085,6 +2109,7 @@ mod tests {
             vescpkg: VescpkgInput::Required(dir.path().join("missing.vescpkg")),
             compare_vescpkg_path: None,
             top_symbols_limit: 10,
+            compression: PackageCompression::Fast,
         })
         .expect_err("explicit missing vescpkg must fail");
         assert!(
@@ -2100,6 +2125,7 @@ mod tests {
             vescpkg: VescpkgInput::Optional(dir.path().join("missing.vescpkg")),
             compare_vescpkg_path: None,
             top_symbols_limit: 10,
+            compression: PackageCompression::Fast,
         })
         .expect("optional missing vescpkg should succeed with valid ELF");
         assert!(optional_ok.package.is_none());

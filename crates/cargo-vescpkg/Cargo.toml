@@ -28,6 +28,7 @@ vesc-protocol = { path = "../vesc-protocol", features = ["fmt", "ble-loopback", 
 vescpkg-build-support = { path = "../vescpkg-build-support" }
 vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["fmt"] }
 uuid = "1"
+zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
