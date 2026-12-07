@@ -182,6 +182,7 @@ impl RuntimeLifecycle {
         }
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn leave(&self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
     }
@@ -287,6 +288,7 @@ struct HeaderStateLockGuard<'a> {
 
 #[cfg(target_arch = "arm")]
 impl Drop for HeaderStateLockGuard<'_> {
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: `HeaderStateLockGuard` is only constructed while holding a live
         // `FirmwareLifecycleEntry` on `self.header`, so `payload` remains live
@@ -295,6 +297,26 @@ impl Drop for HeaderStateLockGuard<'_> {
             // SAFETY: this guard locked `meta.state_lock` and releases it in LIFO order.
             unsafe { meta.state_lock.unlock_raw() };
         }
+    }
+}
+
+#[cfg(target_arch = "arm")]
+struct HeaderEntryStateLockGuard<'a> {
+    header: &'a FirmwareRuntimeHeader,
+}
+
+#[cfg(target_arch = "arm")]
+impl Drop for HeaderEntryStateLockGuard<'_> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: `HeaderEntryStateLockGuard` holds both a live lifecycle entry
+        // on `self.header` and `meta.state_lock`, so `payload` remains live
+        // until `leave()` runs below.
+        if let Some(meta) = unsafe { self.header.payload_meta() } {
+            // SAFETY: this guard locked `meta.state_lock` and releases it before leaving.
+            unsafe { meta.state_lock.unlock_raw() };
+        }
+        self.header.lifecycle.leave();
     }
 }
 
@@ -1141,25 +1163,6 @@ impl FirmwareRuntimeHeader {
         Some(unsafe { ptr.cast::<FirmwareRuntimePayload<T>>().as_ref() })
     }
 
-    /// Borrow the typed payload directly when the caller already verified
-    /// `self.state_type == TypeId::of::<T>()` and a non-null `payload` while
-    /// holding a live `FirmwareLifecycleEntry`.
-    ///
-    /// # Safety
-    ///
-    /// `T` must match `self.state_type`, `self.payload` must be non-null, and
-    /// the caller must keep `active >= 1` for the returned borrow's lifetime.
-    #[cfg(target_arch = "arm")]
-    unsafe fn payload_ref_live<T: 'static>(&self) -> &FirmwareRuntimePayload<T> {
-        let ptr = self
-            .payload
-            .load(Ordering::Acquire)
-            .cast::<FirmwareRuntimePayload<T>>();
-        // SAFETY: caller guarantees `self.payload` is non-null, aligned, and
-        // points to a live `FirmwareRuntimePayload<T>` for this borrow.
-        unsafe { &*ptr }
-    }
-
     /// Borrow the offset-0 [`RuntimePayloadMeta`] while holding a live entry.
     ///
     /// # Safety
@@ -1172,6 +1175,54 @@ impl FirmwareRuntimeHeader {
         // SAFETY: `FirmwareRuntimePayload<T>` is `#[repr(C)]` with `meta` at
         // offset 0 and alignment >= `align_of::<RuntimePayloadMeta>()`.
         Some(unsafe { ptr.cast::<RuntimePayloadMeta>().as_ref() })
+    }
+
+    #[cfg(target_arch = "arm")]
+    #[inline(never)]
+    unsafe fn acquire_session_state_lock(
+        &self,
+    ) -> (HeaderStateLockGuard<'_>, *mut core::ffi::c_void) {
+        let payload = self.payload.load(Ordering::Acquire);
+        // SAFETY: caller guarantees `self.payload` is non-null, aligned, and kept
+        // live by either a `FirmwareLifecycleEntry` or the startup hold, and `meta`
+        // is at offset 0 of `FirmwareRuntimePayload<T>`.
+        unsafe { &*payload.cast::<RuntimePayloadMeta>() }
+            .state_lock
+            .lock_raw();
+        (HeaderStateLockGuard { header: self }, payload)
+    }
+
+    #[cfg(target_arch = "arm")]
+    #[inline(never)]
+    fn acquire_state_lock(
+        &'static self,
+    ) -> Option<(
+        HeaderEntryStateLockGuard<'static>,
+        NonNull<core::ffi::c_void>,
+    )> {
+        if !self.lifecycle.try_enter_raw() {
+            return None;
+        }
+        let guard = FirmwareLifecycleEntry { header: self };
+        let payload = NonNull::new(self.payload.load(Ordering::Acquire))?;
+        // SAFETY: `guard` keeps `payload` live for this call, and `meta` is at offset 0.
+        unsafe { payload.cast::<RuntimePayloadMeta>().as_ref() }
+            .state_lock
+            .lock_raw();
+        if self.lifecycle.is_admitting() {
+            let _ = core::mem::ManuallyDrop::new(guard);
+            Some((HeaderEntryStateLockGuard { header: self }, payload))
+        } else {
+            // SAFETY: we just locked `state_lock` above while holding `guard`.
+            unsafe {
+                payload
+                    .cast::<RuntimePayloadMeta>()
+                    .as_ref()
+                    .state_lock
+                    .unlock_raw();
+            }
+            None
+        }
     }
 
     #[cfg(any(test, target_arch = "arm"))]
@@ -1446,11 +1497,9 @@ impl<T: Send + 'static> PackageStateSession<'_, T> {
         {
             // SAFETY: `begin_callback` verified `self.entry.header`'s type and
             // non-null payload, and `self.entry` keeps `payload` live for this session.
-            let payload = unsafe { self.entry.header.payload_ref_live::<T>() };
-            payload.meta.state_lock.lock_raw();
-            let _borrow = HeaderStateLockGuard {
-                header: self.entry.header,
-            };
+            let (_borrow, payload) = unsafe { self.entry.header.acquire_session_state_lock() };
+            // SAFETY: `self.entry` keeps `payload` live for `T`.
+            let payload = unsafe { &*payload.cast::<FirmwareRuntimePayload<T>>() };
             // SAFETY: `self.entry` keeps `payload` live and `_borrow` serializes access.
             operation(unsafe { &*payload.state.get() })
         }
@@ -1475,11 +1524,9 @@ impl<T: Send + 'static> PackageStateSession<'_, T> {
         {
             // SAFETY: `begin_callback` verified `self.entry.header`'s type and
             // non-null payload, and `self.entry` keeps `payload` live for this session.
-            let payload = unsafe { self.entry.header.payload_ref_live::<T>() };
-            payload.meta.state_lock.lock_raw();
-            let _borrow = HeaderStateLockGuard {
-                header: self.entry.header,
-            };
+            let (_borrow, payload) = unsafe { self.entry.header.acquire_session_state_lock() };
+            // SAFETY: `self.entry` keeps `payload` live for `T`.
+            let payload = unsafe { &*payload.cast::<FirmwareRuntimePayload<T>>() };
             // SAFETY: `self.entry` keeps `payload` live and `_borrow` serializes mutable access.
             operation(unsafe { &mut *payload.state.get() })
         }
@@ -1848,19 +1895,30 @@ impl<T: Send + 'static> PackageStateStore<T> {
     }
 
     #[cfg(target_arch = "arm")]
+    #[inline(never)]
+    fn acquire_expected_payload(
+        expected: ExpectedState<T>,
+    ) -> Option<(
+        HeaderEntryStateLockGuard<'static>,
+        &'static FirmwareRuntimePayload<T>,
+    )> {
+        let header = Self::running_firmware_header(expected)?;
+        let (guard, payload) = header.acquire_state_lock()?;
+        // SAFETY: `header.state_type == TypeId::of::<T>()` was verified by
+        // `running_firmware_header`, and `guard` keeps `payload` live.
+        Some((guard, unsafe {
+            payload.cast::<FirmwareRuntimePayload<T>>().as_ref()
+        }))
+    }
+
+    #[cfg(target_arch = "arm")]
     pub(crate) fn with_expected<R>(
         expected: ExpectedState<T>,
         f: impl for<'state> FnOnce(&'state T) -> R,
     ) -> Option<R> {
-        let header = Self::running_firmware_header(expected)?;
-        let _entry = header.lifecycle.enter()?;
-        // SAFETY: `_entry` keeps `payload` live for this call.
-        let payload = unsafe { header.payload_ref::<T>() }?;
-        let _borrow = payload.meta.lock();
-        header.lifecycle.is_admitting().then(|| {
-            // SAFETY: `_entry` and `_borrow` keep `payload.state` live and serialized.
-            f(unsafe { &*payload.state.get() })
-        })
+        let (_guard, payload) = Self::acquire_expected_payload(expected)?;
+        // SAFETY: `_guard` keeps `payload.state` live and serialized.
+        Some(f(unsafe { &*payload.state.get() }))
     }
 
     #[cfg(not(target_arch = "arm"))]
@@ -1896,9 +1954,10 @@ impl<T: Send + 'static> PackageStateStore<T> {
         // `allocate_and_install_firmware_runtime::<T>` whose startup hold keeps
         // its payload allocated and initialized for the duration of startup.
         let header = unsafe { handle.cast::<FirmwareRuntimeHeader>().as_ref() };
-        // SAFETY: the startup hold prevents stop from taking `payload`.
-        let payload = unsafe { header.payload_ref_live::<T>() };
-        let _borrow = payload.meta.lock();
+        // SAFETY: the startup hold guarantees `payload` is non-null and live.
+        let (_borrow, payload) = unsafe { header.acquire_session_state_lock() };
+        // SAFETY: startup hold keeps `payload` live for `T`.
+        let payload = unsafe { &*payload.cast::<FirmwareRuntimePayload<T>>() };
         // SAFETY: startup hold and `_borrow` keep `payload.state` live and serialized.
         f(unsafe { &*payload.state.get() })
     }
@@ -1912,9 +1971,10 @@ impl<T: Send + 'static> PackageStateStore<T> {
         // `allocate_and_install_firmware_runtime::<T>` whose startup hold keeps
         // its payload allocated and initialized for the duration of startup.
         let header = unsafe { handle.cast::<FirmwareRuntimeHeader>().as_ref() };
-        // SAFETY: the startup hold prevents stop from taking `payload`.
-        let payload = unsafe { header.payload_ref_live::<T>() };
-        let _borrow = payload.meta.lock();
+        // SAFETY: the startup hold guarantees `payload` is non-null and live.
+        let (_borrow, payload) = unsafe { header.acquire_session_state_lock() };
+        // SAFETY: startup hold keeps `payload` live for `T`.
+        let payload = unsafe { &*payload.cast::<FirmwareRuntimePayload<T>>() };
         // SAFETY: startup hold and `_borrow` keep `payload.state` live and exclusive.
         f(unsafe { &mut *payload.state.get() })
     }
@@ -1937,15 +1997,9 @@ impl<T: Send + 'static> PackageStateStore<T> {
         expected: ExpectedState<T>,
         f: impl for<'state> FnOnce(&'state mut T) -> R,
     ) -> Option<R> {
-        let header = Self::running_firmware_header(expected)?;
-        let _entry = header.lifecycle.enter()?;
-        // SAFETY: `_entry` keeps `payload` live for this call.
-        let payload = unsafe { header.payload_ref::<T>() }?;
-        let _borrow = payload.meta.lock();
-        header.lifecycle.is_admitting().then(|| {
-            // SAFETY: `_entry` and `_borrow` keep `payload.state` live and exclusive.
-            f(unsafe { &mut *payload.state.get() })
-        })
+        let (_guard, payload) = Self::acquire_expected_payload(expected)?;
+        // SAFETY: `_guard` keeps `payload.state` live and exclusive.
+        Some(f(unsafe { &mut *payload.state.get() }))
     }
 
     #[cfg(any(test, target_arch = "arm"))]

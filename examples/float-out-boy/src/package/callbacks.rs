@@ -131,12 +131,13 @@ fn handle_config_save_packet(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    restored_at: Option<vescpkg_rs::TimestampTicks>,
     handtest_only: bool,
 ) {
     let loaded = context.with_effects(super::state::load_persisted_config);
+    let firmware = context.firmware();
     let committed = context.with_state_mut(|state| {
-        let restored_at = now();
+        let restored_at = restored_at.unwrap_or_else(|| firmware.clock().now());
         let committed = if handtest_only {
             state.commit_handtest_restore(&loaded, restored_at)
         } else {
@@ -157,7 +158,7 @@ fn handle_config_restore_packet(
     if !context.with_state_mut(super::state::FloatOutBoyPackageState::begin_config_eeprom_read) {
         return true;
     }
-    restore_persisted_config_in_context(context, now, false);
+    restore_persisted_config_in_context(context, Some(now()), false);
     true
 }
 
@@ -206,8 +207,7 @@ fn handle_handtest_packet(
         return false;
     };
     if restore {
-        let firmware = context.firmware();
-        restore_persisted_config_in_context(context, &mut || firmware.clock().now(), true);
+        restore_persisted_config_in_context(context, None, true);
     }
     true
 }
@@ -222,8 +222,7 @@ fn handle_flywheel_packet(
         return false;
     };
     if restore {
-        let firmware = context.firmware();
-        restore_persisted_config_in_context(context, &mut || firmware.clock().now(), false);
+        restore_persisted_config_in_context(context, None, false);
     }
     true
 }
