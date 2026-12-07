@@ -58,6 +58,15 @@ scalar_int_unit!(
 
 const RADIANS_PER_DEGREE: f32 = core::f32::consts::PI / 180.0;
 const DEGREES_PER_RADIAN: f32 = 180.0 / core::f32::consts::PI;
+const RADIANS_PER_SECOND_PER_RPM: f32 = core::f32::consts::TAU / 60.0;
+
+impl Rpm {
+    /// Return this rotational speed in radians per second.
+    #[must_use]
+    pub const fn as_radians_per_second(self) -> f32 {
+        self.as_revolutions_per_minute() * RADIANS_PER_SECOND_PER_RPM
+    }
+}
 
 impl Angle {
     /// Create an angle value from radians.

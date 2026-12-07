@@ -204,6 +204,12 @@ macro_rules! rpm_type {
                 self.0.as_revolutions_per_minute()
             }
 
+            /// Return the speed in radians per second.
+            #[must_use]
+            pub const fn as_radians_per_second(self) -> f32 {
+                self.0.as_radians_per_second()
+            }
+
             /// Wrap generic RPM with VESC-domain meaning.
             #[must_use]
             pub const fn new(rpm: Rpm) -> Self {
@@ -312,3 +318,20 @@ rpm_type!(MechanicalSpeed, "Mechanical motor speed.");
 rpm_type!(ElectricalSpeed, "Electrical motor speed.");
 angle_type!(PidPosition, "PID motor position command in degrees.");
 angle_type!(OpenLoopPhase, "FOC open-loop phase command in degrees.");
+
+#[cfg(test)]
+mod tests {
+    use super::{ElectricalSpeed, MechanicalSpeed};
+
+    #[test]
+    fn speed_wrappers_forward_radians_per_second() {
+        assert_f32_eq!(
+            ElectricalSpeed::from_revolutions_per_minute(60.0).as_radians_per_second(),
+            core::f32::consts::TAU
+        );
+        assert_f32_eq!(
+            MechanicalSpeed::from_revolutions_per_minute(-30.0).as_radians_per_second(),
+            -core::f32::consts::PI
+        );
+    }
+}
