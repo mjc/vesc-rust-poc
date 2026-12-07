@@ -6,6 +6,15 @@ use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_THETA_CLAMPED, TrailLimitMask,
 };
 
+/// Minimum travel-direction measured acceleration (`m/s^2`) that triggers active-launch
+/// overshoot suppression when `a_free` has already crossed zero at brake onset.
+///
+/// During a rapid acceleration-to-braking transition, `a_free_board_m_s2` flips sign ahead of the
+/// filtered `a_meas_board_m_s2`, leaving `d * a_meas > 0` for ~80 ms while `d * a_load < 0`.
+/// Requiring `d * a_meas > 0.15 m/s^2` eliminates that brief nose-down twitch while preserving
+/// steady downhill cruise (`a_meas ≈ 0 ± 0.10 m/s^2`) and downhill braking (`a_meas < 0`).
+const LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2: f32 = 0.15;
+
 /// Per-tick inputs for [`TrailLoadSetpointState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SetpointInput {
@@ -106,11 +115,25 @@ impl TrailLoadSetpointState {
             }
             0.0
         } else {
-            let abs_load = input.observer.a_load_m_s2.abs();
+            let d = input.observer.held_dir;
+            // Suppress active-launch acceleration overshoot (inverted-pendulum leg extension where
+            // the board accelerates faster than `a_free` in the travel direction) and the brief
+            // brake-onset phase-lag window where `a_free` has crossed zero ahead of `a_meas`, while
+            // preserving hard braking, downhill cruise/braking, and uphill/mat load (`d * a_load >= 0.0`).
+            let suppressing_launch_overshoot = d * input.observer.a_load_m_s2 < 0.0
+                && (d * input.observer.a_free_board_m_s2 > 0.0
+                    || d * input.observer.a_meas_board_m_s2
+                        > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_M_S2);
+            let a_load = if suppressing_launch_overshoot {
+                0.0
+            } else {
+                input.observer.a_load_m_s2
+            };
+            let abs_load = a_load.abs();
             let a_eff = if abs_load <= config.load_deadband_m_s2 {
                 0.0
             } else {
-                (abs_load - config.load_deadband_m_s2).copysign(input.observer.a_load_m_s2)
+                (abs_load - config.load_deadband_m_s2).copysign(a_load)
             };
             let raw = input.observer.s_v
                 * (config.load_gain_deg_per_m_s2 * a_eff
@@ -126,14 +149,11 @@ impl TrailLoadSetpointState {
         } else {
             config.theta_load_rate_deg_per_s
         };
-        let max_step = (rate * input.dt_s).max(0.0);
-        let delta = target - prev_theta;
-        let next = if delta.abs() > max_step {
+        let (next, slew_limited) =
+            crate::trail::slew_towards_rate_flagged(prev_theta, target, rate, input.dt_s);
+        if slew_limited {
             limit_flags |= TRAIL_LIMIT_SLEW_LIMITED;
-            prev_theta + max_step.copysign(delta)
-        } else {
-            target
-        };
+        }
         self.state = SetpointFilterState::Active {
             theta_load_deg: next,
         };
@@ -277,6 +297,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_up,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             up_deg = sp_up
@@ -311,6 +332,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_down,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: crate::trail::WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             down_deg = sp_down
@@ -445,5 +467,191 @@ mod tests {
         // Release rate is 20 deg/s -> 0.04 deg step from 2.5 to 2.46 instead of snapping to 0.5.
         assert_f32_eq!(stepped.theta_load_deg, 2.46);
         assert!(stepped.limit_flags.contains(TRAIL_LIMIT_SLEW_LIMITED));
+    }
+
+    fn pintv_launch_test_config() -> TrailConfigV1 {
+        TrailConfigV1 {
+            mass_kg: 80.3,
+            load_gain_deg_per_m_s2: 0.8,
+            load_deadband_m_s2: 0.35,
+            load_velocity_damping_deg_per_m_s: 0.0,
+            ..TrailConfigV1::DEFAULT
+        }
+    }
+
+    #[test]
+    fn hard_forward_and_reverse_launch_overshoot_produce_zero_dip() {
+        let cfg = pintv_launch_test_config();
+        let dt = 0.002_f32;
+        let tau_slow_s = 0.35_f32;
+        let alpha_slow = 1.0 - vescpkg_rs::exp(-dt / tau_slow_s);
+
+        for (held_dir, v_board, a_free, a_meas, a_load) in [
+            (1.0_f32, 2.5_f32, 0.91_f32, 1.74_f32, -0.83_f32),
+            (-1.0_f32, -2.5_f32, -0.91_f32, -1.74_f32, 0.83_f32),
+        ] {
+            let mut sp = TrailLoadSetpointState::new();
+            let mut r_slow = 0.0_f32;
+            // 0.4 s launch pulse (200 ticks at 500 Hz).
+            for _ in 0..200 {
+                r_slow += alpha_slow * (a_load - r_slow);
+                let out = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: ObserverOutput {
+                            valid: true,
+                            v_board_m_s: v_board,
+                            a_meas_board_m_s2: a_meas,
+                            a_free_board_m_s2: a_free,
+                            a_load_m_s2: a_load,
+                            r_slow_m_s2: r_slow,
+                            r_transient_m_s2: a_load - r_slow,
+                            confidence: 1.0,
+                            s_v: 1.0,
+                            held_dir,
+                            ..ObserverOutput::default()
+                        },
+                    },
+                );
+                assert_f32_eq!(out.target_deg, 0.0);
+                assert_f32_eq!(out.theta_load_deg, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn braking_uphill_and_downhill_coasting_are_unchanged_by_launch_suppression() {
+        let cfg = pintv_launch_test_config();
+        let dt = 0.002_f32;
+        let cases = [
+            // Hard forward braking: held_dir=+1, a_free=-2.47, a_meas=-4.67, a_load=+2.20
+            (1.0_f32, 3.0_f32, -2.47_f32, -4.67_f32, 2.20_f32, 1.48_f32),
+            // Hard reverse braking: held_dir=-1, a_free=+2.47, a_meas=+4.67, a_load=-2.20
+            (-1.0_f32, -3.0_f32, 2.47_f32, 4.67_f32, -2.20_f32, -1.48_f32),
+            // Sustained uphill / mat hit: held_dir=+1, a_free=+1.2, a_meas=+0.3, a_load=+0.9
+            (1.0_f32, 3.0_f32, 1.2_f32, 0.3_f32, 0.9_f32, 0.44_f32),
+            // Downhill coasting/braking: held_dir=+1, a_free=-1.0, a_meas=0.0, a_load=-1.0
+            (1.0_f32, 3.0_f32, -1.0_f32, 0.0_f32, -1.0_f32, -0.52_f32),
+        ];
+
+        for (held_dir, v_board, a_free, a_meas, a_load, expected_target_deg) in cases {
+            let mut sp = TrailLoadSetpointState::new();
+            let mut baseline_sp = TrailLoadSetpointState::new();
+            let obs = ObserverOutput {
+                valid: true,
+                v_board_m_s: v_board,
+                a_meas_board_m_s2: a_meas,
+                a_free_board_m_s2: a_free,
+                a_load_m_s2: a_load,
+                confidence: 1.0,
+                s_v: 1.0,
+                held_dir,
+                ..ObserverOutput::default()
+            };
+            let baseline_obs = ObserverOutput {
+                a_free_board_m_s2: 0.0,
+                held_dir: 0.0,
+                ..obs
+            };
+            let mut last = SetpointOutput::default();
+            for _ in 0..200 {
+                last = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: obs,
+                    },
+                );
+                let base = baseline_sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: baseline_obs,
+                    },
+                );
+                assert_eq!(last, base);
+            }
+            assert!((last.target_deg - expected_target_deg).abs() < 1.0e-5);
+            assert!((last.theta_load_deg - expected_target_deg).abs() < 1.0e-5);
+        }
+    }
+
+    #[test]
+    fn brake_onset_phase_lag_is_suppressed_while_downhill_cruise_tilts_normally() {
+        let cfg = pintv_launch_test_config();
+        let dt = 0.002_f32;
+
+        // Forward and reverse brake-onset phase-lag: `a_free` has crossed zero while `a_meas`
+        // still lags in the travel direction -> suppress nose-down twitch to 0.0 deg.
+        for (held_dir, v_board, a_free, a_meas, a_load) in [
+            (1.0_f32, 3.0_f32, -0.54_f32, 0.44_f32, -0.99_f32),
+            (-1.0_f32, -3.0_f32, 0.54_f32, -0.44_f32, 0.99_f32),
+        ] {
+            let mut sp = TrailLoadSetpointState::new();
+            // 80 ms phase-lag window (40 ticks at 500 Hz).
+            for _ in 0..40 {
+                let out = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: ObserverOutput {
+                            valid: true,
+                            v_board_m_s: v_board,
+                            a_meas_board_m_s2: a_meas,
+                            a_free_board_m_s2: a_free,
+                            a_load_m_s2: a_load,
+                            confidence: 1.0,
+                            s_v: 1.0,
+                            held_dir,
+                            ..ObserverOutput::default()
+                        },
+                    },
+                );
+                assert_f32_eq!(out.target_deg, 0.0);
+                assert_f32_eq!(out.theta_load_deg, 0.0);
+            }
+        }
+
+        // Steady downhill cruise (a_free = -1.0, a_meas = +0.07 <= 0.15, a_load = -1.07)
+        // and downhill braking (a_free = -1.5, a_meas = -0.5, a_load = -1.0) keep full downhill tilt.
+        for (held_dir, v_board, a_free, a_meas, a_load, expected_target_deg) in [
+            (1.0_f32, 3.0_f32, -1.0_f32, 0.07_f32, -1.07_f32, -0.576_f32),
+            (1.0_f32, 3.0_f32, -1.5_f32, -0.5_f32, -1.0_f32, -0.52_f32),
+        ] {
+            let mut sp = TrailLoadSetpointState::new();
+            let mut last = SetpointOutput::default();
+            for _ in 0..200 {
+                last = sp.step(
+                    &cfg,
+                    SetpointInput {
+                        dt_s: dt,
+                        active_permitted: true,
+                        protection_active: false,
+                        observer: ObserverOutput {
+                            valid: true,
+                            v_board_m_s: v_board,
+                            a_meas_board_m_s2: a_meas,
+                            a_free_board_m_s2: a_free,
+                            a_load_m_s2: a_load,
+                            confidence: 1.0,
+                            s_v: 1.0,
+                            held_dir,
+                            ..ObserverOutput::default()
+                        },
+                    },
+                );
+            }
+            assert!((last.target_deg - expected_target_deg).abs() < 1.0e-5);
+            assert!((last.theta_load_deg - expected_target_deg).abs() < 1.0e-5);
+        }
     }
 }

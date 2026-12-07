@@ -18,6 +18,12 @@ For a fresh board installation, complete the motor and IMU calibration before in
 
 The [Initial Board Setup guide](https://pev.dev/t/initial-board-setup-in-vesc-tool/2190) covers the VESC Tool setup process. On firmware 6.02, set the **Low and High Tiltback voltages** on the **Specs** tab to match the battery. Newer firmware can use the package's per-cell voltage thresholds.
 
+## Trail Feel stock-firmware vs. firmware-ABI boundaries
+
+When enabled in `TrailConfigV1`, Float Out Boy's unloaded spin-up drive cap, confirmed-airborne drive cap, and early high-voltage regen pushback run strictly inside the Rust package `I_q` / setpoint loop (`mc_set_current`). Forward drive limits preserve a calibrated pitch-recovery floor and leave braking torque and core upright balance intact, without issuing runtime LispBM `conf-set` writes to `foc_fw_current_max` (which on stock `bldc` firmware reset flux-linkage estimation and latch field-weakening state mid-ride).
+
+Direct field-weakening `I_d` current clamping (`foc_fw_current_max` capping) requires a dedicated C `bldc` firmware extension (`foc_set_fw_cap`) and is not active on unmodified stock firmware.
+
 ## Safety
 
 **Use at your own risk.** Electric vehicles are inherently dangerous. The authors and contributors are not liable for damage or injury caused by this software. Float Out Boy is not endorsed by the VESC project.

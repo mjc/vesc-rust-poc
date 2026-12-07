@@ -54,16 +54,18 @@ crate::trail_bitmask! {
     const SHADOW_EVAL = 1 << 0;
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     const GAINS_ENABLE = 1 << 1;
-}
-
-impl TrailConfigFlags {
-    /// Build a [`TrailConfigFlags`] bitfield from boolean feature flags.
-    #[must_use]
-    pub const fn from_config(shadow_eval: bool, gains_enable: bool) -> Self {
-        Self::EMPTY
-            .with_set(Self::SHADOW_EVAL, shadow_eval)
-            .with_set(Self::GAINS_ENABLE, gains_enable)
-    }
+    /// Enable stock-firmware `I_q` unloaded spin-up drive capping on traction loss.
+    const UNLOADED_SPINUP_CAP_ENABLE = 1 << 2;
+    /// Enable stock-firmware `I_q` airborne drive capping during confirmed freefall.
+    const AIRBORNE_IQ_CAP_ENABLE = 1 << 3;
+    /// Enable early high-voltage pushback based on regen headroom margin.
+    const EARLY_HV_PUSHBACK_ENABLE = 1 << 4;
+    /// Promote kinematics-aided AHRS into active balance attitude estimation.
+    const AIDED_AHRS_ENABLE = 1 << 5;
+    /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
+    const SLIP_TC_ENABLE = 1 << 6;
+    /// Enable bounded hill-immune online `k_a` auto-calibration into `LongitudinalLoadObserver`.
+    const AUTO_CALIBRATE_KA_ENABLE = 1 << 7;
 }
 
 impl TryFrom<u8> for TrailConfigFlags {
@@ -146,6 +148,12 @@ pub enum TrailConfigField {
     GainSchedTauS,
     /// Feedback-only integrator anti-windup gain `anti_windup_gain`.
     AntiWindupGain,
+    /// Kinematics-aided AHRS subtraction strength `aided_ahrs_strength`.
+    AidedAhrsStrength,
+    /// Model-free slip traction-control trigger threshold `slip_tc_threshold_m_s2`.
+    SlipTcThresholdMS2,
+    /// Maximum forward-drive traction-control derate fraction `slip_tc_derate_max`.
+    SlipTcDerateMax,
 }
 
 const _: () = assert!(core::mem::size_of::<TrailConfigField>() == 1);
@@ -190,6 +198,9 @@ impl TrailConfigField {
             Self::GainSchedDeltaI => "gain_sched_delta_i",
             Self::GainSchedTauS => "gain_sched_tau_s",
             Self::AntiWindupGain => "anti_windup_gain",
+            Self::AidedAhrsStrength => "aided_ahrs_strength",
+            Self::SlipTcThresholdMS2 => "slip_tc_threshold_m_s2",
+            Self::SlipTcDerateMax => "slip_tc_derate_max",
         }
     }
 }
@@ -272,7 +283,83 @@ impl core::error::Error for TrailConfigError {
     }
 }
 
+/// Validated effective loaded wheel radius in meters (`0.05..=0.50`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct WheelRadius(f32);
+
+impl WheelRadius {
+    /// Minimum accepted wheel radius in meters.
+    pub const MIN_M: f32 = 0.05;
+    /// Maximum accepted wheel radius in meters.
+    pub const MAX_M: f32 = 0.50;
+    /// Default fallback wheel radius (`0.133 m`, ~10.5" Pint tire) when neither
+    /// config override nor firmware `si_wheel_diameter` is valid.
+    pub const DEFAULT: Self = Self(0.133);
+
+    /// Construct a validated wheel radius in meters.
+    #[must_use]
+    pub const fn try_new(meters: f32) -> Option<Self> {
+        if meters.is_finite() && meters >= Self::MIN_M && meters <= Self::MAX_M {
+            Some(Self(meters))
+        } else {
+            None
+        }
+    }
+
+    /// Return the validated radius in meters.
+    #[must_use]
+    pub const fn as_meters(self) -> f32 {
+        self.0
+    }
+}
+
+impl Default for WheelRadius {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Validated motor torque constant in N*m/A (`0.05..=5.0`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct TorqueConstant(f32);
+
+impl TorqueConstant {
+    /// Minimum accepted motor torque constant in N*m/A.
+    pub const MIN_NM_PER_A: f32 = 0.05;
+    /// Maximum accepted motor torque constant in N*m/A.
+    pub const MAX_NM_PER_A: f32 = 5.0;
+    /// Default Refloat-compatible torque constant (`1.5 * 15 * 0.027 = 0.6075 N*m/A`).
+    pub const DEFAULT: Self = Self(0.6075);
+
+    /// Construct a validated motor torque constant in N*m/A.
+    #[must_use]
+    pub const fn try_new(nm_per_a: f32) -> Option<Self> {
+        if nm_per_a.is_finite() && nm_per_a >= Self::MIN_NM_PER_A && nm_per_a <= Self::MAX_NM_PER_A
+        {
+            Some(Self(nm_per_a))
+        } else {
+            None
+        }
+    }
+
+    /// Return the validated motor torque constant in N*m/A.
+    #[must_use]
+    pub const fn as_nm_per_a(self) -> f32 {
+        self.0
+    }
+}
+
+impl Default for TorqueConstant {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Minimal companion configuration stored in EEPROM words `80..128`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Wire flags_byte unpacks five independent binary toggles directly into public config fields."
+)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailConfigV1 {
     /// Active operating mode (`Disabled` default).
@@ -281,9 +368,21 @@ pub struct TrailConfigV1 {
     pub shadow_eval: bool,
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     pub gains_enable: bool,
+    /// Enable stock-firmware `I_q` unloaded spin-up drive capping on traction loss.
+    pub unloaded_spinup_cap_enable: bool,
+    /// Enable stock-firmware `I_q` airborne drive capping during confirmed freefall.
+    pub airborne_iq_cap_enable: bool,
+    /// Enable early high-voltage pushback based on regen headroom margin.
+    pub early_hv_pushback_enable: bool,
+    /// Promote kinematics-aided AHRS into active balance attitude estimation.
+    pub aided_ahrs_enable: bool,
+    /// Enable lightweight `slip_imu` traction control for loose surfaces and snow.
+    pub slip_tc_enable: bool,
+    /// Enable bounded hill-immune online `k_a` auto-calibration into `LongitudinalLoadObserver`.
+    pub auto_calibrate_ka_enable: bool,
     /// Opaque rider/board calibration profile ID recorded into telemetry & CSV.
     pub calibration_id: u32,
-    /// Effective loaded tire radius in meters (`0.05..=0.50`).
+    /// Effective loaded tire radius in meters (`0.0` = derive `si_wheel_diameter / 2` from firmware motor config, or `0.05..=0.50`).
     pub wheel_radius_m: f32,
     /// Rider + board total mass in kilograms (`20.0..=250.0`).
     pub mass_kg: f32,
@@ -349,15 +448,25 @@ pub struct TrailConfigV1 {
     pub gain_sched_tau_s: f32,
     /// Feedback-only integrator anti-windup back-calculation gain in `1/s` (`0.0..=30.0`).
     pub anti_windup_gain: f32,
+    /// Kinematics-aided AHRS subtraction scale factor (`0.0..=1.0`, default `1.0`).
+    pub aided_ahrs_strength: f32,
+    /// Model-free `|slip_imu|` traction-control trigger threshold in `m/s^2` (`0.3..=4.0`, default `0.9`).
+    pub slip_tc_threshold_m_s2: f32,
+    /// Maximum forward-drive traction-control ceiling derate fraction (`0.0..=0.8`, default `0.5`).
+    pub slip_tc_derate_max: f32,
 }
 
 impl TrailConfigV1 {
     /// Companion image magic tag (`"TRL1"` little-endian `u32`).
     pub const MAGIC: u32 = u32::from_le_bytes(*b"TRL1");
     /// Image schema version handled by this codec.
-    pub const VERSION: u16 = 2;
-    /// Fixed serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
-    pub const BYTES: usize = 148;
+    pub const VERSION: u16 = 3;
+    /// Legacy v2 image schema version accepted by [`Self::decode_eeprom`] for seamless upgrades.
+    pub const VERSION_V2: u16 = 2;
+    /// Fixed serialized length in bytes (`160` bytes = `40` 32-bit EEPROM words).
+    pub const BYTES: usize = 160;
+    /// Legacy v2 serialized length in bytes (`148` bytes = `37` 32-bit EEPROM words).
+    pub const BYTES_V2: usize = 148;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
@@ -365,13 +474,19 @@ impl TrailConfigV1 {
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
     pub const SET_RESPONSE_BYTES: usize = 3 + Self::BYTES;
 
-    /// Conservative fail-closed defaults (`TrailMode::Disabled`, `shadow_eval = false`).
+    /// Default companion configuration (`TrailMode::TrailFeel`, `gains_enable = true`, `shadow_eval = false`).
     pub const DEFAULT: Self = Self {
-        mode: TrailMode::Disabled,
+        mode: TrailMode::TrailFeel,
         shadow_eval: false,
-        gains_enable: false,
+        gains_enable: true,
+        unloaded_spinup_cap_enable: false,
+        airborne_iq_cap_enable: false,
+        early_hv_pushback_enable: false,
+        aided_ahrs_enable: false,
+        slip_tc_enable: false,
+        auto_calibrate_ka_enable: false,
         calibration_id: 0,
-        wheel_radius_m: 0.133,
+        wheel_radius_m: 0.0,
         mass_kg: 85.0,
         torque_constant_nm_per_a: 0.0,
         rolling_resistance_accel_m_s2: 0.18,
@@ -404,113 +519,61 @@ impl TrailConfigV1 {
         gain_sched_delta_i: 0.20,
         gain_sched_tau_s: 0.30,
         anti_windup_gain: 4.0,
+        aided_ahrs_strength: 1.0,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
+    };
+
+    /// Fail-closed companion configuration (`TrailMode::Disabled`, `gains_enable = false`).
+    ///
+    /// Used when an existing companion EEPROM image is corrupt or interrupted by a torn write,
+    /// ensuring an invalid image never silently re-enables Trail Feel after the rider disabled it.
+    pub const FAIL_CLOSED: Self = Self {
+        mode: TrailMode::Disabled,
+        gains_enable: false,
+        ..Self::DEFAULT
     };
 
     /// Return the typed [`TrailConfigFlags`] wire bitfield for this configuration.
     #[must_use]
     pub const fn flags(&self) -> TrailConfigFlags {
-        TrailConfigFlags::from_config(self.shadow_eval, self.gains_enable)
+        TrailConfigFlags::EMPTY
+            .with_set(TrailConfigFlags::SHADOW_EVAL, self.shadow_eval)
+            .with_set(TrailConfigFlags::GAINS_ENABLE, self.gains_enable)
+            .with_set(
+                TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE,
+                self.unloaded_spinup_cap_enable,
+            )
+            .with_set(
+                TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE,
+                self.airborne_iq_cap_enable,
+            )
+            .with_set(
+                TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE,
+                self.early_hv_pushback_enable,
+            )
+            .with_set(TrailConfigFlags::AIDED_AHRS_ENABLE, self.aided_ahrs_enable)
+            .with_set(TrailConfigFlags::SLIP_TC_ENABLE, self.slip_tc_enable)
+            .with_set(
+                TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE,
+                self.auto_calibrate_ka_enable,
+            )
     }
 
-    /// Validate physical bounds on every parameter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TrailConfigError::OutOfRangeParameter`] on any non-finite or out-of-range value.
-    pub fn validate(&self) -> Result<(), TrailConfigError> {
-        use TrailConfigField as F;
-
-        check_range(F::WheelRadiusM, self.wheel_radius_m, 0.05, 0.50)?;
-        check_range(F::MassKg, self.mass_kg, 20.0, 250.0)?;
-        if !self.torque_constant_nm_per_a.is_finite()
-            || (self.torque_constant_nm_per_a != 0.0
-                && !(0.05..=5.0).contains(&self.torque_constant_nm_per_a))
-        {
-            return Err(TrailConfigError::OutOfRangeParameter(
-                F::TorqueConstantNmPerA,
-            ));
-        }
-        check_ranges(&[
-            (
-                F::RollingResistanceAccelMS2,
-                self.rolling_resistance_accel_m_s2,
-                0.0,
-                2.0,
-            ),
-            (
-                F::AeroDragCoeffNPerMps2,
-                self.aero_drag_coeff_n_per_mps2,
-                0.0,
-                5.0,
-            ),
-            (F::ObserverTauS, self.observer_tau_s, 0.01, 2.0),
-            (F::LoadGainDegPerMS2, self.load_gain_deg_per_m_s2, 0.0, 10.0),
-            (
-                F::LoadVelocityDampingDegPerMS,
-                self.load_velocity_damping_deg_per_m_s,
-                0.0,
-                5.0,
-            ),
-            (F::LoadDeadbandMS2, self.load_deadband_m_s2, 0.0, 5.0),
-            (F::ThetaLoadMaxDeg, self.theta_load_max_deg, 0.0, 15.0),
-            (
-                F::ThetaLoadRateDegPerS,
-                self.theta_load_rate_deg_per_s,
-                0.1,
-                100.0,
-            ),
-            (
-                F::ThetaLoadReleaseRateDegPerS,
-                self.theta_load_release_rate_deg_per_s,
-                0.1,
-                100.0,
-            ),
-            (F::MinSpeedMS, self.min_speed_m_s, 0.0, 5.0),
-            (F::FfLoadGain, self.ff_load_gain, 0.0, 0.55),
-            (F::FfHitGain, self.ff_hit_gain, 0.0, 0.55),
-        ])?;
-        if self.ff_load_gain + self.ff_hit_gain >= 0.6 {
-            return Err(TrailConfigError::OutOfRangeParameter(
-                F::CombinedFeedforwardGain,
-            ));
-        }
-        check_ranges(&[
-            (F::FfSlewAPerS, self.ff_slew_a_per_s, 10.0, 2000.0),
-            (F::RPackDefaultOhm, self.r_pack_default_ohm, 0.01, 2.0),
-            (F::HvMarginV, self.hv_margin_v, 0.0, 10.0),
-            (F::ThetaBrakeMaxDeg, self.theta_brake_max_deg, 0.0, 5.0),
-            (F::BrakeIDeadbandA, self.brake_i_deadband_a, 0.0, 20.0),
-            (F::BrakeIRefA, self.brake_i_ref_a, 5.0, 150.0),
-            (F::BrakeKDescent, self.brake_k_descent, 0.0, 5.0),
-            (F::BrakeDescentFloor, self.brake_descent_floor, 0.0, 1.0),
-            (F::TurnKDegPerG, self.turn_k_deg_per_g, 0.0, 15.0),
-            (F::TurnCMaxG, self.turn_c_max_g, 0.1, 2.0),
-            (F::TurnAttenUp, self.turn_atten_up, 0.0, 1.0),
-            (F::TurnAttenDown, self.turn_atten_down, 0.0, 1.0),
-            (F::TurnFfDerateGain, self.turn_ff_derate_gain, 0.0, 1.5),
-            (F::GainSchedDeltaP, self.gain_sched_delta_p, 0.0, 0.5),
-            (F::GainSchedDeltaR, self.gain_sched_delta_r, 0.0, 0.5),
-            (F::GainSchedDeltaI, self.gain_sched_delta_i, 0.0, 0.5),
-            (F::GainSchedTauS, self.gain_sched_tau_s, 0.02, 2.0),
-            (F::AntiWindupGain, self.anti_windup_gain, 0.0, 30.0),
-        ])
-    }
-
-    /// Encode this configuration into `out` (must be at least `Self::BYTES` bytes).
-    ///
-    /// Returns `Some(Self::BYTES)` on success or `None` if `out` is too short.
+    /// Return the explicit wheel radius override when configured, or `None` when set to `0.0` (auto).
     #[must_use]
-    pub fn encode_into(&self, out: &mut [u8]) -> Option<usize> {
-        let (image, _) = out.split_at_mut_checked(Self::BYTES)?;
-        let (body, crc_slot) = image.split_at_mut_checked(Self::BYTES - 4)?;
+    pub const fn wheel_radius_override(&self) -> Option<WheelRadius> {
+        WheelRadius::try_new(self.wheel_radius_m)
+    }
 
-        let mut writer = LeWriter::new(body);
-        writer.write_u32(Self::MAGIC).ok()?;
-        writer.write_u16(Self::VERSION).ok()?;
-        writer.write_u8(self.mode.id()).ok()?;
-        writer.write_u8(self.flags().bits()).ok()?;
-        writer.write_u32(self.calibration_id).ok()?;
-        let floats = [
+    /// Return the explicit torque constant override (`0.05..=5.0 N*m/A`), or `None` when auto (`0.0`).
+    #[must_use]
+    pub const fn torque_constant_override(&self) -> Option<TorqueConstant> {
+        TorqueConstant::try_new(self.torque_constant_nm_per_a)
+    }
+
+    const fn f32_fields(self) -> [f32; 36] {
+        [
             self.wheel_radius_m,
             self.mass_kg,
             self.torque_constant_nm_per_a,
@@ -544,8 +607,67 @@ impl TrailConfigV1 {
             self.gain_sched_delta_i,
             self.gain_sched_tau_s,
             self.anti_windup_gain,
-        ];
-        for value in floats {
+            self.aided_ahrs_strength,
+            self.slip_tc_threshold_m_s2,
+            self.slip_tc_derate_max,
+        ]
+    }
+
+    /// Validate physical bounds on every parameter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError::OutOfRangeParameter`] on any non-finite or out-of-range value.
+    pub fn validate(&self) -> Result<(), TrailConfigError> {
+        Self::validate_floats(&self.f32_fields())
+    }
+
+    fn validate_floats(floats: &[f32; 36]) -> Result<(), TrailConfigError> {
+        use TrailConfigField as F;
+
+        let &[wheel_radius_m, mass_kg, torque_constant_nm_per_a, ..] = floats;
+        if wheel_radius_m.to_bits() != 0.0_f32.to_bits()
+            && WheelRadius::try_new(wheel_radius_m).is_none()
+        {
+            return Err(TrailConfigError::OutOfRangeParameter(F::WheelRadiusM));
+        }
+        check_range(F::MassKg, mass_kg, 20.0, 250.0)?;
+        if torque_constant_nm_per_a.to_bits() != 0.0_f32.to_bits()
+            && TorqueConstant::try_new(torque_constant_nm_per_a).is_none()
+        {
+            return Err(TrailConfigError::OutOfRangeParameter(
+                F::TorqueConstantNmPerA,
+            ));
+        }
+        if let Some((_, rest)) = floats.split_first_chunk::<3>()
+            && let Some((pre_ff, post_ff)) = rest.split_first_chunk::<12>()
+        {
+            check_bound_slice(pre_ff, &PRE_FF_FIELDS, &PRE_FF_RANGES)?;
+            if floats[13] + floats[14] >= 0.6 {
+                return Err(TrailConfigError::OutOfRangeParameter(
+                    F::CombinedFeedforwardGain,
+                ));
+            }
+            check_bound_slice(post_ff, &POST_FF_FIELDS, &POST_FF_RANGES)?;
+        }
+        Ok(())
+    }
+
+    /// Encode this configuration into `out` (must be at least `Self::BYTES` bytes).
+    ///
+    /// Returns `Some(Self::BYTES)` on success or `None` if `out` is too short.
+    #[must_use]
+    pub fn encode_into(&self, out: &mut [u8]) -> Option<usize> {
+        let (image, _) = out.split_at_mut_checked(Self::BYTES)?;
+        let (body, crc_slot) = image.split_at_mut_checked(Self::BYTES - 4)?;
+
+        let mut writer = LeWriter::new(body);
+        writer.write_u32(Self::MAGIC).ok()?;
+        writer.write_u16(Self::VERSION).ok()?;
+        writer.write_u8(self.mode.id()).ok()?;
+        writer.write_u8(self.flags().bits()).ok()?;
+        writer.write_u32(self.calibration_id).ok()?;
+        for value in self.f32_fields() {
             writer.write_f32(value).ok()?;
         }
         if !writer.is_empty() {
@@ -558,7 +680,7 @@ impl TrailConfigV1 {
         Some(Self::BYTES)
     }
 
-    /// Encode this configuration into its fixed 148-byte little-endian EEPROM/wire image.
+    /// Encode this configuration into its fixed 160-byte little-endian EEPROM/wire image.
     #[must_use]
     pub fn encode(&self) -> [u8; Self::BYTES] {
         let mut out = [0_u8; Self::BYTES];
@@ -576,7 +698,7 @@ impl TrailConfigV1 {
             .map_or(0, u32::from_le_bytes)
     }
 
-    /// Decode and validate a 148-byte Trail Feel companion image.
+    /// Decode and validate a 160-byte v3 Trail Feel companion image.
     ///
     /// # Errors
     ///
@@ -622,48 +744,167 @@ impl TrailConfigV1 {
             TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
         let flags = TrailConfigFlags::try_from(reader.read_u8().map_err(length_err)?)?;
 
-        let config = Self {
+        let calibration_id = reader.read_u32().map_err(length_err)?;
+        let mut floats = [0.0_f32; 36];
+        for slot in &mut floats {
+            *slot = reader.read_f32().map_err(length_err)?;
+        }
+        Self::validate_floats(&floats)?;
+        Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
+    }
+
+    /// Decode a persisted companion EEPROM image, upgrading valid v2 (`148 B`) images in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] when length, magic, version, CRC, mode, flags, or field bounds fail.
+    pub fn decode_eeprom(bytes: &[u8]) -> Result<Self, TrailConfigError> {
+        let Some(v2_image) = bytes.first_chunk::<{ Self::BYTES_V2 }>() else {
+            return Err(TrailConfigError::InvalidLength {
+                actual: bytes.len(),
+            });
+        };
+        let length_err = |_| TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        };
+        let mut header_reader = LeReader::new(v2_image);
+        let magic = header_reader.read_u32().map_err(length_err)?;
+        if magic != Self::MAGIC {
+            return Err(TrailConfigError::InvalidMagic(magic));
+        }
+        let version = header_reader.read_u16().map_err(length_err)?;
+        if version == Self::VERSION {
+            return Self::decode(bytes);
+        }
+        if version != Self::VERSION_V2 {
+            return Err(TrailConfigError::UnsupportedVersion(version));
+        }
+
+        let Some((v2_body, v2_crc_bytes)) = v2_image.split_last_chunk::<4>() else {
+            return Err(TrailConfigError::InvalidLength {
+                actual: bytes.len(),
+            });
+        };
+        let expected_crc = crc32_ieee(v2_body);
+        let actual_crc = u32::from_le_bytes(*v2_crc_bytes);
+        if expected_crc != actual_crc {
+            return Err(TrailConfigError::CrcMismatch {
+                expected: expected_crc,
+                actual: actual_crc,
+            });
+        }
+
+        let mode_byte = header_reader.read_u8().map_err(length_err)?;
+        let mode =
+            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
+        let flags_byte = header_reader.read_u8().map_err(length_err)?;
+        if flags_byte & !0x1F != 0 {
+            return Err(TrailConfigError::InvalidFlags(flags_byte));
+        }
+        let flags = TrailConfigFlags::try_from(flags_byte)?;
+        let calibration_id = header_reader.read_u32().map_err(length_err)?;
+        let mut floats = Self::DEFAULT.f32_fields();
+        for slot in &mut floats[..33] {
+            *slot = header_reader.read_f32().map_err(length_err)?;
+        }
+        Self::validate_floats(&floats)?;
+        Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
+    }
+
+    const fn from_f32_fields(
+        mode: TrailMode,
+        flags: TrailConfigFlags,
+        calibration_id: u32,
+        floats: [f32; 36],
+    ) -> Self {
+        let [
+            wheel_radius_m,
+            mass_kg,
+            torque_constant_nm_per_a,
+            rolling_resistance_accel_m_s2,
+            aero_drag_coeff_n_per_mps2,
+            observer_tau_s,
+            load_gain_deg_per_m_s2,
+            load_velocity_damping_deg_per_m_s,
+            load_deadband_m_s2,
+            theta_load_max_deg,
+            theta_load_rate_deg_per_s,
+            theta_load_release_rate_deg_per_s,
+            min_speed_m_s,
+            ff_load_gain,
+            ff_hit_gain,
+            ff_slew_a_per_s,
+            r_pack_default_ohm,
+            hv_margin_v,
+            theta_brake_max_deg,
+            brake_i_deadband_a,
+            brake_i_ref_a,
+            brake_k_descent,
+            brake_descent_floor,
+            turn_k_deg_per_g,
+            turn_c_max_g,
+            turn_atten_up,
+            turn_atten_down,
+            turn_ff_derate_gain,
+            gain_sched_delta_p,
+            gain_sched_delta_r,
+            gain_sched_delta_i,
+            gain_sched_tau_s,
+            anti_windup_gain,
+            aided_ahrs_strength,
+            slip_tc_threshold_m_s2,
+            slip_tc_derate_max,
+        ] = floats;
+
+        Self {
             mode,
             shadow_eval: flags.contains(TrailConfigFlags::SHADOW_EVAL),
             gains_enable: flags.contains(TrailConfigFlags::GAINS_ENABLE),
-            calibration_id: reader.read_u32().map_err(length_err)?,
-            wheel_radius_m: reader.read_f32().map_err(length_err)?,
-            mass_kg: reader.read_f32().map_err(length_err)?,
-            torque_constant_nm_per_a: reader.read_f32().map_err(length_err)?,
-            rolling_resistance_accel_m_s2: reader.read_f32().map_err(length_err)?,
-            aero_drag_coeff_n_per_mps2: reader.read_f32().map_err(length_err)?,
-            observer_tau_s: reader.read_f32().map_err(length_err)?,
-            load_gain_deg_per_m_s2: reader.read_f32().map_err(length_err)?,
-            load_velocity_damping_deg_per_m_s: reader.read_f32().map_err(length_err)?,
-            load_deadband_m_s2: reader.read_f32().map_err(length_err)?,
-            theta_load_max_deg: reader.read_f32().map_err(length_err)?,
-            theta_load_rate_deg_per_s: reader.read_f32().map_err(length_err)?,
-            theta_load_release_rate_deg_per_s: reader.read_f32().map_err(length_err)?,
-            min_speed_m_s: reader.read_f32().map_err(length_err)?,
-            ff_load_gain: reader.read_f32().map_err(length_err)?,
-            ff_hit_gain: reader.read_f32().map_err(length_err)?,
-            ff_slew_a_per_s: reader.read_f32().map_err(length_err)?,
-            r_pack_default_ohm: reader.read_f32().map_err(length_err)?,
-            hv_margin_v: reader.read_f32().map_err(length_err)?,
-            theta_brake_max_deg: reader.read_f32().map_err(length_err)?,
-            brake_i_deadband_a: reader.read_f32().map_err(length_err)?,
-            brake_i_ref_a: reader.read_f32().map_err(length_err)?,
-            brake_k_descent: reader.read_f32().map_err(length_err)?,
-            brake_descent_floor: reader.read_f32().map_err(length_err)?,
-            turn_k_deg_per_g: reader.read_f32().map_err(length_err)?,
-            turn_c_max_g: reader.read_f32().map_err(length_err)?,
-            turn_atten_up: reader.read_f32().map_err(length_err)?,
-            turn_atten_down: reader.read_f32().map_err(length_err)?,
-            turn_ff_derate_gain: reader.read_f32().map_err(length_err)?,
-            gain_sched_delta_p: reader.read_f32().map_err(length_err)?,
-            gain_sched_delta_r: reader.read_f32().map_err(length_err)?,
-            gain_sched_delta_i: reader.read_f32().map_err(length_err)?,
-            gain_sched_tau_s: reader.read_f32().map_err(length_err)?,
-            anti_windup_gain: reader.read_f32().map_err(length_err)?,
-        };
-        let _crc = reader.read_u32().map_err(length_err)?;
-        config.validate()?;
-        Ok(config)
+            unloaded_spinup_cap_enable: flags
+                .contains(TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE),
+            airborne_iq_cap_enable: flags.contains(TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE),
+            early_hv_pushback_enable: flags.contains(TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE),
+            aided_ahrs_enable: flags.contains(TrailConfigFlags::AIDED_AHRS_ENABLE),
+            slip_tc_enable: flags.contains(TrailConfigFlags::SLIP_TC_ENABLE),
+            auto_calibrate_ka_enable: flags.contains(TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE),
+            calibration_id,
+            wheel_radius_m,
+            mass_kg,
+            torque_constant_nm_per_a,
+            rolling_resistance_accel_m_s2,
+            aero_drag_coeff_n_per_mps2,
+            observer_tau_s,
+            load_gain_deg_per_m_s2,
+            load_velocity_damping_deg_per_m_s,
+            load_deadband_m_s2,
+            theta_load_max_deg,
+            theta_load_rate_deg_per_s,
+            theta_load_release_rate_deg_per_s,
+            min_speed_m_s,
+            ff_load_gain,
+            ff_hit_gain,
+            ff_slew_a_per_s,
+            r_pack_default_ohm,
+            hv_margin_v,
+            theta_brake_max_deg,
+            brake_i_deadband_a,
+            brake_i_ref_a,
+            brake_k_descent,
+            brake_descent_floor,
+            turn_k_deg_per_g,
+            turn_c_max_g,
+            turn_atten_up,
+            turn_atten_down,
+            turn_ff_derate_gain,
+            gain_sched_delta_p,
+            gain_sched_delta_r,
+            gain_sched_delta_i,
+            gain_sched_tau_s,
+            anti_windup_gain,
+            aided_ahrs_strength,
+            slip_tc_threshold_m_s2,
+            slip_tc_derate_max,
+        }
     }
 }
 
@@ -674,6 +915,84 @@ impl Default for TrailConfigV1 {
 }
 
 const _: () = assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES);
+
+const PRE_FF_FIELDS: [TrailConfigField; 12] = [
+    TrailConfigField::RollingResistanceAccelMS2,
+    TrailConfigField::AeroDragCoeffNPerMps2,
+    TrailConfigField::ObserverTauS,
+    TrailConfigField::LoadGainDegPerMS2,
+    TrailConfigField::LoadVelocityDampingDegPerMS,
+    TrailConfigField::LoadDeadbandMS2,
+    TrailConfigField::ThetaLoadMaxDeg,
+    TrailConfigField::ThetaLoadRateDegPerS,
+    TrailConfigField::ThetaLoadReleaseRateDegPerS,
+    TrailConfigField::MinSpeedMS,
+    TrailConfigField::FfLoadGain,
+    TrailConfigField::FfHitGain,
+];
+
+const PRE_FF_RANGES: [(f32, f32); 12] = [
+    (0.0, 2.0),
+    (0.0, 5.0),
+    (0.01, 2.0),
+    (0.0, 10.0),
+    (0.0, 5.0),
+    (0.0, 5.0),
+    (0.0, 15.0),
+    (0.1, 100.0),
+    (0.1, 100.0),
+    (0.0, 5.0),
+    (0.0, 0.55),
+    (0.0, 0.55),
+];
+
+const POST_FF_FIELDS: [TrailConfigField; 21] = [
+    TrailConfigField::FfSlewAPerS,
+    TrailConfigField::RPackDefaultOhm,
+    TrailConfigField::HvMarginV,
+    TrailConfigField::ThetaBrakeMaxDeg,
+    TrailConfigField::BrakeIDeadbandA,
+    TrailConfigField::BrakeIRefA,
+    TrailConfigField::BrakeKDescent,
+    TrailConfigField::BrakeDescentFloor,
+    TrailConfigField::TurnKDegPerG,
+    TrailConfigField::TurnCMaxG,
+    TrailConfigField::TurnAttenUp,
+    TrailConfigField::TurnAttenDown,
+    TrailConfigField::TurnFfDerateGain,
+    TrailConfigField::GainSchedDeltaP,
+    TrailConfigField::GainSchedDeltaR,
+    TrailConfigField::GainSchedDeltaI,
+    TrailConfigField::GainSchedTauS,
+    TrailConfigField::AntiWindupGain,
+    TrailConfigField::AidedAhrsStrength,
+    TrailConfigField::SlipTcThresholdMS2,
+    TrailConfigField::SlipTcDerateMax,
+];
+
+const POST_FF_RANGES: [(f32, f32); 21] = [
+    (10.0, 2000.0),
+    (0.01, 2.0),
+    (0.0, 10.0),
+    (0.0, 5.0),
+    (0.0, 20.0),
+    (5.0, 150.0),
+    (0.0, 5.0),
+    (0.0, 1.0),
+    (0.0, 15.0),
+    (0.1, 2.0),
+    (0.0, 1.0),
+    (0.0, 1.0),
+    (0.0, 1.5),
+    (0.0, 0.5),
+    (0.0, 0.5),
+    (0.0, 0.5),
+    (0.02, 2.0),
+    (0.0, 30.0),
+    (0.0, 1.0),
+    (0.3, 4.0),
+    (0.0, 0.8),
+];
 
 fn check_range(
     field: TrailConfigField,
@@ -688,8 +1007,12 @@ fn check_range(
     }
 }
 
-fn check_ranges(checks: &[(TrailConfigField, f32, f32, f32)]) -> Result<(), TrailConfigError> {
-    for &(field, value, min, max) in checks {
+fn check_bound_slice(
+    values: &[f32],
+    fields: &[TrailConfigField],
+    ranges: &[(f32, f32)],
+) -> Result<(), TrailConfigError> {
+    for ((&value, &field), &(min, max)) in values.iter().zip(fields.iter()).zip(ranges.iter()) {
         check_range(field, value, min, max)?;
     }
     Ok(())
@@ -842,6 +1165,9 @@ mod tests {
             mode: TrailMode::TrailFeel,
             shadow_eval: true,
             gains_enable: true,
+            unloaded_spinup_cap_enable: true,
+            airborne_iq_cap_enable: true,
+            early_hv_pushback_enable: true,
             calibration_id: 42,
             wheel_radius_m: 0.135,
             mass_kg: 92.5,
@@ -860,32 +1186,186 @@ mod tests {
         };
         assert_eq!(
             cfg.flags(),
-            TrailConfigFlags::SHADOW_EVAL | TrailConfigFlags::GAINS_ENABLE
+            TrailConfigFlags::SHADOW_EVAL
+                | TrailConfigFlags::GAINS_ENABLE
+                | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
+                | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
+                | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
         );
         let encoded = cfg.encode();
         assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
     }
 
     #[test]
-    fn trail_config_flags_reject_reserved_bits() {
+    fn trail_config_flags_cover_all_eight_wire_bits_and_v2_rejects_v3_bits() {
         assert_eq!(
-            TrailConfigFlags::try_from(0x03),
-            Ok(TrailConfigFlags::SHADOW_EVAL | TrailConfigFlags::GAINS_ENABLE)
-        );
-        assert_eq!(
-            TrailConfigFlags::try_from(0x04),
-            Err(TrailConfigError::InvalidFlags(0x04))
+            TrailConfigFlags::try_from(0xFF),
+            Ok(TrailConfigFlags::SHADOW_EVAL
+                | TrailConfigFlags::GAINS_ENABLE
+                | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
+                | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
+                | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
+                | TrailConfigFlags::AIDED_AHRS_ENABLE
+                | TrailConfigFlags::SLIP_TC_ENABLE
+                | TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE)
         );
 
-        let mut encoded = TrailConfigV1::DEFAULT.encode();
-        encoded[7] = 0x80;
-        let (body, crc_slot) = encoded.split_at_mut(TrailConfigV1::BYTES - 4);
-        let crc = crc32_ieee(body).to_le_bytes();
-        crc_slot.copy_from_slice(&crc);
+        let mut v2_bad = TrailConfigV1::DEFAULT.encode();
+        v2_bad[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
+        v2_bad[7] = 0x80;
+        let v2_crc = crc32_ieee(&v2_bad[..144]);
+        v2_bad[144..148].copy_from_slice(&v2_crc.to_le_bytes());
         assert_eq!(
-            TrailConfigV1::decode(&encoded),
+            TrailConfigV1::decode_eeprom(&v2_bad),
             Err(TrailConfigError::InvalidFlags(0x80))
         );
+    }
+
+    #[test]
+    fn wheel_radius_m_defaults_to_auto_and_validates_zero_or_in_range_overrides() {
+        assert_eq!(TrailConfigV1::BYTES, 160);
+        assert_eq!(
+            TrailConfigV1::DEFAULT.wheel_radius_m.to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert!(TrailConfigV1::DEFAULT.validate().is_ok());
+        assert_eq!(
+            TrailConfigV1::decode(&TrailConfigV1::DEFAULT.encode()),
+            Ok(TrailConfigV1::DEFAULT)
+        );
+
+        for valid_radius in [0.0_f32, 0.05, 0.133, 0.50] {
+            let cfg = TrailConfigV1 {
+                wheel_radius_m: valid_radius,
+                ..TrailConfigV1::DEFAULT
+            };
+            assert!(
+                cfg.validate().is_ok(),
+                "expected valid radius {valid_radius}"
+            );
+            assert_eq!(TrailConfigV1::decode(&cfg.encode()), Ok(cfg));
+        }
+
+        for invalid_radius in [-0.0_f32, -0.1, -1.0e-5, 0.04, 0.51, f32::NAN, f32::INFINITY] {
+            let cfg = TrailConfigV1 {
+                wheel_radius_m: invalid_radius,
+                ..TrailConfigV1::DEFAULT
+            };
+            assert_eq!(
+                cfg.validate(),
+                Err(TrailConfigError::OutOfRangeParameter(
+                    TrailConfigField::WheelRadiusM
+                )),
+                "expected rejection for radius {invalid_radius:?}"
+            );
+        }
+        assert_eq!(
+            TrailConfigV1 {
+                torque_constant_nm_per_a: -0.0,
+                ..TrailConfigV1::DEFAULT
+            }
+            .validate(),
+            Err(TrailConfigError::OutOfRangeParameter(
+                TrailConfigField::TorqueConstantNmPerA
+            ))
+        );
+    }
+
+    #[test]
+    fn guard_flags_encode_expected_bits_and_reject_reserved_bits() {
+        for (idx, cfg) in [
+            TrailConfigV1 {
+                unloaded_spinup_cap_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                airborne_iq_cap_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                early_hv_pushback_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                aided_ahrs_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                slip_tc_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+            TrailConfigV1 {
+                auto_calibrate_ka_enable: true,
+                ..TrailConfigV1::DEFAULT
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let encoded = cfg.encode();
+            assert_eq!(
+                encoded[7],
+                (1_u8 << (idx + 2)) | TrailConfigFlags::GAINS_ENABLE.bits()
+            );
+            assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
+        }
+
+        assert_eq!(
+            TrailConfigV1::DEFAULT.encode()[7],
+            TrailConfigFlags::GAINS_ENABLE.bits()
+        );
+    }
+
+    #[test]
+    fn decode_eeprom_upgrades_valid_v2_image_preserving_fields() {
+        let original = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            gains_enable: true,
+            mass_kg: 80.3,
+            load_gain_deg_per_m_s2: 0.85,
+            theta_load_max_deg: 3.5,
+            ..TrailConfigV1::DEFAULT
+        };
+        let v3_encoded = original.encode();
+        let mut eeprom_buf = [0xFF_u8; TrailConfigV1::BYTES];
+        eeprom_buf[..144].copy_from_slice(&v3_encoded[..144]);
+        eeprom_buf[4..6].copy_from_slice(&TrailConfigV1::VERSION_V2.to_le_bytes());
+        let v2_crc = crc32_ieee(&eeprom_buf[..144]);
+        eeprom_buf[144..148].copy_from_slice(&v2_crc.to_le_bytes());
+
+        let upgraded = TrailConfigV1::decode_eeprom(&eeprom_buf).expect("upgrade v2 EEPROM");
+        assert_eq!(upgraded, original);
+        assert!(!upgraded.aided_ahrs_enable);
+        assert!(!upgraded.slip_tc_enable);
+        assert!((upgraded.aided_ahrs_strength - 1.0).abs() < 1e-6);
+        assert!((upgraded.slip_tc_threshold_m_s2 - 0.9).abs() < 1e-6);
+        assert!((upgraded.slip_tc_derate_max - 0.5).abs() < 1e-6);
+
+        // Wire decode remains strict on v3.
+        assert_eq!(
+            TrailConfigV1::decode(&eeprom_buf),
+            Err(TrailConfigError::CrcMismatch {
+                expected: crc32_ieee(&eeprom_buf[..156]),
+                actual: 0xFFFF_FFFF,
+            })
+        );
+    }
+
+    #[test]
+    fn torque_constant_newtype_enforces_valid_bounds() {
+        assert!(TorqueConstant::try_new(0.0).is_none());
+        assert!(TorqueConstant::try_new(-0.0).is_none());
+        assert!(TorqueConstant::try_new(0.049).is_none());
+        assert!(TorqueConstant::try_new(5.01).is_none());
+        assert!(TorqueConstant::try_new(f32::NAN).is_none());
+        assert!(TorqueConstant::try_new(f32::INFINITY).is_none());
+
+        let low = TorqueConstant::try_new(TorqueConstant::MIN_NM_PER_A).expect("min K_t");
+        let high = TorqueConstant::try_new(TorqueConstant::MAX_NM_PER_A).expect("max K_t");
+        assert!((low.as_nm_per_a() - 0.05).abs() < 1e-6);
+        assert!((high.as_nm_per_a() - 5.0).abs() < 1e-6);
+        assert!((TorqueConstant::DEFAULT.as_nm_per_a() - 0.6075).abs() < 1e-6);
     }
 
     #[test]

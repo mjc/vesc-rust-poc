@@ -44,7 +44,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | Command | Classification | What it does |
 | --- | --- | --- |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
-| `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, and `.got`. Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
+| `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
@@ -58,6 +58,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `fob-trail-log` | read-only, package-specific | Poll `TrailSessionInfo` and bounded `TrailTelemetry` frames into a decoded host CSV file |
 | `fob-trail-dump` | package-specific | Select `TrailTuning` (`--arm`) or `Compact` (`--compact`) CCM recorder profile, or download retained `TrailTuning` samples to CSV |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
+| `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |
 | `package-install` | package-mutating | Decode, validate, and install an existing `.vescpkg` file |
@@ -129,6 +130,7 @@ cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
 
 Package-specific read-only probes:

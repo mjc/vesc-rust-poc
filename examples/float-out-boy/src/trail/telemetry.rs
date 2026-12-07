@@ -106,19 +106,19 @@ pub struct TrailExperimentsSnapshot {
 
 /// Complete single-tick state fed into [`TrailTelemetryAccumulator::record_tick`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TrailControlTickSnapshot {
+pub struct TrailControlTickSnapshot<'a> {
     /// Active configuration snapshot.
-    pub config: TrailConfigV1,
+    pub config: &'a TrailConfigV1,
     /// Current ride state flags.
     pub ride_state: FloatOutBoyRideState,
     /// Current directional motor current (`A`).
     pub i_q_meas_a: f32,
     /// Output from [`crate::trail::LongitudinalLoadObserver::step`].
-    pub observer: ObserverOutput,
+    pub observer: &'a ObserverOutput,
     /// Setpoint / shadow delta snapshot.
-    pub compensation: TrailControlCompensationSnapshot,
+    pub compensation: &'a TrailControlCompensationSnapshot,
     /// Shadow experiment snapshot.
-    pub experiments: TrailExperimentsSnapshot,
+    pub experiments: &'a TrailExperimentsSnapshot,
 }
 
 /// Build the typed Phase-1 shadow experiments validity/gate mask.
@@ -164,12 +164,13 @@ pub const fn build_gate_mask(
     if mode_enabled {
         mask.insert(TRAIL_GATE_MODE_ENABLED);
     }
-    if match ride_state.run_state() {
+    let is_running = match ride_state.run_state() {
         FloatOutBoyRunState::Running => true,
         FloatOutBoyRunState::Disabled
         | FloatOutBoyRunState::Startup
         | FloatOutBoyRunState::Ready => false,
-    } {
+    };
+    if is_running {
         mask.insert(TRAIL_GATE_RUNNING);
     }
     if match ride_state.mode() {
@@ -207,15 +208,7 @@ pub const fn build_gate_mask(
         TrailMode::TrailFeel => true,
         TrailMode::Disabled | TrailMode::ObserverOnly => false,
     };
-    if trail_feel
-        && trail_control_eligibility(ride_state).is_eligible()
-        && match ride_state.run_state() {
-            FloatOutBoyRunState::Running => true,
-            FloatOutBoyRunState::Disabled
-            | FloatOutBoyRunState::Startup
-            | FloatOutBoyRunState::Ready => false,
-        }
-    {
+    if trail_feel && trail_control_eligibility(ride_state).is_eligible() && is_running {
         mask.insert(TRAIL_GATE_TRAIL_FEEL_ACTIVE);
     }
     let has_stop = match ride_state.stop_condition() {
@@ -287,13 +280,16 @@ enum IntervalExtrema {
     Active(IntervalMetrics),
 }
 
+const ONLINE_ID_VALID_BITS: u32 =
+    TRAIL_EXP_RLS_VALID.bits() | TRAIL_EXP_RPACK_VALID.bits() | TRAIL_EXP_RS_VALID.bits();
+
 impl IntervalExtrema {
     fn fold(
         &mut self,
         gate_mask: TrailGateMask,
         limit_mask: TrailLimitMask,
         exp_mask: TrailExperimentsMask,
-        tick: &TrailControlTickSnapshot,
+        tick: &TrailControlTickSnapshot<'_>,
     ) -> IntervalMetrics {
         let a_load = tick.observer.a_load_m_s2;
         let i_q = tick.i_q_meas_a;
@@ -311,7 +307,11 @@ impl IntervalExtrema {
                 metrics.sample_count = metrics.sample_count.saturating_add(1);
                 metrics.latched_gate_mask |= gate_mask;
                 metrics.latched_limit_mask |= limit_mask;
-                metrics.latched_experiments_mask |= exp_mask;
+                // Keep online-ID validity bits reflecting the latest tick so an estimator
+                // reset mid-interval cannot pair a stale `RLS_VALID` bit with an unconverged prior.
+                let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
+                metrics.latched_experiments_mask =
+                    TrailExperimentsMask::from_bits(non_online_id | exp_mask.bits());
                 metrics.a_load_min_m_s2 = metrics.a_load_min_m_s2.min(a_load);
                 metrics.a_load_max_m_s2 = metrics.a_load_max_m_s2.max(a_load);
                 metrics.i_q_meas_min_a = metrics.i_q_meas_min_a.min(i_q);
@@ -365,16 +365,16 @@ impl TrailTelemetryAccumulator {
     }
 
     /// Record one control tick and fold interval peaks/latches.
-    pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot) {
-        let mut gate_mask = build_gate_mask(&tick.config, tick.ride_state, tick.observer.valid);
+    pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot<'_>) {
+        let mut gate_mask = build_gate_mask(tick.config, tick.ride_state, tick.observer.valid);
         if tick.compensation.shadow_active {
             gate_mask.insert(TRAIL_GATE_SHADOW_ACTIVE);
         }
         if tick.compensation.config_persist_failed {
             gate_mask.insert(TRAIL_GATE_CONFIG_PERSIST_FAILED);
         }
-        let limit_mask = build_limit_mask(tick.ride_state, &tick.compensation);
-        let exp_mask = build_experiments_valid_mask(&tick.experiments);
+        let limit_mask = build_limit_mask(tick.ride_state, tick.compensation);
+        let exp_mask = build_experiments_valid_mask(tick.experiments);
         let ride_state_raw = u16::from(tick.ride_state.float_state_compat())
             | (u16::from(tick.ride_state.setpoint_adjustment_compat()) << 8);
         let metrics = self.interval.fold(gate_mask, limit_mask, exp_mask, tick);
@@ -436,6 +436,19 @@ impl TrailTelemetryAccumulator {
         };
     }
 
+    /// Clear cached online-ID validity bits and `rls_k_a_est` immediately on plant/config reset.
+    pub fn clear_online_id_validity(&mut self) {
+        self.latest.experiments_valid_mask = TrailExperimentsMask::from_bits(
+            self.latest.experiments_valid_mask.bits() & !ONLINE_ID_VALID_BITS,
+        );
+        self.latest.rls_k_a_est = 0.0;
+        if let IntervalExtrema::Active(metrics) = &mut self.interval {
+            metrics.latched_experiments_mask = TrailExperimentsMask::from_bits(
+                metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS,
+            );
+        }
+    }
+
     /// Snapshot the current interval summary and reset peak/min/latch accumulators.
     pub fn take_snapshot(
         &mut self,
@@ -449,6 +462,10 @@ impl TrailTelemetryAccumulator {
             IntervalExtrema::Active(metrics) => metrics,
         };
         let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((0.0, 0.0));
+        let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
+        let latest_online_id = self.latest.experiments_valid_mask.bits() & ONLINE_ID_VALID_BITS;
+        let experiments_valid_mask =
+            TrailExperimentsMask::from_bits(non_online_id | latest_online_id);
         let out = TrailTelemetryV1 {
             device_time_us,
             imu_seq,
@@ -462,7 +479,7 @@ impl TrailTelemetryAccumulator {
             i_q_meas_min_a: metrics.i_q_meas_min_a,
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
-            experiments_valid_mask: metrics.latched_experiments_mask,
+            experiments_valid_mask,
             accel_norm_min_g,
             f_z_world_max_mps2,
             ..self.latest
@@ -515,30 +532,27 @@ fn write_centi_i16(log: &mut vescpkg_rs::FirmwareLog<192>, value: f32) {
     ]);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn write_centi_field(log: &mut vescpkg_rs::FirmwareLog<192>, label: &[u8], value: f32) {
+    log.write_bytes(label);
+    write_centi_i16(log, value);
+}
+
 /// Emit a compact fixed-point summary line through VESC native `VESC_IF->printf`.
 ///
 /// Format uses fixed-point scaling (no `core::fmt::float`) to keep aux-thread stack and flash small.
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn emit_trail_firmware_log(snapshot: &TrailTelemetryV1, effects: &vescpkg_rs::FirmwareEffects) {
     let mut log = vescpkg_rs::FirmwareLog::<192>::new();
-    log.write_bytes(b"trail a_load=");
-    write_centi_i16(&mut log, snapshot.a_load_m_s2);
-    log.write_bytes(b" g_min=");
-    write_centi_i16(&mut log, snapshot.accel_norm_min_g);
-    log.write_bytes(b" slip=");
-    write_centi_i16(&mut log, snapshot.slip_imu_mps2);
-    log.write_bytes(b" p=");
-    write_centi_i16(&mut log, snapshot.pitch_aided_deg);
-    log.write_bytes(b"/");
-    write_centi_i16(&mut log, snapshot.pitch_unaided_deg);
-    log.write_bytes(b" r=");
-    write_centi_i16(&mut log, snapshot.roll_aided_deg);
-    log.write_bytes(b"/");
-    write_centi_i16(&mut log, snapshot.roll_unaided_deg);
-    log.write_bytes(b" rp=");
-    write_centi_i16(&mut log, snapshot.r_pack_ohm);
-    log.write_bytes(b" rs=");
-    write_centi_i16(&mut log, snapshot.r_s_est_ohm);
+    write_centi_field(&mut log, b"trail a_load=", snapshot.a_load_m_s2);
+    write_centi_field(&mut log, b" g_min=", snapshot.accel_norm_min_g);
+    write_centi_field(&mut log, b" slip=", snapshot.slip_imu_mps2);
+    write_centi_field(&mut log, b" p=", snapshot.pitch_aided_deg);
+    write_centi_field(&mut log, b"/", snapshot.pitch_unaided_deg);
+    write_centi_field(&mut log, b" r=", snapshot.roll_aided_deg);
+    write_centi_field(&mut log, b"/", snapshot.roll_unaided_deg);
+    write_centi_field(&mut log, b" rp=", snapshot.r_pack_ohm);
+    write_centi_field(&mut log, b" rs=", snapshot.r_s_est_ohm);
     let _ = log.flush(effects);
 }
 
@@ -565,19 +579,19 @@ mod tests {
         for step in 0..10 {
             let is_spike = step == 4;
             acc.record_tick(&TrailControlTickSnapshot {
-                config: cfg,
+                config: &cfg,
                 ride_state: if is_spike { slip_ride } else { clean_ride },
                 i_q_meas_a: if is_spike { 42.0 } else { 10.0 },
-                observer: ObserverOutput {
+                observer: &ObserverOutput {
                     valid: !is_spike,
                     a_load_m_s2: if is_spike { 3.5 } else { 0.4 },
                     ..ObserverOutput::default()
                 },
-                compensation: TrailControlCompensationSnapshot {
+                compensation: &TrailControlCompensationSnapshot {
                     theta_load_active_deg: if is_spike { 2.75 } else { 0.3 },
                     ..TrailControlCompensationSnapshot::default()
                 },
-                experiments: TrailExperimentsSnapshot {
+                experiments: &TrailExperimentsSnapshot {
                     imu: ImuExperimentsOutput {
                         valid: true,
                         curvature_valid: !is_spike,
@@ -585,6 +599,11 @@ mod tests {
                         f_z_world_mps2: if is_spike { 19.5 } else { 9.81 },
                         a_tangent_filt_m_s2: 0.0,
                         slip_imu_mps2: if is_spike { -4.2 } else { 0.02 },
+                        slip_imu: crate::trail::LongitudinalSlip::try_new(if is_spike {
+                            -4.2
+                        } else {
+                            0.02
+                        }),
                         curvature_grad_rate: 0.15,
                     },
                     imu_latched: Some((
@@ -640,8 +659,8 @@ mod tests {
         assert_eq!(empty_next.latched_limit_mask, TrailLimitMask::EMPTY);
         assert_eq!(empty_next.latched_gate_mask, TrailGateMask::EMPTY);
         assert_eq!(
-            empty_next.experiments_valid_mask,
-            TrailExperimentsMask::EMPTY
+            empty_next.experiments_valid_mask.bits(),
+            ONLINE_ID_VALID_BITS
         );
         assert_f32_eq!(empty_next.a_load_max_m_s2, 0.0);
         assert_f32_eq!(empty_next.accel_norm_min_g, 0.0);
@@ -665,28 +684,28 @@ mod tests {
 
         // Tick 0: IMU experiment invalid (0 g default), shadow bypassed -> must not seed extrema.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: cfg,
+            config: &cfg,
             ride_state: clean_ride,
             i_q_meas_a: 0.0,
-            observer: ObserverOutput::default(),
-            compensation: TrailControlCompensationSnapshot {
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot {
                 shadow_active: false,
                 ..TrailControlCompensationSnapshot::default()
             },
-            experiments: TrailExperimentsSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot::default(),
         });
         // Tick 1: first valid 1.0 g sample must become the interval minimum rather than 0.0.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: cfg,
+            config: &cfg,
             ride_state: clean_ride,
             i_q_meas_a: 5.0,
-            observer: ObserverOutput::default(),
-            compensation: TrailControlCompensationSnapshot {
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot {
                 shadow_active: true,
                 config_persist_failed: true,
                 ..TrailControlCompensationSnapshot::default()
             },
-            experiments: TrailExperimentsSnapshot {
+            experiments: &TrailExperimentsSnapshot {
                 imu: ImuExperimentsOutput {
                     valid: true,
                     accel_norm_g: 1.0,
@@ -704,5 +723,94 @@ mod tests {
         assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED));
         assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ACTIVE));
         assert!(snap.gate_mask.contains(TRAIL_GATE_CONFIG_PERSIST_FAILED));
+    }
+
+    #[test]
+    fn online_id_validity_tracks_latest_tick_across_mid_interval_reset() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let clean_ride = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+
+        // Tick 0: converged online-ID sample sets TRAIL_EXP_RLS_VALID.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: true,
+                    rls_k_a_est: 0.059,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        // Tick 1: estimator resets to unconverged prior inside the same interval.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: false,
+                    rls_k_a_est: 0.039,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        let snap = acc.take_snapshot(20_000, 2, 1, 0);
+        assert!(
+            !snap.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID),
+            "mid-interval reset must clear TRAIL_EXP_RLS_VALID so unconverged prior is not labeled learned"
+        );
+        assert_f32_eq!(snap.rls_k_a_est, 0.039);
+
+        // Explicit clear_online_id_validity immediately clears cached latest validity before next tick.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: true,
+                    rls_k_a_est: 0.059,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        // Second read on an empty interval preserves latest online-ID validity paired with cached k_a.
+        let first_valid = acc.take_snapshot(25_000, 3, 2, 0);
+        assert!(
+            first_valid
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_RLS_VALID)
+        );
+        assert_f32_eq!(first_valid.rls_k_a_est, 0.059);
+        let second_empty = acc.take_snapshot(26_000, 3, 2, 0);
+        assert_eq!(second_empty.interval_sample_count, 0);
+        assert!(
+            second_empty
+                .experiments_valid_mask
+                .contains(TRAIL_EXP_RLS_VALID)
+        );
+        assert_f32_eq!(second_empty.rls_k_a_est, 0.059);
+
+        acc.clear_online_id_validity();
+        let cleared = acc.take_snapshot(30_000, 3, 2, 0);
+        assert!(!cleared.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));
+        assert_f32_eq!(cleared.rls_k_a_est, 0.0);
     }
 }

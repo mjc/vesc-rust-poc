@@ -963,8 +963,7 @@ fn mismatched_extension(start: &mut StatefulPackageStart<'_, StateA>) {
 
 ```compile_fail
 use vescpkg_rs::{
-    StatelessFirmwareThread, StatelessThreadContext, StatefulPackageStart, ThreadSpec,
-    ThreadWorkingAreaSize, thread_name,
+    StatelessFirmwareThread, StatelessThreadContext, StatefulPackageStart, ThreadSpec, thread_name,
 };
 
 #[derive(Default)]
@@ -974,8 +973,7 @@ impl StatelessFirmwareThread for Worker {
 }
 
 fn too_many_threads(start: &mut StatefulPackageStart<'_, ()>) {
-    let stack = ThreadWorkingAreaSize::try_from_bytes(1024).unwrap();
-    let specs = [ThreadSpec::stateless::<Worker>(stack, thread_name!("w")); 21];
+    let specs = [ThreadSpec::stateless::<Worker, 1024>(thread_name!("w")); 21];
     let _ = start.spawn_threads(specs);
 }
 

@@ -139,6 +139,7 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_cmd,
                     motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                    wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
                 },
             );
             if elapsed > 0.45 && out.valid {
@@ -192,6 +193,7 @@ fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_cruise,
                     motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                    wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
                 },
             );
         }
@@ -223,6 +225,7 @@ fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_in,
                 motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         let t_step = t - 10.0 * dt;
@@ -273,6 +276,7 @@ fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
                 gyro_axle_rad_s: gyro,
                 i_q_meas_a: 0.0,
                 motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         max_rock_grade_deg =
@@ -300,6 +304,7 @@ fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: bump / PLANT_K_A,
                 motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         peak_transient = peak_transient.max(out.r_transient_m_s2.abs());
@@ -364,6 +369,7 @@ fn o5_o6_unload_and_zero_crossing() {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_cmd,
                 motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         if out.valid {
@@ -392,6 +398,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: 40.0,
                 motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+                wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
         sp_val = sp
@@ -417,6 +424,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
             gyro_axle_rad_s: 0.0,
             i_q_meas_a: 20.0,
             motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+            wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
         },
     );
     assert!(!slipped.valid);
@@ -750,6 +758,7 @@ fn step_hv_collapse_tick(
             gyro_axle_rad_s: plant.pitch_rate_deg_s.to_radians(),
             i_q_meas_a: ema_a,
             motor_torque_constant_nm_per_a: PLANT_KT_NM_PER_A,
+            wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
         },
     );
     let sp_out = stack.sp.step(
@@ -1034,17 +1043,13 @@ fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32)
         let _ = state.trail_landing.step(crate::trail::LandingInput {
             dt_s: 0.002,
             active: true,
-            accel_norm_min_g: 0.1,
-            f_z_world_max_mps2: 9.8,
-            imu_valid: true,
+            sample: crate::trail::LandingSample::try_new(0.1, 9.8),
         });
     }
     let primed_land = state.trail_landing.step(crate::trail::LandingInput {
         dt_s: 0.002,
         active: true,
-        accel_norm_min_g: 2.0,
-        f_z_world_max_mps2: 24.0,
-        imu_valid: true,
+        sample: crate::trail::LandingSample::try_new(2.0, 24.0),
     });
     assert!(primed_land.m_land_r > 1.2);
     let pre_brake = state.trail_brake.current_theta_brake_deg();
@@ -1542,6 +1547,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
+    state.disable_trail_for_legacy_test();
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     let _ = tick_float_out_boy_main_thread_with(
         &mut state,
@@ -1629,11 +1635,11 @@ fn regression_session_info_startup_race_and_parked_retry_backoff() {
             FloatOutBoyMode::Normal,
         ));
     let mut next_cfg = TrailConfigV1::DEFAULT;
-    next_cfg.mode = TrailMode::TrailFeel;
+    next_cfg.mode = TrailMode::ObserverOnly;
     next_cfg.calibration_id = 777;
     let _ =
         state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
-    assert_eq!(state.trail_session_info().mode, TrailMode::Disabled);
+    assert_eq!(state.trail_session_info().mode, TrailMode::TrailFeel);
     assert_eq!(state.trail_session_info().calibration_id, 0);
 
     let mut race_state = FloatOutBoyPackageState::default();
@@ -1683,7 +1689,7 @@ fn regression_session_info_startup_race_and_parked_retry_backoff() {
     assert!(
         !retry_state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(200_000))
     );
-    retry_state.record_trail_tick_telemetry(crate::trail::TrailControlCompensationSnapshot {
+    retry_state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         config_persist_failed: retry_state.is_trail_config_persist_failed(),
         ..crate::trail::TrailControlCompensationSnapshot::default()
     });
@@ -1885,4 +1891,2433 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         );
     }
     assert!(brk_state.trail_brake_output.theta_brake_deg <= 0.501);
+}
+
+fn phase3_test_firmware(
+    erpm: f32,
+    v_mps: f32,
+    i_motor_a: f32,
+    i_batt_a: f32,
+    duty: f32,
+    v_in_v: f32,
+) -> vescpkg_rs::test_support::FirmwareTest {
+    let fw = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_motor_current_limits(
+            MotorCurrentLimit::new(Current::from_amps(60.0)),
+            MotorCurrentLimit::new(Current::from_amps(-60.0)),
+        )
+        .with_input_current_limits(
+            InputCurrentLimit::new(Current::from_amps(45.0)),
+            InputCurrentLimit::new(Current::from_amps(-35.0)),
+        )
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_mps)),
+            TotalMotorCurrent::new(Current::from_amps(i_motor_a)),
+            InputCurrent::new(Current::from_amps(i_batt_a)),
+            DutyCycle::new(SignedRatio::from_ratio_const(duty)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(i_motor_a)))
+        .with_battery_current_unfiltered(InputCurrent::new(Current::from_amps(i_batt_a)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(v_in_v)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    fw.set_imu_ready(true);
+    fw.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
+    fw
+}
+
+fn phase3_running_state(
+    firmware: &vescpkg_rs::test_support::FirmwareTest,
+    initial_duty: f32,
+    trail_config: TrailConfigV1,
+) -> FloatOutBoyPackageState {
+    let mut state = FloatOutBoyPackageState::from_persisted_config(
+        sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        )
+        .with_footpad(FloatOutBoyFootpadSample::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(3.0),
+            FloatOutBoyFootpadState::Both,
+        ))
+        .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(initial_duty))),
+    );
+    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+    state.trail_config = trail_config;
+    state.trail_active_config = trail_config;
+    state
+}
+
+fn step_phase3_ticks_dt(
+    state: &mut FloatOutBoyPackageState,
+    firmware: &vescpkg_rs::test_support::FirmwareTest,
+    sample: vescpkg_rs::ImuReadSample,
+    pitch: Angle,
+    tick_ms: &mut u32,
+    (tick_step, count): (u32, usize),
+) {
+    let tick_step_u16 = u16::try_from(tick_step).expect("test tick step fits u16");
+    let elapsed = vescpkg_rs::VescSeconds::from_seconds(f32::from(tick_step_u16) / 10_000.0);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    for _ in 0..count {
+        *tick_ms += tick_step;
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            pitch,
+            Angle::ZERO,
+            &firmware.motor(),
+            TimestampTicks::from_ticks(*tick_ms),
+        );
+        let _ = crate::package::threads::tick_float_out_boy_main_thread_with_elapsed(
+            state,
+            &firmware.telemetry(),
+            &firmware.imu(),
+            &firmware.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(*tick_ms),
+            elapsed,
+        );
+    }
+}
+
+fn step_phase3_ticks(
+    state: &mut FloatOutBoyPackageState,
+    firmware: &vescpkg_rs::test_support::FirmwareTest,
+    sample: vescpkg_rs::ImuReadSample,
+    pitch: Angle,
+    tick_ms: &mut u32,
+    count: usize,
+) {
+    step_phase3_ticks_dt(state, firmware, sample, pitch, tick_ms, (20, count));
+}
+
+fn inject_spinup_burst(
+    state: &mut FloatOutBoyPackageState,
+    mut firmware: vescpkg_rs::test_support::FirmwareTest,
+    sample: vescpkg_rs::ImuReadSample,
+    tick_ms: &mut u32,
+) -> vescpkg_rs::test_support::FirmwareTest {
+    for step in 1_u16..=20 {
+        let erpm = 2_500.0 + f32::from(step) * 350.0;
+        firmware = firmware
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm)),
+                VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+                TotalMotorCurrent::new(Current::from_amps(35.0)),
+                InputCurrent::new(Current::from_amps(15.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.86)),
+            )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(35.0)));
+        step_phase3_ticks(
+            state,
+            &firmware,
+            sample,
+            Angle::from_degrees(-6.0),
+            tick_ms,
+            1,
+        );
+    }
+    firmware
+}
+
+#[test]
+fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_without_duty_drop() {
+    let mut firmware = phase3_test_firmware(2_500.0, 3.0, 15.0, 8.0, 0.20, 72.0);
+    let cfg = TrailConfigV1 {
+        unloaded_spinup_cap_enable: true,
+        ..calibrated_trail_config(TrailMode::TrailFeel)
+    };
+    let mut state = phase3_running_state(&firmware, 0.20, cfg);
+    let drive_sample =
+        crate::package::test_support::stationary_imu_sample(Angle::from_degrees(-6.0));
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        zero_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        40,
+    );
+    assert!(!state.trail_unloaded_guard_output.spinup_cap_active);
+    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+
+    firmware = inject_spinup_burst(&mut state, firmware, drive_sample, &mut tick_ms);
+    assert_eq!(
+        state.all_data_payloads().ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::Detected
+    );
+    assert!(state.trail_unloaded_guard_output.spinup_cap_active);
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
+    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+
+    let drive_cmd = state
+        .run_trail_feel_imu_control_step(
+            state.all_data_payloads().ride_state(),
+            Angle::from_degrees(-6.0),
+            Angle::from_degrees(-6.0),
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        )
+        .current()
+        .as_amps();
+    assert!(drive_cmd > 0.0 && drive_cmd <= 20.0);
+
+    let mut brake_cmd = 0.0_f32;
+    for _ in 0..25 {
+        brake_cmd = state
+            .run_trail_feel_imu_control_step(
+                state.all_data_payloads().ride_state(),
+                Angle::from_degrees(10.0),
+                Angle::from_degrees(10.0),
+                AngularVelocity::ZERO,
+                VescSeconds::from_seconds(0.002),
+            )
+            .current()
+            .as_amps();
+    }
+    assert!(brake_cmd < -25.0);
+
+    // Hold constant ERPM while duty stays > 0.86 (RAW_DUTY_CLEAR remains latched above 0.85).
+    firmware = firmware.with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(9_500.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
+        TotalMotorCurrent::new(Current::from_amps(12.0)),
+        InputCurrent::new(Current::from_amps(6.0)),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.86)),
+    );
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        zero_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        160,
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::Detected
+    );
+    assert!(!state.trail_unloaded_guard_output.spinup_cap_active);
+    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+
+    // Trigger IMU timeout cleanup and confirm unloaded guard state resets cleanly.
+    state.trail_unloaded_guard_output = crate::trail::UnloadedDriveGuardOutput {
+        drive_cap_limit: crate::trail::DriveCapLimit::try_new(15.0),
+        spinup_cap_active: true,
+        airborne_cap_active: false,
+        slip_tc_active: false,
+    };
+    state.check_imu_timeout(
+        &firmware.motor(),
+        TimestampTicks::from_ticks(tick_ms + 5_000),
+    );
+    assert!(!state.trail_unloaded_guard_output.spinup_cap_active);
+    assert!(state.trail_unloaded_guard_output.drive_cap_limit.is_none());
+}
+
+fn phase3_freefall_imu_sample() -> vescpkg_rs::ImuReadSample {
+    vescpkg_rs::ImuReadSample::from_parts(
+        vescpkg_rs::ImuAcceleration::from_axes(
+            vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+            vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(0.1)),
+        ),
+        vescpkg_rs::ImuAngularRate::from_axes(
+            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        vescpkg_rs::ImuMagneticField::from_axes(
+            vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
+
+fn phase3_with_motor_state(
+    firmware: vescpkg_rs::test_support::FirmwareTest,
+    erpm: f32,
+    v_mps: f32,
+    i_dir_a: f32,
+    i_batt_a: f32,
+    duty: f32,
+) -> vescpkg_rs::test_support::FirmwareTest {
+    firmware
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_mps)),
+            TotalMotorCurrent::new(Current::from_amps(i_dir_a.abs())),
+            InputCurrent::new(Current::from_amps(i_batt_a)),
+            DutyCycle::new(SignedRatio::from_ratio_const(duty)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(i_dir_a)))
+        .with_battery_current_unfiltered(InputCurrent::new(Current::from_amps(i_batt_a)))
+}
+
+#[test]
+fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touchdown() {
+    let firmware = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    // Intentionally keep `gains_enable: false` to verify airborne cap works independently.
+    let cfg = TrailConfigV1 {
+        gains_enable: false,
+        airborne_iq_cap_enable: true,
+        ..calibrated_trail_config(TrailMode::TrailFeel)
+    };
+    let mut state = phase3_running_state(&firmware, 0.25, cfg);
+    let mut tick_ms = 1_000_u32;
+    let freefall_sample = phase3_freefall_imu_sample();
+    let grounded_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        freefall_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        10,
+    );
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::Grounded
+    );
+    assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
+    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        freefall_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        25,
+    );
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    assert!(state.trail_unloaded_guard_output.airborne_cap_active);
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
+    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+
+    // Mid-air duty pushback / high duty must not disarm the airborne detector or release the cap.
+    // Hold 0.90 duty long enough for the 1 Hz duty EMA to exceed duty_pushback_threshold so the
+    // runtime genuinely enters PushbackDuty while InAir and keeps the airborne cap active.
+    let duty_firmware = firmware.with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+        TotalMotorCurrent::new(Current::from_amps(15.0)),
+        InputCurrent::new(Current::from_amps(8.0)),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.90)),
+    );
+    step_phase3_ticks(
+        &mut state,
+        &duty_firmware,
+        freefall_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        240,
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackDuty
+    );
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    assert!(state.trail_unloaded_guard_output.airborne_cap_active);
+    assert!((10.0..=20.0).contains(&state.trail_bounds.i_max_motor_a));
+
+    // Mid-release on touchdown must ramp smoothly after soft ground recovery (150 ms = 75 ticks)
+    // rather than snapping immediately to full limits.
+    step_phase3_ticks(
+        &mut state,
+        &duty_firmware,
+        grounded_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        90,
+    );
+    assert!(state.trail_unloaded_guard_output.airborne_cap_active);
+    assert!(
+        (16.0..50.0).contains(&state.trail_bounds.i_max_motor_a),
+        "expected intermediate touchdown release cap, got {}",
+        state.trail_bounds.i_max_motor_a
+    );
+
+    step_phase3_ticks(
+        &mut state,
+        &duty_firmware,
+        grounded_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        90,
+    );
+    assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
+    assert!(state.trail_bounds.i_max_motor_a > 50.0);
+}
+
+#[track_caller]
+fn assert_early_hv_pushback(state: &FloatOutBoyPackageState, expected_active: bool) {
+    let adj = state.all_data_payloads().ride_state().setpoint_adjustment();
+    if expected_active {
+        assert_eq!(adj, FloatOutBoySetpointAdjustment::PushbackHighVoltage);
+        assert!(state.trail_early_hv_status.is_active());
+    } else {
+        assert_ne!(adj, FloatOutBoySetpointAdjustment::PushbackHighVoltage);
+        assert!(!state.trail_early_hv_status.is_active());
+    }
+}
+
+#[test]
+fn phase3_early_hv_pushback_engages_before_hard_hv_and_recovers_cleanly() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, 0.0, 0.20, 74.7);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: false,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let early_threshold_v = hard_hv_v - 2.0;
+    let hysteresis_band_v = early_threshold_v - 0.25;
+    let early_v = hard_hv_v - 0.8;
+    let recovered_v = hard_hv_v - 4.5;
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(early_v)));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert_early_hv_pushback(&state, false);
+
+    // Flush Voc below the hysteresis floor before enabling, then cruise inside
+    // [early_threshold_v - 0.5, early_threshold_v] for 0.6 s to verify debounce stays fresh.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(recovered_v)));
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        100,
+    );
+    state.trail_config.early_hv_pushback_enable = true;
+    state.trail_active_config = state.trail_config;
+    firmware =
+        firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hysteresis_band_v)));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(
+        early_threshold_v + 0.1,
+    )));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 1);
+    assert_early_hv_pushback(&state, false);
+
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(early_v)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 40);
+    assert_early_hv_pushback(&state, true);
+    assert!(state.runtime_board_setpoint.as_degrees() > 0.05);
+    assert!(state.trail_bounds.i_min_motor_a <= -50.0);
+
+    // Dipping into [early_threshold_v - 0.5, early_threshold_v] holds pushback latched cleanly.
+    firmware =
+        firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hysteresis_band_v)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 80);
+    assert_early_hv_pushback(&state, true);
+
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(recovered_v)));
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        600,
+    );
+    assert_early_hv_pushback(&state, false);
+    assert!(state.runtime_board_setpoint.as_degrees().abs() < 0.05);
+}
+
+#[test]
+fn phase3_early_hv_does_not_mask_cell_under_voltage_during_tight_regen() {
+    let firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -2.0, 0.20, 68.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    config[271] = 1;
+    assert!(crate::package::set_float_out_boy_custom_config_for_test(
+        &mut state, &config
+    ));
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(30.0)),
+        InputCurrent::new(Current::from_amps(-0.5)),
+    );
+    state
+        .bms
+        .initialize_start_epoch(TimestampTicks::from_ticks(0));
+    state.record_bms_sample(
+        vescpkg_rs::BmsSample::try_from_telemetry(2.0, 3.2, 25, 25, 30, 0.0)
+            .expect("finite BMS sample"),
+    );
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert!(
+        state
+            .bms_faults_for_test()
+            .contains(vescpkg_rs::BmsFaults::CELL_UNDER_VOLTAGE)
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackLowVoltage
+    );
+    assert!(!state.trail_early_hv_status.is_active());
+}
+
+#[test]
+fn phase3_early_hv_timer_isolated_from_duty_gate_preemption_and_hard_hv() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, 0.0, 0.03, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.03,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let early_threshold_v = hard_hv_v - 2.0;
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Dwell 0.6 s in the lower half of the Early HV band while duty <= 0.05; timer stays reset.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(
+        early_threshold_v + 0.1,
+    )));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_early_hv_pushback(&state, false);
+
+    // Enabling duty > 0.05 starts a fresh 0.5 s Early HV debounce instead of instant tiltback.
+    firmware = firmware.with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(3.5)),
+        TotalMotorCurrent::new(Current::from_amps(-10.0)),
+        InputCurrent::new(Current::from_amps(0.0)),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.20)),
+    );
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert!(state.all_data_payloads().duty_cycle().ratio().as_ratio() > 0.05);
+    assert_early_hv_pushback(&state, false);
+
+    // Holding duty > 0.05 in the lower band engages Early HV after 0.5 s while keeping Hard HV fresh.
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_early_hv_pushback(&state, true);
+    let setpoint_before_hard_crossing = state.runtime_board_setpoint.as_degrees();
+
+    // Crossing just above Hard HV (< +1 V) preserves active Early HV tiltback instead of
+    // unwinding to zero while keeping stock Hard HV's own 0.5 s debounce timer fresh.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.2)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, true);
+    assert!(state.runtime_board_setpoint.as_degrees() >= setpoint_before_hard_crossing - 1.0e-3);
+    assert!(!state.high_voltage_ticks.older_than(
+        TimestampTicks::from_ticks(tick_ms),
+        VescSeconds::from_seconds(0.5)
+    ));
+
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+    );
+    assert!(!state.trail_early_hv_status.is_active());
+}
+
+#[test]
+fn phase3_hard_hv_exit_holds_early_hv_without_debounce_unwind() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, 0.0, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Enter Hard HV immediately (> +1 V above Hard HV threshold).
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 1.1)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 5);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+    );
+    assert!(!state.trail_early_hv_status.is_active());
+
+    // Easing back from Hard HV into the lower hysteresis band below the immediate threshold
+    // (volt_frac < 0.5 and estimator settled below early_threshold_v + 0.5*span) must stay
+    // active purely via PostHardHvHold without resetting for 0.5 s or dropping setpoint toward 0.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 2.2)));
+    // Settle estimator cleanly into the hysteresis band while verifying each tick holds pushback.
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 10),
+    );
+    assert!(
+        state
+            .trail_voc_est_v
+            .is_some_and(|v_oc| v_oc < hard_hv_v - 1.5),
+        "expected estimator below immediate band, got {:?}",
+        state.trail_voc_est_v
+    );
+    let setpoint_before_drop = state.runtime_board_setpoint.as_degrees().abs();
+    assert_early_hv_pushback(&state, true);
+    // One more tick strictly below immediate threshold must preserve tiltback and not sag.
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 1);
+    assert_early_hv_pushback(&state, true);
+    assert!(state.runtime_board_setpoint.as_degrees().abs() >= setpoint_before_drop);
+
+    // Dropping well below the hysteresis clear voltage releases Early HV cleanly.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 4.5)));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 40),
+    );
+    assert_early_hv_pushback(&state, false);
+}
+
+#[test]
+fn phase3_early_hv_triggers_before_esc_regen_cutoff_and_derates_margin() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -2.0, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let cut_start_v = hard_hv_v - 4.0;
+    let cut_end_v = hard_hv_v - 2.5;
+    state.record_regen_cut_thresholds(cut_start_v, cut_end_v);
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(40.0)),
+        InputCurrent::new(Current::from_amps(-20.0)),
+    );
+    // Verify the shortened voltage band triggers inside [cut_start_v, cut_end_v) well before
+    // zero-regen cut_end_v (1.5 V span -> cut_start_v + 0.9 V sits at 60% of the cut span).
+    firmware =
+        firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(cut_start_v + 0.9)));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert_early_hv_pushback(&state, true);
+
+    // Near cut_end_v (zero regen remaining) stays active as well.
+    firmware =
+        firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(cut_end_v - 0.05)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert_early_hv_pushback(&state, true);
+}
+
+#[test]
+fn phase3_early_hv_debounce_does_not_suppress_active_speed_pushback() {
+    let mut firmware = phase3_test_firmware(2_500.0, 5.0, -10.0, 0.0, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    crate::package::test_support::edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+            vescpkg_rs::WireByte::new(10),
+        ));
+    });
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(
+        hard_hv_v - 2.0 + 0.1,
+    )));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackSpeed
+    );
+    assert!(!state.trail_early_hv_status.is_active());
+
+    // Continuing through the 0.5 s Early HV debounce promotes speed pushback cleanly to Early HV.
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_early_hv_pushback(&state, true);
+}
+
+fn step_phase3_regen_ticks(
+    state: &mut FloatOutBoyPackageState,
+    firmware: vescpkg_rs::test_support::FirmwareTest,
+    (erpm, v_mps, i_dir_a, i_batt_a, duty): (f32, f32, f32, f32, f32),
+    sample: vescpkg_rs::ImuReadSample,
+    pitch: Angle,
+    tick_ms: &mut u32,
+    count: usize,
+) -> vescpkg_rs::test_support::FirmwareTest {
+    let firmware = phase3_with_motor_state(firmware, erpm, v_mps, i_dir_a, i_batt_a, duty);
+    step_phase3_ticks(state, &firmware, sample, pitch, tick_ms, count);
+    firmware
+}
+
+#[test]
+fn phase3_early_hv_detects_unexposed_esc_regen_cutoff_on_stock_fw() {
+    let mut firmware = phase3_test_firmware(3_500.0, 7.0, -10.0, -5.0, 0.15, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.15,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let pitch = Angle::from_degrees(8.0);
+    let sample = crate::package::test_support::stationary_imu_sample(pitch);
+    for _ in 0..500 {
+        state.update_balance_filter(sample);
+    }
+    let mut tick_ms = 1_000_u32;
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 45);
+
+    // Healthy braking (-10 A, -5 A), negative-I_batt mismatch (-1 A, -2 A), and sustained
+    // motoring current (positive directional or battery current) must all stay inactive.
+    for (i_dir, i_batt, count) in [
+        (-10.0, -5.0, 40),
+        (-1.0, -2.0, 40),
+        (8.0, 3.0, 40),
+        (8.0, 0.0, 40),
+        (-1.0, 3.0, 40),
+    ] {
+        firmware = step_phase3_regen_ticks(
+            &mut state,
+            firmware,
+            (3_500.0, 7.0, i_dir, i_batt, 0.35),
+            sample,
+            pitch,
+            &mut tick_ms,
+            count,
+        );
+        assert_early_hv_pushback(&state, false);
+    }
+
+    // 58 ms mismatch (< 60 ms; 1st sample arms dwell at 0 + 29*2ms = 58 ms) -> 2 ms
+    // interruption -> 58 ms mismatch stays inactive; +2 ms engages.
+    for (i_dir, i_batt, count) in [(-1.0, 0.0, 30), (-1.0, -2.0, 1), (-1.0, 0.0, 30)] {
+        firmware = step_phase3_regen_ticks(
+            &mut state,
+            firmware,
+            (3_500.0, 7.0, i_dir, i_batt, 0.35),
+            sample,
+            pitch,
+            &mut tick_ms,
+            count,
+        );
+        assert_early_hv_pushback(&state, false);
+    }
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 1);
+    assert_early_hv_pushback(&state, true);
+
+    // Restoring healthy braking while still at duty 0.35 clears Early HV cleanly.
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    for _ in 0..500 {
+        state.update_balance_filter(zero_sample);
+    }
+    let _ = step_phase3_regen_ticks(
+        &mut state,
+        firmware,
+        (3_500.0, 7.0, -10.0, -5.0, 0.35),
+        zero_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        600,
+    );
+    assert_early_hv_pushback(&state, false);
+    assert!(state.runtime_board_setpoint.as_degrees().abs() < 0.05);
+}
+
+#[test]
+fn phase3_early_hv_regen_cutoff_handles_reverse_travel() {
+    let mut rev_fw = phase3_test_firmware(-3_500.0, -7.0, 10.0, -5.0, 0.15, 70.0);
+    let mut rev_state = phase3_running_state(
+        &rev_fw,
+        0.15,
+        TrailConfigV1 {
+            gains_enable: false,
+            airborne_iq_cap_enable: false,
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        rev_state.serialized_config.high_voltage_threshold(),
+        rev_state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let rev_sample = crate::package::test_support::stationary_imu_sample(Angle::from_degrees(-8.0));
+    for _ in 0..500 {
+        rev_state.update_balance_filter(rev_sample);
+    }
+    let mut tick_ms = 1_000_u32;
+    rev_fw = rev_fw.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
+    step_phase3_ticks(
+        &mut rev_state,
+        &rev_fw,
+        rev_sample,
+        Angle::from_degrees(-8.0),
+        &mut tick_ms,
+        45,
+    );
+    // Gentle reverse braking (`iq = +3 A`, `i_batt = -0.5 A`): must NOT false-trigger.
+    rev_fw = phase3_with_motor_state(rev_fw, -3_500.0, -7.0, 3.0, -0.5, 0.35);
+    step_phase3_ticks(
+        &mut rev_state,
+        &rev_fw,
+        rev_sample,
+        Angle::from_degrees(-8.0),
+        &mut tick_ms,
+        40,
+    );
+    assert_early_hv_pushback(&rev_state, false);
+
+    // Reverse ESC regen cutoff (`iq = +1 A`, `i_batt = 0 A` for >= 60 ms): DOES trigger.
+    rev_fw = phase3_with_motor_state(rev_fw, -3_500.0, -7.0, 1.0, 0.0, 0.35);
+    step_phase3_ticks(
+        &mut rev_state,
+        &rev_fw,
+        rev_sample,
+        Angle::from_degrees(-8.0),
+        &mut tick_ms,
+        35,
+    );
+    assert_early_hv_pushback(&rev_state, true);
+}
+
+#[test]
+fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
+    let mut air_fw = phase3_test_firmware(3_500.0, 7.0, -10.0, -5.0, 0.15, 70.0);
+    let mut air_state = phase3_running_state(
+        &air_fw,
+        0.15,
+        TrailConfigV1 {
+            gains_enable: false,
+            airborne_iq_cap_enable: false,
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        air_state.serialized_config.high_voltage_threshold(),
+        air_state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    air_fw = air_fw.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
+    let ground_sample =
+        crate::package::test_support::stationary_imu_sample(Angle::from_degrees(8.0));
+    air_fw.set_imu_acceleration(ground_sample.acceleration());
+    for _ in 0..500 {
+        air_state.update_balance_filter(ground_sample);
+    }
+    let mut tick_ms = 1_000_u32;
+    let pitch = Angle::from_degrees(8.0);
+    step_phase3_ticks(
+        &mut air_state,
+        &air_fw,
+        ground_sample,
+        pitch,
+        &mut tick_ms,
+        45,
+    );
+
+    // Prime 58 ms of grounded mismatch, then simulate VESC's exact liftoff race:
+    // main-loop `imu` sees the first low-g (or non-finite) sample while the fast latch
+    // still contains a grounded sample recorded before the next callback cycle.
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let nan_accel = vescpkg_rs::ImuAcceleration::from_axes(
+        vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(f32::NAN)),
+        vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
+        vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(1.0)),
+    );
+    for (boundary_accel, expect_active) in [
+        (phase3_freefall_imu_sample().acceleration(), false),
+        (nan_accel, false),
+        (ground_sample.acceleration(), true),
+    ] {
+        air_fw.set_imu_acceleration(ground_sample.acceleration());
+        air_fw = step_phase3_regen_ticks(
+            &mut air_state,
+            air_fw,
+            (3_500.0, 7.0, -1.0, 0.0, 0.35),
+            ground_sample,
+            pitch,
+            &mut tick_ms,
+            30,
+        );
+        assert_early_hv_pushback(&air_state, false);
+
+        tick_ms += 20;
+        air_state.handle_imu_control_sample_with_inputs(
+            ground_sample,
+            pitch,
+            Angle::ZERO,
+            &air_fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        air_fw.set_imu_acceleration(boundary_accel);
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut air_state,
+            &air_fw.telemetry(),
+            &air_fw.imu(),
+            &air_fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        assert_early_hv_pushback(&air_state, expect_active);
+    }
+
+    // Continuing freefall confirms `InAir` and keeps Early HV suppressed.
+    air_fw.set_imu_acceleration(phase3_freefall_imu_sample().acceleration());
+    step_phase3_ticks(
+        &mut air_state,
+        &air_fw,
+        phase3_freefall_imu_sample(),
+        pitch,
+        &mut tick_ms,
+        35,
+    );
+    assert_eq!(
+        air_state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    assert_early_hv_pushback(&air_state, false);
+}
+
+#[test]
+fn phase3_low_voltage_ignores_nan_battery_voltage() {
+    let firmware = phase3_test_firmware(1_500.0, 3.5, 0.0, 0.0, 0.20, f32::NAN);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: false,
+            ..TrailConfigV1::DEFAULT
+        },
+    );
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert_ne!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackLowVoltage
+    );
+}
+
+#[test]
+fn phase3_post_vibration_drive_cap_clamps_motor_tone_during_airborne_cap() {
+    let firmware = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.30, 74.7);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.30,
+        TrailConfigV1 {
+            airborne_iq_cap_enable: true,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let freefall_sample = phase3_freefall_imu_sample();
+    let mut tick_ms = 1_000_u32;
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        freefall_sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        25,
+    );
+    assert!(state.trail_unloaded_guard_output.airborne_cap_active);
+    let cap_a = state.trail_bounds.i_max_motor_a;
+    assert!((10.0..=20.0).contains(&cap_a));
+
+    // Request current near the cap with a strong +15 A motor tone pulse; apply_motor_control
+    // must clamp the final post-tone drive command to `trail_bounds.i_max_motor_a`.
+    state.motor_control.play_tone(
+        vescpkg_rs::Frequency::from_hertz(250.0),
+        MotorCurrent::new(Current::from_amps(15.0)),
+        vescpkg_rs::prelude::SampleRate::from_hertz(1_000.0),
+    );
+    state.motor_control.set_tone_phase_for_test(2, 1);
+    state.request_motor_current(MotorCurrent::new(Current::from_amps(cap_a - 2.0)));
+    assert!(state.apply_motor_control(
+        &firmware.motor(),
+        FloatOutBoyRunState::Running,
+        TimestampTicks::from_ticks(tick_ms),
+    ));
+    let emitted_a = firmware.commanded_current().current().as_amps();
+    assert!(
+        emitted_a <= cap_a + 1.0e-4,
+        "post-tone current {emitted_a} A exceeded airborne drive cap {cap_a} A"
+    );
+}
+
+#[test]
+fn phase3_startup_trail_config_load_does_not_clobber_runtime_update() {
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let stale_cfg = TrailConfigV1 {
+        mode: TrailMode::Disabled,
+        hv_margin_v: 1.5,
+        ..TrailConfigV1::DEFAULT
+    };
+    let stale_eeprom = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+        assert!(crate::trail::store_persisted_trail_config(
+            effects, &stale_cfg
+        ));
+        crate::trail::load_persisted_trail_config(effects)
+    });
+
+    let mut state = FloatOutBoyPackageState::default();
+    let runtime_cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        early_hv_pushback_enable: true,
+        hv_margin_v: 3.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let payload = runtime_cfg.encode();
+    let (prepared, _persist_now, status) =
+        state.prepare_trail_config_update(&payload, TimestampTicks::from_ticks(1_000));
+    assert_eq!(prepared, runtime_cfg);
+    assert_ne!(
+        status,
+        crate::trail::TrailConfigAckStatus::RejectedInvalidPayload
+    );
+
+    assert!(!state.apply_persisted_trail_config_if_current(&stale_eeprom, 0));
+    assert_eq!(state.trail_config(), runtime_cfg);
+}
+
+#[test]
+fn phase3_low_regen_limit_alone_debounces_and_negative_duty_engages_early_hv() {
+    let firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -1.5, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(40.0)),
+        InputCurrent::new(Current::from_amps(-0.8)),
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Low regen limit (`eff_regen_max_a <= 1.0 && i_batt < -0.5`) alone at nominal voltage
+    // debounces instead of jumping to immediate tiltback on the first ticks.
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert_early_hv_pushback(&state, false);
+
+    // Holding the low regen limit past the 0.5 s debounce engages Early HV cleanly.
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_early_hv_pushback(&state, true);
+    drop(firmware);
+
+    // Separately verify that reverse firmware duty (`mc_get_duty_cycle_now() == -0.20`)
+    // filters through `.magnitude()` into a positive `duty_cycle > 0.05` from zero init
+    // and passes both Early HV and Hard HV gates with Hard HV precedence intact.
+    let neg_fw = phase3_test_firmware(-1_500.0, -3.5, 10.0, 0.0, -0.20, hard_hv_v - 0.5);
+    let mut neg_state = phase3_running_state(
+        &neg_fw,
+        0.0,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let mut neg_tick_ms = 1_000_u32;
+    step_phase3_ticks_dt(
+        &mut neg_state,
+        &neg_fw,
+        sample,
+        Angle::ZERO,
+        &mut neg_tick_ms,
+        (100, 80),
+    );
+    assert!(
+        neg_state
+            .all_data_payloads()
+            .duty_cycle()
+            .ratio()
+            .as_ratio()
+            > 0.05
+    );
+    assert_early_hv_pushback(&neg_state, true);
+
+    let neg_hard_fw =
+        neg_fw.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 1.5)));
+    step_phase3_ticks(
+        &mut neg_state,
+        &neg_hard_fw,
+        sample,
+        Angle::ZERO,
+        &mut neg_tick_ms,
+        2,
+    );
+    assert_eq!(
+        neg_state
+            .all_data_payloads()
+            .ride_state()
+            .setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+    );
+    assert!(!neg_state.trail_early_hv_status.is_active());
+}
+
+#[test]
+fn phase3_hard_hv_window_yields_to_cell_low_voltage_and_retains_early_hv_angle() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, 0.0, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    config[271] = 1;
+    assert!(crate::package::set_float_out_boy_custom_config_for_test(
+        &mut state, &config
+    ));
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Ramp Early HV well past 25% of full HV tiltback angle (volt_frac = 0.8 -> 85% target).
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 0.4)));
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        900,
+    );
+    assert_early_hv_pushback(&state, true);
+    let full_hv_deg = state
+        .serialized_config
+        .high_voltage_pushback_angle()
+        .as_degrees();
+    let pre_hard_angle = state.runtime_board_setpoint.as_degrees();
+    assert!(
+        pre_hard_angle > full_hv_deg * 0.25 + 0.5,
+        "expected Early HV setpoint {pre_hard_angle} > 25% of {full_hv_deg} + 0.5 deg"
+    );
+
+    // Crossing just above Hard HV (< +1 V) even when `early.frac` drops to 0.0 (`hv_margin_v = 0`)
+    // must retain at least the active Early HV angle instead of dropping back toward 25% of full
+    // HV tiltback during the 0.5 s debounce window.
+    state.trail_config.hv_margin_v = 0.0;
+    state.trail_active_config.hv_margin_v = 0.0;
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.2)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert_early_hv_pushback(&state, true);
+    assert!(
+        state.runtime_board_setpoint.as_degrees() >= pre_hard_angle - 1.0e-3,
+        "Hard HV debounce window unwound Early HV angle from {pre_hard_angle} to {}",
+        state.runtime_board_setpoint.as_degrees()
+    );
+
+    // A simultaneous BMS cell undervoltage fault during the Hard HV 0.5 s debounce window
+    // must preempt Early HV continuation so PushbackLowVoltage wins.
+    state
+        .bms
+        .initialize_start_epoch(TimestampTicks::from_ticks(0));
+    state.record_bms_sample(
+        vescpkg_rs::BmsSample::try_from_telemetry(2.0, 3.2, 25, 25, 30, 0.0)
+            .expect("finite BMS sample"),
+    );
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackLowVoltage
+    );
+}
+
+#[test]
+fn phase3_immediate_early_hv_tiltback_promotes_over_speed_pushback() {
+    let mut firmware = phase3_test_firmware(2_500.0, 5.0, -10.0, 0.0, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    crate::package::test_support::edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+            vescpkg_rs::WireByte::new(10),
+        ));
+    });
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Enter active PushbackSpeed first.
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 15);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackSpeed
+    );
+
+    // Jumping into the upper half of the Early HV band (volt_frac >= 0.5) triggers immediate
+    // Early HV tiltback, which must promote over active speed pushback right away.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 0.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert_early_hv_pushback(&state, true);
+}
+
+#[test]
+fn phase3_regen_starvation_disabled_when_cutoff_thresholds_known_and_resets_on_gap() {
+    let mut firmware = phase3_test_firmware(3_500.0, 7.0, -10.0, -5.0, 0.15, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.15,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let pitch = Angle::from_degrees(8.0);
+    let sample = crate::package::test_support::stationary_imu_sample(pitch);
+    for _ in 0..500 {
+        state.update_balance_filter(sample);
+    }
+    let mut tick_ms = 1_000_u32;
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 45);
+
+    // 1) An unsampled gap > 25 ms (`elapsed = 0.040 s`) resets the 60 ms regen-starved dwell
+    //    instead of counting the gap toward continuous starvation.
+    firmware = phase3_with_motor_state(firmware, 3_500.0, 7.0, -1.0, 0.0, 0.35);
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 20);
+    assert_early_hv_pushback(&state, false);
+    tick_ms += 400;
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
+    let _ = state.refresh_main_loop_runtime_state_elapsed(
+        &snapshot,
+        &firmware.imu(),
+        &firmware.motor(),
+        (adc, adc),
+        TimestampTicks::from_ticks(tick_ms),
+        VescSeconds::from_seconds(0.040),
+    );
+    assert_early_hv_pushback(&state, false);
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 20);
+    assert_early_hv_pushback(&state, false);
+
+    // 2) Once valid ESC regen-cutoff thresholds are known, inferred regen-starvation dwell is
+    //    disabled well below cut_start_v.
+    state.record_regen_cut_thresholds(hard_hv_v - 2.0, hard_hv_v - 0.5);
+    step_phase3_ticks(&mut state, &firmware, sample, pitch, &mut tick_ms, 50);
+    assert_early_hv_pushback(&state, false);
+}
+
+#[test]
+fn phase3_voltage_jump_above_hard_hv_engages_immediate_early_hv_and_zero_angle_keeps_telemetry() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -5.0, 0.25, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.25,
+        TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            ..TrailConfigV1::DEFAULT
+        },
+    );
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Settle below Early HV so both timers are freshly reset.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 4.0)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 10);
+    assert_early_hv_pushback(&state, false);
+
+    // Jump directly into (hard_hv_v, hard_hv_v + 1.0] before 0.5 s Hard HV debounce expires:
+    // Early HV must engage immediately rather than being suppressed for 0.5 s.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, true);
+
+    // Zero high_voltage_pushback_angle configured from an Inactive state must still activate
+    // Early HV telemetry and adjustment when entering the HV band cleanly.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 4.0)));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 30),
+    );
+    assert_early_hv_pushback(&state, false);
+    crate::package::test_support::edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD,
+            Angle::ZERO,
+        ));
+    });
+    let setpoint_before_zero_hv = state.runtime_board_setpoint.as_degrees().abs();
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, true);
+    assert!(state.runtime_board_setpoint.as_degrees().abs() <= setpoint_before_zero_hv);
+}
+
+#[test]
+fn phase3_hard_hv_window_honors_elapsed_early_hv_debounce() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -1.5, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 0.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(40.0)),
+        InputCurrent::new(Current::from_amps(-0.8)),
+    );
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Start low-regen-limit Early HV debounce below Hard HV for 0.40 s (< 0.50 s).
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 4.0)));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 20),
+    );
+    assert_early_hv_pushback(&state, false);
+
+    // Climb into the Hard HV debounce window (hard_hv_v, hard_hv_v + 1.0]. With hv_margin_v == 0.0,
+    // Early HV remains in EarlyHvTrigger::Debouncing, so crossing 0.50 s on trail_early_hv_ticks
+    // (~0.16 s later, well before the 0.50 s Hard HV timer expires) must engage tiltback.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.5)));
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 8),
+    );
+    assert_early_hv_pushback(&state, true);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+    );
+    assert!(
+        state.runtime_board_setpoint.as_degrees().abs() > 0.0,
+        "elapsed Early HV debounce must drive non-zero tiltback inside the Hard HV window"
+    );
+}
+
+#[test]
+fn phase3_hv_margin_zero_preserves_esc_regen_cutoff_ramp_and_nan_voltage_clears_early_hv() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -1.5, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 0.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    state.record_regen_cut_thresholds(hard_hv_v - 4.0, hard_hv_v - 2.0);
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Even with hv_margin_v == 0.0, a known ESC regen-cutoff band below Hard HV must still
+    // compute non-zero volt_frac and trigger immediate Early HV near cut_end_v.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 2.2)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, true);
+
+    // Non-finite bus voltage must clear Early HV hysteresis rather than pinning it indefinitely.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(f32::NAN)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, false);
+}
+
+#[test]
+fn phase3_hard_hv_debounce_preserves_hv_alert_over_speed_pushback() {
+    let mut firmware = phase3_test_firmware(2_500.0, 5.0, -10.0, -1.5, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 0.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(40.0)),
+        InputCurrent::new(Current::from_amps(-0.8)),
+    );
+    crate::package::test_support::edit_config(&mut state, |config| {
+        assert!(config.set(
+            crate::config::FloatOutBoyConfigImage::SPEED_PUSHBACK_THRESHOLD_FIELD,
+            vescpkg_rs::WireByte::new(10),
+        ));
+    });
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+
+    // Above hard_hv_v inside the 0.5 s Hard HV debounce window while speed exceeds threshold
+    // and Early HV is also debouncing: Hard HV must keep precedence (adjustment None, HV alert)
+    // instead of yielding to speed pushback.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v + 0.5)));
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 5);
+    assert_eq!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::None
+    );
+    assert_eq!(
+        state.all_data_payloads().beep_reason(),
+        crate::protocol::FloatOutBoyBeepReason::HighVoltage
+    );
+}
+
+#[test]
+fn phase3_first_running_tick_and_hard_hv_handoff_preserve_debounce_and_retained_angle() {
+    let mut firmware = phase3_test_firmware(1_500.0, 3.5, -10.0, -1.5, 0.20, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 0.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
+        InputCurrent::new(Current::from_amps(40.0)),
+        InputCurrent::new(Current::from_amps(-0.8)),
+    );
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+
+    // 1) Even when starting at a large system timestamp on the very first Running tick with a
+    // low regen limit, Early HV must wait 0.5 s rather than treating timestamp 0 as elapsed.
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 4.0)));
+    let mut tick_ms = 50_000_u32;
+    step_phase3_ticks(&mut state, &firmware, sample, Angle::ZERO, &mut tick_ms, 1);
+    assert_early_hv_pushback(&state, false);
+    assert_ne!(
+        state.all_data_payloads().ride_state().setpoint_adjustment(),
+        FloatOutBoySetpointAdjustment::PushbackHighVoltage
+    );
+
+    // After 0.52 s of sustained Running ticks, debounce completes and engages Early HV.
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        sample,
+        Angle::ZERO,
+        &mut tick_ms,
+        (200, 26),
+    );
+    assert_early_hv_pushback(&state, true);
+    drop(firmware);
+
+    // 2) After Hard HV commands full angle, dropping into the Early HV hysteresis band must
+    // not step the target angle down below the retained Hard HV angle before hysteresis clears.
+    let mut handoff_fw = phase3_test_firmware(1_500.0, 3.5, -10.0, -2.0, 0.20, 74.7);
+    let mut handoff_state = phase3_running_state(
+        &handoff_fw,
+        0.20,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 2.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let full_hv_deg = handoff_state
+        .serialized_config
+        .high_voltage_pushback_angle()
+        .as_degrees();
+    let handoff_hard_v = super::imu_runtime::pack_voltage_threshold(
+        handoff_state.serialized_config.high_voltage_threshold(),
+        handoff_state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    let mut h_ticks = 1_000_u32;
+    handoff_fw =
+        handoff_fw.with_input_voltage(InputVoltage::new(Voltage::from_volts(handoff_hard_v + 1.2)));
+    step_phase3_ticks_dt(
+        &mut handoff_state,
+        &handoff_fw,
+        sample,
+        Angle::ZERO,
+        &mut h_ticks,
+        (200, 150),
+    );
+    let retained_hard_hv_deg = handoff_state.runtime_board_setpoint.as_degrees().abs();
+    assert!(
+        retained_hard_hv_deg > full_hv_deg * 0.45,
+        "expected Hard HV pushback > 45% of {full_hv_deg}, got {retained_hard_hv_deg}"
+    );
+
+    // Step below Hard HV into Early HV hysteresis where scale alone (~0.29 * full_hv_deg) is
+    // strictly below the retained Hard HV angle.
+    handoff_fw =
+        handoff_fw.with_input_voltage(InputVoltage::new(Voltage::from_volts(handoff_hard_v - 1.9)));
+    step_phase3_ticks_dt(
+        &mut handoff_state,
+        &handoff_fw,
+        sample,
+        Angle::ZERO,
+        &mut h_ticks,
+        (200, 10),
+    );
+    assert_early_hv_pushback(&handoff_state, true);
+    assert!(
+        handoff_state.runtime_board_setpoint.as_degrees().abs() >= retained_hard_hv_deg - 0.05,
+        "retained Hard HV angle must prevent downward slew during Early HV handoff: got {} vs {}",
+        handoff_state.runtime_board_setpoint.as_degrees(),
+        retained_hard_hv_deg
+    );
+}
+
+#[test]
+fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_motor_config_change() {
+    let mut firmware = phase3_test_firmware(3_500.0, 7.0, -10.0, -5.0, 0.15, 70.0);
+    let mut state = phase3_running_state(
+        &firmware,
+        0.15,
+        TrailConfigV1 {
+            early_hv_pushback_enable: true,
+            hv_margin_v: 0.0,
+            r_pack_default_ohm: 0.0,
+            ..calibrated_trail_config(TrailMode::TrailFeel)
+        },
+    );
+    let hard_hv_v = super::imu_runtime::pack_voltage_threshold(
+        state.serialized_config.high_voltage_threshold(),
+        state.motor_config.battery_cell_count,
+    )
+    .as_volts();
+    firmware = firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hard_hv_v - 3.5)));
+
+    // Command strong braking via pitch >= 8 deg so balance loop demands < -8 A in travel direction,
+    // starting with non-qualifying samples then a 20 ms step to the first qualifying sample.
+    let pitch = Angle::from_degrees(8.0);
+    let pitch_sample = crate::package::test_support::stationary_imu_sample(pitch);
+    for _ in 0..500 {
+        state.update_balance_filter(pitch_sample);
+    }
+    firmware = phase3_with_motor_state(firmware, 3_500.0, 7.0, -10.0, -5.0, 0.35);
+    let mut tick_ms = 1_000_u32;
+    step_phase3_ticks(
+        &mut state,
+        &firmware,
+        pitch_sample,
+        pitch,
+        &mut tick_ms,
+        125,
+    );
+    assert_early_hv_pushback(&state, false);
+
+    // First qualifying sample (i_batt collapsed to 0) starts dwell at 0.0 s without crediting the
+    // preceding 20 ms step.
+    firmware = phase3_with_motor_state(firmware, 3_500.0, 7.0, -1.0, 0.0, 0.35);
+    step_phase3_ticks_dt(
+        &mut state,
+        &firmware,
+        pitch_sample,
+        pitch,
+        &mut tick_ms,
+        (200, 1),
+    );
+    assert_early_hv_pushback(&state, false);
+
+    // Consecutive 2 ms qualifying samples totaling 58 ms (29 ticks * 2 ms) must still stay
+    // inactive, then reaching >= 60 ms dwell engages Early HV.
+    step_phase3_ticks(&mut state, &firmware, pitch_sample, pitch, &mut tick_ms, 29);
+    assert_early_hv_pushback(&state, false);
+    step_phase3_ticks(&mut state, &firmware, pitch_sample, pitch, &mut tick_ms, 2);
+    assert_early_hv_pushback(&state, true);
+
+    // Unrelated motor-config edits (e.g. resistance) must preserve recorded LispBM
+    // regen-cut thresholds; battery-config changes invalidate them until re-polled.
+    state.record_regen_cut_thresholds(66.0, 68.0);
+    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+    let unchanged = state.motor_config;
+    state.finish_aux_motor_config_refresh(unchanged, TimestampTicks::from_ticks(2_000));
+    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+
+    let mut resistance_only = unchanged;
+    resistance_only.foc_motor_r_ohm += 0.01;
+    state.finish_aux_motor_config_refresh(resistance_only, TimestampTicks::from_ticks(7_000));
+    assert_eq!(state.recorded_regen_cut_thresholds(), Some((66.0, 68.0)));
+
+    let mut battery_edited = resistance_only;
+    battery_edited.battery_cell_count = Some(BatteryCellCount::try_new(20).expect("20s"));
+    state.finish_aux_motor_config_refresh(battery_edited, TimestampTicks::from_ticks(12_000));
+    assert_eq!(state.recorded_regen_cut_thresholds(), None);
+}
+
+fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_support::FirmwareTest {
+    let fw = vescpkg_rs::test_support::FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+            TotalMotorCurrent::new(Current::from_amps(motor_current_a)),
+            InputCurrent::new(Current::from_amps(motor_current_a * 0.3)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+        )
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+            motor_current_a,
+        )))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+    fw.set_imu_ready(true);
+    fw
+}
+
+fn run_observer_shadow_phase(
+    states: [&mut FloatOutBoyPackageState; 2],
+    imu_sample: vescpkg_rs::prelude::ImuReadSample,
+    clock: (&mut u32, &mut u64),
+    steps: u32,
+    motor_current_a: f32,
+) {
+    let [shadow_st, no_shadow_st] = states;
+    let (tick_ms, next_imu_scaled) = clock;
+    let fw = make_observer_shadow_firmware(motor_current_a);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    for _ in 0..steps {
+        *tick_ms += 20;
+        for st in [&mut *shadow_st, &mut *no_shadow_st] {
+            let _ = tick_float_out_boy_main_thread_with(
+                st,
+                &fw.telemetry(),
+                &fw.imu(),
+                &fw.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(*tick_ms),
+            );
+        }
+        while *next_imu_scaled <= u64::from(*tick_ms) * 620 {
+            let imu_tick = u32::try_from(*next_imu_scaled / 620).unwrap_or(*tick_ms);
+            for st in [&mut *shadow_st, &mut *no_shadow_st] {
+                st.handle_imu_control_sample_with_inputs(
+                    imu_sample,
+                    Angle::ZERO,
+                    Angle::ZERO,
+                    &fw.motor(),
+                    TimestampTicks::from_ticks(imu_tick),
+                );
+            }
+            *next_imu_scaled += 10_000;
+        }
+    }
+}
+
+fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
+    let mut base_payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+    );
+    base_payloads.set_setpoints(crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::default());
+    let mut s = FloatOutBoyPackageState::from_persisted_config(base_payloads);
+    crate::package::test_support::edit_config(&mut s, |cfg| {
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
+            vescpkg_rs::prelude::AngleCurrentGain::new(10.0)
+        ));
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
+            vescpkg_rs::prelude::IntegralCurrentGain::new(0.05)
+        ));
+        assert!(cfg.set(
+            crate::config::FloatOutBoyBalanceConfig::KI_LIMIT_FIELD,
+            MotorCurrent::new(Current::from_amps(10.0))
+        ));
+    });
+    s.trail_config = TrailConfigV1 {
+        mode: TrailMode::ObserverOnly,
+        shadow_eval,
+        load_gain_deg_per_m_s2: 1.5,
+        load_velocity_damping_deg_per_m_s: 0.0,
+        load_deadband_m_s2: 0.05,
+        theta_load_max_deg: 4.0,
+        theta_load_rate_deg_per_s: 20.0,
+        theta_load_release_rate_deg_per_s: 20.0,
+        rolling_resistance_accel_m_s2: 0.0,
+        aero_drag_coeff_n_per_mps2: 0.0,
+        ..calibrated_trail_config(TrailMode::ObserverOnly)
+    };
+    s
+}
+
+#[test]
+fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_drift() {
+    let elapsed_imu = VescSeconds::from_seconds(1.0 / 620.0);
+    let imu_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
+        vescpkg_rs::prelude::ImuAcceleration::from_axes(
+            vescpkg_rs::prelude::ImuAccelerationX::new(AccelerationG::ZERO),
+            vescpkg_rs::prelude::ImuAccelerationY::new(AccelerationG::ZERO),
+            vescpkg_rs::prelude::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        vescpkg_rs::prelude::ImuAngularRate::from_axes(
+            vescpkg_rs::prelude::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::prelude::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::prelude::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        vescpkg_rs::prelude::ImuMagneticField::from_axes(
+            vescpkg_rs::prelude::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::prelude::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::prelude::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        elapsed_imu,
+    );
+
+    let mut shadow_state = make_observer_shadow_state(true);
+    let mut no_shadow_state = make_observer_shadow_state(false);
+    {
+        let init_fw = make_observer_shadow_firmware(0.0);
+        shadow_state.refresh_motor_config_runtime_state(&init_fw.telemetry(), init_fw.settings());
+        no_shadow_state
+            .refresh_motor_config_runtime_state(&init_fw.telemetry(), init_fw.settings());
+    }
+
+    let mut tick_ms = 20_000_u32;
+    let mut next_imu_scaled = u64::from(tick_ms) * 620 + 10_000;
+
+    // Flat rolling, then 3 loaded mat-pass pulses, then return to flat rolling.
+    run_observer_shadow_phase(
+        [&mut shadow_state, &mut no_shadow_state],
+        imu_sample,
+        (&mut tick_ms, &mut next_imu_scaled),
+        100,
+        0.0,
+    );
+    let mut peak_theta_load_shadow = 0.0_f32;
+    let mut peak_shadow_delta_a = 0.0_f32;
+    for _ in 0..3 {
+        run_observer_shadow_phase(
+            [&mut shadow_state, &mut no_shadow_state],
+            imu_sample,
+            (&mut tick_ms, &mut next_imu_scaled),
+            150,
+            40.0,
+        );
+        peak_theta_load_shadow =
+            peak_theta_load_shadow.max(shadow_state.trail_shadow_output.theta_load_shadow_deg);
+        peak_shadow_delta_a = peak_shadow_delta_a.max(
+            shadow_state.trail_shadow_output.i_cmd_shadow_a
+                - shadow_state
+                    .balance_loop
+                    .balance_current
+                    .current()
+                    .as_amps(),
+        );
+        run_observer_shadow_phase(
+            [&mut shadow_state, &mut no_shadow_state],
+            imu_sample,
+            (&mut tick_ms, &mut next_imu_scaled),
+            60,
+            0.0,
+        );
+    }
+    run_observer_shadow_phase(
+        [&mut shadow_state, &mut no_shadow_state],
+        imu_sample,
+        (&mut tick_ms, &mut next_imu_scaled),
+        200,
+        0.0,
+    );
+
+    assert!(
+        peak_theta_load_shadow > 0.5,
+        "peak_theta_load_shadow={peak_theta_load_shadow}"
+    );
+    assert!(
+        peak_shadow_delta_a > 1.0,
+        "peak_shadow_delta_a={peak_shadow_delta_a} peak_theta_load_shadow={peak_theta_load_shadow} last_shadow_a={} last_active_a={}",
+        shadow_state.trail_shadow_output.i_cmd_shadow_a,
+        shadow_state
+            .balance_loop
+            .balance_current
+            .current()
+            .as_amps()
+    );
+    assert_eq!(shadow_state.balance_loop, no_shadow_state.balance_loop);
+
+    let tel = shadow_state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(tel.theta_load_shadow_deg.abs() < 1.0e-4);
+    assert!(
+        (tel.i_cmd_shadow_a - tel.i_cmd_active_a).abs() < 0.05,
+        "residual shadow drift after return to zero load: shadow={} active={}",
+        tel.i_cmd_shadow_a,
+        tel.i_cmd_active_a
+    );
+}
+
+#[test]
+fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
+    use vescpkg_rs::prelude::{
+        AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+        ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+        ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
+        MagneticFluxDensity,
+    };
+
+    let make_accel_sample = |ax_g: f32| {
+        ImuReadSample::from_parts(
+            ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::from_g(ax_g)),
+                ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+                ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+            ),
+            ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+                ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ),
+            ImuMagneticField::from_axes(
+                ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+            ),
+            VescSeconds::from_seconds(0.002),
+        )
+    };
+
+    let mut aided =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let mut unaided =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let running_state = crate::protocol::FloatOutBoyRideState::new(
+        FloatOutBoyRunState::Running,
+        FloatOutBoyMode::Normal,
+        FloatOutBoySetpointAdjustment::None,
+        crate::protocol::FloatOutBoyStopCondition::None,
+    );
+
+    for (st, enable) in [(&mut aided, true), (&mut unaided, false)] {
+        let cfg = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            aided_ahrs_enable: enable,
+            aided_ahrs_strength: 1.0,
+            ..TrailConfigV1::DEFAULT
+        };
+        st.trail_config = cfg;
+        st.trail_active_config = cfg;
+        st.all_data_payloads.set_ride_state(running_state);
+        st.trail_observer_output.valid = true;
+        st.trail_observer_output.v_board_m_s = 3.0;
+        st.trail_observer_output.a_meas_board_m_s2 = 0.3 * 9.806_65;
+    }
+
+    let sample = make_accel_sample(-0.3);
+    for _ in 0..750 {
+        aided.update_balance_filter(sample);
+        unaided.update_balance_filter(sample);
+    }
+
+    let aided_pitch = aided.balance_filter.pitch().as_degrees();
+    let unaided_pitch = unaided.balance_filter.pitch().as_degrees();
+    assert!(
+        aided_pitch.abs() < 1.0,
+        "aided active AHRS should hold level pitch, got {aided_pitch}"
+    );
+    assert!(
+        unaided_pitch > 3.0,
+        "unaided active AHRS should wash out under 0.3 g accel, got {unaided_pitch}"
+    );
+
+    // Turning on slip_tc_active must bumplessly fall back to unaided updates.
+    let pitch_before_fallback = aided.balance_filter.pitch().as_degrees();
+    aided.trail_unloaded_guard_output.slip_tc_active = true;
+    for _ in 0..250 {
+        aided.update_balance_filter(sample);
+    }
+    assert!(
+        aided.balance_filter.pitch().as_degrees() > pitch_before_fallback + 0.5,
+        "slip_tc_active must disable kinematic subtraction in active AHRS"
+    );
+}
+
+fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::prelude::ImuReadSample {
+    use vescpkg_rs::prelude::{
+        AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+        ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+        ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
+        MagneticFluxDensity,
+    };
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(lon_g)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(vert_g)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
+
+fn prime_running_trail_state(
+    state: &mut FloatOutBoyPackageState,
+    fw: &vescpkg_rs::test_support::FirmwareTest,
+    tick_ms: &mut u32,
+) {
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    for _ in 0..40 {
+        *tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(*tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(*tick_ms),
+        );
+    }
+    assert!(state.trail_observer_output.valid);
+}
+
+#[test]
+fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        slip_tc_enable: true,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut fw = make_observer_shadow_firmware(15.0);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
+
+    // Forward wheel-bogging mismatch (slip_imu > 0 while motoring forward) must NOT cut drive.
+    fw.set_imu_acceleration(make_level_accel_sample(-0.20, 1.0).acceleration());
+    for _ in 0..40 {
+        tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        assert!(
+            !state.trail_unloaded_guard_output.slip_tc_active,
+            "forward bogging (slip_imu > 0) must not trigger slip TC; slip={}",
+            state.trail_imu_exp_output.slip_imu_mps2
+        );
+    }
+
+    // Forward wheelspin (wheel accelerating +3.5 m/s^2 while chassis stays level => slip_imu < -0.9)
+    // engages Slip TC via internal aided shadow AHRS even with shadow_eval=false.
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    let mut v_wheel = 4.0_f32;
+    let mut saw_slip_tc = false;
+    for _ in 0..100 {
+        tick_ms += 20;
+        v_wheel += 3.5 * 0.002;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(v_wheel * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_wheel)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        if state.trail_unloaded_guard_output.slip_tc_active {
+            saw_slip_tc = true;
+            break;
+        }
+    }
+    assert!(
+        saw_slip_tc,
+        "slip TC should engage from forward wheelspin even with shadow_eval=false; slip_imu={}",
+        state.trail_imu_exp_output.slip_imu_mps2
+    );
+    assert!(
+        state.trail_shadow_ahrs_output.valid,
+        "shadow AHRS must run internally to keep slip_imu free of tilt washout"
+    );
+    let tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(
+        tel.limit_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_LIMIT_SLIP_TC),
+        "telemetry limit_mask must include TRAIL_LIMIT_SLIP_TC"
+    );
+}
+
+#[test]
+fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        gains_enable: false,
+        airborne_iq_cap_enable: false,
+        early_hv_pushback_enable: false,
+        slip_tc_enable: true,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut fw = make_observer_shadow_firmware(15.0);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
+
+    let air_sample = make_level_accel_sample(0.0, 0.10);
+    fw.set_imu_acceleration(air_sample.acceleration());
+    let mut v_wheel = 4.0_f32;
+    for _ in 0..30 {
+        tick_ms += 10;
+        v_wheel += 0.08;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(v_wheel * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_wheel)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
+        state
+            .trail_imu_fast_latch
+            .record_sample(air_sample, state.balance_filter.orientation());
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        assert!(
+            !state.trail_unloaded_guard_output.slip_tc_active,
+            "slip TC must stay inhibited during freefall takeoff"
+        );
+    }
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir,
+        "slip_tc_enable alone must keep TrailLandingDetector active"
+    );
+}
+
+fn drive_online_id_to_true_ka(
+    state: &mut FloatOutBoyPackageState,
+    cfg: &TrailConfigV1,
+    wheel_radius_m: f32,
+    k_t: f32,
+    true_k_a: f32,
+) {
+    let wheel_radius = crate::trail::WheelRadius::try_new(wheel_radius_m).expect("radius");
+    let dt_s = 0.002_f32;
+    let mut obs_sim = LongitudinalLoadObserver::new();
+    let mut v_m_s = 2.0_f32;
+    for step in 0_u16..3_000 {
+        let t = f32::from(step) * dt_s;
+        let i_q = 14.0 + 18.0 * (2.4 * t).sin();
+        v_m_s = (v_m_s + (true_k_a * i_q - 0.18) * dt_s).clamp(1.0, 8.0);
+        let obs = obs_sim.step(
+            cfg,
+            ObserverInput {
+                dt_s,
+                eligible: true,
+                wheelslip: false,
+                v_vesc_m_s: v_m_s,
+                gyro_axle_rad_s: 0.0,
+                i_q_meas_a: i_q,
+                motor_torque_constant_nm_per_a: k_t,
+                wheel_radius,
+            },
+        );
+        state.trail_online_id_output = state.trail_online_id.step(
+            cfg,
+            crate::trail::OnlineIdInput {
+                dt_s,
+                eligible: true,
+                observer_valid: obs.valid,
+                wheelslip: false,
+                v_board_m_s: obs.v_board_m_s,
+                a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                held_dir: obs.held_dir,
+                i_q_meas_a: i_q,
+                torque_constant_nm_per_a: k_t,
+                wheel_radius,
+                yaw_rate_rad_s: 0.0,
+                roll_deg: 0.0,
+                f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                slip_imu: Some(crate::trail::LongitudinalSlip::ZERO),
+                ..crate::trail::OnlineIdInput::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let wheel_radius_m = 0.1325_f32;
+    let k_t = 0.62775_f32;
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        slip_tc_enable: false,
+        aided_ahrs_enable: false,
+        auto_calibrate_ka_enable: true,
+        wheel_radius_m,
+        torque_constant_nm_per_a: k_t,
+        mass_kg: 120.0,
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut fw = make_observer_shadow_firmware(15.0);
+    let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
+    assert!(state.trail_shadow_ahrs_output.valid);
+    assert!(state.trail_imu_exp_output.slip_imu.is_some());
+
+    let true_k_a = 0.059_f32;
+    drive_online_id_to_true_ka(&mut state, &cfg, wheel_radius_m, k_t, true_k_a);
+    let learned_ka = state
+        .trail_online_id
+        .active_propulsion_gain(&cfg)
+        .expect("calibrated active_propulsion_gain");
+    let uncalibrated_ka = k_t / (wheel_radius_m * cfg.mass_kg);
+    assert!((learned_ka.as_m_s2_per_a() - true_k_a).abs() < 0.015);
+    let plant = state.trail_plant_params(&cfg);
+    let resolved_ka = state
+        .trail_effective_propulsion_gain(&cfg, plant)
+        .expect("resolved effective gain");
+    assert_f32_eq!(resolved_ka.as_m_s2_per_a(), learned_ka.as_m_s2_per_a());
+    assert!((resolved_ka.as_m_s2_per_a() - uncalibrated_ka).abs() > 0.01);
+
+    // Stopping the board preserves converged k_a in parked telemetry for QML Use Learned.
+    fw = fw.with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
+        TotalMotorCurrent::new(Current::from_amps(0.0)),
+        InputCurrent::new(Current::from_amps(0.0)),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
+    );
+    let no_foot = AdcVoltage::new(Voltage::from_volts(0.0));
+    for _ in 0..160 {
+        tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            no_foot,
+            no_foot,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+    }
+    assert_ne!(
+        state.all_data_payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert!(state.trail_online_id_output.rls_valid);
+    assert!((state.trail_online_id_output.rls_k_a_est - true_k_a).abs() < 0.008);
+    let parked_tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(
+        parked_tel
+            .experiments_valid_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
+    );
+
+    // 4) Changing inherited VESC motor config (wheel diameter) while parked resets online ID
+    // and immediately clears cached telemetry validity when wheel_radius_m == 0.0 (auto).
+    let mut auto_plant_cfg = cfg;
+    auto_plant_cfg.wheel_radius_m = 0.0;
+    auto_plant_cfg.torque_constant_nm_per_a = 0.0;
+    state.trail_config = auto_plant_cfg;
+    state.trail_active_config = auto_plant_cfg;
+    let initial_plant = state.trail_plant_params(&auto_plant_cfg);
+    drive_online_id_to_true_ka(
+        &mut state,
+        &auto_plant_cfg,
+        initial_plant.wheel_radius.as_meters(),
+        initial_plant.torque_constant.as_nm_per_a(),
+        true_k_a,
+    );
+    state.trail_online_id_output = state.trail_online_id.persisted_output(&auto_plant_cfg);
+    assert!(state.trail_online_id_output.rls_valid);
+
+    let mut refreshed_motor = state.motor_config;
+    refreshed_motor.wheel_radius = crate::trail::WheelRadius::try_new(0.16);
+    state
+        .finish_aux_motor_config_refresh(refreshed_motor, TimestampTicks::from_ticks(tick_ms + 50));
+    assert!(!state.trail_online_id_output.rls_valid);
+    let post_refresh_tel =
+        state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms + 60));
+    assert!(
+        !post_refresh_tel
+            .experiments_valid_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
+    );
 }

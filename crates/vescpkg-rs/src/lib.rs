@@ -299,7 +299,7 @@ pub use inputs::{
     TimeoutSnapshot,
 };
 pub use logging::{FirmwareLog, LogError};
-pub use motor_control::{MotorControl, MotorControlRunState, ParkingBrakeMode};
+pub use motor_control::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 #[cfg(feature = "math")]
 pub use numeric::BiquadLowPass;
 #[cfg(feature = "math")]
@@ -355,9 +355,10 @@ pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
 pub use thread::{
-    Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, StatelessFirmwareThread,
-    StatelessThreadContext, ThreadContext, ThreadError, ThreadName, ThreadSpec,
-    ThreadWorkingAreaSize, ThreadWorkingAreaSizeError,
+    Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, SpawnThreadSpec,
+    StatefulThread, StatelessFirmwareThread, StatelessThread, StatelessThreadContext,
+    ThreadContext, ThreadError, ThreadName, ThreadSpec, ThreadSpecGroup, ThreadWorkingAreaSize,
+    ThreadWorkingAreaSizeError, TypedThreadSpec,
 };
 pub use timer::{
     FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
@@ -435,20 +436,21 @@ pub mod prelude {
         LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
         LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
         MAX_APP_DATA_PAYLOAD_LEN, MAX_RETAINED_TOMBSTONE_GENERATIONS, MotorCommandError,
-        MotorControl, MotorControlRunState, MotorKinematics, MotorOutput, MotorReleaseOutcome,
-        MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset, Output,
-        PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
+        MotorControl, MotorControlRunState, MotorCurrentBounds, MotorKinematics, MotorOutput,
+        MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset,
+        Output, PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
         PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
         PacketRegistration, PacketWriter, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
         Plot, PlotError, PpmSnapshot, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease,
         RemoteInputSnapshot, RingCursor, SampleRateTracker, SampleRateTrackingPolicy,
         SemaphoreWaitOutcome, SettingsError, SettingsMut, ShutdownInhibit, SmoothSetpoint,
         SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew,
-        StatefulCallbackContext, StatefulCustomConfigCallback, StatefulLbmExtension,
-        StatefulPackageStart, StatelessFirmwareThread, StatelessThreadContext, Terminal,
-        TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration, ThreadContext,
-        ThreadError, ThreadName, ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError,
-        TimeoutSnapshot, TimerInstant, TypedPwmCallbackLease, Uart, UartDuplexMode, UartError,
+        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
+        StatelessThread, StatelessThreadContext, Terminal, TerminalArgs, TerminalError,
+        TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
+        ThreadSpecGroup, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot,
+        TimerInstant, TypedPwmCallbackLease, TypedThreadSpec, Uart, UartDuplexMode, UartError,
         UartSession, Unconfigured, VescPackage, WrappedAngleMotion, WrappingTimer, angle_step,
         current_limit_saturation, ema_alpha, expire_timer_whole_seconds, haptic_strength_scale,
         register_imu_read_callback, slew_toward, timer_older, timer_older_whole_seconds,

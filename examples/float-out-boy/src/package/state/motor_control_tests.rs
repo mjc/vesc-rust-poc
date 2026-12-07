@@ -221,7 +221,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
-        let mut state = FloatOutBoyPackageState::new(
+        let mut state = FloatOutBoyPackageState::new_legacy_refloat(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
                 .with_balance_pitch(Angle::from_radians(0.0))

@@ -48,9 +48,15 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) fn trail_session_info(&self) -> TrailSessionInfoV1 {
-        TrailSessionInfoV1::from_config(&self.trail_active_config)
+        let plant = self.trail_plant_params(&self.trail_active_config);
+        TrailSessionInfoV1::from_resolved_config(
+            &self.trail_active_config,
+            plant.wheel_radius,
+            plant.torque_constant,
+        )
     }
 
+    #[cfg(test)]
     pub(in crate::package) const fn trail_config_revision(&self) -> u32 {
         self.trail_config_revision
     }
@@ -69,25 +75,26 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn record_trail_tick_telemetry(
         &mut self,
-        compensation: TrailControlCompensationSnapshot,
+        compensation: &TrailControlCompensationSnapshot,
     ) {
         let imu_latched = self.trail_imu_fast_latch.take();
+        let experiments = TrailExperimentsSnapshot {
+            imu: self.trail_imu_exp_output,
+            imu_latched,
+            ahrs: self.trail_shadow_ahrs_output,
+            online_id: self.trail_online_id_output,
+        };
         let tick = TrailControlTickSnapshot {
-            config: self.trail_config,
+            config: &self.trail_config,
             ride_state: self.all_data_payloads.ride_state(),
             i_q_meas_a: self
                 .all_data_payloads
                 .directional_motor_current()
                 .current()
                 .as_amps(),
-            observer: self.trail_observer_output,
+            observer: &self.trail_observer_output,
             compensation,
-            experiments: TrailExperimentsSnapshot {
-                imu: self.trail_imu_exp_output,
-                imu_latched,
-                ahrs: self.trail_shadow_ahrs_output,
-                online_id: self.trail_online_id_output,
-            },
+            experiments: &experiments,
         };
         self.trail_telemetry.record_tick(&tick);
     }
@@ -140,6 +147,12 @@ impl FloatOutBoyPackageState {
         if self.trail_config_revision != expected_revision {
             return false;
         }
+        match self.trail_config_persistence {
+            DeferredPersistence::Clean => {}
+            DeferredPersistence::Pending(_)
+            | DeferredPersistence::Writing(_)
+            | DeferredPersistence::Failed(_) => return false,
+        }
         let config = *loaded.value();
         self.trail_config = config;
         self.trail_active_config = config;
@@ -160,13 +173,28 @@ impl FloatOutBoyPackageState {
                 TrailConfigAckStatus::RejectedInvalidPayload,
             );
         };
+        let prev = self.trail_config;
         self.trail_config_revision = self.trail_config_revision.wrapping_add(1);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config = next;
+        let plant_changed = prev.mass_kg.to_bits() != next.mass_kg.to_bits()
+            || prev.wheel_radius_m.to_bits() != next.wheel_radius_m.to_bits()
+            || prev.torque_constant_nm_per_a.to_bits() != next.torque_constant_nm_per_a.to_bits()
+            || prev.calibration_id != next.calibration_id;
+        if plant_changed {
+            self.trail_online_id.reset();
+            self.trail_observer.reset();
+            self.trail_observer_output = crate::trail::ObserverOutput::default();
+            self.trail_telemetry.clear_online_id_validity();
+        }
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
         {
             self.trail_active_config = next;
+            self.trail_online_id_output = self.trail_online_id.persisted_output(&next);
+            if !self.trail_online_id_output.rls_valid {
+                self.trail_telemetry.clear_online_id_validity();
+            }
         }
         let can_persist = self.can_persist_config_immediately(now);
         match self.trail_config_persistence.request(next, can_persist) {
@@ -427,7 +455,7 @@ mod tests {
                 Angle::ZERO,
             );
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-            let mut state = FloatOutBoyPackageState::new(base_payloads);
+            let mut state = FloatOutBoyPackageState::new_legacy_refloat(base_payloads);
             if observer_only {
                 state.trail_config = TrailConfigV1 {
                     mode: TrailMode::ObserverOnly,
@@ -488,6 +516,10 @@ mod tests {
             FloatOutBoyMode::Normal,
         );
         let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_motor_current_limits(
+                MotorCurrentLimit::new(Current::from_amps(60.0)),
+                MotorCurrentLimit::new(Current::from_amps(-60.0)),
+            )
             .with_runtime_motor(
                 ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
                 VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
@@ -534,6 +566,8 @@ mod tests {
         let info = TrailSessionInfoV1::decode_response(&replies[0]).unwrap();
         assert_eq!(info.calibration_id, 91);
         assert_eq!(info.mode, TrailMode::ObserverOnly);
+        assert_f32_eq!(info.wheel_radius_m, 0.0825);
+        assert_f32_eq!(info.torque_constant_nm_per_a, 0.4);
 
         replies.clear();
         assert!(state.handle_command_with_telemetry(
@@ -684,5 +718,151 @@ mod tests {
         .as_degrees();
         assert_f32_eq!(active_tel.setpoint_shadow_deg, active_baseline_deg);
         let _ = TrailTelemetryV1::RESPONSE_BYTES;
+    }
+
+    fn make_wheel_radius_test_firmware(
+        firmware_diameter_m: f32,
+    ) -> vescpkg_rs::test_support::FirmwareTest {
+        use vescpkg_rs::prelude::*;
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_motor_current_limits(
+                MotorCurrentLimit::new(Current::from_amps(60.0)),
+                MotorCurrentLimit::new(Current::from_amps(-60.0)),
+            )
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                TotalMotorCurrent::new(Current::from_amps(20.0)),
+                InputCurrent::new(Current::from_amps(10.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
+            )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(20.0)))
+            .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+            .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+        firmware.set_imu_ready(true);
+        firmware.set_imu_angular_rate(ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::from_radians_per_second(2.0)),
+            ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(0.8)),
+        ));
+        firmware.with_effects(|effects| {
+            effects
+                .settings()
+                .set_wheel_diameter(Distance::from_meters(firmware_diameter_m))
+                .unwrap();
+        });
+        firmware
+    }
+
+    fn assert_runtime_wheel_radius_behavior(
+        firmware_diameter_m: f32,
+        configured_radius_m: f32,
+        expected_radius_m: f32,
+    ) {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::package::threads::tick_float_out_boy_main_thread_with;
+        use crate::protocol::{
+            FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoySetpointAdjustment,
+            FloatOutBoyStopCondition,
+        };
+        use vescpkg_rs::prelude::*;
+
+        let base_payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        );
+        let firmware = make_wheel_radius_test_firmware(firmware_diameter_m);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+
+        let mut state = FloatOutBoyPackageState::new(base_payloads);
+        state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+        state.trail_config = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            shadow_eval: true,
+            wheel_radius_m: configured_radius_m,
+            mass_kg: 50.0,
+            torque_constant_nm_per_a: 0.4,
+            rolling_resistance_accel_m_s2: 0.0,
+            aero_drag_coeff_n_per_mps2: 0.0,
+            observer_tau_s: 0.01,
+            ff_load_gain: 0.2,
+            ..TrailConfigV1::DEFAULT
+        };
+        state.trail_active_config = state.trail_config;
+
+        let mut ticks = 10_000_u32;
+        for _ in 0..80 {
+            ticks += 20;
+            let _ = tick_float_out_boy_main_thread_with(
+                &mut state,
+                &firmware.telemetry(),
+                &firmware.imu(),
+                &firmware.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(ticks),
+            );
+        }
+
+        let obs = state.trail_observer_output();
+        assert!(obs.valid);
+        assert!(
+            (obs.v_board_m_s - (4.0 - expected_radius_m * 2.0)).abs() < 1.0e-4,
+            "v_board={}",
+            obs.v_board_m_s
+        );
+        let expected_a_free = ((0.4 * 20.0) / expected_radius_m) / 50.0;
+        assert!(
+            (obs.a_free_board_m_s2 - expected_a_free).abs() < 0.02,
+            "a_free={} expected={expected_a_free}",
+            obs.a_free_board_m_s2
+        );
+        let expected_k_a = 0.4 / (expected_radius_m * 50.0);
+        assert!(
+            (state.trail_online_id_output.rls_k_a_est - expected_k_a).abs() < 1.0e-4,
+            "rls_k_a_est={} expected={expected_k_a}",
+            state.trail_online_id_output.rls_k_a_est
+        );
+        let session = state.trail_session_info();
+        assert_f32_eq!(session.wheel_radius_m, expected_radius_m);
+        assert_f32_eq!(session.torque_constant_nm_per_a, 0.4);
+
+        state.trail_observer_output.valid = true;
+        state.trail_observer_output.r_slow_m_s2 = 0.40;
+        state.trail_observer_output.r_transient_m_s2 = 0.0;
+        state.trail_observer_output.s_v = 1.0;
+        state.trail_observer_output.confidence = 1.0;
+        state.trail_observer_output.held_dir = 1.0;
+        state.trail_turn_output.ff_derate = 0.0;
+        state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(60.0));
+        let ride_state = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        let _ = state.run_trail_feel_imu_control_step(
+            ride_state,
+            Angle::ZERO,
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        );
+        let expected_ff_req = (0.2 * 0.40) / expected_k_a;
+        assert!(
+            (state.trail_allocator_output.i_load_ff_req_a - expected_ff_req).abs() < 1.0e-3,
+            "i_load_ff_req_a={} expected={expected_ff_req}",
+            state.trail_allocator_output.i_load_ff_req_a
+        );
+    }
+
+    #[test]
+    fn wheel_radius_auto_derives_from_firmware_diameter_and_honors_explicit_override() {
+        // 1) Auto (`0.0`) derives `0.40 / 2 = 0.20 m`.
+        assert_runtime_wheel_radius_behavior(0.40, 0.0, 0.20);
+        // 2) Auto (`0.0`) with out-of-range firmware diameter (`0.08 -> 0.04 m`) falls back to `0.133 m`.
+        assert_runtime_wheel_radius_behavior(0.08, 0.0, 0.133);
+        // 3) Explicit non-zero override (`0.10 m`) supersedes firmware `0.40 / 2 = 0.20 m`.
+        assert_runtime_wheel_radius_behavior(0.40, 0.10, 0.10);
     }
 }

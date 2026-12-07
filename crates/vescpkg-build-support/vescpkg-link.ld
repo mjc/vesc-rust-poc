@@ -65,6 +65,11 @@ SECTIONS
         KEEP(*(.vescpkg.image_offsets))
     }
 
+    .vescpkg.stack_audit 0 (INFO) :
+    {
+        KEEP(*(.vescpkg.stack_audit))
+    }
+
     /DISCARD/ :
     {
         *(.ARM.exidx*)

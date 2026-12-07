@@ -5,12 +5,15 @@
 //! and operator-facing recovery behavior.
 
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
 
 use crate::loopback::LoopbackTarget;
 use crate::package_transport::BtlePackageInstallTransport;
+use flate2::read::ZlibDecoder;
 
 const PACKAGE_ERASE_BYTES: usize = 16;
+const MAX_DECOMPRESSED_QML_BYTES: usize = 2 * 1024 * 1024;
 
 pub use crate::package::Package as VescPackage;
 pub use crate::package_format::PackageCompression;
@@ -69,6 +72,8 @@ pub struct PackageInstallOptions {
     pub skip_qml: bool,
     /// Compression strategy used for the QML App UI `qCompress` upload payload.
     pub compression: PackageCompression,
+    /// Emit newline-delimited plain-text progress instead of terminal spinners and bars.
+    pub plain_progress: bool,
 }
 
 /// Summary of the package operations issued to the target.
@@ -322,9 +327,12 @@ pub fn install_over_ble_with_options(
     options: PackageInstallOptions,
 ) -> Result<PackageInstallReport, PackageInstallError> {
     let package = read_package_from_path(package_path)?;
-    with_open_transport(target, OpenMode::Preflight, |transport| {
-        install_package_with_options(&package, transport, options)
-    })
+    with_open_transport(
+        target,
+        OpenMode::Preflight,
+        options.plain_progress,
+        |transport| install_package_with_options(&package, transport, options),
+    )
 }
 
 /// Opens BLE, erases the installed package, and closes the transport.
@@ -336,13 +344,26 @@ pub fn erase_over_ble(
     target: LoopbackTarget,
     no_preflight: bool,
 ) -> Result<PackageInstallReport, PackageInstallError> {
+    erase_over_ble_with_options(target, no_preflight, false)
+}
+
+/// Opens BLE, erases the installed package with explicit progress options, and closes the transport.
+///
+/// # Errors
+///
+/// Returns an error when BLE setup or package erasure fails.
+pub fn erase_over_ble_with_options(
+    target: LoopbackTarget,
+    no_preflight: bool,
+    plain_progress: bool,
+) -> Result<PackageInstallReport, PackageInstallError> {
     let open_mode = if no_preflight {
         OpenMode::NoPreflightRecovery
     } else {
         OpenMode::Preflight
     };
 
-    with_open_transport(target, open_mode, |transport| {
+    with_open_transport(target, open_mode, plain_progress, |transport| {
         if no_preflight {
             eprintln!("package erase recovery: best-effort stop before erase");
             if let Err(error) = transport.stop_running_recovery() {
@@ -487,14 +508,54 @@ fn checked_package(package: &VescPackage) -> Result<&VescPackage, PackageInstall
     Ok(package)
 }
 
+pub(crate) fn qml_with_vesc_imports(script: &str) -> String {
+    // Source: third_party/vesc_tool/codeloader.cpp:750-754.
+    format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}")
+}
+
 pub(crate) fn qml_compress(
     script: &str,
     compression: PackageCompression,
 ) -> Result<Vec<u8>, PackageInstallError> {
-    // Source: third_party/vesc_tool/codeloader.cpp:750-754.
-    let raw = format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}");
+    let raw = qml_with_vesc_imports(script);
+    if raw.len() > MAX_DECOMPRESSED_QML_BYTES {
+        return Err(PackageInstallError::Device(format!(
+            "QML source length {} exceeds {MAX_DECOMPRESSED_QML_BYTES} bytes",
+            raw.len()
+        )));
+    }
     crate::package_format::q_compress(raw.as_bytes(), compression)
         .map_err(|error| PackageInstallError::Io(error.to_string()))
+}
+
+pub(crate) fn qml_uncompress(data: &[u8]) -> Result<String, PackageInstallError> {
+    let Some((prefix, compressed)) = data.split_first_chunk::<4>() else {
+        return Err(PackageInstallError::Device(
+            "QML payload is shorter than the 4-byte qCompress length prefix".to_owned(),
+        ));
+    };
+
+    let expected_len = u32::from_be_bytes(*prefix) as usize;
+    if expected_len > MAX_DECOMPRESSED_QML_BYTES {
+        return Err(PackageInstallError::Device(format!(
+            "QML decompressed length {expected_len} exceeds {MAX_DECOMPRESSED_QML_BYTES} bytes"
+        )));
+    }
+
+    let mut decoder = ZlibDecoder::new(compressed).take(expected_len as u64 + 1);
+    let mut bytes = Vec::with_capacity(expected_len.min(256 * 1024));
+    decoder
+        .read_to_end(&mut bytes)
+        .map_err(|error| PackageInstallError::Device(format!("QML inflate failed: {error}")))?;
+    if bytes.len() != expected_len {
+        return Err(PackageInstallError::Device(format!(
+            "QML decompressed length mismatch: expected {expected_len}, got {}",
+            bytes.len()
+        )));
+    }
+
+    String::from_utf8(bytes)
+        .map_err(|error| PackageInstallError::Device(format!("QML payload is not UTF-8: {error}")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,9 +567,10 @@ enum OpenMode {
 fn with_open_transport<R>(
     target: LoopbackTarget,
     open_mode: OpenMode,
+    plain_progress: bool,
     run: impl FnOnce(&BtlePackageInstallTransport) -> Result<R, PackageInstallError>,
 ) -> Result<R, PackageInstallError> {
-    let transport = BtlePackageInstallTransport::new_with_progress()?;
+    let transport = BtlePackageInstallTransport::new_with_progress_mode(plain_progress)?;
     match open_mode {
         OpenMode::Preflight => transport.open(target)?,
         OpenMode::NoPreflightRecovery => transport.open_without_preflight(target)?,
@@ -1086,7 +1148,6 @@ mod tests {
         );
         assert!(error.to_string().contains("erase Lisp 407 bytes"));
     }
-
     #[test]
     fn qml_compress_produces_qt_zlib_payload_for_fast_and_zopfli() {
         use std::io::Read;
@@ -1112,5 +1173,25 @@ mod tests {
             assert_eq!(decoded, expected_raw);
         }
         assert!(zopfli.len() <= fast.len());
+    }
+
+    #[test]
+    fn qml_compress_and_uncompress_round_trip() {
+        let script = "import QtQuick 2.15\nItem { property string tabTitle: \"Float Out Boy\" }\n";
+        let compressed =
+            super::qml_compress(script, PackageCompression::Fast).expect("compress QML");
+        let decompressed = super::qml_uncompress(&compressed).expect("uncompress QML");
+        assert_eq!(
+            decompressed,
+            format!("import Vedder.vesc.vescinterface 1.0;import \"qrc:/mobile\";{script}")
+        );
+
+        let mut bad_len = compressed.clone();
+        bad_len[3] ^= 1;
+        assert!(super::qml_uncompress(&bad_len).is_err());
+        assert!(super::qml_uncompress(&[0, 0, 0]).is_err());
+
+        let oversized = "a".repeat(super::MAX_DECOMPRESSED_QML_BYTES);
+        assert!(super::qml_compress(&oversized, PackageCompression::Fast).is_err());
     }
 }

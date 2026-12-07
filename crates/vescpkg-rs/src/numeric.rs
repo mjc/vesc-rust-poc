@@ -215,6 +215,25 @@ impl<const N: usize> Default for MotorKinematics<N> {
     }
 }
 
+#[cfg(feature = "in-place-init")]
+impl<const N: usize> MotorKinematics<N> {
+    /// Construct a default tracker directly in place without staging `[Rpm; N]` on the stack.
+    #[must_use]
+    pub fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
+        pin_init::init_from_closure(|mut slot: pin_init::PinUninit<'_, Self>| {
+            let ptr = slot.get_mut().as_mut_ptr();
+            // SAFETY: Every field in `MotorKinematics` (`Rpm`, `Ratio`, `[Rpm; N]`, `usize`)
+            // has a valid all-zero representation matching `Default::default()` except `window`,
+            // which is explicitly initialized to `1` immediately after zeroing.
+            unsafe {
+                ptr.write_bytes(0, 1);
+                core::ptr::addr_of_mut!((*ptr).window).write(1);
+                Ok(slot.init_ok())
+            }
+        })
+    }
+}
+
 impl<const N: usize> MotorKinematics<N> {
     /// Configure speed smoothing and the active acceleration window.
     pub fn configure(&mut self, absolute_speed_smoothing: Ratio, window: usize) {
@@ -865,5 +884,13 @@ mod tests {
             ),
             super::ema_alpha(Frequency::from_hertz(2.0), SampleRate::from_hertz(32.0))
         );
+    }
+
+    #[cfg(feature = "in-place-init")]
+    #[test]
+    fn motor_kinematics_default_in_place_matches_default() {
+        pin_init::init_stack!(tracker = MotorKinematics::<16>::default_in_place());
+        let Ok(tracker) = tracker;
+        assert_eq!(*tracker, MotorKinematics::<16>::default());
     }
 }

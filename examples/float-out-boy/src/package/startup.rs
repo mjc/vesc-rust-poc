@@ -7,6 +7,7 @@ use vescpkg_rs::{PackageStart, StatefulPackageStart};
 /// reads config in `data_init` at `third_party/float-out-boy/src/main.c:2424`, and stores the same
 /// pointer in `info->arg` at `third_party/float-out-boy/src/main.c:2432`. Rust defers the EEPROM read
 /// to the main-thread entry so the loader call chain stays within VESC's 2048-byte evaluator stack.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn install_float_out_boy_package_state(
     start: PackageStart<'_>,
 ) -> Result<StatefulPackageStart<'_, FloatOutBoyPackageState>, vescpkg_rs::PackageStartError> {
@@ -21,6 +22,7 @@ pub fn install_float_out_boy_package_state(
 
 /// Seed serialized config from EEPROM during native-lib init without large stack buffers,
 /// so `LispBM` `(ext-bms)` sees persisted config right after `(load-native-lib)` returns.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn seed_startup_config_from_eeprom(
     start: &mut StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) {
@@ -33,6 +35,19 @@ pub(super) fn seed_startup_config_from_eeprom(
         return;
     };
     if sig_word.to_le_bytes() != crate::config::FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES {
+        return;
+    }
+
+    let tag_word_index =
+        super::state::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET / vescpkg_rs::EepromWord::BYTE_LEN;
+    let Some(tag_word) = start.with_effects(|effects| {
+        effects
+            .eeprom()
+            .read(vescpkg_rs::EepromWordOffset::from_index(tag_word_index))
+    }) else {
+        return;
+    };
+    if tag_word.to_le_bytes() != super::state::FLOAT_OUT_BOY_EEPROM_TAG {
         return;
     }
 

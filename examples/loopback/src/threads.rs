@@ -29,9 +29,8 @@ impl StatelessFirmwareThread for LoopbackWorker {
 /// Returns an error when the working area is invalid or the firmware cannot
 /// spawn and retain the worker.
 pub fn register(start: &mut StatefulPackageStart<'_, ()>) -> Result<(), PackageStartError> {
-    const STACK: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(1_024);
-    start.spawn_threads([ThreadSpec::stateless::<LoopbackWorker>(
-        STACK,
+    const STACK_BYTES: usize = 1_024;
+    start.spawn_threads([ThreadSpec::stateless::<LoopbackWorker, STACK_BYTES>(
         vescpkg_rs::thread_name!("Loopback Worker"),
     )])
 }

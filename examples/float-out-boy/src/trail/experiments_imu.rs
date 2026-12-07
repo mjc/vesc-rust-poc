@@ -5,10 +5,116 @@
 //! and [`accel_norm_and_fz_world`] also feed [`crate::trail::TrailLandingDetector`], whose
 //! touchdown multiplier adjusts active pitch-rate damping.
 
+use crate::trail::experiments_ahrs::KinematicsAidedOrientation;
 use vescpkg_rs::{ImuOrientation, ImuQuaternion, ImuReadSample};
 
 /// Standard gravity in `m/s^2` matching SI kinematics throughout the trail suite.
 pub const GRAVITY_M_S2: f32 = 9.806_65;
+
+/// Minimum directional motor current magnitude (`A`) required to attribute `slip_imu` to drive wheelspin.
+const SLIP_DRIVE_MIN_IQ_A: f32 = 2.0;
+/// Minimum board speed magnitude (`m/s`) above which instantaneous speed sign gates motoring direction.
+const SLIP_DRIVE_MIN_INSTANT_SPEED_M_S: f32 = 0.02;
+/// Speed threshold (`m/s`) below which observer `held_dir` also gates against near-stop braking skids.
+const SLIP_DRIVE_HELD_DIR_SPEED_M_S: f32 = 0.15;
+const SLIP_DRIVE_MIN_HELD_DIR: f32 = 0.5;
+
+/// Validated finite model-free longitudinal slip discrepancy (`a_tangent_filt - a_meas_board`, `m/s^2`).
+///
+/// Sign convention in VESC's rolling tangent frame (`+` forward):
+/// - Negative during forward wheelspin (`a_meas_board > a_tangent_filt` while motoring forward).
+/// - Positive during reverse wheelspin (`a_meas_board < a_tangent_filt` while motoring in reverse)
+///   or forward root/mud wheel bogging (`a_meas_board < a_tangent_filt` while motoring forward).
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LongitudinalSlip(f32);
+
+impl LongitudinalSlip {
+    /// Zero slip discrepancy (`0.0 m/s^2`).
+    pub const ZERO: Self = Self(0.0);
+
+    /// Construct a validated finite longitudinal slip discrepancy in `m/s^2`.
+    #[must_use]
+    pub const fn try_new(mps2: f32) -> Option<Self> {
+        if mps2.is_finite() {
+            Some(Self(mps2))
+        } else {
+            None
+        }
+    }
+
+    /// Return the signed slip discrepancy in `m/s^2`.
+    #[must_use]
+    pub const fn as_mps2(self) -> f32 {
+        self.0
+    }
+
+    /// Return positive drive-direction wheelspin magnitude (`m/s^2`) when motoring in the
+    /// direction of travel, or `None` when braking, coasting, or experiencing wheel bogging.
+    ///
+    /// Uses both instantaneous `v_board_m_s` (`>= 0.02 m/s`) and observer `held_dir` below
+    /// `0.15 m/s` so near-stop braking skids cannot bypass the opposing-torque check.
+    #[must_use]
+    pub fn drive_wheelspin_mps2(
+        self,
+        v_board_m_s: f32,
+        held_dir: f32,
+        i_q_meas_a: f32,
+    ) -> Option<f32> {
+        if !v_board_m_s.is_finite()
+            || !i_q_meas_a.is_finite()
+            || i_q_meas_a.abs() < SLIP_DRIVE_MIN_IQ_A
+        {
+            return None;
+        }
+        if v_board_m_s.abs() >= SLIP_DRIVE_MIN_INSTANT_SPEED_M_S && v_board_m_s * i_q_meas_a < 0.0 {
+            return None;
+        }
+        if v_board_m_s.abs() < SLIP_DRIVE_HELD_DIR_SPEED_M_S
+            && held_dir.is_finite()
+            && held_dir.abs() >= SLIP_DRIVE_MIN_HELD_DIR
+            && held_dir * i_q_meas_a < 0.0
+        {
+            return None;
+        }
+        let spin = -(i_q_meas_a.signum() * self.0);
+        if spin > 0.0 { Some(spin) } else { None }
+    }
+}
+
+/// Attitude orientation source passed to [`TrailImuExperiments::step`].
+///
+/// Only [`Self::Aided`] authorizes emitting a validated [`LongitudinalSlip`] sample for
+/// active traction control and auto-calibration, preventing unaided AHRS tilt washout from
+/// silently feeding control or calibration loops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImuOrientationSource {
+    /// Kinematics-aided orientation (active aided `balance_filter` or primed `TrailShadowAhrs`).
+    Aided(KinematicsAidedOrientation),
+    /// Unaided `balance_filter` orientation (usable for `accel_norm_g` / `f_z_world_mps2` and
+    /// observational washout comparisons, never trusted for active `slip_imu` consumers).
+    Unaided(ImuOrientation),
+}
+
+impl ImuOrientationSource {
+    /// Return the underlying [`ImuOrientation`].
+    #[must_use]
+    pub const fn as_imu_orientation(self) -> ImuOrientation {
+        match self {
+            Self::Aided(aided) => aided.as_imu_orientation(),
+            Self::Unaided(raw) => raw,
+        }
+    }
+
+    /// True when this orientation came from a kinematics-aided AHRS filter.
+    #[must_use]
+    pub const fn is_aided(self) -> bool {
+        match self {
+            Self::Aided(_) => true,
+            Self::Unaided(_) => false,
+        }
+    }
+}
 
 /// Minimum board speed (`m/s`) required before [`TrailImuExperiments`] marks curvature valid.
 const CURVATURE_MIN_SPEED_M_S: f32 = 1.5;
@@ -203,15 +309,16 @@ impl TrailImuFastLatch {
             FastLatchState::Sampled(latched) => {
                 latched.accel_norm_min_g = latched.accel_norm_min_g.min(norm_g);
                 latched.f_z_world_max_mps2 = latched.f_z_world_max_mps2.max(f_z_w);
+                if (latched.had_non_low_g || !is_low_g)
+                    && latched.max_contiguous_low_g_s >= crate::trail::landing::DEFAULT_AIR_DWELL_S
+                {
+                    latched.post_self_arm_f_z_max_mps2 =
+                        latched.post_self_arm_f_z_max_mps2.max(f_z_w);
+                }
                 if is_low_g {
                     latched.trailing_low_g_s += dt_s;
                     if !latched.had_non_low_g {
                         latched.leading_low_g_s += dt_s;
-                    } else if latched.max_contiguous_low_g_s
-                        >= crate::trail::landing::DEFAULT_AIR_DWELL_S
-                    {
-                        latched.post_self_arm_f_z_max_mps2 =
-                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
                     }
                     latched.max_contiguous_low_g_s =
                         latched.max_contiguous_low_g_s.max(latched.trailing_low_g_s);
@@ -219,11 +326,6 @@ impl TrailImuFastLatch {
                     latched.had_non_low_g = true;
                     latched.post_leading_f_z_max_mps2 =
                         latched.post_leading_f_z_max_mps2.max(f_z_w);
-                    if latched.max_contiguous_low_g_s >= crate::trail::landing::DEFAULT_AIR_DWELL_S
-                    {
-                        latched.post_self_arm_f_z_max_mps2 =
-                            latched.post_self_arm_f_z_max_mps2.max(f_z_w);
-                    }
                     latched.trailing_low_g_s = 0.0;
                 }
             }
@@ -283,8 +385,9 @@ pub struct ImuExperimentsInput {
     pub dt_s: f32,
     /// True when shadow IMU experiments should track active riding kinematics.
     pub eligible: bool,
-    /// Active AHRS attitude quaternion (typically `balance_filter.orientation()`).
-    pub orientation: ImuOrientation,
+    /// AHRS attitude source (`Aided` required for validated `slip_imu` output; `Unaided` still
+    /// computes `accel_norm_g`, `f_z_world_mps2`, and observational telemetry).
+    pub orientation: ImuOrientationSource,
     /// Raw accelerometer axes `[ax, ay, az]` in `g`.
     pub accel_g: [f32; 3],
     /// Gyroscope angular rates `[gx, gy, gz]` in `rad/s`.
@@ -301,7 +404,11 @@ pub struct ImuExperimentsInput {
     pub observer_tau_s: f32,
     /// Configured minimum speed threshold (`m/s`).
     pub min_speed_m_s: f32,
-    /// IMU-to-axle lever arm vector in body frame (`m`). Defaults to `[0.0; 3]`.
+    /// IMU-to-axle lever arm vector in body frame (`m`), from axle to IMU (`-x` forward).
+    ///
+    /// Defaults to `[0.0; 3]` when unconfigured; while `[0.0; 3]`, high yaw-rate turns or
+    /// stationary pivots induce a centripetal lever-arm term `omega_z^2 * rho_x` in
+    /// `a_tangent_raw` and `slip_imu_mps2` rather than masking low-speed slip.
     pub rho_body_m: [f32; 3],
 }
 
@@ -318,8 +425,16 @@ pub struct ImuExperimentsOutput {
     pub f_z_world_mps2: f32,
     /// Matched-filtered IMU rolling tangent linear acceleration (`m/s^2`).
     pub a_tangent_filt_m_s2: f32,
-    /// Model-free slip discrepancy `a_tangent_filt_m_s2 - a_meas_board_m_s2` (`m/s^2`).
+    /// Model-free slip discrepancy `a_tangent_filt_m_s2 - a_meas_board_m_s2` (`m/s^2`) for telemetry.
+    ///
+    /// Intentionally remains unmasked at low speed and nonzero yaw rate so stationary mud spin
+    /// and carving slip stay observable; requires `rho_body_m` to cancel yaw lever-arm forces.
     pub slip_imu_mps2: f32,
+    /// Validated kinematics-aided slip discrepancy for active traction control and auto-calibration.
+    ///
+    /// `Some` only when `eligible`, `observer_valid`, finite inputs, and [`ImuOrientationSource::Aided`]
+    /// all held on this tick.
+    pub slip_imu: Option<LongitudinalSlip>,
     /// Curvature / grade-rate proxy `(f_z_world - g) / max(|v|, v_min)` (`rad/s`).
     pub curvature_grad_rate: f32,
 }
@@ -331,6 +446,7 @@ enum ImuExperimentFilterState {
     Primed {
         a_tangent_filt_m_s2: f32,
         prev_gyro_rad_s: [f32; 3],
+        aided: bool,
     },
 }
 
@@ -358,19 +474,21 @@ impl TrailImuExperiments {
     #[cfg_attr(target_arch = "arm", inline(never))]
     #[must_use]
     pub fn step(&mut self, input: ImuExperimentsInput) -> ImuExperimentsOutput {
-        let gyro_finite = input.gyro_rad_s.iter().all(|value| value.is_finite());
-        let rho_finite = input.rho_body_m.iter().all(|value| value.is_finite());
-        let inputs_ok = input.dt_s.is_finite()
-            && input.dt_s > 0.0
-            && input.observer_tau_s.is_finite()
+        let gyro_finite = crate::trail::all_finite(&input.gyro_rad_s);
+        let rho_finite = crate::trail::all_finite(&input.rho_body_m);
+        let inputs_ok = crate::trail::all_finite(&[
+            input.dt_s,
+            input.observer_tau_s,
+            input.v_board_m_s,
+            input.a_meas_board_m_s2,
+        ]) && input.dt_s > 0.0
             && input.observer_tau_s > 0.0
-            && input.v_board_m_s.is_finite()
-            && input.a_meas_board_m_s2.is_finite()
             && gyro_finite
             && rho_finite;
 
+        let orientation = input.orientation.as_imu_orientation();
         let Some((accel_norm_g, f_z_world_mps2)) =
-            accel_norm_and_fz_world(input.accel_g, input.orientation)
+            accel_norm_and_fz_world(input.accel_g, orientation)
         else {
             self.reset();
             return ImuExperimentsOutput::default();
@@ -385,47 +503,33 @@ impl TrailImuExperiments {
                 f_z_world_mps2,
                 a_tangent_filt_m_s2: 0.0,
                 slip_imu_mps2: 0.0,
+                slip_imu: None,
                 curvature_grad_rate: 0.0,
             };
         }
 
-        let a_b = body_linear_accel_at_axle(&input, self.state);
+        let is_aided = input.orientation.is_aided();
+        if let ImuExperimentFilterState::Primed { aided, .. } = self.state
+            && aided != is_aided
+        {
+            // Orientation source gained or lost kinematic aiding validity: reset the matched LPF
+            // so unaided tilt washout cannot bleed into subsequent aided slip samples.
+            self.reset();
+        }
 
+        let a_b = body_linear_accel_at_axle(&input, self.state);
         // Rolling forward tangent in body coordinates is `[-1, 0, 0]`.
-        let a_tangent_raw = -a_b[0];
-        let a_tangent_filt_m_s2 = match &mut self.state {
-            ImuExperimentFilterState::Primed {
-                a_tangent_filt_m_s2,
-                prev_gyro_rad_s,
-            } => {
-                if input.observer_valid {
-                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-                    *a_tangent_filt_m_s2 += alpha * (a_tangent_raw - *a_tangent_filt_m_s2);
-                } else {
-                    *a_tangent_filt_m_s2 = input.a_meas_board_m_s2;
-                }
-                *prev_gyro_rad_s = input.gyro_rad_s;
-                *a_tangent_filt_m_s2
-            }
-            ImuExperimentFilterState::Unprimed => {
-                let init = if input.observer_valid {
-                    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / input.observer_tau_s);
-                    input.a_meas_board_m_s2 + alpha * (a_tangent_raw - input.a_meas_board_m_s2)
-                } else {
-                    input.a_meas_board_m_s2
-                };
-                self.state = ImuExperimentFilterState::Primed {
-                    a_tangent_filt_m_s2: init,
-                    prev_gyro_rad_s: input.gyro_rad_s,
-                };
-                init
-            }
-        };
+        let a_tangent_filt_m_s2 = self.update_tangent_filter(&input, -a_b[0], is_aided);
 
         let slip_imu_mps2 = if input.observer_valid {
             a_tangent_filt_m_s2 - input.a_meas_board_m_s2
         } else {
             0.0
+        };
+        let slip_imu = if input.observer_valid && is_aided {
+            LongitudinalSlip::try_new(slip_imu_mps2)
+        } else {
+            None
         };
 
         let curvature_speed_floor = input.min_speed_m_s.max(CURVATURE_MIN_SPEED_M_S);
@@ -444,7 +548,53 @@ impl TrailImuExperiments {
             f_z_world_mps2,
             a_tangent_filt_m_s2,
             slip_imu_mps2,
+            slip_imu,
             curvature_grad_rate,
+        }
+    }
+
+    fn update_tangent_filter(
+        &mut self,
+        input: &ImuExperimentsInput,
+        a_tangent_raw: f32,
+        is_aided: bool,
+    ) -> f32 {
+        match &mut self.state {
+            ImuExperimentFilterState::Primed {
+                a_tangent_filt_m_s2,
+                prev_gyro_rad_s,
+                ..
+            } => {
+                if input.observer_valid {
+                    crate::trail::lpf_step(
+                        a_tangent_filt_m_s2,
+                        a_tangent_raw,
+                        input.dt_s,
+                        input.observer_tau_s,
+                    );
+                } else {
+                    *a_tangent_filt_m_s2 = input.a_meas_board_m_s2;
+                }
+                *prev_gyro_rad_s = input.gyro_rad_s;
+                *a_tangent_filt_m_s2
+            }
+            ImuExperimentFilterState::Unprimed => {
+                let mut init = input.a_meas_board_m_s2;
+                if input.observer_valid {
+                    crate::trail::lpf_step(
+                        &mut init,
+                        a_tangent_raw,
+                        input.dt_s,
+                        input.observer_tau_s,
+                    );
+                }
+                self.state = ImuExperimentFilterState::Primed {
+                    a_tangent_filt_m_s2: init,
+                    prev_gyro_rad_s: input.gyro_rad_s,
+                    aided: is_aided,
+                };
+                init
+            }
         }
     }
 }
@@ -454,7 +604,7 @@ fn body_linear_accel_at_axle(
     state: ImuExperimentFilterState,
 ) -> [f32; 3] {
     // Body linear acceleration at the IMU: `a_b = f_b - R_bw^T * [0, 0, g]`.
-    let q = input.orientation.quaternion();
+    let q = input.orientation.as_imu_orientation().quaternion();
     let f_b_mps2 = [
         input.accel_g[0] * GRAVITY_M_S2,
         input.accel_g[1] * GRAVITY_M_S2,
@@ -467,7 +617,9 @@ fn body_linear_accel_at_axle(
         f_b_mps2[2] - g_b[2],
     ];
 
-    // Subtract `alpha x rho + omega x (omega x rho)` when IMU offset `rho` is non-zero.
+    // Subtract `alpha x rho + omega x (omega x rho)` when IMU offset `rho` (axle -> IMU) is known.
+    // When `rho_body_m == [0.0; 3]`, rotational lever-arm acceleration remains in `a_b`
+    // (e.g., `omega_z^2 * rho_x` during a stationary yaw pivot).
     let has_rho = input.rho_body_m.iter().any(|value| *value != 0.0);
     if has_rho {
         let omega = input.gyro_rad_s;
@@ -560,7 +712,7 @@ mod tests {
         let free_fall = tracker.step(ImuExperimentsInput {
             dt_s: 0.002,
             eligible: true,
-            orientation,
+            orientation: ImuOrientationSource::Unaided(orientation),
             accel_g: [0.0, 0.0, 0.0],
             gyro_rad_s: [0.0; 3],
             v_board_m_s: 4.0,
@@ -598,12 +750,15 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 3.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             out = tracker.step(ImuExperimentsInput {
                 dt_s: 0.002,
                 eligible: true,
-                orientation,
+                orientation: ImuOrientationSource::Aided(
+                    KinematicsAidedOrientation::from_active_aided(orientation),
+                ),
                 accel_g: steady_accel_g,
                 gyro_rad_s: [0.0; 3],
                 v_board_m_s: obs.v_board_m_s,
@@ -635,12 +790,15 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 3.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             ramp_out = tracker.step(ImuExperimentsInput {
                 dt_s: 0.002,
                 eligible: true,
-                orientation: flat,
+                orientation: ImuOrientationSource::Aided(
+                    KinematicsAidedOrientation::from_active_aided(flat),
+                ),
                 accel_g: [0.0, 0.0, 1.0 + 2.4 / GRAVITY_M_S2],
                 gyro_rad_s: [0.0; 3],
                 v_board_m_s: obs_s.v_board_m_s,
@@ -678,12 +836,15 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: 15.0,
                     motor_torque_constant_nm_per_a: 0.4,
+                    wheel_radius: crate::trail::WheelRadius::DEFAULT,
                 },
             );
             slip_out = tracker.step(ImuExperimentsInput {
                 dt_s: 0.002,
                 eligible: true,
-                orientation: flat,
+                orientation: ImuOrientationSource::Aided(
+                    KinematicsAidedOrientation::from_active_aided(flat),
+                ),
                 accel_g: [0.0, 0.0, 1.0],
                 gyro_rad_s: [0.0; 3],
                 v_board_m_s: obs_s.v_board_m_s,
@@ -717,8 +878,10 @@ mod tests {
         let flat = ImuOrientation::identity();
         let accel = 3.0_f32;
         let dt_s = 0.002_f32;
+        let wheel_radius = crate::trail::WheelRadius::DEFAULT;
         let i_q =
-            (cfg.mass_kg * (accel + cfg.rolling_resistance_accel_m_s2) * cfg.wheel_radius_m) / 0.4;
+            (cfg.mass_kg * (accel + cfg.rolling_resistance_accel_m_s2) * wheel_radius.as_meters())
+                / 0.4;
         let mut v_m_s = 1.0_f32;
 
         // Tick 1: observer unprimed.
@@ -732,13 +895,16 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: 0.4,
+                wheel_radius,
             },
         );
         assert!(!obs1.valid);
         let _ = tracker.step(ImuExperimentsInput {
             dt_s,
             eligible: true,
-            orientation: flat,
+            orientation: ImuOrientationSource::Aided(
+                KinematicsAidedOrientation::from_active_aided(flat),
+            ),
             accel_g: [-accel / GRAVITY_M_S2, 0.0, 1.0],
             gyro_rad_s: [0.0; 3],
             v_board_m_s: obs1.v_board_m_s,
@@ -762,13 +928,16 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: 0.4,
+                wheel_radius,
             },
         );
         assert!(obs2.valid);
         let out2 = tracker.step(ImuExperimentsInput {
             dt_s,
             eligible: true,
-            orientation: flat,
+            orientation: ImuOrientationSource::Aided(
+                KinematicsAidedOrientation::from_active_aided(flat),
+            ),
             accel_g: [-accel / GRAVITY_M_S2, 0.0, 1.0],
             gyro_rad_s: [0.0; 3],
             v_board_m_s: obs2.v_board_m_s,
@@ -783,6 +952,186 @@ mod tests {
             out2.slip_imu_mps2.abs() < 1.0e-3,
             "slip={}",
             out2.slip_imu_mps2
+        );
+    }
+
+    fn make_zero_gyro_sample(accel_g: [f32; 3], dt_s: f32) -> ImuReadSample {
+        use vescpkg_rs::prelude::{
+            AccelerationG, AngularVelocity, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
+            ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
+            ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
+            ImuMagneticFieldZ, MagneticFluxDensity, VescSeconds,
+        };
+        ImuReadSample::from_parts(
+            ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::from_g(accel_g[0])),
+                ImuAccelerationY::new(AccelerationG::from_g(accel_g[1])),
+                ImuAccelerationZ::new(AccelerationG::from_g(accel_g[2])),
+            ),
+            ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(AngularVelocity::ZERO),
+                ImuAngularRatePitch::new(AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(AngularVelocity::ZERO),
+            ),
+            ImuMagneticField::from_axes(
+                ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+                ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+            ),
+            VescSeconds::from_seconds(dt_s),
+        )
+    }
+
+    #[test]
+    fn aided_orientation_eliminates_pitch_washout_phantom_slip_during_forward_accel() {
+        use crate::trail::{ShadowAhrsInput, TrailShadowAhrs};
+        use vescpkg_rs::AxisMahony;
+        use vescpkg_rs::prelude::{MahonyPitchGain, MahonyRollGain, Ratio};
+
+        let cfg = TrailConfigV1::DEFAULT;
+        let dt_s = 0.002_f32;
+        let gains = (MahonyPitchGain::new(1.5), MahonyRollGain::new(1.5));
+        let smoothing = Ratio::from_ratio_const(1.0);
+        let true_orientation = pitch_up_orientation((-5.0_f32).to_radians());
+        let a_horiz_mps2 = 1.0_f32;
+
+        // World specific force on flat ground: [-a_horiz, 0, g], rotated into -5 deg body frame.
+        // Because -sin(-5 deg)*g ~= +0.855 m/s^2 nearly cancels -1.0 m/s^2, raw f_x ~= -0.014 g ~= 0.
+        let f_b_mps2 = rotate_world_to_body(
+            true_orientation.quaternion(),
+            [-a_horiz_mps2, 0.0, GRAVITY_M_S2],
+        );
+        let accel_g = f_b_mps2.map(|axis| axis / GRAVITY_M_S2);
+        assert!(
+            accel_g[0].abs() < 0.02,
+            "expected near-zero raw f_x, got {}",
+            accel_g[0]
+        );
+
+        let sample = make_zero_gyro_sample(accel_g, dt_s);
+        let mut balance_filter = AxisMahony::from_orientation(true_orientation);
+        balance_filter.configure(gains.0, gains.1);
+        let mut shadow_ahrs = TrailShadowAhrs::new();
+        let mut exp_unaided = TrailImuExperiments::new();
+        let mut exp_aided = TrailImuExperiments::new();
+
+        let mut ahrs_out = crate::trail::ShadowAhrsOutput::default();
+        let mut unaided_out = ImuExperimentsOutput::default();
+        let mut aided_out = ImuExperimentsOutput::default();
+
+        for step in 0_u16..1000 {
+            let v_board = f32::from(step) * dt_s * a_horiz_mps2;
+            balance_filter.update(sample, smoothing, 0.02);
+            let unaided_orientation = balance_filter.orientation();
+
+            ahrs_out = shadow_ahrs.step(ShadowAhrsInput {
+                eligible: true,
+                active_orientation: unaided_orientation,
+                gains,
+                accel_smoothing: smoothing,
+                sample,
+                observer_valid: true,
+                wheelslip: false,
+                v_board_m_s: v_board,
+                a_meas_board_m_s2: a_horiz_mps2,
+                strength: 1.0,
+            });
+            let aided_orientation = shadow_ahrs
+                .aided_orientation()
+                .expect("primed aided orientation");
+
+            let exp_input = ImuExperimentsInput {
+                dt_s,
+                eligible: true,
+                orientation: ImuOrientationSource::Unaided(unaided_orientation),
+                accel_g,
+                gyro_rad_s: [0.0; 3],
+                v_board_m_s: v_board,
+                a_meas_board_m_s2: a_horiz_mps2,
+                observer_valid: true,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [0.0; 3],
+            };
+            unaided_out = exp_unaided.step(exp_input);
+            aided_out = exp_aided.step(ImuExperimentsInput {
+                orientation: ImuOrientationSource::Aided(aided_orientation),
+                ..exp_input
+            });
+        }
+
+        assert!(ahrs_out.valid && ahrs_out.aid_applied);
+        assert!(ahrs_out.pitch_unaided_deg > -1.5);
+        assert!(unaided_out.slip_imu_mps2 < -0.5);
+        assert_eq!(unaided_out.slip_imu, None);
+        assert!((ahrs_out.pitch_aided_deg - (-5.0)).abs() < 0.2);
+        assert!(aided_out.slip_imu_mps2.abs() < 0.02);
+        assert!(aided_out.slip_imu.is_some());
+        assert!((aided_out.f_z_world_mps2 - GRAVITY_M_S2).abs() < 0.01);
+    }
+
+    #[test]
+    fn stationary_yaw_pivot_lever_arm_cancels_when_rho_body_m_is_known() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let dt_s = 0.002_f32;
+        let flat = ImuOrientation::identity();
+        let omega_z = 4.8_f32;
+        let rho_x = -0.22_f32; // IMU sits 22 cm forward of the axle (-x_b).
+        // Centripetal accel at IMU: a_imu = omega x (omega x rho) = [-omega_z^2 * rho_x, 0, 0].
+        let accel_g = [-(omega_z * omega_z * rho_x) / GRAVITY_M_S2, 0.0, 1.0];
+
+        let mut unknown_rho = TrailImuExperiments::new();
+        let mut known_rho = TrailImuExperiments::new();
+        let mut out_unknown = ImuExperimentsOutput::default();
+        let mut out_known = ImuExperimentsOutput::default();
+
+        for _ in 0..200 {
+            out_unknown = unknown_rho.step(ImuExperimentsInput {
+                dt_s,
+                eligible: true,
+                orientation: ImuOrientationSource::Aided(
+                    KinematicsAidedOrientation::from_active_aided(flat),
+                ),
+                accel_g,
+                gyro_rad_s: [0.0, 0.0, omega_z],
+                v_board_m_s: 0.0,
+                a_meas_board_m_s2: 0.0,
+                observer_valid: true,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [0.0; 3],
+            });
+            out_known = known_rho.step(ImuExperimentsInput {
+                dt_s,
+                eligible: true,
+                orientation: ImuOrientationSource::Aided(
+                    KinematicsAidedOrientation::from_active_aided(flat),
+                ),
+                accel_g,
+                gyro_rad_s: [0.0, 0.0, omega_z],
+                v_board_m_s: 0.0,
+                a_meas_board_m_s2: 0.0,
+                observer_valid: true,
+                wheelslip: false,
+                observer_tau_s: cfg.observer_tau_s,
+                min_speed_m_s: cfg.min_speed_m_s,
+                rho_body_m: [rho_x, 0.0, 0.0],
+            });
+        }
+
+        // With unknown rho=[0,0,0], raw slip shows the omega_z^2 * rho_x (~ -5.07 m/s^2) artifact.
+        assert!(
+            out_unknown.slip_imu_mps2 < -4.5,
+            "expected lever-arm spike, got {}",
+            out_unknown.slip_imu_mps2
+        );
+        // With known rho_body_m, body_linear_accel_at_axle cancels the centripetal artifact.
+        assert!(
+            out_known.slip_imu_mps2.abs() < 1.0e-3,
+            "expected canceled lever-arm artifact, got {}",
+            out_known.slip_imu_mps2
         );
     }
 }

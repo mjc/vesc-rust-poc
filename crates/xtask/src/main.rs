@@ -77,7 +77,7 @@ Tasks:
   arm-alloc-check              check vescpkg-rs --features alloc on thumbv7em
   arm-alloc-math-check         check vescpkg-rs --features 'alloc math' on thumbv7em
   safe-example-check           verify safe examples deny/forbid unsafe and avoid -sys
-  fob-elf-audit [ELF]          run pure-Rust Float Out Boy ARM ELF section & builtin audit
+  fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
   test                         cargo nextest run --workspace --features test-support
   release-eeprom-test          release EEPROM lock regression test
   math-test                    vescpkg-rs math feature test suite

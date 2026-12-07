@@ -851,6 +851,11 @@ impl FirmwareTest {
         crate::test_ffi::set_imu_angular_rate(rate);
     }
 
+    /// Configure the typed firmware IMU acceleration.
+    pub fn set_imu_acceleration(&self, accel: crate::ImuAcceleration) {
+        crate::test_ffi::set_imu_acceleration(accel);
+    }
+
     /// Configure the typed firmware IMU orientation.
     pub fn set_imu_orientation(&self, orientation: crate::ImuOrientation) {
         crate::test_ffi::set_imu_orientation(orientation);
@@ -1105,6 +1110,13 @@ impl FirmwareTest {
     /// Configure the filtered directional motor current.
     pub fn with_directional_motor_current(self, current: crate::DirectionalMotorCurrent) -> Self {
         crate::test_ffi::set_directional_motor_current(current);
+        self
+    }
+
+    #[must_use]
+    /// Configure the unfiltered battery input current returned by `mc_get_tot_current_in`.
+    pub fn with_battery_current_unfiltered(self, current: crate::InputCurrent) -> Self {
+        crate::test_ffi::set_battery_current_unfiltered(current);
         self
     }
 

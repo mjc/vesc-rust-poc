@@ -227,9 +227,8 @@ vescpkg_rs::vesc_package!(
 pub fn start(
     start: &mut StatefulPackageStart<'_, ControlLoopState>,
 ) -> Result<(), PackageStartError> {
-    const STACK: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(1_024);
-    start.spawn_threads([ThreadSpec::new::<ControlLoopThread>(
-        STACK,
+    const STACK_BYTES: usize = 1_024;
+    start.spawn_threads([ThreadSpec::stateful::<ControlLoopThread, STACK_BYTES>(
         vescpkg_rs::thread_name!("Control Loop"),
     )])?;
     start.register_app_data::<ControlLoopAppData>()

@@ -222,16 +222,14 @@ fn thread_api_spawns_and_terminates_typed_thread_group() {
 
     let threads = api
         .spawn_threads(
-            [
-                crate::ThreadSpec::<GroupTestState>::new::<GroupTestThread>(
-                    crate::ThreadWorkingAreaSize::try_from_bytes(1_536).unwrap(),
+            (
+                crate::ThreadSpec::<GroupTestState>::stateful::<GroupTestThread, 1_536>(
                     crate::thread_name!("first"),
                 ),
-                crate::ThreadSpec::<GroupTestState>::stateless::<GroupTestStatelessThread>(
-                    crate::ThreadWorkingAreaSize::try_from_bytes(1_024).unwrap(),
+                crate::ThreadSpec::<GroupTestState>::stateless::<GroupTestStatelessThread, 1_024>(
                     crate::thread_name!("second"),
                 ),
-            ],
+            ),
             core::ptr::NonNull::from(&mut state),
         )
         .expect("thread group");
@@ -255,16 +253,14 @@ fn thread_api_terminates_first_thread_when_second_spawn_fails() {
     let mut state = GroupTestState(42);
 
     let threads = api.spawn_threads(
-        [
-            crate::ThreadSpec::<GroupTestState>::new::<GroupTestThread>(
-                crate::ThreadWorkingAreaSize::try_from_bytes(1_536).unwrap(),
+        (
+            crate::ThreadSpec::<GroupTestState>::stateful::<GroupTestThread, 1_536>(
                 crate::thread_name!("first"),
             ),
-            crate::ThreadSpec::<GroupTestState>::stateless::<GroupTestStatelessThread>(
-                crate::ThreadWorkingAreaSize::try_from_bytes(1_024).unwrap(),
+            crate::ThreadSpec::<GroupTestState>::stateless::<GroupTestStatelessThread, 1_024>(
                 crate::thread_name!("second"),
             ),
-        ],
+        ),
         core::ptr::NonNull::from(&mut state),
     );
 

@@ -34,12 +34,27 @@ pub(crate) fn ext_bms(state: &mut FloatOutBoyPackageState, args: LispArgs<'_>) -
     LispValue::from(enabled)
 }
 
+pub(crate) struct ExtSetRegenCut;
+
+impl vescpkg_rs::StatefulLbmExtension for ExtSetRegenCut {
+    type State = FloatOutBoyPackageState;
+
+    fn call(state: &mut Self::State, args: LispArgs<'_>) -> LispValue {
+        if let Some((start_v, end_v)) = args.extract_prefix::<(f32, f32)>() {
+            state.record_regen_cut_thresholds(start_v, end_v);
+        }
+        LispValue::true_value()
+    }
+}
+
 /// Return the native extension descriptors required by `code.lisp`.
-fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageState>; 1] {
-    [ExtensionDescriptor::stateful_fn(
-        vescpkg_rs::extension_name!("ext-bms"),
-        ext_bms,
-    )]
+fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageState>; 2] {
+    [
+        ExtensionDescriptor::stateful_fn(vescpkg_rs::extension_name!("ext-bms"), ext_bms),
+        ExtensionDescriptor::stateful::<ExtSetRegenCut>(vescpkg_rs::extension_name!(
+            "ext-set-regen-cut"
+        )),
+    ]
 }
 
 /// Register Float Out Boy's loader extensions with runtime names and handlers.
@@ -53,6 +68,7 @@ fn package_extension_descriptors() -> [ExtensionDescriptor<FloatOutBoyPackageSta
 /// Returns [`vescpkg_rs::PackageStartError`] if the firmware cannot register
 /// the package's extension descriptors.
 ///
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn register_float_out_boy_loader_extensions(
     start: &mut vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {

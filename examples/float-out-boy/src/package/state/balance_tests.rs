@@ -44,7 +44,7 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
@@ -121,7 +121,7 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
@@ -199,7 +199,7 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
@@ -274,7 +274,7 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
         } else {
             payloads
         };
-        let mut state = FloatOutBoyPackageState::new(payloads);
+        let mut state = FloatOutBoyPackageState::new_legacy_refloat(payloads);
 
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
@@ -322,7 +322,7 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
@@ -374,7 +374,7 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    let mut state = FloatOutBoyPackageState::new(
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_booster_torque(MotorTorque::ZERO)
@@ -575,7 +575,7 @@ fn darkride_balance_fixture(
         Angle::ZERO,
         Angle::ZERO,
     );
-    let mut state = FloatOutBoyPackageState::new(payloads.with_setpoints(setpoints));
+    let mut state = FloatOutBoyPackageState::new_legacy_refloat(payloads.with_setpoints(setpoints));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::KP_FIELD,

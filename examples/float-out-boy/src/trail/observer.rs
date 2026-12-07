@@ -5,7 +5,7 @@
 //! against the kinematics-corrected longitudinal acceleration `a_meas_board` of
 //! `v = v_vesc - r_wheel * gyro_axle_rad_s` through matched first-order filters.
 
-use crate::trail::TrailConfigV1;
+use crate::trail::{TrailConfigV1, WheelRadius};
 
 /// Per-tick physical inputs supplied to [`LongitudinalLoadObserver::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -24,6 +24,8 @@ pub struct ObserverInput {
     pub i_q_meas_a: f32,
     /// Effective motor torque constant (`N*m/A`).
     pub motor_torque_constant_nm_per_a: f32,
+    /// Validated effective loaded wheel radius (`0.05..=0.50 m`).
+    pub wheel_radius: WheelRadius,
 }
 
 /// Slow low-pass time constant splitting sustained terrain `r_slow` from bump `r_transient` (`s`).
@@ -56,6 +58,9 @@ pub struct ObserverOutput {
     pub s_v: f32,
     /// Smoothly held travel direction factor in `[-1.0, 1.0]`.
     pub held_dir: f32,
+    /// Exact validated propulsion gain `k_a` (`m/(s^2*A)`) used to compute `a_free_board_m_s2`
+    /// on this tick, carried directly to the feedforward allocator so both stay lock-stepped.
+    pub propulsion_gain: Option<crate::trail::PropulsionGain>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -63,7 +68,7 @@ enum ObserverFilterState {
     #[default]
     Unprimed,
     Primed {
-        wheel_radius_m: f32,
+        wheel_radius: WheelRadius,
         v_prev_m_s: f32,
         a_meas_filt_m_s2: f32,
         a_free_filt_m_s2: f32,
@@ -101,14 +106,29 @@ impl LongitudinalLoadObserver {
     /// Has zero actuation side effects.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: ObserverInput) -> ObserverOutput {
+        self.step_with_propulsion_gain(config, input, None)
+    }
+
+    /// Advance the observer by one control tick using an optional validated propulsion-gain override.
+    ///
+    /// When `propulsion_gain_override` is `None`, derives `k_a = K_t / (r_w * mass_kg)` directly.
+    #[must_use]
+    pub fn step_with_propulsion_gain(
+        &mut self,
+        config: &TrailConfigV1,
+        input: ObserverInput,
+        propulsion_gain_override: Option<crate::trail::PropulsionGain>,
+    ) -> ObserverOutput {
         let valid_inputs = input.dt_s.is_finite()
             && input.dt_s > 0.0
             && input.v_vesc_m_s.is_finite()
             && input.gyro_axle_rad_s.is_finite()
             && input.i_q_meas_a.is_finite()
             && input.motor_torque_constant_nm_per_a.is_finite()
-            && config.wheel_radius_m > 0.0
+            && input.motor_torque_constant_nm_per_a > 0.0
+            && config.mass_kg.is_finite()
             && config.mass_kg > 0.0
+            && config.observer_tau_s.is_finite()
             && config.observer_tau_s > 0.0;
 
         if !valid_inputs || !input.eligible {
@@ -128,25 +148,20 @@ impl LongitudinalLoadObserver {
             };
         }
 
-        let v_board = input.v_vesc_m_s - config.wheel_radius_m * input.gyro_axle_rad_s;
+        let wheel_radius_m = input.wheel_radius.as_meters();
+        let v_board = input.v_vesc_m_s - wheel_radius_m * input.gyro_axle_rad_s;
 
         if input.wheelslip {
             // Freeze `s_v` and `held_dir`, and drop filter priming so post-slip
             // recovery re-primes `v_prev_m_s` cleanly without a derivative spike.
             self.filter = ObserverFilterState::Unprimed;
             return ObserverOutput {
-                valid: false,
                 v_board_m_s: v_board,
                 r_raw_vesc_m_s: input.v_vesc_m_s,
                 gyro_axle_rad_s: input.gyro_axle_rad_s,
-                a_meas_board_m_s2: 0.0,
-                a_free_board_m_s2: 0.0,
-                a_load_m_s2: 0.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
-                confidence: 0.0,
                 s_v: self.s_v,
                 held_dir: self.held_dir,
+                ..ObserverOutput::default()
             };
         }
 
@@ -154,10 +169,10 @@ impl LongitudinalLoadObserver {
         self.s_v = s_v_now;
         self.held_dir = dir_now;
 
-        if let ObserverFilterState::Primed { wheel_radius_m, .. } = self.filter
-            && (config.wheel_radius_m - wheel_radius_m).abs() > 1.0e-6
+        if let ObserverFilterState::Primed { wheel_radius, .. } = self.filter
+            && (wheel_radius_m - wheel_radius.as_meters()).abs() > 1.0e-6
         {
-            // Re-prime derivative history when `wheel_radius_m` changes mid-ride so the
+            // Re-prime derivative history when `wheel_radius` changes mid-ride so the
             // kinematic offset change `-delta_r * gyro_axle` does not look like physical accel.
             self.filter = ObserverFilterState::Unprimed;
         }
@@ -165,7 +180,7 @@ impl LongitudinalLoadObserver {
         match &mut self.filter {
             ObserverFilterState::Unprimed => {
                 self.filter = ObserverFilterState::Primed {
-                    wheel_radius_m: config.wheel_radius_m,
+                    wheel_radius: input.wheel_radius,
                     v_prev_m_s: v_board,
                     a_meas_filt_m_s2: 0.0,
                     a_free_filt_m_s2: 0.0,
@@ -173,22 +188,16 @@ impl LongitudinalLoadObserver {
                     confidence: 0.0,
                 };
                 ObserverOutput {
-                    valid: false,
                     v_board_m_s: v_board,
                     r_raw_vesc_m_s: input.v_vesc_m_s,
                     gyro_axle_rad_s: input.gyro_axle_rad_s,
-                    a_meas_board_m_s2: 0.0,
-                    a_free_board_m_s2: 0.0,
-                    a_load_m_s2: 0.0,
-                    r_slow_m_s2: 0.0,
-                    r_transient_m_s2: 0.0,
-                    confidence: 0.0,
                     s_v: self.s_v,
                     held_dir: self.held_dir,
+                    ..ObserverOutput::default()
                 }
             }
             ObserverFilterState::Primed {
-                wheel_radius_m: _,
+                wheel_radius: _,
                 v_prev_m_s,
                 a_meas_filt_m_s2,
                 a_free_filt_m_s2,
@@ -197,6 +206,7 @@ impl LongitudinalLoadObserver {
             } => advance_primed_filter(
                 config,
                 input,
+                propulsion_gain_override,
                 v_board,
                 self.s_v,
                 self.held_dir,
@@ -217,6 +227,7 @@ impl LongitudinalLoadObserver {
 fn advance_primed_filter(
     config: &TrailConfigV1,
     input: ObserverInput,
+    propulsion_gain_override: Option<crate::trail::PropulsionGain>,
     v_board: f32,
     s_v: f32,
     held_dir: f32,
@@ -229,25 +240,34 @@ fn advance_primed_filter(
     // Exact ZOH exponential discretization shared identically across both channels
     // guarantees zero flat-ground acceleration transient step bias (`O4`) and
     // consistent behavior across tick rates (`O7`).
-    let alpha = 1.0 - vescpkg_rs::exp(-input.dt_s / config.observer_tau_s);
+    let alpha = crate::trail::lpf_alpha(input.dt_s, config.observer_tau_s);
 
     let a_meas_raw = (v_board - *v_prev_m_s) / input.dt_s;
     *v_prev_m_s = v_board;
 
-    let f_drive = (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / config.wheel_radius_m;
     let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
     let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
-    let a_free_raw = (f_drive - f_aero) / config.mass_kg - a_rr_term;
+    let effective_gain = propulsion_gain_override.or_else(|| {
+        crate::trail::PropulsionGain::try_new(
+            input.motor_torque_constant_nm_per_a
+                / (input.wheel_radius.as_meters() * config.mass_kg),
+        )
+    });
+    let a_free_raw = if let Some(k_a) = effective_gain {
+        k_a.as_m_s2_per_a() * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
+    } else {
+        let f_drive = (input.motor_torque_constant_nm_per_a * input.i_q_meas_a)
+            / input.wheel_radius.as_meters();
+        (f_drive - f_aero) / config.mass_kg - a_rr_term
+    };
 
     *a_meas_filt_m_s2 += alpha * (a_meas_raw - *a_meas_filt_m_s2);
     *a_free_filt_m_s2 += alpha * (a_free_raw - *a_free_filt_m_s2);
 
     let a_load = *a_free_filt_m_s2 - *a_meas_filt_m_s2;
-    let alpha_slow = 1.0 - vescpkg_rs::exp(-input.dt_s / OBSERVER_TAU_SLOW_S);
-    *r_slow_m_s2 += alpha_slow * (a_load - *r_slow_m_s2);
+    crate::trail::lpf_step(r_slow_m_s2, a_load, input.dt_s, OBSERVER_TAU_SLOW_S);
     let r_transient = a_load - *r_slow_m_s2;
-    let alpha_conf = 1.0 - vescpkg_rs::exp(-input.dt_s / 0.10);
-    *confidence += alpha_conf * (s_v - *confidence);
+    crate::trail::lpf_step(confidence, s_v, input.dt_s, 0.10);
 
     ObserverOutput {
         valid: true,
@@ -262,6 +282,7 @@ fn advance_primed_filter(
         confidence: *confidence,
         s_v,
         held_dir,
+        propulsion_gain: effective_gain,
     }
 }
 
@@ -314,6 +335,7 @@ mod tests {
                 gyro_axle_rad_s: 0.2,
                 i_q_meas_a: 25.0,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(!out.valid);
@@ -340,6 +362,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(!prime_out.valid);
@@ -356,6 +379,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_q,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(next_out.valid);
@@ -382,6 +406,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_cruise,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
         }
@@ -397,6 +422,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: 40.0,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(!slip_out.valid);
@@ -415,6 +441,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_cruise,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(!recover_prime.valid);
@@ -430,6 +457,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: i_cruise,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         assert!(recover_next.valid);
@@ -454,6 +482,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: current_for_accel_flat(&cfg, 0.0, 1.0),
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
 
@@ -472,6 +501,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_step,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             assert!(out.valid);
@@ -505,6 +535,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_up,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
         }
@@ -525,6 +556,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_down,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
         }
@@ -549,6 +581,7 @@ mod tests {
                 gyro_axle_rad_s: 0.0,
                 i_q_meas_a: 0.0,
                 motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
             },
         );
         let mut prev_a_free: Option<f32> = None;
@@ -566,6 +599,7 @@ mod tests {
                     gyro_axle_rad_s: 0.0,
                     i_q_meas_a: i_q,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             assert!(out.a_load_m_s2.abs() < 1.0e-4);
@@ -600,6 +634,7 @@ mod tests {
                             gyro_axle_rad_s: 0.0,
                             i_q_meas_a: i_up,
                             motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                            wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                         },
                     )
                     .a_load_m_s2;
@@ -629,6 +664,7 @@ mod tests {
                     gyro_axle_rad_s: gyro,
                     i_q_meas_a: 0.0,
                     motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+                    wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
                 },
             );
             assert!(out.v_board_m_s.abs() < 1.0e-5);
@@ -642,7 +678,7 @@ mod tests {
         let mut cfg = test_config();
         cfg.wheel_radius_m = 0.13;
         let mut obs = LongitudinalLoadObserver::new();
-        let inp = ObserverInput {
+        let mut inp = ObserverInput {
             dt_s: 0.002,
             eligible: true,
             wheelslip: false,
@@ -650,11 +686,13 @@ mod tests {
             gyro_axle_rad_s: 2.0,
             i_q_meas_a: 0.0,
             motor_torque_constant_nm_per_a: cfg.torque_constant_nm_per_a,
+            wheel_radius: WheelRadius::try_new(cfg.wheel_radius_m).unwrap(),
         };
         assert!(!obs.step(&cfg, inp).valid);
         assert!(obs.step(&cfg, inp).valid);
 
         cfg.wheel_radius_m = 0.20;
+        inp.wheel_radius = WheelRadius::try_new(0.20).unwrap();
         let reprime_tick = obs.step(&cfg, inp);
         assert!(!reprime_tick.valid);
         let resumed = obs.step(&cfg, inp);
