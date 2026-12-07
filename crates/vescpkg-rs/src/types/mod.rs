@@ -27,6 +27,7 @@ mod battery;
 mod can;
 mod config;
 mod control;
+mod frame;
 mod gnss;
 mod imu;
 mod io;
@@ -62,6 +63,12 @@ pub use control::{
     AngleCurrentGain, IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, PidScale,
     RateCurrentGain,
 };
+pub use frame::{
+    BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, RadPerSec, Unitless, Vec3, WorldAccelMps2,
+    WorldFrame, WorldGyroRadS, WorldYawRate,
+};
+#[cfg(feature = "math")]
+pub use frame::{accel_norm_and_fz_world, world_yaw_rate};
 pub use gnss::GnssHdop;
 pub use imu::{
     ImuAcceleration, ImuAccelerationOffset, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,

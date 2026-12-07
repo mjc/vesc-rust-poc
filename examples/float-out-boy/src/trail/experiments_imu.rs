@@ -9,7 +9,7 @@ use crate::trail::experiments_ahrs::KinematicsAidedOrientation;
 pub use crate::trail::physics::GRAVITY_M_S2;
 use crate::trail::physics::{
     BoardSpeed, BodyAccelG, BodyAccelMps2, BodyGyroRadS, BodyLeverArmM, WorldAccelMps2,
-    accel_norm_and_fz_world,
+    accel_norm_and_fz_world, forward_tangent_accel,
 };
 use crate::trail::{Acceleration, AccelerationG, DirectionalMotorCurrent, VescSeconds};
 use vescpkg_rs::{ImuOrientation, ImuReadSample};
@@ -400,7 +400,8 @@ impl TrailImuExperiments {
         }
 
         let a_b = body_linear_accel_at_axle(&input, self.state);
-        let a_tangent_filt = self.update_tangent_filter(&input, a_b.forward_tangent(), is_aided);
+        let a_tangent_filt =
+            self.update_tangent_filter(&input, forward_tangent_accel(a_b), is_aided);
 
         let slip_imu_mps2 = if input.observer_valid {
             (a_tangent_filt - input.a_meas_board).as_meters_per_second_squared()

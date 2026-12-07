@@ -7,7 +7,6 @@
 use crate::trail::Acceleration;
 use crate::trail::physics::{
     BoardSpeed, BodyAccelG, BodyGyroRadS, GRAVITY_M_S2, forward_tangent_world,
-    normalize_quaternion, quat_roll_radians,
 };
 use vescpkg_rs::AxisMahony;
 use vescpkg_rs::prelude::{ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio};
@@ -27,7 +26,6 @@ const SHADOW_AHRS_CONFIDENCE_FALLOFF: f32 = 0.02;
 /// during intentional kinematic fallback (wheelspin / rejected spike) before falling back to
 /// unaided acceleration updates and withholding [`KinematicsAidedOrientation`].
 const SHADOW_AHRS_GYRO_HOLD_MAX_S: f32 = 1.0;
-const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
 
 /// Attitude orientation produced by a kinematics-aided AHRS filter (active or shadow).
 ///
@@ -227,7 +225,7 @@ impl TrailShadowAhrs {
                 (unaided, aided, aid_status)
             }
             ShadowAhrsState::Unprimed => {
-                if normalize_quaternion(input.active_orientation.quaternion()).is_none() {
+                if input.active_orientation.quaternion().normalized().is_none() {
                     return ShadowAhrsOutput::default();
                 }
                 self.seed_from(input.active_orientation, input.gains);
@@ -252,9 +250,9 @@ impl TrailShadowAhrs {
         let aid_applied = step_aided_filter(aided, aid_status, &input, dt_s);
 
         let pitch_aided_deg = aided.pitch().as_degrees();
-        let roll_aided_deg = quat_roll_radians(aided.orientation().quaternion()) * RAD_TO_DEG;
+        let roll_aided_deg = aided.orientation().roll().as_degrees();
         let pitch_unaided_deg = unaided.pitch().as_degrees();
-        let roll_unaided_deg = quat_roll_radians(unaided.orientation().quaternion()) * RAD_TO_DEG;
+        let roll_unaided_deg = unaided.orientation().roll().as_degrees();
 
         ShadowAhrsOutput {
             valid: true,
