@@ -173,13 +173,22 @@ impl FloatOutBoyPackageState {
                 TrailConfigAckStatus::RejectedInvalidPayload,
             );
         };
+        let prev = self.trail_config;
         self.trail_config_revision = self.trail_config_revision.wrapping_add(1);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config = next;
+        let plant_changed = prev.mass_kg.to_bits() != next.mass_kg.to_bits()
+            || prev.wheel_radius_m.to_bits() != next.wheel_radius_m.to_bits()
+            || prev.torque_constant_nm_per_a.to_bits() != next.torque_constant_nm_per_a.to_bits()
+            || prev.calibration_id != next.calibration_id;
+        if plant_changed {
+            self.trail_online_id.reset();
+        }
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
         {
             self.trail_active_config = next;
+            self.trail_online_id_output = self.trail_online_id.persisted_output(&next);
         }
         let can_persist = self.can_persist_config_immediately(now);
         match self.trail_config_persistence.request(next, can_persist) {

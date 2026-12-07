@@ -3927,15 +3927,65 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     );
 }
 
-#[test]
-fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
+fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::prelude::ImuReadSample {
     use vescpkg_rs::prelude::{
         AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
         ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
         ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
         MagneticFluxDensity,
     };
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(lon_g)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(vert_g)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
 
+fn prime_running_trail_state(
+    state: &mut FloatOutBoyPackageState,
+    fw: &vescpkg_rs::test_support::FirmwareTest,
+    tick_ms: &mut u32,
+) {
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    for _ in 0..40 {
+        *tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(*tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(*tick_ms),
+        );
+    }
+    assert!(state.trail_observer_output.valid);
+}
+
+#[test]
+fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
@@ -3949,12 +3999,14 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     state.trail_config = cfg;
     state.trail_active_config = cfg;
 
-    let fw = make_observer_shadow_firmware(15.0);
+    let mut fw = make_observer_shadow_firmware(15.0);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let zero_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
     let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
 
-    // Engage running state and prime observer at constant speed (a_meas_board ~ 0).
+    // Forward wheel-bogging mismatch (slip_imu > 0 while motoring forward) must NOT cut drive.
+    fw.set_imu_acceleration(make_level_accel_sample(-0.20, 1.0).acceleration());
     for _ in 0..40 {
         tick_ms += 20;
         let _ = tick_float_out_boy_main_thread_with(
@@ -3973,34 +4025,28 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
             &fw.motor(),
             TimestampTicks::from_ticks(tick_ms),
         );
+        assert!(
+            !state.trail_unloaded_guard_output.slip_tc_active,
+            "forward bogging (slip_imu > 0) must not trigger slip TC; slip={}",
+            state.trail_imu_exp_output.slip_imu_mps2
+        );
     }
-    assert!(state.trail_observer_output.valid);
 
-    // Feed a sustained longitudinal body accel mismatch (ax = -0.20 g => a_tangent ~ +1.96 m/s^2)
-    // while wheel speed stays constant (a_meas_board ~ 0) so slip_imu crosses 0.9 m/s^2.
-    let slip_sample = ImuReadSample::from_parts(
-        ImuAcceleration::from_axes(
-            ImuAccelerationX::new(AccelerationG::from_g(-0.20)),
-            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
-            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
-        ),
-        ImuAngularRate::from_axes(
-            ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-            ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-        ),
-        ImuMagneticField::from_axes(
-            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
-        ),
-        VescSeconds::from_seconds(0.002),
-    );
-    fw.set_imu_acceleration(slip_sample.acceleration());
-
+    // Forward wheelspin (wheel accelerating +3.5 m/s^2 while chassis stays level => slip_imu < -0.9)
+    // engages Slip TC via internal aided shadow AHRS even with shadow_eval=false.
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    let mut v_wheel = 4.0_f32;
     let mut saw_slip_tc = false;
     for _ in 0..100 {
         tick_ms += 20;
+        v_wheel += 3.5 * 0.002;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(v_wheel * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_wheel)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
         let _ = tick_float_out_boy_main_thread_with(
             &mut state,
             &fw.telemetry(),
@@ -4010,6 +4056,13 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
             adc,
             TimestampTicks::from_ticks(tick_ms),
         );
+        state.handle_imu_control_sample_with_inputs(
+            zero_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
         if state.trail_unloaded_guard_output.slip_tc_active {
             saw_slip_tc = true;
             break;
@@ -4017,13 +4070,206 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     }
     assert!(
         saw_slip_tc,
-        "slip TC should engage from slip_imu even with shadow_eval=false; slip_imu={}",
+        "slip TC should engage from forward wheelspin even with shadow_eval=false; slip_imu={}",
         state.trail_imu_exp_output.slip_imu_mps2
+    );
+    assert!(
+        state.trail_shadow_ahrs_output.valid,
+        "shadow AHRS must run internally to keep slip_imu free of tilt washout"
     );
     let tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
     assert!(
         tel.limit_mask
             .contains(float_out_boy_protocol::trail_telemetry::TRAIL_LIMIT_SLIP_TC),
         "telemetry limit_mask must include TRAIL_LIMIT_SLIP_TC"
+    );
+}
+
+#[test]
+fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        gains_enable: false,
+        airborne_iq_cap_enable: false,
+        early_hv_pushback_enable: false,
+        slip_tc_enable: true,
+        slip_tc_threshold_m_s2: 0.9,
+        slip_tc_derate_max: 0.5,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut fw = make_observer_shadow_firmware(15.0);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
+
+    let air_sample = make_level_accel_sample(0.0, 0.10);
+    fw.set_imu_acceleration(air_sample.acceleration());
+    let mut v_wheel = 4.0_f32;
+    for _ in 0..30 {
+        tick_ms += 10;
+        v_wheel += 0.08;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(v_wheel * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(v_wheel)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
+        state
+            .trail_imu_fast_latch
+            .record_sample(air_sample, state.balance_filter.orientation());
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        assert!(
+            !state.trail_unloaded_guard_output.slip_tc_active,
+            "slip TC must stay inhibited during freefall takeoff"
+        );
+    }
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir,
+        "slip_tc_enable alone must keep TrailLandingDetector active"
+    );
+}
+
+fn drive_online_id_to_true_ka(
+    state: &mut FloatOutBoyPackageState,
+    cfg: &TrailConfigV1,
+    wheel_radius_m: f32,
+    k_t: f32,
+    true_k_a: f32,
+) {
+    let wheel_radius = crate::trail::WheelRadius::try_new(wheel_radius_m).expect("radius");
+    let dt_s = 0.002_f32;
+    let mut obs_sim = LongitudinalLoadObserver::new();
+    let mut v_m_s = 2.0_f32;
+    for step in 0_u16..3_000 {
+        let t = f32::from(step) * dt_s;
+        let i_q = 14.0 + 18.0 * (2.4 * t).sin();
+        v_m_s = (v_m_s + (true_k_a * i_q - 0.18) * dt_s).clamp(1.0, 8.0);
+        let obs = obs_sim.step(
+            cfg,
+            ObserverInput {
+                dt_s,
+                eligible: true,
+                wheelslip: false,
+                v_vesc_m_s: v_m_s,
+                gyro_axle_rad_s: 0.0,
+                i_q_meas_a: i_q,
+                motor_torque_constant_nm_per_a: k_t,
+                wheel_radius,
+            },
+        );
+        state.trail_online_id_output = state.trail_online_id.step(
+            cfg,
+            crate::trail::OnlineIdInput {
+                dt_s,
+                eligible: true,
+                observer_valid: obs.valid,
+                wheelslip: false,
+                v_board_m_s: obs.v_board_m_s,
+                a_meas_board_m_s2: obs.a_meas_board_m_s2,
+                held_dir: obs.held_dir,
+                i_q_meas_a: i_q,
+                torque_constant_nm_per_a: k_t,
+                wheel_radius,
+                yaw_rate_rad_s: 0.0,
+                roll_deg: 0.0,
+                f_z_world_max_mps2: Some(GRAVITY_M_S2),
+                slip_imu: Some(crate::trail::LongitudinalSlip::ZERO),
+                ..crate::trail::OnlineIdInput::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let wheel_radius_m = 0.1325_f32;
+    let k_t = 0.62775_f32;
+    let cfg = TrailConfigV1 {
+        mode: TrailMode::TrailFeel,
+        shadow_eval: false,
+        slip_tc_enable: false,
+        aided_ahrs_enable: false,
+        auto_calibrate_ka_enable: true,
+        wheel_radius_m,
+        torque_constant_nm_per_a: k_t,
+        mass_kg: 120.0,
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    state.trail_config = cfg;
+    state.trail_active_config = cfg;
+
+    let mut fw = make_observer_shadow_firmware(15.0);
+    let mut tick_ms = 1_000_u32;
+    prime_running_trail_state(&mut state, &fw, &mut tick_ms);
+    assert!(state.trail_shadow_ahrs_output.valid);
+    assert!(state.trail_imu_exp_output.slip_imu.is_some());
+
+    let true_k_a = 0.059_f32;
+    drive_online_id_to_true_ka(&mut state, &cfg, wheel_radius_m, k_t, true_k_a);
+    let learned_ka = state
+        .trail_online_id
+        .active_propulsion_gain(&cfg)
+        .expect("calibrated active_propulsion_gain");
+    let uncalibrated_ka = k_t / (wheel_radius_m * cfg.mass_kg);
+    assert!((learned_ka.as_m_s2_per_a() - true_k_a).abs() < 0.015);
+    let plant = state.trail_plant_params(&cfg);
+    let resolved_ka = state
+        .trail_effective_propulsion_gain(&cfg, plant)
+        .expect("resolved effective gain");
+    assert_f32_eq!(resolved_ka.as_m_s2_per_a(), learned_ka.as_m_s2_per_a());
+    assert!((resolved_ka.as_m_s2_per_a() - uncalibrated_ka).abs() > 0.01);
+
+    // Stopping the board preserves converged k_a in parked telemetry for QML Use Learned.
+    fw = fw.with_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
+        VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
+        TotalMotorCurrent::new(Current::from_amps(0.0)),
+        InputCurrent::new(Current::from_amps(0.0)),
+        DutyCycle::new(SignedRatio::from_ratio_const(0.0)),
+    );
+    let no_foot = AdcVoltage::new(Voltage::from_volts(0.0));
+    for _ in 0..160 {
+        tick_ms += 20;
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            no_foot,
+            no_foot,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+    }
+    assert_ne!(
+        state.all_data_payloads.ride_state().run_state(),
+        FloatOutBoyRunState::Running
+    );
+    assert!(state.trail_online_id_output.rls_valid);
+    assert!((state.trail_online_id_output.rls_k_a_est - true_k_a).abs() < 0.008);
+    let parked_tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms));
+    assert!(
+        parked_tel
+            .experiments_valid_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
     );
 }

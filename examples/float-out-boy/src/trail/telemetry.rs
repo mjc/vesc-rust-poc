@@ -575,6 +575,11 @@ mod tests {
                         f_z_world_mps2: if is_spike { 19.5 } else { 9.81 },
                         a_tangent_filt_m_s2: 0.0,
                         slip_imu_mps2: if is_spike { -4.2 } else { 0.02 },
+                        slip_imu: crate::trail::LongitudinalSlip::try_new(if is_spike {
+                            -4.2
+                        } else {
+                            0.02
+                        }),
                         curvature_grad_rate: 0.15,
                     },
                     imu_latched: Some((

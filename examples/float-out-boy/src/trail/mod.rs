@@ -28,9 +28,12 @@ pub use config::{
     TrailControlEligibility, derive_ka_prior_from_firmware, derive_ka_prior_from_params,
     load_persisted_trail_config, store_persisted_trail_config, trail_control_eligibility,
 };
-pub use experiments_ahrs::{ShadowAhrsInput, ShadowAhrsOutput, TrailShadowAhrs};
+pub use experiments_ahrs::{
+    KinematicsAidedOrientation, ShadowAhrsInput, ShadowAhrsOutput, TrailShadowAhrs,
+};
 pub use experiments_imu::{
-    ImuExperimentsInput, ImuExperimentsOutput, TrailImuExperiments, TrailImuFastLatch,
+    ImuExperimentsInput, ImuExperimentsOutput, ImuOrientationSource, LongitudinalSlip,
+    TrailImuExperiments, TrailImuFastLatch,
 };
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
 pub use float_out_boy_protocol::trail::{

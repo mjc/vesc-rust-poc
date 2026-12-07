@@ -1973,7 +1973,8 @@ fn step_trail_landing_guard_and_bounds(
         && !centering
         && ((state.trail_config.gains_enable && landing_boost_allowed)
             || state.trail_config.airborne_iq_cap_enable
-            || state.trail_config.early_hv_pushback_enable);
+            || state.trail_config.early_hv_pushback_enable
+            || state.trail_config.slip_tc_enable);
     let landing_out = step_trail_landing(state, imu, dt_s, landing_active);
     if state.trail_config.gains_enable && landing_boost_allowed {
         gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
@@ -1986,9 +1987,14 @@ fn step_trail_landing_guard_and_bounds(
         .current()
         .as_amps()
         .abs();
-    let f_z_world_max_mps2 = state
-        .trail_imu_fast_latch
-        .peek()
+    let latched_imu = state.trail_imu_fast_latch.peek();
+    let accel_norm_min_g = latched_imu.map(|(min_g, _)| min_g).or_else(|| {
+        state
+            .trail_imu_exp_output
+            .valid
+            .then_some(state.trail_imu_exp_output.accel_norm_g)
+    });
+    let f_z_world_max_mps2 = latched_imu
         .map_or(state.trail_imu_exp_output.f_z_world_mps2, |(_, f_z_max)| {
             f_z_max
         });
@@ -2002,7 +2008,8 @@ fn step_trail_landing_guard_and_bounds(
             landing_phase: landing_out.phase,
             motor_current_max_a,
             observer_valid: state.trail_observer_output.valid,
-            slip_imu_mps2: state.trail_imu_exp_output.slip_imu_mps2,
+            slip_imu: state.trail_imu_exp_output.slip_imu,
+            accel_norm_min_g,
             f_z_world_max_mps2,
             v_board_m_s: state.trail_observer_output.v_board_m_s,
             i_q_meas_a: state
@@ -2082,7 +2089,7 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_shadow_ahrs.reset();
     state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
     state.trail_online_id.reset_ride_filters();
-    state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
+    state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
 }
 
 const ZERO_MAG: vescpkg_rs::prelude::ImuMagneticField =
@@ -2105,10 +2112,28 @@ fn update_trail_ahrs_and_imu_experiments(
         crate::trail::TrailMode::Disabled => false,
         crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
     };
+    let trail_feel_mode = match state.trail_config.mode {
+        crate::trail::TrailMode::TrailFeel => true,
+        crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
+    };
     let ride_eligible =
         mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let active_experiments = state.trail_config.shadow_eval && ride_eligible;
-    let imu_exp_active = active_experiments || (state.trail_config.slip_tc_enable && ride_eligible);
+    let active_aided = trail_feel_mode
+        && state.trail_config.aided_ahrs_enable
+        && state.trail_config.aided_ahrs_strength > 0.0;
+    let slip_consumers_active =
+        state.trail_config.slip_tc_enable || state.trail_config.auto_calibrate_ka_enable;
+    let imu_exp_active = active_experiments || (slip_consumers_active && ride_eligible);
+    let shadow_ahrs_active = active_experiments || (imu_exp_active && !active_aided);
+    let shadow_ahrs_strength =
+        if slip_consumers_active && state.trail_config.aided_ahrs_strength <= 0.0 {
+            1.0
+        } else if active_experiments {
+            state.trail_config.aided_ahrs_strength
+        } else {
+            1.0
+        };
 
     let accel = imu.acceleration;
     let accel_g = accel_g_axes(imu);
@@ -2118,7 +2143,7 @@ fn update_trail_ahrs_and_imu_experiments(
     let ahrs_sample =
         vescpkg_rs::prelude::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
-        eligible: active_experiments,
+        eligible: shadow_ahrs_active,
         active_orientation: balance_orientation,
         gains: state.balance_filter.configured_gains(),
         accel_smoothing: state.balance_filter_accel_smoothing,
@@ -2127,18 +2152,22 @@ fn update_trail_ahrs_and_imu_experiments(
         wheelslip: wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
         v_board_m_s: observer.v_board_m_s,
         a_meas_board_m_s2: observer.a_meas_board_m_s2,
-        strength: state.trail_config.aided_ahrs_strength,
+        strength: shadow_ahrs_strength,
     });
 
-    let imu_orientation = if state.trail_config.aided_ahrs_enable {
-        balance_orientation
+    let imu_orientation = if active_aided {
+        crate::trail::ImuOrientationSource::Aided(
+            crate::trail::KinematicsAidedOrientation::from_active_aided(balance_orientation),
+        )
+    } else if let Some(aided_orientation) = state
+        .trail_shadow_ahrs_output
+        .valid
+        .then(|| state.trail_shadow_ahrs.aided_orientation())
+        .flatten()
+    {
+        crate::trail::ImuOrientationSource::Aided(aided_orientation)
     } else {
-        state
-            .trail_shadow_ahrs_output
-            .valid
-            .then(|| state.trail_shadow_ahrs.aided_orientation())
-            .flatten()
-            .unwrap_or(balance_orientation)
+        crate::trail::ImuOrientationSource::Unaided(balance_orientation)
     };
 
     state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
@@ -2178,7 +2207,7 @@ fn update_trail_online_id_experiment(
 
     if !online_id_active {
         state.trail_online_id.reset_ride_filters();
-        state.trail_online_id_output = crate::trail::OnlineIdOutput::default();
+        state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
         return;
     }
 
@@ -2225,7 +2254,7 @@ fn update_trail_online_id_experiment(
             foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
             foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
             f_z_world_max_mps2: Some(f_z_world_max_mps2),
-            slip_imu_mps2: state.trail_imu_exp_output.slip_imu_mps2,
+            slip_imu: state.trail_imu_exp_output.slip_imu,
         },
     );
 }

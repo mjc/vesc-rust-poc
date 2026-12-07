@@ -64,12 +64,15 @@ pub const fn trail_control_eligibility(
 
 /// Read and validate `TrailConfigV1` from companion EEPROM words `80..`.
 ///
-/// Fails closed to `TrailConfigV1::DEFAULT` (`TrailMode::Disabled`) on any read error,
-/// bad magic/version, CRC mismatch, or out-of-range field.
+/// Initializes fresh unwritten companion EEPROM (`DefaultAfterReadFailure`) to
+/// [`TrailConfigV1::DEFAULT`] (`TrailMode::TrailFeel`, `gains_enable = true`), upgrades
+/// valid legacy 37-word v2 images, and fails closed to [`TrailConfigV1::FAIL_CLOSED`]
+/// (`TrailMode::Disabled`, `gains_enable = false`) on any corrupt or torn image
+/// (`DefaultAfterInvalidImage`).
 #[must_use]
 pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<TrailConfigV1> {
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
-    let v3 = effects
+    let mut v3 = effects
         .eeprom()
         .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(start, |image| {
             TrailConfigV1::decode(image).ok()
@@ -77,17 +80,24 @@ pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<
     if v3.outcome() == vescpkg_rs::PersistedLoadOutcome::Persisted {
         return v3;
     }
-    let v2 = effects
+    let mut v2 = effects
         .eeprom()
         .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES_V2 }>(
             start,
             |image| TrailConfigV1::decode_eeprom(image).ok(),
         );
     if v2.outcome() == vescpkg_rs::PersistedLoadOutcome::Persisted {
-        v2
-    } else {
-        v3
+        return v2;
     }
+    if v3.outcome() == vescpkg_rs::PersistedLoadOutcome::DefaultAfterInvalidImage {
+        *v3.value_mut() = TrailConfigV1::FAIL_CLOSED;
+        return v3;
+    }
+    if v2.outcome() == vescpkg_rs::PersistedLoadOutcome::DefaultAfterInvalidImage {
+        *v2.value_mut() = TrailConfigV1::FAIL_CLOSED;
+        return v2;
+    }
+    v3
 }
 
 /// Persist `TrailConfigV1` into companion EEPROM words `80..` with signature-committed ordering.
@@ -335,7 +345,9 @@ mod tests {
             corrupt.outcome(),
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
-        assert_eq!(*corrupt.value(), TrailConfigV1::DEFAULT);
+        assert_eq!(*corrupt.value(), TrailConfigV1::FAIL_CLOSED);
+        assert_eq!(corrupt.value().mode, TrailMode::Disabled);
+        assert!(!corrupt.value().gains_enable);
 
         // Torn write: fail after clearing magic word 80 (write index 1 fails payload write).
         assert!(store_persisted_trail_config(effects, &non_default));
@@ -346,7 +358,33 @@ mod tests {
             torn.outcome(),
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
-        assert_eq!(*torn.value(), TrailConfigV1::DEFAULT);
+        assert_eq!(*torn.value(), TrailConfigV1::FAIL_CLOSED);
+        assert_eq!(torn.value().mode, TrailMode::Disabled);
+        assert!(!torn.value().gains_enable);
+
+        // Corrupt legacy 37-word v2 image (tail words 117..120 unwritten) must also fail closed.
+        drop(firmware);
+        let v2_fw = vescpkg_rs::test_support::FirmwareTest::new();
+        let v2_effects = v2_fw.effects();
+        let bad_v2 = [0xAA_u8; TrailConfigV1::BYTES_V2];
+        assert!(
+            v2_fw
+                .eeprom()
+                .write_bytes_at(
+                    v2_effects,
+                    EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD),
+                    &bad_v2,
+                )
+                .is_ok()
+        );
+        let corrupt_v2 = load_persisted_trail_config(v2_effects);
+        assert_eq!(
+            corrupt_v2.outcome(),
+            PersistedLoadOutcome::DefaultAfterInvalidImage
+        );
+        assert_eq!(*corrupt_v2.value(), TrailConfigV1::FAIL_CLOSED);
+        assert_eq!(corrupt_v2.value().mode, TrailMode::Disabled);
+        assert!(!corrupt_v2.value().gains_enable);
     }
 
     #[test]

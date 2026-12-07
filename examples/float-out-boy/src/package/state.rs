@@ -1182,11 +1182,9 @@ impl FloatOutBoyPackageState {
             crate::trail::FeedforwardPermission::Suppressed
         };
         let plant = self.trail_plant_params(&self.trail_active_config);
-        let k_a_m_s2_per_a = crate::trail::PropulsionGain::try_new(
-            plant.torque_constant.as_nm_per_a()
-                / (plant.wheel_radius.as_meters() * self.trail_active_config.mass_kg.max(20.0)),
-        )
-        .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
+        let k_a_m_s2_per_a = self
+            .trail_effective_propulsion_gain(&self.trail_active_config, plant)
+            .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
         let step_in = crate::balance::TrailBalanceStepInput {
             elapsed,
             darkride: ride_state.darkride(),
@@ -1220,6 +1218,22 @@ impl FloatOutBoyPackageState {
                 alpha_25hz * (i_fb_granted_ride_a - self.trail_i_fb_filtered_a);
         }
         commanded_current
+    }
+
+    /// Resolve the single effective propulsion gain shared by the load observer and FF allocator.
+    #[must_use]
+    pub(super) fn trail_effective_propulsion_gain(
+        &self,
+        config: &crate::trail::TrailConfigV1,
+        plant: TrailPlantParams,
+    ) -> Option<crate::trail::PropulsionGain> {
+        if let Some(calibrated) = self.trail_online_id.active_propulsion_gain(config) {
+            return Some(calibrated);
+        }
+        crate::trail::PropulsionGain::try_new(
+            plant.torque_constant.as_nm_per_a()
+                / (plant.wheel_radius.as_meters() * config.mass_kg.max(20.0)),
+        )
     }
 
     pub(super) fn trail_hardware_headroom_input(&self) -> crate::trail::HardwareHeadroomInput {

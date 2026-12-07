@@ -4,7 +4,8 @@
 //! `I_q` drive demand through [`crate::trail::HardwareHeadroomInput::drive_cap_limit`] limits
 //! unloaded wheel acceleration while preserving a calibrated pitch-recovery floor and full braking torque.
 
-use crate::trail::experiments_imu::GRAVITY_M_S2;
+use crate::trail::experiments_imu::{GRAVITY_M_S2, LongitudinalSlip};
+use crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
 use crate::trail::{LandingPhase, TrailConfigV1};
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_AIRBORNE_IQ_CAP, TRAIL_LIMIT_SLIP_TC, TRAIL_LIMIT_UNLOADED_SPINUP_CAP,
@@ -23,8 +24,6 @@ const PITCH_RECOVERY_FLOOR_MIN_A: f32 = 10.0;
 const PITCH_RECOVERY_FLOOR_MAX_A: f32 = 20.0;
 const SLIP_TC_IMPACT_REJECT_MPS2: f32 = 1.35 * GRAVITY_M_S2;
 const SLIP_TC_IMPACT_BLANK_S: f32 = 0.08;
-const SLIP_TC_MIN_IQ_A: f32 = 2.0;
-const SLIP_TC_MIN_SPEED_M_S: f32 = 0.15;
 const SLIP_TC_ENGAGE_DWELL_S: f32 = 0.03;
 const SLIP_TC_MIN_HOLD_S: f32 = 0.06;
 const SLIP_TC_CLEAR_RATIO: f32 = 0.60;
@@ -76,8 +75,10 @@ pub struct SpinupGuardInput {
     pub motor_current_max_a: f32,
     /// True when the longitudinal observer is primed and emitting valid `v_board` / `a_meas`.
     pub observer_valid: bool,
-    /// Model-free longitudinal slip discrepancy `a_tangent_filt - a_meas_board` (`m/s^2`).
-    pub slip_imu_mps2: f32,
+    /// Validated kinematics-aided longitudinal slip discrepancy, or `None` when unavailable.
+    pub slip_imu: Option<LongitudinalSlip>,
+    /// Minimum body-frame specific-force norm `||f_b||` (`g`) across the tick interval (`None` if unlatched).
+    pub accel_norm_min_g: Option<f32>,
     /// Peak world vertical specific force `f_z_world` across the tick interval (`m/s^2`).
     pub f_z_world_max_mps2: f32,
     /// Gyro-compensated longitudinal board speed (`m/s`).
@@ -422,18 +423,19 @@ impl TrailUnloadedDriveGuard {
 
         let threshold = config.slip_tc_threshold_m_s2.clamp(0.3, 4.0);
         let clear_thresh = threshold * SLIP_TC_CLEAR_RATIO;
-        let slip_abs = if input.observer_valid && input.slip_imu_mps2.is_finite() {
-            input.slip_imu_mps2.abs()
+        let unloaded_freefall = input.landing_phase == LandingPhase::InAir
+            || input.accel_norm_min_g.is_some_and(|norm_g| {
+                !norm_g.is_finite() || norm_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G
+            });
+        let drive_spin = if input.observer_valid && !unloaded_freefall {
+            input
+                .slip_imu
+                .and_then(|slip| slip.drive_wheelspin_mps2(input.v_board_m_s, input.i_q_meas_a))
         } else {
-            0.0
+            None
         };
-        let driving = input.observer_valid
-            && input.landing_phase != LandingPhase::InAir
-            && ((input.i_q_meas_a.is_finite() && input.i_q_meas_a.abs() >= SLIP_TC_MIN_IQ_A)
-                || (input.v_board_m_s.is_finite()
-                    && input.v_board_m_s.abs() >= SLIP_TC_MIN_SPEED_M_S));
-        let above_trigger = driving && !impact_blanked && slip_abs >= threshold;
-        let below_clear = !driving || slip_abs <= clear_thresh;
+        let above_trigger = !impact_blanked && drive_spin.is_some_and(|spin| spin >= threshold);
+        let below_clear = drive_spin.is_none_or(|spin| spin <= clear_thresh);
 
         let slip_floor_a = base_floor
             .as_amps()
@@ -493,7 +495,8 @@ impl TrailUnloadedDriveGuard {
         };
 
         if active_hold {
-            let excess = ((slip_abs - threshold).max(0.0) / threshold).clamp(0.0, 1.0);
+            let excess =
+                ((drive_spin.unwrap_or(0.0) - threshold).max(0.0) / threshold).clamp(0.0, 1.0);
             let derate_max = config.slip_tc_derate_max.clamp(0.0, 0.8);
             let derate_frac = derate_max * (0.5 + 0.5 * excess);
             let target_cap_a = (max_a * (1.0 - derate_frac)).max(slip_floor_a).min(max_a);
@@ -533,7 +536,8 @@ mod tests {
             landing_phase: LandingPhase::Grounded,
             motor_current_max_a: 60.0,
             observer_valid: true,
-            slip_imu_mps2: 0.0,
+            slip_imu: Some(LongitudinalSlip::ZERO),
+            accel_norm_min_g: Some(1.0),
             f_z_world_max_mps2: GRAVITY_M_S2,
             v_board_m_s: 2.0,
             i_q_meas_a: 10.0,
@@ -948,7 +952,7 @@ mod tests {
             let out = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    slip_imu_mps2: 0.4,
+                    slip_imu: LongitudinalSlip::try_new(-0.4),
                     motor_current_max_a: 80.0,
                     ..base_input()
                 },
@@ -957,13 +961,13 @@ mod tests {
             assert!(out.drive_cap_limit.is_none());
         }
 
-        // Sustained loose-snow slip (-1.35 m/s^2, negative sign like Run 5) engages after 30 ms.
+        // Sustained loose-snow forward wheelspin (-1.35 m/s^2, negative sign like Run 5) engages after 30 ms.
         let mut engaged = UnloadedDriveGuardOutput::default();
         for _ in 0..20 {
             engaged = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    slip_imu_mps2: -1.35,
+                    slip_imu: LongitudinalSlip::try_new(-1.35),
                     motor_current_max_a: 80.0,
                     ..base_input()
                 },
@@ -989,7 +993,7 @@ mod tests {
             let out = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    slip_imu_mps2: 0.1,
+                    slip_imu: LongitudinalSlip::try_new(-0.1),
                     motor_current_max_a: 80.0,
                     ..base_input()
                 },
@@ -1004,6 +1008,98 @@ mod tests {
             }
         }
         assert!(released, "slip TC must release smoothly once grip returns");
+
+        // Reverse motoring with reverse wheelspin (v < 0, i_q < 0, slip_imu > 0) also engages.
+        let mut rev_engaged = UnloadedDriveGuardOutput::default();
+        for _ in 0..20 {
+            rev_engaged = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu: LongitudinalSlip::try_new(1.35),
+                    v_board_m_s: -2.0,
+                    i_q_meas_a: -10.0,
+                    motor_current_max_a: 80.0,
+                    ..base_input()
+                },
+            );
+        }
+        assert!(rev_engaged.slip_tc_active);
+    }
+
+    #[test]
+    fn slip_tc_rejects_root_bogging_braking_skids_freefall_and_missing_slip() {
+        let cfg = TrailConfigV1 {
+            slip_tc_enable: true,
+            slip_tc_threshold_m_s2: 0.9,
+            slip_tc_derate_max: 0.5,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        // 1) Forward root/mud bogging (v > 0, i_q > 0, slip_imu > 0) must not cut drive.
+        let mut guard = TrailUnloadedDriveGuard::new();
+        for _ in 0..40 {
+            let out = guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu: LongitudinalSlip::try_new(2.5),
+                    v_board_m_s: 3.0,
+                    i_q_meas_a: 20.0,
+                    ..base_input()
+                },
+            );
+            assert!(!out.slip_tc_active, "root bogging must not trigger slip TC");
+        }
+
+        // 2) Forward braking skid (v > 0, i_q < 0) must never trigger slip TC for either slip sign.
+        for slip_val in [-2.5_f32, 2.5_f32] {
+            let mut brake_guard = TrailUnloadedDriveGuard::new();
+            for _ in 0..40 {
+                let out = brake_guard.step(
+                    &cfg,
+                    SpinupGuardInput {
+                        slip_imu: LongitudinalSlip::try_new(slip_val),
+                        v_board_m_s: 3.0,
+                        i_q_meas_a: -18.0,
+                        ..base_input()
+                    },
+                );
+                assert!(
+                    !out.slip_tc_active,
+                    "braking skid (slip={slip_val}) must not trigger slip TC"
+                );
+            }
+        }
+
+        // 3) Freefall takeoff (< 0.35 g) inhibits arming even before LandingPhase::InAir latches.
+        let mut air_guard = TrailUnloadedDriveGuard::new();
+        for _ in 0..40 {
+            let out = air_guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu: LongitudinalSlip::try_new(-2.5),
+                    accel_norm_min_g: Some(0.20),
+                    landing_phase: LandingPhase::Grounded,
+                    ..base_input()
+                },
+            );
+            assert!(
+                !out.slip_tc_active,
+                "unloaded freefall (< 0.35 g) must inhibit slip TC arming"
+            );
+        }
+
+        // 4) Unavailable slip sample (None) stays idle.
+        let mut none_guard = TrailUnloadedDriveGuard::new();
+        for _ in 0..40 {
+            let out = none_guard.step(
+                &cfg,
+                SpinupGuardInput {
+                    slip_imu: None,
+                    ..base_input()
+                },
+            );
+            assert!(!out.slip_tc_active);
+        }
     }
 
     #[test]
@@ -1020,7 +1116,7 @@ mod tests {
         let _ = guard.step(
             &cfg,
             SpinupGuardInput {
-                slip_imu_mps2: 1.5,
+                slip_imu: LongitudinalSlip::try_new(-1.5),
                 f_z_world_max_mps2: 1.55 * GRAVITY_M_S2,
                 motor_current_max_a: 60.0,
                 ..base_input()
@@ -1030,7 +1126,7 @@ mod tests {
             let out = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    slip_imu_mps2: 1.4,
+                    slip_imu: LongitudinalSlip::try_new(-1.4),
                     f_z_world_max_mps2: GRAVITY_M_S2,
                     motor_current_max_a: 60.0,
                     ..base_input()
@@ -1048,7 +1144,7 @@ mod tests {
             severe = guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    slip_imu_mps2: 3.0,
+                    slip_imu: LongitudinalSlip::try_new(-3.0),
                     f_z_world_max_mps2: GRAVITY_M_S2,
                     motor_current_max_a: 60.0,
                     ..base_input()

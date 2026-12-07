@@ -106,7 +106,7 @@ impl LongitudinalLoadObserver {
         self.step_with_propulsion_gain(config, input, None)
     }
 
-    /// Advance the observer by one control tick using an optional bounded propulsion-gain override.
+    /// Advance the observer by one control tick using an optional validated propulsion-gain override.
     ///
     /// When `propulsion_gain_override` is `None`, derives `k_a = K_t / (r_w * mass_kg)` directly.
     #[must_use]
@@ -114,7 +114,7 @@ impl LongitudinalLoadObserver {
         &mut self,
         config: &TrailConfigV1,
         input: ObserverInput,
-        propulsion_gain_override: Option<f32>,
+        propulsion_gain_override: Option<crate::trail::PropulsionGain>,
     ) -> ObserverOutput {
         let valid_inputs = input.dt_s.is_finite()
             && input.dt_s > 0.0
@@ -236,7 +236,7 @@ impl LongitudinalLoadObserver {
 fn advance_primed_filter(
     config: &TrailConfigV1,
     input: ObserverInput,
-    propulsion_gain_override: Option<f32>,
+    propulsion_gain_override: Option<crate::trail::PropulsionGain>,
     v_board: f32,
     s_v: f32,
     held_dir: f32,
@@ -258,10 +258,8 @@ fn advance_primed_filter(
         (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / input.wheel_radius.as_meters();
     let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
     let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
-    let a_free_raw = if let Some(k_a_override) =
-        propulsion_gain_override.filter(|value| value.is_finite() && *value > 0.0)
-    {
-        k_a_override * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
+    let a_free_raw = if let Some(k_a_override) = propulsion_gain_override {
+        k_a_override.as_m_s2_per_a() * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
     } else {
         (f_drive - f_aero) / config.mass_kg - a_rr_term
     };

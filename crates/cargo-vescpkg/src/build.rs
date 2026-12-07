@@ -2278,13 +2278,45 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Copy CSV\""));
         assert!(FLOAT_OUT_BOY_QML.contains("function buildTrailCsv()"));
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<38){return;}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("function mergeTuneWithDefaults(cfg)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("readonly property var defaultTuneSettings:("));
         assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelTuneWarnings(cfg,isTune)"));
         assert!(FLOAT_OUT_BOY_QML.contains("brkbooster_current"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "Incompatible with Trail Feel. Switch Trail Mode to Disabled (Safe Mode) to ride this legacy Refloat tune safely."
         ));
         assert!(FLOAT_OUT_BOY_QML.contains("Legacy Refloat tune — warn in TrailFeel"));
         assert!(FLOAT_OUT_BOY_QML.contains("TrailFeel-safe"));
+
+        // Verify `defaultTuneSettings` in `ui.qml` contains the exact ride-tune defaults from `settings.xml`.
+        let marker = "readonly property var defaultTuneSettings:(";
+        let start = FLOAT_OUT_BOY_QML
+            .find(marker)
+            .expect("defaultTuneSettings marker")
+            + marker.len();
+        let end = FLOAT_OUT_BOY_QML[start..]
+            .find(")\n")
+            .expect("closing paren for defaultTuneSettings");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&FLOAT_OUT_BOY_QML[start..start + end])
+                .expect("valid JSON object in defaultTuneSettings");
+        let obj = parsed.as_object().expect("defaultTuneSettings object");
+        assert_eq!(obj.len(), 54);
+        assert_eq!(obj.get("kp"), Some(&serde_json::json!(20)));
+        assert_eq!(obj.get("kp2"), Some(&serde_json::json!(0.6)));
+        assert_eq!(obj.get("ki"), Some(&serde_json::json!(0.005)));
+        assert_eq!(obj.get("kp_brake"), Some(&serde_json::json!(1)));
+        assert_eq!(obj.get("kp2_brake"), Some(&serde_json::json!(1)));
+        assert_eq!(obj.get("mahony_kp"), Some(&serde_json::json!(2)));
+        assert_eq!(obj.get("mahony_kp_roll"), Some(&serde_json::json!(1.4)));
+        assert_eq!(obj.get("booster_current"), Some(&serde_json::json!(0)));
+        assert_eq!(obj.get("brkbooster_current"), Some(&serde_json::json!(0)));
+        assert_eq!(obj.get("tiltback_constant"), Some(&serde_json::json!(0)));
+        assert!(!obj.contains_key("tiltback_hv"));
+        assert!(!obj.contains_key("fault_adc1"));
     }
 
     #[test]

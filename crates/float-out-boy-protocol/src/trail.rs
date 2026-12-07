@@ -524,6 +524,16 @@ impl TrailConfigV1 {
         slip_tc_derate_max: 0.5,
     };
 
+    /// Fail-closed companion configuration (`TrailMode::Disabled`, `gains_enable = false`).
+    ///
+    /// Used when an existing companion EEPROM image is corrupt or interrupted by a torn write,
+    /// ensuring an invalid image never silently re-enables Trail Feel after the rider disabled it.
+    pub const FAIL_CLOSED: Self = Self {
+        mode: TrailMode::Disabled,
+        gains_enable: false,
+        ..Self::DEFAULT
+    };
+
     /// Return the typed [`TrailConfigFlags`] wire bitfield for this configuration.
     #[must_use]
     pub const fn flags(&self) -> TrailConfigFlags {
@@ -670,7 +680,7 @@ impl TrailConfigV1 {
         Some(Self::BYTES)
     }
 
-    /// Encode this configuration into its fixed 148-byte little-endian EEPROM/wire image.
+    /// Encode this configuration into its fixed 160-byte little-endian EEPROM/wire image.
     #[must_use]
     pub fn encode(&self) -> [u8; Self::BYTES] {
         let mut out = [0_u8; Self::BYTES];
