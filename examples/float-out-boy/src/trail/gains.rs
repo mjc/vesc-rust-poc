@@ -4,7 +4,8 @@
 //! sustained uphill load acceleration without mid-ramp clamp corners, returning cleanly
 //! to `1.0` when observer confidence drops, and never softening feedback on headroom loss.
 
-use crate::trail::TrailConfigV1;
+use crate::trail::physics::BoardSpeed;
+use crate::trail::{Acceleration, TrailConfigV1, VescSeconds};
 
 const V_SCHED_LOW_M_S: f32 = 2.0;
 const V_SCHED_HIGH_M_S: f32 = 8.0;
@@ -20,16 +21,16 @@ const MIN_TAU_GAIN_S: f32 = 0.02;
 /// `v_bus`) so core `kp` / `kp2` stabilization can never be softened under low headroom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GainScheduleInput {
-    /// Control step period in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Control step period (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailMode::TrailFeel` + `gains_enable` are active upright in Normal mode without slip.
     pub active: bool,
-    /// Estimated linear board speed (`m/s`).
-    pub v_board_m_s: f32,
+    /// Estimated linear board speed.
+    pub v_board: BoardSpeed,
     /// Latched travel sign (`+1.0` forward, `-1.0` reverse).
     pub held_dir: f32,
-    /// Sustained slow longitudinal resistance (`m/s^2`, signed along `+X`).
-    pub r_slow_m_s2: f32,
+    /// Sustained slow longitudinal resistance (signed along `+X`).
+    pub r_slow: Acceleration,
     /// Dynamic observer confidence in `[0.0, 1.0]`.
     pub confidence: f32,
 }
@@ -100,24 +101,25 @@ impl TrailGainScheduler {
     /// Advance gain multipliers smoothly toward their saturated targets.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: GainScheduleInput) -> GainScheduleOutput {
-        if !input.dt_s.is_finite() || input.dt_s <= 0.0 {
+        let dt_s = input.dt.as_seconds();
+        if !dt_s.is_finite() || dt_s <= 0.0 {
             return self.current_output();
         }
 
         let (target_p, target_r, target_i) = if input.active
             && config.gains_enable
             && crate::trail::all_finite(&[
-                input.v_board_m_s,
+                input.v_board.as_meters_per_second(),
                 input.held_dir,
-                input.r_slow_m_s2,
+                input.r_slow.as_meters_per_second_squared(),
                 input.confidence,
             ]) {
             let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
-            let r_uphill = (dir * input.r_slow_m_s2).max(0.0);
+            let r_uphill = (dir * input.r_slow.as_meters_per_second_squared()).max(0.0);
             let conf = input.confidence.clamp(0.0, 1.0);
             let z_v = conf
                 * crate::trail::smoothstep_window(
-                    input.v_board_m_s.abs(),
+                    input.v_board.abs().as_meters_per_second(),
                     V_SCHED_LOW_M_S,
                     V_SCHED_HIGH_M_S,
                 );
@@ -134,7 +136,7 @@ impl TrailGainScheduler {
         };
 
         let tau = config.gain_sched_tau_s.max(MIN_TAU_GAIN_S);
-        let alpha = crate::trail::lpf_alpha(input.dt_s, tau);
+        let alpha = crate::trail::lpf_alpha(dt_s, tau);
         self.proportional += alpha * (target_p - self.proportional);
         self.rate += alpha * (target_r - self.rate);
         self.integral += alpha * (target_i - self.integral);
@@ -173,6 +175,7 @@ mod tests {
             gain_sched_tau_s: 0.20,
             ..TrailConfigV1::DEFAULT
         };
+        let dt = VescSeconds::from_seconds(0.002);
 
         // Sweep speed densely and check steady-state values are C^0/C^1 smooth & strictly bounded.
         let mut prev_p = 1.0_f32;
@@ -187,11 +190,11 @@ mod tests {
                 out = st.step(
                     &cfg,
                     GainScheduleInput {
-                        dt_s: 0.002,
+                        dt,
                         active: true,
-                        v_board_m_s: v,
+                        v_board: BoardSpeed::from_meters_per_second(v),
                         held_dir: 1.0,
-                        r_slow_m_s2: 1.5,
+                        r_slow: Acceleration::from_meters_per_second_squared(1.5),
                         confidence: 1.0,
                     },
                 );
@@ -224,11 +227,11 @@ mod tests {
             let _ = st.step(
                 &cfg,
                 GainScheduleInput {
-                    dt_s: 0.002,
+                    dt,
                     active: true,
-                    v_board_m_s: 6.0,
+                    v_board: BoardSpeed::from_meters_per_second(6.0),
                     held_dir: 1.0,
-                    r_slow_m_s2: 2.0,
+                    r_slow: Acceleration::from_meters_per_second_squared(2.0),
                     confidence: 1.0,
                 },
             );
@@ -238,11 +241,11 @@ mod tests {
             dec = st.step(
                 &cfg,
                 GainScheduleInput {
-                    dt_s: 0.002,
+                    dt,
                     active: true,
-                    v_board_m_s: 6.0,
+                    v_board: BoardSpeed::from_meters_per_second(6.0),
                     held_dir: 1.0,
-                    r_slow_m_s2: 2.0,
+                    r_slow: Acceleration::from_meters_per_second_squared(2.0),
                     confidence: 0.0,
                 },
             );
@@ -259,16 +262,17 @@ mod tests {
             ..TrailConfigV1::DEFAULT
         };
         let mut st = TrailGainScheduler::new();
+        let dt = VescSeconds::from_seconds(0.002);
         for &r_slow in &[-4.0_f32, 0.0, 4.0] {
             for &v in &[0.0_f32, 2.5, 9.0] {
                 let out = st.step(
                     &cfg,
                     GainScheduleInput {
-                        dt_s: 0.002,
+                        dt,
                         active: true,
-                        v_board_m_s: v,
+                        v_board: BoardSpeed::from_meters_per_second(v),
                         held_dir: 1.0,
-                        r_slow_m_s2: r_slow,
+                        r_slow: Acceleration::from_meters_per_second_squared(r_slow),
                         confidence: 0.8,
                     },
                 );
@@ -285,6 +289,7 @@ mod tests {
             gains_enable: true,
             ..TrailConfigV1::DEFAULT
         };
+        let dt = VescSeconds::from_seconds(0.002);
         let steady_mp = |r_slow_m_s2: f32| {
             let mut st = TrailGainScheduler::new();
             let mut out = GainScheduleOutput::default();
@@ -292,11 +297,11 @@ mod tests {
                 out = st.step(
                     &cfg,
                     GainScheduleInput {
-                        dt_s: 0.002,
+                        dt,
                         active: true,
-                        v_board_m_s: -0.2,
+                        v_board: BoardSpeed::from_meters_per_second(-0.2),
                         held_dir: -1.0,
-                        r_slow_m_s2,
+                        r_slow: Acceleration::from_meters_per_second_squared(r_slow_m_s2),
                         confidence: 1.0,
                     },
                 );

@@ -491,16 +491,16 @@ mod tests {
 
         let (disabled_out, disabled_sp) = run_ticks(false, false);
         assert!(!disabled_out.valid);
-        assert_f32_eq!(disabled_out.a_load_m_s2, 0.0);
+        assert_f32_eq!(disabled_out.a_load.as_meters_per_second_squared(), 0.0);
 
         let (obs_out, obs_sp) = run_ticks(true, false);
         assert!(obs_out.valid);
-        assert!(obs_out.a_load_m_s2 > 0.5);
+        assert!(obs_out.a_load.as_meters_per_second_squared() > 0.5);
         assert_eq!(obs_sp, disabled_sp);
 
         let (inverted_out, _) = run_ticks(true, true);
         assert!(!inverted_out.valid);
-        assert_f32_eq!(inverted_out.a_load_m_s2, 0.0);
+        assert_f32_eq!(inverted_out.a_load.as_meters_per_second_squared(), 0.0);
     }
 
     #[test]
@@ -807,15 +807,15 @@ mod tests {
         let obs = state.trail_observer_output();
         assert!(obs.valid);
         assert!(
-            (obs.v_board_m_s - (4.0 - expected_radius_m * 2.0)).abs() < 1.0e-4,
+            (obs.v_board.as_meters_per_second() - (4.0 - expected_radius_m * 2.0)).abs() < 1.0e-4,
             "v_board={}",
-            obs.v_board_m_s
+            obs.v_board.as_meters_per_second()
         );
         let expected_a_free = ((0.4 * 20.0) / expected_radius_m) / 50.0;
         assert!(
-            (obs.a_free_board_m_s2 - expected_a_free).abs() < 0.02,
+            (obs.a_free_board.as_meters_per_second_squared() - expected_a_free).abs() < 0.02,
             "a_free={} expected={expected_a_free}",
-            obs.a_free_board_m_s2
+            obs.a_free_board.as_meters_per_second_squared()
         );
         let expected_k_a = 0.4 / (expected_radius_m * 50.0);
         assert!(
@@ -828,8 +828,9 @@ mod tests {
         assert_f32_eq!(session.torque_constant_nm_per_a, 0.4);
 
         state.trail_observer_output.valid = true;
-        state.trail_observer_output.r_slow_m_s2 = 0.40;
-        state.trail_observer_output.r_transient_m_s2 = 0.0;
+        state.trail_observer_output.r_slow =
+            crate::trail::Acceleration::from_meters_per_second_squared(0.40);
+        state.trail_observer_output.r_transient = crate::trail::Acceleration::ZERO;
         state.trail_observer_output.s_v = 1.0;
         state.trail_observer_output.confidence = 1.0;
         state.trail_observer_output.held_dir = 1.0;

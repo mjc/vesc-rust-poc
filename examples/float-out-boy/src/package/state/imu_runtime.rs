@@ -1364,7 +1364,7 @@ fn refresh_voc_and_hv_hysteresis(
         .as_amps()
         * travel_sign;
     let i_batt = state.trail_motor_id_sample.i_batt_unfiltered_a;
-    let imu_accel_g = accel_g_axes(imu);
+    let imu_accel_g = crate::trail::BodyAccelG::from_imu(imu.acceleration).as_array();
     let thresh = crate::trail::landing::DEFAULT_AIR_ACCEL_NORM_THRESH_G;
     let imu_norm_sq = imu_accel_g[0] * imu_accel_g[0]
         + imu_accel_g[1] * imu_accel_g[1]
@@ -1374,7 +1374,7 @@ fn refresh_voc_and_hv_hysteresis(
         .trail_imu_fast_latch
         .peek_landing_interval()
         .is_some_and(|latched| {
-            !latched.accel_norm_min_g.is_finite() || latched.accel_norm_min_g < thresh
+            !latched.accel_norm_min.is_finite() || latched.accel_norm_min.as_g() < thresh
         });
     let freefall_sample = sample_freefall || latch_freefall;
     let airborne =
@@ -1609,7 +1609,7 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_bounds = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &hw,
-        0.0,
+        crate::trail::BoardSpeed::ZERO,
         state.all_data_payloads.ride_state().mode(),
     );
     state.trail_i_fb_filtered_a = 0.0;
@@ -1675,21 +1675,13 @@ fn update_trail_control(
     let observer = state.trail_observer.step_with_propulsion_gain(
         &state.trail_config,
         crate::trail::ObserverInput {
-            dt_s: elapsed.as_seconds(),
+            dt: elapsed,
             eligible,
             wheelslip: phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
-            v_vesc_m_s: state
-                .all_data_payloads
-                .vehicle_speed()
-                .speed()
-                .as_meters_per_second(),
-            gyro_axle_rad_s: gyro_axle.as_radians_per_second(),
-            i_q_meas_a: state
-                .all_data_payloads
-                .directional_motor_current()
-                .current()
-                .as_amps(),
-            motor_torque_constant_nm_per_a: plant.torque_constant.as_nm_per_a(),
+            v_vesc: state.all_data_payloads.vehicle_speed(),
+            gyro_axle,
+            i_q_meas: state.all_data_payloads.directional_motor_current(),
+            torque_constant: plant.torque_constant,
             wheel_radius: plant.wheel_radius,
         },
         propulsion_gain_override,
@@ -1711,7 +1703,7 @@ fn update_trail_control(
     let setpoint_out = state.trail_setpoint.step(
         &state.trail_config,
         crate::trail::SetpointInput {
-            dt_s: elapsed.as_seconds(),
+            dt: elapsed,
             active_permitted: trail_feel_permitted,
             protection_active,
             observer,
@@ -1891,50 +1883,44 @@ fn step_trail_phase2_modules(
     let phase2_active =
         gates.trail_feel_permitted && phase.ride_state.mode() == FloatOutBoyMode::Normal;
     let observer = state.trail_observer_output;
-    let dt_s = elapsed.as_seconds();
-    let setpoint_brake_free_deg = load_plus_stock_deg + state.trail_turn.current_theta_turn_deg();
+    let setpoint_brake_free =
+        Angle::from_degrees(load_plus_stock_deg + state.trail_turn.current_theta_turn_deg());
     let kp_eff_a_per_deg = compute_brake_kp_eff(state, observer.held_dir);
 
     let brake_out = state.trail_brake.step(
         &state.trail_config,
         crate::trail::BrakeInput {
-            dt_s,
+            dt: elapsed,
             mode_enabled: phase2_active,
             protection_active: gates.protection_active,
             s_v: observer.s_v,
             held_dir: observer.held_dir,
             confidence: observer.confidence,
-            r_slow_m_s2: observer.r_slow_m_s2,
-            balance_pitch_deg: phase.balance_pitch.as_degrees(),
-            setpoint_brake_free_deg,
-            i_fb_filtered_a: state.trail_i_fb_filtered_a,
+            r_slow: observer.r_slow,
+            balance_pitch: phase.balance_pitch,
+            setpoint_brake_free,
+            i_fb_filtered: crate::trail::RideCurrent::from_amps(state.trail_i_fb_filtered_a),
             kp_eff_a_per_deg,
         },
     );
     state.trail_brake_output = brake_out;
 
-    let q = state.balance_filter.orientation().quaternion();
-    let quat_wxyz = [
-        q.w().as_f32(),
-        q.x().as_f32(),
-        q.y().as_f32(),
-        q.z().as_f32(),
-    ];
-    let gyro_rad_s = gyro_rad_s_axes(imu);
+    let quat = state.balance_filter.orientation().quaternion();
+    let gyro = crate::trail::BodyGyroRadS::from_imu(imu.angular_rate);
     let turn_out = state.trail_turn.step(
         &state.trail_config,
         crate::trail::TurnInput {
-            dt_s,
+            dt: elapsed,
             mode_enabled: phase2_active,
             protection_active: gates.protection_active,
-            quat_wxyz,
-            gyro_rad_s,
-            roll_rad: phase.imu_roll.as_radians(),
+            quat,
+            gyro,
+            roll: phase.imu_roll,
             wheelslip,
-            v_board_m_s: observer.v_board_m_s,
+            v_board: observer.v_board,
             held_dir: observer.held_dir,
-            r_slow_m_s2: observer.r_slow_m_s2,
-            r_transient_m_s2: observer.r_transient_m_s2,
+            r_slow: observer.r_slow,
+            r_transient: observer.r_transient,
         },
     );
     state.trail_turn_output = turn_out;
@@ -1942,16 +1928,17 @@ fn step_trail_phase2_modules(
     let gains_out = state.trail_gains.step(
         &state.trail_config,
         crate::trail::GainScheduleInput {
-            dt_s,
+            dt: elapsed,
             active: phase2_active,
-            v_board_m_s: observer.v_board_m_s,
+            v_board: observer.v_board,
             held_dir: observer.held_dir,
-            r_slow_m_s2: observer.r_slow_m_s2,
+            r_slow: observer.r_slow,
             confidence: observer.confidence,
         },
     );
-    let gains_out =
-        step_trail_landing_guard_and_bounds(state, imu, phase, gates, dt_s, wheelslip, gains_out);
+    let gains_out = step_trail_landing_guard_and_bounds(
+        state, imu, phase, gates, elapsed, wheelslip, gains_out,
+    );
 
     (brake_out, turn_out, gains_out)
 }
@@ -1962,7 +1949,7 @@ fn step_trail_landing_guard_and_bounds(
     imu: &ImuRuntimeSnapshot,
     phase: &TransitionPhase,
     gates: TrailPhase2Gates,
-    dt_s: f32,
+    elapsed: VescSeconds,
     wheelslip: bool,
     mut gains_out: crate::trail::GainScheduleOutput,
 ) -> crate::trail::GainScheduleOutput {
@@ -1977,105 +1964,73 @@ fn step_trail_landing_guard_and_bounds(
             || state.trail_config.airborne_iq_cap_enable
             || state.trail_config.early_hv_pushback_enable
             || state.trail_config.slip_tc_enable);
-    let landing_out = step_trail_landing(state, imu, dt_s, landing_active);
+    let landing_out = step_trail_landing(state, imu, elapsed, landing_active);
     if state.trail_config.gains_enable && landing_boost_allowed {
         gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
     }
     state.trail_gains_output = gains_out;
-    let motor_current_max_a = state
+    let motor_current_max = state
         .motor_config
         .motor_current_limits
         .positive()
         .current()
-        .as_amps()
         .abs();
     let latched_imu = state.trail_imu_fast_latch.peek();
-    let accel_norm_min_g = latched_imu.map(|(min_g, _)| min_g).or_else(|| {
+    let accel_norm_min = latched_imu.map(|(min_g, _)| min_g).or_else(|| {
         state
             .trail_imu_exp_output
             .valid
-            .then_some(state.trail_imu_exp_output.accel_norm_g)
+            .then_some(state.trail_imu_exp_output.accel_norm)
     });
-    let f_z_world_max_mps2 = latched_imu
-        .map_or(state.trail_imu_exp_output.f_z_world_mps2, |(_, f_z_max)| {
-            f_z_max
-        });
+    let f_z_world_max =
+        latched_imu.map_or(state.trail_imu_exp_output.f_z_world, |(_, f_z_max)| f_z_max);
     state.trail_unloaded_guard_output = state.trail_unloaded_guard.step(
         &state.trail_config,
         crate::trail::SpinupGuardInput {
-            dt_s,
+            dt: elapsed,
             active: phase2_active,
             wheelslip,
-            motor_accel_erpm_s: phase.motor_acceleration.as_rpm_per_second(),
+            motor_accel: phase.motor_acceleration,
             landing_phase: landing_out.phase,
-            motor_current_max_a,
+            motor_current_max,
             observer_valid: state.trail_observer_output.valid,
             slip_imu: state.trail_imu_exp_output.slip_imu,
-            accel_norm_min_g,
-            f_z_world_max_mps2,
-            v_board_m_s: state.trail_observer_output.v_board_m_s,
+            accel_norm_min,
+            f_z_world_max,
+            v_board: state.trail_observer_output.v_board,
             held_dir: state.trail_observer_output.held_dir,
-            i_q_meas_a: state
-                .all_data_payloads
-                .directional_motor_current()
-                .current()
-                .as_amps(),
+            i_q_meas: state.all_data_payloads.directional_motor_current(),
         },
     );
     let hw = state.trail_hardware_headroom_input();
     state.trail_bounds = crate::trail::precompute_motor_bounds(
         &state.trail_config,
         &hw,
-        state.trail_observer_output.v_board_m_s,
+        state.trail_observer_output.v_board,
         phase.ride_state.mode(),
     );
     gains_out
 }
 
-fn accel_g_axes(imu: &ImuRuntimeSnapshot) -> [f32; 3] {
-    imu.acceleration.map_axes(|x, y, z| {
-        [
-            x.acceleration().as_g(),
-            y.acceleration().as_g(),
-            z.acceleration().as_g(),
-        ]
-    })
-}
-
-fn gyro_rad_s_axes(imu: &ImuRuntimeSnapshot) -> [f32; 3] {
-    let angular_rate = imu.angular_rate;
-    [
-        angular_rate.roll().as_radians_per_second(),
-        angular_rate.pitch().as_radians_per_second(),
-        angular_rate.yaw().as_radians_per_second(),
-    ]
-}
-
 fn step_trail_landing(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    dt_s: f32,
+    elapsed: VescSeconds,
     active: bool,
 ) -> crate::trail::LandingOutput {
-    let imu_accel_g = accel_g_axes(imu);
+    let imu_accel = crate::trail::BodyAccelG::from_imu(imu.acceleration);
     let interval = state.trail_imu_fast_latch.peek_landing_interval();
     let sample = interval
         .and_then(|latched| {
-            crate::trail::LandingSample::try_new(
-                latched.accel_norm_min_g,
-                latched.f_z_world_max_mps2,
-            )
+            crate::trail::LandingSample::try_new(latched.accel_norm_min, latched.f_z_world_max)
         })
         .or_else(|| {
-            crate::trail::experiments_imu::accel_norm_and_fz_world(
-                imu_accel_g,
-                state.balance_filter.orientation(),
-            )
-            .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
+            crate::trail::accel_norm_and_fz_world(imu_accel, state.balance_filter.orientation())
+                .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
         });
     let landing_out = state.trail_landing.step_with_interval(
         crate::trail::LandingInput {
-            dt_s,
+            dt: elapsed,
             active,
             sample,
         },
@@ -2143,8 +2098,8 @@ fn update_trail_ahrs_and_imu_experiments(
         };
 
     let accel = imu.acceleration;
-    let accel_g = accel_g_axes(imu);
-    let gyro_rad_s = gyro_rad_s_axes(imu);
+    let accel_body = crate::trail::BodyAccelG::from_imu(accel);
+    let gyro_body = crate::trail::BodyGyroRadS::from_imu(imu.angular_rate);
     let balance_orientation = state.balance_filter.orientation();
 
     let ahrs_sample =
@@ -2157,8 +2112,8 @@ fn update_trail_ahrs_and_imu_experiments(
         sample: ahrs_sample,
         observer_valid: observer.valid,
         wheelslip: wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
-        v_board_m_s: observer.v_board_m_s,
-        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        v_board: observer.v_board,
+        a_meas_board: observer.a_meas_board,
         strength: shadow_ahrs_strength,
     });
 
@@ -2179,18 +2134,18 @@ fn update_trail_ahrs_and_imu_experiments(
     };
 
     state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
-        dt_s: elapsed.as_seconds(),
+        dt: elapsed,
         eligible: imu_exp_active,
         orientation: imu_orientation,
-        accel_g,
-        gyro_rad_s,
-        v_board_m_s: observer.v_board_m_s,
-        a_meas_board_m_s2: observer.a_meas_board_m_s2,
+        accel: accel_body,
+        gyro: gyro_body,
+        v_board: observer.v_board,
+        a_meas_board: observer.a_meas_board,
         observer_valid: observer.valid,
         wheelslip,
         observer_tau_s: state.trail_config.observer_tau_s,
         min_speed_m_s: state.trail_config.min_speed_m_s,
-        rho_body_m: [0.0; 3],
+        rho_body: crate::trail::BodyLeverArmM::ZERO,
     });
 }
 
@@ -2219,38 +2174,32 @@ fn update_trail_online_id_experiment(
         return;
     }
 
-    let gyro_rad_s = gyro_rad_s_axes(imu);
     let motor = state.trail_motor_id_sample;
-    let roll_deg = if state.trail_shadow_ahrs_output.valid {
-        state.trail_shadow_ahrs_output.roll_aided_deg
+    let roll = if state.trail_shadow_ahrs_output.valid {
+        Angle::from_degrees(state.trail_shadow_ahrs_output.roll_aided_deg)
     } else {
-        phase.imu_roll.as_degrees()
+        phase.imu_roll
     };
-    let f_z_world_max_mps2 = state
+    let yaw_rate = online_id_world_yaw_rate(state, imu);
+    let f_z_world_max = state
         .trail_imu_fast_latch
         .peek()
-        .map_or(state.trail_imu_exp_output.f_z_world_mps2, |(_, f_z_max)| {
-            f_z_max
-        });
+        .map_or(state.trail_imu_exp_output.f_z_world, |(_, f_z_max)| f_z_max);
     state.trail_online_id_output = state.trail_online_id.step(
         &state.trail_config,
         crate::trail::OnlineIdInput {
-            dt_s: elapsed.as_seconds(),
+            dt: elapsed,
             eligible: online_id_active,
             observer_valid: observer.valid,
             wheelslip,
-            v_board_m_s: observer.v_board_m_s,
-            a_meas_board_m_s2: observer.a_meas_board_m_s2,
+            v_board: observer.v_board,
+            a_meas_board: observer.a_meas_board,
             held_dir: observer.held_dir,
-            i_q_meas_a: state
-                .all_data_payloads
-                .directional_motor_current()
-                .current()
-                .as_amps(),
-            torque_constant_nm_per_a: plant.torque_constant.as_nm_per_a(),
+            i_q_meas: state.all_data_payloads.directional_motor_current(),
+            torque_constant: plant.torque_constant,
             wheel_radius: plant.wheel_radius,
-            yaw_rate_rad_s: gyro_rad_s[2],
-            roll_deg,
+            yaw_rate,
+            roll,
             v_bus_v: motor.v_bus_v,
             i_batt_unfiltered_a: motor.i_batt_unfiltered_a,
             foc_i_d_a: motor.foc_i_d_a,
@@ -2261,16 +2210,50 @@ fn update_trail_online_id_experiment(
             foc_motor_l_h: state.motor_config.foc_motor_l_h,
             foc_motor_flux_linkage_wb: state.motor_config.foc_motor_flux_linkage_wb,
             foc_motor_r_ohm: state.motor_config.foc_motor_r_ohm,
-            f_z_world_max_mps2: Some(f_z_world_max_mps2),
+            f_z_world_max: Some(f_z_world_max),
             slip_imu: state.trail_imu_exp_output.slip_imu,
         },
     );
 }
 
+fn online_id_world_yaw_rate(
+    state: &FloatOutBoyPackageState,
+    imu: &ImuRuntimeSnapshot,
+) -> crate::trail::WorldYawRate {
+    let orientation_quat = state
+        .trail_active_ahrs_orientation
+        .or_else(|| {
+            state
+                .trail_shadow_ahrs_output
+                .valid
+                .then(|| state.trail_shadow_ahrs.aided_orientation())
+                .flatten()
+        })
+        .map_or_else(
+            || state.balance_filter.orientation().quaternion(),
+            |aided| aided.as_imu_orientation().quaternion(),
+        );
+    crate::trail::world_yaw_rate(
+        orientation_quat,
+        crate::trail::BodyGyroRadS::from_imu(imu.angular_rate),
+    )
+    .unwrap_or(crate::trail::WorldYawRate::from_radians_per_second(
+        f32::NAN,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::exceeds_low_voltage_sag_ratio;
-    use vescpkg_rs::prelude::{Current, Voltage};
+    use super::{
+        FloatOutBoyPackageState, ImuRuntimeSnapshot, exceeds_low_voltage_sag_ratio,
+        online_id_world_yaw_rate,
+    };
+    use vescpkg_rs::prelude::{
+        AccelerationG, Angle, AngularVelocity, Current, ImuAcceleration, ImuAccelerationX,
+        ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch,
+        ImuAngularRateRoll, ImuAngularRateYaw, ImuOrientation, ImuQuaternion, ImuQuaternionW,
+        ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, Voltage,
+    };
 
     #[test]
     fn low_voltage_sag_ratio_preserves_f32_division_rounding_at_threshold() {
@@ -2283,5 +2266,40 @@ mod tests {
             Voltage::from_volts(1.885_289),
             current
         ));
+    }
+
+    #[test]
+    fn online_id_yaw_rate_uses_world_frame_not_body_z_when_pitched() {
+        let mut state =
+            FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+        let half = 0.5 * 30.0_f32.to_radians();
+        let pitched = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(half.cos()),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(half.sin()),
+            ImuQuaternionZ::new(0.0),
+        ));
+        state.balance_filter = vescpkg_rs::AxisMahony::from_orientation(pitched);
+        let imu = ImuRuntimeSnapshot {
+            is_ready: true,
+            pitch: Angle::from_degrees(30.0),
+            roll: Angle::ZERO,
+            yaw: Angle::ZERO,
+            acceleration: ImuAcceleration::from_axes(
+                ImuAccelerationX::new(AccelerationG::ZERO),
+                ImuAccelerationY::new(AccelerationG::ZERO),
+                ImuAccelerationZ::new(AccelerationG::ONE),
+            ),
+            angular_rate: ImuAngularRate::from_axes(
+                ImuAngularRateRoll::new(AngularVelocity::from_radians_per_second(1.0)),
+                ImuAngularRatePitch::new(AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(AngularVelocity::ZERO),
+            ),
+        };
+        let yaw = online_id_world_yaw_rate(&state, &imu);
+        assert!(
+            (yaw.as_radians_per_second() + 0.5).abs() < 1.0e-5,
+            "expected world yaw -0.5 rad/s from pitched roll rate, got {yaw:?}"
+        );
     }
 }

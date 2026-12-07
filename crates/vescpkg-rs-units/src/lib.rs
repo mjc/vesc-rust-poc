@@ -112,8 +112,8 @@ pub use electrical::{
 };
 pub use gnss::{Height, Latitude, Longitude};
 pub use motion::{
-    AccelerationG, Angle, AngularVelocity, Distance, PropulsionGain, PropulsionGainError, Rpm,
-    RpmPerSecond, Speed, TachometerSteps, Torque,
+    Acceleration, AccelerationG, Angle, AngularVelocity, Distance, PropulsionGain,
+    PropulsionGainError, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2, Speed, TachometerSteps, Torque,
 };
 pub use ratio::{Percent, Ratio, SignedRatio};
 pub use temperature::Temperature;
@@ -124,12 +124,12 @@ pub use time::{
 /// Common package-author imports for typed unit calculations.
 pub mod prelude {
     pub use crate::{
-        AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current, DeciampCurrent,
-        Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height,
-        Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
-        PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
-        SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, Torque,
-        VescSeconds, Voltage,
+        Acceleration, AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current,
+        DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage,
+        Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power,
+        PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
+        STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
+        TachometerSteps, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
     };
 }
 

@@ -6,8 +6,8 @@ use crate::protocol::{
     saturating_trunc_f32_to_i16,
 };
 use crate::trail::{
-    AllocatorOutput, ImuExperimentsOutput, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
-    TrailConfigV1, TrailMode, trail_control_eligibility,
+    Acceleration, AccelerationG, AllocatorOutput, ImuExperimentsOutput, ObserverOutput,
+    OnlineIdOutput, ShadowAhrsOutput, TrailConfigV1, TrailMode, trail_control_eligibility,
 };
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CURVATURE_VALID, TRAIL_EXP_IMU_VALID,
@@ -96,8 +96,8 @@ impl Default for TrailControlCompensationSnapshot {
 pub struct TrailExperimentsSnapshot {
     /// Latest 620 Hz/main IMU experiment outputs.
     pub imu: ImuExperimentsOutput,
-    /// Interval extrema `(accel_norm_min_g, f_z_world_max_mps2)` captured since previous tick.
-    pub imu_latched: Option<(f32, f32)>,
+    /// Interval extrema `(accel_norm_min, f_z_world_max)` captured since previous tick.
+    pub imu_latched: Option<(AccelerationG, Acceleration)>,
     /// Paired shadow AHRS comparison outputs.
     pub ahrs: ShadowAhrsOutput,
     /// Online RLS / `R_pack` / `R_s` shadow estimator outputs.
@@ -270,7 +270,7 @@ struct IntervalMetrics {
     i_q_meas_min_a: f32,
     i_q_meas_max_a: f32,
     theta_load_peak_abs_deg: f32,
-    imu_extrema: Option<(f32, f32)>,
+    imu_extrema: Option<(AccelerationG, Acceleration)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -291,13 +291,13 @@ impl IntervalExtrema {
         exp_mask: TrailExperimentsMask,
         tick: &TrailControlTickSnapshot<'_>,
     ) -> IntervalMetrics {
-        let a_load = tick.observer.a_load_m_s2;
+        let a_load = tick.observer.a_load.as_meters_per_second_squared();
         let i_q = tick.i_q_meas_a;
         let theta_abs = tick.compensation.theta_load_active_deg.abs();
         let imu_sample = if tick.experiments.imu.valid || tick.experiments.imu_latched.is_some() {
             Some(tick.experiments.imu_latched.unwrap_or((
-                tick.experiments.imu.accel_norm_g,
-                tick.experiments.imu.f_z_world_mps2,
+                tick.experiments.imu.accel_norm,
+                tick.experiments.imu.f_z_world,
             )))
         } else {
             None
@@ -378,9 +378,9 @@ impl TrailTelemetryAccumulator {
         let ride_state_raw = u16::from(tick.ride_state.float_state_compat())
             | (u16::from(tick.ride_state.setpoint_adjustment_compat()) << 8);
         let metrics = self.interval.fold(gate_mask, limit_mask, exp_mask, tick);
-        let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((
-            tick.experiments.imu.accel_norm_g,
-            tick.experiments.imu.f_z_world_mps2,
+        let (accel_norm_min, f_z_world_max) = metrics.imu_extrema.unwrap_or((
+            tick.experiments.imu.accel_norm,
+            tick.experiments.imu.f_z_world,
         ));
 
         self.latest = TrailTelemetryV1 {
@@ -397,13 +397,13 @@ impl TrailTelemetryAccumulator {
             limit_mask,
             latched_gate_mask: metrics.latched_gate_mask,
             latched_limit_mask: metrics.latched_limit_mask,
-            v_vesc_m_s: tick.observer.r_raw_vesc_m_s,
-            gyro_axle_rad_s: tick.observer.gyro_axle_rad_s,
-            v_board_m_s: tick.observer.v_board_m_s,
+            v_vesc_m_s: tick.observer.r_raw_vesc.speed().as_meters_per_second(),
+            gyro_axle_rad_s: tick.observer.gyro_axle.as_radians_per_second(),
+            v_board_m_s: tick.observer.v_board.as_meters_per_second(),
             i_q_meas_a: tick.i_q_meas_a,
-            a_meas_board_m_s2: tick.observer.a_meas_board_m_s2,
-            a_free_board_m_s2: tick.observer.a_free_board_m_s2,
-            a_load_m_s2: tick.observer.a_load_m_s2,
+            a_meas_board_m_s2: tick.observer.a_meas_board.as_meters_per_second_squared(),
+            a_free_board_m_s2: tick.observer.a_free_board.as_meters_per_second_squared(),
+            a_load_m_s2: tick.observer.a_load.as_meters_per_second_squared(),
             s_v: tick.observer.s_v,
             theta_load_active_deg: tick.compensation.theta_load_active_deg,
             theta_load_shadow_deg: tick.compensation.theta_load_shadow_deg,
@@ -417,10 +417,14 @@ impl TrailTelemetryAccumulator {
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
             experiments_valid_mask: metrics.latched_experiments_mask,
-            accel_norm_g: tick.experiments.imu.accel_norm_g,
-            accel_norm_min_g,
-            f_z_world_mps2: tick.experiments.imu.f_z_world_mps2,
-            f_z_world_max_mps2,
+            accel_norm_g: tick.experiments.imu.accel_norm.as_g(),
+            accel_norm_min_g: accel_norm_min.as_g(),
+            f_z_world_mps2: tick
+                .experiments
+                .imu
+                .f_z_world
+                .as_meters_per_second_squared(),
+            f_z_world_max_mps2: f_z_world_max.as_meters_per_second_squared(),
             slip_imu_mps2: tick.experiments.imu.slip_imu_mps2,
             curvature_grad_rate: tick.experiments.imu.curvature_grad_rate,
             pitch_aided_deg: tick.experiments.ahrs.pitch_aided_deg,
@@ -461,7 +465,9 @@ impl TrailTelemetryAccumulator {
             IntervalExtrema::Empty => IntervalMetrics::default(),
             IntervalExtrema::Active(metrics) => metrics,
         };
-        let (accel_norm_min_g, f_z_world_max_mps2) = metrics.imu_extrema.unwrap_or((0.0, 0.0));
+        let (accel_norm_min, f_z_world_max) = metrics
+            .imu_extrema
+            .unwrap_or((AccelerationG::ZERO, Acceleration::ZERO));
         let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
         let latest_online_id = self.latest.experiments_valid_mask.bits() & ONLINE_ID_VALID_BITS;
         let experiments_valid_mask =
@@ -480,8 +486,8 @@ impl TrailTelemetryAccumulator {
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
             experiments_valid_mask,
-            accel_norm_min_g,
-            f_z_world_max_mps2,
+            accel_norm_min_g: accel_norm_min.as_g(),
+            f_z_world_max_mps2: f_z_world_max.as_meters_per_second_squared(),
             ..self.latest
         };
         self.interval = IntervalExtrema::Empty;
@@ -560,6 +566,52 @@ pub fn emit_trail_firmware_log(snapshot: &TrailTelemetryV1, effects: &vescpkg_rs
 mod tests {
     use super::*;
 
+    fn spike_experiments(is_spike: bool) -> TrailExperimentsSnapshot {
+        TrailExperimentsSnapshot {
+            imu: ImuExperimentsOutput {
+                valid: true,
+                curvature_valid: !is_spike,
+                accel_norm: AccelerationG::from_g(if is_spike { 0.32 } else { 1.01 }),
+                f_z_world: Acceleration::from_meters_per_second_squared(if is_spike {
+                    19.5
+                } else {
+                    9.81
+                }),
+                a_tangent_filt: Acceleration::ZERO,
+                slip_imu_mps2: if is_spike { -4.2 } else { 0.02 },
+                slip_imu: crate::trail::LongitudinalSlip::try_new(if is_spike {
+                    -4.2
+                } else {
+                    0.02
+                }),
+                curvature_grad_rate: 0.15,
+            },
+            imu_latched: Some((
+                AccelerationG::from_g(if is_spike { 0.25 } else { 0.99 }),
+                Acceleration::from_meters_per_second_squared(if is_spike { 21.0 } else { 9.9 }),
+            )),
+            ahrs: ShadowAhrsOutput {
+                valid: true,
+                aid_applied: !is_spike,
+                pitch_aided_deg: 1.0,
+                roll_aided_deg: -10.0,
+                pitch_unaided_deg: 4.5,
+                roll_unaided_deg: -5.0,
+            },
+            online_id: OnlineIdOutput {
+                rls_valid: !is_spike,
+                r_pack_valid: true,
+                r_s_valid: true,
+                rls_k_a_est: 0.09,
+                rls_a_rr_est: 0.15,
+                rls_k_v_est: 0.004,
+                r_pack_ohm: 0.22,
+                r_s_est_ohm: 0.05,
+                foc_duty_pred: 0.25,
+            },
+        }
+    }
+
     #[test]
     fn interval_latch_retains_transient_spike_and_resets_after_poll() {
         let mut acc = TrailTelemetryAccumulator::new();
@@ -584,52 +636,18 @@ mod tests {
                 i_q_meas_a: if is_spike { 42.0 } else { 10.0 },
                 observer: &ObserverOutput {
                     valid: !is_spike,
-                    a_load_m_s2: if is_spike { 3.5 } else { 0.4 },
+                    a_load: Acceleration::from_meters_per_second_squared(if is_spike {
+                        3.5
+                    } else {
+                        0.4
+                    }),
                     ..ObserverOutput::default()
                 },
                 compensation: &TrailControlCompensationSnapshot {
                     theta_load_active_deg: if is_spike { 2.75 } else { 0.3 },
                     ..TrailControlCompensationSnapshot::default()
                 },
-                experiments: &TrailExperimentsSnapshot {
-                    imu: ImuExperimentsOutput {
-                        valid: true,
-                        curvature_valid: !is_spike,
-                        accel_norm_g: if is_spike { 0.32 } else { 1.01 },
-                        f_z_world_mps2: if is_spike { 19.5 } else { 9.81 },
-                        a_tangent_filt_m_s2: 0.0,
-                        slip_imu_mps2: if is_spike { -4.2 } else { 0.02 },
-                        slip_imu: crate::trail::LongitudinalSlip::try_new(if is_spike {
-                            -4.2
-                        } else {
-                            0.02
-                        }),
-                        curvature_grad_rate: 0.15,
-                    },
-                    imu_latched: Some((
-                        if is_spike { 0.25 } else { 0.99 },
-                        if is_spike { 21.0 } else { 9.9 },
-                    )),
-                    ahrs: ShadowAhrsOutput {
-                        valid: true,
-                        aid_applied: !is_spike,
-                        pitch_aided_deg: 1.0,
-                        roll_aided_deg: -10.0,
-                        pitch_unaided_deg: 4.5,
-                        roll_unaided_deg: -5.0,
-                    },
-                    online_id: OnlineIdOutput {
-                        rls_valid: !is_spike,
-                        r_pack_valid: true,
-                        r_s_valid: true,
-                        rls_k_a_est: 0.09,
-                        rls_a_rr_est: 0.15,
-                        rls_k_v_est: 0.004,
-                        r_pack_ohm: 0.22,
-                        r_s_est_ohm: 0.05,
-                        foc_duty_pred: 0.25,
-                    },
-                },
+                experiments: &spike_experiments(is_spike),
             });
         }
 
@@ -708,8 +726,8 @@ mod tests {
             experiments: &TrailExperimentsSnapshot {
                 imu: ImuExperimentsOutput {
                     valid: true,
-                    accel_norm_g: 1.0,
-                    f_z_world_mps2: 9.81,
+                    accel_norm: AccelerationG::ONE,
+                    f_z_world: Acceleration::from_meters_per_second_squared(9.81),
                     ..ImuExperimentsOutput::default()
                 },
                 ..TrailExperimentsSnapshot::default()

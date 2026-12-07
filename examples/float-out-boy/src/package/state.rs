@@ -986,8 +986,8 @@ impl FloatOutBoyPackageState {
         let (applied, corrected) = crate::trail::experiments_ahrs::prepare_kinematics_aided_sample(
             self.balance_filter.orientation(),
             sample,
-            self.trail_observer_output.v_board_m_s,
-            self.trail_observer_output.a_meas_board_m_s2,
+            self.trail_observer_output.v_board,
+            self.trail_observer_output.a_meas_board,
             cfg.aided_ahrs_strength,
         );
         if applied {
@@ -1203,11 +1203,10 @@ impl FloatOutBoyPackageState {
             crate::trail::FeedforwardPermission::Suppressed
         };
         let plant = self.trail_plant_params(&self.trail_active_config);
-        let k_a_m_s2_per_a = self
+        let propulsion_gain = self
             .trail_observer_output
             .propulsion_gain
-            .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant))
-            .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
+            .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant));
         let step_in = crate::balance::TrailBalanceStepInput {
             elapsed,
             darkride: ride_state.darkride(),
@@ -1216,12 +1215,12 @@ impl FloatOutBoyPackageState {
             trail_config: &self.trail_active_config,
             gains: self.trail_gains_output,
             observer_valid: self.trail_observer_output.valid,
-            v_board_m_s: self.trail_observer_output.v_board_m_s,
-            r_slow_m_s2: self.trail_observer_output.r_slow_m_s2,
-            r_transient_m_s2: self.trail_observer_output.r_transient_m_s2,
+            v_board: self.trail_observer_output.v_board,
+            r_slow: self.trail_observer_output.r_slow,
+            r_transient: self.trail_observer_output.r_transient,
             s_v: self.trail_observer_output.s_v,
             confidence: self.trail_observer_output.confidence,
-            k_a_m_s2_per_a,
+            propulsion_gain,
             ff_derate: self.trail_turn_output.ff_derate,
             bounds: &self.trail_bounds,
         };

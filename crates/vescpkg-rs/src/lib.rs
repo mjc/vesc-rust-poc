@@ -265,12 +265,12 @@ pub use vesc_protocol::{UnknownWireId, wire_enum};
 pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
-    AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current, DeciampCurrent,
-    Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height,
-    Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
-    PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
-    SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, Torque,
-    VescSeconds, Voltage,
+    Acceleration, AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current,
+    DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency,
+    Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
+    PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
+    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature,
+    TimestampTicks, Torque, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -403,12 +403,12 @@ pub use types::*;
 pub mod prelude {
     pub use crate::types::*;
     pub use crate::units::{
-        AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current, DeciampCurrent,
-        Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height,
-        Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
-        PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
-        SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, Torque,
-        VescSeconds, Voltage,
+        Acceleration, AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current,
+        DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage,
+        Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power,
+        PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
+        STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
+        TachometerSteps, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
     };
     pub use crate::{
         AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler, AppDataPacket,

@@ -4,9 +4,9 @@
 //! (avoiding Euler yaw differentiation and legacy `72 deg/s` clamping), normalizes
 //! `a_lat / g`, attenuates cleanly on hills/rough chatter, and derates optional FF only.
 
-use crate::trail::TrailConfigV1;
-
-const GRAVITY_M_S2: f32 = 9.80665;
+use crate::trail::physics::{BoardSpeed, BodyGyroRadS, GRAVITY_M_S2, WorldYawRate, world_yaw_rate};
+use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
+use vescpkg_rs::prelude::ImuQuaternion;
 const TAU_YAW_S: f32 = 0.12;
 const TAU_TURN_CONF_S: f32 = 0.08;
 const V_TURN_MIN_M_S: f32 = 0.5;
@@ -24,35 +24,35 @@ const ROUGH_TRANSIENT_REF_M_S2: f32 = 2.5;
 /// Single-tick input to [`TrailTurnState::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TurnInput {
-    /// Main-thread step period in seconds (`> 0.0`).
-    pub dt_s: f32,
+    /// Main-thread step period (`> 0.0 s`).
+    pub dt: VescSeconds,
     /// True when `TrailMode::TrailFeel` is running upright in Normal mode without wheelslip.
     pub mode_enabled: bool,
     /// True when `Pushback*`, `Centering`, or `ReverseStop` is active (fades `theta_turn` to 0).
     pub protection_active: bool,
-    /// Board orientation quaternion `[w, x, y, z]`.
-    pub quat_wxyz: [f32; 4],
-    /// Raw 3-axis body gyroscope in `rad/s` `[roll_x, pitch_y, yaw_z]`.
-    pub gyro_rad_s: [f32; 3],
-    /// Current filtered board roll angle in radians.
-    pub roll_rad: f32,
+    /// Board orientation quaternion.
+    pub quat: ImuQuaternion,
+    /// Raw 3-axis body gyroscope in `rad/s`.
+    pub gyro: BodyGyroRadS,
+    /// Current filtered board roll angle.
+    pub roll: Angle,
     /// True when wheelslip is active (decays `turn_conf` cleanly).
     pub wheelslip: bool,
-    /// Linear wheel/board velocity `v_board` (`m/s`).
-    pub v_board_m_s: f32,
+    /// Kinematics-corrected board speed `v_board`.
+    pub v_board: BoardSpeed,
     /// Held direction polarity (`+1.0` forward, `-1.0` reverse).
     pub held_dir: f32,
-    /// Slow longitudinal load (`m/s^2`).
-    pub r_slow_m_s2: f32,
-    /// Transient longitudinal disturbance (`m/s^2`).
-    pub r_transient_m_s2: f32,
+    /// Slow longitudinal load.
+    pub r_slow: Acceleration,
+    /// Transient longitudinal disturbance.
+    pub r_transient: Acceleration,
 }
 
 /// Output from [`TrailTurnState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TurnOutput {
-    /// World-vertical yaw rate magnitude in `rad/s` (unclamped across Euler wrap).
-    pub omega_z_world_rad_s: f32,
+    /// World-vertical yaw rate (unclamped across Euler wrap).
+    pub omega_z_world: WorldYawRate,
     /// Physically normalized lateral acceleration `|v * omega_z| / g` capped at `turn_c_max_g`.
     pub a_lat_g: f32,
     /// Turn confidence `[0.0, 1.0]` (attenuated by rough chatter or wheelslip).
@@ -98,13 +98,17 @@ impl TrailTurnState {
     /// Advance world-yaw carve estimation and emit `theta_turn_deg` and `ff_derate`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: TurnInput) -> TurnOutput {
-        let inputs_valid = input.dt_s > 0.0
-            && crate::trail::all_finite(&input.quat_wxyz)
-            && crate::trail::all_finite(&input.gyro_rad_s)
+        let dt_s = input.dt.as_seconds();
+        let roll_rad = input.roll.as_radians();
+        let Some(omega_z_raw) = world_yaw_rate(input.quat, input.gyro) else {
+            self.reset();
+            return TurnOutput::default();
+        };
+        let inputs_valid = dt_s > 0.0
             && crate::trail::all_finite(&[
-                input.dt_s,
-                input.roll_rad,
-                input.v_board_m_s,
+                dt_s,
+                roll_rad,
+                input.v_board.as_meters_per_second(),
                 input.held_dir,
             ]);
 
@@ -113,45 +117,47 @@ impl TrailTurnState {
             return TurnOutput::default();
         }
 
-        let omega_z_raw = world_vertical_yaw_rate(input.quat_wxyz, input.gyro_rad_s);
         crate::trail::lpf_step(
             &mut self.omega_z_filt_rad_s,
-            omega_z_raw,
-            input.dt_s,
+            omega_z_raw.as_radians_per_second(),
+            dt_s,
             TAU_YAW_S,
         );
 
-        let a_lat_m_s2 = (input.v_board_m_s * self.omega_z_filt_rad_s).abs();
+        let a_lat_m_s2 = (input.v_board.as_meters_per_second() * self.omega_z_filt_rad_s).abs();
         let c_max = config.turn_c_max_g.max(0.1);
         let c_yaw = (a_lat_m_s2 / GRAVITY_M_S2).clamp(0.0, c_max);
         let c_eff = (c_yaw - TURN_C_DEADBAND_G).max(0.0);
 
         // Compute soft-guarded `c_roll` strictly finite even approaching 90 deg roll;
         // rely on `c_yaw` primarily because centrifugal vector alignment washes out AHRS roll.
-        let (roll_sin, roll_cos) = crate::balance::bounded_sin_cos(input.roll_rad);
+        let (roll_sin, roll_cos) = crate::balance::bounded_sin_cos(roll_rad);
         let _c_roll_guard = (roll_sin.abs() / roll_cos.abs().max(0.1)).min(c_max);
 
         let conf_target = if input.wheelslip {
             0.0
         } else {
-            let rough_ratio = (input.r_transient_m_s2.abs() / ROUGH_TRANSIENT_REF_M_S2).max(0.0);
+            let rough_ratio = (input.r_transient.abs().as_meters_per_second_squared()
+                / ROUGH_TRANSIENT_REF_M_S2)
+                .max(0.0);
             1.0 / (1.0 + rough_ratio * rough_ratio)
         };
-        let alpha_conf = crate::trail::lpf_alpha(input.dt_s, TAU_TURN_CONF_S);
+        let alpha_conf = crate::trail::lpf_alpha(dt_s, TAU_TURN_CONF_S);
         self.turn_conf =
             (self.turn_conf + alpha_conf * (conf_target - self.turn_conf)).clamp(0.0, 1.0);
 
-        let v_abs = input.v_board_m_s.abs();
+        let v_abs = input.v_board.abs().as_meters_per_second();
         let speed_env = crate::trail::smoothstep_window(v_abs, V_TURN_MIN_M_S, V_TURN_LOW_M_S)
             * (1.0 - crate::trail::smoothstep_window(v_abs, V_TURN_HIGH_M_S, V_TURN_MAX_M_S));
 
         let dir = if input.held_dir >= 0.0 { 1.0 } else { -1.0 };
-        let atten = if dir * input.r_slow_m_s2 >= 0.0 {
+        let atten = if dir * input.r_slow.as_meters_per_second_squared() >= 0.0 {
             config.turn_atten_up
         } else {
             config.turn_atten_down
         };
-        let slope_frac = (input.r_slow_m_s2.abs() / R_TURN_REF_M_S2).clamp(0.0, 1.0);
+        let slope_frac =
+            (input.r_slow.abs().as_meters_per_second_squared() / R_TURN_REF_M_S2).clamp(0.0, 1.0);
         let terrain_mod = (1.0 - atten.clamp(0.0, 1.0) * slope_frac).clamp(TURN_TERRAIN_FLOOR, 1.0);
 
         let theta_target = if input.protection_active {
@@ -170,18 +176,14 @@ impl TrailTurnState {
         } else {
             TURN_RATE_ENTER_DEG_PER_S
         };
-        self.theta_turn_deg = crate::trail::slew_towards_rate(
-            self.theta_turn_deg,
-            theta_target,
-            max_rate,
-            input.dt_s,
-        );
+        self.theta_turn_deg =
+            crate::trail::slew_towards_rate(self.theta_turn_deg, theta_target, max_rate, dt_s);
 
         let ff_derate = (config.turn_ff_derate_gain.max(0.0) * c_eff * self.turn_conf)
             .clamp(0.0, FF_DERATE_MAX);
 
         TurnOutput {
-            omega_z_world_rad_s: self.omega_z_filt_rad_s,
+            omega_z_world: WorldYawRate::from_radians_per_second(self.omega_z_filt_rad_s),
             a_lat_g: c_yaw,
             turn_conf: self.turn_conf,
             ff_derate,
@@ -190,28 +192,19 @@ impl TrailTurnState {
     }
 }
 
-/// Project body gyroscope vector onto world-vertical Z axis using unit quaternion `(w, x, y, z)`.
-fn world_vertical_yaw_rate(q: [f32; 4], gyro: [f32; 3]) -> f32 {
-    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if norm_sq <= 1.0e-6 {
-        return 0.0;
-    }
-    let inv_norm = 1.0 / vescpkg_rs::sqrt(norm_sq);
-    let qw = q[0] * inv_norm;
-    let qx = q[1] * inv_norm;
-    let qy = q[2] * inv_norm;
-    let qz = q[3] * inv_norm;
-
-    let z_x = 2.0 * (qx * qz - qw * qy);
-    let z_y = 2.0 * (qw * qx + qy * qz);
-    let z_z = 1.0 - 2.0 * (qx * qx + qy * qy);
-
-    gyro[0] * z_x + gyro[1] * z_y + gyro[2] * z_z
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vescpkg_rs::prelude::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
+
+    fn quat_wxyz(w: f32, x: f32, y: f32, z: f32) -> ImuQuaternion {
+        ImuQuaternion::from_components(
+            ImuQuaternionW::new(w),
+            ImuQuaternionX::new(x),
+            ImuQuaternionY::new(y),
+            ImuQuaternionZ::new(z),
+        )
+    }
 
     fn run_turn_ticks(
         state: &mut TrailTurnState,
@@ -230,23 +223,24 @@ mod tests {
     fn t1_symmetry_above_legacy_72_dps_and_extreme_roll_finiteness() {
         let cfg = TrailConfigV1::DEFAULT;
         let yaw_120_dps = 120.0_f32.to_radians();
+        let dt = VescSeconds::from_seconds(0.002);
 
         let mut left = TrailTurnState::new();
         let left_out = run_turn_ticks(
             &mut left,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, yaw_120_dps],
-                roll_rad: 0.35,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, yaw_120_dps]),
+                roll: Angle::from_radians(0.35),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             500,
         );
@@ -256,17 +250,17 @@ mod tests {
             &mut right,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, -yaw_120_dps],
-                roll_rad: -0.35,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, -yaw_120_dps]),
+                roll: Angle::from_radians(-0.35),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             500,
         );
@@ -286,17 +280,17 @@ mod tests {
             &mut rev,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, yaw_120_dps],
-                roll_rad: 0.35,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, yaw_120_dps]),
+                roll: Angle::from_radians(0.35),
                 wheelslip: false,
-                v_board_m_s: -4.0,
+                v_board: BoardSpeed::from_meters_per_second(-4.0),
                 held_dir: -1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             500,
         );
@@ -306,17 +300,17 @@ mod tests {
         let extreme = left.step(
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, yaw_120_dps],
-                roll_rad: 89.9_f32.to_radians(),
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, yaw_120_dps]),
+                roll: Angle::from_degrees(89.9),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
         );
         assert!(extreme.theta_turn_deg.is_finite());
@@ -327,23 +321,24 @@ mod tests {
     fn t2_pure_roll_zero_speed_stay_zero_and_rough_chatter_attenuates_smoothly() {
         let cfg = TrailConfigV1::DEFAULT;
         let mut st = TrailTurnState::new();
+        let dt = VescSeconds::from_seconds(0.002);
 
         // Pure roll rate (no world yaw) yields ~0 assist.
         let pure_roll = run_turn_ticks(
             &mut st,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [1.8, 0.0, 0.0],
-                roll_rad: 0.2,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([1.8, 0.0, 0.0]),
+                roll: Angle::from_radians(0.2),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             300,
         );
@@ -354,17 +349,17 @@ mod tests {
             &mut st,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 1.5],
-                roll_rad: 0.25,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 1.5]),
+                roll: Angle::from_radians(0.25),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             400,
         );
@@ -374,17 +369,17 @@ mod tests {
             &mut st,
             &cfg,
             TurnInput {
-                dt_s: 0.002,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 1.5],
-                roll_rad: 0.25,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 1.5]),
+                roll: Angle::from_radians(0.25),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 4.5,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::from_meters_per_second_squared(4.5),
             },
             200,
         );
@@ -406,17 +401,17 @@ mod tests {
                 &mut st,
                 &cfg,
                 TurnInput {
-                    dt_s: 0.002,
+                    dt: VescSeconds::from_seconds(0.002),
                     mode_enabled: true,
                     protection_active: false,
-                    quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                    gyro_rad_s: [0.0, 0.0, 1.5],
-                    roll_rad: 0.25,
+                    quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                    gyro: BodyGyroRadS::new([0.0, 0.0, 1.5]),
+                    roll: Angle::from_radians(0.25),
                     wheelslip: false,
-                    v_board_m_s: -4.0,
+                    v_board: BoardSpeed::from_meters_per_second(-4.0),
                     held_dir: -1.0,
-                    r_slow_m_s2,
-                    r_transient_m_s2: 0.0,
+                    r_slow: Acceleration::from_meters_per_second_squared(r_slow_m_s2),
+                    r_transient: Acceleration::ZERO,
                 },
                 500,
             )
@@ -437,23 +432,24 @@ mod tests {
         let cfg = TrailConfigV1::DEFAULT;
         let mut straight = TrailTurnState::new();
         let dt_s = 0.002;
+        let dt = VescSeconds::from_seconds(dt_s);
         for tick in 0_u16..2000 {
             let t_s = f32::from(tick) * dt_s;
             let omega_z = 0.15 * (core::f32::consts::TAU * 1.2 * t_s).sin();
             let out = straight.step(
                 &cfg,
                 TurnInput {
-                    dt_s,
+                    dt,
                     mode_enabled: true,
                     protection_active: false,
-                    quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                    gyro_rad_s: [0.0, 0.0, omega_z],
-                    roll_rad: 0.0,
+                    quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                    gyro: BodyGyroRadS::new([0.0, 0.0, omega_z]),
+                    roll: Angle::ZERO,
                     wheelslip: false,
-                    v_board_m_s: 4.7,
+                    v_board: BoardSpeed::from_meters_per_second(4.7),
                     held_dir: 1.0,
-                    r_slow_m_s2: 0.0,
-                    r_transient_m_s2: 0.0,
+                    r_slow: Acceleration::ZERO,
+                    r_transient: Acceleration::ZERO,
                 },
             );
             assert_f32_eq!(out.theta_turn_deg, 0.0);
@@ -467,17 +463,17 @@ mod tests {
             &mut fwd,
             &cfg,
             TurnInput {
-                dt_s,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 0.8],
-                roll_rad: 0.3,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 0.8]),
+                roll: Angle::from_radians(0.3),
                 wheelslip: false,
-                v_board_m_s: 4.0,
+                v_board: BoardSpeed::from_meters_per_second(4.0),
                 held_dir: 1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             600,
         );
@@ -490,17 +486,17 @@ mod tests {
             &mut rev,
             &cfg,
             TurnInput {
-                dt_s,
+                dt,
                 mode_enabled: true,
                 protection_active: false,
-                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
-                gyro_rad_s: [0.0, 0.0, 0.8],
-                roll_rad: 0.3,
+                quat: quat_wxyz(1.0, 0.0, 0.0, 0.0),
+                gyro: BodyGyroRadS::new([0.0, 0.0, 0.8]),
+                roll: Angle::from_radians(0.3),
                 wheelslip: false,
-                v_board_m_s: -4.0,
+                v_board: BoardSpeed::from_meters_per_second(-4.0),
                 held_dir: -1.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
+                r_slow: Acceleration::ZERO,
+                r_transient: Acceleration::ZERO,
             },
             600,
         );

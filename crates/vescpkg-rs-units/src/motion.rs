@@ -2,8 +2,12 @@
 
 use core::ops::{Div, Mul};
 
+use crate::electrical::Current;
 use crate::time::{Frequency, SampleRate, SystemTicks, VescSeconds};
 use crate::{scalar_int_unit, scalar_unit};
+
+/// Standard gravity in `m/s^2` used for `g <-> m/s^2` acceleration conversions.
+pub const STANDARD_GRAVITY_MPS2: f32 = 9.806_65;
 
 scalar_unit!(
     Rpm,
@@ -30,6 +34,12 @@ scalar_unit!(
     from_newton_meters,
     as_newton_meters,
     "newton-meters"
+);
+scalar_unit!(
+    Acceleration,
+    from_meters_per_second_squared,
+    as_meters_per_second_squared,
+    "meters per second squared"
 );
 scalar_unit!(AccelerationG, from_g, as_g, "g");
 scalar_unit!(
@@ -282,6 +292,95 @@ impl TryFrom<f32> for PropulsionGain {
             return Err(PropulsionGainError::NonFinite);
         }
         Self::try_new(value).ok_or(PropulsionGainError::NonPositive)
+    }
+}
+
+impl Acceleration {
+    /// Standard `1 g` acceleration (`9.80665 m/s^2`).
+    pub const STANDARD_GRAVITY: Self = Self::from_meters_per_second_squared(STANDARD_GRAVITY_MPS2);
+    /// Negative-infinity sentinel for peak-tracking accumulators.
+    pub const NEG_INFINITY: Self = Self::from_meters_per_second_squared(f32::NEG_INFINITY);
+
+    /// Convert a standard-gravity acceleration (`g`) into SI `m/s^2`.
+    #[must_use]
+    pub const fn from_g(value: AccelerationG) -> Self {
+        Self::from_meters_per_second_squared(value.as_g() * STANDARD_GRAVITY_MPS2)
+    }
+
+    /// Convert this SI acceleration (`m/s^2`) into standard-gravity `g`.
+    #[must_use]
+    pub const fn as_g(self) -> AccelerationG {
+        AccelerationG::from_g(self.as_meters_per_second_squared() / STANDARD_GRAVITY_MPS2)
+    }
+
+    /// Excess above `1 g` expressed in `g` (`(a - g) / g`, returning `0.0` for non-finite inputs).
+    #[must_use]
+    pub const fn excess_over_gravity_g(self) -> f32 {
+        let value = self.as_meters_per_second_squared();
+        if value.is_finite() {
+            (value - STANDARD_GRAVITY_MPS2) / STANDARD_GRAVITY_MPS2
+        } else {
+            0.0
+        }
+    }
+}
+
+impl AccelerationG {
+    /// Standard `1.0 g` acceleration.
+    pub const ONE: Self = Self::from_g(1.0);
+
+    /// Convert this acceleration in `g` into SI `m/s^2`.
+    #[must_use]
+    pub const fn as_acceleration(self) -> Acceleration {
+        Acceleration::from_g(self)
+    }
+}
+
+impl Div<VescSeconds> for Speed {
+    type Output = Acceleration;
+
+    fn div(self, rhs: VescSeconds) -> Self::Output {
+        Acceleration::from_meters_per_second_squared(self.as_meters_per_second() / rhs.as_seconds())
+    }
+}
+
+impl Mul<VescSeconds> for Acceleration {
+    type Output = Speed;
+
+    fn mul(self, rhs: VescSeconds) -> Self::Output {
+        Speed::from_meters_per_second(self.as_meters_per_second_squared() * rhs.as_seconds())
+    }
+}
+
+impl Mul<Acceleration> for VescSeconds {
+    type Output = Speed;
+
+    fn mul(self, rhs: Acceleration) -> Self::Output {
+        Speed::from_meters_per_second(self.as_seconds() * rhs.as_meters_per_second_squared())
+    }
+}
+
+impl Mul<Current> for PropulsionGain {
+    type Output = Acceleration;
+
+    fn mul(self, rhs: Current) -> Self::Output {
+        Acceleration::from_meters_per_second_squared(self.as_m_s2_per_a() * rhs.as_amps())
+    }
+}
+
+impl Mul<PropulsionGain> for Current {
+    type Output = Acceleration;
+
+    fn mul(self, rhs: PropulsionGain) -> Self::Output {
+        Acceleration::from_meters_per_second_squared(self.as_amps() * rhs.as_m_s2_per_a())
+    }
+}
+
+impl Div<PropulsionGain> for Acceleration {
+    type Output = Current;
+
+    fn div(self, rhs: PropulsionGain) -> Self::Output {
+        Current::from_amps(self.as_meters_per_second_squared() / rhs.as_m_s2_per_a())
     }
 }
 

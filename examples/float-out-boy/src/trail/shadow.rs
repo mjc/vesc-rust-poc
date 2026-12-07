@@ -163,7 +163,7 @@ impl ShadowEvalState {
                     .step(
                         input.config,
                         SetpointInput {
-                            dt_s: input.elapsed.as_seconds(),
+                            dt: input.elapsed,
                             active_permitted: true,
                             protection_active: input.protection_active,
                             observer: *input.observer,
@@ -212,6 +212,8 @@ impl ShadowEvalState {
 mod tests {
     use super::*;
     use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
+    use crate::trail::Acceleration;
+    use crate::trail::physics::BoardSpeed;
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{
         AngleCurrentGain, IntegralCurrentGain, MotorCurrentLimit, PidScale, RateCurrentGain,
@@ -406,15 +408,15 @@ mod tests {
         let loop_config = test_loop_config(0.05, 10.0);
         let flat_obs = ObserverOutput {
             valid: true,
-            v_board_m_s: 4.0,
+            v_board: BoardSpeed::from_meters_per_second(4.0),
             s_v: 1.0,
             confidence: 1.0,
             held_dir: 1.0,
-            a_load_m_s2: 0.0,
+            a_load: Acceleration::ZERO,
             ..ObserverOutput::default()
         };
         let loaded_obs = ObserverOutput {
-            a_load_m_s2: 0.45, // (0.45 - 0.05) * 1.5 = +0.60 deg
+            a_load: Acceleration::from_meters_per_second_squared(0.45), // (0.45 - 0.05) * 1.5 = +0.60 deg
             ..flat_obs
         };
 
@@ -502,11 +504,11 @@ mod tests {
         };
         let loaded_obs = ObserverOutput {
             valid: true,
-            v_board_m_s: 5.0,
+            v_board: BoardSpeed::from_meters_per_second(5.0),
             s_v: 1.0,
             confidence: 1.0,
             held_dir: 1.0,
-            a_load_m_s2: 1.25, // 1.25 * 2.0 = 2.5 deg -> saturates booster_angle+ramp (1.5 deg)
+            a_load: Acceleration::from_meters_per_second_squared(1.25), // 1.25 * 2.0 = 2.5 deg -> saturates booster_angle+ramp (1.5 deg)
             ..ObserverOutput::default()
         };
         let limits_60 = test_limits(60.0);
