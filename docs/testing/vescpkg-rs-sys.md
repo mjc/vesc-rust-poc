@@ -23,17 +23,20 @@ Strategy for the `vescpkg-rs-sys` crate: a `no_std` firmware ABI layer generated
 | `raw::lbm_enc_i` | fn | `LBM_ENC_I` | yes |
 | `raw::lbm_is_number` | fn | `LBM_IS_NUMBER` | yes |
 | `raw::lbm_enc_sym_eerror` | fn | `LBM_ENC_SYM_EERROR` (usize field) | yes |
-| `raw::vesc_set_app_data_handler` | fn | `SET_APP_DATA_HANDLER` | yes |
-| `raw::vesc_send_app_data` | fn | `SEND_APP_DATA` | yes |
-| `raw::vesc_system_time_ticks` | fn | `SYSTEM_TIME_TICKS` | yes |
+| `raw::set_app_data_handler` | fn | `SET_APP_DATA_HANDLER` | yes |
+| `raw::send_app_data` | fn | `SEND_APP_DATA` | yes |
+| `raw::system_time_ticks` | fn | `SYSTEM_TIME_TICKS` | yes |
 | `raw::io_set_mode` | fn | `IO_SET_MODE` | yes |
 | `raw::io_write` | fn | `IO_WRITE` | yes |
 | `raw::io_read` | fn | `IO_READ` | yes |
-| `VescIfAbi` / `VescIfSlot` | types | all `ALL_SLOTS` | offset tests |
+| `raw::resolve_<slot>()` | generated fn | all 249 callable slots (`VescIfAbi::RAW_SHIM_SLOTS`) | yes |
+| `VescIfAbi` / `VescIfSlot` / `VescIfManifestEntry` | types | all `ALL_SLOTS` / `ALL_ENTRIES` | offset + parity tests |
+| `VescIfPresence` / `Stm32AbiRevision` | types | observed table presence & revision profiles | yes |
 | `LibInfo` / `LibInfoAbi` | types | loader header | yes |
 | `NativeImage` | type | rebasing | yes |
-| `views::*` | newtypes | — | size tests |
+| `views::MutablePacket` | newtype | — | size tests |
 | `types::*` | newtypes | — | size tests |
+| `express::*` | raw Express ABI | separate 80-slot ESP32 table/validators (safe facades live in `vescpkg-rs::express`) | yes |
 
 ## Mock-table harness
 
@@ -111,9 +114,10 @@ default because each test binary runs in its own process.
 3. Add present/absent dispatch tests using `test_support`.
 4. Update this inventory table.
 
-The generated manifest also emits a compile-time callable-shim gate in
-`raw.rs`; adding a callable manifest entry without a matching raw shim fails
-the `vescpkg-rs-sys` build before dispatch tests run.
+The generated manifest also emits `raw::resolve_<slot>()` functions for every
+callable slot and enforces coverage via `assert_raw_callable_shims!` in `raw.rs`
+plus `VescIfAbi::RAW_SHIM_COUNT`; adding a callable manifest entry without a
+matching raw shim fails the `vescpkg-rs-sys` build before dispatch tests run.
 
 ## Miri (optional)
 
@@ -133,5 +137,3 @@ union/layout helpers, and callback test support. It does not cover the ARM
 firmware-address loads; the Thumb smoke gate and ARM no-std check are the
 alternative proofs for those paths. Treat Miri as a harness sanity check, not
 firmware validation.
-
-Epic tracking: **br-uc4**.
