@@ -25,6 +25,10 @@ const AID_ACCEL_NORM_MAX_G: f32 = 1.80;
 const AID_MAX_KINEMATIC_ACCEL_MPS2: f32 = 1.5 * GRAVITY_M_S2;
 /// Same acceleration confidence falloff used by Float Out Boy's active `balance_filter`.
 const SHADOW_AHRS_CONFIDENCE_FALLOFF: f32 = 0.02;
+/// Maximum duration (`s`) `TrailShadowAhrs` propagates via pure gyro integration (`kp = 0`)
+/// during intentional kinematic fallback (wheelspin / rejected spike) before falling back to
+/// unaided acceleration updates and withholding [`KinematicsAidedOrientation`].
+const SHADOW_AHRS_GYRO_HOLD_MAX_S: f32 = 1.0;
 const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
 
 /// Attitude orientation produced by a kinematics-aided AHRS filter (active or shadow).
@@ -36,7 +40,8 @@ const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
 pub struct KinematicsAidedOrientation(ImuOrientation);
 
 impl KinematicsAidedOrientation {
-    /// Wrap the active `balance_filter` orientation when active kinematics aiding is engaged.
+    /// Wrap an orientation produced immediately after a verified kinematics-aided update.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn from_active_aided(orientation: ImuOrientation) -> Self {
         Self(orientation)
@@ -46,6 +51,38 @@ impl KinematicsAidedOrientation {
     #[must_use]
     pub const fn as_imu_orientation(self) -> ImuOrientation {
         self.0
+    }
+}
+
+/// Outcome of attempting kinematics-aided accelerometer subtraction for an active AHRS update.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AidedBalanceSample {
+    /// Subtraction passed all finiteness, magnitude (`<= 1.5 g`), and post-norm (`0.55..=1.80 g`) gates.
+    Aided(ImuReadSample),
+    /// One or more gates rejected subtraction; caller must update with the original raw sample.
+    Unaided(ImuReadSample),
+}
+
+impl AidedBalanceSample {
+    /// Update `filter` with the prepared sample and return `Some(KinematicsAidedOrientation)`
+    /// if and only if a kinematics-aided sample was actually applied.
+    #[must_use]
+    pub(crate) fn apply_to(
+        self,
+        filter: &mut AxisMahony,
+        accel_smoothing: Ratio,
+        confidence_falloff: f32,
+    ) -> Option<KinematicsAidedOrientation> {
+        match self {
+            Self::Aided(sample) => {
+                filter.update(sample, accel_smoothing, confidence_falloff);
+                Some(KinematicsAidedOrientation(filter.orientation()))
+            }
+            Self::Unaided(sample) => {
+                filter.update(sample, accel_smoothing, confidence_falloff);
+                None
+            }
+        }
     }
 }
 
@@ -92,13 +129,25 @@ pub struct ShadowAhrsOutput {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ShadowAhrsAidStatus {
+    /// No kinematics-aided update has applied yet, or gyro-hold expired and raw accel resumed.
+    #[default]
+    Unaided,
+    /// Latest tick applied kinematics-aided accelerometer correction.
+    Aided,
+    /// Latest tick propagated purely from gyro (`kp = 0`) after an aided update so transient
+    /// wheelspin or kinematic spikes do not wash out tilt.
+    GyroHold { elapsed_s: f32 },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum ShadowAhrsState {
     #[default]
     Unprimed,
     Primed {
         unaided: AxisMahony,
         aided: AxisMahony,
-        aiding_configured: bool,
+        aid_status: ShadowAhrsAidStatus,
     },
 }
 
@@ -122,18 +171,18 @@ impl TrailShadowAhrs {
         self.state = ShadowAhrsState::Unprimed;
     }
 
-    /// Return the current kinematics-aided orientation when primed with positive aiding strength,
-    /// or `None` when unprimed or configured with zero strength.
+    /// Return the current kinematics-aided (or bounded gyro-held) orientation when valid,
+    /// or `None` when unprimed or running raw unaided acceleration updates.
     #[must_use]
     pub fn aided_orientation(&self) -> Option<KinematicsAidedOrientation> {
         match &self.state {
             ShadowAhrsState::Primed {
                 aided,
-                aiding_configured: true,
+                aid_status: ShadowAhrsAidStatus::Aided | ShadowAhrsAidStatus::GyroHold { .. },
                 ..
             } => Some(KinematicsAidedOrientation(aided.orientation())),
             ShadowAhrsState::Primed {
-                aiding_configured: false,
+                aid_status: ShadowAhrsAidStatus::Unaided,
                 ..
             }
             | ShadowAhrsState::Unprimed => None,
@@ -151,7 +200,7 @@ impl TrailShadowAhrs {
         self.state = ShadowAhrsState::Primed {
             unaided: filter,
             aided: filter,
-            aiding_configured: false,
+            aid_status: ShadowAhrsAidStatus::Unaided,
         };
     }
 
@@ -180,15 +229,14 @@ impl TrailShadowAhrs {
         if !accel_ok || !gyro_ok {
             return ShadowAhrsOutput::default();
         }
-        let (unaided, aided, aiding_configured) = match &mut self.state {
+        let (unaided, aided, aid_status) = match &mut self.state {
             ShadowAhrsState::Primed {
                 unaided,
                 aided,
-                aiding_configured,
+                aid_status,
             } => {
                 unaided.configure(input.gains.0, input.gains.1);
-                aided.configure(input.gains.0, input.gains.1);
-                (unaided, aided, aiding_configured)
+                (unaided, aided, aid_status)
             }
             ShadowAhrsState::Unprimed => {
                 if normalize_quaternion(input.active_orientation.quaternion()).is_none() {
@@ -198,15 +246,14 @@ impl TrailShadowAhrs {
                 let ShadowAhrsState::Primed {
                     unaided,
                     aided,
-                    aiding_configured,
+                    aid_status,
                 } = &mut self.state
                 else {
                     return ShadowAhrsOutput::default();
                 };
-                (unaided, aided, aiding_configured)
+                (unaided, aided, aid_status)
             }
         };
-        *aiding_configured = input.strength.is_finite() && input.strength > 0.0;
 
         unaided.update(
             input.sample,
@@ -214,23 +261,7 @@ impl TrailShadowAhrs {
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
 
-        let (aid_applied, aided_sample) = if input.observer_valid && !input.wheelslip {
-            prepare_kinematics_aided_sample(
-                aided.orientation(),
-                input.sample,
-                input.v_board_m_s,
-                input.a_meas_board_m_s2,
-                input.strength,
-            )
-        } else {
-            (false, input.sample)
-        };
-
-        aided.update(
-            aided_sample,
-            input.accel_smoothing,
-            SHADOW_AHRS_CONFIDENCE_FALLOFF,
-        );
+        let aid_applied = step_aided_filter(aided, aid_status, &input, dt_s);
 
         let pitch_aided_deg = aided.pitch().as_degrees();
         let roll_aided_deg = quat_roll_radians(aided.orientation().quaternion()) * RAD_TO_DEG;
@@ -246,6 +277,67 @@ impl TrailShadowAhrs {
             roll_unaided_deg,
         }
     }
+}
+
+/// Advance the shadow aided filter with kinematics subtraction or bounded gyro-only hold.
+fn step_aided_filter(
+    aided: &mut AxisMahony,
+    aid_status: &mut ShadowAhrsAidStatus,
+    input: &ShadowAhrsInput,
+    dt_s: f32,
+) -> bool {
+    let (aid_applied, aided_sample) = if input.observer_valid && !input.wheelslip {
+        prepare_kinematics_aided_sample(
+            aided.orientation(),
+            input.sample,
+            input.v_board_m_s,
+            input.a_meas_board_m_s2,
+            input.strength,
+        )
+    } else {
+        (false, input.sample)
+    };
+
+    if aid_applied {
+        aided.configure(input.gains.0, input.gains.1);
+        aided.update(
+            aided_sample,
+            input.accel_smoothing,
+            SHADOW_AHRS_CONFIDENCE_FALLOFF,
+        );
+        *aid_status = ShadowAhrsAidStatus::Aided;
+        return true;
+    }
+
+    let next_hold = match *aid_status {
+        ShadowAhrsAidStatus::Aided if dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S => Some(dt_s),
+        ShadowAhrsAidStatus::GyroHold { elapsed_s }
+            if elapsed_s + dt_s <= SHADOW_AHRS_GYRO_HOLD_MAX_S =>
+        {
+            Some(elapsed_s + dt_s)
+        }
+        ShadowAhrsAidStatus::Aided
+        | ShadowAhrsAidStatus::GyroHold { .. }
+        | ShadowAhrsAidStatus::Unaided => None,
+    };
+    if let Some(elapsed_s) = next_hold {
+        aided.configure(MahonyPitchGain::new(0.0), MahonyRollGain::new(0.0));
+        aided.update(
+            input.sample,
+            input.accel_smoothing,
+            SHADOW_AHRS_CONFIDENCE_FALLOFF,
+        );
+        *aid_status = ShadowAhrsAidStatus::GyroHold { elapsed_s };
+    } else {
+        aided.configure(input.gains.0, input.gains.1);
+        aided.update(
+            input.sample,
+            input.accel_smoothing,
+            SHADOW_AHRS_CONFIDENCE_FALLOFF,
+        );
+        *aid_status = ShadowAhrsAidStatus::Unaided;
+    }
+    false
 }
 
 /// Subtract estimated longitudinal and yaw-centripetal acceleration from `sample`
@@ -684,5 +776,67 @@ mod tests {
         assert!(out.valid);
         assert!(!out.aid_applied);
         assert_eq!(shadow.aided_orientation(), None);
+    }
+
+    #[test]
+    fn shadow_ahrs_uses_bounded_gyro_hold_during_wheelslip_then_withholds_aided_orientation() {
+        let level_sample = make_sample([0.0, 0.0, 1.0], [0.0; 3], 0.002);
+        let gains = (MahonyPitchGain::new(0.8), MahonyRollGain::new(0.8));
+
+        // Once validly aided, wheelslip enters bounded gyro-hold (keeping level pitch without
+        // accel washout and exposing aided_orientation) until > 1.0 s elapses, then drops to None.
+        let mut slip_shadow = TrailShadowAhrs::new();
+        let _ = slip_shadow.step(ShadowAhrsInput {
+            eligible: true,
+            active_orientation: ImuOrientation::identity(),
+            gains,
+            accel_smoothing: Ratio::from_ratio_const(1.0),
+            sample: level_sample,
+            observer_valid: true,
+            wheelslip: false,
+            v_board_m_s: 2.0,
+            a_meas_board_m_s2: 0.0,
+            strength: 1.0,
+        });
+        assert!(slip_shadow.aided_orientation().is_some());
+
+        let tilted_raw = make_sample([-0.3, 0.0, 1.0], [0.0; 3], 0.01);
+        for _ in 0..50 {
+            let hold_out = slip_shadow.step(ShadowAhrsInput {
+                eligible: true,
+                active_orientation: ImuOrientation::identity(),
+                gains,
+                accel_smoothing: Ratio::from_ratio_const(1.0),
+                sample: tilted_raw,
+                observer_valid: true,
+                wheelslip: true,
+                v_board_m_s: 2.0,
+                a_meas_board_m_s2: 0.0,
+                strength: 1.0,
+            });
+            assert!(!hold_out.aid_applied);
+            assert!(
+                hold_out.pitch_aided_deg.abs() < 0.05,
+                "gyro hold must resist raw accel washout, got {}",
+                hold_out.pitch_aided_deg
+            );
+            assert!(slip_shadow.aided_orientation().is_some());
+        }
+        // Exceeding 1.0 s hold drops back to unaided and withholds KinematicsAidedOrientation.
+        for _ in 0..60 {
+            let _ = slip_shadow.step(ShadowAhrsInput {
+                eligible: true,
+                active_orientation: ImuOrientation::identity(),
+                gains,
+                accel_smoothing: Ratio::from_ratio_const(1.0),
+                sample: tilted_raw,
+                observer_valid: true,
+                wheelslip: true,
+                v_board_m_s: 2.0,
+                a_meas_board_m_s2: 0.0,
+                strength: 1.0,
+            });
+        }
+        assert_eq!(slip_shadow.aided_orientation(), None);
     }
 }

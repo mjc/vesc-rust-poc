@@ -38,7 +38,7 @@ function getDarkThemeColor(name){switch(name){case"normalBackground":return"#303
 Timer{id:packageConnectionWatchdog
 interval:5000
 running:true
-onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
+onTriggered:{state.pkgState=state.s_Disconnected;state.trailConfigPending=false;state.trailConfigWritePending=false;state.trailConfigWriteSentMs=0;state.trailConfigLoaded=false;state.trailConfigRaw=null;state.trailConfigCrc32=0;state.trailConfigFlagsExtra=0;state.trailSessionInfo=null;state.trailSessionReqMs=0;state.trailRlsValid=false;state.trailRlsKaEst=0;state.trailLearnedMassKg=0;state.trailConfigWriteStatus="Disconnected";}}
 Timer{running:state.trailConfigWritePending
 repeat:true
 interval:200
@@ -62,7 +62,7 @@ running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentInde
 repeat:true
 interval:100
 triggeredOnStart:true
-onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}}}
+onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}else if((!state.trailSessionInfo||state.trailSessionInfo.configCrc32!==state.trailConfigCrc32)&&(Date.now()-state.trailSessionReqMs)>=1000){state.trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}}
 QtObject{id:board
 function getId(){return VescIf.getLastBleAddr();}
 function getName(){var name=VescIf.getBleName(VescIf.getLastBleAddr());if(!name){return null;}
@@ -476,7 +476,7 @@ if(Number.isNaN(value)){continue;}
 result[j].settings[name]=value;}}}
 return result;}
 readonly property var defaultTuneSettings:({"kp":20,"kp2":0.6,"ki":0.005,"ki_limit":30,"mahony_kp":2,"mahony_kp_roll":1.4,"kp_brake":1,"kp2_brake":1,"booster_angle":8,"booster_ramp":4,"booster_current":0,"brkbooster_angle":8,"brkbooster_ramp":4,"brkbooster_current":0,"tiltback_constant":0,"tiltback_constant_erpm":500,"tiltback_variable_max":0,"tiltback_variable":0.3,"tiltback_variable_erpm":0,"noseangling_speed":5,"torquetilt_strength":0.1,"torquetilt_strength_regen":0.1,"torquetilt_start_current":15,"torquetilt_angle_limit":8,"torque_tilt.filter.time_constant":0.2,"torque_tilt.filter.on_speed_time_constant":0.08,"torque_tilt.filter.off_speed_time_constant":0.16,"torque_tilt.filter.on_speed_limit":24,"torque_tilt.filter.off_speed_limit":24,"turntilt_strength":0,"turntilt_angle_limit":3,"turntilt_start_erpm":2000,"turn_tilt.filter.time_constant":0.2,"turntilt_erpm_boost":200,"turntilt_erpm_boost_end":5000,"turntilt_yaw_aggregate":90,"turntilt_start_angle":5,"atr_strength_up":1,"atr_strength_down":0.5,"atr_threshold_up":1.5,"atr_threshold_down":1.5,"atr_speed_boost":0.3,"atr_angle_limit":8,"atr.filter.time_constant":0.3,"atr.filter.on_speed_time_constant":0.1,"atr.filter.off_speed_time_constant":0.01,"atr.filter.on_speed_limit":24,"atr.filter.off_speed_limit":24,"atr.transition_boost":2,"atr_amps_accel_ratio":9,"atr_amps_decel_ratio":8,"atr_filter":5,"braketilt_strength":0,"braketilt_lingering":2})
-function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOldFormat(cfg);var merged={};var defKeys=Object.keys(defaultTuneSettings);for(var i=0;i<defKeys.length;i++){merged[defKeys[i]]=defaultTuneSettings[defKeys[i]];}var raw=norm.settings||norm.params||{};var rawKeys=Object.keys(raw);for(var j=0;j<rawKeys.length;j++){var k=rawKeys[j];if(packageConfig.paramIsTune(k)){merged[k]=raw[k];}}var out=Object.assign({},norm);out.settings=merged;return out;}
+function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOldFormat(cfg);var merged={};var defKeys=Object.keys(defaultTuneSettings);for(var i=0;i<defKeys.length;i++){merged[defKeys[i]]=defaultTuneSettings[defKeys[i]];}var raw=norm.settings||norm.params||{};var rawKeys=Object.keys(raw);for(var j=0;j<rawKeys.length;j++){var k=rawKeys[j];if(defaultTuneSettings.hasOwnProperty(k)){merged[k]=raw[k];}}var out=Object.assign({},norm);out.settings=merged;return out;}
 function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var raw=cfg.settings||cfg.params||cfg;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
 if(!p||typeof p!=="object")return[];var w=[];if(p.kp>30||p.kp2>1.0||p.ki>0.02){w.push("High PID gains (kp/kp2/ki)");}
 if((typeof p.kp_brake==="number"&&Math.abs(p.kp_brake-1.0)>0.05)||(typeof p.kp2_brake==="number"&&Math.abs(p.kp2_brake-1.0)>0.05)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
@@ -544,6 +544,7 @@ property real trailRlsKaEst:0
 property real trailLearnedMassKg:0
 property bool trailShadowSampleValid:trailTelemetryValid&&trailTelemetryAgeMs<=1500&&trailIntervalSamples>0&&(((trailGateMask>>>0)&0x100)!==0)
 property var trailSessionInfo:null
+property real trailSessionReqMs:0
 property bool trailCsvRecording:false
 property real trailCsvStartMs:0
 property int trailCsvSampleCount:0
@@ -572,7 +573,7 @@ function receiveTrailConfig(dv,offset,ackStatus){if(dv.byteLength<offset+160){re
 if(trailConfigWritePending&&ackStatus===0){return;}
 var magic=dv.getUint32(offset,true);var ver=dv.getUint16(offset+4,true);if(magic!==0x314C5254||ver!==3){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailConfigWriteStatus="Incompatible config";return;}
 var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,160);var copy=new Uint8Array(160);copy.set(bytes);trailConfigRaw=copy;trailConfigCrc32=dv.getUint32(offset+156,true)>>>0;trailLearnedMassKg=0;trailConfigLoaded=true;trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailMode=dv.getUint8(offset+6);var flags=dv.getUint8(offset+7);trailShadowEval=!!(flags&0x01);trailGainsEnable=!!(flags&0x02);trailSpinupCapEnable=!!(flags&0x04);trailAirborneCapEnable=!!(flags&0x08);trailEarlyHvEnable=!!(flags&0x10);trailAidedAhrsEnable=!!(flags&0x20);trailSlipTcEnable=!!(flags&0x40);trailAutoCalibrateKaEnable=!!(flags&0x80);trailConfigFlagsExtra=0;trailMassKg=dv.getFloat32(offset+16,true);trailObserverTauS=dv.getFloat32(offset+32,true);trailLoadGain=dv.getFloat32(offset+36,true);trailThetaMaxDeg=dv.getFloat32(offset+48,true);trailFfLoadGain=dv.getFloat32(offset+64,true);trailFfHitGain=dv.getFloat32(offset+68,true);trailHvMarginV=dv.getFloat32(offset+80,true);trailAidedAhrsStrength=dv.getFloat32(offset+144,true);trailSlipTcThreshold=dv.getFloat32(offset+148,true);trailSlipTcDerate=dv.getFloat32(offset+152,true);if(ackStatus===1){trailConfigWriteStatus="Applied in RAM";}else if(ackStatus===2){trailConfigWriteStatus="Saved to EEPROM";}else if(ackStatus===3){trailConfigWriteStatus="RAM ok, EEPROM failed";}else if(ackStatus===4){trailConfigWriteStatus="Rejected";}else{trailConfigWriteStatus="Synced";}
-trailConfigSynced();commands.sendGetTrailSessionInfo();}
+trailConfigSynced();trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
 trailIntervalSamples=dv.getUint16(22,true);trailObserverValid=dv.getUint8(25)!==0;trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailVBoard=dv.getFloat32(52,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailThetaLoadShadow=dv.getFloat32(80,true);trailSetpointActive=dv.getFloat32(84,true);trailSetpointShadow=dv.getFloat32(88,true);trailICmdActive=dv.getFloat32(92,true);trailICmdShadow=dv.getFloat32(96,true);var expMask=dv.getUint32(120,true)>>>0;trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);if(trailRlsValid&&Number.isFinite(trailRlsKaEst)&&trailRlsKaEst>0.01&&trailSessionInfo&&trailSessionInfo.configCrc32===trailConfigCrc32&&Number.isFinite(trailSessionInfo.wheelRadiusM)&&trailSessionInfo.wheelRadiusM>0.01&&Number.isFinite(trailSessionInfo.torqueConstant)&&trailSessionInfo.torqueConstant>0.01){trailLearnedMassKg=clamp(trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst),20.0,250.0);}else{trailLearnedMassKg=0;}trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}

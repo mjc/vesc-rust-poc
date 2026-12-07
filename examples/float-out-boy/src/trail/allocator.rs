@@ -1000,6 +1000,7 @@ mod tests {
             confidence: 1.0,
             s_v: 1.0,
             held_dir: if v_m_s >= 0.0 { 1.0 } else { -1.0 },
+            propulsion_gain: None,
         }
     }
 

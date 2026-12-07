@@ -58,6 +58,9 @@ pub struct ObserverOutput {
     pub s_v: f32,
     /// Smoothly held travel direction factor in `[-1.0, 1.0]`.
     pub held_dir: f32,
+    /// Exact validated propulsion gain `k_a` (`m/(s^2*A)`) used to compute `a_free_board_m_s2`
+    /// on this tick, carried directly to the feedforward allocator so both stay lock-stepped.
+    pub propulsion_gain: Option<crate::trail::PropulsionGain>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -153,18 +156,12 @@ impl LongitudinalLoadObserver {
             // recovery re-primes `v_prev_m_s` cleanly without a derivative spike.
             self.filter = ObserverFilterState::Unprimed;
             return ObserverOutput {
-                valid: false,
                 v_board_m_s: v_board,
                 r_raw_vesc_m_s: input.v_vesc_m_s,
                 gyro_axle_rad_s: input.gyro_axle_rad_s,
-                a_meas_board_m_s2: 0.0,
-                a_free_board_m_s2: 0.0,
-                a_load_m_s2: 0.0,
-                r_slow_m_s2: 0.0,
-                r_transient_m_s2: 0.0,
-                confidence: 0.0,
                 s_v: self.s_v,
                 held_dir: self.held_dir,
+                ..ObserverOutput::default()
             };
         }
 
@@ -191,18 +188,12 @@ impl LongitudinalLoadObserver {
                     confidence: 0.0,
                 };
                 ObserverOutput {
-                    valid: false,
                     v_board_m_s: v_board,
                     r_raw_vesc_m_s: input.v_vesc_m_s,
                     gyro_axle_rad_s: input.gyro_axle_rad_s,
-                    a_meas_board_m_s2: 0.0,
-                    a_free_board_m_s2: 0.0,
-                    a_load_m_s2: 0.0,
-                    r_slow_m_s2: 0.0,
-                    r_transient_m_s2: 0.0,
-                    confidence: 0.0,
                     s_v: self.s_v,
                     held_dir: self.held_dir,
+                    ..ObserverOutput::default()
                 }
             }
             ObserverFilterState::Primed {
@@ -254,13 +245,19 @@ fn advance_primed_filter(
     let a_meas_raw = (v_board - *v_prev_m_s) / input.dt_s;
     *v_prev_m_s = v_board;
 
-    let f_drive =
-        (input.motor_torque_constant_nm_per_a * input.i_q_meas_a) / input.wheel_radius.as_meters();
     let f_aero = config.aero_drag_coeff_n_per_mps2 * v_board * v_board.abs();
     let a_rr_term = config.rolling_resistance_accel_m_s2 * held_dir;
-    let a_free_raw = if let Some(k_a_override) = propulsion_gain_override {
-        k_a_override.as_m_s2_per_a() * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
+    let effective_gain = propulsion_gain_override.or_else(|| {
+        crate::trail::PropulsionGain::try_new(
+            input.motor_torque_constant_nm_per_a
+                / (input.wheel_radius.as_meters() * config.mass_kg),
+        )
+    });
+    let a_free_raw = if let Some(k_a) = effective_gain {
+        k_a.as_m_s2_per_a() * input.i_q_meas_a - f_aero / config.mass_kg - a_rr_term
     } else {
+        let f_drive = (input.motor_torque_constant_nm_per_a * input.i_q_meas_a)
+            / input.wheel_radius.as_meters();
         (f_drive - f_aero) / config.mass_kg - a_rr_term
     };
 
@@ -285,6 +282,7 @@ fn advance_primed_filter(
         confidence: *confidence,
         s_v,
         held_dir,
+        propulsion_gain: effective_gain,
     }
 }
 

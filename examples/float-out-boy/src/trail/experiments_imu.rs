@@ -13,8 +13,11 @@ pub const GRAVITY_M_S2: f32 = 9.806_65;
 
 /// Minimum directional motor current magnitude (`A`) required to attribute `slip_imu` to drive wheelspin.
 const SLIP_DRIVE_MIN_IQ_A: f32 = 2.0;
-/// Minimum board speed magnitude (`m/s`) above which travel direction must align with motoring current.
-const SLIP_DRIVE_MIN_SPEED_M_S: f32 = 0.15;
+/// Minimum board speed magnitude (`m/s`) above which instantaneous speed sign gates motoring direction.
+const SLIP_DRIVE_MIN_INSTANT_SPEED_M_S: f32 = 0.02;
+/// Speed threshold (`m/s`) below which observer `held_dir` also gates against near-stop braking skids.
+const SLIP_DRIVE_HELD_DIR_SPEED_M_S: f32 = 0.15;
+const SLIP_DRIVE_MIN_HELD_DIR: f32 = 0.5;
 
 /// Validated finite model-free longitudinal slip discrepancy (`a_tangent_filt - a_meas_board`, `m/s^2`).
 ///
@@ -48,15 +51,30 @@ impl LongitudinalSlip {
 
     /// Return positive drive-direction wheelspin magnitude (`m/s^2`) when motoring in the
     /// direction of travel, or `None` when braking, coasting, or experiencing wheel bogging.
+    ///
+    /// Uses both instantaneous `v_board_m_s` (`>= 0.02 m/s`) and observer `held_dir` below
+    /// `0.15 m/s` so near-stop braking skids cannot bypass the opposing-torque check.
     #[must_use]
-    pub fn drive_wheelspin_mps2(self, v_board_m_s: f32, i_q_meas_a: f32) -> Option<f32> {
+    pub fn drive_wheelspin_mps2(
+        self,
+        v_board_m_s: f32,
+        held_dir: f32,
+        i_q_meas_a: f32,
+    ) -> Option<f32> {
         if !v_board_m_s.is_finite()
             || !i_q_meas_a.is_finite()
             || i_q_meas_a.abs() < SLIP_DRIVE_MIN_IQ_A
         {
             return None;
         }
-        if v_board_m_s.abs() >= SLIP_DRIVE_MIN_SPEED_M_S && v_board_m_s * i_q_meas_a < 0.0 {
+        if v_board_m_s.abs() >= SLIP_DRIVE_MIN_INSTANT_SPEED_M_S && v_board_m_s * i_q_meas_a < 0.0 {
+            return None;
+        }
+        if v_board_m_s.abs() < SLIP_DRIVE_HELD_DIR_SPEED_M_S
+            && held_dir.is_finite()
+            && held_dir.abs() >= SLIP_DRIVE_MIN_HELD_DIR
+            && held_dir * i_q_meas_a < 0.0
+        {
             return None;
         }
         let spin = -(i_q_meas_a.signum() * self.0);
@@ -428,6 +446,7 @@ enum ImuExperimentFilterState {
     Primed {
         a_tangent_filt_m_s2: f32,
         prev_gyro_rad_s: [f32; 3],
+        aided: bool,
     },
 }
 
@@ -489,14 +508,62 @@ impl TrailImuExperiments {
             };
         }
 
-        let a_b = body_linear_accel_at_axle(&input, self.state);
+        let is_aided = input.orientation.is_aided();
+        if let ImuExperimentFilterState::Primed { aided, .. } = self.state
+            && aided != is_aided
+        {
+            // Orientation source gained or lost kinematic aiding validity: reset the matched LPF
+            // so unaided tilt washout cannot bleed into subsequent aided slip samples.
+            self.reset();
+        }
 
+        let a_b = body_linear_accel_at_axle(&input, self.state);
         // Rolling forward tangent in body coordinates is `[-1, 0, 0]`.
-        let a_tangent_raw = -a_b[0];
-        let a_tangent_filt_m_s2 = match &mut self.state {
+        let a_tangent_filt_m_s2 = self.update_tangent_filter(&input, -a_b[0], is_aided);
+
+        let slip_imu_mps2 = if input.observer_valid {
+            a_tangent_filt_m_s2 - input.a_meas_board_m_s2
+        } else {
+            0.0
+        };
+        let slip_imu = if input.observer_valid && is_aided {
+            LongitudinalSlip::try_new(slip_imu_mps2)
+        } else {
+            None
+        };
+
+        let curvature_speed_floor = input.min_speed_m_s.max(CURVATURE_MIN_SPEED_M_S);
+        let speed_abs = input.v_board_m_s.abs();
+        let curvature_valid = !input.wheelslip
+            && input.observer_valid
+            && speed_abs >= curvature_speed_floor
+            && input.a_meas_board_m_s2.abs() <= CURVATURE_MAX_LON_ACCEL_M_S2;
+        let curvature_grad_rate =
+            (f_z_world_mps2 - GRAVITY_M_S2) / speed_abs.max(curvature_speed_floor);
+
+        ImuExperimentsOutput {
+            valid: true,
+            curvature_valid,
+            accel_norm_g,
+            f_z_world_mps2,
+            a_tangent_filt_m_s2,
+            slip_imu_mps2,
+            slip_imu,
+            curvature_grad_rate,
+        }
+    }
+
+    fn update_tangent_filter(
+        &mut self,
+        input: &ImuExperimentsInput,
+        a_tangent_raw: f32,
+        is_aided: bool,
+    ) -> f32 {
+        match &mut self.state {
             ImuExperimentFilterState::Primed {
                 a_tangent_filt_m_s2,
                 prev_gyro_rad_s,
+                ..
             } => {
                 if input.observer_valid {
                     crate::trail::lpf_step(
@@ -524,40 +591,10 @@ impl TrailImuExperiments {
                 self.state = ImuExperimentFilterState::Primed {
                     a_tangent_filt_m_s2: init,
                     prev_gyro_rad_s: input.gyro_rad_s,
+                    aided: is_aided,
                 };
                 init
             }
-        };
-
-        let slip_imu_mps2 = if input.observer_valid {
-            a_tangent_filt_m_s2 - input.a_meas_board_m_s2
-        } else {
-            0.0
-        };
-        let slip_imu = if input.observer_valid && input.orientation.is_aided() {
-            LongitudinalSlip::try_new(slip_imu_mps2)
-        } else {
-            None
-        };
-
-        let curvature_speed_floor = input.min_speed_m_s.max(CURVATURE_MIN_SPEED_M_S);
-        let speed_abs = input.v_board_m_s.abs();
-        let curvature_valid = !input.wheelslip
-            && input.observer_valid
-            && speed_abs >= curvature_speed_floor
-            && input.a_meas_board_m_s2.abs() <= CURVATURE_MAX_LON_ACCEL_M_S2;
-        let curvature_grad_rate =
-            (f_z_world_mps2 - GRAVITY_M_S2) / speed_abs.max(curvature_speed_floor);
-
-        ImuExperimentsOutput {
-            valid: true,
-            curvature_valid,
-            accel_norm_g,
-            f_z_world_mps2,
-            a_tangent_filt_m_s2,
-            slip_imu_mps2,
-            slip_imu,
-            curvature_grad_rate,
         }
     }
 }

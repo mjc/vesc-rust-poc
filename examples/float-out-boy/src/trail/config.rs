@@ -97,6 +97,15 @@ pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<
         *v2.value_mut() = TrailConfigV1::FAIL_CLOSED;
         return v2;
     }
+    // If word 80 exists even though neither a complete v3 nor v2 image could be read,
+    // a first-ever signature-committed write was interrupted before 37 words existed.
+    if effects.eeprom().read(start).is_some() {
+        let mut partial = effects
+            .eeprom()
+            .read_validated_at_or_default::<TrailConfigV1, 4>(start, |_| None);
+        *partial.value_mut() = TrailConfigV1::FAIL_CLOSED;
+        return partial;
+    }
     v3
 }
 
@@ -385,6 +394,25 @@ mod tests {
         assert_eq!(*corrupt_v2.value(), TrailConfigV1::FAIL_CLOSED);
         assert_eq!(corrupt_v2.value().mode, TrailMode::Disabled);
         assert!(!corrupt_v2.value().gains_enable);
+
+        // First-ever torn write: empty EEPROM, write clears signature word 80 then fails
+        // before 37 words exist. Must fail closed instead of booting into TrailFeel DEFAULT.
+        drop(v2_fw);
+        let first_torn_fw = vescpkg_rs::test_support::FirmwareTest::new();
+        let first_torn_effects = first_torn_fw.effects();
+        first_torn_fw.fail_eeprom_write_after(1);
+        assert!(!store_persisted_trail_config(
+            first_torn_effects,
+            &non_default
+        ));
+        let first_torn = load_persisted_trail_config(first_torn_effects);
+        assert_eq!(
+            first_torn.outcome(),
+            PersistedLoadOutcome::DefaultAfterInvalidImage
+        );
+        assert_eq!(*first_torn.value(), TrailConfigV1::FAIL_CLOSED);
+        assert_eq!(first_torn.value().mode, TrailMode::Disabled);
+        assert!(!first_torn.value().gains_enable);
     }
 
     #[test]

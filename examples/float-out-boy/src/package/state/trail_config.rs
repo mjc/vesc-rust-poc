@@ -183,12 +183,17 @@ impl FloatOutBoyPackageState {
             || prev.calibration_id != next.calibration_id;
         if plant_changed {
             self.trail_online_id.reset();
+            self.trail_observer_output.propulsion_gain = None;
+            self.trail_telemetry.clear_online_id_validity();
         }
         if self.all_data_payloads.ride_state().run_state()
             != crate::protocol::FloatOutBoyRunState::Running
         {
             self.trail_active_config = next;
             self.trail_online_id_output = self.trail_online_id.persisted_output(&next);
+            if !self.trail_online_id_output.rls_valid {
+                self.trail_telemetry.clear_online_id_validity();
+            }
         }
         let can_persist = self.can_persist_config_immediately(now);
         match self.trail_config_persistence.request(next, can_persist) {

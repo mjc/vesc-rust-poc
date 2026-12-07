@@ -2012,6 +2012,7 @@ fn step_trail_landing_guard_and_bounds(
             accel_norm_min_g,
             f_z_world_max_mps2,
             v_board_m_s: state.trail_observer_output.v_board_m_s,
+            held_dir: state.trail_observer_output.held_dir,
             i_q_meas_a: state
                 .all_data_payloads
                 .directional_motor_current()
@@ -2088,6 +2089,7 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
     state.trail_shadow_ahrs.reset();
     state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
+    state.trail_active_ahrs_orientation = None;
     state.trail_online_id.reset_ride_filters();
     state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
 }
@@ -2125,7 +2127,10 @@ fn update_trail_ahrs_and_imu_experiments(
     let slip_consumers_active =
         state.trail_config.slip_tc_enable || state.trail_config.auto_calibrate_ka_enable;
     let imu_exp_active = active_experiments || (slip_consumers_active && ride_eligible);
-    let shadow_ahrs_active = active_experiments || (imu_exp_active && !active_aided);
+    // Keep shadow AHRS primed whenever Slip TC is enabled even if active aiding is on, so
+    // Slip TC engagement can hold attitude via bounded gyro propagation while active AHRS falls back.
+    let shadow_ahrs_active = active_experiments
+        || (imu_exp_active && (!active_aided || state.trail_config.slip_tc_enable));
     let shadow_ahrs_strength =
         if slip_consumers_active && state.trail_config.aided_ahrs_strength <= 0.0 {
             1.0
@@ -2155,10 +2160,11 @@ fn update_trail_ahrs_and_imu_experiments(
         strength: shadow_ahrs_strength,
     });
 
-    let imu_orientation = if active_aided {
-        crate::trail::ImuOrientationSource::Aided(
-            crate::trail::KinematicsAidedOrientation::from_active_aided(balance_orientation),
-        )
+    let imu_orientation = if let Some(active_aided_ori) = active_aided
+        .then_some(state.trail_active_ahrs_orientation)
+        .flatten()
+    {
+        crate::trail::ImuOrientationSource::Aided(active_aided_ori)
     } else if let Some(aided_orientation) = state
         .trail_shadow_ahrs_output
         .valid

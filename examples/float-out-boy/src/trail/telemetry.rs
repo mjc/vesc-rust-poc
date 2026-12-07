@@ -280,6 +280,9 @@ enum IntervalExtrema {
     Active(IntervalMetrics),
 }
 
+const ONLINE_ID_VALID_BITS: u32 =
+    TRAIL_EXP_RLS_VALID.bits() | TRAIL_EXP_RPACK_VALID.bits() | TRAIL_EXP_RS_VALID.bits();
+
 impl IntervalExtrema {
     fn fold(
         &mut self,
@@ -304,7 +307,11 @@ impl IntervalExtrema {
                 metrics.sample_count = metrics.sample_count.saturating_add(1);
                 metrics.latched_gate_mask |= gate_mask;
                 metrics.latched_limit_mask |= limit_mask;
-                metrics.latched_experiments_mask |= exp_mask;
+                // Keep online-ID validity bits reflecting the latest tick so an estimator
+                // reset mid-interval cannot pair a stale `RLS_VALID` bit with an unconverged prior.
+                let non_online_id = metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS;
+                metrics.latched_experiments_mask =
+                    TrailExperimentsMask::from_bits(non_online_id | exp_mask.bits());
                 metrics.a_load_min_m_s2 = metrics.a_load_min_m_s2.min(a_load);
                 metrics.a_load_max_m_s2 = metrics.a_load_max_m_s2.max(a_load);
                 metrics.i_q_meas_min_a = metrics.i_q_meas_min_a.min(i_q);
@@ -427,6 +434,19 @@ impl TrailTelemetryAccumulator {
             r_s_est_ohm: tick.experiments.online_id.r_s_est_ohm,
             foc_duty_pred: tick.experiments.online_id.foc_duty_pred,
         };
+    }
+
+    /// Clear cached online-ID validity bits and `rls_k_a_est` immediately on plant/config reset.
+    pub fn clear_online_id_validity(&mut self) {
+        self.latest.experiments_valid_mask = TrailExperimentsMask::from_bits(
+            self.latest.experiments_valid_mask.bits() & !ONLINE_ID_VALID_BITS,
+        );
+        self.latest.rls_k_a_est = 0.0;
+        if let IntervalExtrema::Active(metrics) = &mut self.interval {
+            metrics.latched_experiments_mask = TrailExperimentsMask::from_bits(
+                metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS,
+            );
+        }
     }
 
     /// Snapshot the current interval summary and reset peak/min/latch accumulators.
@@ -699,5 +719,77 @@ mod tests {
         assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED));
         assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ACTIVE));
         assert!(snap.gate_mask.contains(TRAIL_GATE_CONFIG_PERSIST_FAILED));
+    }
+
+    #[test]
+    fn online_id_validity_tracks_latest_tick_across_mid_interval_reset() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let clean_ride = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+
+        // Tick 0: converged online-ID sample sets TRAIL_EXP_RLS_VALID.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: true,
+                    rls_k_a_est: 0.059,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        // Tick 1: estimator resets to unconverged prior inside the same interval.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: false,
+                    rls_k_a_est: 0.039,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        let snap = acc.take_snapshot(20_000, 2, 1, 0);
+        assert!(
+            !snap.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID),
+            "mid-interval reset must clear TRAIL_EXP_RLS_VALID so unconverged prior is not labeled learned"
+        );
+        assert_f32_eq!(snap.rls_k_a_est, 0.039);
+
+        // Explicit clear_online_id_validity immediately clears cached latest validity before next tick.
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: clean_ride,
+            i_q_meas_a: 10.0,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                online_id: OnlineIdOutput {
+                    rls_valid: true,
+                    rls_k_a_est: 0.059,
+                    ..OnlineIdOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        acc.clear_online_id_validity();
+        let cleared = acc.take_snapshot(30_000, 3, 2, 0);
+        assert!(!cleared.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));
+        assert_f32_eq!(cleared.rls_k_a_est, 0.0);
     }
 }

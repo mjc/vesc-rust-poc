@@ -83,6 +83,8 @@ pub struct SpinupGuardInput {
     pub f_z_world_max_mps2: f32,
     /// Gyro-compensated longitudinal board speed (`m/s`).
     pub v_board_m_s: f32,
+    /// Observer held direction indicator in `[-1.0, 1.0]` for near-stop braking rejection.
+    pub held_dir: f32,
     /// Measured directional motor current (`A`).
     pub i_q_meas_a: f32,
 }
@@ -428,9 +430,9 @@ impl TrailUnloadedDriveGuard {
                 !norm_g.is_finite() || norm_g < DEFAULT_AIR_ACCEL_NORM_THRESH_G
             });
         let drive_spin = if input.observer_valid && !unloaded_freefall {
-            input
-                .slip_imu
-                .and_then(|slip| slip.drive_wheelspin_mps2(input.v_board_m_s, input.i_q_meas_a))
+            input.slip_imu.and_then(|slip| {
+                slip.drive_wheelspin_mps2(input.v_board_m_s, input.held_dir, input.i_q_meas_a)
+            })
         } else {
             None
         };
@@ -540,6 +542,7 @@ mod tests {
             accel_norm_min_g: Some(1.0),
             f_z_world_max_mps2: GRAVITY_M_S2,
             v_board_m_s: 2.0,
+            held_dir: 1.0,
             i_q_meas_a: 10.0,
         }
     }
@@ -1017,6 +1020,7 @@ mod tests {
                 SpinupGuardInput {
                     slip_imu: LongitudinalSlip::try_new(1.35),
                     v_board_m_s: -2.0,
+                    held_dir: -1.0,
                     i_q_meas_a: -10.0,
                     motor_current_max_a: 80.0,
                     ..base_input()
@@ -1066,6 +1070,28 @@ mod tests {
                 assert!(
                     !out.slip_tc_active,
                     "braking skid (slip={slip_val}) must not trigger slip TC"
+                );
+            }
+        }
+
+        // 2b) Near-stop forward braking skid (v = +0.10 m/s or locked v = 0.0 with held_dir = +1.0,
+        // i_q = -18 A, slip = +2.5 m/s^2) must NOT arm slip TC.
+        for (v_low, held) in [(0.10_f32, 1.0_f32), (0.0_f32, 1.0_f32)] {
+            let mut near_stop_guard = TrailUnloadedDriveGuard::new();
+            for _ in 0..40 {
+                let out = near_stop_guard.step(
+                    &cfg,
+                    SpinupGuardInput {
+                        slip_imu: LongitudinalSlip::try_new(2.5),
+                        v_board_m_s: v_low,
+                        held_dir: held,
+                        i_q_meas_a: -18.0,
+                        ..base_input()
+                    },
+                );
+                assert!(
+                    !out.slip_tc_active,
+                    "near-stop braking skid (v={v_low}, held_dir={held}) must not trigger slip TC"
                 );
             }
         }

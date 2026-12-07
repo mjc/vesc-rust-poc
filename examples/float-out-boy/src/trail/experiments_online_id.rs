@@ -158,16 +158,24 @@ enum PlantIdEstimate {
     Rls3Param { valid: bool, k_a: f32 },
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum DeltaRideFilters {
+    #[default]
+    Unprimed,
+    Primed {
+        i_q_obs_filt_a: f32,
+        i_q_slow_a: f32,
+        a_meas_slow_m_s2: f32,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DeltaKaCalibrator {
     prior: DeltaKaPrior,
-    delta_primed: bool,
+    ride_filters: DeltaRideFilters,
     converged: bool,
     k_a_est: f32,
     active_k_a: f32,
-    i_q_obs_filt_a: f32,
-    i_q_slow_a: f32,
-    a_meas_slow_m_s2: f32,
     s_xx: f32,
     s_xy: f32,
     excited_s: f32,
@@ -183,13 +191,10 @@ impl DeltaKaCalibrator {
     const fn new() -> Self {
         Self {
             prior: DeltaKaPrior::Unseeded,
-            delta_primed: false,
+            ride_filters: DeltaRideFilters::Unprimed,
             converged: false,
             k_a_est: 0.1,
             active_k_a: 0.1,
-            i_q_obs_filt_a: 0.0,
-            i_q_slow_a: 0.0,
-            a_meas_slow_m_s2: 0.0,
             s_xx: 0.0,
             s_xy: 0.0,
             excited_s: 0.0,
@@ -201,10 +206,7 @@ impl DeltaKaCalibrator {
     }
 
     fn reset_ride_filters(&mut self) {
-        self.delta_primed = false;
-        self.i_q_obs_filt_a = 0.0;
-        self.i_q_slow_a = 0.0;
-        self.a_meas_slow_m_s2 = 0.0;
+        self.ride_filters = DeltaRideFilters::Unprimed;
     }
 
     fn reset_active_slew(&mut self) {
@@ -232,7 +234,7 @@ impl DeltaKaCalibrator {
             self.prior = DeltaKaPrior::OutOfCorridor {
                 raw_prior: safe_display,
             };
-            self.delta_primed = false;
+            self.ride_filters = DeltaRideFilters::Unprimed;
             self.converged = false;
             self.k_a_est = safe_display;
             self.active_k_a = safe_display;
@@ -248,7 +250,7 @@ impl DeltaKaCalibrator {
         };
         if needs_reseed {
             self.prior = DeltaKaPrior::InCorridor { prior: raw_prior };
-            self.delta_primed = false;
+            self.ride_filters = DeltaRideFilters::Unprimed;
             self.converged = false;
             self.k_a_est = raw_prior;
             self.active_k_a = raw_prior;
@@ -284,34 +286,39 @@ impl DeltaKaCalibrator {
             return;
         }
 
-        if self.delta_primed {
-            crate::trail::lpf_step(
-                &mut self.i_q_obs_filt_a,
-                input.i_q_meas_a,
-                input.dt_s,
-                config.observer_tau_s,
-            );
-            crate::trail::lpf_step(
-                &mut self.i_q_slow_a,
-                self.i_q_obs_filt_a,
-                input.dt_s,
-                DELTA_KA_TAU_HP_S,
-            );
-            crate::trail::lpf_step(
-                &mut self.a_meas_slow_m_s2,
-                input.a_meas_board_m_s2,
-                input.dt_s,
-                DELTA_KA_TAU_HP_S,
-            );
-        } else {
-            self.i_q_obs_filt_a = input.i_q_meas_a;
-            self.i_q_slow_a = input.i_q_meas_a;
-            self.a_meas_slow_m_s2 = input.a_meas_board_m_s2;
-            self.delta_primed = true;
-        }
-
-        let d_iq = self.i_q_obs_filt_a - self.i_q_slow_a;
-        let d_a = input.a_meas_board_m_s2 - self.a_meas_slow_m_s2;
+        let (d_iq, d_a) = match &mut self.ride_filters {
+            DeltaRideFilters::Primed {
+                i_q_obs_filt_a,
+                i_q_slow_a,
+                a_meas_slow_m_s2,
+            } => {
+                crate::trail::lpf_step(
+                    i_q_obs_filt_a,
+                    input.i_q_meas_a,
+                    input.dt_s,
+                    config.observer_tau_s,
+                );
+                crate::trail::lpf_step(i_q_slow_a, *i_q_obs_filt_a, input.dt_s, DELTA_KA_TAU_HP_S);
+                crate::trail::lpf_step(
+                    a_meas_slow_m_s2,
+                    input.a_meas_board_m_s2,
+                    input.dt_s,
+                    DELTA_KA_TAU_HP_S,
+                );
+                (
+                    *i_q_obs_filt_a - *i_q_slow_a,
+                    input.a_meas_board_m_s2 - *a_meas_slow_m_s2,
+                )
+            }
+            DeltaRideFilters::Unprimed => {
+                self.ride_filters = DeltaRideFilters::Primed {
+                    i_q_obs_filt_a: input.i_q_meas_a,
+                    i_q_slow_a: input.i_q_meas_a,
+                    a_meas_slow_m_s2: input.a_meas_board_m_s2,
+                };
+                (0.0, 0.0)
+            }
+        };
 
         let straight = input.yaw_rate_rad_s.abs() <= STRAIGHT_MAX_YAW_RAD_S
             && input.roll_deg.abs() <= STRAIGHT_MAX_ROLL_DEG;

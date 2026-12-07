@@ -419,6 +419,7 @@ pub struct FloatOutBoyPackageState {
     trail_imu_exp_output: crate::trail::ImuExperimentsOutput,
     trail_shadow_ahrs: crate::trail::TrailShadowAhrs,
     trail_shadow_ahrs_output: crate::trail::ShadowAhrsOutput,
+    trail_active_ahrs_orientation: Option<crate::trail::KinematicsAidedOrientation>,
     trail_online_id: crate::trail::TrailOnlineIdTracker,
     trail_online_id_output: crate::trail::OnlineIdOutput,
     trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample,
@@ -539,6 +540,7 @@ impl FloatOutBoyPackageState {
             trail_imu_exp_output: crate::trail::ImuExperimentsOutput::default(),
             trail_shadow_ahrs: crate::trail::TrailShadowAhrs::new(),
             trail_shadow_ahrs_output: crate::trail::ShadowAhrsOutput::default(),
+            trail_active_ahrs_orientation: Option::default(),
             trail_online_id: crate::trail::TrailOnlineIdTracker::new(),
             trail_online_id_output: crate::trail::OnlineIdOutput::default(),
             trail_motor_id_sample: motor_runtime::TrailOnlineIdMotorSample::default(),
@@ -779,11 +781,19 @@ impl FloatOutBoyPackageState {
         config: MotorConfigSnapshot,
         now: TimestampTicks,
     ) {
+        let prev_plant = self.trail_plant_params(&self.trail_config);
         if config != self.motor_config {
             self.trail_regen_cut = None;
             self.trail_regen_cut_elapsed_s = None;
         }
         self.motor_config = config;
+        let next_plant = self.trail_plant_params(&self.trail_config);
+        if prev_plant != next_plant {
+            self.trail_online_id.reset();
+            self.trail_observer_output.propulsion_gain = None;
+            self.trail_online_id_output = self.trail_online_id.persisted_output(&self.trail_config);
+            self.trail_telemetry.clear_online_id_validity();
+        }
         self.aux_motor_config_refresh_ticks.restart(now);
     }
 
@@ -939,22 +949,26 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
         self.frequency_trackers.imu.update(sample.period());
-        let filter_sample = self.maybe_aid_balance_filter_sample(sample);
-        self.balance_filter
-            .update(filter_sample, self.balance_filter_accel_smoothing, 0.02);
+        let prepared = self.maybe_aid_balance_filter_sample(sample);
+        self.trail_active_ahrs_orientation = prepared.apply_to(
+            &mut self.balance_filter,
+            self.balance_filter_accel_smoothing,
+            0.02,
+        );
     }
 
     fn maybe_aid_balance_filter_sample(
         &self,
         sample: vescpkg_rs::prelude::ImuReadSample,
-    ) -> vescpkg_rs::prelude::ImuReadSample {
+    ) -> crate::trail::experiments_ahrs::AidedBalanceSample {
+        use crate::trail::experiments_ahrs::AidedBalanceSample;
         let cfg = self.trail_active_config;
         let trail_feel = match cfg.mode {
             crate::trail::TrailMode::TrailFeel => true,
             crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
         };
         if !trail_feel || !cfg.aided_ahrs_enable || cfg.aided_ahrs_strength <= 0.0 {
-            return sample;
+            return AidedBalanceSample::Unaided(sample);
         }
         let ride_state = self.all_data_payloads.ride_state();
         if ride_state.run_state() != FloatOutBoyRunState::Running
@@ -964,16 +978,20 @@ impl FloatOutBoyPackageState {
             || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
             || self.trail_unloaded_guard_output.slip_tc_active
         {
-            return sample;
+            return AidedBalanceSample::Unaided(sample);
         }
-        crate::trail::experiments_ahrs::prepare_kinematics_aided_sample(
+        let (applied, corrected) = crate::trail::experiments_ahrs::prepare_kinematics_aided_sample(
             self.balance_filter.orientation(),
             sample,
             self.trail_observer_output.v_board_m_s,
             self.trail_observer_output.a_meas_board_m_s2,
             cfg.aided_ahrs_strength,
-        )
-        .1
+        );
+        if applied {
+            AidedBalanceSample::Aided(corrected)
+        } else {
+            AidedBalanceSample::Unaided(sample)
+        }
     }
 
     pub(crate) fn update_imu_latency(
@@ -1183,7 +1201,9 @@ impl FloatOutBoyPackageState {
         };
         let plant = self.trail_plant_params(&self.trail_active_config);
         let k_a_m_s2_per_a = self
-            .trail_effective_propulsion_gain(&self.trail_active_config, plant)
+            .trail_observer_output
+            .propulsion_gain
+            .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant))
             .map_or(0.0, crate::trail::PropulsionGain::as_m_s2_per_a);
         let step_in = crate::balance::TrailBalanceStepInput {
             elapsed,

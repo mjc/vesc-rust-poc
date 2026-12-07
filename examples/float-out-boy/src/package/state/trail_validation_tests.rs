@@ -4272,4 +4272,35 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
             .experiments_valid_mask
             .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
     );
+
+    // 4) Changing inherited VESC motor config (wheel diameter) while parked resets online ID
+    // and immediately clears cached telemetry validity when wheel_radius_m == 0.0 (auto).
+    let mut auto_plant_cfg = cfg;
+    auto_plant_cfg.wheel_radius_m = 0.0;
+    auto_plant_cfg.torque_constant_nm_per_a = 0.0;
+    state.trail_config = auto_plant_cfg;
+    state.trail_active_config = auto_plant_cfg;
+    let initial_plant = state.trail_plant_params(&auto_plant_cfg);
+    drive_online_id_to_true_ka(
+        &mut state,
+        &auto_plant_cfg,
+        initial_plant.wheel_radius.as_meters(),
+        initial_plant.torque_constant.as_nm_per_a(),
+        true_k_a,
+    );
+    state.trail_online_id_output = state.trail_online_id.persisted_output(&auto_plant_cfg);
+    assert!(state.trail_online_id_output.rls_valid);
+
+    let mut refreshed_motor = state.motor_config;
+    refreshed_motor.wheel_radius = crate::trail::WheelRadius::try_new(0.16);
+    state
+        .finish_aux_motor_config_refresh(refreshed_motor, TimestampTicks::from_ticks(tick_ms + 50));
+    assert!(!state.trail_online_id_output.rls_valid);
+    let post_refresh_tel =
+        state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick_ms + 60));
+    assert!(
+        !post_refresh_tel
+            .experiments_valid_mask
+            .contains(float_out_boy_protocol::trail_telemetry::TRAIL_EXP_RLS_VALID)
+    );
 }
