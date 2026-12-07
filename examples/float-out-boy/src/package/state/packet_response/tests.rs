@@ -105,22 +105,23 @@ fn selected_realtime_handler_refreshes_live_telemetry_before_encoding() {
 }
 
 #[test]
-fn selected_realtime_handler_fails_closed_without_requested_gnss() {
+fn selected_realtime_handler_zeroes_gnss_fields_without_polling_gnss() {
     let firmware = FirmwareTest::new();
     firmware.set_gnss_available(false);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut replied = false;
+    let mut response = Vec::new();
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(state.handle_packet_with_telemetry(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
-        &mut |_| {
-            replied = true;
+        &mut |bytes| {
+            response.extend_from_slice(bytes);
             true
         },
-        &selected_packet(0, 0, &(1_u32 << 9).to_be_bytes()),
+        &selected_packet(0, 0, &0x0000_7e00_u32.to_be_bytes()),
     ));
-    assert!(!replied);
+    assert_eq!(response.len(), 41);
+    assert_eq!(&response[15..], &[0_u8; 26]);
 }
 
 #[test]

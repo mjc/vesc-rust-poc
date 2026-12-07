@@ -241,7 +241,6 @@ fn selected_realtime_echoes_unknown_bits_with_an_exact_empty_response() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
-        None,
     );
 
     assert_eq!(
@@ -259,7 +258,6 @@ fn selected_realtime_float16_fields_follow_mask1_wire_order() {
         &payloads,
         header,
         selected_live_values(),
-        None,
     );
     let bytes = response.as_bytes();
 
@@ -279,7 +277,6 @@ fn selected_realtime_float32_fields_keep_mask1_width_and_order() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
-        None,
     );
     let bytes = response.as_bytes();
 
@@ -328,7 +325,6 @@ fn selected_realtime_mask1_bits_project_the_typed_realtime_inventory() {
             &payloads,
             header,
             live,
-            None,
         );
 
         assert_eq!(response.as_bytes().len(), 19, "mask1 bit {bit}");
@@ -348,7 +344,6 @@ fn selected_realtime_mask2_keeps_odometer_integer_and_numeric_order() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
-        None,
     );
     let bytes = response.as_bytes();
 
@@ -369,44 +364,32 @@ fn selected_realtime_mask2_keeps_odometer_integer_and_numeric_order() {
 }
 
 #[test]
-fn selected_realtime_gnss_keeps_float64_coordinates_and_converts_speed() {
-    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let gnss = firmware.gnss().snapshot().expect("GNSS snapshot");
+fn selected_realtime_gnss_fields_keep_wire_widths_with_zeroed_values() {
     let payloads = sample_all_data_payloads();
     let mask = 0x0000_7e00;
 
-    for (flags, expected_len, scalar_width) in [(0, 41, 2), (1, 47, 4)] {
+    for (flags, expected_len) in [(0, 41), (1, 47)] {
         let response = encode_float_out_boy_realtime_selected_response(
             selected_request(flags, 0, mask),
             &payloads,
             selected_header(&payloads),
             selected_live_values(),
-            Some(gnss),
         );
         let bytes = response.as_bytes();
 
         assert_eq!(bytes.len(), expected_len);
-        assert_eq!(&bytes[15..23], &40.0_f64.to_be_bytes());
-        assert_eq!(&bytes[23..31], &(-105.0_f64).to_be_bytes());
-        if scalar_width == 2 {
-            assert!((decode_normal_float16([bytes[33], bytes[34]]) - 12.6).abs() < 0.01);
-        } else {
-            assert_eq!(&bytes[35..39], &0x4149_9999_u32.to_be_bytes());
-        }
-        assert_eq!(&bytes[expected_len - 4..], &42_u32.to_be_bytes());
+        assert!(bytes[15..].iter().all(|&byte| byte == 0));
     }
 }
 
 #[test]
 fn selected_realtime_all_current_float32_fields_fit_the_exact_capacity() {
-    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let payloads = sample_all_data_payloads();
     let response = encode_float_out_boy_realtime_selected_response(
         selected_request(1, 0x7fff_ffc3, 0x0000_7fff),
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
-        Some(firmware.gnss().snapshot().expect("GNSS snapshot")),
     );
 
     assert_eq!(

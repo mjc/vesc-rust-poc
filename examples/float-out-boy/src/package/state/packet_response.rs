@@ -265,7 +265,6 @@ pub(in crate::package) fn reply_realtime_selected(
     request: FloatOutBoyRealtimeSelectedRequest,
     mut snapshot: RealtimeSelectedSnapshot,
     telemetry: RuntimeAllDataTelemetrySnapshot,
-    gnss: Option<vescpkg_rs::GnssSnapshot>,
     timestamp: TimestampTicks,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
@@ -279,7 +278,6 @@ pub(in crate::package) fn reply_realtime_selected(
             &snapshot.all_data_payloads,
             header,
             snapshot.live_values,
-            gnss,
         )
         .as_bytes(),
     )
@@ -357,16 +355,7 @@ impl FloatOutBoyPackageState {
         payload: &[u8],
     ) -> bool {
         match command {
-            Command::Info => {
-                let gnss_active = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                    effects
-                        .firmware()
-                        .gnss()
-                        .snapshot()
-                        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0)
-                });
-                reply_info_snapshot(self.info_snapshot(), gnss_active, payload, reply)
-            }
+            Command::Info => reply_info_snapshot(self.info_snapshot(), false, payload, reply),
             Command::RealtimeDataIds => reply_realtime_data_ids(reply),
             _ => false,
         }
@@ -404,20 +393,10 @@ impl FloatOutBoyPackageState {
         let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
             return false;
         };
-        let gnss = if request.selects_gnss() {
-            let Ok(snapshot) = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                effects.firmware().gnss().snapshot()
-            }) else {
-                return false;
-            };
-            Some(snapshot)
-        } else {
-            None
-        };
         let sampled_telemetry = RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
         let timestamp = now();
         let snapshot = self.realtime_selected_snapshot();
-        reply_realtime_selected(request, snapshot, sampled_telemetry, gnss, timestamp, reply)
+        reply_realtime_selected(request, snapshot, sampled_telemetry, timestamp, reply)
     }
 
     #[cfg(test)]

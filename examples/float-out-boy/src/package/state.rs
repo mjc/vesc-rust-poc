@@ -15,12 +15,12 @@ use crate::protocol::{
 use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
+#[cfg(test)]
+use vescpkg_rs::prelude::SignedRatio;
 use vescpkg_rs::prelude::{
     Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
     Ratio, Rpm, TimestampTicks, VescSeconds,
 };
-#[cfg(test)]
-use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
 
 mod alerts;
@@ -237,7 +237,6 @@ struct TestDiagnostics {
     config_load_outcome: FloatOutBoyConfigLoadOutcome,
     firmware_imu_migration: FirmwareImuMigration,
     aux_backup_failures: u32,
-    firmware_version: Option<FirmwareVersion>,
 }
 
 #[cfg(test)]
@@ -607,11 +606,6 @@ impl FloatOutBoyPackageState {
         self.diagnostics.aux_backup_failures
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_firmware_version(&mut self, version: FirmwareVersion) {
-        self.diagnostics.firmware_version = Some(version);
-    }
-
     pub(crate) fn record_bms_sample(&mut self, sample: BmsSample) {
         self.bms.record_sample(sample);
     }
@@ -674,11 +668,6 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(crate) fn bms_faults_for_test(&self) -> vescpkg_rs::BmsFaults {
         self.bms.faults()
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn recorded_firmware_version(&self) -> Option<FirmwareVersion> {
-        self.diagnostics.firmware_version
     }
 
     /// Return the current all-data payload snapshot.

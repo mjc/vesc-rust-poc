@@ -136,8 +136,7 @@ writeConfig();}
 function diffConfig(other){var differs=[];var otherMissing=[];var otherSettings={};if(other&&other.settings){otherSettings=Object.assign({},other.settings);if(VescIf.customConfigsLoaded()){for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let paramName of pkgConfig.getParamsFromSubgroup("General",subGroup)){var value=getParamValue(paramName);if(value===null){continue;}
 if(otherSettings.hasOwnProperty(paramName)){var otherValue=otherSettings[paramName];if(value!==otherValue){differs.push({"name":paramName,"value":value,"otherValue":otherValue});}
 delete otherSettings[paramName];}else{otherMissing.push(paramName);}}}}}
-return{"differs":differs,"missing":Object.values(otherSettings),"otherMissing":otherMissing,}}
-function setInputTiltRemoteType(type){if(!checkConfig())return;if(pkgConfig.getParamEnum("inputtilt_remote_type",0)!=1){pkgConfig.updateParamEnum("inputtilt_remote_type",1);writeConfig();}}}
+return{"differs":differs,"missing":Object.values(otherSettings),"otherMissing":otherMissing,}}}
 Connections{id:commands
 target:vescCommands
 readonly property int c_INFO:0
@@ -453,7 +452,6 @@ function loadTune(slot){var tune=tuneStorage.value(tuneId(slot));if(tune){if(typ
 return migrateTune(convertFromOldFormat(tune));}
 return null;}
 function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=tunes;}
-function slotEmpty(slot){return!tuneStorage.value(tuneId(slot),null);}
 function saveTuneArchive(tuneArchive){tuneStorage.tuneArchive=JSON.stringify(tuneArchive);tuneStorage.tuneArchiveDownloadDate=new Date();}
 function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
 return migrateTune(normalized);}
@@ -547,7 +545,6 @@ return"";}
 readonly property int fs_None:0
 readonly property int fs_Left:1
 readonly property int fs_Right:2
-readonly property int fs_Both:3
 property int fpState:fs_None
 onFpStateChanged:{leftSensor.on=false;rightSensor.on=false;if(fpState&fs_Left){leftSensor.on=true;}
 if(fpState&fs_Right){rightSensor.on=true;}}
@@ -935,7 +932,6 @@ property bool dotsEnabled:true
 function init(ticksPerSec){ticksPerSecond=ticksPerSec;reset();plotData=plotData;}
 function reset(){plotCanvas.reset();}
 function spawnCursor(cursorPos){plotCanvas.spawnCursor(cursorPos);}
-function hideCursor(){plotCanvas.fadeCursor();}
 function showMenu(){menu.visible=true;}
 function hideMenu(){menu.visible=false;menu.deselectSeries();}
 function selectSeries(seriesId){for(var i=0;i<plotData.series.length;i++){var s=plotData.series[i];if(s.id===seriesId){menu.selectedSeries=s;menu.selectedIndex=s.dataOrder;return;}}}
@@ -2044,7 +2040,6 @@ plotData:RecordedPlotData{id:recordedPlotData
 seriesMetaData:plotSeriesMetaData
 seriesExtraColors:plotSeriesExtraColors}
 function show(){init(state.ticksPerSecond);plotData.fetch(state.ticksPerSecond);visible=true;}
-function hide(){visible=false;}
 Column{anchors.centerIn:parent
 spacing:8
 visible:!recordedPlotData.dataReady

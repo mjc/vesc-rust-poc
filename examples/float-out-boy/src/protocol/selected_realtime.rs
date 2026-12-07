@@ -7,7 +7,6 @@ use super::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimePrecision,
     FloatOutBoyRealtimeSelectedRequest, realtime_value,
 };
-use vescpkg_rs::GnssSnapshot;
 
 /// Exact maximum size of the cutoff's currently selectable response fields.
 pub const FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY: usize = 188;
@@ -70,7 +69,6 @@ pub fn encode_float_out_boy_realtime_selected_response(
     payloads: &FloatOutBoyAllDataPayloads,
     header: FloatOutBoyRealtimeDataHeader,
     live: FloatOutBoyRealtimeLiveValues,
-    gnss: Option<GnssSnapshot>,
 ) -> FloatOutBoyRealtimeSelectedResponse {
     let mut packet = FloatOutBoyPacket::new();
     packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
@@ -87,13 +85,7 @@ pub fn encode_float_out_boy_realtime_selected_response(
         header,
         live,
     );
-    append_mask2(
-        &mut packet,
-        request.mask2(),
-        request.precision(),
-        payloads,
-        gnss,
-    );
+    append_mask2(&mut packet, request.mask2(), request.precision(), payloads);
     packet
 }
 
@@ -158,7 +150,6 @@ fn append_mask2(
     mask: u32,
     precision: FloatOutBoyRealtimePrecision,
     payloads: &FloatOutBoyAllDataPayloads,
-    gnss: Option<GnssSnapshot>,
 ) {
     if has_bit(mask, MASK2_ODOMETER) {
         packet.push_u32(super::truncating_u64_to_u32(
@@ -183,25 +174,14 @@ fn append_mask2(
         ],
         precision,
     );
-    let Some(gnss) = gnss else { return };
     if has_bit(mask, MASK2_GNSS_LAT) {
-        packet.extend(&gnss.latitude().as_degrees().to_be_bytes());
+        packet.extend(&0.0_f64.to_be_bytes());
     }
     if has_bit(mask, MASK2_GNSS_LON) {
-        packet.extend(&gnss.longitude().as_degrees().to_be_bytes());
+        packet.extend(&0.0_f64.to_be_bytes());
     }
-    append_masked_values(
-        packet,
-        mask,
-        11,
-        &[
-            gnss.altitude().as_meters(),
-            gnss.speed().as_kilometers_per_hour(),
-            gnss.hdop().as_unitless(),
-        ],
-        precision,
-    );
+    append_masked_values(packet, mask, 11, &[0.0, 0.0, 0.0], precision);
     if has_bit(mask, MASK2_GNSS_LAST_UPDATE) {
-        packet.push_u32(gnss.last_update().as_ticks());
+        packet.push_u32(0);
     }
 }
