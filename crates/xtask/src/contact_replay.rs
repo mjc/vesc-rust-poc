@@ -59,6 +59,10 @@ pub struct ReplayJsonLatched {
     pub post_self_arm_f_z_max_mps2: Option<f32>,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ReplayJsonTick {
     #[serde(default)]
@@ -67,6 +71,8 @@ pub struct ReplayJsonTick {
     pub seq: u16,
     pub dt_s: f32,
     pub eligible: bool,
+    #[serde(default = "default_true")]
+    pub imu_valid: bool,
     pub observer_valid: bool,
     pub wheelslip_stock: bool,
     pub is_aided: bool,
@@ -355,8 +361,8 @@ fn sample_v1_to_replay_tick(sample: TrailContactSampleV1) -> ReplayJsonTick {
         ts_us: sample.ts_us,
         seq: sample.seq,
         dt_s,
-        eligible: sample.flags.contains(TrailContactSampleFlags::ELIGIBLE)
-            && sample.flags.contains(TrailContactSampleFlags::IMU_VALID),
+        eligible: sample.flags.contains(TrailContactSampleFlags::ELIGIBLE),
+        imu_valid: sample.flags.contains(TrailContactSampleFlags::IMU_VALID),
         observer_valid: sample
             .flags
             .contains(TrailContactSampleFlags::OBSERVER_VALID),
@@ -544,6 +550,7 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
             seq,
             dt_s,
             eligible: (flags & (1 << 0)) != 0,
+            imu_valid: true,
             observer_valid: (flags & (1 << 1)) != 0,
             wheelslip_stock: (flags & (1 << 2)) != 0,
             is_aided: (flags & (1 << 3)) != 0,
@@ -577,15 +584,14 @@ pub fn replay_ticks(
     let mut acc = TrailContactTelemetryAccumulator::new();
     let mut reports = Vec::with_capacity(ticks.len());
     let mut last_ts_us = 0_u64;
-    let mut was_active = false;
+    let mut was_eligible = false;
     let mut final_output = ContactOutput::default();
 
     for (index, tick) in ticks.iter().enumerate() {
-        let active_tick = tick.eligible && tick.quat_wxyz.is_some();
-        if was_active && !active_tick {
+        if was_eligible && !tick.eligible {
             acc.note_reset();
         }
-        was_active = active_tick;
+        was_eligible = tick.eligible;
         last_ts_us = u64::from(tick.ts_us);
         let quat = tick.quat_wxyz.map_or_else(ImuOrientation::identity, |q| {
             ImuOrientation::from_quaternion(ImuQuaternion::from_components(
@@ -634,7 +640,7 @@ pub fn replay_ticks(
 
         let out = observer.step(&ContactInput {
             dt: VescSeconds::from_seconds(tick.dt_s),
-            eligible: tick.eligible && tick.quat_wxyz.is_some(),
+            eligible: tick.eligible && tick.imu_valid && tick.quat_wxyz.is_some(),
             observer_valid: tick.observer_valid,
             wheelslip_stock: tick.wheelslip_stock,
             orientation,
@@ -728,6 +734,7 @@ mod tests {
                 seq: u16::try_from(step & u32::from(u16::MAX)).unwrap_or(0),
                 dt_s: 0.002,
                 eligible: true,
+                imu_valid: true,
                 observer_valid: true,
                 wheelslip_stock: false,
                 is_aided: true,
@@ -779,6 +786,8 @@ mod tests {
             let mut flags = TrailContactSampleFlags::EMPTY;
             if t.eligible {
                 flags.insert(TrailContactSampleFlags::ELIGIBLE);
+            }
+            if t.imu_valid {
                 flags.insert(TrailContactSampleFlags::IMU_VALID);
             }
             if t.observer_valid {
@@ -948,5 +957,34 @@ mod tests {
             decode_replay_input(b"BADMAGIC", ReplayFormat::Bin, Path::new("bad.bin"), None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn imu_valid_dropout_while_eligible_keeps_open_episode_without_note_reset() {
+        let mut fixture = make_synthetic_ride();
+        // Keep `ELIGIBLE` set across a 1-tick `IMU_VALID` / quaternion dropout during an obstacle hit.
+        fixture.ticks.truncate(350);
+        for (offset, t) in fixture.ticks[300..].iter_mut().enumerate() {
+            t.i_q_meas_a = 35.0;
+            t.a_free_raw_m_s2 = 35.0 * 0.045;
+            t.accel_g = [1.5, 0.0, 1.0];
+            t.v_vesc_m_s = (3.0 - 0.14 * (offset as f32)).max(0.05);
+        }
+        fixture.ticks[325].imu_valid = false;
+        fixture.ticks[325].quat_wxyz = None;
+
+        let ccm_stream = encode_ccm_stream(&fixture);
+        let (_, _, decoded_ticks) = decode_replay_input(
+            &ccm_stream,
+            ReplayFormat::Ccm,
+            Path::new("dropout.ccm"),
+            None,
+        )
+        .expect("decode ccm with dropout");
+        assert!(decoded_ticks[325].eligible);
+        assert!(!decoded_ticks[325].imu_valid);
+        let report = replay_ticks(&decoded_ticks, fixture.wheel_radius_m, fixture.rho_body_m)
+            .expect("replay succeeds");
+        assert_eq!(report.obstacle_episodes_total, 1);
     }
 }

@@ -783,6 +783,19 @@ impl TrailConfigV1 {
         )
     }
 
+    /// Return `true` when both configs serialize to identical wire bytes (including `-0.0` vs `+0.0`).
+    #[must_use]
+    pub fn wire_eq(&self, other: &Self) -> bool {
+        self.mode == other.mode
+            && self.flags().bits() == other.flags().bits()
+            && self.calibration_id == other.calibration_id
+            && self
+                .f32_fields()
+                .iter()
+                .zip(other.f32_fields())
+                .all(|(lhs, rhs)| lhs.to_bits() == rhs.to_bits())
+    }
+
     /// Decode and validate a 184-byte v3 Trail Feel companion image.
     ///
     /// # Errors

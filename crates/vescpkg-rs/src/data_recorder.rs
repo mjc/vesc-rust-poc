@@ -189,6 +189,12 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
         self.cursor.clear();
     }
 
+    /// Return the underlying backing storage length in bytes.
+    #[must_use]
+    pub fn storage_byte_len(&self) -> usize {
+        self.storage.len()
+    }
+
     /// Return the number of complete records the storage can retain.
     #[must_use]
     pub fn capacity(&self) -> usize {
@@ -305,6 +311,12 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
         }
         self.decimation_counter = 0;
         true
+    }
+
+    /// Return the underlying backing storage length in bytes.
+    #[must_use]
+    pub fn storage_byte_len(&self) -> usize {
+        self.records.storage_byte_len()
     }
 
     /// Set the every-N sample factor.
@@ -510,6 +522,12 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     #[must_use]
     pub fn has_capability(&self) -> bool {
         self.records.capacity() > 0
+    }
+
+    /// Return the underlying backing storage length in bytes.
+    #[must_use]
+    pub fn storage_byte_len(&self) -> usize {
+        self.records.storage_byte_len()
     }
 
     /// Return the configured recorder state flags.

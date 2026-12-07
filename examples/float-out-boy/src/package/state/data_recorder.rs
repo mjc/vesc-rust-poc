@@ -396,22 +396,25 @@ impl FloatOutBoyPackageState {
                 self.data_recorder_profile == DataRecorderProfile::TrailContactInput;
             let next_is_contact = next_profile == DataRecorderProfile::TrailContactInput;
             if prev_is_contact != next_is_contact {
+                let source_len = if prev_is_contact {
+                    self.trail_contact_recorder.storage_byte_len()
+                } else {
+                    self.data_recorder.storage_byte_len()
+                };
+                let required_len = if next_is_contact {
+                    TRAIL_CONTACT_SAMPLE_BYTES
+                } else {
+                    SAMPLE_SIZE
+                };
+                if source_len < required_len {
+                    return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
+                }
                 if next_is_contact {
                     let storage = self.data_recorder.take_storage();
-                    let fits_contact = storage
-                        .as_ref()
-                        .is_some_and(|buf| buf.len() >= TRAIL_CONTACT_SAMPLE_BYTES);
-                    if !fits_contact {
-                        let _ = self.data_recorder.swap_storage(storage);
-                        return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
-                    }
                     let _ = self.trail_contact_recorder.swap_storage(storage);
                     self.configure_contact_recorder_fixed_500hz();
                 } else {
-                    let storage = self
-                        .trail_contact_recorder
-                        .take_storage()
-                        .filter(|buf| buf.len() >= SAMPLE_SIZE);
+                    let storage = self.trail_contact_recorder.take_storage();
                     let _ = self.data_recorder.swap_storage(storage);
                     self.data_recorder.records_mut().configure_sample_rate(
                         SampleRate::from_hertz(f32::from(self.data_recorder_sample_rate_hz)),
@@ -582,14 +585,9 @@ impl FloatOutBoyPackageState {
             vescpkg_rs::DataRecorderReply::Header => {
                 let count =
                     u32::try_from(self.trail_contact_recorder.records().len()).unwrap_or(u32::MAX);
-                let meta = if count > 0 {
-                    match self.trail_contact_capture_meta {
-                        Some(frozen) => frozen,
-                        None => self.current_contact_recorder_capture_meta(),
-                    }
-                } else {
-                    self.current_contact_recorder_capture_meta()
-                };
+                let meta = self
+                    .trail_contact_capture_meta
+                    .unwrap_or_else(|| self.current_contact_recorder_capture_meta());
                 DataRecorderReplySnapshot::TrailContactHeader(TrailContactHeaderV1 {
                     sample_count: count,
                     schema_version: u8::try_from(CONTACT_TELEMETRY_SCHEMA_VERSION).unwrap_or(1),

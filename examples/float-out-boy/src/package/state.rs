@@ -650,6 +650,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn disable_trail_for_legacy_test(&mut self) {
         self.trail_config.mode = crate::trail::TrailMode::Disabled;
         self.trail_active_config.mode = crate::trail::TrailMode::Disabled;
+        self.trail_active_config_crc32 = None;
     }
 
     fn motor_torque_constant(&self) -> MotorTorqueConstant {

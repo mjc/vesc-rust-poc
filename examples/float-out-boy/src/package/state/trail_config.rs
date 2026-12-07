@@ -149,7 +149,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package::state) fn set_trail_active_config(&mut self, config: TrailConfigV1) {
-        if self.trail_active_config != config {
+        if !self.trail_active_config.wire_eq(&config) {
             self.trail_active_config = config;
             self.trail_active_config_crc32 = None;
         }

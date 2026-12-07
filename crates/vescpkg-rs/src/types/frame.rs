@@ -131,7 +131,12 @@ impl Vec3<WorldFrame, Unitless> {
     pub fn horizontal_projected(self, min_norm: f32) -> Option<Self> {
         let [ex, ey, _] = self.0;
         let h_norm = crate::sqrt(ex * ex + ey * ey);
-        if !h_norm.is_finite() || h_norm < min_norm {
+        if !min_norm.is_finite()
+            || min_norm < 0.0
+            || !h_norm.is_finite()
+            || h_norm <= 0.0
+            || h_norm < min_norm
+        {
             return None;
         }
         Some(Self::new([ex / h_norm, ey / h_norm, 0.0]))
@@ -455,6 +460,21 @@ mod tests {
         assert!(
             Vec3::<WorldFrame, Unitless>::new([0.0, 0.1, 1.0])
                 .horizontal_projected(0.25)
+                .is_none()
+        );
+        assert!(
+            Vec3::<WorldFrame, Unitless>::new([0.0, 0.0, 1.0])
+                .horizontal_projected(0.0)
+                .is_none()
+        );
+        assert!(
+            Vec3::<WorldFrame, Unitless>::new([1.0, 0.0, 0.0])
+                .horizontal_projected(f32::NAN)
+                .is_none()
+        );
+        assert!(
+            Vec3::<WorldFrame, Unitless>::new([1.0, 0.0, 0.0])
+                .horizontal_projected(-0.1)
                 .is_none()
         );
         let projected_accel = proj.dot_accel(WorldAccelMps2::new([10.0, -5.0, 4.0]));

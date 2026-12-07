@@ -1093,3 +1093,97 @@ fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_rese
     .expect("frozen header decodes after config-change stop");
     assert!((frozen_hdr.wheel_radius_m - 0.133).abs() < 1.0e-6);
 }
+
+#[test]
+fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
+    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
+    use float_out_boy_protocol::trail_contact::{ContactFlags, TrailContactHeaderV1};
+    use float_out_boy_protocol::trail_telemetry::{
+        DataRecorderProfile, decode_data_recorder_profile_ack, encode_trail_contact_trigger_payload,
+    };
+    use vescpkg_rs::FirmwareDataRecorderBuffer;
+    use vescpkg_rs::prelude::*;
+
+    let mut state = make_contact_recorder_test_state(8);
+    let cfg_pos = crate::trail::TrailConfigV1 {
+        rolling_resistance_accel_m_s2: 0.0,
+        ..crate::trail::TrailConfigV1::DEFAULT
+    };
+    let mut cfg_neg = cfg_pos;
+    cfg_neg.rolling_resistance_accel_m_s2 = -0.0;
+    state.set_trail_active_config(cfg_pos);
+    let crc_pos = state.cached_trail_active_config_crc32();
+    state.set_trail_active_config(cfg_neg);
+    let crc_neg = state.cached_trail_active_config_crc32();
+    assert_ne!(crc_pos, crc_neg);
+
+    let no_trig = encode_trail_contact_trigger_payload(ContactFlags::EMPTY, 0);
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &no_trig),
+    );
+    let _ = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    state.trail_config.wheel_radius_m = 0.15;
+    {
+        let fw = FirmwareTest::new();
+        fw.set_imu_ready(true);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let _ = tick_float_out_boy_main_thread_with_elapsed(
+            &mut state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(20),
+            VescSeconds::from_seconds(0.002),
+        );
+    }
+    assert!(
+        !state
+            .data_recorder_available_flags()
+            .contains(DataRecorderFlags::RECORDING)
+    );
+    assert_eq!(state.trail_contact_recorder_len(), 0);
+    let (_, zero_hdr_pkt) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
+    );
+    let zero_hdr =
+        TrailContactHeaderV1::decode_response(&zero_hdr_pkt[0]).expect("zero-sample frozen header");
+    assert!((zero_hdr.wheel_radius_m - 0.133).abs() < 1.0e-6);
+
+    let mut small = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    small.initialize_data_recorder(Some(FirmwareDataRecorderBuffer::for_test(32)));
+    let _ = handle(
+        &mut small,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
+    );
+    let _ = handle(
+        &mut small,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    );
+    small.sample_data_recorder(TimestampTicks::from_ticks(10));
+    assert_eq!(small.data_recorder.records().len(), 1);
+    let (_, ack) = handle(
+        &mut small,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+    );
+    assert_eq!(
+        decode_data_recorder_profile_ack(&ack[0]),
+        Ok(DataRecorderProfile::Compact)
+    );
+    assert!(
+        small
+            .data_recorder_available_flags()
+            .contains(DataRecorderFlags::RECORDING)
+    );
+    assert_eq!(small.data_recorder.records().len(), 1);
+}
