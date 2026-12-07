@@ -1766,6 +1766,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
 
 #[test]
 fn atr_filter_time_constant_accepts_0_01_seconds() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut image = state.serialized_config;
     assert!(image.editor().set(
