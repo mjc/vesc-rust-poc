@@ -6,7 +6,9 @@
 
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::physics::{BoardSpeed, RideCurrent};
-use crate::trail::{Acceleration, ObserverOutput, PropulsionGain, TrailConfigV1, VescSeconds};
+use crate::trail::{
+    Acceleration, MotorCurrent, ObserverOutput, PropulsionGain, TrailConfigV1, VescSeconds,
+};
 
 const HANDTEST_CAP_A: f32 = 7.0;
 const FLYWHEEL_CAP_A: f32 = 40.0;
@@ -244,14 +246,14 @@ pub struct AllocatorInput {
 pub struct PrecomputedMotorBounds {
     /// Electrical rotation polarity (`true` when forward `omega_e_rad_s >= 0`, else reverse).
     pub forward_electrical_polarity: bool,
-    /// Enforceable minimum allowed motor-frame current for core feedback (`A <= 0`).
-    pub i_min_motor_a: f32,
-    /// Enforceable maximum allowed motor-frame current for core feedback (`A >= 0`).
-    pub i_max_motor_a: f32,
-    /// Advisory minimum allowed motor-frame current for optional feedforward (`A <= 0`).
-    pub i_min_ff_a: f32,
-    /// Advisory maximum allowed motor-frame current for optional feedforward (`A >= 0`).
-    pub i_max_ff_a: f32,
+    /// Enforceable minimum allowed motor-frame current for core feedback (`<= 0 A`).
+    pub i_min_motor: MotorCurrent,
+    /// Enforceable maximum allowed motor-frame current for core feedback (`>= 0 A`).
+    pub i_max_motor: MotorCurrent,
+    /// Advisory minimum allowed motor-frame current for optional feedforward (`<= 0 A`).
+    pub i_min_ff: MotorCurrent,
+    /// Advisory maximum allowed motor-frame current for optional feedforward (`>= 0 A`).
+    pub i_max_ff: MotorCurrent,
     /// Thermal margin headroom in `[0.0, 1.0]`.
     pub h_temp: f32,
     /// High-voltage regen margin in `[0.0, 1.0]` for optional feedforward.
@@ -268,10 +270,10 @@ impl Default for PrecomputedMotorBounds {
     fn default() -> Self {
         Self {
             forward_electrical_polarity: true,
-            i_min_motor_a: -60.0,
-            i_max_motor_a: 60.0,
-            i_min_ff_a: -60.0,
-            i_max_ff_a: 60.0,
+            i_min_motor: MotorCurrent::from_amps(-60.0),
+            i_max_motor: MotorCurrent::from_amps(60.0),
+            i_min_ff: MotorCurrent::from_amps(-60.0),
+            i_max_ff: MotorCurrent::from_amps(60.0),
             h_temp: 1.0,
             h_regen: 1.0,
             h_duty: 1.0,
@@ -328,26 +330,26 @@ pub fn precompute_motor_bounds(
 /// Signed motor bounds, directional headrooms, and feedback/FF grants emitted by [`TrailCurrentAllocator`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AllocatorOutput {
-    /// Enforceable minimum allowed motor-frame current (`A <= 0`).
-    pub i_min_motor_a: f32,
-    /// Enforceable maximum allowed motor-frame current (`A >= 0`).
-    pub i_max_motor_a: f32,
-    /// Core PID request mapped to motor frame (post-darkride sign, `A`).
-    pub i_fb_req_motor_a: f32,
-    /// Core PID current granted first inside `[i_min_motor_a, i_max_motor_a]` (`A`).
-    pub i_fb_granted_motor_a: f32,
-    /// Core feedback clipping amount (`i_fb_granted_motor_a - i_fb_req_motor_a`, `A`).
-    pub i_fb_clip_motor_a: f32,
-    /// Optional sustained-load feedforward requested (`A`).
-    pub i_load_ff_req_a: f32,
-    /// Optional bump feedforward requested (`A`).
-    pub i_hit_ff_req_a: f32,
-    /// Total optional feedforward granted (`A`).
-    pub i_ff_granted_a: f32,
-    /// Total pre-EMA target current (`i_fb_granted_motor_a + i_ff_granted_a`, `A`, motor frame).
-    pub target_motor_a: f32,
-    /// Final split-filtered command (`clamp(ema_fb + i_ff_granted_a, i_min_motor_a, i_max_motor_a)`).
-    pub emitted_motor_a: f32,
+    /// Enforceable minimum allowed motor-frame current (`<= 0 A`).
+    pub i_min_motor: MotorCurrent,
+    /// Enforceable maximum allowed motor-frame current (`>= 0 A`).
+    pub i_max_motor: MotorCurrent,
+    /// Core PID request mapped to motor frame (post-darkride sign).
+    pub i_fb_req_motor: MotorCurrent,
+    /// Core PID current granted first inside `[i_min_motor, i_max_motor]`.
+    pub i_fb_granted_motor: MotorCurrent,
+    /// Core feedback clipping amount (`i_fb_granted_motor - i_fb_req_motor`).
+    pub i_fb_clip_motor: MotorCurrent,
+    /// Optional sustained-load feedforward requested (motor frame, upright-gated).
+    pub i_load_ff_req: MotorCurrent,
+    /// Optional bump feedforward requested (motor frame, upright-gated).
+    pub i_hit_ff_req: MotorCurrent,
+    /// Total optional feedforward granted (motor frame).
+    pub i_ff_granted: MotorCurrent,
+    /// Total pre-EMA target current (`i_fb_granted_motor + i_ff_granted`, motor frame).
+    pub target_motor: MotorCurrent,
+    /// Final split-filtered command (`clamp(ema_fb + i_ff_granted, i_min_motor, i_max_motor)`).
+    pub emitted_motor: MotorCurrent,
     /// Duty cycle headroom in `[0.0, 1.0]`.
     pub h_duty: f32,
     /// Motor phase current headroom along requested direction in `[0.0, 1.0]`.
@@ -388,8 +390,9 @@ impl TrailCurrentAllocator {
 
     /// Synchronize the filtered feedback state from the active legacy balance loop
     /// while keeping feedforward slew and OCV history reset across handoff ticks.
-    pub fn sync_from_legacy(&mut self, balance_current_a: f32) {
+    pub fn sync_from_legacy(&mut self, balance_current: MotorCurrent) {
         self.prev_ff_motor_a = 0.0;
+        let balance_current_a = balance_current.as_amps();
         self.fb_ema_motor_a = if balance_current_a.is_finite() {
             balance_current_a
         } else {
@@ -449,17 +452,13 @@ impl TrailCurrentAllocator {
         input: &BoundedAllocatorInput<'_>,
     ) -> AllocatorOutput {
         let dt_s = input.dt.as_seconds();
-        let i_min_fb = input.bounds.i_min_motor_a;
-        let i_max_fb = input.bounds.i_max_motor_a;
+        let i_min_fb = input.bounds.i_min_motor.as_amps();
+        let i_max_fb = input.bounds.i_max_motor.as_amps();
         let h_temp = input.bounds.h_temp;
         let h_regen = input.bounds.h_regen;
         let h_duty = input.bounds.h_duty;
 
-        let i_fb_req_motor = input
-            .i_fb_req
-            .into_motor_current(input.darkride)
-            .current()
-            .as_amps();
+        let i_fb_req_motor = input.i_fb_req.into_motor_current(input.darkride).as_amps();
         let i_fb_granted_motor = clamp_finite(i_fb_req_motor, i_min_fb, i_max_fb);
         let i_fb_clip_motor = i_fb_granted_motor - i_fb_req_motor;
 
@@ -520,16 +519,16 @@ impl TrailCurrentAllocator {
         let emitted_motor = clamp_finite(ema_fb + ff_granted, i_min_fb, i_max_fb);
 
         AllocatorOutput {
-            i_min_motor_a: i_min_fb,
-            i_max_motor_a: i_max_fb,
-            i_fb_req_motor_a: i_fb_req_motor,
-            i_fb_granted_motor_a: i_fb_granted_motor,
-            i_fb_clip_motor_a: i_fb_clip_motor,
-            i_load_ff_req_a: i_load_ff_req,
-            i_hit_ff_req_a: i_hit_ff_req,
-            i_ff_granted_a: ff_granted,
-            target_motor_a: target_motor,
-            emitted_motor_a: emitted_motor,
+            i_min_motor: MotorCurrent::from_amps(i_min_fb),
+            i_max_motor: MotorCurrent::from_amps(i_max_fb),
+            i_fb_req_motor: MotorCurrent::from_amps(i_fb_req_motor),
+            i_fb_granted_motor: MotorCurrent::from_amps(i_fb_granted_motor),
+            i_fb_clip_motor: MotorCurrent::from_amps(i_fb_clip_motor),
+            i_load_ff_req: MotorCurrent::from_amps(i_load_ff_req),
+            i_hit_ff_req: MotorCurrent::from_amps(i_hit_ff_req),
+            i_ff_granted: MotorCurrent::from_amps(ff_granted),
+            target_motor: MotorCurrent::from_amps(target_motor),
+            emitted_motor: MotorCurrent::from_amps(emitted_motor),
             h_duty,
             h_motor,
             h_batt,
@@ -547,8 +546,16 @@ impl TrailCurrentAllocator {
         i_load_ff_req: f32,
         i_hit_ff_req: f32,
     ) -> (f32, f32, f32) {
-        let i_min_ff = input.bounds.i_min_ff_a.max(input.bounds.i_min_motor_a);
-        let i_max_ff = input.bounds.i_max_ff_a.min(input.bounds.i_max_motor_a);
+        let i_min_ff = input
+            .bounds
+            .i_min_ff
+            .as_amps()
+            .max(input.bounds.i_min_motor.as_amps());
+        let i_max_ff = input
+            .bounds
+            .i_max_ff
+            .as_amps()
+            .min(input.bounds.i_max_motor.as_amps());
         let ff_raw = i_load_ff_req + i_hit_ff_req;
         let h_motor = if ff_raw >= 0.0 {
             directional_headroom(i_fb_granted_motor, i_max_ff)
@@ -680,8 +687,15 @@ fn ff_direction_blocked(bounds: &PrecomputedMotorBounds, ff_a: f32, elec_dir_sig
 
 /// Apply final post-25 Hz EMA clamp strictly enforcing `[i_min_motor, i_max_motor]`.
 #[must_use]
-pub fn clamp_post_ema_motor_current(current_a: f32, bounds: &AllocatorOutput) -> f32 {
-    clamp_finite(current_a, bounds.i_min_motor_a, bounds.i_max_motor_a)
+pub fn clamp_post_ema_motor_current(
+    emitted: MotorCurrent,
+    alloc: &AllocatorOutput,
+) -> MotorCurrent {
+    MotorCurrent::from_amps(clamp_finite(
+        emitted.as_amps(),
+        alloc.i_min_motor.as_amps(),
+        alloc.i_max_motor.as_amps(),
+    ))
 }
 
 fn clamp_finite(val: f32, lo: f32, hi: f32) -> f32 {
@@ -904,10 +918,10 @@ fn compute_signed_motor_bounds(
 
     PrecomputedMotorBounds {
         forward_electrical_polarity,
-        i_min_motor_a,
-        i_max_motor_a,
-        i_min_ff_a,
-        i_max_ff_a,
+        i_min_motor: MotorCurrent::from_amps(i_min_motor_a),
+        i_max_motor: MotorCurrent::from_amps(i_max_motor_a),
+        i_min_ff: MotorCurrent::from_amps(i_min_ff_a),
+        i_max_ff: MotorCurrent::from_amps(i_max_ff_a),
         h_temp,
         h_regen,
         h_duty,
@@ -1045,10 +1059,10 @@ mod tests {
                 hw,
             },
         );
-        assert_f32_eq!(out.i_fb_granted_motor_a, 8.0);
-        assert_f32_eq!(out.i_fb_clip_motor_a, 0.0);
-        assert_f32_eq!(out.i_ff_granted_a, 2.0);
-        assert_f32_eq!(out.target_motor_a, 10.0);
+        assert_f32_eq!(out.i_fb_granted_motor.as_amps(), 8.0);
+        assert_f32_eq!(out.i_fb_clip_motor.as_amps(), 0.0);
+        assert_f32_eq!(out.i_ff_granted.as_amps(), 2.0);
+        assert_f32_eq!(out.target_motor.as_amps(), 10.0);
     }
 
     #[test]
@@ -1084,10 +1098,10 @@ mod tests {
             },
         );
         assert_f32_eq!(out.h_regen, 0.0);
-        assert_f32_eq!(out.i_ff_granted_a, 0.0);
-        assert_f32_eq!(out.i_min_motor_a, -60.0);
-        assert_f32_eq!(out.i_fb_granted_motor_a, -30.0);
-        assert_f32_eq!(out.i_fb_clip_motor_a, 0.0);
+        assert_f32_eq!(out.i_ff_granted.as_amps(), 0.0);
+        assert_f32_eq!(out.i_min_motor.as_amps(), -60.0);
+        assert_f32_eq!(out.i_fb_granted_motor.as_amps(), -30.0);
+        assert_f32_eq!(out.i_fb_clip_motor.as_amps(), 0.0);
 
         // BMS CELL_OVER_VOLTAGE alert sheds regen FF without cutting core braking authority.
         let bms_out = alloc.step(
@@ -1109,8 +1123,8 @@ mod tests {
             },
         );
         assert_f32_eq!(bms_out.h_regen, 0.0);
-        assert_f32_eq!(bms_out.i_ff_granted_a, 0.0);
-        assert_f32_eq!(bms_out.i_fb_granted_motor_a, -30.0);
+        assert_f32_eq!(bms_out.i_ff_granted.as_amps(), 0.0);
+        assert_f32_eq!(bms_out.i_fb_granted_motor.as_amps(), -30.0);
 
         // Drive-direction FF stays active even while regen HV margin is exhausted.
         let drive_out = alloc.step(
@@ -1127,7 +1141,7 @@ mod tests {
                 hw,
             },
         );
-        assert!(drive_out.i_ff_granted_a > 0.5);
+        assert!(drive_out.i_ff_granted.as_amps() > 0.5);
     }
 
     #[test]
@@ -1158,13 +1172,16 @@ mod tests {
                 },
             );
             assert_f32_eq!(fwd.h_regen, 0.0);
-            assert_f32_eq!(fwd.i_min_motor_a, 0.0);
-            assert_f32_eq!(fwd.i_fb_granted_motor_a, 0.0);
-            assert_f32_eq!(fwd.i_fb_clip_motor_a, 30.0);
-            assert_f32_eq!(clamp_post_ema_motor_current(-25.0, &fwd), 0.0);
+            assert_f32_eq!(fwd.i_min_motor.as_amps(), 0.0);
+            assert_f32_eq!(fwd.i_fb_granted_motor.as_amps(), 0.0);
+            assert_f32_eq!(fwd.i_fb_clip_motor.as_amps(), 30.0);
+            assert_f32_eq!(
+                clamp_post_ema_motor_current(MotorCurrent::from_amps(-25.0), &fwd).as_amps(),
+                0.0
+            );
         }
 
-        // Reverse speed puts braking in the positive motor direction (`i_max_motor_a == 0.0`).
+        // Reverse speed puts braking in the positive motor direction (`i_max_motor == 0.0`).
         let rev = alloc.step(
             &cfg,
             AllocatorInput {
@@ -1182,9 +1199,9 @@ mod tests {
                 },
             },
         );
-        assert_f32_eq!(rev.i_max_motor_a, 0.0);
-        assert_f32_eq!(rev.i_fb_granted_motor_a, 0.0);
-        assert_f32_eq!(rev.i_fb_clip_motor_a, -25.0);
+        assert_f32_eq!(rev.i_max_motor.as_amps(), 0.0);
+        assert_f32_eq!(rev.i_fb_granted_motor.as_amps(), 0.0);
+        assert_f32_eq!(rev.i_fb_clip_motor.as_amps(), -25.0);
 
         // Stock `lo_in_current_min / mod_q` gives zero I_d copper credit on regen.
         let with_id = HardwareHeadroomInput {
@@ -1205,7 +1222,7 @@ mod tests {
                 hw: with_id,
             },
         );
-        assert_f32_eq!(with_id_out.i_min_motor_a, 0.0);
+        assert_f32_eq!(with_id_out.i_min_motor.as_amps(), 0.0);
     }
 
     #[test]
@@ -1228,8 +1245,8 @@ mod tests {
             FloatOutBoyMode::Normal,
         );
         // At 85 °C (accel range 76..88.75 °C), VESC limits drive to ~29.41 A while preserving full -50 A braking.
-        assert!((bounds.i_max_motor_a - 29.411_76).abs() < 0.02);
-        assert_f32_eq!(bounds.i_min_motor_a, -50.0);
+        assert!((bounds.i_max_motor.as_amps() - 29.411_76).abs() < 0.02);
+        assert_f32_eq!(bounds.i_min_motor.as_amps(), -50.0);
 
         // At midpoint 92.5 °C (base peak 100 * 0.5 = 50 A), common thermal envelope still keeps -50 A braking.
         let mid_bounds = precompute_motor_bounds(
@@ -1241,8 +1258,8 @@ mod tests {
             BoardSpeed::from_meters_per_second(4.0),
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(mid_bounds.i_min_motor_a, -50.0);
-        assert_f32_eq!(mid_bounds.i_max_motor_a, 0.0);
+        assert_f32_eq!(mid_bounds.i_min_motor.as_amps(), -50.0);
+        assert_f32_eq!(mid_bounds.i_max_motor.as_amps(), 0.0);
     }
 
     #[test]
@@ -1274,17 +1291,17 @@ mod tests {
                     propulsion_gain: PropulsionGain::try_new(0.1),
                     ff_derate: 0.0,
                     bounds: &PrecomputedMotorBounds {
-                        i_min_motor_a: -20.0,
-                        i_max_motor_a: 20.0,
-                        i_min_ff_a: -20.0,
-                        i_max_ff_a: 20.0,
+                        i_min_motor: MotorCurrent::from_amps(-20.0),
+                        i_max_motor: MotorCurrent::from_amps(20.0),
+                        i_min_ff: MotorCurrent::from_amps(-20.0),
+                        i_max_ff: MotorCurrent::from_amps(20.0),
                         ..PrecomputedMotorBounds::default()
                     },
                 },
             );
         }
-        assert!(last.emitted_motor_a > 11.5);
-        assert!(last.i_ff_granted_a > 3.5);
+        assert!(last.emitted_motor.as_amps() > 11.5);
+        assert!(last.i_ff_granted.as_amps() > 3.5);
 
         // Partial advisory ceiling reduction (+20 -> +10 A) while enforceable cap stays +20 A:
         // per-tick emitted FF must clamp immediately around core EMA (~+8 A -> max +2 A FF -> <= +10 A).
@@ -1305,16 +1322,16 @@ mod tests {
                 propulsion_gain: PropulsionGain::try_new(0.1),
                 ff_derate: 0.0,
                 bounds: &PrecomputedMotorBounds {
-                    i_min_motor_a: -20.0,
-                    i_max_motor_a: 20.0,
-                    i_min_ff_a: -10.0,
-                    i_max_ff_a: 10.0,
+                    i_min_motor: MotorCurrent::from_amps(-20.0),
+                    i_max_motor: MotorCurrent::from_amps(20.0),
+                    i_min_ff: MotorCurrent::from_amps(-10.0),
+                    i_max_ff: MotorCurrent::from_amps(10.0),
                     ..PrecomputedMotorBounds::default()
                 },
             },
         );
-        assert!(collapsed.emitted_motor_a <= 10.0 + 1.0e-5);
-        assert!(collapsed.i_ff_granted_a <= 2.0 + 1.0e-5);
+        assert!(collapsed.emitted_motor.as_amps() <= 10.0 + 1.0e-5);
+        assert!(collapsed.i_ff_granted.as_amps() <= 2.0 + 1.0e-5);
 
         // Core reverses request to -2 A while filtered core EMA is still positive: FF must zero immediately.
         let reversed = alloc.step_with_bounds(
@@ -1336,7 +1353,7 @@ mod tests {
                 bounds: &PrecomputedMotorBounds::default(),
             },
         );
-        assert_f32_eq!(reversed.i_ff_granted_a, 0.0);
+        assert_f32_eq!(reversed.i_ff_granted.as_amps(), 0.0);
     }
 
     #[test]
@@ -1379,8 +1396,8 @@ mod tests {
                 hw: HardwareHeadroomInput::default(),
             },
         );
-        assert_f32_eq!(unload.i_hit_ff_req_a, 0.0);
-        assert_f32_eq!(unload.i_ff_granted_a, 0.0);
+        assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
+        assert_f32_eq!(unload.i_ff_granted.as_amps(), 0.0);
 
         // Darkride keeps feedback sign flipped properly and forces I_ff == 0.
         let dark = alloc.step(
@@ -1397,8 +1414,8 @@ mod tests {
                 hw: HardwareHeadroomInput::default(),
             },
         );
-        assert_f32_eq!(dark.i_fb_granted_motor_a, -12.0);
-        assert_f32_eq!(dark.i_ff_granted_a, 0.0);
+        assert_f32_eq!(dark.i_fb_granted_motor.as_amps(), -12.0);
+        assert_f32_eq!(dark.i_ff_granted.as_amps(), 0.0);
 
         // Standstill symmetric limits preserve full feedback pushback in both directions.
         let zero_speed = alloc.step(
@@ -1419,9 +1436,9 @@ mod tests {
                 },
             },
         );
-        assert_f32_eq!(zero_speed.i_min_motor_a, -60.0);
-        assert_f32_eq!(zero_speed.i_fb_granted_motor_a, -45.0);
-        assert_f32_eq!(zero_speed.i_ff_granted_a, 0.0);
+        assert_f32_eq!(zero_speed.i_min_motor.as_amps(), -60.0);
+        assert_f32_eq!(zero_speed.i_fb_granted_motor.as_amps(), -45.0);
+        assert_f32_eq!(zero_speed.i_ff_granted.as_amps(), 0.0);
     }
 
     #[test]
@@ -1431,7 +1448,7 @@ mod tests {
             ff_hit_gain: 0.3,
             ..TrailConfigV1::DEFAULT
         };
-        // Reverse bump impact (`r_transient < 0`) assists reverse travel (`i_hit_ff_req_a < 0`),
+        // Reverse bump impact (`r_transient < 0`) assists reverse travel (`i_hit_ff_req < 0`),
         // while reverse unload (`r_transient > 0`) stays suppressed at zero.
         let mut rev_alloc = TrailCurrentAllocator::new();
         let mut rev_observer = running_observer(-4.0, 0.0, -3.0);
@@ -1450,8 +1467,8 @@ mod tests {
                 hw: HardwareHeadroomInput::default(),
             },
         );
-        assert!(rev_hit.i_hit_ff_req_a < -5.0);
-        assert!(rev_hit.i_ff_granted_a < 0.0);
+        assert!(rev_hit.i_hit_ff_req.as_amps() < -5.0);
+        assert!(rev_hit.i_ff_granted.as_amps() < 0.0);
 
         let rev_unload = rev_alloc.step(
             &cfg,
@@ -1470,8 +1487,8 @@ mod tests {
                 hw: HardwareHeadroomInput::default(),
             },
         );
-        assert_f32_eq!(rev_unload.i_hit_ff_req_a, 0.0);
-        assert_f32_eq!(rev_unload.i_ff_granted_a, 0.0);
+        assert_f32_eq!(rev_unload.i_hit_ff_req.as_amps(), 0.0);
+        assert_f32_eq!(rev_unload.i_ff_granted.as_amps(), 0.0);
     }
 
     #[test]
@@ -1494,8 +1511,8 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(standstill.i_max_motor_a, 60.0);
-        assert_f32_eq!(standstill.i_min_motor_a, -60.0);
+        assert_f32_eq!(standstill.i_max_motor.as_amps(), 60.0);
+        assert_f32_eq!(standstill.i_min_motor.as_amps(), -60.0);
 
         // Conversely, when battery discharge allowance is zero at electrical standstill, copper loss
         // would draw battery power in either direction, so both drive and brake bounds collapse to 0.
@@ -1513,8 +1530,8 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(zero_discharge_standstill.i_max_motor_a, 0.0);
-        assert_f32_eq!(zero_discharge_standstill.i_min_motor_a, 0.0);
+        assert_f32_eq!(zero_discharge_standstill.i_max_motor.as_amps(), 0.0);
+        assert_f32_eq!(zero_discharge_standstill.i_min_motor.as_amps(), 0.0);
 
         // Micro-creep at 1 ERPM (~0.105 rad/s, copper losses dominate tiny back-EMF) keeps
         // bidirectional balancing authority instead of dropping off a cliff at `b_mag > 1e-5`,
@@ -1534,8 +1551,8 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(micro_creep.i_max_motor_a, 60.0);
-        assert_f32_eq!(micro_creep.i_min_motor_a, -60.0);
+        assert_f32_eq!(micro_creep.i_max_motor.as_amps(), 60.0);
+        assert_f32_eq!(micro_creep.i_min_motor.as_amps(), -60.0);
 
         let mid_creep = precompute_motor_bounds(
             &cfg,
@@ -1552,7 +1569,7 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert!(mid_creep.i_min_motor_a < 0.0 && mid_creep.i_min_motor_a > -60.0);
+        assert!(mid_creep.i_min_motor.as_amps() < 0.0 && mid_creep.i_min_motor.as_amps() > -60.0);
 
         let full_regen_cap = precompute_motor_bounds(
             &cfg,
@@ -1569,7 +1586,7 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(full_regen_cap.i_min_motor_a, 0.0);
+        assert_f32_eq!(full_regen_cap.i_min_motor.as_amps(), 0.0);
     }
 
     #[test]
@@ -1592,8 +1609,8 @@ mod tests {
             BoardSpeed::from_meters_per_second(-0.3),
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(cross_sign.i_max_motor_a, 60.0);
-        assert_f32_eq!(cross_sign.i_min_motor_a, 0.0);
+        assert_f32_eq!(cross_sign.i_max_motor.as_amps(), 60.0);
+        assert_f32_eq!(cross_sign.i_min_motor.as_amps(), 0.0);
 
         // Feedforward power-flow headroom must also follow electrical polarity when `v_board`
         // and `omega_e` temporarily have opposite signs.
@@ -1635,7 +1652,7 @@ mod tests {
                 },
             },
         );
-        assert_f32_eq!(ff_cross.i_ff_granted_a, 0.0);
+        assert_f32_eq!(ff_cross.i_ff_granted.as_amps(), 0.0);
         assert_f32_eq!(ff_cross.h_batt, 0.0);
     }
 
@@ -1741,7 +1758,7 @@ mod tests {
                 },
             },
         );
-        assert!(granted.i_ff_granted_a > 0.0);
+        assert!(granted.i_ff_granted.as_amps() > 0.0);
         let depleted = drive_alloc.step(
             &cfg,
             AllocatorInput {
@@ -1761,7 +1778,7 @@ mod tests {
                 },
             },
         );
-        assert_f32_eq!(depleted.i_ff_granted_a, 0.0);
+        assert_f32_eq!(depleted.i_ff_granted.as_amps(), 0.0);
     }
 
     #[test]
@@ -1793,10 +1810,10 @@ mod tests {
                 ff_derate: 0.0,
                 bounds: &PrecomputedMotorBounds {
                     forward_electrical_polarity: true,
-                    i_min_motor_a: -10.0,
-                    i_max_motor_a: 10.0,
-                    i_min_ff_a: -10.0,
-                    i_max_ff_a: 10.0,
+                    i_min_motor: MotorCurrent::from_amps(-10.0),
+                    i_max_motor: MotorCurrent::from_amps(10.0),
+                    i_min_ff: MotorCurrent::from_amps(-10.0),
+                    i_max_ff: MotorCurrent::from_amps(10.0),
                     h_temp: 1.0,
                     h_regen: 1.0,
                     h_duty: 1.0,
@@ -1805,7 +1822,7 @@ mod tests {
                 },
             },
         );
-        assert!(bounded.i_fb_granted_motor_a + bounded.i_ff_granted_a <= 10.0001);
+        assert!((bounded.i_fb_granted_motor + bounded.i_ff_granted).as_amps() <= 10.0001);
 
         let dec1 = precompute_motor_bounds(
             &TrailConfigV1::DEFAULT,
@@ -1819,7 +1836,7 @@ mod tests {
             BoardSpeed::from_meters_per_second(4.0),
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(dec1.i_max_motor_a, 0.0);
+        assert_f32_eq!(dec1.i_max_motor.as_amps(), 0.0);
 
         let rock_spin = precompute_motor_bounds(
             &TrailConfigV1::DEFAULT,
@@ -1832,7 +1849,7 @@ mod tests {
             BoardSpeed::ZERO,
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(rock_spin.i_min_motor_a, -25.0);
+        assert_f32_eq!(rock_spin.i_min_motor.as_amps(), -25.0);
     }
 
     #[test]
@@ -1853,9 +1870,9 @@ mod tests {
             BoardSpeed::from_meters_per_second(3.0),
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(fwd_capped.i_max_motor_a, 15.0);
-        assert_f32_eq!(fwd_capped.i_min_motor_a, -60.0);
-        assert!(fwd_capped.i_max_ff_a <= 15.0);
+        assert_f32_eq!(fwd_capped.i_max_motor.as_amps(), 15.0);
+        assert_f32_eq!(fwd_capped.i_min_motor.as_amps(), -60.0);
+        assert!(fwd_capped.i_max_ff.as_amps() <= 15.0);
 
         let rev_capped = precompute_motor_bounds(
             &cfg,
@@ -1872,7 +1889,7 @@ mod tests {
             BoardSpeed::from_meters_per_second(-3.0),
             FloatOutBoyMode::Normal,
         );
-        assert_f32_eq!(rev_capped.i_min_motor_a, -15.0);
-        assert_f32_eq!(rev_capped.i_max_motor_a, 60.0);
+        assert_f32_eq!(rev_capped.i_min_motor.as_amps(), -15.0);
+        assert_f32_eq!(rev_capped.i_max_motor.as_amps(), 60.0);
     }
 }

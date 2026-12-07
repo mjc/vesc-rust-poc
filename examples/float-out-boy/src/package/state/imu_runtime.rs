@@ -1612,7 +1612,7 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         crate::trail::BoardSpeed::ZERO,
         state.all_data_payloads.ride_state().mode(),
     );
-    state.trail_i_fb_filtered_a = 0.0;
+    state.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
     state.trail_shadow.reset();
     state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
     reset_trail_experiments(state);
@@ -1899,7 +1899,7 @@ fn step_trail_phase2_modules(
             r_slow: observer.r_slow,
             balance_pitch: phase.balance_pitch,
             setpoint_brake_free,
-            i_fb_filtered: crate::trail::RideCurrent::from_amps(state.trail_i_fb_filtered_a),
+            i_fb_filtered: state.trail_i_fb_filtered,
             kp_eff_a_per_deg,
         },
     );

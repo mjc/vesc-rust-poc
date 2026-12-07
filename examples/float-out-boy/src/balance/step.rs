@@ -6,7 +6,7 @@ use crate::trail::{
     GainScheduleOutput, PrecomputedMotorBounds, PropulsionGain, RideCurrent, TrailConfigV1,
     TrailCurrentAllocator, clamp_post_ema_motor_current,
 };
-use vescpkg_rs::prelude::{Current, MotorCurrent, VescSeconds};
+use vescpkg_rs::prelude::{MotorCurrent, VescSeconds};
 
 impl LoopState {
     #[inline]
@@ -31,10 +31,15 @@ impl LoopState {
 
         // C map: `third_party/float-out-boy/src/main.c:941-942` clamps the requested
         // balance current to the selected magnitude while preserving sign and NaN.
-        let target_current = input.current_limit().clamp(
-            input.motor_torque_constant.motor_current_from_torque(
-                pid_torques.angle_proportional.plus(pid_torques.integral),
-            ) + pitch_based.current,
+        let target_current = RideCurrent::new(
+            input
+                .current_limit()
+                .clamp(
+                    input.motor_torque_constant.motor_current_from_torque(
+                        pid_torques.angle_proportional.plus(pid_torques.integral),
+                    ) + pitch_based.current,
+                )
+                .current(),
         );
         let state = LoopState {
             booster_torque,
@@ -70,7 +75,7 @@ impl LoopState {
         step_input: &TrailBalanceStepInput<'_>,
         allocator: &mut TrailCurrentAllocator,
         out_alloc: &mut AllocatorOutput,
-    ) -> (MotorCurrent, f32) {
+    ) -> (MotorCurrent, RideCurrent) {
         let elapsed = step_input.elapsed;
         let eval = self.evaluate_pid_trail(
             config,
@@ -99,7 +104,7 @@ impl LoopState {
                 mode: input.mode,
                 darkride: step_input.darkride,
                 ff_permitted,
-                i_fb_req: RideCurrent::new(fb_req_ride.current()),
+                i_fb_req: fb_req_ride,
                 observer_valid: step_input.observer_valid,
                 v_board: step_input.v_board,
                 r_slow: step_input.r_slow,
@@ -111,11 +116,8 @@ impl LoopState {
                 bounds: step_input.bounds,
             },
         );
-        let i_fb_clip_pid = step_input
-            .darkride
-            .apply_sign(MotorCurrent::new(Current::from_amps(
-                out_alloc.i_fb_clip_motor_a,
-            )));
+        let i_fb_clip_pid =
+            RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_clip_motor);
         *self = Self {
             booster_torque: MotorTorque::ZERO,
             softstart_pid_limit,
@@ -137,19 +139,13 @@ impl LoopState {
             allocator.reset();
             MotorCurrent::ZERO
         } else {
-            let clamped = MotorCurrent::new(Current::from_amps(clamp_post_ema_motor_current(
-                out_alloc.emitted_motor_a,
-                out_alloc,
-            )));
+            let clamped = clamp_post_ema_motor_current(out_alloc.emitted_motor, out_alloc);
             self.balance_current = clamped;
             clamped
         };
-        let i_fb_granted_ride_a = RideCurrent::from_motor_current(
-            step_input.darkride,
-            MotorCurrent::new(Current::from_amps(out_alloc.i_fb_granted_motor_a)),
-        )
-        .as_amps();
-        (commanded_current, i_fb_granted_ride_a)
+        let i_fb_granted_ride =
+            RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_granted_motor);
+        (commanded_current, i_fb_granted_ride)
     }
 }
 
@@ -166,7 +162,7 @@ fn compute_trail_fb_request(
     input: &LoopInput,
     eval: super::pid::TrailPidEval,
     elapsed: VescSeconds,
-) -> (MotorCurrent, MotorCurrent, bool) {
+) -> (RideCurrent, MotorCurrent, bool) {
     // Suppress legacy booster in `TrailFeel` so `theta_brake` / feedforward never double-actuate.
     let pitch_based = super::current::PitchBasedCurrent::from_rate_and_booster(
         eval.torques.rate_damping,
@@ -176,10 +172,12 @@ fn compute_trail_fb_request(
         input.motor_current_limits.positive(),
         elapsed,
     );
-    let fb_req_ride = input
-        .motor_torque_constant
-        .motor_current_from_torque(eval.torques.angle_proportional.plus(eval.torques.integral))
-        + pitch_based.current;
+    let fb_req_ride = RideCurrent::new(
+        (input.motor_torque_constant.motor_current_from_torque(
+            eval.torques.angle_proportional.plus(eval.torques.integral),
+        ) + pitch_based.current)
+            .current(),
+    );
     let softstart_ramping = input.mode == FloatOutBoyMode::Normal
         && eval.next_state.softstart_pid_limit.current()
             < input.motor_current_limits.positive().current();
@@ -220,7 +218,7 @@ mod trail_anti_windup_tests {
     use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{
-        Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain,
+        Angle, AngleCurrentGain, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
         MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
     };
 
@@ -316,7 +314,7 @@ mod trail_anti_windup_tests {
             &mut alloc,
             &mut out_alloc,
         );
-        assert_f32_eq!(out_alloc.i_fb_clip_motor_a, 0.0);
+        assert_f32_eq!(out_alloc.i_fb_clip_motor.as_amps(), 0.0);
         assert!(st.pid.integral_torque.as_newton_meters() > 0.0);
 
         let mut stale = seeded_state(20.0, 3.0);
@@ -471,7 +469,7 @@ mod trail_anti_windup_tests {
             &mut alloc,
             &mut out_alloc,
         );
-        assert_f32_eq!(out_alloc.i_ff_granted_a, 0.0);
+        assert_f32_eq!(out_alloc.i_ff_granted.as_amps(), 0.0);
         let _ = st.advance_balance_loop_in_place_with_trail(
             &cfg,
             &input,
@@ -479,7 +477,7 @@ mod trail_anti_windup_tests {
             &mut alloc,
             &mut out_alloc,
         );
-        assert!(out_alloc.i_ff_granted_a > 0.0);
+        assert!(out_alloc.i_ff_granted.as_amps() > 0.0);
     }
 
     #[test]
@@ -509,7 +507,7 @@ mod trail_anti_windup_tests {
             &cfg,
             REFLOAT_COMPAT_TORQUE_CONSTANT,
             inc_eval,
-            MotorCurrent::new(Current::from_amps(-5.0)),
+            RideCurrent::from_amps(-5.0),
             (10.0, false),
             VescSeconds::from_seconds(0.01),
         );

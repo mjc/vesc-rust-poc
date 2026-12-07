@@ -411,7 +411,7 @@ pub struct FloatOutBoyPackageState {
     trail_early_hv_ticks: EarlyHvDebounceTimer,
     trail_regen_cut: Option<RegenCutThresholds>,
     trail_regen_cut_elapsed_s: Option<f32>,
-    trail_i_fb_filtered_a: f32,
+    trail_i_fb_filtered: crate::trail::RideCurrent,
     trail_shadow: crate::trail::ShadowEvalState,
     trail_shadow_output: crate::trail::ShadowEvalOutput,
     trail_imu_fast_latch: crate::trail::TrailImuFastLatch,
@@ -532,7 +532,7 @@ impl FloatOutBoyPackageState {
             trail_early_hv_ticks: EarlyHvDebounceTimer::default(),
             trail_regen_cut: Option::default(),
             trail_regen_cut_elapsed_s: Option::default(),
-            trail_i_fb_filtered_a: 0.0,
+            trail_i_fb_filtered: crate::trail::RideCurrent::ZERO,
             trail_shadow: crate::trail::ShadowEvalState::new(),
             trail_shadow_output: crate::trail::ShadowEvalOutput::default(),
             trail_imu_fast_latch: crate::trail::TrailImuFastLatch::new(),
@@ -934,8 +934,8 @@ impl FloatOutBoyPackageState {
             && self.trail_unloaded_guard_output.drive_cap_limit.is_some())
         .then(|| {
             vescpkg_rs::MotorCurrentBounds::try_new(
-                MotorCurrent::new(Current::from_amps(self.trail_bounds.i_min_motor_a)),
-                MotorCurrent::new(Current::from_amps(self.trail_bounds.i_max_motor_a)),
+                self.trail_bounds.i_min_motor,
+                self.trail_bounds.i_max_motor,
             )
         })
         .flatten();
@@ -1076,9 +1076,9 @@ impl FloatOutBoyPackageState {
                     elapsed,
                 );
                 self.trail_allocator
-                    .sync_from_legacy(legacy_current.current().as_amps());
+                    .sync_from_legacy(self.balance_loop.balance_current);
                 self.trail_allocator_output = crate::trail::AllocatorOutput::default();
-                self.trail_i_fb_filtered_a = 0.0;
+                self.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
                 legacy_current
             };
             self.request_motor_current(requested_current);
@@ -1138,7 +1138,7 @@ impl FloatOutBoyPackageState {
             MotorCurrent::ZERO
         } else {
             self.balance_loop
-                .smooth_current(darkride.apply_sign(output.target_current), elapsed)
+                .smooth_current(output.target_current.into_motor_current(darkride), elapsed)
         }
     }
 
@@ -1224,7 +1224,7 @@ impl FloatOutBoyPackageState {
             ff_derate: self.trail_turn_output.ff_derate,
             bounds: &self.trail_bounds,
         };
-        let (commanded_current, i_fb_granted_ride_a) =
+        let (commanded_current, i_fb_granted_ride) =
             self.balance_loop.advance_balance_loop_in_place_with_trail(
                 loop_cfg,
                 &loop_input,
@@ -1234,10 +1234,9 @@ impl FloatOutBoyPackageState {
             );
         let alpha_25hz = crate::balance::ema_alpha(25.0, elapsed);
         if self.traction_control {
-            self.trail_i_fb_filtered_a = 0.0;
+            self.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
         } else {
-            self.trail_i_fb_filtered_a +=
-                alpha_25hz * (i_fb_granted_ride_a - self.trail_i_fb_filtered_a);
+            self.trail_i_fb_filtered = self.trail_i_fb_filtered.lerp(i_fb_granted_ride, alpha_25hz);
         }
         commanded_current
     }

@@ -1,10 +1,9 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
-use crate::trail::GainScheduleOutput;
+use crate::trail::{GainScheduleOutput, RideCurrent};
 use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, ElectricalSpeed, MotorCurrent, MotorCurrentLimit, PidScale, SampleRate,
-    VescSeconds,
+    Angle, AngularVelocity, ElectricalSpeed, MotorCurrentLimit, PidScale, SampleRate, VescSeconds,
 };
 
 const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
@@ -262,7 +261,7 @@ impl LoopState {
         config: &LoopConfig,
         motor_torque_constant: vescpkg_rs::prelude::MotorTorqueConstant,
         eval: TrailPidEval,
-        i_fb_clip_pid: MotorCurrent,
+        i_fb_clip_pid: RideCurrent,
         (anti_windup_gain, traction_control): (f32, bool),
         elapsed: VescSeconds,
     ) -> Self {
@@ -272,12 +271,12 @@ impl LoopState {
         }
         let inc_nm = eval.raw_increment.as_newton_meters();
         let prev_nm = eval.prev_integral.as_newton_meters();
-        let clip_a = i_fb_clip_pid.current().as_amps();
+        let clip_a = i_fb_clip_pid.as_amps();
         let freeze_inc = traction_control || (clip_a * inc_nm < 0.0);
         let eff_inc_nm = if freeze_inc { 0.0 } else { inc_nm };
 
         let clip_torque_nm = motor_torque_constant
-            .torque_from_motor_current(i_fb_clip_pid)
+            .torque_from_current(i_fb_clip_pid.current())
             .as_newton_meters();
         let aw_delta_nm = clip_torque_nm * anti_windup_gain.max(0.0) * elapsed.as_seconds();
         let aw_nm = if aw_delta_nm * prev_nm < 0.0 {

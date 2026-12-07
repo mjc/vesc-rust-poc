@@ -108,9 +108,12 @@ struct SmoothedLoopOutput {
 
 fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> SmoothedLoopOutput {
     let mut output = state.advance_balance_loop_elapsed(config, input, base_elapsed());
-    let requested_current = output
-        .state
-        .smooth_current(output.target_current, base_elapsed());
+    let requested_current = output.state.smooth_current(
+        output
+            .target_current
+            .into_motor_current(crate::protocol::FloatOutBoyDarkRideState::Upright),
+        base_elapsed(),
+    );
     SmoothedLoopOutput {
         state: output.state,
         requested_current,
@@ -835,10 +838,7 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
         },
         base_elapsed(),
     );
-    assert_current(
-        clamped.target_current,
-        motor_current(Current::from_amps(12.0)),
-    );
+    assert_f32_eq!(clamped.target_current.as_amps(), 12.0);
     assert_current(
         clamped.state.balance_current,
         motor_current(Current::from_amps(10.0)),
@@ -855,7 +855,7 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
         },
         base_elapsed(),
     );
-    assert!(nan_output.target_current.current().as_amps().is_nan());
+    assert!(nan_output.target_current.as_amps().is_nan());
 }
 
 #[test]
@@ -891,5 +891,5 @@ fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_em
     );
     // Error is -1 deg while erpm > 500 -> brake scale updates first and scales p immediately.
     let expected_scale = 1.0 + alpha(1.0);
-    assert!((above_500.target_current.current().as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
+    assert!((above_500.target_current.as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
 }

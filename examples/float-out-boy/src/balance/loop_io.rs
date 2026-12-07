@@ -1,5 +1,6 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
+use crate::trail::RideCurrent;
 use vescpkg_rs::DirectionalCurrentLimits;
 use vescpkg_rs::prelude::{
     Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
@@ -103,5 +104,5 @@ impl LoopState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopOutput {
     pub(crate) state: LoopState,
-    pub(crate) target_current: MotorCurrent,
+    pub(crate) target_current: RideCurrent,
 }

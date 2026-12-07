@@ -451,6 +451,12 @@ impl RideCurrent {
         self.0.is_finite()
     }
 
+    /// Linearly interpolate toward `target` by `alpha`.
+    #[must_use]
+    pub fn lerp(self, target: Self, alpha: f32) -> Self {
+        Self(self.0.lerp(target.0, alpha))
+    }
+
     /// Map this ride-frame current into motor coordinates using `darkride`.
     #[must_use]
     pub(crate) fn into_motor_current(self, darkride: FloatOutBoyDarkRideState) -> MotorCurrent {
