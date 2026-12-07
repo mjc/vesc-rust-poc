@@ -96,18 +96,33 @@ The payload is decoded only when a complete block is present:
 | `16` | Torque-tilt block |
 | `17` | Brake-gain byte |
 | `18` | No additional block |
-| `19+` | Orientation and revised ATR-speed block |
+| `19..=25` | Orientation and revised ATR-speed block |
+| `26..=93` | Seven 1-centisecond setpoint smoothing time-constant bytes (`19..26`) |
+| `94+` | Full-resolution 34-field big-endian 16-bit override block (`26..94`) |
 
 The primary and torque blocks pack two four-bit settings into most bytes.
 The precise scaling lives in
 [`tuning.rs`](../examples/float-out-boy/src/package/state/tuning.rs); clients
 should preserve unused nibbles rather than inventing values.
 
+When at least 94 payload bytes are present, bytes `26..94` supply 34 big-endian
+16-bit values encoded with the `settings.xml` scaling factors (`i16` scaled
+fields except `u16` for `turntilt_start_erpm`, `turntilt_erpm_boost`,
+`turntilt_erpm_boost_end`, and `turntilt_yaw_aggregate`) and clamped to their
+configured `settings.xml` bounds. This block overrides the coarse nibble fields
+(including expanding `torque_tilt.filter` and `atr.filter` speed limits up to
+`100` deg/s and `kp` up to `60.0`), adds `turntilt_erpm_boost`,
+`turntilt_erpm_boost_end`, and `turntilt_yaw_aggregate`, and leaves the booster
+fields (`2..4`) and smoothing time constants (`19..26`) intact. Payloads shorter
+than 94 bytes fall back to the legacy blocks without applying a partial
+override.
+
 Minimal example: `[101, 2]` performs a runtime reconfigure without changing a
 tune field.
 
-Boundary example: a 19-byte payload after `[101, 2]` enables every progressive
-block; byte 17 is the brake-gain byte and bytes 18-19 are the extended block.
+Boundary example: a 26-byte payload after `[101, 2]` enables every legacy and
+smoothing block; a 94-byte payload enables the full-resolution override block,
+while a 93-byte payload ignores bytes `26..93`.
 
 ### Command 6: startup and other tune settings
 

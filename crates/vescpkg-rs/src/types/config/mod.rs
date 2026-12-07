@@ -15,7 +15,7 @@ pub use custom_config::{
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
     CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
     CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
-    CustomConfigWireByteField, CustomConfigWritableField,
+    CustomConfigWireByteField, CustomConfigWireU16Field, CustomConfigWritableField,
 };
 pub use wire_byte::WireByte;
 

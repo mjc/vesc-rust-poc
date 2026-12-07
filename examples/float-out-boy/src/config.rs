@@ -21,10 +21,9 @@ use vescpkg_rs::prelude::{
 };
 use vescpkg_rs::{BmsTemperature, BmsThresholds};
 use vescpkg_rs::{
-    CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
-    CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigImage, CustomConfigScaledField, CustomConfigWireByteField, SmoothSetpointConfig,
-    WireByte,
+    CustomConfigDurationField, CustomConfigEditor, CustomConfigElectricalSpeedField,
+    CustomConfigEnumField, CustomConfigFlagField, CustomConfigImage, CustomConfigScaledField,
+    CustomConfigWireByteField, CustomConfigWireU16Field, SmoothSetpointConfig, WireByte,
 };
 
 mod flywheel;
@@ -636,6 +635,7 @@ vescpkg_rs::generated_custom_config_view! {
         TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => turn_tilt_angle_limit -> Angle, offset: 145, scale: 100.0;
         TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<Angle> => turn_tilt_start_angle -> Angle, offset: 147, scale: 100.0;
         TURN_TILT_START_ERPM_FIELD: CustomConfigElectricalSpeedField => turn_tilt_start_erpm -> ElectricalSpeed, offset: 149;
+        TURN_TILT_ERPM_BOOST_FIELD: CustomConfigWireU16Field => turn_tilt_erpm_boost -> u16, offset: 151;
         TURN_TILT_START_ERPM_BOOST_END_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_end -> Rpm, offset: 153, map: ElectricalSpeed::rpm;
         TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> Angle, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
         ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<AtrStrength> => atr_strength_up -> AtrStrength, offset: 156, scale: 1000.0;
@@ -653,12 +653,6 @@ vescpkg_rs::generated_custom_config_view! {
 }
 
 impl FloatOutBoyBalanceConfig<'_> {
-    pub(crate) fn turn_tilt_erpm_boost(self) -> u16 {
-        CustomConfigCursor::new(self.0.as_bytes(), 151)
-            .be_u16()
-            .unwrap_or(0)
-    }
-
     pub(crate) fn torque_tilt_filter(
         self,
         winddown_time_constant: VescSeconds,
