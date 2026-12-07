@@ -3,8 +3,8 @@
 use crate::protocol::{
     FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoySetpointAdjustment,
 };
-use vesc_protocol::trail::{PropulsionGain, TRAIL_EEPROM_START_WORD, TrailConfigV1};
-use vescpkg_rs::{EepromWordOffset, FirmwareEffects, PersistedValue};
+use float_out_boy_protocol::trail::{TRAIL_EEPROM_START_WORD, TrailConfigV1, TrailMode};
+use vescpkg_rs::{EepromWordOffset, FirmwareEffects, PersistedValue, PropulsionGain};
 
 /// Result of checking whether Trail Feel observer/compensation may engage for the current ride state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,17 +137,110 @@ pub fn derive_ka_prior_from_firmware(
     )
 }
 
+/// Derive the longitudinal propulsion gain prior `k_a` in `(m/s^2) / A` from scalar chassis/motor geometry.
+#[must_use]
+pub fn derive_ka_prior(
+    wheel_diameter_m: f32,
+    motor_poles: u16,
+    gear_ratio: f32,
+    flux_linkage_wb: f32,
+    total_mass_kg: f32,
+) -> Option<PropulsionGain> {
+    if motor_poles < 2
+        || !wheel_diameter_m.is_finite()
+        || wheel_diameter_m <= 0.01
+        || !gear_ratio.is_finite()
+        || gear_ratio <= 0.0
+        || !flux_linkage_wb.is_finite()
+        || flux_linkage_wb <= 0.001
+        || !total_mass_kg.is_finite()
+        || total_mass_kg < 20.0
+    {
+        return None;
+    }
+    let wheel_radius_m = 0.5 * wheel_diameter_m;
+    let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
+    let k_a = k_t / (wheel_radius_m * total_mass_kg);
+    PropulsionGain::try_new(k_a)
+}
+
+/// Scalar subset of legacy Float Out Boy balance config mapped by [`migrate_from_legacy`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LegacyTrailMigrationInput {
+    /// Legacy ATR uphill strength (`PidScale`).
+    pub atr_strength_up: f32,
+    /// Legacy ATR downhill strength (`PidScale`).
+    pub atr_strength_down: f32,
+    /// Legacy ATR maximum tilt angle in degrees.
+    pub atr_angle_limit_deg: f32,
+    /// Legacy Torque Tilt maximum tilt angle in degrees.
+    pub torque_tilt_angle_limit_deg: f32,
+    /// Legacy Brake Tilt strength (`PidScale`).
+    pub brake_tilt_strength: f32,
+    /// Legacy Turn Tilt strength (`PidScale`).
+    pub turn_tilt_strength: f32,
+}
+
+/// Conservatively map legacy ATR/TorqueTilt/BrakeTilt/TurnTilt settings onto a fail-closed
+/// `TrailConfigV1` (`TrailMode::Disabled`, `shadow_eval = false`).
+///
+/// All derived parameters are clamped strictly inside [`TrailConfigV1::validate`] bounds.
+#[must_use]
+pub fn migrate_from_legacy(legacy: LegacyTrailMigrationInput) -> TrailConfigV1 {
+    let safe = |value: f32| if value.is_finite() { value } else { 0.0 };
+    let atr_up = safe(legacy.atr_strength_up).max(0.0);
+    let atr_down = safe(legacy.atr_strength_down).max(0.0);
+    let avg_atr = atr_up.midpoint(atr_down);
+    let load_gain_deg_per_m_s2 = if avg_atr > 0.0 {
+        (avg_atr * 0.85).clamp(0.2, 6.0)
+    } else {
+        TrailConfigV1::DEFAULT.load_gain_deg_per_m_s2
+    };
+
+    let atr_limit = safe(legacy.atr_angle_limit_deg).max(0.0);
+    let tq_limit = safe(legacy.torque_tilt_angle_limit_deg).max(0.0);
+    let max_legacy_limit = atr_limit.max(tq_limit);
+    let theta_load_max_deg = if max_legacy_limit > 0.0 {
+        max_legacy_limit.clamp(1.0, 12.0)
+    } else {
+        TrailConfigV1::DEFAULT.theta_load_max_deg
+    };
+
+    let brake_strength = safe(legacy.brake_tilt_strength).max(0.0);
+    let theta_brake_max_deg = if brake_strength > 0.0 {
+        (brake_strength * 0.6).clamp(0.0, 5.0)
+    } else {
+        TrailConfigV1::DEFAULT.theta_brake_max_deg
+    };
+
+    let turn_strength = safe(legacy.turn_tilt_strength).max(0.0);
+    let turn_k_deg_per_g = if turn_strength > 0.0 {
+        (turn_strength * 0.8).clamp(0.5, 10.0)
+    } else {
+        TrailConfigV1::DEFAULT.turn_k_deg_per_g
+    };
+
+    TrailConfigV1 {
+        mode: TrailMode::Disabled,
+        shadow_eval: false,
+        gains_enable: false,
+        load_gain_deg_per_m_s2,
+        theta_load_max_deg,
+        theta_brake_max_deg,
+        turn_k_deg_per_g,
+        ..TrailConfigV1::DEFAULT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::FloatOutBoyConfigImage;
-    use crate::trail::TrailMode;
-    use vesc_protocol::trail::LegacyTrailMigrationInput;
     use vescpkg_rs::{CustomEepromAddress, EepromWord, PersistedLoadOutcome};
 
     fn migrate_trail_config_from_legacy_image(image: &FloatOutBoyConfigImage) -> TrailConfigV1 {
         let balance = image.balance();
-        TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
+        migrate_from_legacy(LegacyTrailMigrationInput {
             atr_strength_up: balance.atr_strength_up().value(),
             atr_strength_down: balance.atr_strength_down().value(),
             atr_angle_limit_deg: balance.atr_angle_limit().as_degrees(),
@@ -302,5 +395,51 @@ mod tests {
         let k_a_geared = derive_ka_prior_from_params(wheel, poles, geared, flux, 100.0)
             .expect("valid geared prior");
         assert!((k_a_geared.as_m_s2_per_a() - 2.5 * k_a.as_m_s2_per_a()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn migrate_from_legacy_maps_bounds_and_keeps_fail_closed_mode() {
+        let migrated = migrate_from_legacy(LegacyTrailMigrationInput {
+            atr_strength_up: 1.4,
+            atr_strength_down: 1.0,
+            atr_angle_limit_deg: 6.5,
+            torque_tilt_angle_limit_deg: 4.0,
+            brake_tilt_strength: 2.0,
+            turn_tilt_strength: 5.0,
+        });
+        assert_eq!(migrated.mode, TrailMode::Disabled);
+        assert!(!migrated.shadow_eval);
+        assert!(!migrated.gains_enable);
+        assert!(migrated.validate().is_ok());
+        assert!((migrated.load_gain_deg_per_m_s2 - 1.02).abs() < 1e-4);
+        assert!((migrated.theta_load_max_deg - 6.5).abs() < 1e-4);
+        assert!((migrated.theta_brake_max_deg - 1.2).abs() < 1e-4);
+        assert!((migrated.turn_k_deg_per_g - 4.0).abs() < 1e-4);
+
+        let extreme = migrate_from_legacy(LegacyTrailMigrationInput {
+            atr_strength_up: 100.0,
+            atr_strength_down: f32::NAN,
+            atr_angle_limit_deg: 45.0,
+            torque_tilt_angle_limit_deg: 0.0,
+            brake_tilt_strength: 50.0,
+            turn_tilt_strength: f32::INFINITY,
+        });
+        assert_eq!(extreme.mode, TrailMode::Disabled);
+        assert!(extreme.validate().is_ok());
+        assert!((extreme.theta_load_max_deg - 12.0).abs() < 1e-4);
+        assert!((extreme.theta_brake_max_deg - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn derive_ka_prior_matches_hub_motor_physics_and_rejects_invalid_inputs() {
+        let prior = derive_ka_prior(0.2921, 30, 1.0, 0.027, 100.0).expect("valid prior");
+        assert!((prior.as_m_s2_per_a() - 0.041_595).abs() < 1e-5);
+        let geared = derive_ka_prior(0.2921, 30, 2.0, 0.027, 100.0).expect("valid geared");
+        assert!((geared.as_m_s2_per_a() - 2.0 * prior.as_m_s2_per_a()).abs() < 1e-5);
+        assert!(derive_ka_prior(0.2921, 0, 1.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.0005, 100.0).is_none());
+        assert!(derive_ka_prior(0.0, 30, 1.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 0.0, 0.027, 100.0).is_none());
+        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.027, f32::NAN).is_none());
     }
 }

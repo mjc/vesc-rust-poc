@@ -2,7 +2,7 @@
 //! [`custom_data_comm`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/custom_data_comm/code.c)
 //! wire state.
 
-use vesc_protocol::buffer::{append_float32_auto, append_i32, read_float32_auto};
+use vesc_protocol::buffer::{BeReader, BeWriter};
 
 /// State exchanged by the official custom application-data example.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,21 +25,22 @@ impl CustomDataCommState {
     ///
     /// The state is unchanged when the payload is shorter than one encoded float.
     pub fn receive(&mut self, payload: &[u8]) -> bool {
-        let mut index = 0;
-        read_float32_auto(payload, &mut index)
+        let mut reader = BeReader::new(payload);
+        reader
+            .read_float32_auto()
             .map(|value| {
                 self.last_value = value;
                 self.message_count = self.message_count.wrapping_add(1);
             })
-            .is_some()
+            .is_ok()
     }
 
     /// Encode the counter and last received value into a caller-owned buffer.
     pub fn encode_response(&self, output: &mut [u8]) -> Option<usize> {
-        let mut index = 0;
-        append_i32(output, &mut index, self.message_count)?;
-        append_float32_auto(output, &mut index, self.last_value)?;
-        Some(index)
+        let mut writer = BeWriter::new(output);
+        writer.write_i32(self.message_count).ok()?;
+        writer.write_float32_auto(self.last_value).ok()?;
+        Some(writer.written())
     }
 
     /// Return the number of accepted messages.
@@ -64,14 +65,15 @@ impl Default for CustomDataCommState {
 #[cfg(test)]
 mod tests {
     use super::CustomDataCommState;
-    use vesc_protocol::buffer::{append_float32_auto, read_float32_auto, read_i32};
+    use vesc_protocol::buffer::{BeReader, BeWriter};
 
     #[test]
     fn custom_data_state_decodes_and_encodes_the_official_shape() {
         let mut state = CustomDataCommState::new();
         let mut incoming = [0; 4];
-        let mut incoming_index = 0;
-        append_float32_auto(&mut incoming, &mut incoming_index, 1.25).expect("four bytes");
+        BeWriter::new(&mut incoming)
+            .write_float32_auto(1.25)
+            .expect("four bytes");
 
         assert!(state.receive(&incoming));
         assert_eq!(state.message_count(), 1);
@@ -79,13 +81,10 @@ mod tests {
 
         let mut response = [0; 8];
         assert_eq!(state.encode_response(&mut response), Some(8));
-        let mut response_index = 0;
-        assert_eq!(read_i32(&response, &mut response_index), Some(1));
-        assert_eq!(
-            read_float32_auto(&response, &mut response_index),
-            Some(1.25)
-        );
-        assert_eq!(response_index, 8);
+        let mut reader = BeReader::new(&response);
+        assert_eq!(reader.read_i32(), Ok(1));
+        assert_eq!(reader.read_float32_auto(), Ok(1.25));
+        assert!(reader.is_empty());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Fixed-shape VESC app-data request parsing.
+//! Fixed-shape VESC app-data request and header parsing.
 
 /// Error returned when a fixed app-data request does not match its wire shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,24 +34,22 @@ impl core::fmt::Display for FixedAppDataRequestError {
 #[cfg(any(test, feature = "fmt"))]
 impl core::error::Error for FixedAppDataRequestError {}
 
-/// Parse a fixed-size payload after exact package and command bytes.
+/// Validate a `[package_id, command_id]` app-data header and borrow the remaining payload.
 ///
 /// # Errors
 ///
-/// Returns the first wire-shape, package-ID, or command-ID mismatch.
-pub fn parse_fixed_app_data_request<const N: usize>(
+/// Returns [`FixedAppDataRequestError::Length`] when fewer than two bytes are present, or
+/// [`FixedAppDataRequestError::PackageId`] / [`FixedAppDataRequestError::Command`] on mismatch.
+pub fn parse_app_data_header(
     bytes: &[u8],
     package_id: u8,
     command_id: u8,
-) -> Result<&[u8; N], FixedAppDataRequestError> {
+) -> Result<&[u8], FixedAppDataRequestError> {
     let [actual_package_id, actual_command_id, payload @ ..] = bytes else {
         return Err(FixedAppDataRequestError::Length {
             actual: bytes.len(),
         });
     };
-    let payload = <&[u8; N]>::try_from(payload).map_err(|_| FixedAppDataRequestError::Length {
-        actual: bytes.len(),
-    })?;
     if *actual_package_id != package_id {
         return Err(FixedAppDataRequestError::PackageId {
             value: *actual_package_id,
@@ -63,6 +61,32 @@ pub fn parse_fixed_app_data_request<const N: usize>(
         });
     }
     Ok(payload)
+}
+
+/// Parse a fixed-size payload after exact package and command bytes.
+///
+/// # Errors
+///
+/// Returns the first wire-shape, package-ID, or command-ID mismatch.
+pub fn parse_fixed_app_data_request<const N: usize>(
+    bytes: &[u8],
+    package_id: u8,
+    command_id: u8,
+) -> Result<&[u8; N], FixedAppDataRequestError> {
+    let Some(expected_len) = N.checked_add(2) else {
+        return Err(FixedAppDataRequestError::Length {
+            actual: bytes.len(),
+        });
+    };
+    if bytes.len() != expected_len {
+        return Err(FixedAppDataRequestError::Length {
+            actual: bytes.len(),
+        });
+    }
+    let payload = parse_app_data_header(bytes, package_id, command_id)?;
+    <&[u8; N]>::try_from(payload).map_err(|_| FixedAppDataRequestError::Length {
+        actual: bytes.len(),
+    })
 }
 
 /// Parse a package-prefixed app-data command and borrow its remaining payload.
@@ -85,7 +109,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{FixedAppDataRequestError, parse_app_data_command, parse_fixed_app_data_request};
+    use super::{
+        FixedAppDataRequestError, parse_app_data_command, parse_app_data_header,
+        parse_fixed_app_data_request,
+    };
 
     #[derive(Debug, PartialEq, Eq)]
     enum Command {
@@ -98,6 +125,23 @@ mod tests {
         fn try_from(value: u8) -> Result<Self, Self::Error> {
             (value == 1).then_some(Self::One).ok_or(())
         }
+    }
+
+    #[test]
+    fn header_parser_validates_prefix_and_borrows_variable_payload() {
+        assert_eq!(parse_app_data_header(&[1, 2, 3, 4], 1, 2), Ok(&[3, 4][..]));
+        assert_eq!(
+            parse_app_data_header(&[1], 1, 2),
+            Err(FixedAppDataRequestError::Length { actual: 1 })
+        );
+        assert_eq!(
+            parse_app_data_header(&[9, 2, 3], 1, 2),
+            Err(FixedAppDataRequestError::PackageId { value: 9 })
+        );
+        assert_eq!(
+            parse_app_data_header(&[1, 9, 3], 1, 2),
+            Err(FixedAppDataRequestError::Command { value: 9 })
+        );
     }
 
     #[test]

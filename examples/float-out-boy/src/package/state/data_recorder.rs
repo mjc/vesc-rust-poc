@@ -1,10 +1,12 @@
+use core::num::NonZeroU8;
+
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS,
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
-use vesc_protocol::trail_telemetry::{
+use float_out_boy_protocol::trail_telemetry::{
     DATA_RECORDER_PROFILE_SUBCOMMAND, DataRecorderProfile, TRAIL_TELEMETRY_SCHEMA_VERSION,
     TRAIL_TUNING_SAMPLE_BYTES, TrailTuningFastFields, TrailTuningHeaderV1,
     encode_data_recorder_profile_ack, encode_trail_tuning_sample_with_fast_fields,
@@ -286,7 +288,8 @@ impl FloatOutBoyPackageState {
                                 .unwrap_or(1),
                             sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
                             sample_rate_hz: self.data_recorder_sample_rate_hz,
-                            decimation: self.data_recorder_capture_decimation,
+                            decimation: NonZeroU8::new(self.data_recorder_capture_decimation)
+                                .unwrap_or(NonZeroU8::MIN),
                         })
                     }
                 }

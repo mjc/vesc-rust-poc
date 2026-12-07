@@ -42,7 +42,7 @@ impl FloatOutBoyRideState {
         }
     }
 
-    vesc_protocol::const_field_builders! {
+    vescpkg_rs::const_field_builders! {
         /// Return this state with the requested top-level run state.
         pub fn with_run_state(run_state: FloatOutBoyRunState) => run_state;
         /// Return this state with the requested runtime mode.
@@ -59,7 +59,7 @@ impl FloatOutBoyRideState {
         pub fn with_stop_condition(stop_condition: FloatOutBoyStopCondition) => stop_condition;
     }
 
-    vesc_protocol::const_field_getters! {
+    vescpkg_rs::const_field_getters! {
         /// Return the top-level run state.
         ///
         /// Mirrors upstream `d->state.state`, read by `set_cfg` at

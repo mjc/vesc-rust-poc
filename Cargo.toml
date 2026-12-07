@@ -5,6 +5,7 @@ members = [
     "crates/vescpkg-build-support",
     "crates/vescpkg-rs",
     "crates/vesc-protocol",
+    "crates/float-out-boy-protocol",
     "crates/cargo-vescpkg",
     "crates/xtask",
     "examples/loopback",

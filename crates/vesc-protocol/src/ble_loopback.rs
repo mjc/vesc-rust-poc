@@ -1,4 +1,5 @@
 use super::{Frame, InvalidWireCommand, WireCommand, WireVersion};
+use crate::buffer::{LeReader, LeWriter};
 #[cfg(any(test, feature = "fmt"))]
 use core::fmt;
 
@@ -74,7 +75,7 @@ impl fmt::Display for LoopbackError {
 impl core::error::Error for LoopbackError {}
 
 /// Borrowed loopback packet wrapper used by the shared wire protocol.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopbackPacket<'a> {
     frame: Frame<'a>,
 }
@@ -86,61 +87,79 @@ impl<'a> LoopbackPacket<'a> {
     ///
     /// Returns [`LoopbackError::PayloadTooLong`] when the payload exceeds the wire limit.
     pub const fn new(command: WireCommand, payload: &'a [u8]) -> Result<Self, LoopbackError> {
+        Self::from_frame(Frame::new(BLE_LOOPBACK_PROTOCOL_VERSION, command, payload))
+    }
+
+    /// Construct a validated loopback packet from an existing [`Frame`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoopbackError::InvalidVersion`] or [`LoopbackError::PayloadTooLong`] when the
+    /// frame header or payload violates the loopback wire contract.
+    pub const fn from_frame(frame: Frame<'a>) -> Result<Self, LoopbackError> {
+        if frame.version().get() != BLE_LOOPBACK_PROTOCOL_VERSION.get() {
+            return Err(LoopbackError::InvalidVersion {
+                expected: BLE_LOOPBACK_PROTOCOL_VERSION,
+                actual: frame.version(),
+            });
+        }
+        let payload = frame.payload();
         if payload.len() > MAX_LOOPBACK_PAYLOAD_BYTES {
             return Err(LoopbackError::PayloadTooLong {
                 len: payload.len(),
                 max: MAX_LOOPBACK_PAYLOAD_BYTES,
             });
         }
-
-        Ok(Self {
-            frame: Frame::new(BLE_LOOPBACK_PROTOCOL_VERSION, command, payload),
-        })
+        Ok(Self { frame })
     }
 
     /// Return the underlying typed frame by value.
     #[must_use]
-    pub fn frame(&self) -> Frame<'a> {
+    pub const fn frame(&self) -> Frame<'a> {
         self.frame
+    }
+
+    /// Return the loopback command.
+    #[must_use]
+    pub const fn command(&self) -> WireCommand {
+        self.frame.command()
+    }
+
+    /// Return the borrowed payload slice.
+    #[must_use]
+    pub const fn payload(&self) -> &'a [u8] {
+        self.frame.payload()
     }
 
     /// Encode the packet into the provided output buffer.
     ///
     /// # Errors
     ///
-    /// Returns [`LoopbackError::BufferTooShort`] when `out` cannot hold the packet.
+    /// Returns [`LoopbackError::BufferTooShort`] when `out` cannot hold the packet, or
+    /// [`LoopbackError::PayloadTooLong`] if the payload exceeds the wire length field.
     pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, LoopbackError> {
-        let required = MIN_WIRE_FRAME_BYTES.saturating_add(self.frame.payload().len());
+        let payload = self.frame.payload();
+        let required = MIN_WIRE_FRAME_BYTES.saturating_add(payload.len());
         if out.len() < required {
             return Err(LoopbackError::BufferTooShort {
                 len: out.len(),
                 required,
             });
         }
-
-        if !write_wire_header(
-            out,
-            self.frame.version(),
-            self.frame.command(),
-            self.frame.payload().len(),
-        ) {
-            return Err(LoopbackError::BufferTooShort {
-                len: out.len(),
-                required,
-            });
-        }
-
-        let Some(payload_out) = out.get_mut(MIN_WIRE_FRAME_BYTES..required) else {
-            return Err(LoopbackError::BufferTooShort {
-                len: out.len(),
-                required,
+        let Ok(payload_len) = u8::try_from(payload.len()) else {
+            return Err(LoopbackError::PayloadTooLong {
+                len: payload.len(),
+                max: MAX_LOOPBACK_PAYLOAD_BYTES,
             });
         };
-        for (destination, source) in payload_out.iter_mut().zip(self.frame.payload()) {
-            *destination = *source;
-        }
 
-        Ok(required)
+        let mut writer = LeWriter::new(out);
+        let err = |_| LoopbackError::BufferTooShort { len: 0, required };
+        writer.write_u8(self.frame.version().get()).map_err(err)?;
+        writer.write_u8(self.frame.command().id()).map_err(err)?;
+        writer.write_u8(payload_len).map_err(err)?;
+        writer.write_bytes(payload).map_err(err)?;
+        Ok(writer.written())
     }
 
     /// Encode the packet into a fixed-size byte buffer and its used length.
@@ -165,48 +184,41 @@ impl<'a> LoopbackPacket<'a> {
     ///
     /// Returns a [`LoopbackError`] when the frame header, command, or payload is invalid.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, LoopbackError> {
-        if bytes.len() < MIN_WIRE_FRAME_BYTES {
-            return Err(LoopbackError::FrameTooShort);
-        }
-
-        let Some([version, command, payload_len]) =
-            bytes.first_chunk::<MIN_WIRE_FRAME_BYTES>().copied()
-        else {
-            return Err(LoopbackError::FrameTooShort);
-        };
-
-        let actual = WireVersion::new(version);
-        if actual != BLE_LOOPBACK_PROTOCOL_VERSION {
-            return Err(LoopbackError::InvalidVersion {
-                expected: BLE_LOOPBACK_PROTOCOL_VERSION,
-                actual,
-            });
-        }
-
-        let command = WireCommand::try_from(command)
-            .map_err(|code| LoopbackError::InvalidCommand { code })?;
-        let payload_len = usize::from(payload_len);
-        let required = MIN_WIRE_FRAME_BYTES + payload_len;
-
-        if payload_len > MAX_LOOPBACK_PAYLOAD_BYTES {
-            return Err(LoopbackError::PayloadTooLong {
-                len: payload_len,
-                max: MAX_LOOPBACK_PAYLOAD_BYTES,
-            });
-        }
-
-        if bytes.len() < required {
-            return Err(LoopbackError::FrameTooShort);
-        }
-
-        let payload = bytes
-            .get(MIN_WIRE_FRAME_BYTES..required)
-            .ok_or(LoopbackError::FrameTooShort)?;
-
+        let (actual, command, payload) = decode_wire_parts(bytes)?;
         Ok(Self {
             frame: Frame::new(actual, command, payload),
         })
     }
+}
+
+fn decode_wire_parts(bytes: &[u8]) -> Result<(WireVersion, WireCommand, &[u8]), LoopbackError> {
+    let mut reader = LeReader::new(bytes);
+    let version = reader.read_u8().map_err(|_| LoopbackError::FrameTooShort)?;
+    let command = reader.read_u8().map_err(|_| LoopbackError::FrameTooShort)?;
+    let payload_len = reader.read_u8().map_err(|_| LoopbackError::FrameTooShort)?;
+
+    let actual = WireVersion::new(version);
+    if actual != BLE_LOOPBACK_PROTOCOL_VERSION {
+        return Err(LoopbackError::InvalidVersion {
+            expected: BLE_LOOPBACK_PROTOCOL_VERSION,
+            actual,
+        });
+    }
+
+    let command =
+        WireCommand::try_from(command).map_err(|code| LoopbackError::InvalidCommand { code })?;
+    let payload_len = usize::from(payload_len);
+    if payload_len > MAX_LOOPBACK_PAYLOAD_BYTES {
+        return Err(LoopbackError::PayloadTooLong {
+            len: payload_len,
+            max: MAX_LOOPBACK_PAYLOAD_BYTES,
+        });
+    }
+
+    let payload = reader
+        .read_slice(payload_len)
+        .map_err(|_| LoopbackError::FrameTooShort)?;
+    Ok((actual, command, payload))
 }
 
 #[cfg_attr(all(not(test), target_arch = "arm"), no_panic::no_panic)]
@@ -264,45 +276,12 @@ pub fn handle_loopback_frame(
     bytes: &[u8],
     now_ms: u64,
 ) -> Result<([u8; MAX_LOOPBACK_FRAME_BYTES], usize), LoopbackError> {
-    if bytes.len() < MIN_WIRE_FRAME_BYTES {
-        return Err(LoopbackError::FrameTooShort);
-    }
-
-    let Some([version, command, payload_len]) =
-        bytes.first_chunk::<MIN_WIRE_FRAME_BYTES>().copied()
-    else {
-        return Err(LoopbackError::FrameTooShort);
-    };
-
-    let actual_version = WireVersion::new(version);
-    if actual_version != BLE_LOOPBACK_PROTOCOL_VERSION {
-        return Err(LoopbackError::InvalidVersion {
-            expected: BLE_LOOPBACK_PROTOCOL_VERSION,
-            actual: actual_version,
-        });
-    }
-
-    let command =
-        WireCommand::try_from(command).map_err(|code| LoopbackError::InvalidCommand { code })?;
-    let payload_len = usize::from(payload_len);
-    if payload_len > MAX_LOOPBACK_PAYLOAD_BYTES {
-        return Err(LoopbackError::PayloadTooLong {
-            len: payload_len,
-            max: MAX_LOOPBACK_PAYLOAD_BYTES,
-        });
-    }
-
-    let required = MIN_WIRE_FRAME_BYTES + payload_len;
-    if bytes.len() < required {
-        return Err(LoopbackError::FrameTooShort);
-    }
+    let (_, command, echo_payload) = decode_wire_parts(bytes)?;
 
     let status_bytes = now_ms.to_le_bytes();
     let payload = match command {
         WireCommand::Ping | WireCommand::Teardown => &[][..],
-        WireCommand::Echo => bytes
-            .get(MIN_WIRE_FRAME_BYTES..required)
-            .ok_or(LoopbackError::FrameTooShort)?,
+        WireCommand::Echo => echo_payload,
         WireCommand::Status => &status_bytes,
     };
 
@@ -324,8 +303,25 @@ mod tests {
         BLE_LOOPBACK_PROTOCOL_VERSION, LoopbackError, LoopbackPacket, MAX_LOOPBACK_FRAME_BYTES,
         MAX_LOOPBACK_PAYLOAD_BYTES, MIN_WIRE_FRAME_BYTES, write_wire_header,
     };
-    use crate::{WireCommand, WireVersion};
+    use crate::{Frame, WireCommand, WireVersion};
     use std::format;
+
+    #[test]
+    fn loopback_packet_supports_copy_and_const_accessors() {
+        const PING: LoopbackPacket<'static> = match LoopbackPacket::new(WireCommand::Ping, &[]) {
+            Ok(packet) => packet,
+            Err(_) => panic!("valid const ping"),
+        };
+        const PING_FRAME: Frame<'static> = PING.frame();
+        const PING_CMD: WireCommand = PING.command();
+        const PING_PAYLOAD: &[u8] = PING.payload();
+
+        let copied = PING;
+        assert_eq!(copied, PING);
+        assert_eq!(PING_FRAME.command(), WireCommand::Ping);
+        assert_eq!(PING_CMD, WireCommand::Ping);
+        assert_eq!(PING_PAYLOAD, &[]);
+    }
 
     #[test]
     fn round_trips_ping_frames() {

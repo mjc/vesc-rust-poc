@@ -187,6 +187,7 @@ dependencies = [
  "btleplug",
  "clap",
  "flate2",
+ "float-out-boy-protocol",
  "futures-util",
  "indicatif",
  "libc",
@@ -199,6 +200,7 @@ dependencies = [
  "uuid",
  "vesc-protocol",
  "vescpkg-build-support",
+ "vescpkg-rs-units",
 ]
 
 [[package]]
@@ -412,6 +414,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "zlib-rs",
+]
+
+[[package]]
+name = "float-out-boy-protocol"
+version = "0.1.0"
+dependencies = [
+ "vesc-protocol",
 ]
 
 [[package]]
@@ -1412,6 +1421,7 @@ name = "vesc-example-float-out-boy"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "float-out-boy-protocol",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",

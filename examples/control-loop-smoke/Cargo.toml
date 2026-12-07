@@ -22,7 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 vescpkg-rs = { path = "../../crates/vescpkg-rs" }
-vesc-protocol = { path = "../../crates/vesc-protocol" }
+vesc-protocol = { path = "../../crates/vesc-protocol", features = ["control-loop"] }
 
 [dev-dependencies]
 vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["test-support"] }

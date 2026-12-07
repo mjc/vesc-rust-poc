@@ -3,13 +3,17 @@ name = "vesc-protocol"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
-description = "Unofficial shared Rust protocol types for VESC-related host and package experiments."
+description = "Unofficial shared Rust VESC protocol framing and wire-cursor primitives."
 
 [lints]
 workspace = true
 
 [features]
+default = []
 fmt = []
+ble-loopback = []
+audio-smoke = []
+control-loop = []
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 no-panic = "0.1.37"

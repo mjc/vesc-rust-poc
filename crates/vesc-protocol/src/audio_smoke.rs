@@ -1,19 +1,22 @@
 //! Allocation-free wire helpers for the restrained FOC-audio smoke test.
 
+use crate::buffer::LeReader;
+
 /// Command byte requesting one fixed, short FOC-audio beep.
 pub const BEEP_COMMAND: u8 = 0xa0;
 /// Encoded response size for [`BeepResponse`].
 pub const BEEP_RESPONSE_BYTES: usize = 2;
 
-/// Device result for the fixed short-beep request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BeepStatus {
-    /// Firmware accepted the beep request.
-    Played,
-    /// The loaded firmware does not expose FOC audio.
-    Unavailable,
-    /// Firmware rejected the checked request.
-    Rejected,
+crate::wire_enum! {
+    /// Device result for the fixed short-beep request.
+    pub enum BeepStatus {
+        /// Firmware accepted the beep request.
+        Played = 0,
+        /// The loaded firmware does not expose FOC audio.
+        Unavailable = 1,
+        /// Firmware rejected the checked request.
+        Rejected = 2,
+    }
 }
 
 /// Owned response returned by the audio smoke command.
@@ -29,18 +32,20 @@ impl BeepResponse {
     ///
     /// Returns an error for the wrong length, command byte, or status byte.
     pub fn decode(response: &[u8]) -> Result<Self, BeepResponseError> {
-        let [command, status]: [u8; BEEP_RESPONSE_BYTES] = response
-            .try_into()
+        if response.len() != BEEP_RESPONSE_BYTES {
+            return Err(BeepResponseError::InvalidLength);
+        }
+        let mut reader = LeReader::new(response);
+        let command = reader
+            .read_u8()
             .map_err(|_| BeepResponseError::InvalidLength)?;
         if command != BEEP_COMMAND {
             return Err(BeepResponseError::UnexpectedCommand);
         }
-        let status = match status {
-            0 => BeepStatus::Played,
-            1 => BeepStatus::Unavailable,
-            2 => BeepStatus::Rejected,
-            _ => return Err(BeepResponseError::UnknownStatus),
-        };
+        let status = reader
+            .read_u8()
+            .map_err(|_| BeepResponseError::InvalidLength)?;
+        let status = BeepStatus::from_wire_id(status).ok_or(BeepResponseError::UnknownStatus)?;
         Ok(Self { status })
     }
 
@@ -85,33 +90,30 @@ pub const fn encode_beep_command() -> [u8; 1] {
 /// Encode one device result for the fixed short-beep request.
 #[must_use]
 pub const fn encode_beep_response(status: BeepStatus) -> [u8; BEEP_RESPONSE_BYTES] {
-    let status = match status {
-        BeepStatus::Played => 0,
-        BeepStatus::Unavailable => 1,
-        BeepStatus::Rejected => 2,
-    };
-    [BEEP_COMMAND, status]
+    [BEEP_COMMAND, status.id()]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BEEP_COMMAND, BeepResponse, BeepResponseError, BeepStatus, encode_beep_command};
+    use super::{
+        BEEP_COMMAND, BeepResponse, BeepResponseError, BeepStatus, encode_beep_command,
+        encode_beep_response,
+    };
 
     #[test]
     fn codec_round_trips_the_fixed_beep_command_and_statuses() {
         assert_eq!(encode_beep_command(), [BEEP_COMMAND]);
-        assert_eq!(
-            BeepResponse::decode(&[BEEP_COMMAND, 0]).map(BeepResponse::status),
-            Ok(BeepStatus::Played)
-        );
-        assert_eq!(
-            BeepResponse::decode(&[BEEP_COMMAND, 1]).map(BeepResponse::status),
-            Ok(BeepStatus::Unavailable)
-        );
-        assert_eq!(
-            BeepResponse::decode(&[BEEP_COMMAND, 2]).map(BeepResponse::status),
-            Ok(BeepStatus::Rejected)
-        );
+        for status in [
+            BeepStatus::Played,
+            BeepStatus::Unavailable,
+            BeepStatus::Rejected,
+        ] {
+            let encoded = encode_beep_response(status);
+            assert_eq!(
+                BeepResponse::decode(&encoded).map(BeepResponse::status),
+                Ok(status)
+            );
+        }
     }
 
     #[test]

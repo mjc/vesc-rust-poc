@@ -22,7 +22,7 @@ use serialport::{
 };
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time;
-use vesc_protocol::buffer::{append_float32_auto, read_float32_auto};
+use vesc_protocol::{BeReader, BeWriter};
 
 use crate::ble_discovery::{DiscoveryError, find_matching_peripheral, vesc_tool_scan_filter};
 use crate::loopback::LoopbackTarget;
@@ -2363,13 +2363,20 @@ fn parse_firmware_imu_settings(
         return Err(malformed_reply("unexpected app-config reply"));
     }
 
-    let mut index = 1 + offset;
-    let acceleration_confidence_decay = read_float32_auto(response, &mut index)
-        .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))?;
-    let mahony_kp = read_float32_auto(response, &mut index)
-        .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))?;
-    let mahony_ki = read_float32_auto(response, &mut index)
-        .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))?;
+    let mut reader = BeReader::new(
+        response
+            .get(1 + offset..)
+            .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))?,
+    );
+    let acceleration_confidence_decay = reader
+        .read_float32_auto()
+        .map_err(|_| malformed_reply("truncated app-config IMU settings"))?;
+    let mahony_kp = reader
+        .read_float32_auto()
+        .map_err(|_| malformed_reply("truncated app-config IMU settings"))?;
+    let mahony_ki = reader
+        .read_float32_auto()
+        .map_err(|_| malformed_reply("truncated app-config IMU settings"))?;
 
     Ok(FirmwareImuSettings {
         acceleration_confidence_decay,
@@ -2391,15 +2398,15 @@ fn patch_firmware_imu_settings(
     offset: usize,
     settings: FirmwareImuSettings,
 ) -> Result<(), PackageInstallError> {
-    let mut index = offset;
-    append_float32_auto(
-        app_config,
-        &mut index,
-        settings.acceleration_confidence_decay(),
-    )
-    .and_then(|()| append_float32_auto(app_config, &mut index, settings.mahony_kp()))
-    .and_then(|()| append_float32_auto(app_config, &mut index, settings.mahony_ki()))
-    .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))
+    let tail = app_config
+        .get_mut(offset..)
+        .ok_or_else(|| malformed_reply("truncated app-config IMU settings"))?;
+    let mut writer = BeWriter::new(tail);
+    writer
+        .write_float32_auto(settings.acceleration_confidence_decay())
+        .and_then(|()| writer.write_float32_auto(settings.mahony_kp()))
+        .and_then(|()| writer.write_float32_auto(settings.mahony_ki()))
+        .map_err(|_| malformed_reply("truncated app-config IMU settings"))
 }
 
 fn build_qml_upload_payload(qml: &[u8], fullscreen: bool) -> Result<Vec<u8>, PackageInstallError> {
@@ -2491,13 +2498,10 @@ mod tests {
     fn parses_firmware_imu_settings_from_app_config() {
         let mut response = vec![0; 1 + APP_CONFIG_IMU_AHRS_OFFSET_7_0 + 12];
         response[0] = COMM_GET_APPCONF;
-        let mut index = 1 + APP_CONFIG_IMU_AHRS_OFFSET_7_0;
-        vesc_protocol::buffer::append_float32_auto(&mut response, &mut index, 0.1)
-            .expect("decay field");
-        vesc_protocol::buffer::append_float32_auto(&mut response, &mut index, 0.4)
-            .expect("Kp field");
-        vesc_protocol::buffer::append_float32_auto(&mut response, &mut index, 0.0)
-            .expect("Ki field");
+        let mut writer = super::BeWriter::new(&mut response[1 + APP_CONFIG_IMU_AHRS_OFFSET_7_0..]);
+        writer.write_float32_auto(0.1).expect("decay field");
+        writer.write_float32_auto(0.4).expect("Kp field");
+        writer.write_float32_auto(0.0).expect("Ki field");
 
         assert_eq!(
             parse_firmware_imu_settings(&response, APP_CONFIG_IMU_AHRS_OFFSET_7_0)

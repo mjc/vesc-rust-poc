@@ -38,6 +38,7 @@ use core::time::Duration;
 
 use vescpkg_rs::prelude::*;
 
+use vesc_protocol::buffer::LeReader;
 pub use vesc_protocol::control_loop::{
     CommandError, ControlLoopStatus, SETPOINT_COMMAND, STATUS_BYTES, STATUS_COMMAND,
     encode_setpoint_command, encode_status_command,
@@ -129,32 +130,32 @@ pub fn handle_command(
     packet: &[u8],
     response: &mut [u8],
 ) -> Result<usize, CommandError> {
-    let command = packet.first().copied().ok_or(CommandError::InvalidLength)?;
+    let mut reader = LeReader::new(packet);
+    let command = reader.read_u8().map_err(|_| CommandError::InvalidLength)?;
     match command {
         SETPOINT_COMMAND => {
-            let [_, lo, hi] = *packet else {
+            let setpoint = reader.read_i16().map_err(|_| CommandError::InvalidLength)?;
+            if !reader.is_empty() {
                 return Err(CommandError::InvalidLength);
-            };
+            }
             let ack = response
                 .get_mut(..ACK_BYTES)
                 .ok_or(CommandError::ResponseTooShort)?;
-            state.set_setpoint(i16::from_le_bytes([lo, hi]));
+            state.set_setpoint(setpoint);
             ack.copy_from_slice(&[SETPOINT_COMMAND, 0]);
             Ok(ACK_BYTES)
         }
         STATUS_COMMAND => {
-            if packet.len() != 1 {
+            if !reader.is_empty() {
                 return Err(CommandError::InvalidLength);
             }
-            let status = response
-                .get_mut(..STATUS_BYTES)
-                .ok_or(CommandError::ResponseTooShort)?;
-            let [s0, s1] = state.setpoint.to_le_bytes();
-            let [i0, i1] = state.sampled_input.to_le_bytes();
-            let [o0, o1] = state.output.to_le_bytes();
-            let [t0, t1, t2, t3] = state.tick_count.to_le_bytes();
-            status.copy_from_slice(&[STATUS_COMMAND, s0, s1, i0, i1, o0, o1, t0, t1, t2, t3]);
-            Ok(STATUS_BYTES)
+            ControlLoopStatus::new(
+                state.setpoint,
+                state.sampled_input,
+                state.output,
+                state.tick_count,
+            )
+            .encode_into(response)
         }
         _ => Err(CommandError::UnknownCommand),
     }

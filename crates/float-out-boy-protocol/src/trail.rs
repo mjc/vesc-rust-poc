@@ -1,5 +1,8 @@
 //! Shared `no_std` wire and EEPROM serialization for Trail Feel configuration.
 
+use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
+use vesc_protocol::buffer::{LeReader, LeWriter};
+
 /// Float Out Boy app-data package ID (`101`).
 pub const FLOAT_OUT_BOY_PACKAGE_ID: u8 = 101;
 /// Command ID for reading the active Trail Feel companion config.
@@ -16,84 +19,58 @@ pub const TRAIL_EEPROM_START_WORD: usize = 80;
 /// Maximum companion EEPROM budget in bytes (`words 80..128`).
 pub const TRAIL_CONFIG_MAX_BYTES: usize = 192;
 
-/// Trail Feel operating mode.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum TrailMode {
-    /// Fail-closed default: observer, setpoint, and shadow remain inactive.
-    #[default]
-    Disabled = 0,
-    /// Run the longitudinal load observer and telemetry without setpoint offset.
-    ObserverOnly = 1,
-    /// Compute active longitudinal load compensation (bounded Phase 1 path).
-    TrailFeel = 2,
-}
-
-impl TrailMode {
-    pub(crate) const fn from_wire(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Disabled),
-            1 => Some(Self::ObserverOnly),
-            2 => Some(Self::TrailFeel),
-            _ => None,
-        }
+vesc_protocol::wire_enum! {
+    /// Trail Feel operating mode.
+    #[derive(Default)]
+    pub enum TrailMode {
+        /// Fail-closed default: observer, setpoint, and shadow remain inactive.
+        #[default]
+        Disabled = 0,
+        /// Run the longitudinal load observer and telemetry without setpoint offset.
+        ObserverOnly = 1,
+        /// Compute active longitudinal load compensation (bounded Phase 1 path).
+        TrailFeel = 2,
     }
 }
 
-impl From<TrailMode> for u8 {
-    fn from(mode: TrailMode) -> Self {
-        match mode {
-            TrailMode::Disabled => 0,
-            TrailMode::ObserverOnly => 1,
-            TrailMode::TrailFeel => 2,
-        }
+vesc_protocol::wire_enum! {
+    /// Status byte returned in `SetTrailConfig` replies.
+    pub enum TrailConfigAckStatus {
+        /// Applied in RAM while riding; companion EEPROM persistence deferred until safe stop.
+        AppliedInMemoryOnly = 1,
+        /// Applied in RAM and written immediately to companion EEPROM while stopped.
+        AppliedAndPersisted = 2,
+        /// Applied in RAM, but the companion EEPROM write failed.
+        AppliedPersistenceFailed = 3,
+        /// Rejected because the request bytes, magic, version, CRC, or field bounds were invalid.
+        RejectedInvalidPayload = 4,
     }
 }
 
-impl TryFrom<u8> for TrailMode {
+crate::trail_bitmask! {
+    /// Typed `u8` feature-flag bitfield stored in [`TrailConfigV1`] wire/EEPROM images.
+    pub struct TrailConfigFlags(u8);
+    /// Enable shadow-branch evaluation for offline active-vs-shadow comparison.
+    const SHADOW_EVAL = 1 << 0;
+    /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
+    const GAINS_ENABLE = 1 << 1;
+}
+
+impl TrailConfigFlags {
+    /// Build a [`TrailConfigFlags`] bitfield from boolean feature flags.
+    #[must_use]
+    pub const fn from_config(shadow_eval: bool, gains_enable: bool) -> Self {
+        Self::EMPTY
+            .with_set(Self::SHADOW_EVAL, shadow_eval)
+            .with_set(Self::GAINS_ENABLE, gains_enable)
+    }
+}
+
+impl TryFrom<u8> for TrailConfigFlags {
     type Error = TrailConfigError;
 
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_wire(value).ok_or(TrailConfigError::InvalidMode(value))
-    }
-}
-
-/// Status byte returned in `SetTrailConfig` replies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum TrailConfigAckStatus {
-    /// Applied in RAM while riding; companion EEPROM persistence deferred until safe stop.
-    AppliedInMemoryOnly = 1,
-    /// Applied in RAM and written immediately to companion EEPROM while stopped.
-    AppliedAndPersisted = 2,
-    /// Applied in RAM, but the companion EEPROM write failed.
-    AppliedPersistenceFailed = 3,
-    /// Rejected because the request bytes, magic, version, CRC, or field bounds were invalid.
-    RejectedInvalidPayload = 4,
-}
-
-impl From<TrailConfigAckStatus> for u8 {
-    fn from(status: TrailConfigAckStatus) -> Self {
-        match status {
-            TrailConfigAckStatus::AppliedInMemoryOnly => 1,
-            TrailConfigAckStatus::AppliedAndPersisted => 2,
-            TrailConfigAckStatus::AppliedPersistenceFailed => 3,
-            TrailConfigAckStatus::RejectedInvalidPayload => 4,
-        }
-    }
-}
-
-impl TryFrom<u8> for TrailConfigAckStatus {
-    type Error = TrailConfigError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            1 => Ok(Self::AppliedInMemoryOnly),
-            2 => Ok(Self::AppliedAndPersisted),
-            3 => Ok(Self::AppliedPersistenceFailed),
-            4 => Ok(Self::RejectedInvalidPayload),
-            other => Err(TrailConfigError::InvalidAckStatus(other)),
-        }
+    fn try_from(bits: u8) -> Result<Self, Self::Error> {
+        Self::try_from_bits(bits).ok_or(TrailConfigError::InvalidFlags(bits))
     }
 }
 
@@ -233,7 +210,7 @@ pub enum TrailConfigError {
         actual: usize,
     },
     /// App-data response header or total frame length did not match the expected shape.
-    Frame(crate::app_data::FixedAppDataRequestError),
+    Frame(FixedAppDataRequestError),
     /// Magic word did not equal `"TRL1"`.
     InvalidMagic(u32),
     /// Image schema version is unsupported.
@@ -429,6 +406,12 @@ impl TrailConfigV1 {
         anti_windup_gain: 4.0,
     };
 
+    /// Return the typed [`TrailConfigFlags`] wire bitfield for this configuration.
+    #[must_use]
+    pub const fn flags(&self) -> TrailConfigFlags {
+        TrailConfigFlags::from_config(self.shadow_eval, self.gains_enable)
+    }
+
     /// Validate physical bounds on every parameter.
     ///
     /// # Errors
@@ -518,15 +501,15 @@ impl TrailConfigV1 {
     /// Returns `Some(Self::BYTES)` on success or `None` if `out` is too short.
     #[must_use]
     pub fn encode_into(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < Self::BYTES {
-            return None;
-        }
-        let mut cursor = 0_usize;
-        write_bytes(out, &mut cursor, &Self::MAGIC.to_le_bytes());
-        write_bytes(out, &mut cursor, &Self::VERSION.to_le_bytes());
-        let flags_byte = u8::from(self.shadow_eval) | (u8::from(self.gains_enable) << 1);
-        write_bytes(out, &mut cursor, &[u8::from(self.mode), flags_byte]);
-        write_bytes(out, &mut cursor, &self.calibration_id.to_le_bytes());
+        let (image, _) = out.split_at_mut_checked(Self::BYTES)?;
+        let (body, crc_slot) = image.split_at_mut_checked(Self::BYTES - 4)?;
+
+        let mut writer = LeWriter::new(body);
+        writer.write_u32(Self::MAGIC).ok()?;
+        writer.write_u16(Self::VERSION).ok()?;
+        writer.write_u8(self.mode.id()).ok()?;
+        writer.write_u8(self.flags().bits()).ok()?;
+        writer.write_u32(self.calibration_id).ok()?;
         let floats = [
             self.wheel_radius_m,
             self.mass_kg,
@@ -563,11 +546,16 @@ impl TrailConfigV1 {
             self.anti_windup_gain,
         ];
         for value in floats {
-            write_bytes(out, &mut cursor, &value.to_le_bytes());
+            writer.write_f32(value).ok()?;
         }
-        let crc = out.get(..cursor).map_or(0, crc32_ieee);
-        write_bytes(out, &mut cursor, &crc.to_le_bytes());
-        Some(cursor)
+        if !writer.is_empty() {
+            return None;
+        }
+
+        let crc = crc32_ieee(body);
+        let mut crc_writer = LeWriter::new(crc_slot);
+        crc_writer.write_u32(crc).ok()?;
+        Some(Self::BYTES)
     }
 
     /// Encode this configuration into its fixed 148-byte little-endian EEPROM/wire image.
@@ -576,6 +564,16 @@ impl TrailConfigV1 {
         let mut out = [0_u8; Self::BYTES];
         let _ = self.encode_into(&mut out);
         out
+    }
+
+    /// Return the IEEE CRC-32 of [`Self::encode`].
+    #[must_use]
+    pub fn crc32(&self) -> u32 {
+        let encoded = self.encode();
+        encoded
+            .last_chunk::<4>()
+            .copied()
+            .map_or(0, u32::from_le_bytes)
     }
 
     /// Decode and validate a 148-byte Trail Feel companion image.
@@ -590,148 +588,83 @@ impl TrailConfigV1 {
                 .map_err(|_| TrailConfigError::InvalidLength {
                     actual: bytes.len(),
                 })?;
-        let magic = u32::from_le_bytes(read_config_array::<4>(image, 0)?);
+        let length_err = |_| TrailConfigError::InvalidLength {
+            actual: bytes.len(),
+        };
+
+        let mut reader = LeReader::new(image);
+        let magic = reader.read_u32().map_err(length_err)?;
         if magic != Self::MAGIC {
             return Err(TrailConfigError::InvalidMagic(magic));
         }
-        let body =
-            image
-                .get(..Self::BYTES.saturating_sub(4))
-                .ok_or(TrailConfigError::InvalidLength {
-                    actual: bytes.len(),
-                })?;
-        let crc_bytes = read_config_array::<4>(image, Self::BYTES.saturating_sub(4))?;
+
+        let Some((body, crc_bytes)) = image.split_last_chunk::<4>() else {
+            return Err(TrailConfigError::InvalidLength {
+                actual: bytes.len(),
+            });
+        };
         let expected_crc = crc32_ieee(body);
-        let actual_crc = u32::from_le_bytes(crc_bytes);
+        let actual_crc = u32::from_le_bytes(*crc_bytes);
         if expected_crc != actual_crc {
             return Err(TrailConfigError::CrcMismatch {
                 expected: expected_crc,
                 actual: actual_crc,
             });
         }
-        let version = u16::from_le_bytes(read_config_array::<2>(image, 4)?);
+
+        let version = reader.read_u16().map_err(length_err)?;
         if version != Self::VERSION {
             return Err(TrailConfigError::UnsupportedVersion(version));
         }
-        let mode_byte = *image.get(6).ok_or(TrailConfigError::InvalidLength {
-            actual: bytes.len(),
-        })?;
-        let flags_byte = *image.get(7).ok_or(TrailConfigError::InvalidLength {
-            actual: bytes.len(),
-        })?;
-        if flags_byte & !0x03 != 0 {
-            return Err(TrailConfigError::InvalidFlags(flags_byte));
-        }
+
+        let mode_byte = reader.read_u8().map_err(length_err)?;
+        let mode =
+            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
+        let flags = TrailConfigFlags::try_from(reader.read_u8().map_err(length_err)?)?;
+
         let config = Self {
-            mode: TrailMode::try_from(mode_byte)?,
-            shadow_eval: (flags_byte & 0x01) != 0,
-            gains_enable: (flags_byte & 0x02) != 0,
-            calibration_id: u32::from_le_bytes(read_config_array::<4>(image, 8)?),
-            wheel_radius_m: read_config_f32_le(image, 12)?,
-            mass_kg: read_config_f32_le(image, 16)?,
-            torque_constant_nm_per_a: read_config_f32_le(image, 20)?,
-            rolling_resistance_accel_m_s2: read_config_f32_le(image, 24)?,
-            aero_drag_coeff_n_per_mps2: read_config_f32_le(image, 28)?,
-            observer_tau_s: read_config_f32_le(image, 32)?,
-            load_gain_deg_per_m_s2: read_config_f32_le(image, 36)?,
-            load_velocity_damping_deg_per_m_s: read_config_f32_le(image, 40)?,
-            load_deadband_m_s2: read_config_f32_le(image, 44)?,
-            theta_load_max_deg: read_config_f32_le(image, 48)?,
-            theta_load_rate_deg_per_s: read_config_f32_le(image, 52)?,
-            theta_load_release_rate_deg_per_s: read_config_f32_le(image, 56)?,
-            min_speed_m_s: read_config_f32_le(image, 60)?,
-            ff_load_gain: read_config_f32_le(image, 64)?,
-            ff_hit_gain: read_config_f32_le(image, 68)?,
-            ff_slew_a_per_s: read_config_f32_le(image, 72)?,
-            r_pack_default_ohm: read_config_f32_le(image, 76)?,
-            hv_margin_v: read_config_f32_le(image, 80)?,
-            theta_brake_max_deg: read_config_f32_le(image, 84)?,
-            brake_i_deadband_a: read_config_f32_le(image, 88)?,
-            brake_i_ref_a: read_config_f32_le(image, 92)?,
-            brake_k_descent: read_config_f32_le(image, 96)?,
-            brake_descent_floor: read_config_f32_le(image, 100)?,
-            turn_k_deg_per_g: read_config_f32_le(image, 104)?,
-            turn_c_max_g: read_config_f32_le(image, 108)?,
-            turn_atten_up: read_config_f32_le(image, 112)?,
-            turn_atten_down: read_config_f32_le(image, 116)?,
-            turn_ff_derate_gain: read_config_f32_le(image, 120)?,
-            gain_sched_delta_p: read_config_f32_le(image, 124)?,
-            gain_sched_delta_r: read_config_f32_le(image, 128)?,
-            gain_sched_delta_i: read_config_f32_le(image, 132)?,
-            gain_sched_tau_s: read_config_f32_le(image, 136)?,
-            anti_windup_gain: read_config_f32_le(image, 140)?,
+            mode,
+            shadow_eval: flags.contains(TrailConfigFlags::SHADOW_EVAL),
+            gains_enable: flags.contains(TrailConfigFlags::GAINS_ENABLE),
+            calibration_id: reader.read_u32().map_err(length_err)?,
+            wheel_radius_m: reader.read_f32().map_err(length_err)?,
+            mass_kg: reader.read_f32().map_err(length_err)?,
+            torque_constant_nm_per_a: reader.read_f32().map_err(length_err)?,
+            rolling_resistance_accel_m_s2: reader.read_f32().map_err(length_err)?,
+            aero_drag_coeff_n_per_mps2: reader.read_f32().map_err(length_err)?,
+            observer_tau_s: reader.read_f32().map_err(length_err)?,
+            load_gain_deg_per_m_s2: reader.read_f32().map_err(length_err)?,
+            load_velocity_damping_deg_per_m_s: reader.read_f32().map_err(length_err)?,
+            load_deadband_m_s2: reader.read_f32().map_err(length_err)?,
+            theta_load_max_deg: reader.read_f32().map_err(length_err)?,
+            theta_load_rate_deg_per_s: reader.read_f32().map_err(length_err)?,
+            theta_load_release_rate_deg_per_s: reader.read_f32().map_err(length_err)?,
+            min_speed_m_s: reader.read_f32().map_err(length_err)?,
+            ff_load_gain: reader.read_f32().map_err(length_err)?,
+            ff_hit_gain: reader.read_f32().map_err(length_err)?,
+            ff_slew_a_per_s: reader.read_f32().map_err(length_err)?,
+            r_pack_default_ohm: reader.read_f32().map_err(length_err)?,
+            hv_margin_v: reader.read_f32().map_err(length_err)?,
+            theta_brake_max_deg: reader.read_f32().map_err(length_err)?,
+            brake_i_deadband_a: reader.read_f32().map_err(length_err)?,
+            brake_i_ref_a: reader.read_f32().map_err(length_err)?,
+            brake_k_descent: reader.read_f32().map_err(length_err)?,
+            brake_descent_floor: reader.read_f32().map_err(length_err)?,
+            turn_k_deg_per_g: reader.read_f32().map_err(length_err)?,
+            turn_c_max_g: reader.read_f32().map_err(length_err)?,
+            turn_atten_up: reader.read_f32().map_err(length_err)?,
+            turn_atten_down: reader.read_f32().map_err(length_err)?,
+            turn_ff_derate_gain: reader.read_f32().map_err(length_err)?,
+            gain_sched_delta_p: reader.read_f32().map_err(length_err)?,
+            gain_sched_delta_r: reader.read_f32().map_err(length_err)?,
+            gain_sched_delta_i: reader.read_f32().map_err(length_err)?,
+            gain_sched_tau_s: reader.read_f32().map_err(length_err)?,
+            anti_windup_gain: reader.read_f32().map_err(length_err)?,
         };
+        let _crc = reader.read_u32().map_err(length_err)?;
         config.validate()?;
         Ok(config)
     }
-
-    /// Conservatively map legacy ATR/TorqueTilt/BrakeTilt/TurnTilt settings onto a fail-closed
-    /// `TrailConfigV1` (`TrailMode::Disabled`, `shadow_eval = false`).
-    ///
-    /// All derived parameters are clamped strictly inside [`TrailConfigV1::validate`] bounds.
-    #[must_use]
-    pub fn migrate_from_legacy(legacy: LegacyTrailMigrationInput) -> Self {
-        let safe = |value: f32| if value.is_finite() { value } else { 0.0 };
-        let atr_up = safe(legacy.atr_strength_up).max(0.0);
-        let atr_down = safe(legacy.atr_strength_down).max(0.0);
-        let avg_atr = atr_up.midpoint(atr_down);
-        let load_gain_deg_per_m_s2 = if avg_atr > 0.0 {
-            (avg_atr * 0.85).clamp(0.2, 6.0)
-        } else {
-            Self::DEFAULT.load_gain_deg_per_m_s2
-        };
-
-        let atr_limit = safe(legacy.atr_angle_limit_deg).max(0.0);
-        let tq_limit = safe(legacy.torque_tilt_angle_limit_deg).max(0.0);
-        let max_legacy_limit = atr_limit.max(tq_limit);
-        let theta_load_max_deg = if max_legacy_limit > 0.0 {
-            max_legacy_limit.clamp(1.0, 12.0)
-        } else {
-            Self::DEFAULT.theta_load_max_deg
-        };
-
-        let brake_strength = safe(legacy.brake_tilt_strength).max(0.0);
-        let theta_brake_max_deg = if brake_strength > 0.0 {
-            (brake_strength * 0.6).clamp(0.0, 5.0)
-        } else {
-            Self::DEFAULT.theta_brake_max_deg
-        };
-
-        let turn_strength = safe(legacy.turn_tilt_strength).max(0.0);
-        let turn_k_deg_per_g = if turn_strength > 0.0 {
-            (turn_strength * 0.8).clamp(0.5, 10.0)
-        } else {
-            Self::DEFAULT.turn_k_deg_per_g
-        };
-
-        Self {
-            mode: TrailMode::Disabled,
-            shadow_eval: false,
-            gains_enable: false,
-            load_gain_deg_per_m_s2,
-            theta_load_max_deg,
-            theta_brake_max_deg,
-            turn_k_deg_per_g,
-            ..Self::DEFAULT
-        }
-    }
-}
-
-/// Scalar subset of legacy Float Out Boy balance config mapped by [`TrailConfigV1::migrate_from_legacy`].
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct LegacyTrailMigrationInput {
-    /// Legacy ATR uphill strength (`PidScale`).
-    pub atr_strength_up: f32,
-    /// Legacy ATR downhill strength (`PidScale`).
-    pub atr_strength_down: f32,
-    /// Legacy ATR maximum tilt angle in degrees.
-    pub atr_angle_limit_deg: f32,
-    /// Legacy Torque Tilt maximum tilt angle in degrees.
-    pub torque_tilt_angle_limit_deg: f32,
-    /// Legacy Brake Tilt strength (`PidScale`).
-    pub brake_tilt_strength: f32,
-    /// Legacy Turn Tilt strength (`PidScale`).
-    pub turn_tilt_strength: f32,
 }
 
 impl Default for TrailConfigV1 {
@@ -762,132 +695,6 @@ fn check_ranges(checks: &[(TrailConfigField, f32, f32, f32)]) -> Result<(), Trai
     Ok(())
 }
 
-pub(crate) fn write_bytes(dest: &mut [u8], cursor: &mut usize, src: &[u8]) {
-    let end = cursor.saturating_add(src.len());
-    if let Some(slot) = dest.get_mut(*cursor..end) {
-        slot.copy_from_slice(src);
-    }
-    *cursor = end;
-}
-
-pub(crate) fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
-    let end = offset.saturating_add(N);
-    bytes.get(offset..end)?.try_into().ok()
-}
-
-pub(crate) fn read_f32_le(bytes: &[u8], offset: usize) -> Option<f32> {
-    read_array::<4>(bytes, offset).map(f32::from_le_bytes)
-}
-
-fn read_config_array<const N: usize>(
-    bytes: &[u8],
-    offset: usize,
-) -> Result<[u8; N], TrailConfigError> {
-    read_array::<N>(bytes, offset).ok_or(TrailConfigError::InvalidLength {
-        actual: bytes.len(),
-    })
-}
-
-fn read_config_f32_le(bytes: &[u8], offset: usize) -> Result<f32, TrailConfigError> {
-    read_f32_le(bytes, offset).ok_or(TrailConfigError::InvalidLength {
-        actual: bytes.len(),
-    })
-}
-
-/// Error returned when a propulsion gain is non-finite or non-positive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropulsionGainError {
-    /// The supplied gain was NaN or infinite.
-    NonFinite,
-    /// The supplied gain was zero or negative.
-    NonPositive,
-}
-
-#[cfg(any(test, feature = "fmt"))]
-impl core::fmt::Display for PropulsionGainError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::NonFinite => "propulsion gain must be finite",
-            Self::NonPositive => "propulsion gain must be positive",
-        })
-    }
-}
-
-#[cfg(any(test, feature = "fmt"))]
-impl core::error::Error for PropulsionGainError {}
-
-/// Longitudinal propulsion gain `k_a = K_t / (r_w * m)` in `(m/s^2) / A`.
-///
-/// Distinct from [`TrailConfigV1::load_gain_deg_per_m_s2`] (`deg / (m/s^2)`).
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[repr(transparent)]
-pub struct PropulsionGain(f32);
-
-impl PropulsionGain {
-    /// Construct a validated positive finite propulsion gain in `(m/s^2) / A`.
-    #[must_use]
-    pub const fn try_new(m_s2_per_a: f32) -> Option<Self> {
-        if m_s2_per_a.is_finite() && m_s2_per_a > 0.0 {
-            Some(Self(m_s2_per_a))
-        } else {
-            None
-        }
-    }
-
-    /// Return the propulsion gain in `(m/s^2) / A`.
-    #[must_use]
-    pub const fn as_m_s2_per_a(self) -> f32 {
-        self.0
-    }
-}
-
-impl TryFrom<f32> for PropulsionGain {
-    type Error = PropulsionGainError;
-
-    fn try_from(value: f32) -> Result<Self, Self::Error> {
-        if !value.is_finite() {
-            return Err(PropulsionGainError::NonFinite);
-        }
-        Self::try_new(value).ok_or(PropulsionGainError::NonPositive)
-    }
-}
-
-impl From<PropulsionGain> for f32 {
-    fn from(gain: PropulsionGain) -> Self {
-        gain.0
-    }
-}
-
-/// Derive the longitudinal propulsion gain prior `k_a` in `(m/s^2) / A` from motor and chassis geometry.
-///
-/// Uses torque constant `K_t = 1.5 * 0.5 * motor_poles * flux_linkage_wb` scaled by `gear_ratio`
-/// divided by `(0.5 * wheel_diameter_m * total_mass_kg)`. Returns `None` if any value is invalid.
-#[must_use]
-pub fn derive_ka_prior(
-    wheel_diameter_m: f32,
-    motor_poles: u16,
-    gear_ratio: f32,
-    flux_linkage_wb: f32,
-    total_mass_kg: f32,
-) -> Option<PropulsionGain> {
-    if motor_poles < 2
-        || !wheel_diameter_m.is_finite()
-        || wheel_diameter_m <= 0.01
-        || !gear_ratio.is_finite()
-        || gear_ratio <= 0.0
-        || !flux_linkage_wb.is_finite()
-        || flux_linkage_wb <= 0.001
-        || !total_mass_kg.is_finite()
-        || total_mass_kg < 20.0
-    {
-        return None;
-    }
-    let wheel_radius_m = 0.5 * wheel_diameter_m;
-    let k_t = 1.5 * 0.5 * f32::from(motor_poles) * flux_linkage_wb * gear_ratio;
-    let k_a = k_t / (wheel_radius_m * total_mass_kg);
-    PropulsionGain::try_new(k_a)
-}
-
 /// Standard IEEE 802.3 CRC-32 (`0xEDB8_8320`), allocation-free for `no_std`.
 #[must_use]
 pub fn crc32_ieee(bytes: &[u8]) -> u32 {
@@ -908,18 +715,28 @@ pub const fn encode_get_trail_config_request() -> [u8; 2] {
     [FLOAT_OUT_BOY_PACKAGE_ID, GET_TRAIL_CONFIG_COMMAND]
 }
 
+/// Encode a `SetTrailConfig` custom-app-data packet `[101, 45, ...image]` into `out`.
+#[must_use]
+pub fn encode_set_trail_config_request_into(
+    config: &TrailConfigV1,
+    out: &mut [u8],
+) -> Option<usize> {
+    let (header, body) = out.split_at_mut_checked(2)?;
+    let mut writer = LeWriter::new(header);
+    writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+    writer.write_u8(SET_TRAIL_CONFIG_COMMAND).ok()?;
+    config
+        .encode_into(body)
+        .map(|written| written.saturating_add(2))
+}
+
 /// Build a `SetTrailConfig` custom-app-data packet `[101, 45, ...image]`.
 #[must_use]
 pub fn encode_set_trail_config_request(
     config: &TrailConfigV1,
 ) -> [u8; TrailConfigV1::SET_REQUEST_BYTES] {
     let mut out = [0_u8; TrailConfigV1::SET_REQUEST_BYTES];
-    if let Some(header) = out.get_mut(..2) {
-        header.copy_from_slice(&[FLOAT_OUT_BOY_PACKAGE_ID, SET_TRAIL_CONFIG_COMMAND]);
-    }
-    if let Some(body) = out.get_mut(2..) {
-        let _ = config.encode_into(body);
-    }
+    let _ = encode_set_trail_config_request_into(config, &mut out);
     out
 }
 
@@ -929,9 +746,10 @@ pub fn encode_get_trail_config_response_into(
     config: &TrailConfigV1,
     out: &mut [u8],
 ) -> Option<usize> {
-    let header = out.get_mut(..2)?;
-    header.copy_from_slice(&[FLOAT_OUT_BOY_PACKAGE_ID, GET_TRAIL_CONFIG_COMMAND]);
-    let body = out.get_mut(2..)?;
+    let (header, body) = out.split_at_mut_checked(2)?;
+    let mut writer = LeWriter::new(header);
+    writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+    writer.write_u8(GET_TRAIL_CONFIG_COMMAND).ok()?;
     config
         .encode_into(body)
         .map(|written| written.saturating_add(2))
@@ -955,7 +773,7 @@ pub fn encode_get_trail_config_response(
 pub fn decode_get_trail_config_response(
     response: &[u8],
 ) -> Result<TrailConfigV1, TrailConfigError> {
-    let payload = crate::app_data::parse_fixed_app_data_request::<{ TrailConfigV1::BYTES }>(
+    let payload = parse_fixed_app_data_request::<{ TrailConfigV1::BYTES }>(
         response,
         FLOAT_OUT_BOY_PACKAGE_ID,
         GET_TRAIL_CONFIG_COMMAND,
@@ -971,13 +789,11 @@ pub fn encode_set_trail_config_response_into(
     config: &TrailConfigV1,
     out: &mut [u8],
 ) -> Option<usize> {
-    let header = out.get_mut(..3)?;
-    header.copy_from_slice(&[
-        FLOAT_OUT_BOY_PACKAGE_ID,
-        SET_TRAIL_CONFIG_COMMAND,
-        u8::from(status),
-    ]);
-    let body = out.get_mut(3..)?;
+    let (header, body) = out.split_at_mut_checked(3)?;
+    let mut writer = LeWriter::new(header);
+    writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
+    writer.write_u8(SET_TRAIL_CONFIG_COMMAND).ok()?;
+    writer.write_u8(status.id()).ok()?;
     config
         .encode_into(body)
         .map(|written| written.saturating_add(3))
@@ -1002,14 +818,15 @@ pub fn encode_set_trail_config_response(
 pub fn decode_set_trail_config_response(
     response: &[u8],
 ) -> Result<(TrailConfigAckStatus, TrailConfigV1), TrailConfigError> {
-    let payload = crate::app_data::parse_fixed_app_data_request::<{ 1 + TrailConfigV1::BYTES }>(
+    let payload = parse_fixed_app_data_request::<{ 1 + TrailConfigV1::BYTES }>(
         response,
         FLOAT_OUT_BOY_PACKAGE_ID,
         SET_TRAIL_CONFIG_COMMAND,
     )
     .map_err(TrailConfigError::Frame)?;
     let [status_byte, config_bytes @ ..] = payload;
-    let status = TrailConfigAckStatus::try_from(*status_byte)?;
+    let status = TrailConfigAckStatus::from_wire_id(*status_byte)
+        .ok_or(TrailConfigError::InvalidAckStatus(*status_byte))?;
     let config = TrailConfigV1::decode(config_bytes)?;
     Ok((status, config))
 }
@@ -1024,6 +841,7 @@ mod tests {
         let cfg = TrailConfigV1 {
             mode: TrailMode::TrailFeel,
             shadow_eval: true,
+            gains_enable: true,
             calibration_id: 42,
             wheel_radius_m: 0.135,
             mass_kg: 92.5,
@@ -1040,8 +858,34 @@ mod tests {
             min_speed_m_s: 0.6,
             ..TrailConfigV1::DEFAULT
         };
+        assert_eq!(
+            cfg.flags(),
+            TrailConfigFlags::SHADOW_EVAL | TrailConfigFlags::GAINS_ENABLE
+        );
         let encoded = cfg.encode();
         assert_eq!(TrailConfigV1::decode(&encoded), Ok(cfg));
+    }
+
+    #[test]
+    fn trail_config_flags_reject_reserved_bits() {
+        assert_eq!(
+            TrailConfigFlags::try_from(0x03),
+            Ok(TrailConfigFlags::SHADOW_EVAL | TrailConfigFlags::GAINS_ENABLE)
+        );
+        assert_eq!(
+            TrailConfigFlags::try_from(0x04),
+            Err(TrailConfigError::InvalidFlags(0x04))
+        );
+
+        let mut encoded = TrailConfigV1::DEFAULT.encode();
+        encoded[7] = 0x80;
+        let (body, crc_slot) = encoded.split_at_mut(TrailConfigV1::BYTES - 4);
+        let crc = crc32_ieee(body).to_le_bytes();
+        crc_slot.copy_from_slice(&crc);
+        assert_eq!(
+            TrailConfigV1::decode(&encoded),
+            Err(TrailConfigError::InvalidFlags(0x80))
+        );
     }
 
     #[test]
@@ -1099,19 +943,6 @@ mod tests {
             TrailConfigV1::decode(&[0xff; TrailConfigV1::BYTES]),
             Err(TrailConfigError::InvalidMagic(0xffff_ffff))
         );
-
-        assert_eq!(
-            PropulsionGain::try_from(f32::NAN),
-            Err(PropulsionGainError::NonFinite)
-        );
-        assert_eq!(
-            PropulsionGain::try_from(0.0),
-            Err(PropulsionGainError::NonPositive)
-        );
-        assert_eq!(
-            PropulsionGain::try_from(-0.1),
-            Err(PropulsionGainError::NonPositive)
-        );
     }
 
     #[test]
@@ -1133,16 +964,16 @@ mod tests {
         assert_eq!(
             decode_get_trail_config_response(&get_resp),
             Err(TrailConfigError::Frame(
-                crate::app_data::FixedAppDataRequestError::PackageId { value: 99 }
+                FixedAppDataRequestError::PackageId { value: 99 }
             ))
         );
         get_resp[0] = FLOAT_OUT_BOY_PACKAGE_ID;
         get_resp[1] = 12;
         assert_eq!(
             decode_get_trail_config_response(&get_resp),
-            Err(TrailConfigError::Frame(
-                crate::app_data::FixedAppDataRequestError::Command { value: 12 }
-            ))
+            Err(TrailConfigError::Frame(FixedAppDataRequestError::Command {
+                value: 12
+            }))
         );
 
         let set_resp =
@@ -1151,55 +982,5 @@ mod tests {
             decode_set_trail_config_response(&set_resp),
             Ok((TrailConfigAckStatus::AppliedAndPersisted, cfg))
         );
-    }
-
-    #[test]
-    fn migrate_from_legacy_maps_bounds_and_keeps_fail_closed_mode() {
-        let migrated = TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
-            atr_strength_up: 1.4,
-            atr_strength_down: 1.0,
-            atr_angle_limit_deg: 6.5,
-            torque_tilt_angle_limit_deg: 4.0,
-            brake_tilt_strength: 2.0,
-            turn_tilt_strength: 5.0,
-        });
-        assert_eq!(migrated.mode, TrailMode::Disabled);
-        assert!(!migrated.shadow_eval);
-        assert!(!migrated.gains_enable);
-        assert!(migrated.validate().is_ok());
-        assert!((migrated.load_gain_deg_per_m_s2 - 1.02).abs() < 1e-4);
-        assert!((migrated.theta_load_max_deg - 6.5).abs() < 1e-4);
-        assert!((migrated.theta_brake_max_deg - 1.2).abs() < 1e-4);
-        assert!((migrated.turn_k_deg_per_g - 4.0).abs() < 1e-4);
-
-        // Extreme or non-finite legacy inputs clamp cleanly to validated bounds.
-        let extreme = TrailConfigV1::migrate_from_legacy(LegacyTrailMigrationInput {
-            atr_strength_up: 100.0,
-            atr_strength_down: f32::NAN,
-            atr_angle_limit_deg: 45.0,
-            torque_tilt_angle_limit_deg: 0.0,
-            brake_tilt_strength: 50.0,
-            turn_tilt_strength: f32::INFINITY,
-        });
-        assert_eq!(extreme.mode, TrailMode::Disabled);
-        assert!(extreme.validate().is_ok());
-        assert!((extreme.theta_load_max_deg - 12.0).abs() < 1e-4);
-        assert!((extreme.theta_brake_max_deg - 5.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn derive_ka_prior_matches_hub_motor_physics_and_rejects_invalid_inputs() {
-        // 30 total poles, 0.027 Wb, 11.5" wheel (0.2921 m), 1:1 direct drive, 100 kg -> ~0.0416 (m/s^2)/A.
-        let prior = derive_ka_prior(0.2921, 30, 1.0, 0.027, 100.0).expect("valid prior");
-        assert!((prior.as_m_s2_per_a() - 0.041_595).abs() < 1e-5);
-        // Gear reduction multiplies effective wheel torque and k_a proportionally.
-        let geared = derive_ka_prior(0.2921, 30, 2.0, 0.027, 100.0).expect("valid geared");
-        assert!((geared.as_m_s2_per_a() - 2.0 * prior.as_m_s2_per_a()).abs() < 1e-5);
-        // Invalid or old-firmware (< 0.001 Wb) inputs return None cleanly.
-        assert!(derive_ka_prior(0.2921, 0, 1.0, 0.027, 100.0).is_none());
-        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.0005, 100.0).is_none());
-        assert!(derive_ka_prior(0.0, 30, 1.0, 0.027, 100.0).is_none());
-        assert!(derive_ka_prior(0.2921, 30, 0.0, 0.027, 100.0).is_none());
-        assert!(derive_ka_prior(0.2921, 30, 1.0, 0.027, f32::NAN).is_none());
     }
 }

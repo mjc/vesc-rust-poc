@@ -32,6 +32,17 @@ pub use experiments_imu::{
     ImuExperimentsInput, ImuExperimentsOutput, TrailImuExperiments, TrailImuFastLatch,
 };
 pub use experiments_online_id::{OnlineIdInput, OnlineIdOutput, TrailOnlineIdTracker};
+pub use float_out_boy_protocol::trail::{
+    TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD, TrailConfigAckStatus, TrailConfigError,
+    TrailConfigField, TrailConfigFlags, TrailConfigV1, TrailMode, decode_get_trail_config_response,
+    decode_set_trail_config_response, encode_get_trail_config_response,
+    encode_get_trail_config_response_into, encode_set_trail_config_response,
+    encode_set_trail_config_response_into,
+};
+pub use float_out_boy_protocol::trail_telemetry::{
+    DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
+    TrailSessionInfoV1, TrailTelemetryError, TrailTelemetryV1, TrailTuningHeaderError,
+};
 pub use landing::{
     LandingInput, LandingOutput, LandingPhase, TrailLandingDetector, compose_rate_multiplier,
 };
@@ -43,14 +54,4 @@ pub use telemetry::{
     TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailExperimentsSnapshot,
     TrailTelemetryAccumulator, emit_trail_firmware_log,
 };
-pub use vesc_protocol::trail::{
-    PropulsionGain, PropulsionGainError, TRAIL_CONFIG_MAX_BYTES, TRAIL_EEPROM_START_WORD,
-    TrailConfigAckStatus, TrailConfigError, TrailConfigField, TrailConfigV1, TrailMode,
-    decode_get_trail_config_response, decode_set_trail_config_response,
-    encode_get_trail_config_response, encode_get_trail_config_response_into,
-    encode_set_trail_config_response, encode_set_trail_config_response_into,
-};
-pub use vesc_protocol::trail_telemetry::{
-    DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
-    TrailSessionInfoV1, TrailTelemetryError, TrailTelemetryV1, TrailTuningHeaderError,
-};
+pub use vescpkg_rs::{PropulsionGain, PropulsionGainError};

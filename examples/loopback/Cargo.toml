@@ -14,7 +14,7 @@ name = "Rust BLE loopback test package"
 workspace = true
 
 [dependencies]
-vesc-protocol = { path = "../../crates/vesc-protocol" }
+vesc-protocol = { path = "../../crates/vesc-protocol", features = ["ble-loopback", "audio-smoke"] }
 vescpkg-rs = { path = "../../crates/vescpkg-rs" }
 
 [dev-dependencies]

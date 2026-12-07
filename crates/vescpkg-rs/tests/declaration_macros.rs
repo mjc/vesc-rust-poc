@@ -101,6 +101,12 @@ fn declaration_macros_generate_const_value_apis() {
 #[test]
 fn wire_enum_preserves_ids_and_rejects_unknown_values() {
     assert_eq!(WireMode::First.id(), 3);
+    assert_eq!(u8::from(WireMode::First), 3);
+    assert_eq!(WireMode::from_wire_id(9), Some(WireMode::Second));
+    assert_eq!(WireMode::from_wire_id(4), None);
     assert_eq!(WireMode::try_from(9), Ok(WireMode::Second));
-    assert_eq!(WireMode::try_from(4), Err(4));
+    assert_eq!(
+        WireMode::try_from(4),
+        Err(vescpkg_rs::UnknownWireId::new(4))
+    );
 }

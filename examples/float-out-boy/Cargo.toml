@@ -20,6 +20,7 @@ test-support = ["vescpkg-rs/test-support"]
 
 [dependencies]
 bitflags = { version = "2.13.2", default-features = false }
+float-out-boy-protocol = { path = "../../crates/float-out-boy-protocol" }
 vesc-protocol = { path = "../../crates/vesc-protocol" }
 vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["global-allocator", "in-place-init", "math"] }
 
