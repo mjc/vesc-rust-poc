@@ -123,6 +123,7 @@ impl PackageRuntimeState for PackageState {
 
 #[test]
 fn imu_read_callback_registration_is_exclusive_and_released_on_drop() {
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let first = unsafe { register_imu_read_callback::<Callback>() }.unwrap();
     assert!(matches!(
         unsafe { register_imu_read_callback::<Callback>() },
@@ -134,6 +135,7 @@ fn imu_read_callback_registration_is_exclusive_and_released_on_drop() {
 
 #[test]
 fn package_stop_releases_imu_read_callback_before_next_registration() {
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let lease = unsafe { register_imu_read_callback::<Callback>() }.expect("IMU callback");
     let mut info = vescpkg_rs::test_support::LoaderInfo::new();
     let started = vescpkg_rs::test_support::package_start(&mut info)

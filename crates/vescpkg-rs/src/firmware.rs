@@ -1476,6 +1476,7 @@ mod tests {
 
     static APP_DATA_DISPATCH_STATE: crate::PackageStateStore<AppDataDispatchState> =
         crate::PackageStateStore::new();
+    static APP_DATA_DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl crate::PackageRuntimeState for AppDataDispatchState {
         fn runtime_store() -> &'static crate::PackageStateStore<Self> {
@@ -1757,6 +1758,9 @@ mod tests {
 
     #[test]
     fn prepared_app_data_reply_sends_after_package_state_is_released() {
+        let _lock = APP_DATA_DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = AppDataDispatchState {
             handled: false,
             effect_reentered: false,
@@ -1798,6 +1802,9 @@ mod tests {
 
     #[test]
     fn callback_without_a_reply_clears_the_reused_runtime_buffer() {
+        let _lock = APP_DATA_DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = AppDataDispatchState {
             handled: false,
             effect_reentered: false,
