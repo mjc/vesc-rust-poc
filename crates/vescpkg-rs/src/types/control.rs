@@ -1,6 +1,6 @@
 use core::ops::{Mul, Neg};
 
-use crate::{AngleDegrees, AngularVelocity, Current, MotorCurrent};
+use crate::{Angle, AngularVelocity, Current, MotorCurrent};
 
 /// Mahony pitch feedback gain.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -130,7 +130,7 @@ impl AngleCurrentGain {
     }
 }
 
-impl Mul<AngleCurrentGain> for AngleDegrees {
+impl Mul<AngleCurrentGain> for Angle {
     type Output = MotorCurrent;
 
     fn mul(self, rhs: AngleCurrentGain) -> Self::Output {
@@ -205,7 +205,7 @@ impl IntegralCurrentGain {
     }
 }
 
-impl Mul<IntegralCurrentGain> for AngleDegrees {
+impl Mul<IntegralCurrentGain> for Angle {
     type Output = MotorCurrent;
 
     fn mul(self, rhs: IntegralCurrentGain) -> Self::Output {
@@ -218,7 +218,7 @@ impl Mul<IntegralCurrentGain> for AngleDegrees {
 #[cfg(test)]
 mod tests {
     use super::{AngleCurrentGain, MotorCurrent, PidScale, RateCurrentGain};
-    use crate::{AngleDegrees, Current};
+    use crate::{Angle, Current};
 
     #[test]
     fn typed_control_arithmetic_preserves_domain_values() {
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(gain.scale(), PidScale::new(0.125));
         assert_eq!(gain.effective_amps_per_degree(), 1.25);
 
-        let error = AngleDegrees::from_degrees(2.0);
+        let error = Angle::from_degrees(2.0);
         assert_eq!((error * gain).current().as_amps(), 2.5);
     }
 
@@ -272,7 +272,7 @@ mod tests {
         let expected = (deg * kp) * scale;
 
         assert_eq!(
-            (AngleDegrees::from_degrees(deg) * gain)
+            (Angle::from_degrees(deg) * gain)
                 .current()
                 .as_amps()
                 .to_bits(),

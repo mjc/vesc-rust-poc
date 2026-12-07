@@ -93,17 +93,17 @@ fn flywheel_pitch_gate_is_strict_at_both_float_out_boy_boundaries() {
     let mut konami = FloatOutBoyKonami::new(&[FloatOutBoyFootpadState::Left]);
 
     assert!(!konami.check_flywheel(
-        AngleRadians::from_degrees(75.0),
+        Angle::from_degrees(75.0),
         FloatOutBoyFootpadState::Left,
         TimestampTicks::from_ticks(1_501),
     ));
     assert!(konami.check_flywheel(
-        AngleRadians::from_degrees(75.1),
+        Angle::from_degrees(75.1),
         FloatOutBoyFootpadState::Left,
         TimestampTicks::from_ticks(3_002),
     ));
     assert!(!konami.check_flywheel(
-        AngleRadians::from_degrees(105.0),
+        Angle::from_degrees(105.0),
         FloatOutBoyFootpadState::Left,
         TimestampTicks::from_ticks(4_503),
     ));

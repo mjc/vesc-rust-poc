@@ -3,8 +3,8 @@
 //! Integration coverage for typed firmware IMU vectors.
 
 use vescpkg_rs::{
-    AngleDegrees, AngleRadians, Imu, ImuCalibrationError, ImuOrientation, ImuQuaternion,
-    ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, test_support::FirmwareTest,
+    Angle, ImuCalibrationError, ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX,
+    ImuQuaternionY, ImuQuaternionZ, test_support::FirmwareTest,
 };
 
 #[test]
@@ -14,12 +14,12 @@ fn firmware_imu_exposes_vectors_and_derotated_samples() {
     assert!(!imu.is_ready());
     firmware.set_imu_ready(true);
     assert!(imu.is_ready());
-    imu.set_yaw(AngleRadians::from_radians(0.5));
+    imu.set_yaw(Angle::from_radians(0.5));
     assert!((imu.yaw().as_radians() - 0.5).abs() < 1.0e-6);
     firmware.set_imu_attitude(
-        AngleRadians::from_radians(0.1),
-        AngleRadians::from_radians(-0.2),
-        AngleRadians::from_radians(0.3),
+        Angle::from_radians(0.1),
+        Angle::from_radians(-0.2),
+        Angle::from_radians(0.3),
     );
     let rpy = imu.rpy();
     assert!((rpy.roll().as_radians() - 0.1).abs() < 1.0e-6);
@@ -46,7 +46,7 @@ fn firmware_imu_exposes_vectors_and_derotated_samples() {
     assert_ne!(imu.orientation(), first_orientation);
 
     let calibration = imu
-        .calibrate(AngleDegrees::from_degrees(90.0))
+        .calibrate(Angle::from_degrees(90.0))
         .expect("calibration snapshot");
     assert_eq!(calibration.roll().as_degrees(), 1.0);
     assert_eq!(calibration.pitch().as_degrees(), 2.0);
@@ -116,7 +116,7 @@ fn firmware_imu_rejects_non_finite_calibration_output() {
     firmware.set_imu_calibration_valid(false);
 
     assert_eq!(
-        firmware.imu().calibrate(AngleDegrees::from_degrees(90.0)),
+        firmware.imu().calibrate(Angle::from_degrees(90.0)),
         Err(ImuCalibrationError::InvalidResult)
     );
 }
@@ -126,7 +126,7 @@ fn firmware_imu_rejects_non_finite_calibration_yaw() {
     assert_eq!(
         FirmwareTest::new()
             .imu()
-            .calibrate(AngleDegrees::from_degrees(f32::NAN)),
+            .calibrate(Angle::from_degrees(f32::NAN)),
         Err(ImuCalibrationError::InvalidYaw)
     );
 }

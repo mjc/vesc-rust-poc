@@ -80,9 +80,9 @@ pub(in crate::package) fn snapshot_motor_config(
                 settings.motor_pole_count().ok(),
             ),
         ),
-        foc_motor_r_ohm: settings.foc_motor_resistance().resistance().as_ohms(),
-        foc_motor_l_h: settings.foc_motor_inductance().inductance().as_henries(),
-        foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().flux_linkage().as_webers(),
+        foc_motor_r_ohm: settings.foc_motor_resistance().as_ohms(),
+        foc_motor_l_h: settings.foc_motor_inductance().as_henries(),
+        foc_motor_flux_linkage_wb: settings.foc_motor_flux_linkage().as_webers(),
         #[cfg(test)]
         initialized: true,
     }

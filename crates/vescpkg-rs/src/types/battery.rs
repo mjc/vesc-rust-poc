@@ -10,6 +10,21 @@ macro_rules! current_type {
         pub struct $name(Current);
 
         impl $name {
+            /// Zero current in this domain.
+            pub const ZERO: Self = Self(Current::ZERO);
+
+            /// Construct directly from amps.
+            #[must_use]
+            pub const fn from_amps(amps: f32) -> Self {
+                Self(Current::from_amps(amps))
+            }
+
+            /// Return the current in amps.
+            #[must_use]
+            pub const fn as_amps(self) -> f32 {
+                self.0.as_amps()
+            }
+
             /// Wrap a generic current with battery/input domain meaning.
             #[must_use]
             pub const fn new(current: Current) -> Self {
@@ -33,6 +48,21 @@ macro_rules! voltage_type {
         pub struct $name(Voltage);
 
         impl $name {
+            /// Zero voltage in this domain.
+            pub const ZERO: Self = Self(Voltage::ZERO);
+
+            /// Construct directly from volts.
+            #[must_use]
+            pub const fn from_volts(volts: f32) -> Self {
+                Self(Voltage::from_volts(volts))
+            }
+
+            /// Return the voltage in volts.
+            #[must_use]
+            pub const fn as_volts(self) -> f32 {
+                self.0.as_volts()
+            }
+
             /// Wrap a generic voltage with battery/input domain meaning.
             #[must_use]
             pub const fn new(voltage: Voltage) -> Self {
@@ -56,6 +86,33 @@ macro_rules! energy_type {
         pub struct $name(Energy);
 
         impl $name {
+            /// Zero energy in this domain.
+            pub const ZERO: Self = Self(Energy::ZERO);
+
+            /// Construct directly from watt-hours.
+            #[must_use]
+            pub const fn from_watt_hours(watt_hours: f32) -> Self {
+                Self(Energy::from_watt_hours(watt_hours))
+            }
+
+            /// Return the energy in watt-hours.
+            #[must_use]
+            pub const fn as_watt_hours(self) -> f32 {
+                self.0.as_watt_hours()
+            }
+
+            /// Construct directly from joules.
+            #[must_use]
+            pub const fn from_joules(joules: f32) -> Self {
+                Self(Energy::from_joules(joules))
+            }
+
+            /// Return the energy in joules.
+            #[must_use]
+            pub const fn as_joules(self) -> f32 {
+                self.0.as_joules()
+            }
+
             /// Wrap a generic energy value with battery domain meaning.
             #[must_use]
             pub const fn new(energy: Energy) -> Self {
@@ -79,6 +136,21 @@ macro_rules! charge_type {
         pub struct $name(Charge);
 
         impl $name {
+            /// Zero charge in this domain.
+            pub const ZERO: Self = Self(Charge::ZERO);
+
+            /// Construct directly from amp-hours.
+            #[must_use]
+            pub const fn from_amp_hours(amp_hours: f32) -> Self {
+                Self(Charge::from_amp_hours(amp_hours))
+            }
+
+            /// Return the charge in amp-hours.
+            #[must_use]
+            pub const fn as_amp_hours(self) -> f32 {
+                self.0.as_amp_hours()
+            }
+
             /// Wrap a generic charge value with battery domain meaning.
             #[must_use]
             pub const fn new(charge: Charge) -> Self {

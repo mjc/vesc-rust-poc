@@ -3,7 +3,7 @@
 //! Integration coverage for shared package motor-control state.
 
 use vescpkg_rs::prelude::{
-    AudioFrequency, Current, MotorCurrent, Rpm, SampleRate, TimestampTicks, VescSeconds,
+    Current, Frequency, MotorCurrent, Rpm, SampleRate, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{MotorControl, MotorControlRunState, ParkingBrakeMode};
@@ -20,7 +20,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
 
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
     assert!(control.apply_requested_current(&firmware.motor()));
-    assert_eq!(firmware.keep_alive_count(), 1);
+    assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
     assert_eq!(
         firmware.commanded_current_off_delay().duration(),
@@ -79,7 +79,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
-    assert_eq!(firmware.keep_alive_count(), 1);
+    assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.duty_command_count(), 0);
     assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
@@ -101,7 +101,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
     let firmware = FirmwareTest::new();
     let mut control = MotorControl::default();
     control.play_tone(
-        AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(70.0)),
+        Frequency::from_hertz(70.0),
         MotorCurrent::new(Current::from_amps(2.0)),
         SampleRate::from_hertz(832.0),
     );
@@ -165,7 +165,7 @@ fn shared_motor_control_keeps_high_frequency_tones_alive() {
     let firmware = FirmwareTest::new();
     let mut control = MotorControl::default();
     control.play_tone(
-        AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(1_000.0)),
+        Frequency::from_hertz(1_000.0),
         MotorCurrent::new(Current::from_amps(2.0)),
         SampleRate::from_hertz(500.0),
     );
@@ -186,7 +186,7 @@ fn shared_motor_control_keeps_high_frequency_tones_alive() {
 fn shared_motor_control_preserves_long_tone_half_periods_above_255_ticks() {
     let mut control = MotorControl::default();
     control.play_tone(
-        AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(10.0)),
+        Frequency::from_hertz(10.0),
         MotorCurrent::new(Current::from_amps(1.0)),
         SampleRate::from_hertz(10_000.0),
     );
@@ -211,12 +211,12 @@ fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
         (200.0, f32::INFINITY, 500.0),
     ] {
         control.play_tone(
-            AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(350.0)),
+            Frequency::from_hertz(350.0),
             MotorCurrent::new(Current::from_amps(2.0)),
             SampleRate::from_hertz(500.0),
         );
         control.play_tone(
-            AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(freq)),
+            Frequency::from_hertz(freq),
             MotorCurrent::new(Current::from_amps(intensity)),
             SampleRate::from_hertz(rate),
         );

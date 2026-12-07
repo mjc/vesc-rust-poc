@@ -93,16 +93,16 @@ pub fn store_persisted_trail_config(effects: &FirmwareEffects, config: &TrailCon
 /// Derive a physics-seeded propulsion gain prior `k_a` in `(m/s^2) / A` from typed motor/wheel params.
 #[must_use]
 pub fn derive_ka_prior_from_params(
-    wheel_diameter: vescpkg_rs::prelude::WheelDiameter,
+    wheel_diameter: vescpkg_rs::prelude::Distance,
     motor_poles: vescpkg_rs::prelude::MotorPoleCount,
     gear_ratio: vescpkg_rs::prelude::GearRatio,
-    flux_linkage: vescpkg_rs::prelude::FocMotorFluxLinkage,
+    flux_linkage: vescpkg_rs::prelude::FluxLinkage,
     total_mass_kg: f32,
 ) -> Option<PropulsionGain> {
     let k_t =
         crate::motor_torque::MotorTorqueConstant::try_from_foc_params(flux_linkage, motor_poles)?
             .as_newton_meters_per_amp();
-    let wheel_diameter_m = wheel_diameter.distance().as_meters();
+    let wheel_diameter_m = wheel_diameter.as_meters();
     let gear = gear_ratio.as_f32();
     if !wheel_diameter_m.is_finite()
         || wheel_diameter_m <= 0.01
@@ -236,7 +236,7 @@ pub fn migrate_from_legacy(legacy: LegacyTrailMigrationInput) -> TrailConfigV1 {
 mod tests {
     use super::*;
     use crate::config::FloatOutBoyConfigImage;
-    use vescpkg_rs::{CustomEepromAddress, EepromWord, PersistedLoadOutcome};
+    use vescpkg_rs::{EepromWord, EepromWordOffset, PersistedLoadOutcome};
 
     fn migrate_trail_config_from_legacy_image(image: &FloatOutBoyConfigImage) -> TrailConfigV1 {
         let balance = image.balance();
@@ -309,7 +309,7 @@ mod tests {
         assert!(store_persisted_trail_config(effects, &enabled));
 
         // Corrupt a payload word in companion storage (word 85).
-        let corrupt_addr = CustomEepromAddress::from_index(TRAIL_EEPROM_START_WORD + 5).unwrap();
+        let corrupt_addr = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD + 5);
         assert!(
             firmware
                 .eeprom()
@@ -379,14 +379,12 @@ mod tests {
 
     #[test]
     fn derive_ka_prior_from_params_matches_physics_for_hub_motor() {
-        use vescpkg_rs::prelude::{
-            Distance, FluxLinkage, FocMotorFluxLinkage, GearRatio, MotorPoleCount, WheelDiameter,
-        };
+        use vescpkg_rs::prelude::{Distance, FluxLinkage, GearRatio, MotorPoleCount};
 
-        let wheel = WheelDiameter::new(Distance::from_meters(0.2921));
+        let wheel = Distance::from_meters(0.2921);
         let poles = MotorPoleCount::try_new(30).expect("valid poles");
         let gear = GearRatio::try_new(1.0).expect("valid ratio");
-        let flux = FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.027));
+        let flux = FluxLinkage::from_webers(0.027);
         let k_a = derive_ka_prior_from_params(wheel, poles, gear, flux, 100.0)
             .expect("valid derived prior");
         assert!((k_a.as_m_s2_per_a() - 0.041_595).abs() < 1e-5);

@@ -33,7 +33,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
     state.initialize_imu_timeout(sampled_at);
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
@@ -86,9 +86,9 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
     telemetry.terminate_threads_after_checks(2);
     let threads = telemetry.threads();
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.9),
-        AngleRadians::from_radians(14.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.9),
+        Angle::from_radians(14.0),
+        Angle::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
@@ -107,8 +107,8 @@ fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_
         payloads.electrical_speed(),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0))
     );
-    assert_eq!(payloads.roll(), AngleRadians::from_radians(0.9),);
-    assert_eq!(payloads.pitch(), AngleRadians::from_radians(14.0),);
+    assert!((payloads.roll().as_radians() - 0.9).abs() < 1.0e-6);
+    assert!((payloads.pitch().as_radians() - 14.0).abs() < 1.0e-5);
     assert_eq!(telemetry.thread_termination_check_count(), 2);
     assert_eq!(telemetry.thread_sleep_count(), 1);
     assert_eq!(
@@ -139,7 +139,7 @@ fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop(
             TimestampTicks::from_ticks(0),
         )
         .sleep_us;
-        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+        run_stationary_imu_tick(&mut state, Angle::ZERO);
         sleep_us
     });
 
@@ -186,13 +186,7 @@ fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio()
     );
 
     assert_eq!(firmware.foc_tone_command_count(), 1);
-    assert_f32_eq!(
-        firmware
-            .commanded_foc_tone_frequency()
-            .frequency()
-            .as_hertz(),
-        495.0
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_frequency().as_hertz(), 495.0);
 }
 
 #[test]
@@ -247,25 +241,19 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
     };
     command.apply(firmware.audio());
     assert_eq!(firmware.foc_tone_command_count(), 1);
-    assert_f32_eq!(
-        firmware
-            .commanded_foc_tone_frequency()
-            .frequency()
-            .as_hertz(),
-        495.0
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_frequency().as_hertz(), 495.0);
 }
 
 #[test]
 fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling() {
     let firmware = FirmwareTest::new();
     firmware.set_imu_ready(true);
-    firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
     let input = crate::package::state::ControllerInputSnapshot::sample(
@@ -275,11 +263,7 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
     );
 
     // Simulate an intervening roll beyond startup tolerance before the tick enters the lock.
-    firmware.set_imu_attitude(
-        AngleRadians::from_degrees(80.0),
-        AngleRadians::ZERO,
-        AngleRadians::ZERO,
-    );
+    firmware.set_imu_attitude(Angle::from_degrees(80.0), Angle::ZERO, Angle::ZERO);
 
     super::prepare_main_thread_state_tick(
         &mut state,

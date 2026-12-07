@@ -1,7 +1,7 @@
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyRunState};
 use super::{FloatOutBoyMode, FloatOutBoyPackageState, LoopConfig};
 use crate::config::FloatOutBoyFlywheelConfig;
-use vescpkg_rs::prelude::{AngleDegrees, Ratio, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Ratio, VescSeconds};
 
 const FLYWHEEL_COMMAND_ARMED: u8 = 0x80;
 const FLYWHEEL_COMMAND_MASK: u8 = 0x7f;
@@ -10,12 +10,12 @@ const FLYWHEEL_RELAX_ROLL: u8 = 4;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct FloatOutBoyFlywheelOffsets {
-    pitch: AngleDegrees,
-    roll: AngleDegrees,
+    pitch: Angle,
+    roll: Angle,
 }
 
 impl FloatOutBoyFlywheelOffsets {
-    fn calibrated(pitch: AngleDegrees, roll: AngleDegrees) -> Self {
+    fn calibrated(pitch: Angle, roll: Angle) -> Self {
         Self { pitch, roll }
     }
 
@@ -23,22 +23,17 @@ impl FloatOutBoyFlywheelOffsets {
         self.pitch.is_zero()
     }
 
-    fn apply(
-        self,
-        mode: FloatOutBoyMode,
-        pitch: AngleDegrees,
-        roll: AngleDegrees,
-    ) -> (AngleDegrees, AngleDegrees) {
+    fn apply(self, mode: FloatOutBoyMode, pitch: Angle, roll: Angle) -> (Angle, Angle) {
         if mode != FloatOutBoyMode::Flywheel {
             return (pitch, roll);
         }
 
         let pitch = self.pitch - pitch;
         let roll = roll - self.roll;
-        let roll = if roll < AngleDegrees::from_degrees(-200.0) {
-            roll + AngleDegrees::from_degrees(360.0)
-        } else if roll > AngleDegrees::from_degrees(200.0) {
-            roll - AngleDegrees::from_degrees(360.0)
+        let roll = if roll < Angle::from_degrees(-200.0) {
+            roll + Angle::from_degrees(360.0)
+        } else if roll > Angle::from_degrees(200.0) {
+            roll - Angle::from_degrees(360.0)
         } else {
             roll
         };
@@ -153,8 +148,8 @@ impl FloatOutBoyPackageState {
 
     fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
         if self.flywheel.offsets.needs_calibration() || recalibrate {
-            let pitch = AngleDegrees::from(self.all_data_payloads.pitch());
-            if pitch.abs() < AngleDegrees::from_degrees(70.0) {
+            let pitch = self.all_data_payloads.pitch();
+            if pitch.abs() < Angle::from_degrees(70.0) {
                 if self.flywheel.config.is_some() {
                     self.prepare_flywheel_restore();
                     return Some(true);
@@ -162,10 +157,8 @@ impl FloatOutBoyPackageState {
                 self.set_ride_mode(FloatOutBoyMode::Normal);
                 return Some(false);
             }
-            self.flywheel.offsets = FloatOutBoyFlywheelOffsets::calibrated(
-                pitch,
-                AngleDegrees::from(self.all_data_payloads.roll()),
-            );
+            self.flywheel.offsets =
+                FloatOutBoyFlywheelOffsets::calibrated(pitch, self.all_data_payloads.roll());
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         } else {
             self.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
@@ -215,7 +208,7 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(super) fn runtime_duty_pushback_angle(&self) -> AngleDegrees {
+    pub(super) fn runtime_duty_pushback_angle(&self) -> Angle {
         self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_angle(),
             FloatOutBoyFlywheelConfig::duty_angle,
@@ -223,11 +216,11 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn runtime_duty_pushback_step(&self) -> AngleDegrees {
+    pub(super) fn runtime_duty_pushback_step(&self) -> Angle {
         self.runtime_duty_pushback_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
-    pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> AngleDegrees {
+    pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> Angle {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_speed(),
             FloatOutBoyFlywheelConfig::duty_speed,
@@ -236,14 +229,11 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn runtime_tiltback_return_step(&self) -> AngleDegrees {
+    pub(super) fn runtime_tiltback_return_step(&self) -> Angle {
         self.runtime_tiltback_return_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
-    pub(super) fn runtime_tiltback_return_step_elapsed(
-        &self,
-        elapsed: VescSeconds,
-    ) -> AngleDegrees {
+    pub(super) fn runtime_tiltback_return_step_elapsed(&self, elapsed: VescSeconds) -> Angle {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.tiltback_return_speed(),
             FloatOutBoyFlywheelConfig::duty_speed,
@@ -263,9 +253,9 @@ impl FloatOutBoyPackageState {
     pub(super) fn flywheel_attitude(
         &self,
         mode: FloatOutBoyMode,
-        pitch: AngleDegrees,
-        roll: AngleDegrees,
-    ) -> (AngleDegrees, AngleDegrees) {
+        pitch: Angle,
+        roll: Angle,
+    ) -> (Angle, Angle) {
         self.flywheel.offsets.apply(mode, pitch, roll)
     }
 }

@@ -28,10 +28,10 @@ pub(crate) fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 #[inline]
 #[must_use]
 pub(crate) fn normalize_quaternion(quat: ImuQuaternion) -> Option<[f32; 4]> {
-    let qw = f32::from(quat.w());
-    let qx = f32::from(quat.x());
-    let qy = f32::from(quat.y());
-    let qz = f32::from(quat.z());
+    let qw = quat.w().as_f32();
+    let qx = quat.x().as_f32();
+    let qy = quat.y().as_f32();
+    let qz = quat.z().as_f32();
     if !qw.is_finite() || !qx.is_finite() || !qy.is_finite() || !qz.is_finite() {
         return None;
     }
@@ -74,9 +74,9 @@ pub(crate) fn rotate_body_to_world(quat: ImuQuaternion, v_b: [f32; 3]) -> [f32; 
 pub(crate) fn rotate_world_to_body(quat: ImuQuaternion, v_w: [f32; 3]) -> [f32; 3] {
     let conj = ImuQuaternion::from_components(
         quat.w(),
-        vescpkg_rs::ImuQuaternionX::new(-f32::from(quat.x())),
-        vescpkg_rs::ImuQuaternionY::new(-f32::from(quat.y())),
-        vescpkg_rs::ImuQuaternionZ::new(-f32::from(quat.z())),
+        vescpkg_rs::ImuQuaternionX::new(-quat.x().as_f32()),
+        vescpkg_rs::ImuQuaternionY::new(-quat.y().as_f32()),
+        vescpkg_rs::ImuQuaternionZ::new(-quat.z().as_f32()),
     );
     rotate_body_to_world(conj, v_w)
 }
@@ -191,7 +191,7 @@ impl TrailImuFastLatch {
         let Some((norm_g, f_z_w)) = accel_norm_and_fz_world(accel_g, orientation) else {
             return;
         };
-        let dt_raw = sample.period().duration().as_seconds();
+        let dt_raw = sample.period().as_seconds();
         let dt_s = if dt_raw.is_finite() && dt_raw > 0.0 {
             dt_raw.clamp(1.0e-4, 0.2)
         } else {
@@ -530,7 +530,7 @@ mod tests {
                 vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
                 vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
             ),
-            vescpkg_rs::ImuSamplePeriod::new(vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0)),
+            vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0),
         );
         let impact_sample = ImuReadSample::from_parts(
             vescpkg_rs::ImuAcceleration::from_axes(
@@ -548,7 +548,7 @@ mod tests {
                 vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
                 vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
             ),
-            vescpkg_rs::ImuSamplePeriod::new(vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0)),
+            vescpkg_rs::VescSeconds::from_seconds(1.0 / 620.0),
         );
 
         latch.record_sample(drop_sample, orientation);

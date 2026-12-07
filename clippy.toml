@@ -2,9 +2,8 @@
 # operators do not panic or overflow. Keep integer and unaudited operator types
 # covered by `clippy::arithmetic_side_effects`.
 arithmetic-side-effects-allowed = [
+  "vescpkg_rs::Angle",
   "vescpkg_rs::AngleCurrentGain",
-  "vescpkg_rs::AngleDegrees",
-  "vescpkg_rs::AngleRadians",
   "vescpkg_rs::AccelerationG",
   "vescpkg_rs::AngularVelocity",
   "vescpkg_rs::BatteryCellCount",

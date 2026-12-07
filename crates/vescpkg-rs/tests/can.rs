@@ -3,10 +3,10 @@
 //! Integration coverage for the safe CAN facade.
 
 use vescpkg_rs::{
-    AngleDegrees, CanBus, CanControllerId, CanError, CanExtendedId, CanExtendedIdError,
-    CanHardwareType, CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanStandardId,
-    CanStandardIdError, CanStatusStore, Current, CurrentRelative, DutyCycle, ElectricalSpeed,
-    MotorCurrent, PackageRuntimeState, PackageStateStore, PidPosition, Rpm, SignedRatio,
+    Angle, CanBus, CanControllerId, CanError, CanExtendedId, CanExtendedIdError, CanHardwareType,
+    CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanStandardId, CanStandardIdError,
+    CanStatusStore, Current, CurrentRelative, DutyCycle, ElectricalSpeed, MotorCurrent,
+    PackageRuntimeState, PackageStateStore, PidPosition, Rpm, SignedRatio,
 };
 
 struct ReceiverHandler;
@@ -57,7 +57,7 @@ fn can_bus_transmits_bounded_payloads_and_copies_status() {
     .expect("remote speed command");
     bus.set_position(
         CanControllerId::new(7),
-        PidPosition::new(AngleDegrees::from_degrees(12.0)),
+        PidPosition::new(Angle::from_degrees(12.0)),
     )
     .expect("remote position command");
     bus.set_current_relative(
@@ -184,7 +184,7 @@ fn can_bus_copies_status_message_five() {
         .expect("CAN status message 5");
 
     assert_eq!(status.input_voltage().voltage().as_volts(), 48.0);
-    assert_eq!(status.tachometer().steps().as_steps(), 1234);
+    assert_eq!(status.tachometer().as_steps(), 1234);
 }
 
 #[test]
@@ -439,10 +439,7 @@ fn can_bus_rejects_non_finite_commands_before_ffi() {
             Err(CanError::NonFinite)
         );
         assert_eq!(
-            bus.set_position(
-                controller,
-                PidPosition::new(AngleDegrees::from_degrees(bad))
-            ),
+            bus.set_position(controller, PidPosition::new(Angle::from_degrees(bad))),
             Err(CanError::NonFinite)
         );
     }

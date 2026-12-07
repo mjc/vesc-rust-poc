@@ -484,7 +484,7 @@ mod tests {
                     ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
                     ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
                 ),
-                ImuSamplePeriod::new(VescSeconds::from_seconds(dt_s)),
+                VescSeconds::from_seconds(dt_s),
             )
         };
 

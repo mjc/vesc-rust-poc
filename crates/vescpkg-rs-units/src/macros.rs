@@ -77,6 +77,12 @@ macro_rules! scalar_unit {
                 Self(self.0 + (target.0 - self.0) * alpha)
             }
 
+            /// Return true when this value is finite.
+            #[must_use]
+            pub const fn is_finite(self) -> bool {
+                self.0.is_finite()
+            }
+
             /// Return the smaller same-unit value.
             #[must_use]
             pub fn min(self, rhs: Self) -> Self {
@@ -88,6 +94,23 @@ macro_rules! scalar_unit {
             pub fn max(self, rhs: Self) -> Self {
                 Self(self.0.max(rhs.0))
             }
+
+            /// Clamp this value into the inclusive range `min..=max` without panicking.
+            #[must_use]
+            pub const fn clamp(self, min: Self, max: Self) -> Self {
+                let (lo, hi) = if min.0 <= max.0 {
+                    (min, max)
+                } else {
+                    (max, min)
+                };
+                if self.0 < lo.0 {
+                    lo
+                } else if self.0 > hi.0 {
+                    hi
+                } else {
+                    self
+                }
+            }
         }
 
         impl core::ops::Add for $name {
@@ -95,6 +118,12 @@ macro_rules! scalar_unit {
 
             fn add(self, rhs: Self) -> Self::Output {
                 Self(self.0 + rhs.0)
+            }
+        }
+
+        impl core::ops::AddAssign for $name {
+            fn add_assign(&mut self, rhs: Self) {
+                self.0 += rhs.0;
             }
         }
 
@@ -106,6 +135,12 @@ macro_rules! scalar_unit {
             }
         }
 
+        impl core::ops::SubAssign for $name {
+            fn sub_assign(&mut self, rhs: Self) {
+                self.0 -= rhs.0;
+            }
+        }
+
         impl core::ops::Mul<f32> for $name {
             type Output = Self;
 
@@ -114,11 +149,23 @@ macro_rules! scalar_unit {
             }
         }
 
+        impl core::ops::MulAssign<f32> for $name {
+            fn mul_assign(&mut self, rhs: f32) {
+                self.0 *= rhs;
+            }
+        }
+
         impl core::ops::Div<f32> for $name {
             type Output = Self;
 
             fn div(self, rhs: f32) -> Self::Output {
                 Self(self.0 / rhs)
+            }
+        }
+
+        impl core::ops::DivAssign<f32> for $name {
+            fn div_assign(&mut self, rhs: f32) {
+                self.0 /= rhs;
             }
         }
 
@@ -159,6 +206,12 @@ macro_rules! scalar_unit_f64 {
             pub const fn $as(self) -> f64 {
                 self.0
             }
+
+            /// Return true when this value is finite.
+            #[must_use]
+            pub const fn is_finite(self) -> bool {
+                self.0.is_finite()
+            }
         }
     };
 }
@@ -166,7 +219,7 @@ macro_rules! scalar_unit_f64 {
 macro_rules! scalar_int_unit {
     ($name:ident, $from:ident, $as:ident, $storage:ty, $unit:literal) => {
         #[doc = concat!("Generic measurement value stored in ", $unit, ".")]
-        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(transparent)]
         pub struct $name($storage);
 
@@ -189,9 +242,21 @@ macro_rules! scalar_int_unit {
 macro_rules! bounded_unit {
     ($name:ident, $from:ident, $from_const:ident, $as:ident, $min:expr, $max:expr, $unit:literal) => {
         #[doc = concat!("Bounded generic measurement value stored in ", $unit, ".")]
-        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
         #[repr(transparent)]
         pub struct $name(f32);
+
+        impl Default for $name {
+            fn default() -> Self {
+                const {
+                    assert!(
+                        $min <= 0.0 && 0.0 <= $max,
+                        "bounded_unit! Default requires 0.0 to lie within bounds",
+                    );
+                }
+                Self(0.0)
+            }
+        }
 
         impl $name {
             /// Inclusive lower bound for this unit.
@@ -236,10 +301,41 @@ macro_rules! bounded_unit {
                 }
             }
 
+            /// Return true when this value is finite.
+            #[must_use]
+            pub const fn is_finite(self) -> bool {
+                self.0.is_finite()
+            }
+
+            /// Clamp this bounded value into the inclusive range `min..=max` without panicking.
+            #[must_use]
+            pub const fn clamp(self, min: Self, max: Self) -> Self {
+                let (lo, hi) = if min.0 <= max.0 {
+                    (min, max)
+                } else {
+                    (max, min)
+                };
+                if self.0 < lo.0 {
+                    lo
+                } else if self.0 > hi.0 {
+                    hi
+                } else {
+                    self
+                }
+            }
+
             #[doc = concat!("Return this value in ", $unit, ".")]
             #[must_use]
             pub const fn $as(self) -> f32 {
                 self.0
+            }
+        }
+
+        impl TryFrom<f32> for $name {
+            type Error = crate::BoundedUnitError;
+
+            fn try_from(value: f32) -> Result<Self, Self::Error> {
+                Self::$from(value)
             }
         }
     };

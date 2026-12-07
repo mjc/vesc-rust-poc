@@ -72,9 +72,9 @@ fn package_author_models_float_out_boy_ride_inputs_without_raw_float_handoff() {
         FloatOutBoyFootpadState::Both,
     );
     let attitude = ImuAttitude::new(
-        AngleRadians::from_radians(-0.01),
-        AngleRadians::from_radians(0.03),
-        AngleRadians::from_radians(1.25),
+        Angle::from_radians(-0.01),
+        Angle::from_radians(0.03),
+        Angle::from_radians(1.25),
     );
     let angular_rate = ImuAngularRate::from_axes(
         ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(12.0)),
@@ -350,18 +350,18 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        AngleDegrees::from_degrees(1.5),
-        AngleDegrees::from_degrees(0.25),
-        AngleDegrees::from_degrees(-0.5),
-        AngleDegrees::from_degrees(0.75),
-        AngleDegrees::from_degrees(-0.125),
-        AngleDegrees::from_degrees(2.0),
+        Angle::from_degrees(1.5),
+        Angle::from_degrees(0.25),
+        Angle::from_degrees(-0.5),
+        Angle::from_degrees(0.75),
+        Angle::from_degrees(-0.125),
+        Angle::from_degrees(2.0),
     );
     let payload = FloatOutBoyAllDataPayloads::new(
         MotorCurrent::new(Current::from_amps(9.5)),
-        AngleRadians::from_radians(0.03),
-        AngleRadians::from_radians(-0.02),
-        AngleRadians::from_radians(0.04),
+        Angle::from_radians(0.03),
+        Angle::from_radians(-0.02),
+        Angle::from_radians(0.04),
         ride_state,
         FloatOutBoyBeepReason::LowVoltage,
         footpad,

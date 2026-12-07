@@ -3,8 +3,8 @@ use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::trail::GainScheduleOutput;
 use vescpkg_rs::Rpm;
 use vescpkg_rs::prelude::{
-    AngleRadians, AngularVelocity, ElectricalSpeed, MotorCurrent, MotorCurrentLimit, PidScale,
-    SampleRate, VescSeconds,
+    Angle, AngularVelocity, ElectricalSpeed, MotorCurrent, MotorCurrentLimit, PidScale, SampleRate,
+    VescSeconds,
 };
 
 const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
@@ -58,7 +58,7 @@ pub(crate) fn bounded_sin_cos(angle: f32) -> (f32, f32) {
 /// Project pitch and yaw gyro rates onto the board pitch axis using roll.
 #[inline]
 pub(crate) fn pitch_rate(
-    roll: AngleRadians,
+    roll: Angle,
     gyro_pitch: AngularVelocity,
     gyro_yaw: AngularVelocity,
 ) -> AngularVelocity {

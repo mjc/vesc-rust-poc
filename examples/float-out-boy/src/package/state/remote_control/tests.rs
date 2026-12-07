@@ -5,7 +5,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
 use vescpkg_rs::prelude::{
-    AngleDegrees, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
+    Angle, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
 
 fn remote_packet(value: i8) -> [u8; 3] {
@@ -43,7 +43,7 @@ fn input_tilt_first_update_matches_refloat_smooth_setpoint() {
     remote_control.set_input(SignedRatio::from_ratio_const(1.0));
 
     let setpoint = remote_control.update_input_tilt(
-        AngleDegrees::from_degrees(10.0),
+        Angle::from_degrees(10.0),
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
     );
@@ -60,25 +60,25 @@ fn input_tilt_uses_serialized_filter_time_constant() {
     slower.set_input(input);
 
     let faster_setpoint = faster.update_input_tilt(
-        AngleDegrees::from_degrees(10.0),
+        Angle::from_degrees(10.0),
         VescSeconds::from_seconds(0.1),
         SampleRate::from_hertz(500.0),
     );
     let slower_setpoint = slower.update_input_tilt(
-        AngleDegrees::from_degrees(10.0),
+        Angle::from_degrees(10.0),
         VescSeconds::from_seconds(0.4),
         SampleRate::from_hertz(500.0),
     );
 
     assert!(faster_setpoint > slower_setpoint);
-    assert!(slower_setpoint > AngleDegrees::ZERO);
+    assert!(slower_setpoint > Angle::ZERO);
 }
 
 #[test]
 fn input_tilt_reversal_eventually_crosses_zero() {
     let mut remote_control = RemoteControlState::default();
     remote_control.set_input(SignedRatio::from_ratio_const(1.0));
-    let angle_limit = AngleDegrees::from_degrees(10.0);
+    let angle_limit = Angle::from_degrees(10.0);
     let sample_rate = SampleRate::from_hertz(500.0);
     for _ in 0..100 {
         remote_control.update_input_tilt(angle_limit, VescSeconds::from_seconds(0.2), sample_rate);
@@ -96,7 +96,7 @@ fn input_tilt_reversal_eventually_crosses_zero() {
 
 #[test]
 fn input_tilt_stays_within_five_percent_over_equal_time_at_different_cadences() {
-    let angle_limit = AngleDegrees::from_degrees(10.0);
+    let angle_limit = Angle::from_degrees(10.0);
     let mut nominal = RemoteControlState::default();
     let mut delayed = RemoteControlState::default();
     let input = SignedRatio::from_ratio_const(1.0);
@@ -144,8 +144,8 @@ fn negative_angle_limit_mirrors_the_remote_tilt_setpoint() {
         SampleRate::from_hertz(500.0),
     );
     for _ in 0..100 {
-        positive.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed);
-        negative.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
+        positive.update_input_tilt_elapsed(Angle::from_degrees(10.0), elapsed);
+        negative.update_input_tilt_elapsed(Angle::from_degrees(-10.0), elapsed);
     }
 
     assert_eq!(
@@ -165,17 +165,16 @@ fn flipping_signed_angle_limit_reverses_a_seeded_smoother() {
     );
 
     for _ in 0..200 {
-        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(10.0), elapsed);
+        remote_control.update_input_tilt_elapsed(Angle::from_degrees(10.0), elapsed);
     }
     let seeded = remote_control.tilt_setpoint.value();
-    assert!(seeded > AngleDegrees::from_degrees(1.0));
+    assert!(seeded > Angle::from_degrees(1.0));
 
-    let after_flip =
-        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
-    assert!(after_flip > AngleDegrees::ZERO);
+    let after_flip = remote_control.update_input_tilt_elapsed(Angle::from_degrees(-10.0), elapsed);
+    assert!(after_flip > Angle::ZERO);
 
     for _ in 0..500 {
-        remote_control.update_input_tilt_elapsed(AngleDegrees::from_degrees(-10.0), elapsed);
+        remote_control.update_input_tilt_elapsed(Angle::from_degrees(-10.0), elapsed);
     }
     assert!(remote_control.tilt_setpoint.value().is_negative());
 }
@@ -185,14 +184,14 @@ fn runtime_reset_clears_remote_tilt_motion() {
     let mut remote_control = RemoteControlState::default();
     remote_control.set_input(SignedRatio::from_ratio_const(1.0));
     remote_control.update_input_tilt(
-        AngleDegrees::from_degrees(10.0),
+        Angle::from_degrees(10.0),
         VescSeconds::from_seconds(0.2),
         SampleRate::from_hertz(500.0),
     );
 
     remote_control.reset_runtime_vars();
 
-    assert_eq!(remote_control.tilt_setpoint.value(), AngleDegrees::ZERO);
+    assert_eq!(remote_control.tilt_setpoint.value(), Angle::ZERO);
 }
 
 #[test]

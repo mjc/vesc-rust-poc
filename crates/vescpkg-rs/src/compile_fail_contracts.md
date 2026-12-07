@@ -118,10 +118,10 @@ let _ = StatefulCallbackContext::begin(&access);
 Custom EEPROM access requires an SDK-issued firmware-effect phase:
 
 ```compile_fail
-use vescpkg_rs::{CustomEeprom, CustomEepromAddress};
+use vescpkg_rs::{CustomEeprom, EepromWordOffset};
 
-let address = CustomEepromAddress::from_index(0).unwrap();
-let _ = CustomEeprom::new().read(address);
+let offset = EepromWordOffset::from_index(0);
+let _ = CustomEeprom::new().read(offset);
 ```
 
 Firmware-setting mutation requires an SDK-issued firmware-effect phase:
@@ -792,14 +792,14 @@ fn local_table(audio: FocAudio, channel: AudioChannel) {
 ```
 
 ```compile_fail
-use vescpkg_rs::{AudioSampleRate, AudioVoltage, FocAudio, SampleRate, Voltage};
+use vescpkg_rs::{FocAudio, SampleRate, Voltage};
 
 fn local_samples(audio: FocAudio) {
     let samples = [1_i8, -2_i8, 3_i8];
     let _ = audio.play_samples(
         &samples,
-        AudioSampleRate::new(SampleRate::from_hertz(22_050.0)),
-        AudioVoltage::new(Voltage::from_volts(0.2)),
+        SampleRate::from_hertz(22_050.0),
+        Voltage::from_volts(0.2),
     );
 }
 ```

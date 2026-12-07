@@ -4,7 +4,7 @@ use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
 use vescpkg_rs::WrappedAngleMotion;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, Current, Frequency, MotorCurrent, PidScale, Rpm, RpmPerSecond,
+    Angle, AngularVelocity, Current, Frequency, MotorCurrent, PidScale, Rpm, RpmPerSecond,
     SampleRate, VescSeconds,
 };
 use vescpkg_rs::{
@@ -21,7 +21,7 @@ struct AtrState {
     angle: SmoothSetpoint,
     accel_diff: Rpm,
     speed_boost: f32,
-    transition_target: AngleDegrees,
+    transition_target: Angle,
     transition_boost: SmoothSetpointMultiplier,
 }
 
@@ -31,7 +31,7 @@ struct TurnTiltState {
     yaw: WrappedAngleMotion,
 }
 
-fn combine_torque_offsets(ab: AngleDegrees, torque: AngleDegrees) -> AngleDegrees {
+fn combine_torque_offsets(ab: Angle, torque: Angle) -> Angle {
     if ab.has_same_sign(torque) {
         ab.abs().max(torque.abs()) * ab.signum()
     } else {
@@ -40,15 +40,15 @@ fn combine_torque_offsets(ab: AngleDegrees, torque: AngleDegrees) -> AngleDegree
 }
 
 fn atr_transition_multiplier(
-    setpoint: AngleDegrees,
-    transition_target: AngleDegrees,
+    setpoint: Angle,
+    transition_target: Angle,
     configured: PidScale,
 ) -> SmoothSetpointMultiplier {
     let opposite_signs = (setpoint.is_positive() && transition_target.is_negative())
         || (setpoint.is_negative() && transition_target.is_positive());
-    let excess = (setpoint - transition_target).abs() - AngleDegrees::from_degrees(1.0);
+    let excess = (setpoint - transition_target).abs() - Angle::from_degrees(1.0);
     let factor = if opposite_signs && excess.is_positive() {
-        1.0 + excess.min(AngleDegrees::from_degrees(1.0)).as_degrees() * (configured.value() - 1.0)
+        1.0 + excess.min(Angle::from_degrees(1.0)).as_degrees() * (configured.value() - 1.0)
     } else {
         1.0
     };
@@ -75,7 +75,7 @@ fn clamp<T: PartialOrd>(value: T, min: T, max: T) -> T {
     }
 }
 
-fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> AngleDegrees {
+fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> Angle {
     let abs_erpm = erpm.abs();
     let variable_max = config.tiltback_variable_max();
     let variable_rate = config.tiltback_variable().value() / 1_000.0 * variable_max.signum();
@@ -89,11 +89,10 @@ fn nose_target(config: &FloatOutBoyConfigImage, erpm: Rpm) -> AngleDegrees {
         Rpm::ZERO,
         variable_max_erpm,
     );
-    let mut target =
-        AngleDegrees::from_degrees(variable_rate * variable_erpm.as_revolutions_per_minute())
-            * erpm.signum();
+    let mut target = Angle::from_degrees(variable_rate * variable_erpm.as_revolutions_per_minute())
+        * erpm.signum();
     if abs_erpm > config.tiltback_constant_erpm().rpm() {
-        target = target + config.tiltback_constant() * erpm.signum();
+        target += config.tiltback_constant() * erpm.signum();
     }
     target
 }
@@ -102,7 +101,7 @@ fn torque_target(
     config: crate::config::FloatOutBoyBalanceConfig<'_>,
     torque: MotorTorque,
     braking: bool,
-) -> AngleDegrees {
+) -> Angle {
     let configured_strength = if braking {
         config.torque_tilt_regen_strength()
     } else {
@@ -113,7 +112,7 @@ fn torque_target(
     let start_torque = REFLOAT_COMPAT_TORQUE_CONSTANT
         .torque_from_motor_current(config.torque_tilt_start_current());
     let excess_torque_nm = torque.abs().minus(start_torque).as_newton_meters().max(0.0);
-    AngleDegrees::from_degrees(excess_torque_nm * strength).min(config.torque_tilt_angle_limit())
+    Angle::from_degrees(excess_torque_nm * strength).min(config.torque_tilt_angle_limit())
         * torque.signum()
 }
 
@@ -145,15 +144,15 @@ fn turn_target(
     config: crate::config::FloatOutBoyBalanceConfig<'_>,
     strength: PidScale,
     erpm: Rpm,
-) -> AngleDegrees {
+) -> Angle {
     let abs_erpm = erpm.abs();
     if abs_erpm < config.turn_tilt_start_erpm().rpm()
         || state.yaw.aggregate().abs() < config.turn_tilt_start_angle()
         || state.yaw.rate().abs() < TURN_TILT_YAW_RATE_THRESHOLD
     {
-        return AngleDegrees::ZERO;
+        return Angle::ZERO;
     }
-    let mut target = AngleDegrees::from_degrees(
+    let mut target = Angle::from_degrees(
         state.yaw.rate().abs().as_degrees_per_second() / REFLOAT_COMPAT_LOOP_RATE.as_hertz()
             * strength.value(),
     );
@@ -164,21 +163,21 @@ fn turn_target(
     } else {
         1.0 + boost_pct
     };
-    target = target * boost;
+    target *= boost;
     let damper = if abs_erpm < Rpm::from_revolutions_per_minute(2_000.0) {
         0.5
     } else {
         1.0
     };
-    target = target
-        * (1.0 + state.yaw.aggregate().abs() * damper / config.turn_tilt_yaw_aggregate()).min(2.0);
+    target *=
+        (1.0 + state.yaw.aggregate().abs() * damper / config.turn_tilt_yaw_aggregate()).min(2.0);
     let limit = config.turn_tilt_angle_limit().abs();
     clamp(target, -limit, limit) * erpm.signum()
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct RideModifierState {
-    nose: AngleDegrees,
+    nose: Angle,
     torque: SmoothSetpoint,
     atr: AtrState,
     brake: SmoothSetpoint,
@@ -187,9 +186,9 @@ pub(super) struct RideModifierState {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RideModifierInput {
-    pub(super) base_setpoint: AngleDegrees,
-    pub(super) remote_setpoint: AngleDegrees,
-    pub(super) balance_pitch: AngleDegrees,
+    pub(super) base_setpoint: Angle,
+    pub(super) remote_setpoint: Angle,
+    pub(super) balance_pitch: Angle,
     pub(super) motor_erpm: Rpm,
     pub(super) filtered_torque: MotorTorque,
     pub(super) motor_current: MotorCurrent,
@@ -233,7 +232,7 @@ impl RideModifierState {
 
     pub(super) fn aggregate_yaw(
         &mut self,
-        yaw: AngleDegrees,
+        yaw: Angle,
         elapsed: VescSeconds,
         filter_rate: SampleRate,
     ) {
@@ -329,8 +328,8 @@ impl RideModifierState {
     /// Package the active modifier offsets into the board setpoint and telemetry channels.
     fn applied_setpoints(
         &self,
-        base_setpoint: AngleDegrees,
-        remote_setpoint: AngleDegrees,
+        base_setpoint: Angle,
+        remote_setpoint: Angle,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         let ab = self.atr.angle.value() + self.brake.value();
         let combined_torque = combine_torque_offsets(ab, self.torque.value());
@@ -342,16 +341,16 @@ impl RideModifierState {
     /// modifier offsets to `board_setpoint`.
     pub(super) fn frozen_setpoints(
         &self,
-        base_setpoint: AngleDegrees,
-        remote_setpoint: AngleDegrees,
+        base_setpoint: Angle,
+        remote_setpoint: Angle,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         self.package_setpoints(base_setpoint + remote_setpoint, remote_setpoint)
     }
 
     fn package_setpoints(
         &self,
-        board: AngleDegrees,
-        remote_setpoint: AngleDegrees,
+        board: Angle,
+        remote_setpoint: Angle,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
         FloatOutBoyRealtimeRuntimeSetpoints::new(
             board,
@@ -449,9 +448,9 @@ impl RideModifierState {
             config.atr_threshold_up()
         };
         let target =
-            AngleDegrees::from_degrees(strength * self.atr.accel_diff.as_revolutions_per_minute());
+            Angle::from_degrees(strength * self.atr.accel_diff.as_revolutions_per_minute());
         let target = if target.abs() < threshold {
-            AngleDegrees::ZERO
+            Angle::ZERO
         } else {
             target - threshold * target.signum()
         };
@@ -486,7 +485,7 @@ impl RideModifierState {
             -(0.5 + (20.0 - strength) / 5.0)
         };
         let balance_offset = input.base_setpoint + input.remote_setpoint - input.balance_pitch;
-        let mut target = AngleDegrees::ZERO;
+        let mut target = Angle::ZERO;
         if factor < 0.0
             && motor.braking
             && motor.abs_erpm() > Rpm::from_revolutions_per_minute(2_000.0)

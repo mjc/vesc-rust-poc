@@ -4,15 +4,13 @@
     reason = "error variants document failures"
 )]
 
-use crate::types::ImuQuaternion;
 use crate::types::{
     ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
     ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuAttitude, ImuMagneticField,
-    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuOrientation, ImuReadSample,
-    ImuSamplePeriod,
+    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuOrientation, ImuQuaternion,
+    ImuReadSample,
 };
-use crate::units::{AccelerationG, AngularVelocity, MagneticFluxDensity, VescSeconds};
-use crate::units::{AngleDegrees, AngleRadians};
+use crate::units::{AccelerationG, Angle, AngularVelocity, MagneticFluxDensity, VescSeconds};
 use core::marker::PhantomData;
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::AtomicBool;
@@ -347,9 +345,9 @@ impl FirmwareAhrs {
         // SAFETY: `&raw const self.attitude` is a valid initialized `AttitudeInfo`.
         let yaw = unsafe { crate::ffi::ahrs_get_yaw(&raw const self.attitude) };
         ImuAttitude::new(
-            AngleRadians::from_radians(roll),
-            AngleRadians::from_radians(pitch),
-            AngleRadians::from_radians(yaw),
+            Angle::from_radians(roll),
+            Angle::from_radians(pitch),
+            Angle::from_radians(yaw),
         )
     }
 
@@ -438,7 +436,7 @@ fn update_values(sample: ImuReadSample) -> Result<([f32; 3], [f32; 3], f32), Fir
         ]
     });
     let acceleration = acceleration_values(sample.acceleration())?;
-    let period = sample.period().duration().as_seconds();
+    let period = sample.period().as_seconds();
     if !gyro.iter().all(|value| value.is_finite()) || !period.is_finite() || period <= 0.0 {
         return Err(if period.is_finite() && period > 0.0 {
             FirmwareAhrsError::InvalidVector
@@ -452,9 +450,9 @@ fn update_values(sample: ImuReadSample) -> Result<([f32; 3], [f32; 3], f32), Fir
 /// Owned firmware IMU calibration result.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImuCalibration {
-    roll: AngleDegrees,
-    pitch: AngleDegrees,
-    yaw: AngleDegrees,
+    roll: Angle,
+    pitch: Angle,
+    yaw: Angle,
     acceleration_offset: ImuAcceleration,
     angular_rate_offset: ImuAngularRate,
 }
@@ -466,9 +464,9 @@ impl ImuCalibration {
             return Err(ImuCalibrationError::InvalidResult);
         }
         Ok(Self {
-            roll: AngleDegrees::from_degrees(values[0]),
-            pitch: AngleDegrees::from_degrees(values[1]),
-            yaw: AngleDegrees::from_degrees(values[2]),
+            roll: Angle::from_degrees(values[0]),
+            pitch: Angle::from_degrees(values[1]),
+            yaw: Angle::from_degrees(values[2]),
             acceleration_offset: ImuAcceleration::from_axes(
                 ImuAccelerationX::new(AccelerationG::from_g(values[3])),
                 ImuAccelerationY::new(AccelerationG::from_g(values[4])),
@@ -482,21 +480,21 @@ impl ImuCalibration {
         })
     }
 
-    /// Return the calibrated roll rotation in degrees.
+    /// Return the calibrated roll rotation.
     #[must_use]
-    pub const fn roll(self) -> AngleDegrees {
+    pub const fn roll(self) -> Angle {
         self.roll
     }
 
-    /// Return the calibrated pitch rotation in degrees.
+    /// Return the calibrated pitch rotation.
     #[must_use]
-    pub const fn pitch(self) -> AngleDegrees {
+    pub const fn pitch(self) -> Angle {
         self.pitch
     }
 
-    /// Return the requested calibrated yaw rotation in degrees.
+    /// Return the requested calibrated yaw rotation.
     #[must_use]
-    pub const fn yaw(self) -> AngleDegrees {
+    pub const fn yaw(self) -> Angle {
         self.yaw
     }
 
@@ -532,146 +530,6 @@ impl core::fmt::Display for ImuCalibrationError {
 }
 
 impl core::error::Error for ImuCalibrationError {}
-
-/// IMU operations backed by firmware slots.
-pub trait ImuBindings {
-    /// Return whether firmware IMU startup has completed.
-    ///
-    /// Float Out Boy v1.2.1 gates `STATE_STARTUP` -> `STATE_READY` on this at
-    /// `src/main.c:833-838`; the VESC ABI slot is declared at
-    /// `vesc_pkg_lib/vesc_c_if.h:510`.
-    fn is_ready(&self) -> bool;
-
-    /// Return firmware IMU roll in radians.
-    ///
-    /// Float Out Boy v1.2.1 reads roll from `VESC_IF->imu_get_roll()` at
-    /// `src/imu.c:35-38`; the VESC ABI slot is declared at
-    /// `vesc_pkg_lib/vesc_c_if.h:511`.
-    fn roll(&self) -> AngleRadians;
-
-    /// Return firmware IMU pitch in radians.
-    ///
-    /// Float Out Boy v1.2.1 reads pitch from `VESC_IF->imu_get_pitch()` at
-    /// `src/imu.c:37-38`; the VESC ABI slot is declared at
-    /// `vesc_pkg_lib/vesc_c_if.h:512`.
-    fn pitch(&self) -> AngleRadians;
-
-    /// Return firmware IMU yaw in radians.
-    ///
-    /// Float Out Boy v1.2.1 reads yaw from `VESC_IF->imu_get_yaw()` at
-    /// `src/imu.c:39-40`; the VESC ABI slot is declared at
-    /// `vesc_pkg_lib/vesc_c_if.h:513`.
-    fn yaw(&self) -> AngleRadians;
-
-    /// Return roll, pitch, and yaw from one firmware snapshot call.
-    fn rpy(&self) -> ImuAttitude {
-        let mut values = [0.0; 3];
-        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
-        unsafe { crate::ffi::imu_get_rpy(values.as_mut_ptr()) };
-        ImuAttitude::new(
-            AngleRadians::from_radians(values[0]),
-            AngleRadians::from_radians(values[1]),
-            AngleRadians::from_radians(values[2]),
-        )
-    }
-
-    /// Run firmware calibration and copy its nine-value result.
-    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
-        let yaw = yaw.as_degrees();
-        if !yaw.is_finite() {
-            return Err(ImuCalibrationError::InvalidYaw);
-        }
-        let mut values = [0.0; 9];
-        // SAFETY: `values` is a valid, aligned 9-float output buffer for this call.
-        unsafe { crate::ffi::imu_get_calibration(yaw, values.as_mut_ptr()) };
-        ImuCalibration::from_raw(values)
-    }
-
-    /// Return firmware IMU attitude.
-    fn attitude(&self) -> ImuAttitude {
-        self.rpy()
-    }
-
-    /// Return firmware IMU gyro axes in degrees/sec.
-    ///
-    /// Float Out Boy v1.2.1 reads gyro from `VESC_IF->imu_get_gyro(...)` at
-    /// `src/imu.c:45-53`; the VESC ABI slot is declared at
-    /// `vesc_pkg_lib/vesc_c_if.h:516`.
-    fn angular_rate(&self) -> ImuAngularRate;
-
-    /// Return firmware IMU orientation.
-    fn orientation(&self) -> ImuOrientation;
-    /// Return firmware acceleration axes in g units.
-    fn acceleration(&self) -> ImuAcceleration;
-    /// Return firmware magnetic-field axes in microteslas.
-    fn magnetic_field(&self) -> ImuMagneticField;
-    /// Return derotated firmware acceleration axes in g units.
-    fn derotated_acceleration(&self) -> ImuAcceleration;
-    /// Derotate a caller-provided acceleration vector into the firmware frame.
-    fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration;
-    /// Return derotated firmware gyro axes in degrees/sec.
-    fn derotated_angular_rate(&self) -> ImuAngularRate;
-    /// Set the firmware estimator yaw reference.
-    fn set_yaw(&self, yaw: AngleRadians);
-}
-
-impl<B: ImuBindings + ?Sized> ImuBindings for &B {
-    fn is_ready(&self) -> bool {
-        (**self).is_ready()
-    }
-
-    fn roll(&self) -> AngleRadians {
-        (**self).roll()
-    }
-
-    fn pitch(&self) -> AngleRadians {
-        (**self).pitch()
-    }
-
-    fn yaw(&self) -> AngleRadians {
-        (**self).yaw()
-    }
-
-    fn rpy(&self) -> ImuAttitude {
-        (**self).rpy()
-    }
-
-    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
-        (**self).calibrate(yaw)
-    }
-
-    fn angular_rate(&self) -> ImuAngularRate {
-        (**self).angular_rate()
-    }
-
-    fn orientation(&self) -> ImuOrientation {
-        (**self).orientation()
-    }
-
-    fn acceleration(&self) -> ImuAcceleration {
-        (**self).acceleration()
-    }
-
-    fn magnetic_field(&self) -> ImuMagneticField {
-        (**self).magnetic_field()
-    }
-
-    fn derotated_acceleration(&self) -> ImuAcceleration {
-        (**self).derotated_acceleration()
-    }
-
-    fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
-        (**self).derotate_acceleration(input)
-    }
-
-    fn set_yaw(&self, yaw: AngleRadians) {
-        (**self).set_yaw(yaw);
-    }
-
-    fn derotated_angular_rate(&self) -> ImuAngularRate {
-        (**self).derotated_angular_rate()
-    }
-}
 
 /// Rust implementation for a firmware IMU read callback.
 pub trait ImuReadCallback {
@@ -978,40 +836,83 @@ pub unsafe extern "C" fn imu_read_callback<T: ImuReadCallback>(
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(mag[1])),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(mag[2])),
         ),
-        ImuSamplePeriod::new(VescSeconds::from_seconds(dt)),
+        VescSeconds::from_seconds(dt),
     ));
 }
 
-/// Install a typed IMU read callback against the live package ABI.
-///
-/// Package code supplies behavior through the `ImuReadCallback` trait; the SDK owns the
-/// firmware callback signature and live binding selection.
-/// IMU binding implementation that forwards to the live firmware ABI.
+/// Concrete `Copy` handle for live firmware IMU operations.
 #[derive(Debug, Clone, Copy)]
-pub struct RealImuBindings;
+pub struct FirmwareImu {
+    _private: (),
+}
 
-impl ImuBindings for RealImuBindings {
-    fn is_ready(&self) -> bool {
+impl FirmwareImu {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+
+    /// Return whether firmware IMU startup has completed.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
         // SAFETY: `imu_startup_done` takes no pointers and reads firmware IMU state.
         unsafe { crate::ffi::imu_startup_done() }
     }
 
-    fn roll(&self) -> AngleRadians {
+    /// Return the current roll angle.
+    #[must_use]
+    pub fn roll(&self) -> Angle {
         // SAFETY: `imu_get_roll` takes no pointers and returns a scalar angle.
-        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_roll() })
+        Angle::from_radians(unsafe { crate::ffi::imu_get_roll() })
     }
 
-    fn pitch(&self) -> AngleRadians {
+    /// Return the current pitch angle.
+    #[must_use]
+    pub fn pitch(&self) -> Angle {
         // SAFETY: `imu_get_pitch` takes no pointers and returns a scalar angle.
-        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_pitch() })
+        Angle::from_radians(unsafe { crate::ffi::imu_get_pitch() })
     }
 
-    fn yaw(&self) -> AngleRadians {
+    /// Return the current yaw angle.
+    #[must_use]
+    pub fn yaw(&self) -> Angle {
         // SAFETY: `imu_get_yaw` takes no pointers and returns a scalar angle.
-        AngleRadians::from_radians(unsafe { crate::ffi::imu_get_yaw() })
+        Angle::from_radians(unsafe { crate::ffi::imu_get_yaw() })
     }
 
-    fn angular_rate(&self) -> ImuAngularRate {
+    /// Return roll, pitch, and yaw from one firmware snapshot call.
+    #[must_use]
+    pub fn rpy(&self) -> ImuAttitude {
+        let mut values = [0.0; 3];
+        // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
+        unsafe { crate::ffi::imu_get_rpy(values.as_mut_ptr()) };
+        ImuAttitude::new(
+            Angle::from_radians(values[0]),
+            Angle::from_radians(values[1]),
+            Angle::from_radians(values[2]),
+        )
+    }
+
+    /// Run firmware calibration and copy its owned result.
+    pub fn calibrate(&self, yaw: Angle) -> Result<ImuCalibration, ImuCalibrationError> {
+        let yaw = yaw.as_degrees();
+        if !yaw.is_finite() {
+            return Err(ImuCalibrationError::InvalidYaw);
+        }
+        let mut values = [0.0; 9];
+        // SAFETY: `values` is a valid, aligned 9-float output buffer for this call.
+        unsafe { crate::ffi::imu_get_calibration(yaw, values.as_mut_ptr()) };
+        ImuCalibration::from_raw(values)
+    }
+
+    /// Return firmware IMU attitude.
+    #[must_use]
+    pub fn attitude(&self) -> ImuAttitude {
+        self.rpy()
+    }
+
+    /// Return firmware IMU gyro axes in degrees/sec.
+    #[must_use]
+    pub fn angular_rate(&self) -> ImuAngularRate {
         let mut gyro = [0.0; 3];
         // SAFETY: `gyro` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_gyro(gyro.as_mut_ptr()) };
@@ -1022,14 +923,18 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn orientation(&self) -> ImuOrientation {
+    /// Return firmware IMU orientation.
+    #[must_use]
+    pub fn orientation(&self) -> ImuOrientation {
         let mut quaternions = [0.0; 4];
         // SAFETY: `quaternions` is a valid, aligned 4-float output buffer for this call.
         unsafe { crate::ffi::imu_get_quaternions(quaternions.as_mut_ptr()) };
         ImuOrientation::from_quaternion(ImuQuaternion::from_firmware_wxyz(quaternions))
     }
 
-    fn acceleration(&self) -> ImuAcceleration {
+    /// Return firmware acceleration axes in g units.
+    #[must_use]
+    pub fn acceleration(&self) -> ImuAcceleration {
         let mut values = [0.0; 3];
         // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_accel(values.as_mut_ptr()) };
@@ -1040,7 +945,9 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn magnetic_field(&self) -> ImuMagneticField {
+    /// Return firmware magnetic-field axes in microteslas.
+    #[must_use]
+    pub fn magnetic_field(&self) -> ImuMagneticField {
         let mut values = [0.0; 3];
         // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_mag(values.as_mut_ptr()) };
@@ -1051,7 +958,9 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn derotated_acceleration(&self) -> ImuAcceleration {
+    /// Return derotated firmware acceleration axes in g units.
+    #[must_use]
+    pub fn derotated_acceleration(&self) -> ImuAcceleration {
         let mut values = [0.0; 3];
         // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_accel_derotated(values.as_mut_ptr()) };
@@ -1062,7 +971,9 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
+    /// Derotate a caller-provided acceleration vector into the firmware frame.
+    #[must_use]
+    pub fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
         let input = input.map_axes(|x, y, z| {
             [
                 x.acceleration().as_g(),
@@ -1080,7 +991,15 @@ impl ImuBindings for RealImuBindings {
         )
     }
 
-    fn derotated_angular_rate(&self) -> ImuAngularRate {
+    /// Set the firmware estimator yaw reference.
+    pub fn set_yaw(&self, yaw: Angle) {
+        // SAFETY: `imu_set_yaw` takes a scalar yaw angle with no pointer preconditions.
+        unsafe { crate::ffi::imu_set_yaw(yaw.as_degrees()) };
+    }
+
+    /// Return derotated firmware gyro axes in degrees/sec.
+    #[must_use]
+    pub fn derotated_angular_rate(&self) -> ImuAngularRate {
         let mut values = [0.0; 3];
         // SAFETY: `values` is a valid, aligned 3-float output buffer for this call.
         unsafe { crate::ffi::imu_get_gyro_derotated(values.as_mut_ptr()) };
@@ -1090,94 +1009,69 @@ impl ImuBindings for RealImuBindings {
             ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(values[2])),
         )
     }
-
-    fn set_yaw(&self, yaw: AngleRadians) {
-        // SAFETY: `imu_set_yaw` takes a scalar yaw angle with no pointer preconditions.
-        unsafe { crate::ffi::imu_set_yaw(yaw.as_degrees()) };
-    }
-}
-
-/// High-level IMU API built on a binding implementation.
-#[derive(Debug, Clone, Copy)]
-pub struct ImuApi<B> {
-    bindings: B,
-}
-
-/// Concrete `Copy` handle for live firmware IMU operations.
-#[derive(Debug, Clone, Copy)]
-pub struct FirmwareImu {
-    api: ImuApi<RealImuBindings>,
-}
-
-impl FirmwareImu {
-    pub(crate) const fn new() -> Self {
-        Self {
-            api: ImuApi::new(RealImuBindings),
-        }
-    }
 }
 
 impl private::Imu for FirmwareImu {}
 
 impl Imu for FirmwareImu {
     fn is_ready(&self) -> bool {
-        self.api.is_ready()
+        Self::is_ready(self)
     }
 
-    fn roll(&self) -> AngleRadians {
-        self.api.roll()
+    fn roll(&self) -> Angle {
+        Self::roll(self)
     }
 
-    fn pitch(&self) -> AngleRadians {
-        self.api.pitch()
+    fn pitch(&self) -> Angle {
+        Self::pitch(self)
     }
 
-    fn yaw(&self) -> AngleRadians {
-        self.api.yaw()
+    fn yaw(&self) -> Angle {
+        Self::yaw(self)
     }
 
     fn rpy(&self) -> ImuAttitude {
-        self.api.rpy()
+        Self::rpy(self)
     }
 
-    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
-        self.api.calibrate(yaw)
+    fn calibrate(&self, yaw: Angle) -> Result<ImuCalibration, ImuCalibrationError> {
+        Self::calibrate(self, yaw)
     }
 
     fn attitude(&self) -> ImuAttitude {
-        self.api.attitude()
+        Self::attitude(self)
     }
 
     fn angular_rate(&self) -> ImuAngularRate {
-        self.api.angular_rate()
+        Self::angular_rate(self)
     }
 
     fn orientation(&self) -> ImuOrientation {
-        self.api.orientation()
+        Self::orientation(self)
     }
 
     fn acceleration(&self) -> ImuAcceleration {
-        self.api.acceleration()
+        Self::acceleration(self)
     }
 
     fn magnetic_field(&self) -> ImuMagneticField {
-        self.api.magnetic_field()
+        Self::magnetic_field(self)
     }
 
     fn derotated_acceleration(&self) -> ImuAcceleration {
-        self.api.derotated_acceleration()
+        Self::derotated_acceleration(self)
     }
 
     fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
-        self.api.derotate_acceleration(input)
+        Self::derotate_acceleration(self, input)
     }
 
-    fn set_yaw(&self, yaw: AngleRadians) {
-        self.api.set_yaw(yaw);
+    fn set_yaw(&self, yaw: Angle) {
+        Self::set_yaw(self, yaw);
     }
 
     fn derotated_angular_rate(&self) -> ImuAngularRate {
-        self.api.derotated_angular_rate()
+        Self::derotated_angular_rate(self)
     }
 }
 
@@ -1189,16 +1083,16 @@ mod private {
 pub trait Imu: private::Imu {
     /// Return whether firmware IMU startup has completed.
     fn is_ready(&self) -> bool;
-    /// Return the current roll angle in radians.
-    fn roll(&self) -> AngleRadians;
-    /// Return the current pitch angle in radians.
-    fn pitch(&self) -> AngleRadians;
-    /// Return the current yaw angle in radians.
-    fn yaw(&self) -> AngleRadians;
+    /// Return the current roll angle.
+    fn roll(&self) -> Angle;
+    /// Return the current pitch angle.
+    fn pitch(&self) -> Angle;
+    /// Return the current yaw angle.
+    fn yaw(&self) -> Angle;
     /// Return one copied firmware roll/pitch/yaw snapshot.
     fn rpy(&self) -> ImuAttitude;
     /// Run firmware calibration and copy its owned result.
-    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError>;
+    fn calibrate(&self, yaw: Angle) -> Result<ImuCalibration, ImuCalibrationError>;
     /// Return the current typed attitude.
     fn attitude(&self) -> ImuAttitude;
     /// Return typed angular rates.
@@ -1214,169 +1108,9 @@ pub trait Imu: private::Imu {
     /// Derotate a caller-provided acceleration vector into the firmware frame.
     fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration;
     /// Set the firmware estimator yaw reference.
-    fn set_yaw(&self, yaw: AngleRadians);
+    fn set_yaw(&self, yaw: Angle);
     /// Return derotated firmware gyro axes in degrees/sec.
     fn derotated_angular_rate(&self) -> ImuAngularRate;
-}
-
-impl<B: ImuBindings> ImuApi<B> {
-    /// Construct a new IMU API wrapper.
-    #[must_use]
-    pub const fn new(bindings: B) -> Self {
-        Self { bindings }
-    }
-
-    /// Return whether firmware IMU startup has completed.
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        self.bindings.is_ready()
-    }
-
-    /// Return firmware IMU roll in radians.
-    #[must_use]
-    pub fn roll(&self) -> AngleRadians {
-        self.bindings.roll()
-    }
-
-    /// Return firmware IMU pitch in radians.
-    #[must_use]
-    pub fn pitch(&self) -> AngleRadians {
-        self.bindings.pitch()
-    }
-
-    /// Return firmware IMU yaw in radians.
-    #[must_use]
-    pub fn yaw(&self) -> AngleRadians {
-        self.bindings.yaw()
-    }
-
-    /// Return one copied firmware roll/pitch/yaw snapshot.
-    #[must_use]
-    pub fn rpy(&self) -> ImuAttitude {
-        self.bindings.rpy()
-    }
-
-    /// Run firmware calibration and copy its owned result.
-    pub fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
-        self.bindings.calibrate(yaw)
-    }
-
-    /// Return firmware IMU attitude.
-    #[must_use]
-    pub fn attitude(&self) -> ImuAttitude {
-        self.bindings.attitude()
-    }
-
-    /// Return firmware IMU gyro axes in degrees/sec.
-    #[must_use]
-    pub fn angular_rate(&self) -> ImuAngularRate {
-        self.bindings.angular_rate()
-    }
-
-    /// Return firmware IMU orientation.
-    #[must_use]
-    pub fn orientation(&self) -> ImuOrientation {
-        self.bindings.orientation()
-    }
-
-    /// Return firmware acceleration axes in g units.
-    #[must_use]
-    pub fn acceleration(&self) -> ImuAcceleration {
-        self.bindings.acceleration()
-    }
-
-    /// Return firmware magnetic-field axes in microteslas.
-    #[must_use]
-    pub fn magnetic_field(&self) -> ImuMagneticField {
-        self.bindings.magnetic_field()
-    }
-
-    /// Return derotated firmware acceleration axes in g units.
-    #[must_use]
-    pub fn derotated_acceleration(&self) -> ImuAcceleration {
-        self.bindings.derotated_acceleration()
-    }
-
-    /// Derotate a caller-provided acceleration vector into the firmware frame.
-    #[must_use]
-    pub fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
-        self.bindings.derotate_acceleration(input)
-    }
-
-    /// Set the firmware estimator yaw reference.
-    pub fn set_yaw(&self, yaw: AngleRadians) {
-        self.bindings.set_yaw(yaw);
-    }
-
-    /// Return derotated firmware gyro axes in degrees/sec.
-    #[must_use]
-    pub fn derotated_angular_rate(&self) -> ImuAngularRate {
-        self.bindings.derotated_angular_rate()
-    }
-}
-
-impl<B: ImuBindings> private::Imu for ImuApi<B> {}
-
-impl<B: ImuBindings> Imu for ImuApi<B> {
-    fn is_ready(&self) -> bool {
-        self.is_ready()
-    }
-
-    fn roll(&self) -> AngleRadians {
-        self.roll()
-    }
-
-    fn pitch(&self) -> AngleRadians {
-        self.pitch()
-    }
-
-    fn yaw(&self) -> AngleRadians {
-        self.yaw()
-    }
-
-    fn rpy(&self) -> ImuAttitude {
-        self.rpy()
-    }
-
-    fn calibrate(&self, yaw: AngleDegrees) -> Result<ImuCalibration, ImuCalibrationError> {
-        self.calibrate(yaw)
-    }
-
-    fn attitude(&self) -> ImuAttitude {
-        self.attitude()
-    }
-
-    fn angular_rate(&self) -> ImuAngularRate {
-        self.angular_rate()
-    }
-
-    fn orientation(&self) -> ImuOrientation {
-        self.orientation()
-    }
-
-    fn acceleration(&self) -> ImuAcceleration {
-        self.acceleration()
-    }
-
-    fn magnetic_field(&self) -> ImuMagneticField {
-        self.magnetic_field()
-    }
-
-    fn derotated_acceleration(&self) -> ImuAcceleration {
-        self.derotated_acceleration()
-    }
-
-    fn derotate_acceleration(&self, input: ImuAcceleration) -> ImuAcceleration {
-        self.derotate_acceleration(input)
-    }
-
-    fn set_yaw(&self, yaw: AngleRadians) {
-        self.set_yaw(yaw);
-    }
-
-    fn derotated_angular_rate(&self) -> ImuAngularRate {
-        self.derotated_angular_rate()
-    }
 }
 
 #[cfg(test)]
@@ -1388,7 +1122,7 @@ mod tests {
     use crate::types::{
         ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
         ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField,
-        ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample, ImuSamplePeriod,
+        ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
     };
     use crate::units::{AccelerationG, AngularVelocity, MagneticFluxDensity, VescSeconds};
     use core::f32::consts::FRAC_PI_2;
@@ -1507,7 +1241,7 @@ mod tests {
                 ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(5.0)),
                 ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(6.0)),
             ),
-            ImuSamplePeriod::new(VescSeconds::from_seconds(0.02)),
+            VescSeconds::from_seconds(0.02),
         )
     }
 
@@ -1558,7 +1292,7 @@ mod tests {
             }),
             (4.0, 5.0, 6.0)
         );
-        assert_f32_eq!(sample.period().duration().as_seconds(), 0.02);
+        assert_f32_eq!(sample.period().as_seconds(), 0.02);
     }
 
     #[test]

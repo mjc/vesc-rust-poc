@@ -5,9 +5,9 @@
 )]
 
 use crate::{
-    AccelerationG, AngleRadians, AngularVelocity, ImuAcceleration, ImuAngularRate,
-    ImuMagneticField, ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX,
-    ImuQuaternionY, ImuQuaternionZ, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
+    AccelerationG, Angle, AngularVelocity, ImuAcceleration, ImuAngularRate, ImuMagneticField,
+    ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
+    ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
 };
 
 fn initial_quaternion(
@@ -95,10 +95,10 @@ impl AxisMahony {
         let quaternion = orientation.quaternion();
         Self {
             orientation: [
-                f32::from(quaternion.w()),
-                f32::from(quaternion.x()),
-                f32::from(quaternion.y()),
-                f32::from(quaternion.z()),
+                quaternion.w().as_f32(),
+                quaternion.x().as_f32(),
+                quaternion.y().as_f32(),
+                quaternion.z().as_f32(),
             ],
             ..Self::default()
         }
@@ -130,10 +130,10 @@ impl AxisMahony {
 
     /// Return pitch from the current quaternion with a bounded projection.
     #[must_use]
-    pub fn pitch(&self) -> AngleRadians {
+    pub fn pitch(&self) -> Angle {
         let [scalar, body_x, body_y, body_z] = self.orientation;
         let projection = -2.0 * (body_x * body_z - scalar * body_y);
-        AngleRadians::from_radians(crate::asin(projection.clamp(-1.0, 1.0)))
+        Angle::from_radians(crate::asin(projection.clamp(-1.0, 1.0)))
     }
 
     /// Integrate one IMU sample with caller-owned acceleration confidence policy.
@@ -149,7 +149,7 @@ impl AxisMahony {
             acceleration_smoothing,
             confidence_falloff,
         );
-        self.integrate_gyro(gyro, sample.period().duration());
+        self.integrate_gyro(gyro, sample.period());
         self.normalize_quaternion();
     }
 
@@ -219,10 +219,11 @@ impl AxisMahony {
     }
 
     fn integrate_gyro(&mut self, gyro: [AngularVelocity; 3], dt: crate::VescSeconds) {
+        let half_dt = dt.as_seconds() * 0.5;
         let rotation = [
-            (gyro[0] * dt * 0.5).as_radians(),
-            (gyro[1] * dt * 0.5).as_radians(),
-            (gyro[2] * dt * 0.5).as_radians(),
+            gyro[0].as_radians_per_second() * half_dt,
+            gyro[1].as_radians_per_second() * half_dt,
+            gyro[2].as_radians_per_second() * half_dt,
         ];
         let [scalar, body_x, body_y, body_z] = self.orientation;
         let [roll, pitch, yaw] = rotation;
@@ -373,7 +374,7 @@ impl Ahrs {
 
     /// Integrate one copied firmware IMU sample.
     pub fn update(&mut self, sample: ImuReadSample) -> ImuOrientation {
-        let dt = sample.period().duration().as_seconds();
+        let dt = sample.period().as_seconds();
         if !dt.is_finite() || dt <= 0.0 {
             return self.orientation();
         }
@@ -496,7 +497,7 @@ impl Madgwick {
 
     /// Integrate one copied firmware IMU sample.
     pub fn update(&mut self, sample: ImuReadSample) -> ImuOrientation {
-        let dt = sample.period().duration().as_seconds();
+        let dt = sample.period().as_seconds();
         if !dt.is_finite() || dt <= 0.0 {
             return self.orientation();
         }

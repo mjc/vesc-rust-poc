@@ -55,7 +55,10 @@ impl UartDuplexMode {
     /// Return the raw half-duplex flag expected by the firmware ABI.
     #[must_use]
     pub const fn is_half_duplex(self) -> bool {
-        matches!(self, Self::HalfDuplex)
+        match self {
+            Self::FullDuplex => false,
+            Self::HalfDuplex => true,
+        }
     }
 }
 

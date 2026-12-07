@@ -3,9 +3,9 @@ use vescpkg_rs::prelude::{ElectricalSpeed, PidScale};
 
 fn input() -> RideModifierInput {
     RideModifierInput {
-        base_setpoint: AngleDegrees::ZERO,
-        remote_setpoint: AngleDegrees::ZERO,
-        balance_pitch: AngleDegrees::ZERO,
+        base_setpoint: Angle::ZERO,
+        remote_setpoint: Angle::ZERO,
+        balance_pitch: Angle::ZERO,
         motor_erpm: Rpm::from_revolutions_per_minute(3_000.0),
         filtered_torque: MotorTorque::ZERO,
         motor_current: MotorCurrent::new(Current::ZERO),
@@ -65,7 +65,7 @@ fn turn_tilt_uses_filtered_yaw_and_erpm_direction_like_float_out_boy() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD,
-        AngleDegrees::from_degrees(10.0)
+        Angle::from_degrees(10.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_START_ERPM_FIELD,
@@ -81,17 +81,13 @@ fn turn_tilt_uses_filtered_yaw_and_erpm_direction_like_float_out_boy() {
     for tick in 1..100 {
         let tick = i16::try_from(tick).unwrap_or(i16::MAX);
         state.aggregate_yaw(
-            AngleDegrees::from_degrees(f32::from(tick) * 0.1),
+            Angle::from_degrees(f32::from(tick) * 0.1),
             nominal_elapsed(),
             nominal_rate(),
         );
         state.advance(&config, input());
     }
-    state.aggregate_yaw(
-        AngleDegrees::from_degrees(10.0),
-        nominal_elapsed(),
-        nominal_rate(),
-    );
+    state.aggregate_yaw(Angle::from_degrees(10.0), nominal_elapsed(), nominal_rate());
     let setpoints = state.advance(&config, input());
 
     assert!(setpoints.turn_tilt().is_positive());
@@ -105,14 +101,14 @@ fn turn_tilt_yaw_rate_matches_over_equal_time_at_different_cadences() {
 
     for step in 1..=50_i16 {
         fast.aggregate_yaw(
-            AngleDegrees::from_degrees(f32::from(step) * 0.1),
+            Angle::from_degrees(f32::from(step) * 0.1),
             VescSeconds::from_seconds(0.002),
             SampleRate::from_hertz(500.0),
         );
     }
     for step in 1..=25_i16 {
         slow.aggregate_yaw(
-            AngleDegrees::from_degrees(f32::from(step) * 0.2),
+            Angle::from_degrees(f32::from(step) * 0.2),
             VescSeconds::from_seconds(0.004),
             SampleRate::from_hertz(250.0),
         );
@@ -125,8 +121,7 @@ fn turn_tilt_yaw_rate_matches_over_equal_time_at_different_cadences() {
             < 0.01
     );
     assert!(
-        (fast.turn.yaw.aggregate() - slow.turn.yaw.aggregate()).abs()
-            < AngleDegrees::from_degrees(0.01)
+        (fast.turn.yaw.aggregate() - slow.turn.yaw.aggregate()).abs() < Angle::from_degrees(0.01)
     );
 }
 
@@ -140,7 +135,7 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD,
-        AngleDegrees::from_degrees(10.0)
+        Angle::from_degrees(10.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_START_ERPM_FIELD,
@@ -156,17 +151,13 @@ fn disabling_turn_tilt_preserves_an_existing_setpoint_like_refloat() {
     for tick in 1..100 {
         let tick = i16::try_from(tick).unwrap_or(i16::MAX);
         state.aggregate_yaw(
-            AngleDegrees::from_degrees(f32::from(tick) * 0.1),
+            Angle::from_degrees(f32::from(tick) * 0.1),
             nominal_elapsed(),
             nominal_rate(),
         );
         state.advance(&config, input());
     }
-    state.aggregate_yaw(
-        AngleDegrees::from_degrees(10.0),
-        nominal_elapsed(),
-        nominal_rate(),
-    );
+    state.aggregate_yaw(Angle::from_degrees(10.0), nominal_elapsed(), nominal_rate());
     let active = state.advance(&config, input()).turn_tilt();
     assert!(active.is_positive());
 
@@ -195,7 +186,7 @@ fn brake_tilt_uses_balance_offset_while_regenerating_like_float_out_boy() {
     let setpoints = state.advance(
         &config,
         RideModifierInput {
-            balance_pitch: AngleDegrees::from_degrees(5.0),
+            balance_pitch: Angle::from_degrees(5.0),
             motor_current: MotorCurrent::new(Current::from_amps(-5.0)),
             ..input()
         },
@@ -207,23 +198,16 @@ fn brake_tilt_uses_balance_offset_while_regenerating_like_float_out_boy() {
 #[test]
 fn wheelslip_winds_down_and_aggregates_the_stronger_matching_torque_like_float_out_boy() {
     let mut state = RideModifierState {
-        nose: AngleDegrees::from_degrees(1.0),
+        nose: Angle::from_degrees(1.0),
         ..RideModifierState::default()
     };
     state
         .turn
         .angle
-        .set_value_for_test(AngleDegrees::from_degrees(2.0));
-    state
-        .atr
-        .angle
-        .set_value_for_test(AngleDegrees::from_degrees(4.0));
-    state
-        .brake
-        .set_value_for_test(AngleDegrees::from_degrees(5.0));
-    state
-        .torque
-        .set_value_for_test(AngleDegrees::from_degrees(3.0));
+        .set_value_for_test(Angle::from_degrees(2.0));
+    state.atr.angle.set_value_for_test(Angle::from_degrees(4.0));
+    state.brake.set_value_for_test(Angle::from_degrees(5.0));
+    state.torque.set_value_for_test(Angle::from_degrees(3.0));
     let config = FloatOutBoyConfigImage::defaults();
     configure_modifiers(
         &mut state,
@@ -239,26 +223,23 @@ fn wheelslip_winds_down_and_aggregates_the_stronger_matching_torque_like_float_o
         },
     );
 
-    assert_eq!(state.nose, AngleDegrees::from_degrees(1.0));
+    assert_eq!(state.nose, Angle::from_degrees(1.0));
     assert_eq!(
         setpoints.turn_tilt(),
-        AngleDegrees::from_degrees(2.0 * (1.0 - 0.009_95))
+        Angle::from_degrees(2.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
         setpoints.torque_tilt(),
-        AngleDegrees::from_degrees(3.0 * (1.0 - 0.009_95))
+        Angle::from_degrees(3.0 * (1.0 - 0.009_95))
     );
-    assert_eq!(
-        setpoints.atr(),
-        AngleDegrees::from_degrees(4.0 * (1.0 - 0.009_95))
-    );
+    assert_eq!(setpoints.atr(), Angle::from_degrees(4.0 * (1.0 - 0.009_95)));
     assert_eq!(
         setpoints.brake_tilt(),
-        AngleDegrees::from_degrees(5.0 * (1.0 - 0.009_95))
+        Angle::from_degrees(5.0 * (1.0 - 0.009_95))
     );
     assert_eq!(
         setpoints.board(),
-        AngleDegrees::from_degrees(1.0 + 2.0 * (1.0 - 0.009_95) + (4.0 + 5.0) * (1.0 - 0.009_95)),
+        Angle::from_degrees(1.0 + 2.0 * (1.0 - 0.009_95) + (4.0 + 5.0) * (1.0 - 0.009_95)),
     );
 }
 
@@ -274,19 +255,12 @@ fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
     state
         .turn
         .angle
-        .set_value_for_test(AngleDegrees::from_degrees(2.0));
-    state
-        .torque
-        .set_value_for_test(AngleDegrees::from_degrees(3.0));
-    state
-        .atr
-        .angle
-        .set_value_for_test(AngleDegrees::from_degrees(4.0));
-    state
-        .brake
-        .set_value_for_test(AngleDegrees::from_degrees(5.0));
+        .set_value_for_test(Angle::from_degrees(2.0));
+    state.torque.set_value_for_test(Angle::from_degrees(3.0));
+    state.atr.angle.set_value_for_test(Angle::from_degrees(4.0));
+    state.brake.set_value_for_test(Angle::from_degrees(5.0));
 
-    let before = state.applied_setpoints(AngleDegrees::ZERO, AngleDegrees::ZERO);
+    let before = state.applied_setpoints(Angle::ZERO, Angle::ZERO);
     let after = state.advance_elapsed(
         &config,
         RideModifierInput {
@@ -306,7 +280,7 @@ fn wheelslip_winds_down_even_when_elapsed_time_is_invalid() {
 fn frozen_setpoints_preserves_channels_without_applying_modifiers_and_resumes_cleanly() {
     let config = FloatOutBoyConfigImage::defaults();
     let mut state = RideModifierState {
-        nose: AngleDegrees::from_degrees(1.0),
+        nose: Angle::from_degrees(1.0),
         ..RideModifierState::default()
     };
     configure_modifiers(
@@ -317,42 +291,29 @@ fn frozen_setpoints_preserves_channels_without_applying_modifiers_and_resumes_cl
     state
         .turn
         .angle
-        .set_value_for_test(AngleDegrees::from_degrees(2.0));
-    state
-        .torque
-        .set_value_for_test(AngleDegrees::from_degrees(3.0));
-    state
-        .atr
-        .angle
-        .set_value_for_test(AngleDegrees::from_degrees(1.5));
-    state
-        .brake
-        .set_value_for_test(AngleDegrees::from_degrees(0.5));
+        .set_value_for_test(Angle::from_degrees(2.0));
+    state.torque.set_value_for_test(Angle::from_degrees(3.0));
+    state.atr.angle.set_value_for_test(Angle::from_degrees(1.5));
+    state.brake.set_value_for_test(Angle::from_degrees(0.5));
     let retained = state;
 
-    let frozen = state.frozen_setpoints(
-        AngleDegrees::from_degrees(4.0),
-        AngleDegrees::from_degrees(-1.0),
-    );
+    let frozen = state.frozen_setpoints(Angle::from_degrees(4.0), Angle::from_degrees(-1.0));
     assert_eq!(state, retained);
-    assert_eq!(frozen.board(), AngleDegrees::from_degrees(3.0));
-    assert_eq!(frozen.remote(), AngleDegrees::from_degrees(-1.0));
-    assert_eq!(frozen.atr(), AngleDegrees::from_degrees(1.5));
-    assert_eq!(frozen.brake_tilt(), AngleDegrees::from_degrees(0.5));
-    assert_eq!(frozen.torque_tilt(), AngleDegrees::from_degrees(3.0));
-    assert_eq!(frozen.turn_tilt(), AngleDegrees::from_degrees(2.0));
+    assert_eq!(frozen.board(), Angle::from_degrees(3.0));
+    assert_eq!(frozen.remote(), Angle::from_degrees(-1.0));
+    assert_eq!(frozen.atr(), Angle::from_degrees(1.5));
+    assert_eq!(frozen.brake_tilt(), Angle::from_degrees(0.5));
+    assert_eq!(frozen.torque_tilt(), Angle::from_degrees(3.0));
+    assert_eq!(frozen.turn_tilt(), Angle::from_degrees(2.0));
 
-    let resumed = state.applied_setpoints(
-        AngleDegrees::from_degrees(4.0),
-        AngleDegrees::from_degrees(-1.0),
-    );
-    assert_eq!(resumed.board(), AngleDegrees::from_degrees(9.0));
+    let resumed = state.applied_setpoints(Angle::from_degrees(4.0), Angle::from_degrees(-1.0));
+    assert_eq!(resumed.board(), Angle::from_degrees(9.0));
 
     let wound_down = state.advance(
         &config,
         RideModifierInput {
-            base_setpoint: AngleDegrees::from_degrees(4.0),
-            remote_setpoint: AngleDegrees::from_degrees(-1.0),
+            base_setpoint: Angle::from_degrees(4.0),
+            remote_setpoint: Angle::from_degrees(-1.0),
             wheelslip: FloatOutBoyWheelSlipState::Detected,
             ..input()
         },
@@ -366,20 +327,20 @@ fn frozen_setpoints_preserves_channels_without_applying_modifiers_and_resumes_cl
 
 #[test]
 fn clamp_preserves_signed_zero_and_nan() {
-    let neg_zero_angle = AngleDegrees::from_degrees(-0.0);
+    let neg_zero_angle = Angle::from_degrees(-0.0);
     let clamped_zero = clamp(
         neg_zero_angle,
-        AngleDegrees::from_degrees(-1.0),
-        AngleDegrees::from_degrees(1.0),
+        Angle::from_degrees(-1.0),
+        Angle::from_degrees(1.0),
     );
     assert_eq!(clamped_zero.as_degrees().to_bits(), (-0.0_f32).to_bits());
 
-    let nan_angle = AngleDegrees::from_degrees(f32::NAN);
+    let nan_angle = Angle::from_degrees(f32::NAN);
     assert!(
         clamp(
             nan_angle,
-            AngleDegrees::from_degrees(-1.0),
-            AngleDegrees::from_degrees(1.0),
+            Angle::from_degrees(-1.0),
+            Angle::from_degrees(1.0),
         )
         .as_degrees()
         .is_nan()
@@ -399,9 +360,9 @@ fn clamp_preserves_signed_zero_and_nan() {
 
 #[test]
 fn source_sign_treats_both_zero_encodings_as_nonnegative() {
-    let positive = AngleDegrees::from_degrees(3.0);
-    let positive_zero = AngleDegrees::from_degrees(0.0);
-    let negative_zero = AngleDegrees::from_degrees(-0.0);
+    let positive = Angle::from_degrees(3.0);
+    let positive_zero = Angle::from_degrees(0.0);
+    let negative_zero = Angle::from_degrees(-0.0);
 
     assert!(positive_zero.has_same_sign(positive));
     assert!(negative_zero.has_same_sign(positive));
@@ -413,8 +374,8 @@ fn atr_transition_boost_scales_only_opposite_sign_transitions() {
     let configured = PidScale::new(2.0);
     let factor = |setpoint, target| {
         atr_transition_multiplier(
-            AngleDegrees::from_degrees(setpoint),
-            AngleDegrees::from_degrees(target),
+            Angle::from_degrees(setpoint),
+            Angle::from_degrees(target),
             configured,
         )
         .factor()
@@ -469,7 +430,7 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD,
-        AngleDegrees::from_degrees(2.0)
+        Angle::from_degrees(2.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD,
@@ -481,7 +442,7 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
-        AngleDegrees::from_degrees(3.0)
+        Angle::from_degrees(3.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_ERPM_FIELD,
@@ -502,7 +463,7 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
     ] {
         assert_eq!(
             nose_target(&config, Rpm::from_revolutions_per_minute(erpm)),
-            AngleDegrees::from_degrees(expected),
+            Angle::from_degrees(expected),
         );
     }
 
@@ -514,7 +475,7 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
     );
     assert!((state.nose.as_degrees() - 1.0).abs() < 0.000_001);
     state.update_nose(&config, Rpm::ZERO, VescSeconds::from_seconds(0.01));
-    assert_eq!(state.nose, AngleDegrees::ZERO);
+    assert_eq!(state.nose, Angle::ZERO);
 }
 
 #[test]
@@ -523,7 +484,7 @@ fn zero_variable_nose_rate_stays_finite_instead_of_propagating_refloat_nan() {
     let mut editor = config.editor();
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD,
-        AngleDegrees::from_degrees(2.0)
+        Angle::from_degrees(2.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD,
@@ -535,12 +496,12 @@ fn zero_variable_nose_rate_stays_finite_instead_of_propagating_refloat_nan() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyConfigImage::TILTBACK_VARIABLE_MAX_FIELD,
-        AngleDegrees::ZERO
+        Angle::ZERO
     ));
 
     let target = nose_target(&config, Rpm::from_revolutions_per_minute(2_000.0));
 
-    assert_eq!(target, AngleDegrees::from_degrees(2.0));
+    assert_eq!(target, Angle::from_degrees(2.0));
     assert!(target.as_degrees().is_finite());
 }
 
@@ -562,7 +523,7 @@ fn torque_tilt_covers_source_threshold_regen_limit_and_return() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
-        AngleDegrees::from_degrees(3.0)
+        Angle::from_degrees(3.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
@@ -583,7 +544,7 @@ fn torque_tilt_covers_source_threshold_regen_limit_and_return() {
     ] {
         assert_eq!(
             torque_target(balance, compat_torque(current), braking),
-            AngleDegrees::from_degrees(expected),
+            Angle::from_degrees(expected),
         );
     }
 
@@ -627,13 +588,11 @@ fn torque_tilt_uses_firmware_derived_torque_instead_of_raw_current() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
-        AngleDegrees::from_degrees(10.0)
+        Angle::from_degrees(10.0)
     ));
     let current = Current::from_amps(30.0);
     let low_torque_constant = crate::motor_torque::motor_torque_constant_from_firmware_config(
-        vescpkg_rs::prelude::FocMotorFluxLinkage::new(
-            vescpkg_rs::prelude::FluxLinkage::from_webers(0.004),
-        ),
+        vescpkg_rs::prelude::FluxLinkage::from_webers(0.004),
         vescpkg_rs::prelude::MotorPoleCount::try_new(14).ok(),
     );
 
@@ -649,7 +608,7 @@ fn torque_tilt_uses_firmware_derived_torque_instead_of_raw_current() {
     );
 
     assert_f32_eq!(compatibility_target.as_degrees(), 2.0);
-    assert_eq!(configured_target, AngleDegrees::ZERO);
+    assert_eq!(configured_target, Angle::ZERO);
 }
 
 #[test]
@@ -704,9 +663,9 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
         editor;
         crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD => PidScale::new(1.0),
         crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD => PidScale::new(1.0),
-        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD => AngleDegrees::from_degrees(2.0),
-        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD => AngleDegrees::from_degrees(2.0),
-        crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD => AngleDegrees::from_degrees(10.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD => Angle::from_degrees(2.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD => Angle::from_degrees(2.0),
+        crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD => Angle::from_degrees(10.0),
         crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD => PidScale::new(1.0),
     ));
     let balance = config.balance();
@@ -731,7 +690,7 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
         );
     }
     assert!(small.atr_accel_diff() > 0.0);
-    assert_eq!(small.atr.angle.value(), AngleDegrees::ZERO);
+    assert_eq!(small.atr.angle.value(), Angle::ZERO);
 
     let mut large = RideModifierState::default();
     configure_modifiers(&mut large, &config, elapsed);
@@ -751,7 +710,7 @@ fn atr_threshold_deadband_suppresses_small_errors_and_offsets_larger_targets() {
         );
     }
     assert!(large.atr.angle.value().is_positive());
-    assert!(large.atr.angle.value() < AngleDegrees::from_degrees(5.0));
+    assert!(large.atr.angle.value() < Angle::from_degrees(5.0));
     assert!((large.atr.angle.value().as_degrees() - (large.atr_accel_diff() - 2.0)).abs() < 0.05);
 }
 
@@ -769,11 +728,11 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
-        AngleDegrees::ZERO
+        Angle::ZERO
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD,
-        AngleDegrees::ZERO
+        Angle::ZERO
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_SPEED_BOOST_FIELD,
@@ -781,7 +740,7 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD,
-        AngleDegrees::from_degrees(3.0)
+        Angle::from_degrees(3.0)
     ));
     assert!(editor.set(
         crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,
@@ -822,7 +781,7 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
     }
     let accelerating_setpoint = state.atr.angle.value();
     assert!(accelerating_setpoint.is_positive());
-    assert!(accelerating_setpoint <= AngleDegrees::from_degrees(3.0));
+    assert!(accelerating_setpoint <= Angle::from_degrees(3.0));
     assert!((state.atr.speed_boost - 1.0 / 7.0).abs() < 0.000_001);
 
     let braking = RideModifierInput {
@@ -840,7 +799,7 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
         );
     }
     assert!(state.atr.angle.value().is_negative());
-    assert!(state.atr.angle.value() >= AngleDegrees::from_degrees(-3.0));
+    assert!(state.atr.angle.value() >= Angle::from_degrees(-3.0));
     assert!(state.atr.speed_boost.abs() < f32::EPSILON);
 
     let before_recovery = state.atr.angle.value();
@@ -870,16 +829,16 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
         crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_STRENGTH_FIELD => PidScale::new(10.0),
         crate::config::FloatOutBoyBalanceConfig::BRAKE_TILT_LINGERING_FIELD => PidScale::new(2.0),
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_STRENGTH_FIELD => PidScale::new(100.0),
-        crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD => AngleDegrees::from_degrees(3.0),
+        crate::config::FloatOutBoyBalanceConfig::TURN_TILT_ANGLE_LIMIT_FIELD => Angle::from_degrees(3.0),
         crate::config::FloatOutBoyBalanceConfig::TURN_TILT_START_ERPM_FIELD => ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
     ));
     let balance = config.balance();
     let mut state = RideModifierState {
         turn: TurnTiltState {
             yaw: WrappedAngleMotion::from_parts(
-                AngleDegrees::ZERO,
+                Angle::ZERO,
                 AngularVelocity::from_degrees_per_second(72.0),
-                AngleDegrees::from_degrees(20.0),
+                Angle::from_degrees(20.0),
             ),
             ..TurnTiltState::default()
         },
@@ -895,7 +854,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
             strength,
             Rpm::from_revolutions_per_minute(500.0),
         ),
-        AngleDegrees::ZERO,
+        Angle::ZERO,
     );
     assert_eq!(
         turn_target(
@@ -904,7 +863,7 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
             strength,
             Rpm::from_revolutions_per_minute(3_000.0),
         ),
-        AngleDegrees::from_degrees(3.0),
+        Angle::from_degrees(3.0),
     );
     assert_eq!(
         turn_target(
@@ -913,11 +872,11 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
             strength,
             Rpm::from_revolutions_per_minute(-3_000.0),
         ),
-        AngleDegrees::from_degrees(-3.0),
+        Angle::from_degrees(-3.0),
     );
 
     let braking = RideModifierInput {
-        balance_pitch: AngleDegrees::from_degrees(5.0),
+        balance_pitch: Angle::from_degrees(5.0),
         motor_current: MotorCurrent::new(Current::from_amps(-5.0)),
         ..input()
     };
@@ -974,7 +933,7 @@ fn reverse_brake_tilt_drives_negative_angle() {
     ));
     let balance = config.balance();
     let reverse_braking = RideModifierInput {
-        balance_pitch: AngleDegrees::from_degrees(-5.0),
+        balance_pitch: Angle::from_degrees(-5.0),
         motor_erpm: Rpm::from_revolutions_per_minute(-3_000.0),
         motor_current: MotorCurrent::new(Current::from_amps(-5.0)),
         ..input()
@@ -1034,7 +993,7 @@ fn reverse_brake_tilt_drives_negative_angle() {
             VescSeconds::from_seconds(0.01),
         );
     }
-    assert_eq!(suppressed_state.brake.value(), AngleDegrees::ZERO);
+    assert_eq!(suppressed_state.brake.value(), Angle::ZERO);
 }
 
 #[test]
@@ -1060,11 +1019,9 @@ fn brake_tilt_release_rate_uses_atr_off_speed_limit() {
 
     let mut state = RideModifierState::default();
     configure_modifiers(&mut state, &config, VescSeconds::from_seconds(0.01));
-    state
-        .brake
-        .set_value_for_test(AngleDegrees::from_degrees(3.0));
+    state.brake.set_value_for_test(Angle::from_degrees(3.0));
     let mut coasting = input();
-    coasting.balance_pitch = AngleDegrees::from_degrees(1.0);
+    coasting.balance_pitch = Angle::from_degrees(1.0);
     for _ in 0..100 {
         state.update_brake(
             config.balance(),
@@ -1074,8 +1031,8 @@ fn brake_tilt_release_rate_uses_atr_off_speed_limit() {
         );
     }
     assert!(
-        state.brake.value() >= AngleDegrees::from_degrees(0.9)
-            && state.brake.value() < AngleDegrees::from_degrees(3.0),
+        state.brake.value() >= Angle::from_degrees(0.9)
+            && state.brake.value() < Angle::from_degrees(3.0),
         "expected partial brake release using off_speed_limit (< 3.0 deg and >= 0.9 deg): {:?}",
         state.brake.value()
     );

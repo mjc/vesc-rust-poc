@@ -1,8 +1,6 @@
 use core::ops::{Add, Sub};
 
-use crate::{
-    AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
-};
+use crate::{Angle, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds};
 
 mod smooth_setpoint;
 pub use smooth_setpoint::{
@@ -252,7 +250,7 @@ impl<const N: usize> MotorKinematics<N> {
             .get_mut(self.next)
             .map_or(RpmPerSecond::ZERO, |slot| core::mem::replace(slot, current));
         let divisor = f32::from(u16::try_from(self.window).unwrap_or(u16::MAX));
-        self.average = self.average + (current - previous) / divisor;
+        self.average += (current - previous) / divisor;
         let next = self.next.saturating_add(1);
         self.next = if next < self.window { next } else { 0 };
     }
@@ -280,20 +278,16 @@ impl<const N: usize> MotorKinematics<N> {
 /// Fixed-state angular motion tracker with degree-wrap correction.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct WrappedAngleMotion {
-    last: AngleDegrees,
+    last: Angle,
     rate: AngularVelocity,
-    aggregate: AngleDegrees,
+    aggregate: Angle,
 }
 
 impl WrappedAngleMotion {
     /// Build an explicit motion state for host-side fixtures.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub const fn from_parts(
-        last: AngleDegrees,
-        rate: AngularVelocity,
-        aggregate: AngleDegrees,
-    ) -> Self {
+    pub const fn from_parts(last: Angle, rate: AngularVelocity, aggregate: Angle) -> Self {
         Self {
             last,
             rate,
@@ -304,7 +298,7 @@ impl WrappedAngleMotion {
     /// Observe an angle, low-pass its wrapped rate, and aggregate sustained motion.
     pub fn observe(
         &mut self,
-        angle: AngleDegrees,
+        angle: Angle,
         elapsed: VescSeconds,
         rate_limit: AngularVelocity,
         smoothing: Ratio,
@@ -312,10 +306,10 @@ impl WrappedAngleMotion {
     ) {
         let mut delta = angle - self.last;
         self.last = angle;
-        if delta < AngleDegrees::from_degrees(-180.0) {
-            delta = delta + AngleDegrees::from_degrees(360.0);
-        } else if delta > AngleDegrees::from_degrees(180.0) {
-            delta = delta - AngleDegrees::from_degrees(360.0);
+        if delta < Angle::from_degrees(-180.0) {
+            delta += Angle::from_degrees(360.0);
+        } else if delta > Angle::from_degrees(180.0) {
+            delta -= Angle::from_degrees(360.0);
         }
         let seconds = elapsed.as_seconds();
         if !seconds.is_finite() || seconds <= 0.0 {
@@ -335,10 +329,10 @@ impl WrappedAngleMotion {
                 + limited * smoothing.as_ratio(),
         );
         if self.rate.is_negative() != self.aggregate.is_negative() {
-            self.aggregate = AngleDegrees::ZERO;
+            self.aggregate = Angle::ZERO;
         }
         if self.rate.abs() > aggregate_threshold {
-            self.aggregate = self.aggregate + delta;
+            self.aggregate += delta;
         }
     }
 
@@ -350,7 +344,7 @@ impl WrappedAngleMotion {
 
     /// Return the same-direction accumulated delta.
     #[must_use]
-    pub const fn aggregate(&self) -> AngleDegrees {
+    pub const fn aggregate(&self) -> Angle {
         self.aggregate
     }
 
@@ -358,7 +352,7 @@ impl WrappedAngleMotion {
     #[cfg(any(test, feature = "test-support"))]
     pub fn clear_motion(&mut self) {
         self.rate = AngularVelocity::ZERO;
-        self.aggregate = AngleDegrees::ZERO;
+        self.aggregate = Angle::ZERO;
     }
 }
 
@@ -386,11 +380,11 @@ where
 
 /// Convert an angular velocity and measured elapsed time into one typed control-loop step.
 #[must_use]
-pub fn angle_step(speed: AngularVelocity, elapsed: VescSeconds) -> AngleDegrees {
+pub fn angle_step(speed: AngularVelocity, elapsed: VescSeconds) -> Angle {
     if elapsed.as_seconds().is_finite() && elapsed.is_positive() {
-        AngleDegrees::from(speed * elapsed)
+        speed * elapsed
     } else {
-        AngleDegrees::ZERO
+        Angle::ZERO
     }
 }
 
@@ -412,19 +406,19 @@ pub fn ema_alpha_elapsed(cutoff: Frequency, elapsed: VescSeconds) -> f32 {
 /// Fixed-state smoothed, rate-limited angle output.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct SmoothedAngleSlew {
-    ramped_step: AngleDegrees,
-    setpoint: AngleDegrees,
+    ramped_step: Angle,
+    setpoint: Angle,
 }
 
 impl SmoothedAngleSlew {
     /// Advance toward `target` with caller-owned smoothing and center-window policy.
     pub fn advance(
         &mut self,
-        target: AngleDegrees,
-        step: AngleDegrees,
+        target: Angle,
+        step: Angle,
         smoothing: Ratio,
-        center_window: AngleDegrees,
-    ) -> AngleDegrees {
+        center_window: Angle,
+    ) -> Angle {
         let diff = target - self.setpoint;
         let smoothing = smoothing.as_ratio();
         if diff.abs() < center_window {
@@ -443,52 +437,15 @@ impl SmoothedAngleSlew {
         } else {
             self.ramped_step =
                 step * (smoothing * diff.signum()) + self.ramped_step * (1.0 - smoothing);
-            self.setpoint = self.setpoint + self.ramped_step;
+            self.setpoint += self.ramped_step;
         }
         self.setpoint
     }
 
     /// Return the current output without advancing it.
     #[must_use]
-    pub const fn setpoint(self) -> AngleDegrees {
+    pub const fn setpoint(self) -> Angle {
         self.setpoint
-    }
-}
-
-/// State for a smoothed, rate-limited angle target.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct SmoothAngle {
-    /// Most recently requested target.
-    pub target: AngleDegrees,
-    /// Smoothed step applied on the last update.
-    pub ramped_step: AngleDegrees,
-    /// Current rate-limited output.
-    pub setpoint: AngleDegrees,
-}
-
-impl SmoothAngle {
-    /// Advance toward `target` with the source-compatible 1.5 degree center window.
-    pub fn advance(&mut self, target: AngleDegrees, step: AngleDegrees, smoothing: f32) {
-        self.target = target;
-        let diff = target - self.setpoint;
-        if diff.abs() < AngleDegrees::from_degrees(1.5) {
-            self.ramped_step =
-                step * (smoothing * diff.as_degrees() / 2.0) + self.ramped_step * (1.0 - smoothing);
-            let centering = self
-                .ramped_step
-                .abs()
-                .min(step * (diff.as_degrees().abs() / 2.0))
-                * diff.signum();
-            self.setpoint = if diff.abs() < centering.abs() {
-                target
-            } else {
-                self.setpoint + centering
-            };
-        } else {
-            self.ramped_step =
-                step * (smoothing * diff.signum()) + self.ramped_step * (1.0 - smoothing);
-            self.setpoint = self.setpoint + self.ramped_step;
-        }
     }
 }
 
@@ -499,12 +456,12 @@ mod tests {
     #[cfg(feature = "math")]
     use super::MotorKinematicsConfig;
     use super::{
-        FixedRingIndex, MotorKinematics, SmoothAngle, SmoothSetpoint, SmoothSetpointConfig,
+        FixedRingIndex, MotorKinematics, SmoothSetpoint, SmoothSetpointConfig,
         SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
         angle_step, slew_toward,
     };
     use crate::{
-        AngleDegrees, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
+        Angle, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
     };
 
     #[test]
@@ -525,7 +482,7 @@ mod tests {
         );
 
         state.update(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
@@ -540,23 +497,27 @@ mod tests {
             AngularVelocity::from_degrees_per_second(30.0),
             VescSeconds::from_seconds(0.01),
         );
-        let mut state = SmoothAngle::default();
+        let mut state = SmoothedAngleSlew::default();
 
-        state.advance(AngleDegrees::from_degrees(3.0), step, 0.04);
+        let output = state.advance(
+            Angle::from_degrees(3.0),
+            step,
+            Ratio::from_ratio_const(0.04),
+            Angle::from_degrees(1.5),
+        );
         assert!((step.as_degrees() - 0.3).abs() <= f32::EPSILON);
-        assert_eq!(state.target, AngleDegrees::from_degrees(3.0));
-        assert!((state.ramped_step.as_degrees() - 0.012).abs() <= f32::EPSILON);
-        assert_eq!(state.setpoint, state.ramped_step);
+        assert!((output.as_degrees() - 0.012).abs() <= f32::EPSILON);
+        assert_eq!(state.setpoint(), output);
     }
 
     #[test]
     fn smoothed_angle_slew_keeps_fixed_state_and_custom_center_window() {
         let mut state = SmoothedAngleSlew::default();
         let output = state.advance(
-            AngleDegrees::from_degrees(1.0),
-            AngleDegrees::from_degrees(0.25),
+            Angle::from_degrees(1.0),
+            Angle::from_degrees(0.25),
             Ratio::from_ratio_const(0.02),
-            AngleDegrees::from_degrees(2.0),
+            Angle::from_degrees(2.0),
         );
 
         assert_eq!(core::mem::size_of::<SmoothedAngleSlew>(), 8);
@@ -579,11 +540,11 @@ mod tests {
     fn preserves_typed_units() {
         assert_eq!(
             slew_toward(
-                AngleDegrees::from_degrees(1.0),
-                AngleDegrees::from_degrees(3.0),
-                AngleDegrees::from_degrees(0.5),
+                Angle::from_degrees(1.0),
+                Angle::from_degrees(3.0),
+                Angle::from_degrees(0.5),
             ),
-            AngleDegrees::from_degrees(1.5),
+            Angle::from_degrees(1.5),
         );
     }
 
@@ -830,14 +791,14 @@ mod tests {
         let threshold = AngularVelocity::from_degrees_per_second(1.0);
 
         motion.observe(
-            AngleDegrees::from_degrees(179.95),
+            Angle::from_degrees(179.95),
             elapsed,
             limit,
             smoothing,
             threshold,
         );
         motion.observe(
-            AngleDegrees::from_degrees(-179.95),
+            Angle::from_degrees(-179.95),
             elapsed,
             limit,
             smoothing,
@@ -858,16 +819,16 @@ mod tests {
         let threshold = AngularVelocity::from_degrees_per_second(0.01);
 
         motion.observe(
-            AngleDegrees::from_degrees(1.0),
+            Angle::from_degrees(1.0),
             elapsed,
             limit,
             smoothing,
             threshold,
         );
-        motion.observe(AngleDegrees::ZERO, elapsed, limit, smoothing, threshold);
+        motion.observe(Angle::ZERO, elapsed, limit, smoothing, threshold);
 
         assert!(motion.rate().is_negative());
-        assert_eq!(motion.aggregate(), AngleDegrees::from_degrees(-1.0));
+        assert_eq!(motion.aggregate(), Angle::from_degrees(-1.0));
     }
 
     #[test]
@@ -878,12 +839,12 @@ mod tests {
         let smoothing = Ratio::from_ratio_const(0.2);
         let threshold = AngularVelocity::from_degrees_per_second(4.0);
         let mut wrapped = WrappedAngleMotion::from_parts(
-            AngleDegrees::from_degrees(179.95),
+            Angle::from_degrees(179.95),
             AngularVelocity::ZERO,
-            AngleDegrees::ZERO,
+            Angle::ZERO,
         );
         wrapped.observe(
-            AngleDegrees::from_degrees(-179.95),
+            Angle::from_degrees(-179.95),
             elapsed,
             limit,
             smoothing,
@@ -892,12 +853,12 @@ mod tests {
         assert!((wrapped.rate().as_degrees_per_second() - 2.0).abs() < 0.000_1);
 
         let mut stationary = WrappedAngleMotion::from_parts(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             AngularVelocity::from_degrees_per_second(10.0),
-            AngleDegrees::ZERO,
+            Angle::ZERO,
         );
         stationary.observe(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             elapsed,
             limit,
             smoothing,

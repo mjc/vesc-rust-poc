@@ -8,7 +8,7 @@ use core::ffi::c_int;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{AudioChannel, AudioDuration, AudioFrequency, AudioSampleRate, AudioVoltage};
+use crate::{AudioChannel, Frequency, SampleRate, VescSeconds, Voltage};
 
 static AUDIO_SAMPLE_TABLE_LEASE: AtomicBool = AtomicBool::new(false);
 
@@ -49,7 +49,10 @@ impl FocAudioStopMode {
     /// Return the raw reset flag expected by the firmware ABI.
     #[must_use]
     pub const fn resets(self) -> bool {
-        matches!(self, Self::Reset)
+        match self {
+            Self::Preserve => false,
+            Self::Reset => true,
+        }
     }
 }
 
@@ -74,13 +77,13 @@ impl FocAudio {
     /// Trigger a short audio beep.
     pub fn beep(
         &self,
-        frequency: AudioFrequency,
-        duration: AudioDuration,
-        voltage: AudioVoltage,
+        frequency: Frequency,
+        duration: VescSeconds,
+        voltage: Voltage,
     ) -> Result<(), FocAudioError> {
-        let frequency = positive(frequency.frequency().as_hertz())?;
-        let duration = positive(duration.duration().as_seconds())?;
-        let voltage = nonnegative(voltage.voltage().as_volts())?;
+        let frequency = positive(frequency.as_hertz())?;
+        let duration = positive(duration.as_seconds())?;
+        let voltage = nonnegative(voltage.as_volts())?;
         // SAFETY: `frequency`, `duration`, and `voltage` are validated finite scalars.
         command_result(unsafe { crate::ffi::foc_beep(frequency, duration, voltage) })
     }
@@ -89,11 +92,11 @@ impl FocAudio {
     pub fn play_tone(
         &self,
         channel: AudioChannel,
-        frequency: AudioFrequency,
-        voltage: AudioVoltage,
+        frequency: Frequency,
+        voltage: Voltage,
     ) -> Result<(), FocAudioError> {
-        let frequency = positive(frequency.frequency().as_hertz())?;
-        let voltage = nonnegative(voltage.voltage().as_volts())?;
+        let frequency = positive(frequency.as_hertz())?;
+        let voltage = nonnegative(voltage.as_volts())?;
         // SAFETY: `channel`, `frequency`, and `voltage` are validated scalars.
         command_result(unsafe {
             crate::ffi::foc_play_tone(c_int::from(channel.as_u8()), frequency, voltage)
@@ -107,8 +110,8 @@ impl FocAudio {
     pub fn stop_tone(&self) -> Result<(), FocAudioError> {
         self.play_tone(
             AudioChannel::FIRST,
-            AudioFrequency::new(crate::Frequency::from_hertz(1.0)),
-            AudioVoltage::new(crate::Voltage::ZERO),
+            Frequency::from_hertz(1.0),
+            Voltage::ZERO,
         )
     }
 
@@ -125,15 +128,15 @@ impl FocAudio {
     pub fn play_samples(
         &self,
         samples: &'static [i8],
-        sample_rate: AudioSampleRate,
-        voltage: AudioVoltage,
+        sample_rate: SampleRate,
+        voltage: Voltage,
     ) -> Result<(), FocAudioError> {
         let length = c_int_length(samples.len())?;
         if samples.is_empty() {
             return Err(FocAudioError::InvalidParameter);
         }
-        let sample_rate = positive(sample_rate.sample_rate().as_hertz())?;
-        let voltage = nonnegative(voltage.voltage().as_volts())?;
+        let sample_rate = positive(sample_rate.as_hertz())?;
+        let voltage = nonnegative(voltage.as_volts())?;
         // SAFETY: `samples` is a non-empty `'static` slice of `length` `i8`
         // values that stays valid while firmware plays it asynchronously.
         command_result(unsafe {

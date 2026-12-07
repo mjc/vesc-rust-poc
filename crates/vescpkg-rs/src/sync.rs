@@ -5,7 +5,6 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::types::SystemDuration;
 use crate::units::SystemTicks;
 
 /// Outcome of a bounded firmware semaphore wait.
@@ -21,13 +20,19 @@ impl SemaphoreWaitOutcome {
     /// Return whether the wait acquired a signal.
     #[must_use]
     pub const fn is_signaled(self) -> bool {
-        matches!(self, Self::Signaled)
+        match self {
+            Self::Signaled => true,
+            Self::TimedOut => false,
+        }
     }
 
     /// Return whether the wait elapsed without acquiring a signal.
     #[must_use]
     pub const fn is_timed_out(self) -> bool {
-        matches!(self, Self::TimedOut)
+        match self {
+            Self::Signaled => false,
+            Self::TimedOut => true,
+        }
     }
 }
 
@@ -204,12 +209,6 @@ impl FirmwareSemaphore {
         semaphore_wait_outcome(unsafe {
             crate::ffi::sem_wait_to(self.handle.as_ptr(), timeout.as_ticks())
         })
-    }
-
-    /// Wait for a typed system-clock duration and report the outcome.
-    #[must_use]
-    pub fn wait_timeout_duration(&self, timeout: SystemDuration) -> SemaphoreWaitOutcome {
-        self.wait_timeout(timeout.duration())
     }
 
     /// Signal the semaphore.

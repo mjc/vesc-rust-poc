@@ -4,6 +4,7 @@
 // and CCM range from the generic recorder ring and protocol before supporting
 // another recorder-firmware layout.
 
+use core::num::{NonZeroU8, NonZeroU16};
 #[cfg(any(target_arch = "arm", test, not(feature = "test-support")))]
 use core::ptr::NonNull;
 #[cfg(any(target_arch = "arm", test, not(feature = "test-support")))]
@@ -233,25 +234,21 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecimatedRecordRing<S, const RECORD_SIZE: usize> {
     records: FixedRecordRing<S, RECORD_SIZE>,
-    decimation: u8,
+    decimation: NonZeroU8,
     decimation_counter: u8,
     decimation_auto: bool,
-    sample_rate_hz: u16,
+    sample_rate_hz: NonZeroU16,
 }
 
 impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, RECORD_SIZE> {
     /// Build an empty recorder at the given whole-Hz sample rate.
-    pub const fn new(storage: S, sample_rate_hz: u16) -> Self {
+    pub const fn new(storage: S, sample_rate_hz: NonZeroU16) -> Self {
         Self {
             records: FixedRecordRing::new(storage),
-            decimation: 1,
+            decimation: NonZeroU8::MIN,
             decimation_counter: 0,
             decimation_auto: true,
-            sample_rate_hz: if sample_rate_hz == 0 {
-                1
-            } else {
-                sample_rate_hz
-            },
+            sample_rate_hz,
         }
     }
 
@@ -269,22 +266,22 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     /// Return whether the current input sample should be recorded.
     pub fn sample_due(&mut self) -> bool {
         self.decimation_counter = self.decimation_counter.wrapping_add(1);
-        if self.decimation_counter < self.decimation {
+        if self.decimation_counter < self.decimation.get() {
             return false;
         }
         self.decimation_counter = 0;
         true
     }
 
-    /// Set the every-N sample factor, treating zero as every sample.
-    pub const fn set_decimation(&mut self, decimation: u8) {
-        self.decimation = if decimation == 0 { 1 } else { decimation };
+    /// Set the every-N sample factor.
+    pub const fn set_decimation(&mut self, decimation: NonZeroU8) {
+        self.decimation = decimation;
         self.decimation_auto = false;
     }
 
     /// Return the every-N sample factor.
     #[must_use]
-    pub const fn decimation(&self) -> u8 {
+    pub const fn decimation(&self) -> NonZeroU8 {
         self.decimation
     }
 
@@ -292,7 +289,8 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     pub fn configure_sample_rate(&mut self, sample_rate: SampleRate, target_seconds: Option<u16>) {
         let rate =
             crate::protocol_buffer::saturating_trunc_f32_to_u32(sample_rate.as_hertz()).max(1);
-        self.sample_rate_hz = u16::try_from(rate).unwrap_or(u16::MAX);
+        self.sample_rate_hz =
+            NonZeroU16::new(u16::try_from(rate).unwrap_or(u16::MAX)).unwrap_or(NonZeroU16::MIN);
         if self.decimation_auto
             && let Some(target_seconds) = target_seconds
         {
@@ -303,12 +301,13 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     /// Derive every-N decimation for a full-buffer target duration.
     pub fn recalculate_decimation(&mut self, target_seconds: u16) {
         let sample_count = u32::try_from(self.capacity()).unwrap_or(u32::MAX).max(1);
-        let value = u32::from(self.sample_rate_hz)
+        let value = u32::from(self.sample_rate_hz.get())
             .saturating_mul(u32::from(target_seconds))
             .checked_div(sample_count)
             .unwrap_or(0)
             .max(1);
-        self.decimation = u8::try_from(value).unwrap_or(u8::MAX);
+        self.decimation =
+            NonZeroU8::new(u8::try_from(value).unwrap_or(u8::MAX)).unwrap_or(NonZeroU8::MIN);
     }
 
     /// Return the full-capacity recording duration in centiseconds.
@@ -323,7 +322,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
         let capacity = u32::try_from(capacity).unwrap_or(u32::MAX);
         let duration = capacity
             .saturating_mul(100)
-            .checked_div(u32::from(self.sample_rate_hz))
+            .checked_div(u32::from(self.sample_rate_hz.get()))
             .unwrap_or(0);
         u16::try_from(duration).unwrap_or(u16::MAX)
     }
@@ -433,7 +432,7 @@ pub struct DataRecorder<S, const RECORD_SIZE: usize> {
 
 impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZE> {
     /// Build an empty recorder with the standard autostart and autostop policy.
-    pub const fn new(storage: S, sample_rate_hz: u16) -> Self {
+    pub const fn new(storage: S, sample_rate_hz: NonZeroU16) -> Self {
         Self {
             flags: DataRecorderFlags::AUTOSTART.union(DataRecorderFlags::AUTOSTOP),
             records: DecimatedRecordRing::new(storage, sample_rate_hz),
@@ -530,7 +529,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     /// Apply one standard recorder request and return the package-specific reply action.
     #[must_use]
     pub fn handle_request(&mut self, payload: &[u8]) -> DataRecorderReply {
-        let control = matches!(payload, [1, _, ..]);
+        let control = payload.len() >= 2 && payload.first() == Some(&1);
         if !self.has_capability() && !control {
             return DataRecorderReply::None;
         }
@@ -552,7 +551,8 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
                 DataRecorderReply::Status
             }
             [1, 4, value, ..] => {
-                self.records.set_decimation(*value);
+                self.records
+                    .set_decimation(NonZeroU8::new(*value).unwrap_or(NonZeroU8::MIN));
                 DataRecorderReply::Status
             }
             [1, 0, ..] | [1, _, _, ..] => DataRecorderReply::Status,
@@ -589,7 +589,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
                     protocol.status_command,
                     u8::from(self.has_capability()),
                     self.flags.bits(),
-                    self.records.decimation(),
+                    self.records.decimation().get(),
                     duration[0],
                     duration[1],
                 ];
@@ -1214,8 +1214,9 @@ mod tests {
 
     #[test]
     fn decimated_record_ring_records_every_nth_sample_and_reset_restarts_the_count() {
-        let mut records = DecimatedRecordRing::<[u8; 6], 2>::new([0; 6], 620);
-        records.set_decimation(3);
+        let mut records =
+            DecimatedRecordRing::<[u8; 6], 2>::new([0; 6], NonZeroU16::new(620).unwrap());
+        records.set_decimation(NonZeroU8::new(3).unwrap());
 
         assert!(!records.sample_due());
         assert!(!records.sample_due());
@@ -1232,44 +1233,47 @@ mod tests {
 
     #[test]
     fn sample_rate_refresh_can_preserve_decimation_while_updating_duration() {
-        let mut records = DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], 620);
+        let mut records =
+            DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
 
         records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
-        assert_eq!(records.decimation(), 20);
+        assert_eq!(records.decimation().get(), 20);
         assert_eq!(records.recording_duration_centiseconds(), 50);
 
         records.configure_sample_rate(SampleRate::from_hertz(24.0), None);
-        assert_eq!(records.decimation(), 20);
+        assert_eq!(records.decimation().get(), 20);
         assert_eq!(records.recording_duration_centiseconds(), 100);
     }
 
     #[test]
     fn sample_rate_refresh_recalculates_auto_decimation_until_overridden() {
-        let mut records = DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], 620);
+        let mut records =
+            DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
 
         records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
-        assert_eq!(records.decimation(), 20);
+        assert_eq!(records.decimation().get(), 20);
 
         records.configure_sample_rate(SampleRate::from_hertz(96.0), Some(10));
-        assert_eq!(records.decimation(), 40);
+        assert_eq!(records.decimation().get(), 40);
 
-        records.set_decimation(3);
+        records.set_decimation(NonZeroU8::new(3).unwrap());
         records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
-        assert_eq!(records.decimation(), 3);
+        assert_eq!(records.decimation().get(), 3);
     }
 
     #[test]
     fn decimation_factor_saturates_instead_of_wrapping() {
-        let mut records = DecimatedRecordRing::<[u8; 1], 1>::new([0; 1], 256);
+        let mut records =
+            DecimatedRecordRing::<[u8; 1], 1>::new([0; 1], NonZeroU16::new(256).unwrap());
 
         records.recalculate_decimation(1);
 
-        assert_eq!(records.decimation(), u8::MAX);
+        assert_eq!(records.decimation().get(), u8::MAX);
     }
 
     #[test]
     fn package_data_recorder_preserves_the_shared_vesc_request_state_machine() {
-        let mut recorder = DataRecorder::<[u8; 12], 4>::new([0; 12], 100);
+        let mut recorder = DataRecorder::<[u8; 12], 4>::new([0; 12], NonZeroU16::new(100).unwrap());
 
         assert_eq!(
             recorder.flags(),
@@ -1301,7 +1305,7 @@ mod tests {
 
     #[test]
     fn package_data_recorder_frames_standard_status_header_and_data_replies() {
-        let mut recorder = DataRecorder::<[u8; 8], 2>::new([0; 8], 100);
+        let mut recorder = DataRecorder::<[u8; 8], 2>::new([0; 8], NonZeroU16::new(100).unwrap());
         let protocol = DataRecorderProtocol::<7, 11>::new(101, 41, 42, 43, [101, 0, 0, 0, 0, 0, 9]);
         recorder.start();
         assert!(recorder.records_mut().push(&[0, 1]));
@@ -1322,7 +1326,8 @@ mod tests {
     #[test]
     fn package_data_recorder_omits_unavailable_and_empty_data_replies() {
         let protocol = DataRecorderProtocol::<6, 8>::new(101, 41, 42, 43, [101, 0, 0, 0, 0, 0]);
-        let mut recorder = DataRecorder::<Option<[u8; 2]>, 2>::new(None, 100);
+        let mut recorder =
+            DataRecorder::<Option<[u8; 2]>, 2>::new(None, NonZeroU16::new(100).unwrap());
         let mut replies = std::vec::Vec::new();
 
         recorder.reply_to_request(&[1, 0], &protocol, Some(1), &mut |bytes| {
@@ -1340,7 +1345,7 @@ mod tests {
 
     #[test]
     fn package_data_recorder_handles_32_bit_timestamp_rollover() {
-        let mut recorder = DataRecorder::<[u8; 24], 4>::new([0; 24], 100);
+        let mut recorder = DataRecorder::<[u8; 24], 4>::new([0; 24], NonZeroU16::new(100).unwrap());
         recorder.start();
 
         assert!(recorder.sample((u32::MAX - 2).to_be_bytes()));

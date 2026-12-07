@@ -18,7 +18,7 @@ fn nondefault_float_out_boy_config() -> [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
     config.edit_float_out_boy_config(|config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(7.0)
+            vescpkg_rs::Angle::from_degrees(7.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,

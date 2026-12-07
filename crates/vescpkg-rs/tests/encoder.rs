@@ -3,15 +3,15 @@
 
 use core::ffi::CStr;
 use vescpkg_rs::{
-    AngleDegrees, EncoderHandler, EncoderRegistration, PackageRuntimeState, PackageStateStore,
+    Angle, EncoderHandler, EncoderRegistration, PackageRuntimeState, PackageStateStore,
     test_support::FirmwareTest,
 };
 
 struct Handler;
 
 impl EncoderHandler for Handler {
-    fn read_degrees() -> AngleDegrees {
-        AngleDegrees::from_degrees(12.0)
+    fn read_degrees() -> Angle {
+        Angle::from_degrees(12.0)
     }
     fn has_fault() -> bool {
         false

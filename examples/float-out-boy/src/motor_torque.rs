@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{FocMotorFluxLinkage, MotorPoleCount};
+use vescpkg_rs::prelude::{FluxLinkage, MotorPoleCount};
 pub(crate) use vescpkg_rs::prelude::{MotorTorque, MotorTorqueConstant};
 
 const REFLOAT_COMPAT_NEWTON_METERS_PER_AMP: f32 = 1.5 * 15.0 * 0.027;
@@ -13,7 +13,7 @@ pub(crate) const REFLOAT_COMPAT_TORQUE_CONSTANT: MotorTorqueConstant = {
 };
 
 pub(crate) fn motor_torque_constant_from_firmware_config(
-    flux_linkage: FocMotorFluxLinkage,
+    flux_linkage: FluxLinkage,
     pole_count: Option<MotorPoleCount>,
 ) -> MotorTorqueConstant {
     pole_count
@@ -26,8 +26,8 @@ mod tests {
     use super::*;
     use vescpkg_rs::prelude::{Current, FluxLinkage, MotorCurrent, MotorCurrentLimit};
 
-    fn flux(webers: f32) -> FocMotorFluxLinkage {
-        FocMotorFluxLinkage::new(FluxLinkage::from_webers(webers))
+    fn flux(webers: f32) -> FluxLinkage {
+        FluxLinkage::from_webers(webers)
     }
 
     #[test]

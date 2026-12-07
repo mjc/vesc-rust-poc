@@ -9,7 +9,7 @@
 // four-transition click into package-supplied policy.
 
 use crate::prelude::{
-    AudioFrequency, BrakeCurrent, Current, CurrentOffDelay, DutyCycle, MotorCurrent, Rpm,
+    BrakeCurrent, Current, CurrentOffDelay, DutyCycle, Frequency, MotorCurrent, Rpm,
     SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, TimestampTicks, VescSeconds,
 };
 use crate::{MotorOutput, WireByte};
@@ -85,11 +85,11 @@ impl MotorControl {
     /// Start or update current-modulated motor tone output.
     pub fn play_tone(
         &mut self,
-        frequency: AudioFrequency,
+        frequency: Frequency,
         intensity: MotorCurrent,
         sample_rate: SampleRate,
     ) {
-        let hz = frequency.frequency().as_hertz();
+        let hz = frequency.as_hertz();
         let rate = sample_rate.as_hertz();
         if !hz.is_finite()
             || hz <= 0.0
@@ -133,7 +133,7 @@ impl MotorControl {
     pub fn play_click(&mut self, current: WireByte, sample_rate: SampleRate) {
         if current.as_u8() != 0 {
             self.play_tone(
-                AudioFrequency::new(crate::Frequency::from_hertz(350.0)),
+                Frequency::from_hertz(350.0),
                 MotorCurrent::new(Current::from_amps(f32::from(current.as_u8()))),
                 sample_rate,
             );
@@ -146,7 +146,7 @@ impl MotorControl {
     #[inline]
     pub fn apply_requested_current(&mut self, motor: &impl MotorOutput) -> bool {
         self.requested_current.take().is_some_and(|command| {
-            motor.keep_alive();
+            motor.reset_timeout();
             motor.set_current_off_delay(CURRENT_OFF_DELAY).is_ok()
                 && motor.set_current(command).is_ok()
         })
@@ -212,7 +212,7 @@ impl MotorControl {
             return true;
         }
 
-        motor.keep_alive();
+        motor.reset_timeout();
         if abs_erpm > ERPM_MOVING_THRESHOLD {
             self.brake_timer_ticks = system_time_ticks;
         }

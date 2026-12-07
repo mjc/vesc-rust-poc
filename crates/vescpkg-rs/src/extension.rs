@@ -1173,8 +1173,9 @@ impl ExtensionName {
     #[must_use]
     pub const fn __from_terminated(name: &'static str) -> Option<Self> {
         let bytes = name.as_bytes();
-        if !matches!(bytes, [b'e', b'x', b't', b'-', ..]) {
-            return None;
+        match bytes {
+            [b'e', b'x', b't', b'-', ..] => {}
+            _ => return None,
         }
         match CStr::from_bytes_with_nul(bytes) {
             Ok(_) => Some(Self(name.as_bytes())),
@@ -1186,7 +1187,7 @@ impl ExtensionName {
     #[doc(hidden)]
     #[must_use]
     pub const fn __invalid() -> Self {
-        Self(b"ext-invalid\0")
+        Self(c"ext-invalid".to_bytes_with_nul())
     }
 
     pub(crate) const fn as_cstr(self) -> &'static CStr {
@@ -1211,9 +1212,9 @@ macro_rules! extension_name {
         const {
             const NAME: Option<$crate::ExtensionName> =
                 $crate::ExtensionName::__from_terminated(concat!($name, "\0"));
-            // A mismatched array length makes an invalid literal a compile
-            // error without placing a panic path in an embedded package.
-            const _: [(); 1] = [(); NAME.is_some() as usize];
+            const {
+                assert!(NAME.is_some());
+            }
             match NAME {
                 Some(name) => name,
                 None => $crate::ExtensionName::__invalid(),

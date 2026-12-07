@@ -1,5 +1,7 @@
 //! IO and scheduler semantic tokens.
 
+use core::num::NonZeroU32;
+
 /// VESC thread priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -29,6 +31,14 @@ impl ThreadPriority {
     #[must_use]
     pub const fn as_i8(self) -> i8 {
         self.0
+    }
+}
+
+impl TryFrom<i8> for ThreadPriority {
+    type Error = ThreadPriorityError;
+
+    fn try_from(value: i8) -> Result<Self, Self::Error> {
+        Self::try_new(value)
     }
 }
 
@@ -66,26 +76,51 @@ macro_rules! nonzero_u32_token {
         #[doc = $doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(transparent)]
-        pub struct $name(u32);
+        pub struct $name(NonZeroU32);
 
         impl $name {
+            /// Wrap a pre-validated non-zero value.
+            #[must_use]
+            pub const fn new(value: NonZeroU32) -> Self {
+                Self(value)
+            }
+
             /// Create a checked non-zero token.
             ///
             /// # Errors
             ///
             /// Returns an error when `value` is zero.
             pub const fn try_new(value: u32) -> Result<Self, $error> {
-                if value == 0 {
-                    Err($error { value })
-                } else {
-                    Ok(Self(value))
+                match NonZeroU32::new(value) {
+                    Some(value) => Ok(Self(value)),
+                    None => Err($error { value }),
                 }
+            }
+
+            /// Return the underlying [`NonZeroU32`].
+            #[must_use]
+            pub const fn get(self) -> NonZeroU32 {
+                self.0
             }
 
             /// Encode the token for the firmware boundary.
             #[must_use]
             pub const fn as_u32(self) -> u32 {
-                self.0
+                self.0.get()
+            }
+        }
+
+        impl From<NonZeroU32> for $name {
+            fn from(value: NonZeroU32) -> Self {
+                Self(value)
+            }
+        }
+
+        impl TryFrom<u32> for $name {
+            type Error = $error;
+
+            fn try_from(value: u32) -> Result<Self, Self::Error> {
+                Self::try_new(value)
             }
         }
 

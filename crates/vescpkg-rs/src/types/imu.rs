@@ -1,29 +1,6 @@
 //! IMU semantic wrappers over firmware-proven units.
 
-use core::{fmt, marker::PhantomData};
-
-use crate::units::{
-    AccelerationG, AngleRadians, AngularVelocity, MagneticFluxDensity, SampleRate, VescSeconds,
-};
-
-/// Firmware IMU configuration sample rate.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[repr(transparent)]
-pub struct ImuSampleRate(SampleRate);
-
-impl ImuSampleRate {
-    /// Wrap the generic sample-rate unit with firmware IMU meaning.
-    #[must_use]
-    pub const fn new(sample_rate: SampleRate) -> Self {
-        Self(sample_rate)
-    }
-
-    /// Return the generic sample-rate unit without erasing its meaning at the API boundary.
-    #[must_use]
-    pub const fn sample_rate(self) -> SampleRate {
-        self.0
-    }
-}
+use crate::units::{AccelerationG, Angle, AngularVelocity, MagneticFluxDensity, VescSeconds};
 
 macro_rules! finite_imu_scalar {
     ($name:ident, $doc:literal) => {
@@ -106,103 +83,63 @@ impl ImuAngularRateOffset {
     }
 }
 
-/// Firmware IMU attitude as roll, pitch, and yaw angles in radians.
+/// Firmware IMU attitude as roll, pitch, and yaw angles.
 ///
 /// C map: VESC exposes these angles through `imu_get_roll`,
 /// `imu_get_pitch`, and `imu_get_yaw` at
-/// `third_party/vesc/imu/imu.c:375-384`; those values are radians.
+/// `third_party/vesc/imu/imu.c:375-384`; those values are radians on the C ABI.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImuAttitude {
-    roll: AngleRadians,
-    pitch: AngleRadians,
-    yaw: AngleRadians,
+    roll: Angle,
+    pitch: Angle,
+    yaw: Angle,
 }
 impl ImuAttitude {
     /// Group firmware IMU roll, pitch, and yaw into one attitude sample.
     #[must_use]
-    pub const fn new(roll: AngleRadians, pitch: AngleRadians, yaw: AngleRadians) -> Self {
+    pub const fn new(roll: Angle, pitch: Angle, yaw: Angle) -> Self {
         Self { roll, pitch, yaw }
     }
 
     /// Return firmware IMU roll.
     #[must_use]
-    pub const fn roll(self) -> AngleRadians {
+    pub const fn roll(self) -> Angle {
         self.roll
     }
 
     /// Return firmware IMU pitch.
     #[must_use]
-    pub const fn pitch(self) -> AngleRadians {
+    pub const fn pitch(self) -> Angle {
         self.pitch
     }
 
     /// Return firmware IMU yaw.
     #[must_use]
-    pub const fn yaw(self) -> AngleRadians {
+    pub const fn yaw(self) -> Angle {
         self.yaw
     }
 }
 
-struct AxisVector3<Component, Tag> {
-    xyz: [Component; 3],
-    _tag: PhantomData<Tag>,
-}
-
-impl<Component: Copy, Tag> Copy for AxisVector3<Component, Tag> {}
-
-impl<Component: Copy, Tag> Clone for AxisVector3<Component, Tag> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Component: fmt::Debug, Tag> fmt::Debug for AxisVector3<Component, Tag> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("AxisVector3").field(&self.xyz).finish()
-    }
-}
-
-impl<Component: PartialEq, Tag> PartialEq for AxisVector3<Component, Tag> {
-    fn eq(&self, other: &Self) -> bool {
-        self.xyz == other.xyz
-    }
-}
-
-impl<Component, Tag> AxisVector3<Component, Tag> {
-    const fn new(xyz: [Component; 3]) -> Self {
-        Self {
-            xyz,
-            _tag: PhantomData,
-        }
-    }
-}
-
-impl<Component: Copy, Tag> AxisVector3<Component, Tag> {
-    const fn x(self) -> Component {
-        self.xyz[0]
-    }
-
-    const fn y(self) -> Component {
-        self.xyz[1]
-    }
-
-    const fn z(self) -> Component {
-        self.xyz[2]
-    }
-}
-
-enum ImuAccelerationTag {}
-enum ImuAngularRateTag {}
-enum ImuMagneticFieldTag {}
-
 macro_rules! axis_type {
-    ($name:ident, $unit:ty, $getter:ident, $doc:literal) => {
+    ($name:ident, $unit:ty, $getter:ident, $from:ident, $as:ident, $doc:literal) => {
         #[doc = $doc]
         #[derive(Debug, Clone, Copy, PartialEq)]
         #[repr(transparent)]
         pub struct $name($unit);
 
         impl $name {
+            /// Construct directly from the underlying physical unit scalar.
+            #[must_use]
+            pub const fn $from(value: f32) -> Self {
+                Self(<$unit>::$from(value))
+            }
+
+            /// Return the underlying physical unit scalar.
+            #[must_use]
+            pub const fn $as(self) -> f32 {
+                self.0.$as()
+            }
+
             /// Wrap one typed hardware axis.
             #[must_use]
             pub const fn new(value: $unit) -> Self {
@@ -222,54 +159,72 @@ axis_type!(
     ImuAccelerationX,
     AccelerationG,
     acceleration,
+    from_g,
+    as_g,
     "Hardware IMU acceleration x-axis sample in g units."
 );
 axis_type!(
     ImuAccelerationY,
     AccelerationG,
     acceleration,
+    from_g,
+    as_g,
     "Hardware IMU acceleration y-axis sample in g units."
 );
 axis_type!(
     ImuAccelerationZ,
     AccelerationG,
     acceleration,
+    from_g,
+    as_g,
     "Hardware IMU acceleration z-axis sample in g units."
 );
 axis_type!(
     ImuAngularRateRoll,
     AngularVelocity,
     angular_velocity,
+    from_degrees_per_second,
+    as_degrees_per_second,
     "Hardware IMU roll-axis angular-rate sample."
 );
 axis_type!(
     ImuAngularRatePitch,
     AngularVelocity,
     angular_velocity,
+    from_degrees_per_second,
+    as_degrees_per_second,
     "Hardware IMU pitch-axis angular-rate sample."
 );
 axis_type!(
     ImuAngularRateYaw,
     AngularVelocity,
     angular_velocity,
+    from_degrees_per_second,
+    as_degrees_per_second,
     "Hardware IMU yaw-axis angular-rate sample."
 );
 axis_type!(
     ImuMagneticFieldX,
     MagneticFluxDensity,
     magnetic_flux_density,
+    from_microteslas,
+    as_microteslas,
     "Hardware IMU magnetic x-axis sample."
 );
 axis_type!(
     ImuMagneticFieldY,
     MagneticFluxDensity,
     magnetic_flux_density,
+    from_microteslas,
+    as_microteslas,
     "Hardware IMU magnetic y-axis sample."
 );
 axis_type!(
     ImuMagneticFieldZ,
     MagneticFluxDensity,
     magnetic_flux_density,
+    from_microteslas,
+    as_microteslas,
     "Hardware IMU magnetic z-axis sample."
 );
 
@@ -278,16 +233,35 @@ axis_type!(
 /// C map: VESC copies the compensated acceleration vector into the public
 /// IMU buffer at `third_party/vesc/imu/imu.c:391-393`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImuAcceleration(AxisVector3<AccelerationG, ImuAccelerationTag>);
+pub struct ImuAcceleration {
+    x: ImuAccelerationX,
+    y: ImuAccelerationY,
+    z: ImuAccelerationZ,
+}
+
 impl ImuAcceleration {
     /// Wrap named hardware acceleration axes.
     #[must_use]
     pub const fn from_axes(x: ImuAccelerationX, y: ImuAccelerationY, z: ImuAccelerationZ) -> Self {
-        Self(AxisVector3::new([
-            x.acceleration(),
-            y.acceleration(),
-            z.acceleration(),
-        ]))
+        Self { x, y, z }
+    }
+
+    /// Return x-axis acceleration.
+    #[must_use]
+    pub const fn x(self) -> AccelerationG {
+        self.x.acceleration()
+    }
+
+    /// Return y-axis acceleration.
+    #[must_use]
+    pub const fn y(self) -> AccelerationG {
+        self.y.acceleration()
+    }
+
+    /// Return z-axis acceleration.
+    #[must_use]
+    pub const fn z(self) -> AccelerationG {
+        self.z.acceleration()
     }
 
     /// Visit named axes without exposing firmware-order arrays.
@@ -295,11 +269,7 @@ impl ImuAcceleration {
         self,
         f: impl FnOnce(ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ) -> R,
     ) -> R {
-        f(
-            ImuAccelerationX::new(self.0.x()),
-            ImuAccelerationY::new(self.0.y()),
-            ImuAccelerationZ::new(self.0.z()),
-        )
+        f(self.x, self.y, self.z)
     }
 }
 
@@ -309,7 +279,12 @@ impl ImuAcceleration {
 /// `third_party/vesc/imu/imu.c:395-396`; its package read callback converts
 /// the same vector to radians/sec at `third_party/vesc/imu/imu.c:712-715`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImuAngularRate(AxisVector3<AngularVelocity, ImuAngularRateTag>);
+pub struct ImuAngularRate {
+    roll: ImuAngularRateRoll,
+    pitch: ImuAngularRatePitch,
+    yaw: ImuAngularRateYaw,
+}
+
 impl ImuAngularRate {
     /// Wrap named hardware angular-rate axes.
     #[must_use]
@@ -318,11 +293,7 @@ impl ImuAngularRate {
         pitch: ImuAngularRatePitch,
         yaw: ImuAngularRateYaw,
     ) -> Self {
-        Self(AxisVector3::new([
-            roll.angular_velocity(),
-            pitch.angular_velocity(),
-            yaw.angular_velocity(),
-        ]))
+        Self { roll, pitch, yaw }
     }
 
     /// Visit named axes without exposing firmware-order arrays.
@@ -330,35 +301,35 @@ impl ImuAngularRate {
         self,
         f: impl FnOnce(ImuAngularRateRoll, ImuAngularRatePitch, ImuAngularRateYaw) -> R,
     ) -> R {
-        f(
-            ImuAngularRateRoll::new(self.0.x()),
-            ImuAngularRatePitch::new(self.0.y()),
-            ImuAngularRateYaw::new(self.0.z()),
-        )
+        f(self.roll, self.pitch, self.yaw)
     }
 
     /// Return roll-axis angular rate.
     #[must_use]
     pub const fn roll(self) -> AngularVelocity {
-        self.0.x()
+        self.roll.angular_velocity()
     }
 
     /// Return pitch-axis angular rate.
     #[must_use]
     pub const fn pitch(self) -> AngularVelocity {
-        self.0.y()
+        self.pitch.angular_velocity()
     }
 
     /// Return yaw-axis angular rate.
     #[must_use]
     pub const fn yaw(self) -> AngularVelocity {
-        self.0.z()
+        self.yaw.angular_velocity()
     }
 }
 
 /// Firmware IMU magnetic-field vector in microteslas.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImuMagneticField(AxisVector3<MagneticFluxDensity, ImuMagneticFieldTag>);
+pub struct ImuMagneticField {
+    x: ImuMagneticFieldX,
+    y: ImuMagneticFieldY,
+    z: ImuMagneticFieldZ,
+}
 
 impl ImuMagneticField {
     /// Wrap named hardware magnetic-field axes.
@@ -368,11 +339,25 @@ impl ImuMagneticField {
         y: ImuMagneticFieldY,
         z: ImuMagneticFieldZ,
     ) -> Self {
-        Self(AxisVector3::new([
-            x.magnetic_flux_density(),
-            y.magnetic_flux_density(),
-            z.magnetic_flux_density(),
-        ]))
+        Self { x, y, z }
+    }
+
+    /// Return x-axis magnetic flux density.
+    #[must_use]
+    pub const fn x(self) -> MagneticFluxDensity {
+        self.x.magnetic_flux_density()
+    }
+
+    /// Return y-axis magnetic flux density.
+    #[must_use]
+    pub const fn y(self) -> MagneticFluxDensity {
+        self.y.magnetic_flux_density()
+    }
+
+    /// Return z-axis magnetic flux density.
+    #[must_use]
+    pub const fn z(self) -> MagneticFluxDensity {
+        self.z.magnetic_flux_density()
     }
 
     /// Visit named axes without exposing firmware-order arrays.
@@ -380,11 +365,7 @@ impl ImuMagneticField {
         self,
         f: impl FnOnce(ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ) -> R,
     ) -> R {
-        f(
-            ImuMagneticFieldX::new(self.0.x()),
-            ImuMagneticFieldY::new(self.0.y()),
-            ImuMagneticFieldZ::new(self.0.z()),
-        )
+        f(self.x, self.y, self.z)
     }
 }
 
@@ -401,11 +382,11 @@ macro_rules! quaternion_component_type {
             pub const fn new(value: f32) -> Self {
                 Self(value)
             }
-        }
 
-        impl From<$name> for f32 {
-            fn from(component: $name) -> Self {
-                component.0
+            /// Return the scalar quaternion component.
+            #[must_use]
+            pub const fn as_f32(self) -> f32 {
+                self.0
             }
         }
     };
@@ -518,25 +499,6 @@ impl ImuOrientation {
     }
 }
 
-/// Time between firmware IMU read callbacks.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[repr(transparent)]
-pub struct ImuSamplePeriod(VescSeconds);
-
-impl ImuSamplePeriod {
-    /// Wrap the callback period.
-    #[must_use]
-    pub const fn new(duration: VescSeconds) -> Self {
-        Self(duration)
-    }
-
-    /// Return the typed duration.
-    #[must_use]
-    pub const fn duration(self) -> VescSeconds {
-        self.0
-    }
-}
-
 /// Hardware IMU sample copied by the firmware read callback.
 ///
 /// C map: VESC invokes the package callback with acceleration, converted
@@ -547,7 +509,7 @@ pub struct ImuReadSample {
     acceleration: ImuAcceleration,
     angular_rate: ImuAngularRate,
     magnetic_field: ImuMagneticField,
-    period: ImuSamplePeriod,
+    period: VescSeconds,
 }
 impl ImuReadSample {
     /// Build a sample from typed hardware values.
@@ -556,7 +518,7 @@ impl ImuReadSample {
         acceleration: ImuAcceleration,
         angular_rate: ImuAngularRate,
         magnetic_field: ImuMagneticField,
-        period: ImuSamplePeriod,
+        period: VescSeconds,
     ) -> Self {
         Self {
             acceleration,
@@ -586,7 +548,7 @@ impl ImuReadSample {
 
     /// Return the sample period.
     #[must_use]
-    pub const fn period(self) -> ImuSamplePeriod {
+    pub const fn period(self) -> VescSeconds {
         self.period
     }
 }

@@ -1,7 +1,7 @@
 use super::loop_io::{LoopConfig, LoopInput};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{AngleDegrees, ElectricalSpeed, MotorCurrent};
+use vescpkg_rs::prelude::{Angle, ElectricalSpeed, MotorCurrent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Branch {
@@ -25,7 +25,7 @@ impl Branch {
         self,
         config: &LoopConfig,
         motor_erpm: ElectricalSpeed,
-        proportional: AngleDegrees,
+        proportional: Angle,
     ) -> MotorTorque {
         // C map: `booster.c:32-60` selects accel/brake parameters and applies
         // stiffness above 3000 ERPM, reaching full stiffness 10000 ERPM later.
@@ -47,13 +47,13 @@ impl Branch {
         .clamp(0.0, 1.0);
         match self {
             Self::Brake => torque = torque.plus(torque.scaled_by(stiffness)),
-            Self::Accel => angle = angle / (1.0 + stiffness),
+            Self::Accel => angle /= 1.0 + stiffness,
         }
 
         // C map: `booster.c:63-72` applies a deadband, linear ramp, then
         // saturated current in the proportional angle's direction.
         let offset = proportional.abs() - angle;
-        if offset <= AngleDegrees::ZERO {
+        if offset <= Angle::ZERO {
             MotorTorque::ZERO
         } else if offset < ramp {
             torque.scaled_by((offset * proportional.signum()) / ramp)

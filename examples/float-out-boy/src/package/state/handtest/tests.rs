@@ -211,18 +211,18 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
         FloatOutBoySetpointAdjustment::Centering,
         FloatOutBoyStopCondition::None,
     );
-    let board = AngleDegrees::from_degrees(2.0);
-    let zero = AngleDegrees::from_degrees(0.0);
+    let board = Angle::from_degrees(2.0);
+    let zero = Angle::from_degrees(0.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(board, zero, zero, zero, zero, zero);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_ride_state(ride_state)
             .with_setpoints(setpoints)
             .with_booster_torque(MotorTorque::ZERO),
     );
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.0)));
     let mut config = editable_config_from_state(&state);
     assert!(config.editor().set(
         crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,

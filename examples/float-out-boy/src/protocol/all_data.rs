@@ -14,10 +14,10 @@ use super::{
     truncating_u64_to_u32,
 };
 use vescpkg_rs::prelude::{
-    AmpHoursCharged, AmpHoursDischarged, AngleRadians, BatteryCurrent, BatteryLevel,
-    BatteryVoltage, DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode,
-    MotorCurrent, MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed,
-    WattHoursCharged, WattHoursDischarged,
+    AmpHoursCharged, AmpHoursDischarged, Angle, BatteryCurrent, BatteryLevel, BatteryVoltage,
+    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, MotorCurrent,
+    MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
+    WattHoursDischarged,
 };
 
 /// Maximum-capacity Float Out Boy all-data response bytes.
@@ -43,9 +43,9 @@ vescpkg_rs::typed_field_groups! {
     /// One flat, typed telemetry snapshot shared by control and wire encoders.
     pub struct FloatOutBoyAllDataPayloads {
         balance_current: MotorCurrent => balance_current => with_balance_current,
-        balance_pitch: AngleRadians => balance_pitch => with_balance_pitch,
-        roll: AngleRadians => roll => with_roll,
-        pitch: AngleRadians => pitch => with_pitch,
+        balance_pitch: Angle => balance_pitch => with_balance_pitch,
+        roll: Angle => roll => with_roll,
+        pitch: Angle => pitch => with_pitch,
         ride_state: FloatOutBoyRideState => ride_state => with_ride_state,
         beep_reason: FloatOutBoyBeepReason => beep_reason => with_beep_reason,
         footpad: FloatOutBoyFootpadSample => footpad => with_footpad,
@@ -215,9 +215,9 @@ impl FloatOutBoyAllDataPayloads {
     pub fn update_imu_fields(
         &mut self,
         balance_current: MotorCurrent,
-        balance_pitch: AngleRadians,
-        roll: AngleRadians,
-        pitch: AngleRadians,
+        balance_pitch: Angle,
+        roll: Angle,
+        pitch: Angle,
         booster_torque: MotorTorque,
     ) {
         self.balance_current = balance_current;
@@ -248,7 +248,7 @@ impl FloatOutBoyAllDataPayloads {
     }
 
     /// Reset runtime control outputs in place when transitioning into READY or RUNNING.
-    pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::AngleDegrees) {
+    pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::Angle) {
         self.balance_current = MotorCurrent::default();
         self.setpoints = FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint);
         self.booster_torque = MotorTorque::default();
@@ -276,9 +276,9 @@ impl FloatOutBoyAllDataPayloads {
     /// Update the IMU runtime fields in place without copying the full snapshot.
     pub fn update_imu_runtime_fields(
         &mut self,
-        balance_pitch: AngleRadians,
-        roll: AngleRadians,
-        pitch: AngleRadians,
+        balance_pitch: Angle,
+        roll: Angle,
+        pitch: Angle,
         ride_state: FloatOutBoyRideState,
         beep_reason: FloatOutBoyBeepReason,
     ) {

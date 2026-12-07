@@ -6,7 +6,7 @@ use crate::trail::setpoint::SetpointInput;
 use crate::trail::{ObserverOutput, TrailConfigV1, TrailLoadSetpointState, TrailMode};
 use vescpkg_rs::DirectionalCurrentLimits;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, Current, ElectricalSpeed, MotorCurrent, MotorCurrentLimit,
+    Angle, AngularVelocity, Current, ElectricalSpeed, MotorCurrent, MotorCurrentLimit,
     MotorTorqueConstant, VescSeconds,
 };
 
@@ -37,9 +37,9 @@ pub(crate) struct ShadowEvalInput {
     /// Latest observer output.
     pub(crate) observer: ObserverOutput,
     /// Unmodified stock board setpoint (`deg`) before Trail Feel offset.
-    pub(crate) stock_setpoint: AngleDegrees,
+    pub(crate) stock_setpoint: Angle,
     /// Brake-tilt setpoint component (`deg`).
-    pub(crate) brake_tilt_setpoint: AngleDegrees,
+    pub(crate) brake_tilt_setpoint: Angle,
     /// Active `theta_load` actually applied to the real controller (`deg`).
     pub(crate) active_theta_load_deg: f32,
     /// Active `theta_brake` applied by Trail Feel (`deg`, zero when stock owns braking).
@@ -49,9 +49,9 @@ pub(crate) struct ShadowEvalInput {
     /// Active PID current actually commanded by the real balance loop (`A`).
     pub(crate) active_cmd_current_a: f32,
     /// Active darkride-neutral balance pitch (`deg`).
-    pub(crate) balance_pitch: AngleDegrees,
+    pub(crate) balance_pitch: Angle,
     /// Raw IMU pitch (`deg`).
-    pub(crate) raw_pitch: AngleDegrees,
+    pub(crate) raw_pitch: Angle,
     /// Projected axle pitch rate (`deg/s`).
     pub(crate) pitch_rate: AngularVelocity,
     /// Electrical wheel speed.
@@ -153,8 +153,7 @@ impl ShadowEvalState {
             TrailMode::Disabled => 0.0,
         };
 
-        let setpoint_shadow =
-            input.stock_setpoint + AngleDegrees::from_degrees(theta_load_shadow_deg);
+        let setpoint_shadow = input.stock_setpoint + Angle::from_degrees(theta_load_shadow_deg);
         let output = self.loop_state.advance_balance_loop_elapsed(
             input.loop_config,
             LoopInput {
@@ -207,14 +206,14 @@ mod tests {
             protection_active: false,
             elapsed: VescSeconds::from_seconds(0.002),
             observer: ObserverOutput::default(),
-            stock_setpoint: AngleDegrees::from_degrees(0.5),
-            brake_tilt_setpoint: AngleDegrees::ZERO,
+            stock_setpoint: Angle::from_degrees(0.5),
+            brake_tilt_setpoint: Angle::ZERO,
             active_theta_load_deg: -1.2,
             active_theta_brake_deg: 2.0,
             active_theta_turn_deg: 0.75,
             active_cmd_current_a: 14.0,
-            balance_pitch: AngleDegrees::ZERO,
-            raw_pitch: AngleDegrees::ZERO,
+            balance_pitch: Angle::ZERO,
+            raw_pitch: Angle::ZERO,
             pitch_rate: AngularVelocity::ZERO,
             motor_erpm: ElectricalSpeed::default(),
             motor_current: MotorCurrent::ZERO,
@@ -232,11 +231,11 @@ mod tests {
                 kp_brake: PidScale::new(1.0),
                 kp2_brake: PidScale::new(1.0),
                 ki_limit: MotorCurrentLimit::new(Current::ZERO),
-                booster_angle: AngleDegrees::ZERO,
-                booster_ramp: AngleDegrees::ZERO,
+                booster_angle: Angle::ZERO,
+                booster_ramp: Angle::ZERO,
                 booster_current: MotorCurrent::ZERO,
-                brkbooster_angle: AngleDegrees::ZERO,
-                brkbooster_ramp: AngleDegrees::ZERO,
+                brkbooster_angle: Angle::ZERO,
+                brkbooster_ramp: Angle::ZERO,
                 brkbooster_current: MotorCurrent::ZERO,
             },
         });

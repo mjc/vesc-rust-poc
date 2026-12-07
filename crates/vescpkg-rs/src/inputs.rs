@@ -4,7 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use crate::types::{JoystickX, JoystickY, PpmAge, PpmInput, RemoteAge, TimeoutDuration};
+use crate::types::{JoystickX, JoystickY, PpmAge, PpmInput, RemoteAge};
 use crate::{SignedRatio, VescSeconds};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,7 +96,7 @@ pub struct PpmSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeoutSnapshot {
     timed_out: bool,
-    since_update: TimeoutDuration,
+    since_update: VescSeconds,
 }
 
 impl TimeoutSnapshot {
@@ -108,7 +108,7 @@ impl TimeoutSnapshot {
 
     /// Return the elapsed time since the last timeout refresh.
     #[must_use]
-    pub const fn since_update(self) -> TimeoutDuration {
+    pub const fn since_update(self) -> VescSeconds {
         self.since_update
     }
 }
@@ -245,7 +245,7 @@ impl FirmwareInputs {
         let since_update = unsafe { crate::ffi::timeout_secs_since_update() };
         Ok(TimeoutSnapshot {
             timed_out,
-            since_update: TimeoutDuration::new(decode_age(since_update)?),
+            since_update: decode_age(since_update)?,
         })
     }
 

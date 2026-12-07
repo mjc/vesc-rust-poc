@@ -5,18 +5,16 @@ use super::limits::{
 };
 use super::reverse_stop::ReverseStop;
 use super::{
-    AngleRadians, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionEffect,
-    FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState, Imu,
-    MotorCurrent, RideModifierInput, Rpm, TimestampTicks, float_out_boy_state_transition,
+    Angle, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState, FloatOutBoyFootpadState,
+    FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
+    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm, TimestampTicks,
+    float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{
-    AngleDegrees, BatteryCellCount, RpmPerSecond, Temperature, VescSeconds, Voltage,
-};
+use vescpkg_rs::prelude::{BatteryCellCount, RpmPerSecond, Temperature, VescSeconds, Voltage};
 
 pub(super) fn pack_voltage_threshold(
     configured: Voltage,
@@ -76,9 +74,9 @@ struct TransitionPhase {
     startup_became_ready: bool,
     transition_effect: FloatOutBoyStateTransitionEffect,
     ready_flywheel_stop: bool,
-    balance_pitch: AngleRadians,
-    imu_pitch: AngleRadians,
-    imu_roll: AngleRadians,
+    balance_pitch: Angle,
+    imu_pitch: Angle,
+    imu_roll: Angle,
     motor_erpm: Rpm,
     motor_acceleration: RpmPerSecond,
 }
@@ -91,10 +89,10 @@ impl TransitionPhase {
 
 struct FaultInputs {
     ride_state: FloatOutBoyRideState,
-    pitch: AngleRadians,
-    pitch_abs: AngleDegrees,
-    roll_abs: AngleDegrees,
-    remote_setpoint_abs: AngleDegrees,
+    pitch: Angle,
+    pitch_abs: Angle,
+    roll_abs: Angle,
+    remote_setpoint_abs: Angle,
     motor_erpm: Rpm,
 }
 
@@ -194,7 +192,7 @@ fn evaluate_upright_faults(
         && input.motor_erpm.abs() < quick_stop::STOPPED_ERPM
         && input.pitch_abs > quick_stop::PITCH
         && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
-        && (input.pitch >= AngleRadians::ZERO) == (input.motor_erpm >= Rpm::ZERO)
+        && (input.pitch >= Angle::ZERO) == (input.motor_erpm >= Rpm::ZERO)
     {
         return Some(RunningFaultOutcome::Stop(
             FloatOutBoyStopCondition::QuickStop,
@@ -308,8 +306,8 @@ struct ReadyEngagementInputs {
     ride_state: FloatOutBoyRideState,
     ready_flywheel_stop: bool,
     can_engage: bool,
-    balance_pitch: AngleRadians,
-    roll_abs: AngleDegrees,
+    balance_pitch: Angle,
+    roll_abs: Angle,
     motor_erpm: Rpm,
 }
 
@@ -332,11 +330,11 @@ fn evaluate_ready_engagement(
             .faults
             .dirty_landing_window_open(system_time_ticks, input.ride_state.stop_condition());
     let pitch_tolerance = startup.pitch_tolerance()
-        + AngleDegrees::from_degrees(f32::from(
+        + Angle::from_degrees(f32::from(
             u8::from(dirty_landing_margin).saturating_mul(DIRTY_LANDING_PITCH_MARGIN_DEGREES),
         ));
     let roll_tolerance = startup.roll_tolerance();
-    let balance_pitch_abs = AngleDegrees::from(input.balance_pitch).abs();
+    let balance_pitch_abs = input.balance_pitch.abs();
 
     let ready_engage =
         input.can_engage && balance_pitch_abs < pitch_tolerance && input.roll_abs < roll_tolerance;
@@ -362,9 +360,9 @@ fn evaluate_ready_engagement(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct ImuRuntimeSnapshot {
     pub(super) is_ready: bool,
-    pub(super) pitch: AngleRadians,
-    pub(super) roll: AngleRadians,
-    pub(super) yaw: AngleRadians,
+    pub(super) pitch: Angle,
+    pub(super) roll: Angle,
+    pub(super) yaw: Angle,
     pub(super) acceleration: vescpkg_rs::ImuAcceleration,
     pub(super) angular_rate: vescpkg_rs::ImuAngularRate,
 }
@@ -386,14 +384,9 @@ fn read_phase_attitude(
     state: &FloatOutBoyPackageState,
     mode: FloatOutBoyMode,
     imu: &ImuRuntimeSnapshot,
-) -> (AngleRadians, AngleRadians) {
+) -> (Angle, Angle) {
     if mode == FloatOutBoyMode::Flywheel {
-        let (pitch, roll) = state.flywheel_attitude(
-            mode,
-            AngleDegrees::from(imu.pitch),
-            AngleDegrees::from(imu.roll),
-        );
-        (AngleRadians::from(pitch), AngleRadians::from(roll))
+        state.flywheel_attitude(mode, imu.pitch, imu.roll)
     } else {
         (imu.pitch, imu.roll)
     }
@@ -430,10 +423,10 @@ struct PhaseInputs {
     startup_became_ready: bool,
     beep_reason: FloatOutBoyBeepReason,
     beeper_alert: Option<FloatOutBoyBeeperAlert>,
-    imu_pitch: AngleRadians,
-    imu_roll: AngleRadians,
-    pitch_abs: AngleDegrees,
-    roll_abs: AngleDegrees,
+    imu_pitch: Angle,
+    imu_roll: Angle,
+    pitch_abs: Angle,
+    roll_abs: Angle,
     motor_erpm: Rpm,
     footpad_pressed: bool,
 }
@@ -467,10 +460,10 @@ fn prepare_phase_inputs(
     }
 
     let (imu_pitch, imu_roll) = read_phase_attitude(state, ride_state.mode(), imu);
-    let pitch_abs = AngleDegrees::from(imu_pitch).abs();
-    let roll_abs = AngleDegrees::from(imu_roll).abs();
+    let pitch_abs = imu_pitch.abs();
+    let roll_abs = imu_roll.abs();
     state.ride_modifiers.aggregate_yaw(
-        AngleDegrees::from(imu.yaw),
+        imu.yaw,
         elapsed,
         state.frequency_trackers.main.filter_frequency(),
     );
@@ -688,7 +681,7 @@ fn protection_signals(state: &FloatOutBoyPackageState) -> ProtectionSignals {
     }
 }
 
-fn directional_angle(angle: AngleDegrees, motor_erpm: Rpm) -> AngleDegrees {
+fn directional_angle(angle: Angle, motor_erpm: Rpm) -> Angle {
     if motor_erpm.is_positive() {
         angle
     } else {
@@ -698,10 +691,7 @@ fn directional_angle(angle: AngleDegrees, motor_erpm: Rpm) -> AngleDegrees {
 
 enum ProtectiveTarget {
     Hold,
-    SlewToward {
-        target: AngleDegrees,
-        step: AngleDegrees,
-    },
+    SlewToward { target: Angle, step: Angle },
 }
 
 struct ProtectiveDecision {
@@ -714,9 +704,9 @@ struct ProtectiveDecision {
 impl ProtectiveDecision {
     fn slew_pushback(
         adjustment: FloatOutBoySetpointAdjustment,
-        target_angle: Option<AngleDegrees>,
-        active_step: AngleDegrees,
-        return_step: AngleDegrees,
+        target_angle: Option<Angle>,
+        active_step: Angle,
+        return_step: Angle,
         motor_erpm: Rpm,
         beep_reason: FloatOutBoyBeepReason,
         beeper_alert: FloatOutBoyBeeperAlert,
@@ -732,7 +722,7 @@ impl ProtectiveDecision {
                     step: active_step,
                 },
                 None => ProtectiveTarget::SlewToward {
-                    target: AngleDegrees::ZERO,
+                    target: Angle::ZERO,
                     step: return_step,
                 },
             },
@@ -748,10 +738,7 @@ fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current)
     voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
 }
 
-fn positive_slew_step(
-    speed: vescpkg_rs::prelude::AngularVelocity,
-    elapsed: VescSeconds,
-) -> AngleDegrees {
+fn positive_slew_step(speed: vescpkg_rs::prelude::AngularVelocity, elapsed: VescSeconds) -> Angle {
     vescpkg_rs::angle_step(
         if speed.as_degrees_per_second() > 0.0 {
             speed
@@ -873,7 +860,7 @@ fn select_protective_setpoint(
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
     system_time_ticks: TimestampTicks,
-    board_setpoint: AngleDegrees,
+    board_setpoint: Angle,
     elapsed: VescSeconds,
 ) -> ProtectiveDecision {
     let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
@@ -921,7 +908,7 @@ fn select_protective_setpoint(
             ProtectiveTarget::Hold
         } else {
             ProtectiveTarget::SlewToward {
-                target: AngleDegrees::ZERO,
+                target: Angle::ZERO,
                 step: state.runtime_tiltback_return_step_elapsed(elapsed),
             }
         },
@@ -936,7 +923,7 @@ fn apply_protective_setpoint(
     phase: &mut TransitionPhase,
     signals: &ProtectionSignals,
     system_time_ticks: TimestampTicks,
-    board_setpoint: &mut AngleDegrees,
+    board_setpoint: &mut Angle,
     elapsed: VescSeconds,
 ) {
     let decision = select_protective_setpoint(
@@ -985,7 +972,7 @@ fn advance_traction_or_protective(
     state: &mut FloatOutBoyPackageState,
     phase: &mut TransitionPhase,
     signals: &ProtectionSignals,
-    board_setpoint: &mut AngleDegrees,
+    board_setpoint: &mut Angle,
     above_duty_limit: bool,
     (system_time_ticks, elapsed): (TimestampTicks, VescSeconds),
 ) {
@@ -1064,7 +1051,7 @@ fn advance_running_control(
                     state.serialized_config.startup().startup_speed(),
                     elapsed,
                 );
-                board_setpoint = vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step);
+                board_setpoint = vescpkg_rs::slew_toward(board_setpoint, Angle::ZERO, step);
             }
         }
         FloatOutBoySetpointAdjustment::ReverseStop => {
@@ -1094,9 +1081,9 @@ fn advance_running_control(
     if phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected && above_duty_limit {
         let step = state.runtime_tiltback_return_step_elapsed(elapsed);
         board_setpoint = if step.as_degrees() > 0.0 {
-            vescpkg_rs::slew_toward(board_setpoint, AngleDegrees::ZERO, step)
+            vescpkg_rs::slew_toward(board_setpoint, Angle::ZERO, step)
         } else {
-            AngleDegrees::ZERO
+            Angle::ZERO
         };
     }
     state.runtime_board_setpoint = board_setpoint;
@@ -1116,7 +1103,7 @@ fn advance_running_control(
             RideModifierInput {
                 base_setpoint: board_setpoint,
                 remote_setpoint,
-                balance_pitch: AngleDegrees::from(phase.balance_pitch),
+                balance_pitch: phase.balance_pitch,
                 motor_erpm: phase.motor_erpm,
                 filtered_torque: state.motor_torque_constant().torque_from_current(
                     state.all_data_payloads.filtered_motor_current().current(),
@@ -1165,7 +1152,7 @@ pub(super) fn refresh(
             state.frequency_trackers.main.filter_frequency(),
         );
         reset_trail_runtime_state(state);
-        let balance_pitch = AngleDegrees::from(phase.balance_pitch);
+        let balance_pitch = phase.balance_pitch;
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
     }
@@ -1400,8 +1387,8 @@ fn step_trail_shadow_eval(
             0.0
         },
         active_cmd_current_a: state.balance_loop.balance_current.current().as_amps(),
-        balance_pitch: AngleDegrees::from(phase.balance_pitch),
-        raw_pitch: AngleDegrees::from(phase.imu_pitch),
+        balance_pitch: phase.balance_pitch,
+        raw_pitch: phase.imu_pitch,
         pitch_rate: gyro_axle,
         motor_erpm: state.all_data_payloads.electrical_speed(),
         motor_current: state.all_data_payloads.motor_current(),
@@ -1439,11 +1426,11 @@ fn apply_trail_active_setpoints(
     if gates.trail_feel_permitted {
         let theta_total = theta_load_deg + brake_out.theta_brake_deg + turn_out.theta_turn_deg;
         let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
-            stock_setpoints.board() + AngleDegrees::from_degrees(theta_total),
+            stock_setpoints.board() + Angle::from_degrees(theta_total),
             stock_setpoints.atr(),
-            AngleDegrees::from_degrees(brake_out.theta_brake_deg),
+            Angle::from_degrees(brake_out.theta_brake_deg),
             stock_setpoints.torque_tilt(),
-            AngleDegrees::from_degrees(turn_out.theta_turn_deg),
+            Angle::from_degrees(turn_out.theta_turn_deg),
             stock_setpoints.remote(),
         );
         state.all_data_payloads.set_setpoints(adjusted);
@@ -1506,7 +1493,7 @@ fn step_trail_phase2_modules(
             held_dir: observer.held_dir,
             confidence: observer.confidence,
             r_slow_m_s2: observer.r_slow_m_s2,
-            balance_pitch_deg: AngleDegrees::from(phase.balance_pitch).as_degrees(),
+            balance_pitch_deg: phase.balance_pitch.as_degrees(),
             setpoint_brake_free_deg,
             i_fb_filtered_a: state.trail_i_fb_filtered_a,
             kp_eff_a_per_deg,
@@ -1516,10 +1503,10 @@ fn step_trail_phase2_modules(
 
     let q = state.balance_filter.orientation().quaternion();
     let quat_wxyz = [
-        f32::from(q.w()),
-        f32::from(q.x()),
-        f32::from(q.y()),
-        f32::from(q.z()),
+        q.w().as_f32(),
+        q.x().as_f32(),
+        q.y().as_f32(),
+        q.z().as_f32(),
     ];
     let angular_rate = imu.angular_rate;
     let gyro_rad_s = [
@@ -1686,12 +1673,8 @@ fn update_trail_shadow_experiments(
         vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
         vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
     );
-    let ahrs_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
-        accel,
-        angular_rate,
-        zero_mag,
-        vescpkg_rs::prelude::ImuSamplePeriod::new(elapsed),
-    );
+    let ahrs_sample =
+        vescpkg_rs::prelude::ImuReadSample::from_parts(accel, angular_rate, zero_mag, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
         eligible: active_experiments,
         active_orientation: balance_orientation,
@@ -1711,7 +1694,7 @@ fn update_trail_shadow_experiments(
     }
 
     let motor = state.trail_motor_id_sample;
-    let roll_deg = vescpkg_rs::prelude::AngleDegrees::from(phase.imu_roll).as_degrees();
+    let roll_deg = phase.imu_roll.as_degrees();
     state.trail_online_id_output = state.trail_online_id.step(
         &state.trail_config,
         crate::trail::OnlineIdInput {

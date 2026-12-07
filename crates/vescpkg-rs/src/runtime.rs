@@ -9,16 +9,33 @@ use core::ptr::NonNull;
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
-#[cfg(any(test, not(target_arch = "arm")))]
-const EMPTY: u8 = 0;
-const INSTALLING: u8 = 1;
-const RUNNING: u8 = 2;
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-const STOPPING: u8 = 3;
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-const STOPPED: u8 = 4;
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-const CLAIMING: u8 = 5;
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LifecyclePhase {
+    Empty = 0,
+    Installing = 1,
+    Running = 2,
+    Stopping = 3,
+    Stopped = 4,
+    Claiming = 5,
+}
+
+impl LifecyclePhase {
+    const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Empty,
+            1 => Self::Installing,
+            2 => Self::Running,
+            3 => Self::Stopping,
+            5 => Self::Claiming,
+            _ => Self::Stopped,
+        }
+    }
+
+    const fn as_raw(self) -> u8 {
+        self as u8
+    }
+}
 #[cfg(target_arch = "arm")]
 const APP_DATA_CALLBACK: u8 = 1;
 #[cfg(target_arch = "arm")]
@@ -77,7 +94,7 @@ impl RuntimeLifecycle {
     #[cfg(not(target_arch = "arm"))]
     const fn new_empty() -> Self {
         Self {
-            phase: AtomicU8::new(EMPTY),
+            phase: AtomicU8::new(LifecyclePhase::Empty.as_raw()),
             active: AtomicUsize::new(0),
         }
     }
@@ -85,23 +102,43 @@ impl RuntimeLifecycle {
     #[cfg(any(test, target_arch = "arm"))]
     const fn new_installing() -> Self {
         Self {
-            phase: AtomicU8::new(INSTALLING),
+            phase: AtomicU8::new(LifecyclePhase::Installing.as_raw()),
             active: AtomicUsize::new(1),
         }
     }
 
+    fn load_phase(&self) -> LifecyclePhase {
+        LifecyclePhase::from_raw(self.phase.load(Ordering::Acquire))
+    }
+
     fn is_admitting(&self) -> bool {
-        matches!(self.phase.load(Ordering::Acquire), INSTALLING | RUNNING)
+        match self.load_phase() {
+            LifecyclePhase::Installing | LifecyclePhase::Running => true,
+            LifecyclePhase::Empty
+            | LifecyclePhase::Stopping
+            | LifecyclePhase::Stopped
+            | LifecyclePhase::Claiming => false,
+        }
     }
 
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
     fn try_claim_for_install(&self) -> bool {
-        let phase = self.phase.load(Ordering::Acquire);
-        matches!(phase, EMPTY | STOPPED)
-            && self
+        let phase = self.load_phase();
+        match phase {
+            LifecyclePhase::Empty | LifecyclePhase::Stopped => self
                 .phase
-                .compare_exchange(phase, CLAIMING, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+                .compare_exchange(
+                    phase.as_raw(),
+                    LifecyclePhase::Claiming.as_raw(),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok(),
+            LifecyclePhase::Installing
+            | LifecyclePhase::Running
+            | LifecyclePhase::Stopping
+            | LifecyclePhase::Claiming => false,
+        }
     }
 
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
@@ -112,7 +149,8 @@ impl RuntimeLifecycle {
         // a concurrent `enter()` that passed its initial phase check on a prior
         // lifecycle and is about to observe `CLAIMING` and decrement `active`.
         self.active.fetch_add(1, Ordering::AcqRel);
-        self.phase.store(INSTALLING, Ordering::Release);
+        self.phase
+            .store(LifecyclePhase::Installing.as_raw(), Ordering::Release);
     }
 
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -120,7 +158,12 @@ impl RuntimeLifecycle {
         let running = started
             && self
                 .phase
-                .compare_exchange(INSTALLING, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(
+                    LifecyclePhase::Installing.as_raw(),
+                    LifecyclePhase::Running.as_raw(),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
                 .is_ok();
         self.active.fetch_sub(1, Ordering::AcqRel);
         running
@@ -151,13 +194,22 @@ impl RuntimeLifecycle {
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     fn begin_stop(&self) -> bool {
         loop {
-            let current = self.phase.load(Ordering::Acquire);
-            if !matches!(current, INSTALLING | RUNNING) {
-                return false;
+            let current = self.load_phase();
+            match current {
+                LifecyclePhase::Installing | LifecyclePhase::Running => {}
+                LifecyclePhase::Empty
+                | LifecyclePhase::Stopping
+                | LifecyclePhase::Stopped
+                | LifecyclePhase::Claiming => return false,
             }
             if self
                 .phase
-                .compare_exchange(current, STOPPING, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(
+                    current.as_raw(),
+                    LifecyclePhase::Stopping.as_raw(),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
                 .is_ok()
             {
                 return true;
@@ -174,7 +226,8 @@ impl RuntimeLifecycle {
 
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     fn mark_stopped(&self) {
-        self.phase.store(STOPPED, Ordering::Release);
+        self.phase
+            .store(LifecyclePhase::Stopped.as_raw(), Ordering::Release);
     }
 }
 
@@ -744,7 +797,9 @@ pub struct PackageStateStore<T> {
 }
 
 #[cfg(target_arch = "arm")]
-const _: [(); 0] = [(); core::mem::size_of::<PackageStateStore<()>>()];
+const _: () = {
+    assert!(core::mem::size_of::<PackageStateStore<()>>() == 0);
+};
 
 #[cfg(any(test, target_arch = "arm"))]
 const RUNTIME_MAGIC: u32 = 0x5652_5354;
@@ -1947,8 +2002,8 @@ impl<T: Send + 'static> Default for PackageStateStore<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExpectedState, FirmwareRuntimeHeader, FirmwareRuntimePayload, PackageStateAccess,
-        PackageStateStore, RUNNING, STOPPED, aligned_block_raw, aligned_block_size,
+        ExpectedState, FirmwareRuntimeHeader, FirmwareRuntimePayload, LifecyclePhase,
+        PackageStateAccess, PackageStateStore, aligned_block_raw, aligned_block_size,
         allocate_and_install_firmware_runtime_with, drop_and_free_firmware_payload_with,
         firmware_runtime_header_from_handle,
     };
@@ -2248,7 +2303,7 @@ mod tests {
         // SAFETY: `header_ptr` stays live for the test.
         let header = unsafe { header_ptr.as_ref() };
         assert!(header.lifecycle.finish_start(true));
-        assert_eq!(header.lifecycle.phase.load(Ordering::Acquire), RUNNING);
+        assert_eq!(header.lifecycle.load_phase(), LifecyclePhase::Running);
 
         // Verify reply buffer access works through the split payload while running.
         assert_eq!(
@@ -2278,7 +2333,7 @@ mod tests {
         );
 
         // Tiny tombstone header stays valid and fails closed for late callbacks.
-        assert_eq!(header.lifecycle.phase.load(Ordering::Acquire), STOPPED);
+        assert_eq!(header.lifecycle.load_phase(), LifecyclePhase::Stopped);
         assert!(header.payload.load(Ordering::Acquire).is_null());
         assert!(
             PackageStateStore::<LargeTrackedState>::running_firmware_header(ExpectedState::Exact(
@@ -2338,7 +2393,7 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::Acquire), 0);
         assert_eq!(alloc.free_count(), 0);
         assert_eq!(alloc.live_count(), 2);
-        assert_eq!(header.lifecycle.phase.load(Ordering::Acquire), STOPPED);
+        assert_eq!(header.lifecycle.load_phase(), LifecyclePhase::Stopped);
         assert!(header.payload.load(Ordering::Acquire).is_null());
         // `TrackingAllocatorGuard::drop` reclaims raw bytes at test exit without running `Drop` on `T`.
     }
@@ -2527,7 +2582,7 @@ mod tests {
         // SAFETY: stop drained active guards.
         unsafe { drop_and_free_firmware_payload_with(taken, tracking_free) };
 
-        assert_eq!(header.lifecycle.phase.load(Ordering::Acquire), STOPPED);
+        assert_eq!(header.lifecycle.load_phase(), LifecyclePhase::Stopped);
         // SAFETY: `header_ptr` remains a live tombstone header.
         let tombstone = unsafe { firmware_runtime_header_from_handle(header_ptr.cast::<State>()) };
         assert!(tombstone.is_some());

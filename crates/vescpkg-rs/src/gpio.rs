@@ -58,14 +58,23 @@ impl GpioMode {
     }
 
     const fn accepts_digital_read(self) -> bool {
-        matches!(self, Self::Input | Self::InputPullUp | Self::InputPullDown)
+        match self {
+            Self::Input | Self::InputPullUp | Self::InputPullDown => true,
+            Self::Output
+            | Self::OpenDrain
+            | Self::OpenDrainPullUp
+            | Self::OpenDrainPullDown
+            | Self::Analog => false,
+        }
     }
 
     const fn accepts_write(self) -> bool {
-        matches!(
-            self,
-            Self::Output | Self::OpenDrain | Self::OpenDrainPullUp | Self::OpenDrainPullDown
-        )
+        match self {
+            Self::Output | Self::OpenDrain | Self::OpenDrainPullUp | Self::OpenDrainPullDown => {
+                true
+            }
+            Self::Input | Self::InputPullUp | Self::InputPullDown | Self::Analog => false,
+        }
     }
 }
 

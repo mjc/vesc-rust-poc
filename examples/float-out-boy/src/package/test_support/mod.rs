@@ -25,19 +25,19 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        AngleDegrees::from_degrees(1.0),
-        AngleDegrees::from_degrees(0.0),
-        AngleDegrees::from_degrees(-1.0),
-        AngleDegrees::from_degrees(2.0),
-        AngleDegrees::from_degrees(-2.0),
-        AngleDegrees::from_degrees(3.0),
+        Angle::from_degrees(1.0),
+        Angle::from_degrees(0.0),
+        Angle::from_degrees(-1.0),
+        Angle::from_degrees(2.0),
+        Angle::from_degrees(-2.0),
+        Angle::from_degrees(3.0),
     );
 
     FloatOutBoyAllDataPayloads::new(
         MotorCurrent::new(Current::from_amps(9.0)),
-        AngleRadians::from_radians(1.2),
-        AngleRadians::from_radians(-0.5),
-        AngleRadians::from_radians(2.3),
+        Angle::from_radians(1.2),
+        Angle::from_radians(-0.5),
+        Angle::from_radians(2.3),
         ride_state,
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
@@ -71,7 +71,7 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
     )
 }
 
-pub(super) fn balance_filter_with_pitch(pitch: AngleRadians) -> BalanceFilter {
+pub(super) fn balance_filter_with_pitch(pitch: Angle) -> BalanceFilter {
     let pitch_radians = pitch.as_radians();
     // Float Out Boy reads pitch from quaternion with
     // `balance_filter_get_pitch` at `third_party/float-out-boy/src/balance_filter.c:145-154`.
@@ -148,7 +148,7 @@ pub(super) fn configure_startup_click(state: &mut FloatOutBoyPackageState, curre
     });
 }
 
-pub(super) fn stationary_imu_sample(pitch: AngleRadians) -> vescpkg_rs::ImuReadSample {
+pub(super) fn stationary_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
     let pitch_radians = pitch.as_radians();
     vescpkg_rs::ImuReadSample::from_parts(
         vescpkg_rs::ImuAcceleration::from_axes(
@@ -176,11 +176,11 @@ pub(super) fn stationary_imu_sample(pitch: AngleRadians) -> vescpkg_rs::ImuReadS
                 0.0,
             )),
         ),
-        vescpkg_rs::ImuSamplePeriod::new(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD),
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
     )
 }
 
-pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: AngleRadians) {
+pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: Angle) {
     super::imu_callback::float_out_boy_imu_callback_with_state(state, stationary_imu_sample(pitch));
 }
 

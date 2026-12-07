@@ -35,9 +35,9 @@ pub fn handle_audio_smoke_command(
         .get_mut(..BEEP_RESPONSE_BYTES)
         .ok_or(AudioSmokeCommandError::ResponseTooShort)?;
     let status = match audio.beep(
-        AudioFrequency::new(Frequency::from_hertz(440.0)),
-        AudioDuration::new(VescSeconds::from_seconds(0.05)),
-        AudioVoltage::new(Voltage::from_volts(0.5)),
+        Frequency::from_hertz(440.0),
+        VescSeconds::from_seconds(0.05),
+        Voltage::from_volts(0.5),
     ) {
         Ok(()) => BeepStatus::Played,
         Err(FocAudioError::Unavailable) => BeepStatus::Unavailable,

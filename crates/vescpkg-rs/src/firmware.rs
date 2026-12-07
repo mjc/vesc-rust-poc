@@ -329,8 +329,9 @@ impl AppDataReply<'_> {
         self.buffer.len = None;
         let mut writer = PacketWriter::new(&mut self.buffer.bytes);
         let outcome = fill(&mut writer);
-        if matches!(outcome, AppDataReplyOutcome::NoReply) {
-            return Ok(AppDataReplyOutcome::NoReply);
+        match outcome {
+            AppDataReplyOutcome::NoReply => return Ok(AppDataReplyOutcome::NoReply),
+            AppDataReplyOutcome::Staged => {}
         }
         if writer.overflowed() {
             return Err(AppDataReplyError::PayloadTooLarge);

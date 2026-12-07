@@ -16,8 +16,8 @@ use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngleRadians, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent,
-    MotorTemperature, Ratio, Rpm, TimestampTicks, VescSeconds,
+    Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
+    Ratio, Rpm, TimestampTicks, VescSeconds,
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
@@ -309,7 +309,7 @@ pub struct FloatOutBoyPackageState {
     data_recorder: FloatOutBoyDataRecorder,
     data_recorder_profile: float_out_boy_protocol::trail_telemetry::DataRecorderProfile,
     data_recorder_sample_rate_hz: u16,
-    data_recorder_capture_decimation: u8,
+    data_recorder_capture_decimation: core::num::NonZeroU8,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
     lcm: LcmState,
     led_runtime_overrides: LedRuntimeOverrides,
@@ -333,7 +333,7 @@ pub struct FloatOutBoyPackageState {
     motor_current_filter: vescpkg_rs::BiquadLowPass,
     motor_config: MotorConfigSnapshot,
     remote_control: RemoteControlState,
-    runtime_board_setpoint: vescpkg_rs::prelude::AngleDegrees,
+    runtime_board_setpoint: vescpkg_rs::prelude::Angle,
     ride_modifiers: RideModifierState,
     charging_ticks: WrappingTimer,
     engage_ticks: WrappingTimer,
@@ -418,7 +418,7 @@ impl FloatOutBoyPackageState {
             data_recorder: data_recorder::default_data_recorder(),
             data_recorder_profile: data_recorder::default_data_recorder_profile(),
             data_recorder_sample_rate_hz: 620,
-            data_recorder_capture_decimation: 1,
+            data_recorder_capture_decimation: core::num::NonZeroU8::MIN,
             alert_tracker: vescpkg_rs::FirmwareFaultHistory::default(),
             lcm: LcmState::default(),
             led_runtime_overrides: LedRuntimeOverrides::default(),
@@ -443,7 +443,7 @@ impl FloatOutBoyPackageState {
             motor_current_filter: vescpkg_rs::BiquadLowPass::default(),
             motor_config: MotorConfigSnapshot::default(),
             remote_control: RemoteControlState::default(),
-            runtime_board_setpoint: AngleDegrees::default(),
+            runtime_board_setpoint: Angle::default(),
             ride_modifiers: RideModifierState::default(),
             charging_ticks: WrappingTimer::default(),
             engage_ticks: WrappingTimer::default(),
@@ -739,9 +739,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
-        self.frequency_trackers
-            .imu
-            .update(sample.period().duration());
+        self.frequency_trackers.imu.update(sample.period());
         self.balance_filter
             .update(sample, self.balance_filter_accel_smoothing, 0.02);
     }
@@ -776,8 +774,8 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn handle_imu_control_sample_with_inputs(
         &mut self,
         sample: ImuReadSample,
-        imu_pitch: AngleRadians,
-        imu_roll: AngleRadians,
+        imu_pitch: Angle,
+        imu_roll: Angle,
         motor: &impl MotorOutput,
         now: TimestampTicks,
     ) {
@@ -788,13 +786,9 @@ impl FloatOutBoyPackageState {
             .record_sample(sample, self.balance_filter.orientation());
 
         let ride_state = self.all_data_payloads.ride_state();
-        let (pitch, roll) = self.flywheel_attitude(
-            ride_state.mode(),
-            AngleDegrees::from(imu_pitch),
-            AngleDegrees::from(imu_roll),
-        );
+        let (pitch, roll) = self.flywheel_attitude(ride_state.mode(), imu_pitch, imu_roll);
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-            AngleRadians::from(pitch)
+            pitch
         } else {
             self.balance_filter.pitch()
         };
@@ -806,16 +800,26 @@ impl FloatOutBoyPackageState {
                 angular_rate.pitch(),
                 angular_rate.yaw(),
             ));
-            let elapsed = sample.period().duration();
-            let bp = AngleDegrees::from(balance_pitch);
+            let elapsed = sample.period();
             let requested_current = if self.trail_active_config.mode
                 == crate::trail::TrailMode::TrailFeel
                 && crate::trail::trail_control_eligibility(ride_state).is_eligible()
             {
-                self.run_trail_feel_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed)
+                self.run_trail_feel_imu_control_step(
+                    ride_state,
+                    balance_pitch,
+                    pitch,
+                    pitch_rate,
+                    elapsed,
+                )
             } else {
-                let legacy_current =
-                    self.run_legacy_imu_control_step(ride_state, bp, pitch, pitch_rate, elapsed);
+                let legacy_current = self.run_legacy_imu_control_step(
+                    ride_state,
+                    balance_pitch,
+                    pitch,
+                    pitch_rate,
+                    elapsed,
+                );
                 self.trail_allocator
                     .sync_from_legacy(legacy_current.current().as_amps());
                 self.trail_allocator_output = crate::trail::AllocatorOutput::default();
@@ -826,7 +830,7 @@ impl FloatOutBoyPackageState {
         } else if ride_state.run_state() == FloatOutBoyRunState::Ready
             && let Some(current) = self.remote_control.request_ready_current(
                 self.all_data_payloads.vehicle_speed().speed(),
-                sample.period().duration(),
+                sample.period(),
                 self.motor_torque_constant(),
             )
         {
@@ -836,8 +840,8 @@ impl FloatOutBoyPackageState {
         self.all_data_payloads.update_imu_fields(
             self.balance_loop.balance_current,
             balance_pitch,
-            AngleRadians::from(roll),
-            AngleRadians::from(pitch),
+            roll,
+            pitch,
             self.balance_loop.booster_torque,
         );
 
@@ -849,8 +853,8 @@ impl FloatOutBoyPackageState {
     fn run_legacy_imu_control_step(
         &mut self,
         ride_state: crate::protocol::FloatOutBoyRideState,
-        balance_pitch: AngleDegrees,
-        raw_pitch: AngleDegrees,
+        balance_pitch: Angle,
+        raw_pitch: Angle,
         pitch_rate: vescpkg_rs::prelude::AngularVelocity,
         elapsed: VescSeconds,
     ) -> MotorCurrent {
@@ -886,8 +890,8 @@ impl FloatOutBoyPackageState {
     fn run_trail_feel_imu_control_step(
         &mut self,
         ride_state: crate::protocol::FloatOutBoyRideState,
-        balance_pitch: AngleDegrees,
-        raw_pitch: AngleDegrees,
+        balance_pitch: Angle,
+        raw_pitch: Angle,
         pitch_rate: vescpkg_rs::prelude::AngularVelocity,
         elapsed: VescSeconds,
     ) -> MotorCurrent {
@@ -1398,7 +1402,7 @@ impl FloatOutBoyPackageState {
 
     fn refresh_konami_runtime_state(
         &mut self,
-        current_pitch: AngleRadians,
+        current_pitch: Angle,
         system_time_ticks: TimestampTicks,
     ) -> bool {
         let ride_state = self.all_data_payloads.ride_state();

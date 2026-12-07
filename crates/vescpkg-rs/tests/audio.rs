@@ -2,9 +2,8 @@
 //! Integration coverage for the optional FOC audio subsystem.
 
 use vescpkg_rs::{
-    AudioChannel, AudioDuration, AudioFrequency, AudioSampleRate, AudioVoltage,
-    FocAudioSampleTable, FocAudioStopMode, Frequency, PackageRuntimeState, PackageStateStore,
-    SampleRate, Voltage, test_support::FirmwareTest,
+    AudioChannel, FocAudioSampleTable, FocAudioStopMode, Frequency, PackageRuntimeState,
+    PackageStateStore, SampleRate, VescSeconds, Voltage, test_support::FirmwareTest,
 };
 
 struct PackageState {
@@ -27,23 +26,23 @@ fn firmware_audio_forwards_checked_commands_and_owns_sample_table_borrow() {
     let channel = AudioChannel::try_new(1).unwrap();
     audio
         .beep(
-            AudioFrequency::new(Frequency::from_hertz(440.0)),
-            AudioDuration::new(vescpkg_rs::VescSeconds::from_seconds(0.1)),
-            AudioVoltage::new(Voltage::from_volts(0.5)),
+            Frequency::from_hertz(440.0),
+            VescSeconds::from_seconds(0.1),
+            Voltage::from_volts(0.5),
         )
         .unwrap();
     audio
         .play_tone(
             channel,
-            AudioFrequency::new(Frequency::from_hertz(880.0)),
-            AudioVoltage::new(Voltage::from_volts(0.25)),
+            Frequency::from_hertz(880.0),
+            Voltage::from_volts(0.25),
         )
         .unwrap();
     audio
         .play_samples(
             &[1, -2, 3],
-            AudioSampleRate::new(SampleRate::from_hertz(22_050.0)),
-            AudioVoltage::new(Voltage::from_volts(0.2)),
+            SampleRate::from_hertz(22_050.0),
+            Voltage::from_volts(0.2),
         )
         .unwrap();
     let table = audio.set_sample_table(channel, &SAMPLES).unwrap();
@@ -59,24 +58,20 @@ fn firmware_audio_rejects_invalid_values_before_ffi() {
     let firmware = FirmwareTest::new();
     let audio = firmware.audio();
     let channel = AudioChannel::try_new(0).unwrap();
-    let voltage = AudioVoltage::new(Voltage::from_volts(0.2));
+    let voltage = Voltage::from_volts(0.2);
 
     assert!(
         audio
             .beep(
-                AudioFrequency::new(Frequency::from_hertz(f32::NAN)),
-                AudioDuration::new(vescpkg_rs::VescSeconds::from_seconds(0.1)),
+                Frequency::from_hertz(f32::NAN),
+                VescSeconds::from_seconds(0.1),
                 voltage,
             )
             .is_err()
     );
     assert!(
         audio
-            .play_samples(
-                &[],
-                AudioSampleRate::new(SampleRate::from_hertz(22_050.0)),
-                voltage,
-            )
+            .play_samples(&[], SampleRate::from_hertz(22_050.0), voltage)
             .is_err()
     );
     assert!(audio.set_sample_table(channel, &[f32::INFINITY]).is_err());
@@ -88,30 +83,22 @@ fn firmware_audio_reports_absent_optional_slots() {
     firmware.set_audio_available(false);
     let audio = firmware.audio();
     let channel = AudioChannel::try_new(1).unwrap();
-    let voltage = AudioVoltage::new(Voltage::from_volts(0.2));
+    let voltage = Voltage::from_volts(0.2);
 
     assert_eq!(
         audio.beep(
-            AudioFrequency::new(Frequency::from_hertz(440.0)),
-            AudioDuration::new(vescpkg_rs::VescSeconds::from_seconds(0.1)),
+            Frequency::from_hertz(440.0),
+            VescSeconds::from_seconds(0.1),
             voltage,
         ),
         Err(vescpkg_rs::FocAudioError::Unavailable)
     );
     assert_eq!(
-        audio.play_tone(
-            channel,
-            AudioFrequency::new(Frequency::from_hertz(880.0)),
-            voltage,
-        ),
+        audio.play_tone(channel, Frequency::from_hertz(880.0), voltage),
         Err(vescpkg_rs::FocAudioError::Unavailable)
     );
     assert_eq!(
-        audio.play_samples(
-            &[1, -2, 3],
-            AudioSampleRate::new(SampleRate::from_hertz(22_050.0)),
-            voltage,
-        ),
+        audio.play_samples(&[1, -2, 3], SampleRate::from_hertz(22_050.0), voltage),
         Err(vescpkg_rs::FocAudioError::Unavailable)
     );
     assert!(matches!(
@@ -280,19 +267,11 @@ fn stop_tone_silences_continuous_tone_with_zero_voltage() {
         Some(AudioChannel::FIRST)
     );
     assert_eq!(
-        firmware
-            .commanded_foc_tone_frequency()
-            .frequency()
-            .as_hertz()
-            .to_bits(),
+        firmware.commanded_foc_tone_frequency().as_hertz().to_bits(),
         1.0_f32.to_bits()
     );
     assert_eq!(
-        firmware
-            .commanded_foc_tone_voltage()
-            .voltage()
-            .as_volts()
-            .to_bits(),
+        firmware.commanded_foc_tone_voltage().as_volts().to_bits(),
         0.0_f32.to_bits()
     );
 
