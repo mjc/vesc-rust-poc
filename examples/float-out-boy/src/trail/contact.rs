@@ -362,6 +362,9 @@ impl TrailContactObserver {
         let h_w = project_forward_horizontal(unit_quat, MIN_HORIZ_PROJ)?;
         let v_board =
             BoardSpeed::from_meters_per_second(v_vesc_mps - wheel_r_m * input.gyro.as_array()[1]);
+        if !v_board.is_finite() {
+            return None;
+        }
         Some((a_raw_w, h_w, v_board))
     }
 

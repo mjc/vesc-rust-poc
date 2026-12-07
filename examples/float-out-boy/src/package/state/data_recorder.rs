@@ -47,6 +47,7 @@ impl ContactRecorderCaptureMeta {
         let lhs_rho = self.rho_body.as_array();
         let rhs_rho = other.rho_body.as_array();
         self.config_crc32 == other.config_crc32
+            && self.trail_mode == other.trail_mode
             && self.wheel_radius.as_meters().to_bits() == other.wheel_radius.as_meters().to_bits()
             && lhs_rho[0].to_bits() == rhs_rho[0].to_bits()
             && lhs_rho[1].to_bits() == rhs_rho[1].to_bits()
