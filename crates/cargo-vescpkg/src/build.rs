@@ -2812,10 +2812,16 @@ mod tests {
             "if(state.trailConfigWritePending){state.trailConfigWriteStatus=\"Write already pending\";return;}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus!==0&&trailExpectedWriteCrc<0){trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
             "if(ackStatus===4&&trailPendingWriteCount>1){trailPendingWriteCount--;trailModeConfirmed=false;return;}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "if(ackStatus!==0&&ackStatus!==4&&trailExpectedWriteCrc>=0&&recvdCrc!==trailExpectedWriteCrc){trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);return;}"
+            "if(ackStatus!==0&&ackStatus!==4&&recvdCrc!==trailExpectedWriteCrc){trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);return;}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "if(ackStatus!==0){trailExpectedWriteCrc=-1;trailPendingWriteCount=Math.max(0,trailPendingWriteCount-1);}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "enabled:mainItem.state.commsState===mainItem.state.comms_Initialized&&!mainItem.state.trailConfigWritePending"
