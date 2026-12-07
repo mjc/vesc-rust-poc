@@ -602,6 +602,9 @@ mod tests {
 
     #[test]
     fn gpio_uses_one_semantic_capability() {
+        let _lock = GPIO_LEASE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let gpio = Gpio::test((1.2, 3.4));
         assert_f32_eq!(
             gpio.sample_analog(AnalogPin::ADC1)
