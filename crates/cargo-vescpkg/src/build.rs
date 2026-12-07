@@ -2588,6 +2588,12 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Aided AHRS\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Auto-Calibrate Mass\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Use Learned\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Light\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Medium\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Heavy\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=60.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=85.0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPage.draftMassKg=110.0"));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Slip Traction Ctrl\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Spinup Cap\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Airborne Cap\""));
@@ -2633,6 +2639,9 @@ mod tests {
         ));
         assert!(FLOAT_OUT_BOY_QML.contains("Legacy Refloat tune — warn in TrailFeel"));
         assert!(FLOAT_OUT_BOY_QML.contains("TrailFeel-safe"));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply")
+        );
 
         // Verify `defaultTuneSettings` in `ui.qml` contains the exact ride-tune defaults from `settings.xml`.
         let marker = "readonly property var defaultTuneSettings:(";

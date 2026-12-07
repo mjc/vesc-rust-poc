@@ -2120,7 +2120,7 @@ onDiffChanged:{applyConfigDiff.setModel(diff);}
 function show(cfg,auto,tune){automatic=!!auto;isTune=!!tune;config=cfg;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
 if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
 open();}
-footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
+footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty||applyConfigDialog.trailWarnings.length>0?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
 function set(cfg){convertRatio=tuneManager.torqueConstantRatio();config=cfg?Object.assign({},cfg):cfg;}
 onApplied:{packageConfig.applyConfig(effectiveConfig);close();tuneArchiveDialog.close();}
 onRejected:{if(automatic){packageConfig.writeConfig();}
@@ -3204,6 +3204,19 @@ to:160.0
 stepSize:1.0
 value:trailPage.draftMassKg
 onMoved:{trailPage.draftMassKg=value;}}}
+RowLayout{width:parent.width-0.4*unit
+LText{Layout.fillWidth:true
+font.pixelSize:fontSizeSmall
+text:"Optional total rider + board mass hint; auto-calibration learns from straight riding."}
+Button{text:"Light"
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
+onClicked:{trailPage.draftMassKg=60.0;}}
+Button{text:"Medium"
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
+onClicked:{trailPage.draftMassKg=85.0;}}
+Button{text:"Heavy"
+enabled:state.trailConfigLoaded&&!state.trailConfigPending
+onClicked:{trailPage.draftMassKg=110.0;}}}
 RowLayout{width:parent.width-0.4*unit
 visible:state.trailAutoCalibrateKaEnable||state.trailRlsValid
 DText{Layout.fillWidth:true
