@@ -1,10 +1,11 @@
 use core::time::Duration;
 
 use super::{
-    AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
+    Acceleration, AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude, Longitude, Percent, Power,
-    PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond, SampleRate, SignedRatio, Speed,
-    SystemTicks, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
+    PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
+    SampleRate, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks, Torque, VescSeconds,
+    Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -52,6 +53,10 @@ fn scalar_units_round_trip_through_named_accessors() {
     assert!((Angle::from_radians(1.5).as_radians() - 1.5).abs() <= 2.0 * f32::EPSILON);
     assert_f32_eq!(Angle::from_degrees(90.0).as_degrees(), 90.0);
     assert_f32_eq!(Torque::from_newton_meters(4.5).as_newton_meters(), 4.5);
+    assert_f32_eq!(
+        Acceleration::from_meters_per_second_squared(3.5).as_meters_per_second_squared(),
+        3.5
+    );
     assert_f32_eq!(AccelerationG::from_g(1.0).as_g(), 1.0);
     assert_f32_eq!(
         AngularVelocity::from_degrees_per_second(90.0).as_degrees_per_second(),
@@ -602,5 +607,45 @@ fn ratio_and_physical_unit_relationships_preserve_units() {
     assert_f32_eq!(
         SampleRate::from_hertz(200.0) / Frequency::from_hertz(50.0),
         4.0
+    );
+    assert_f32_eq!(
+        AccelerationG::ONE
+            .as_acceleration()
+            .as_meters_per_second_squared(),
+        STANDARD_GRAVITY_MPS2
+    );
+    assert_f32_eq!(Acceleration::STANDARD_GRAVITY.as_g().as_g(), 1.0);
+    assert!((Acceleration::STANDARD_GRAVITY.excess_over_gravity_g()).abs() < 1.0e-6);
+    assert_f32_eq!(
+        Acceleration::from_meters_per_second_squared(f32::NAN).excess_over_gravity_g(),
+        0.0
+    );
+    assert_f32_eq!(
+        (Speed::from_meters_per_second(6.0) / VescSeconds::from_seconds(2.0))
+            .as_meters_per_second_squared(),
+        3.0
+    );
+    assert_f32_eq!(
+        (Acceleration::from_meters_per_second_squared(3.0) * VescSeconds::from_seconds(2.0))
+            .as_meters_per_second(),
+        6.0
+    );
+    assert_f32_eq!(
+        (VescSeconds::from_seconds(2.0) * Acceleration::from_meters_per_second_squared(3.0))
+            .as_meters_per_second(),
+        6.0
+    );
+    let gain = PropulsionGain::try_new(0.125).expect("valid propulsion gain");
+    assert_f32_eq!(
+        (gain * Current::from_amps(16.0)).as_meters_per_second_squared(),
+        2.0
+    );
+    assert_f32_eq!(
+        (Current::from_amps(16.0) * gain).as_meters_per_second_squared(),
+        2.0
+    );
+    assert_f32_eq!(
+        (Acceleration::from_meters_per_second_squared(2.0) / gain).as_amps(),
+        16.0
     );
 }
