@@ -390,11 +390,15 @@ impl TrailOnlineIdTracker {
             ),
         ];
 
+        self.update_rls_covariance(k, p_phi, 1.0 / lambda);
+        self.record_rls_excitation(phi0, input);
+    }
+
+    fn update_rls_covariance(&mut self, k: [f32; 3], p_phi: [f32; 3], inv_lambda: f32) {
         // Covariance update `P <- (P - k * p_phi^T) / lambda`, symmetrized and bounded.
         let row0 = self.cov[0];
         let row1 = self.cov[1];
         let row2 = self.cov[2];
-        let inv_lambda = 1.0 / lambda;
         let n00 = diag_cov(row0[0], k[0], p_phi[0], inv_lambda, RLS_INIT_COV_KA);
         let n01 = sym_offdiag_cov(
             row0[1],
@@ -420,7 +424,9 @@ impl TrailOnlineIdTracker {
         );
         let n22 = diag_cov(row2[2], k[2], p_phi[2], inv_lambda, RLS_MAX_COVARIANCE);
         self.cov = [[n00, n01, n02], [n01, n11, n12], [n02, n12, n22]];
+    }
 
+    fn record_rls_excitation(&mut self, phi0: f32, input: &OnlineIdInput) {
         self.rls_updates = self.rls_updates.saturating_add(1);
         let v_sq = input.v_board_m_s * input.v_board_m_s;
         track_span(&mut self.rls_iq_min, &mut self.rls_iq_max, phi0);
