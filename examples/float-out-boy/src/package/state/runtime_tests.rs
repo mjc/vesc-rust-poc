@@ -880,6 +880,7 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
 
 #[test]
 fn controller_input_discards_a_sample_when_its_configured_source_changes() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -1074,6 +1075,7 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
 
 #[test]
 fn controller_input_sub_tick_age_rounding_cannot_accept_an_expired_sample() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -2767,6 +2769,7 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
 
 #[test]
 fn running_config_write_preserves_motor_kinematics_acceleration_history() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
