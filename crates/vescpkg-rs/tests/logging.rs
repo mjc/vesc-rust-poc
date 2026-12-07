@@ -3,11 +3,12 @@
 
 use core::fmt::Write;
 
-use vescpkg_rs::test_support::with_firmware_effects;
+use vescpkg_rs::test_support::{FirmwareTest, with_firmware_effects};
 use vescpkg_rs::{FirmwareLog, LogError};
 
 #[test]
 fn logging_formats_data_without_allocating_and_reports_truncation() {
+    let _firmware = FirmwareTest::new();
     let mut log = FirmwareLog::<8>::new();
     write!(&mut log, "rpm={}", 1200).expect("formatting fits the buffer");
 
@@ -21,6 +22,7 @@ fn logging_formats_data_without_allocating_and_reports_truncation() {
 
 #[test]
 fn logging_flushes_a_complete_message_through_the_firmware_slot() {
+    let _firmware = FirmwareTest::new();
     let mut log = FirmwareLog::<16>::new();
     log.write_bytes(b"duty=0.25");
 
@@ -29,6 +31,7 @@ fn logging_flushes_a_complete_message_through_the_firmware_slot() {
 
 #[test]
 fn logging_rejects_c_strings_with_embedded_nuls() {
+    let _firmware = FirmwareTest::new();
     let mut log = FirmwareLog::<16>::new();
     log.write_bytes(b"bad\0value");
 
@@ -97,6 +100,7 @@ fn logging_writes_u32_i32_and_hex_without_core_fmt() {
 
 #[test]
 fn logging_sends_static_cstr_directly_through_effects() {
+    let _firmware = FirmwareTest::new();
     assert_eq!(
         with_firmware_effects(|effects| effects.log_cstr(c"saved")),
         Ok(())

@@ -1476,6 +1476,7 @@ mod tests {
 
     static APP_DATA_DISPATCH_STATE: crate::PackageStateStore<AppDataDispatchState> =
         crate::PackageStateStore::new();
+    static APP_DATA_DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl crate::PackageRuntimeState for AppDataDispatchState {
         fn runtime_store() -> &'static crate::PackageStateStore<Self> {
@@ -1757,13 +1758,16 @@ mod tests {
 
     #[test]
     fn prepared_app_data_reply_sends_after_package_state_is_released() {
+        let _lock = APP_DATA_DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = AppDataDispatchState {
             handled: false,
             effect_reentered: false,
             committed_after_effect: false,
         };
-        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
-        assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
+        let _state_guard = crate::test_support::install_state(&APP_DATA_DISPATCH_STATE, &mut state)
+            .expect("install dispatch state");
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let packet = AppDataPacket::from_bytes(&[101, 31]);
         let mut buffer = AppDataReplyBuffer::new();
@@ -1793,18 +1797,20 @@ mod tests {
 
         assert_eq!(bindings.send_calls.get(), 1);
         assert_eq!(bindings.last_len.get(), 2);
-        APP_DATA_DISPATCH_STATE.clear();
     }
 
     #[test]
     fn callback_without_a_reply_clears_the_reused_runtime_buffer() {
+        let _lock = APP_DATA_DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = AppDataDispatchState {
             handled: false,
             effect_reentered: false,
             committed_after_effect: false,
         };
-        // SAFETY: `state` remains live until `APP_DATA_DISPATCH_STATE.clear()` below.
-        assert!(unsafe { APP_DATA_DISPATCH_STATE.install(&mut state) });
+        let _state_guard = crate::test_support::install_state(&APP_DATA_DISPATCH_STATE, &mut state)
+            .expect("install dispatch state");
         let source = crate::PackageStateAccess::from_store(&APP_DATA_DISPATCH_STATE);
         let mut buffer = AppDataReplyBuffer::new();
         AppDataReply::new(&mut buffer)
@@ -1830,7 +1836,6 @@ mod tests {
             Some((true, true, true))
         );
         assert!(buffer.as_bytes().is_none());
-        APP_DATA_DISPATCH_STATE.clear();
     }
 
     #[test]

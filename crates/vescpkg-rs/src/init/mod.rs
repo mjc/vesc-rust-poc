@@ -65,7 +65,7 @@ unsafe fn quiesce_host_package_callbacks_and_threads<T: crate::PackageRuntimeSta
         let callbacks = runtime.take_callbacks_for_stop(state);
         callbacks.release_host_slots();
         crate::gpio::reset_leases();
-        #[cfg(feature = "test-support")]
+        #[cfg(all(feature = "test-support", not(test)))]
         crate::runtime::disable_callback_dispatch();
         #[cfg(not(test))]
         callbacks.clear_registered(&crate::bindings::RealBindings);

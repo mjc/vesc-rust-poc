@@ -919,6 +919,9 @@ fn package_start_rejects_state_install_without_loader_metadata() {
 fn package_start_registers_extensions_from_loader_metadata() {
     use crate::test_support::{FakeBindings, stubs};
 
+    let _lock = INIT_CALL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut info = TestLibInfo::new(0x2000);
     let bindings = FakeBindings::new();
     let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&bindings);
@@ -964,6 +967,9 @@ fn package_start_registers_extensions_from_loader_metadata() {
 fn package_start_keeps_an_extension_image_loaded_after_later_failure() {
     use crate::test_support::{FakeBindings, stubs};
 
+    let _lock = INIT_CALL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut info = TestLibInfo::new(0x2000);
     let bindings = FakeBindings::with_add_results([true, false]);
     let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&bindings);

@@ -20,6 +20,8 @@ fn adc_voltage_from_firmware(raw: f32) -> Option<AdcVoltage> {
 
 #[cfg(not(target_arch = "arm"))]
 static GPIO_LEASES: AtomicU32 = AtomicU32::new(0);
+#[cfg(all(not(target_arch = "arm"), test))]
+static GPIO_LEASE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Firmware GPIO configuration modes from `VESC_PIN_MODE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,6 +484,10 @@ fn claim(leases: &AtomicU32, pin: u32) -> Result<u32, GpioError> {
 
 #[cfg(not(target_arch = "arm"))]
 pub(crate) fn reset_leases() {
+    #[cfg(test)]
+    let _lock = GPIO_LEASE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     GPIO_LEASES.store(0, Ordering::Release);
 }
 
@@ -562,7 +568,7 @@ struct TestGpio {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalogPin, DigitalOutputLevel, DigitalPin, Gpio, VescPin};
+    use super::{AnalogPin, DigitalOutputLevel, DigitalPin, GPIO_LEASE_TEST_LOCK, Gpio, VescPin};
 
     #[test]
     fn digital_pin_constants_match_the_pinned_vesc_enum() {
@@ -596,6 +602,9 @@ mod tests {
 
     #[test]
     fn gpio_uses_one_semantic_capability() {
+        let _lock = GPIO_LEASE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let gpio = Gpio::test((1.2, 3.4));
         assert_f32_eq!(
             gpio.sample_analog(AnalogPin::ADC1)
@@ -626,6 +635,9 @@ mod tests {
 
     #[test]
     fn digital_gpio_uses_typed_ppm_pin_and_output_level() {
+        let _lock = GPIO_LEASE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let gpio = Gpio::test((0.0, 0.0));
 
         assert_eq!(DigitalOutputLevel::Low.firmware_level(), 0);
