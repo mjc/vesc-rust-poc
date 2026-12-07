@@ -7,7 +7,7 @@ use vescpkg_rs::{
     ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
     ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField,
     ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadCallback, ImuReadCallbackError,
-    ImuReadCallbackLease, ImuReadSample, ImuSamplePeriod, MagneticFluxDensity, PackageRuntimeState,
+    ImuReadCallbackLease, ImuReadSample, MagneticFluxDensity, PackageRuntimeState,
     PackageStateStore, VescSeconds, register_imu_read_callback,
 };
 
@@ -36,7 +36,7 @@ fn sample(period: f32) -> ImuReadSample {
             ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(3.0)),
         ),
         magnetic_field,
-        ImuSamplePeriod::new(VescSeconds::from_seconds(period)),
+        VescSeconds::from_seconds(period),
     )
 }
 
@@ -58,9 +58,9 @@ fn firmware_ahrs_copies_initialized_and_updated_state() {
         .update_initial_orientation(acceleration, magnetic)
         .unwrap();
     assert!(updated.initial_update_done());
-    assert_eq!(f32::from(updated.orientation().quaternion().w()), 0.9);
-    assert_eq!(updated.attitude().pitch().as_radians(), 0.2);
-    assert_eq!(ahrs.attitude().roll().as_radians(), 0.1);
+    assert_eq!(updated.orientation().quaternion().w().as_f32(), 0.9);
+    assert!((updated.attitude().pitch().as_radians() - 0.2).abs() <= 2.0 * f32::EPSILON);
+    assert!((ahrs.attitude().roll().as_radians() - 0.1).abs() <= 2.0 * f32::EPSILON);
 
     let mahony = ahrs.update_mahony(sample(0.5)).unwrap();
     assert!((mahony.integral_feedback().roll().as_radians_per_second() - 0.5).abs() < 1e-5);

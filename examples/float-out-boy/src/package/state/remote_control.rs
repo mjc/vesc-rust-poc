@@ -1,7 +1,7 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed,
-    TimestampTicks, VescSeconds,
+    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks,
+    VescSeconds,
 };
 use vescpkg_rs::{
     FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
@@ -261,10 +261,10 @@ impl RemoteControlState {
     #[cfg(test)]
     pub(super) fn update_input_tilt(
         &mut self,
-        signed_angle_limit: AngleDegrees,
+        signed_angle_limit: Angle,
         filter_time_constant: VescSeconds,
         sample_rate: SampleRate,
-    ) -> AngleDegrees {
+    ) -> Angle {
         self.configure_input_tilt(filter_time_constant, sample_rate);
         sample_rate
             .sample_period()
@@ -275,9 +275,9 @@ impl RemoteControlState {
 
     pub(super) fn update_input_tilt_elapsed(
         &mut self,
-        signed_angle_limit: AngleDegrees,
+        signed_angle_limit: Angle,
         elapsed: VescSeconds,
-    ) -> AngleDegrees {
+    ) -> Angle {
         if elapsed.as_sample_rate().is_none() {
             return self.tilt_setpoint.value();
         }

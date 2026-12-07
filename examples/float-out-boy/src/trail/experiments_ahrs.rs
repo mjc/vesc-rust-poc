@@ -10,8 +10,8 @@ use crate::trail::experiments_imu::{
 };
 use vescpkg_rs::AxisMahony;
 use vescpkg_rs::prelude::{
-    AccelerationG, AngleDegrees, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
-    ImuAccelerationZ, ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
+    AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+    ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
 };
 
 /// Minimum specific force magnitude (`g`) for kinematic subtraction (avoids inventing tilt in air).
@@ -110,7 +110,7 @@ impl TrailShadowAhrs {
     #[cfg_attr(target_arch = "arm", inline(never))]
     #[must_use]
     pub fn step(&mut self, input: ShadowAhrsInput) -> ShadowAhrsOutput {
-        let dt_s = input.sample.period().duration().as_seconds();
+        let dt_s = input.sample.period().as_seconds();
         if !input.eligible || !dt_s.is_finite() || dt_s <= 0.0 {
             self.reset();
             return ShadowAhrsOutput::default();
@@ -170,9 +170,9 @@ impl TrailShadowAhrs {
             SHADOW_AHRS_CONFIDENCE_FALLOFF,
         );
 
-        let pitch_aided_deg = AngleDegrees::from(aided.pitch()).as_degrees();
+        let pitch_aided_deg = aided.pitch().as_degrees();
         let roll_aided_deg = quat_roll_radians(aided.orientation().quaternion()) * RAD_TO_DEG;
-        let pitch_unaided_deg = AngleDegrees::from(unaided.pitch()).as_degrees();
+        let pitch_unaided_deg = unaided.pitch().as_degrees();
         let roll_unaided_deg = quat_roll_radians(unaided.orientation().quaternion()) * RAD_TO_DEG;
 
         ShadowAhrsOutput {
@@ -265,7 +265,7 @@ mod tests {
         AngularVelocity, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
         ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
         ImuMagneticFieldZ, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
-        ImuQuaternionZ, ImuSamplePeriod, MagneticFluxDensity, VescSeconds,
+        ImuQuaternionZ, MagneticFluxDensity, VescSeconds,
     };
 
     fn make_sample(accel_g: [f32; 3], gyro_rad_s: [f32; 3], dt_s: f32) -> ImuReadSample {
@@ -285,7 +285,7 @@ mod tests {
                 ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
                 ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
             ),
-            ImuSamplePeriod::new(VescSeconds::from_seconds(dt_s)),
+            VescSeconds::from_seconds(dt_s),
         )
     }
 

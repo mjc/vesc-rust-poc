@@ -3,16 +3,15 @@
 //! Integration coverage for typed motor handbrake commands.
 
 use vescpkg_rs::{
-    AmpHoursCharged, AmpHoursDischarged, AngleDegrees, AverageMosfetTemperature,
-    AverageMotorTemperature, BatteryCellCount, BatteryLevel, BrakeCurrent, BrakeCurrentRelative,
-    Charge, Current, CurrentOffDelay, CurrentRelative, DCurrent, DirectionalMotorCurrent, Distance,
-    DutyCycle, DutyCycleLimit, ElectricalSpeed, Energy, EnergyCounterReset, FetTemperature,
-    FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode, HandbrakeCurrent, HandbrakeRelative,
-    InputCurrent, MosfetTemperature, MotorCurrent, MotorCurrentLimit, MotorOutput,
-    MotorReleaseOutcome, MotorSelection, MotorTelemetry, MotorTemperature, OdometerMeters,
-    OpenLoopCurrent, OpenLoopPhase, PeakMosfetTemperature, PeakMotorTemperature, PidPosition,
-    PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio, SignedTripDistance,
-    Speed, TachometerReset, TachometerSteps, Temperature, TemperatureLimitEnd,
+    AmpHoursCharged, AmpHoursDischarged, Angle, AverageMosfetTemperature, AverageMotorTemperature,
+    BatteryCellCount, BatteryLevel, BrakeCurrent, BrakeCurrentRelative, Charge, Current,
+    CurrentOffDelay, CurrentRelative, DCurrent, DirectionalMotorCurrent, Distance, DutyCycle,
+    DutyCycleLimit, ElectricalSpeed, Energy, EnergyCounterReset, FirmwareFault, FirmwareFaultId,
+    FirmwareFaultWireCode, HandbrakeCurrent, HandbrakeRelative, InputCurrent, MosfetTemperature,
+    MotorCurrent, MotorCurrentLimit, MotorReleaseOutcome, MotorSelection, MotorTemperature,
+    OdometerMeters, OpenLoopCurrent, OpenLoopPhase, PeakMosfetTemperature, PeakMotorTemperature,
+    PidPosition, PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio,
+    SignedTripDistance, Speed, TachometerReset, TachometerSteps, Temperature, TemperatureLimitEnd,
     TemperatureLimitStart, TotalMotorCurrent, TripDistance, VehicleSpeed, VescSeconds,
     WattHoursRemaining,
 };
@@ -24,7 +23,6 @@ fn motor_and_temperature_defaults_are_semantic_zeroes() {
     assert_eq!(FirmwareFaultWireCode::default().wire_code(), 0);
     assert_eq!(MotorCurrentLimit::default().current(), Current::ZERO);
     let temperatures = [
-        FetTemperature::default().temperature(),
         MotorTemperature::default().temperature(),
         MosfetTemperature::default().temperature(),
         AverageMosfetTemperature::default().temperature(),
@@ -268,10 +266,7 @@ fn motor_exposes_typed_handbrake_commands() {
             .as_degrees_celsius(),
         55.0
     );
-    assert_eq!(
-        telemetry.statistics_count_time().duration().as_seconds(),
-        90.0
-    );
+    assert_eq!(telemetry.statistics_count_time().as_seconds(), 90.0);
     assert_eq!(
         telemetry.signed_trip_distance().distance().as_meters(),
         -3.5
@@ -290,10 +285,7 @@ fn motor_exposes_typed_handbrake_commands() {
         4.5
     );
     assert_eq!(
-        telemetry
-            .tachometer(TachometerReset::Preserve)
-            .steps()
-            .as_steps(),
+        telemetry.tachometer(TachometerReset::Preserve).as_steps(),
         1234
     );
     assert_eq!(
@@ -321,13 +313,13 @@ fn motor_exposes_typed_handbrake_commands() {
     );
     firmware.motor().reset_statistics();
     firmware.motor().update_pid_position_offset(
-        PidPosition::new(AngleDegrees::from_degrees(5.0)),
+        PidPosition::new(Angle::from_degrees(5.0)),
         PidPositionOffsetPersistence::Persistent,
     );
     assert_eq!(firmware.pid_position_offset().angle().as_degrees(), 5.0);
     assert!(firmware.pid_position_offset_was_stored());
     firmware.motor().update_pid_position_offset(
-        PidPosition::new(AngleDegrees::from_degrees(6.0)),
+        PidPosition::new(Angle::from_degrees(6.0)),
         PidPositionOffsetPersistence::Volatile,
     );
     assert_eq!(firmware.pid_position_offset().angle().as_degrees(), 6.0);
@@ -340,7 +332,6 @@ fn motor_exposes_typed_handbrake_commands() {
         firmware
             .motor()
             .set_tachometer(TachometerSteps::from_steps(777))
-            .steps()
             .as_steps(),
         1234
     );
@@ -348,7 +339,6 @@ fn motor_exposes_typed_handbrake_commands() {
         firmware
             .telemetry()
             .tachometer(TachometerReset::Preserve)
-            .steps()
             .as_steps(),
         777
     );
@@ -360,7 +350,7 @@ fn motor_exposes_typed_handbrake_commands() {
         .unwrap();
     firmware
         .motor()
-        .set_pid_position(PidPosition::new(AngleDegrees::from_degrees(90.0)))
+        .set_pid_position(PidPosition::new(Angle::from_degrees(90.0)))
         .unwrap();
     firmware.motor().select_motor(MotorSelection::Motor2);
     assert_eq!(
@@ -381,7 +371,7 @@ fn motor_exposes_typed_handbrake_commands() {
         advanced
             .set_open_loop_phase(
                 OpenLoopCurrent::new(Current::from_amps(2.0)),
-                OpenLoopPhase::new(AngleDegrees::from_degrees(45.0)),
+                OpenLoopPhase::new(Angle::from_degrees(45.0)),
             )
             .unwrap();
         advanced
@@ -393,7 +383,7 @@ fn motor_exposes_typed_handbrake_commands() {
         advanced
             .set_open_loop_duty_phase(
                 DutyCycle::new(SignedRatio::from_ratio_const(0.15)),
-                OpenLoopPhase::new(AngleDegrees::from_degrees(90.0)),
+                OpenLoopPhase::new(Angle::from_degrees(90.0)),
             )
             .unwrap();
     }
@@ -446,7 +436,7 @@ fn motor_control_rejects_non_finite_commands_before_ffi() {
         Err(vescpkg_rs::MotorCommandError::NonFinite)
     );
     assert_eq!(
-        motor.set_pid_position(PidPosition::new(AngleDegrees::from_degrees(f32::NAN))),
+        motor.set_pid_position(PidPosition::new(Angle::from_degrees(f32::NAN))),
         Err(vescpkg_rs::MotorCommandError::NonFinite)
     );
     assert_eq!(
@@ -470,7 +460,7 @@ fn motor_control_rejects_non_finite_commands_before_ffi() {
 #[test]
 fn motor_output_preserves_typed_command_forwarding() {
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    firmware.motor().keep_alive();
+    firmware.motor().reset_timeout();
     firmware
         .motor()
         .set_current_off_delay(CurrentOffDelay::new(VescSeconds::from_seconds(0.05)))
@@ -487,7 +477,7 @@ fn motor_output_preserves_typed_command_forwarding() {
         .set_brake_current(BrakeCurrent::new(Current::from_amps(3.0)))
         .unwrap();
 
-    assert_eq!(firmware.keep_alive_count(), 1);
+    assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
     assert_eq!(
         firmware
@@ -534,7 +524,7 @@ fn advanced_foc_reports_absent_optional_slots() {
         unsafe {
             advanced.set_open_loop_phase(
                 OpenLoopCurrent::new(Current::from_amps(1.0)),
-                OpenLoopPhase::new(AngleDegrees::from_degrees(30.0)),
+                OpenLoopPhase::new(Angle::from_degrees(30.0)),
             )
         },
         Err(vescpkg_rs::AdvancedFocError::Unavailable)
@@ -552,7 +542,7 @@ fn advanced_foc_reports_absent_optional_slots() {
         unsafe {
             advanced.set_open_loop_duty_phase(
                 DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
-                OpenLoopPhase::new(AngleDegrees::from_degrees(30.0)),
+                OpenLoopPhase::new(Angle::from_degrees(30.0)),
             )
         },
         Err(vescpkg_rs::AdvancedFocError::Unavailable)
@@ -606,7 +596,7 @@ fn advanced_foc_rejects_non_finite_commands_before_ffi() {
             unsafe {
                 advanced.set_open_loop_phase(
                     OpenLoopCurrent::new(Current::from_amps(bad)),
-                    OpenLoopPhase::new(AngleDegrees::from_degrees(30.0)),
+                    OpenLoopPhase::new(Angle::from_degrees(30.0)),
                 )
             },
             Err(vescpkg_rs::AdvancedFocError::NonFinite)
@@ -615,7 +605,7 @@ fn advanced_foc_rejects_non_finite_commands_before_ffi() {
             unsafe {
                 advanced.set_open_loop_phase(
                     OpenLoopCurrent::new(Current::from_amps(1.0)),
-                    OpenLoopPhase::new(AngleDegrees::from_degrees(bad)),
+                    OpenLoopPhase::new(Angle::from_degrees(bad)),
                 )
             },
             Err(vescpkg_rs::AdvancedFocError::NonFinite)
@@ -633,7 +623,7 @@ fn advanced_foc_rejects_non_finite_commands_before_ffi() {
             unsafe {
                 advanced.set_open_loop_duty_phase(
                     DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
-                    OpenLoopPhase::new(AngleDegrees::from_degrees(bad)),
+                    OpenLoopPhase::new(Angle::from_degrees(bad)),
                 )
             },
             Err(vescpkg_rs::AdvancedFocError::NonFinite)

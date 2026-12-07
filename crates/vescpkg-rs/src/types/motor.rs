@@ -4,28 +4,40 @@
     reason = "error variants document failures"
 )]
 
-use crate::units::{Current, Frequency, SampleRate, VescSeconds, Voltage};
-use crate::{FocMotorFluxLinkage, MotorPoleCount};
+use crate::MotorPoleCount;
+use crate::units::{Current, FluxLinkage, Torque, Voltage};
 
 /// Signed motor torque in newton-metres.
 #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
 #[repr(transparent)]
-pub struct MotorTorque(f32);
+pub struct MotorTorque(Torque);
 
 impl MotorTorque {
     /// Zero motor torque.
-    pub const ZERO: Self = Self(0.0);
+    pub const ZERO: Self = Self(Torque::ZERO);
+
+    /// Wrap a generic [`Torque`] with motor-domain meaning.
+    #[must_use]
+    pub const fn new(torque: Torque) -> Self {
+        Self(torque)
+    }
+
+    /// Return the underlying generic [`Torque`].
+    #[must_use]
+    pub const fn torque(self) -> Torque {
+        self.0
+    }
 
     /// Build a signed motor-torque value from newton-metres.
     #[must_use]
     pub const fn from_newton_meters(newton_meters: f32) -> Self {
-        Self(newton_meters)
+        Self(Torque::from_newton_meters(newton_meters))
     }
 
     /// Return this motor torque in newton-metres.
     #[must_use]
     pub const fn as_newton_meters(self) -> f32 {
-        self.0
+        self.0.as_newton_meters()
     }
 
     /// Return the torque magnitude.
@@ -37,43 +49,55 @@ impl MotorTorque {
     /// Return whether the torque is negative.
     #[must_use]
     pub const fn is_negative(self) -> bool {
-        self.0 < 0.0
+        self.0.is_negative()
     }
 
     /// Return whether the torque is positive.
     #[must_use]
     pub const fn is_positive(self) -> bool {
-        self.0 > 0.0
+        self.0.is_positive()
+    }
+
+    /// Return whether the torque is exactly zero.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.0.is_zero()
+    }
+
+    /// Return whether the torque is finite.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.0.is_finite()
     }
 
     /// Return a factor carrying the torque sign.
     #[must_use]
     pub const fn signum(self) -> f32 {
-        if self.is_negative() { -1.0 } else { 1.0 }
+        self.0.signum()
     }
 
     /// Add another torque.
     #[must_use]
     pub fn plus(self, other: Self) -> Self {
-        self + other
+        Self(self.0 + other.0)
     }
 
     /// Subtract another torque.
     #[must_use]
     pub fn minus(self, other: Self) -> Self {
-        self - other
+        Self(self.0 - other.0)
     }
 
     /// Scale this torque.
     #[must_use]
-    pub fn scaled_by(self, factor: f32) -> Self {
-        self * factor
+    pub const fn scaled_by(self, factor: f32) -> Self {
+        Self(self.0.scaled_by(factor))
     }
 
     /// Linearly interpolate toward a target torque.
     #[must_use]
     pub fn lerp(self, target: Self, alpha: f32) -> Self {
-        self + (target - self) * alpha
+        Self(self.0.lerp(target.0, alpha))
     }
 }
 
@@ -87,6 +111,18 @@ impl MotorTorqueLimit {
     #[must_use]
     pub const fn new(torque: MotorTorque) -> Self {
         Self(torque.abs())
+    }
+
+    /// Construct from a newton-meter limit magnitude.
+    #[must_use]
+    pub const fn from_newton_meters(newton_meters: f32) -> Self {
+        Self(MotorTorque::from_newton_meters(newton_meters).abs())
+    }
+
+    /// Return the positive limit magnitude in newton-meters.
+    #[must_use]
+    pub const fn as_newton_meters(self) -> f32 {
+        self.0.as_newton_meters()
     }
 
     /// Return the positive torque-limit magnitude.
@@ -142,10 +178,10 @@ impl MotorTorqueConstant {
     /// callers expecting a compatibility fallback should map `None` to it.
     #[must_use]
     pub fn try_from_foc_params(
-        flux_linkage: FocMotorFluxLinkage,
+        flux_linkage: FluxLinkage,
         pole_count: MotorPoleCount,
     ) -> Option<Self> {
-        let webers = flux_linkage.flux_linkage().as_webers();
+        let webers = flux_linkage.as_webers();
         (webers.is_finite() && webers > 0.001).then(|| {
             Self::try_from_newton_meters_per_amp(
                 1.5 * 0.5 * f32::from(pole_count.as_u16()) * webers,
@@ -203,11 +239,23 @@ impl core::ops::Add for MotorTorque {
     }
 }
 
+impl core::ops::AddAssign for MotorTorque {
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 += rhs.0;
+    }
+}
+
 impl core::ops::Sub for MotorTorque {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self::Output {
         Self(self.0 - rhs.0)
+    }
+}
+
+impl core::ops::SubAssign for MotorTorque {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.0 -= rhs.0;
     }
 }
 
@@ -219,11 +267,23 @@ impl core::ops::Mul<f32> for MotorTorque {
     }
 }
 
+impl core::ops::MulAssign<f32> for MotorTorque {
+    fn mul_assign(&mut self, rhs: f32) {
+        self.0 *= rhs;
+    }
+}
+
 impl core::ops::Div<f32> for MotorTorque {
     type Output = Self;
 
     fn div(self, rhs: f32) -> Self::Output {
         Self(self.0 / rhs)
+    }
+}
+
+impl core::ops::DivAssign<f32> for MotorTorque {
+    fn div_assign(&mut self, rhs: f32) {
+        self.0 /= rhs;
     }
 }
 
@@ -245,6 +305,18 @@ macro_rules! current_type {
         impl $name {
             /// Zero current in this domain.
             pub const ZERO: Self = Self(Current::ZERO);
+
+            /// Construct directly from amps.
+            #[must_use]
+            pub const fn from_amps(amps: f32) -> Self {
+                Self(Current::from_amps(amps))
+            }
+
+            /// Return the current in amps.
+            #[must_use]
+            pub const fn as_amps(self) -> f32 {
+                self.0.as_amps()
+            }
 
             /// Wrap a generic current with VESC-domain meaning.
             #[must_use]
@@ -285,7 +357,7 @@ macro_rules! current_type {
             /// Return true when the wrapped current is finite.
             #[must_use]
             pub const fn is_finite(self) -> bool {
-                self.0.as_amps().is_finite()
+                self.0.is_finite()
             }
 
             /// Linearly interpolate toward `target` by `alpha`.
@@ -303,11 +375,23 @@ macro_rules! current_type {
             }
         }
 
+        impl core::ops::AddAssign for $name {
+            fn add_assign(&mut self, rhs: Self) {
+                self.0 += rhs.0;
+            }
+        }
+
         impl core::ops::Sub for $name {
             type Output = Self;
 
             fn sub(self, rhs: Self) -> Self::Output {
                 Self(self.0 - rhs.0)
+            }
+        }
+
+        impl core::ops::SubAssign for $name {
+            fn sub_assign(&mut self, rhs: Self) {
+                self.0 -= rhs.0;
             }
         }
 
@@ -319,11 +403,23 @@ macro_rules! current_type {
             }
         }
 
+        impl core::ops::MulAssign<f32> for $name {
+            fn mul_assign(&mut self, rhs: f32) {
+                self.0 *= rhs;
+            }
+        }
+
         impl core::ops::Div<f32> for $name {
             type Output = Self;
 
             fn div(self, rhs: f32) -> Self::Output {
                 Self(self.0 / rhs)
+            }
+        }
+
+        impl core::ops::DivAssign<f32> for $name {
+            fn div_assign(&mut self, rhs: f32) {
+                self.0 /= rhs;
             }
         }
 
@@ -340,11 +436,26 @@ macro_rules! current_type {
 macro_rules! voltage_type {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
         #[repr(transparent)]
         pub struct $name(Voltage);
 
         impl $name {
+            /// Zero voltage in this domain.
+            pub const ZERO: Self = Self(Voltage::ZERO);
+
+            /// Construct directly from volts.
+            #[must_use]
+            pub const fn from_volts(volts: f32) -> Self {
+                Self(Voltage::from_volts(volts))
+            }
+
+            /// Return the voltage in volts.
+            #[must_use]
+            pub const fn as_volts(self) -> f32 {
+                self.0.as_volts()
+            }
+
             /// Wrap a generic voltage with VESC-domain meaning.
             #[must_use]
             pub const fn new(voltage: Voltage) -> Self {
@@ -354,75 +465,6 @@ macro_rules! voltage_type {
             /// Return the typed voltage without erasing it to a primitive.
             #[must_use]
             pub const fn voltage(self) -> Voltage {
-                self.0
-            }
-        }
-    };
-}
-
-macro_rules! frequency_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(Frequency);
-
-        impl $name {
-            /// Wrap a generic frequency with VESC-domain meaning.
-            #[must_use]
-            pub const fn new(frequency: Frequency) -> Self {
-                Self(frequency)
-            }
-
-            /// Return the typed frequency without erasing it to a primitive.
-            #[must_use]
-            pub const fn frequency(self) -> Frequency {
-                self.0
-            }
-        }
-    };
-}
-
-macro_rules! sample_rate_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(SampleRate);
-
-        impl $name {
-            /// Wrap a generic sample rate with VESC-domain meaning.
-            #[must_use]
-            pub const fn new(sample_rate: SampleRate) -> Self {
-                Self(sample_rate)
-            }
-
-            /// Return the typed sample rate without erasing it to a primitive.
-            #[must_use]
-            pub const fn sample_rate(self) -> SampleRate {
-                self.0
-            }
-        }
-    };
-}
-
-macro_rules! seconds_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(VescSeconds);
-
-        impl $name {
-            /// Wrap VESC float seconds with motor-domain meaning.
-            #[must_use]
-            pub const fn new(duration: VescSeconds) -> Self {
-                Self(duration)
-            }
-
-            /// Return the typed duration without erasing it to a primitive.
-            #[must_use]
-            pub const fn duration(self) -> VescSeconds {
                 self.0
             }
         }
@@ -463,6 +505,14 @@ impl AudioChannel {
     }
 }
 
+impl TryFrom<u8> for AudioChannel {
+    type Error = AudioChannelError;
+
+    fn try_from(channel: u8) -> Result<Self, Self::Error> {
+        Self::try_new(channel)
+    }
+}
+
 /// Error returned when an audio channel is outside the firmware range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioChannelError {
@@ -497,7 +547,7 @@ impl core::error::Error for AudioChannelError {}
 #[repr(u8)]
 pub enum FirmwareFaultId {
     /// Controller over-voltage.
-    OverVoltage,
+    OverVoltage = 1,
     /// Controller under-voltage.
     UnderVoltage,
     /// Gate-driver fault.
@@ -568,7 +618,7 @@ impl FirmwareFaultId {
     /// Convert the known ABI identifier to the app-data compatibility byte.
     #[must_use]
     pub const fn wire_code(self) -> FirmwareFaultWireCode {
-        FirmwareFaultWireCode(self as u8 + 1)
+        FirmwareFaultWireCode(self as u8)
     }
 
     pub(crate) const fn from_raw_code(code: i32) -> Option<Self> {
@@ -671,6 +721,21 @@ impl FirmwareFaultWireCode {
 pub struct MotorCurrentLimit(Current);
 
 impl MotorCurrentLimit {
+    /// Zero current limit.
+    pub const ZERO: Self = Self(Current::ZERO);
+
+    /// Construct from a signed amp limit, normalizing to its non-negative magnitude.
+    #[must_use]
+    pub const fn from_amps(amps: f32) -> Self {
+        Self(Current::from_amps(amps).abs())
+    }
+
+    /// Return the positive current-limit magnitude in amps.
+    #[must_use]
+    pub const fn as_amps(self) -> f32 {
+        self.0.as_amps()
+    }
+
     /// Normalize a configured motor-current limit to its positive magnitude.
     #[must_use]
     pub const fn new(current: Current) -> Self {
@@ -704,11 +769,26 @@ impl MotorCurrentLimit {
 }
 
 /// Positive battery/input-current limit magnitude.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
 #[repr(transparent)]
 pub struct InputCurrentLimit(Current);
 
 impl InputCurrentLimit {
+    /// Zero current limit.
+    pub const ZERO: Self = Self(Current::ZERO);
+
+    /// Construct from a signed amp limit, normalizing to its non-negative magnitude.
+    #[must_use]
+    pub const fn from_amps(amps: f32) -> Self {
+        Self(Current::from_amps(amps).abs())
+    }
+
+    /// Return the positive input-current-limit magnitude in amps.
+    #[must_use]
+    pub const fn as_amps(self) -> f32 {
+        self.0.as_amps()
+    }
+
     /// Normalize a configured input-current limit to its positive magnitude.
     #[must_use]
     pub const fn new(current: Current) -> Self {
@@ -735,7 +815,6 @@ current_type!(QCurrent, "FOC q-axis current.");
 current_type!(OpenLoopCurrent, "Open-loop motor current command.");
 voltage_type!(DVoltage, "FOC d-axis voltage.");
 voltage_type!(QVoltage, "FOC q-axis voltage.");
-voltage_type!(AudioVoltage, "Audio/haptic voltage command.");
 
 /// Explicit motor-control thread selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -792,9 +871,6 @@ impl TryFrom<i32> for MotorSelection {
         }
     }
 }
-frequency_type!(AudioFrequency, "Audio/haptic frequency command.");
-sample_rate_type!(AudioSampleRate, "Sample rate for audio sample playback.");
-seconds_type!(AudioDuration, "Audio/haptic playback duration.");
 
 #[cfg(test)]
 mod tests {
@@ -905,7 +981,7 @@ mod tests {
         for bad_flux in [0.0, 0.001, -0.01, f32::NAN, f32::INFINITY, f32::MAX] {
             assert_eq!(
                 MotorTorqueConstant::try_from_foc_params(
-                    crate::FocMotorFluxLinkage::new(crate::FluxLinkage::from_webers(bad_flux)),
+                    crate::FluxLinkage::from_webers(bad_flux),
                     poles,
                 ),
                 None
@@ -963,6 +1039,8 @@ mod tests {
         let zero = FirmwareFaultWireCode::from_wire_code(0);
         assert_eq!(FirmwareFault::None.active_and_wire_code(), (false, zero));
         assert_eq!(FirmwareFault::Unknown.active_and_wire_code(), (true, zero));
+        assert_eq!(FirmwareFaultId::OverVoltage as u8, 1);
+        assert_eq!(FirmwareFaultId::OverVoltage.wire_code().wire_code(), 1);
         assert_eq!(
             FirmwareFault::Active(FirmwareFaultId::Drv).active_and_wire_code(),
             (true, FirmwareFaultId::Drv.wire_code()),

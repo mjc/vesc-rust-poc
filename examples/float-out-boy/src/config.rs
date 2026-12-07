@@ -15,11 +15,10 @@ use crate::{
 use vescpkg_rs::CustomConfigVoltageField;
 pub(crate) use vescpkg_rs::ParkingBrakeMode as FloatOutBoyParkingBrakeMode;
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, ElectricalSpeed, Frequency,
-    IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, MotorCurrent, MotorCurrentLimit,
-    PidScale, RateCurrentGain, Ratio, Rpm, SampleRate, Speed, VescSeconds, Voltage,
+    Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, Frequency, IntegralCurrentGain,
+    MahonyPitchGain, MahonyRollGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain,
+    Ratio, Rpm, SampleRate, Speed, VescSeconds, Voltage,
 };
-use vescpkg_rs::prelude::{AudioFrequency, AudioVoltage};
 use vescpkg_rs::{BmsTemperature, BmsThresholds};
 use vescpkg_rs::{
     CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
@@ -108,24 +107,24 @@ impl FloatOutBoyConfigImage {
         len: FLOAT_OUT_BOY_CONFIG_LEN;
         visibility: pub(crate),
         ATR_FILTER_FIELD: CustomConfigScaledField<Frequency> => motor_current_filter_frequency -> Frequency, offset: 170, scale: 100.0;
-        DUTY_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => duty_pushback_angle -> AngleDegrees, offset: 64, scale: 100.0;
+        DUTY_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => duty_pushback_angle -> Angle, offset: 64, scale: 100.0;
         DUTY_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => duty_pushback_speed -> AngularVelocity, offset: 66, scale: 100.0;
         DUTY_PUSHBACK_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => duty_pushback_threshold -> Ratio, offset: 68, scale: 1000.0;
         DUTY_BEEP_ENABLED_FIELD: CustomConfigFlagField => duty_beep_enabled -> bool, offset: 70;
         FOOT_BEEP_ENABLED_FIELD: CustomConfigFlagField => foot_beep_enabled -> bool, offset: 48;
         TILTBACK_RETURN_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => tiltback_return_speed -> AngularVelocity, offset: 84, scale: 100.0;
         PERSISTENT_FATAL_ERROR_FIELD: CustomConfigFlagField => persistent_fatal_error -> bool, offset: 86;
-        TILTBACK_CONSTANT_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => tiltback_constant -> AngleDegrees, offset: 87, scale: 1000.0;
+        TILTBACK_CONSTANT_ANGLE_FIELD: CustomConfigScaledField<Angle> => tiltback_constant -> Angle, offset: 87, scale: 1000.0;
         TILTBACK_CONSTANT_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_constant_erpm -> ElectricalSpeed, offset: 89;
         TILTBACK_VARIABLE_RATE_FIELD: CustomConfigScaledField<PidScale> => tiltback_variable -> PidScale, offset: 91, scale: 1000.0;
-        TILTBACK_VARIABLE_MAX_FIELD: CustomConfigScaledField<AngleDegrees> => tiltback_variable_max -> AngleDegrees, offset: 93, scale: 100.0;
+        TILTBACK_VARIABLE_MAX_FIELD: CustomConfigScaledField<Angle> => tiltback_variable_max -> Angle, offset: 93, scale: 100.0;
         TILTBACK_VARIABLE_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_variable_erpm -> ElectricalSpeed, offset: 95;
         NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 97, scale: 100.0;
-        INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => input_tilt_angle_limit -> AngleDegrees, offset: 100, scale: 100.0;
-        HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => high_voltage_pushback_angle -> AngleDegrees, offset: 71, scale: 100.0;
+        INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => input_tilt_angle_limit -> Angle, offset: 100, scale: 100.0;
+        HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => high_voltage_pushback_angle -> Angle, offset: 71, scale: 100.0;
         HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => high_voltage_pushback_speed -> AngularVelocity, offset: 73, scale: 100.0;
         HIGH_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => high_voltage_threshold -> Voltage, offset: 75, scale: 100.0;
-        LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => low_voltage_pushback_angle -> AngleDegrees, offset: 77, scale: 100.0;
+        LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => low_voltage_pushback_angle -> Angle, offset: 77, scale: 100.0;
         LOW_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => low_voltage_pushback_speed -> AngularVelocity, offset: 79, scale: 100.0;
         LOW_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => low_voltage_threshold -> Voltage, offset: 81, scale: 100.0;
         BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 248;
@@ -196,9 +195,9 @@ impl FloatOutBoyConfigImage {
                 .as_revolutions_per_minute()
                 > 0.0
             && balance.turn_tilt_yaw_aggregate().as_degrees() > 0.0
-            && haptic.duty_frequency().frequency().as_hertz() > 0.0
-            && haptic.error_frequency().frequency().as_hertz() > 0.0
-            && haptic.vibrate_frequency().frequency().as_hertz() > 0.0
+            && haptic.duty_frequency().as_hertz() > 0.0
+            && haptic.error_frequency().as_hertz() > 0.0
+            && haptic.vibrate_frequency().as_hertz() > 0.0
     }
 
     pub(crate) const fn as_bytes(&self) -> &[u8; FLOAT_OUT_BOY_CONFIG_LEN] {
@@ -275,11 +274,11 @@ vescpkg_rs::generated_custom_config_view! {
     pub(crate) struct FloatOutBoyHapticConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        DUTY_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => duty_frequency -> AudioFrequency, offset: 250, scale: 1.0, map: AudioFrequency::new;
-        DUTY_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => duty_strength -> AudioVoltage, offset: 252, scale: 10.0, map: AudioVoltage::new;
-        ERROR_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => error_frequency -> AudioFrequency, offset: 254, scale: 1.0, map: AudioFrequency::new;
-        ERROR_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => error_strength -> AudioVoltage, offset: 256, scale: 10.0, map: AudioVoltage::new;
-        VIBRATE_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => vibrate_frequency -> AudioFrequency, offset: 258, scale: 1.0, map: AudioFrequency::new;
+        DUTY_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => duty_frequency -> Frequency, offset: 250, scale: 1.0;
+        DUTY_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => duty_strength -> Voltage, offset: 252, scale: 10.0;
+        ERROR_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => error_frequency -> Frequency, offset: 254, scale: 1.0;
+        ERROR_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => error_strength -> Voltage, offset: 256, scale: 10.0;
+        VIBRATE_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => vibrate_frequency -> Frequency, offset: 258, scale: 1.0;
         VIBRATE_STRENGTH_FIELD: CustomConfigScaledField<MotorCurrent> => vibrate_strength -> MotorCurrent, offset: 260, scale: 10.0;
         DUTY_SOLID_OFFSET_FIELD: CustomConfigScaledField<Ratio> => duty_solid_offset -> Ratio, offset: 262, scale: 10000.0;
         CURRENT_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => current_threshold -> Ratio, offset: 264, scale: 10000.0;
@@ -466,7 +465,7 @@ impl<'a> FloatOutBoyConfigEditor<'a> {
     pub(crate) fn set_fault_angle(
         &mut self,
         field: CustomConfigWireByteField,
-        angle: AngleDegrees,
+        angle: Angle,
     ) -> bool {
         self.set(
             field,
@@ -558,8 +557,8 @@ vescpkg_rs::generated_custom_config_view! {
     pub(crate) struct FloatOutBoyFaultConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        PITCH_FIELD: CustomConfigWireByteField => pitch_angle -> AngleDegrees, offset: 42, map: |value: WireByte| value.scaled(1.0, 0.0, AngleDegrees::from_degrees);
-        ROLL_FIELD: CustomConfigWireByteField => roll_angle -> AngleDegrees, offset: 43, map: |value: WireByte| value.scaled(1.0, 0.0, AngleDegrees::from_degrees);
+        PITCH_FIELD: CustomConfigWireByteField => pitch_angle -> Angle, offset: 42, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
+        ROLL_FIELD: CustomConfigWireByteField => roll_angle -> Angle, offset: 43, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
         ADC_HALF_ERPM_FIELD: CustomConfigElectricalSpeedField => adc_half_erpm -> ElectricalSpeed, offset: 57;
         ADC1_FIELD: CustomConfigVoltageField => adc1_voltage -> vescpkg_rs::Voltage, offset: 44;
         ADC2_FIELD: CustomConfigVoltageField => adc2_voltage -> vescpkg_rs::Voltage, offset: 46;
@@ -582,8 +581,8 @@ vescpkg_rs::generated_custom_config_view! {
     pub(crate) struct FloatOutBoyStartupConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        PITCH_TOLERANCE_FIELD: CustomConfigScaledField<AngleDegrees> => pitch_tolerance -> AngleDegrees, offset: 108, scale: 100.0;
-        ROLL_TOLERANCE_FIELD: CustomConfigScaledField<AngleDegrees> => roll_tolerance -> AngleDegrees, offset: 110, scale: 100.0;
+        PITCH_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => pitch_tolerance -> Angle, offset: 108, scale: 100.0;
+        ROLL_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => roll_tolerance -> Angle, offset: 110, scale: 100.0;
         SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => startup_speed -> AngularVelocity, offset: 112, scale: 100.0;
         SIMPLESTART_FIELD: CustomConfigFlagField => simplestart_enabled -> bool, offset: 115;
         PUSHSTART_FIELD: CustomConfigFlagField => pushstart_enabled -> bool, offset: 116;
@@ -605,14 +604,14 @@ vescpkg_rs::generated_custom_config_view! {
         KP_BRAKE_FIELD: CustomConfigScaledField<PidScale> => kp_brake -> PidScale, offset: 14, scale: 100.0;
         KP2_BRAKE_FIELD: CustomConfigScaledField<PidScale> => kp2_brake -> PidScale, offset: 16, scale: 100.0;
         KI_LIMIT_FIELD: CustomConfigScaledField<MotorCurrent> => ki_limit -> MotorCurrentLimit, offset: 121, scale: 10.0, map: |value: MotorCurrent| MotorCurrentLimit::new(value.current());
-        BOOSTER_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => booster_angle -> AngleDegrees, offset: 123, scale: 100.0;
-        BOOSTER_RAMP_FIELD: CustomConfigScaledField<AngleDegrees> => booster_ramp -> AngleDegrees, offset: 125, scale: 100.0;
+        BOOSTER_ANGLE_FIELD: CustomConfigScaledField<Angle> => booster_angle -> Angle, offset: 123, scale: 100.0;
+        BOOSTER_RAMP_FIELD: CustomConfigScaledField<Angle> => booster_ramp -> Angle, offset: 125, scale: 100.0;
         BOOSTER_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => booster_current -> MotorCurrent, offset: 127, scale: 100.0;
-        BRAKE_BOOSTER_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => brake_booster_angle -> AngleDegrees, offset: 129, scale: 100.0;
-        BRAKE_BOOSTER_RAMP_FIELD: CustomConfigScaledField<AngleDegrees> => brake_booster_ramp -> AngleDegrees, offset: 131, scale: 100.0;
+        BRAKE_BOOSTER_ANGLE_FIELD: CustomConfigScaledField<Angle> => brake_booster_angle -> Angle, offset: 129, scale: 100.0;
+        BRAKE_BOOSTER_RAMP_FIELD: CustomConfigScaledField<Angle> => brake_booster_ramp -> Angle, offset: 131, scale: 100.0;
         BRAKE_BOOSTER_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => brake_booster_current -> MotorCurrent, offset: 133, scale: 100.0;
         TORQUE_TILT_START_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => torque_tilt_start_current -> MotorCurrent, offset: 135, scale: 100.0;
-        TORQUE_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => torque_tilt_angle_limit -> AngleDegrees, offset: 137, scale: 100.0;
+        TORQUE_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => torque_tilt_angle_limit -> Angle, offset: 137, scale: 100.0;
         ATR_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_time_constant -> VescSeconds, offset: 18, scale: 1000.0;
         ATR_FILTER_ON_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_on_speed_time_constant -> VescSeconds, offset: 20, scale: 1000.0;
         ATR_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_off_speed_time_constant -> VescSeconds, offset: 22, scale: 1000.0;
@@ -628,17 +627,17 @@ vescpkg_rs::generated_custom_config_view! {
         TORQUE_TILT_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => torque_tilt_strength -> PidScale, offset: 139, scale: 1000.0;
         TORQUE_TILT_REGEN_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => torque_tilt_regen_strength -> PidScale, offset: 141, scale: 1000.0;
         TURN_TILT_STRENGTH_FIELD: CustomConfigScaledField<PidScale> => turn_tilt_strength -> PidScale, offset: 143, scale: 100.0;
-        TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => turn_tilt_angle_limit -> AngleDegrees, offset: 145, scale: 100.0;
-        TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => turn_tilt_start_angle -> AngleDegrees, offset: 147, scale: 100.0;
+        TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => turn_tilt_angle_limit -> Angle, offset: 145, scale: 100.0;
+        TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<Angle> => turn_tilt_start_angle -> Angle, offset: 147, scale: 100.0;
         TURN_TILT_START_ERPM_FIELD: CustomConfigElectricalSpeedField => turn_tilt_start_erpm -> ElectricalSpeed, offset: 149;
         TURN_TILT_START_ERPM_BOOST_END_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_end -> Rpm, offset: 153, map: ElectricalSpeed::rpm;
-        TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> AngleDegrees, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, AngleDegrees::from_degrees);
+        TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> Angle, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
         ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<PidScale> => atr_strength_up -> PidScale, offset: 156, scale: 1000.0;
         ATR_STRENGTH_DOWN_FIELD: CustomConfigScaledField<PidScale> => atr_strength_down -> PidScale, offset: 158, scale: 1000.0;
-        ATR_THRESHOLD_UP_FIELD: CustomConfigScaledField<AngleDegrees> => atr_threshold_up -> AngleDegrees, offset: 160, scale: 100.0;
-        ATR_THRESHOLD_DOWN_FIELD: CustomConfigScaledField<AngleDegrees> => atr_threshold_down -> AngleDegrees, offset: 162, scale: 100.0;
+        ATR_THRESHOLD_UP_FIELD: CustomConfigScaledField<Angle> => atr_threshold_up -> Angle, offset: 160, scale: 100.0;
+        ATR_THRESHOLD_DOWN_FIELD: CustomConfigScaledField<Angle> => atr_threshold_down -> Angle, offset: 162, scale: 100.0;
         ATR_SPEED_BOOST_FIELD: CustomConfigScaledField<PidScale> => atr_speed_boost -> PidScale, offset: 164, scale: 10000.0;
-        ATR_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => atr_angle_limit -> AngleDegrees, offset: 166, scale: 100.0;
+        ATR_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => atr_angle_limit -> Angle, offset: 166, scale: 100.0;
         ATR_TRANSITION_BOOST_FIELD: CustomConfigScaledField<PidScale> => atr_transition_boost -> PidScale, offset: 168, scale: 1000.0;
         ATR_AMPS_ACCEL_RATIO_FIELD: CustomConfigScaledField<PidScale> => atr_amps_accel_ratio -> PidScale, offset: 172, scale: 100.0;
         ATR_AMPS_DECEL_RATIO_FIELD: CustomConfigScaledField<PidScale> => atr_amps_decel_ratio -> PidScale, offset: 174, scale: 100.0;

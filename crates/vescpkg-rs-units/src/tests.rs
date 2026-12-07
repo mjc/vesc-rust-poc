@@ -1,8 +1,10 @@
+use core::time::Duration;
+
 use super::{
-    AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount, Charge, Current,
-    DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude,
-    Longitude, Percent, Power, PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond,
-    SampleRate, Speed, SystemTicks, Temperature, TimestampTicks, VescSeconds, Voltage,
+    AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
+    DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude, Longitude, Percent, Power,
+    PropulsionGain, PropulsionGainError, Ratio, Rpm, RpmPerSecond, SampleRate, SignedRatio, Speed,
+    SystemTicks, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -47,7 +49,9 @@ fn scalar_units_round_trip_through_named_accessors() {
     assert_f32_eq!(Frequency::from_hertz(1000.0).as_hertz(), 1000.0);
     assert_f32_eq!(SampleRate::from_hertz(200.0).as_hertz(), 200.0);
     assert_f32_eq!(VescSeconds::from_seconds(2.5).as_seconds(), 2.5);
-    assert_f32_eq!(AngleRadians::from_radians(1.5).as_radians(), 1.5);
+    assert!((Angle::from_radians(1.5).as_radians() - 1.5).abs() <= 2.0 * f32::EPSILON);
+    assert_f32_eq!(Angle::from_degrees(90.0).as_degrees(), 90.0);
+    assert_f32_eq!(Torque::from_newton_meters(4.5).as_newton_meters(), 4.5);
     assert_f32_eq!(AccelerationG::from_g(1.0).as_g(), 1.0);
     assert_f32_eq!(
         AngularVelocity::from_degrees_per_second(90.0).as_degrees_per_second(),
@@ -64,29 +68,6 @@ fn signed_deciamp_current_preserves_wire_value_and_converts_to_amps() {
 }
 
 #[test]
-fn battery_cell_count_rejects_zero_and_preserves_positive_counts() {
-    assert_eq!(
-        BatteryCellCount::try_new(0)
-            .expect_err("zero cells must be rejected")
-            .value(),
-        0,
-    );
-    assert_eq!(
-        BatteryCellCount::try_new(18).expect("18s battery").as_u16(),
-        18,
-    );
-}
-
-#[test]
-fn battery_cell_count_scales_per_cell_voltage_without_erasing_units() {
-    let cells = BatteryCellCount::try_new(18).expect("18s battery");
-    let per_cell = Voltage::from_volts(4.3);
-
-    assert_f32_eq!((per_cell * cells).as_volts(), 77.4);
-    assert_f32_eq!((cells * per_cell).as_volts(), 77.4);
-}
-
-#[test]
 fn local_unit_conversions_stay_in_the_embedded_units_layer() {
     assert_f32_eq!(Energy::from_watt_hours(2.0).as_joules(), 7200.0);
     assert_f32_eq!(Energy::from_joules(7200.0).as_watt_hours(), 2.0);
@@ -100,19 +81,11 @@ fn local_unit_conversions_stay_in_the_embedded_units_layer() {
 
 #[test]
 fn angle_units_convert_between_degrees_and_radians_once_at_boundaries() {
-    let right_angle_degrees = AngleDegrees::from_radians(core::f32::consts::FRAC_PI_2);
-    let right_angle_radians = AngleRadians::from_degrees(90.0);
+    let right_angle_degrees = Angle::from_radians(core::f32::consts::FRAC_PI_2);
+    let right_angle_radians = Angle::from_degrees(90.0);
 
     assert!((right_angle_degrees.as_degrees() - 90.0).abs() < f32::EPSILON);
     assert!((right_angle_radians.as_radians() - core::f32::consts::FRAC_PI_2).abs() < f32::EPSILON);
-    assert_f32_eq!(
-        AngleDegrees::from(right_angle_radians).as_degrees(),
-        right_angle_degrees.as_degrees()
-    );
-    assert_f32_eq!(
-        AngleRadians::from(right_angle_degrees).as_radians(),
-        right_angle_radians.as_radians()
-    );
 }
 
 #[test]
@@ -130,12 +103,16 @@ fn angular_velocity_units_convert_between_degrees_and_radians_once_at_boundaries
 }
 
 #[test]
-fn angular_velocity_over_time_is_an_angle_in_radians() {
-    let rate = AngularVelocity::from_radians_per_second(2.0);
+fn angular_velocity_over_time_is_an_angle_without_round_trips() {
+    let rate = AngularVelocity::from_degrees_per_second(120.0);
     let duration = VescSeconds::from_seconds(0.25);
 
-    assert!(((rate * duration).as_radians() - 0.5).abs() < f32::EPSILON);
-    assert!(((duration * rate).as_radians() - 0.5).abs() < f32::EPSILON);
+    assert_f32_eq!((rate * duration).as_degrees(), 30.0);
+    assert_f32_eq!((duration * rate).as_degrees(), 30.0);
+    assert_f32_eq!(
+        (Angle::from_degrees(30.0) / duration).as_degrees_per_second(),
+        120.0
+    );
 }
 
 #[test]
@@ -164,14 +141,35 @@ fn sample_rate_reports_one_sample_period() {
 
 #[test]
 fn scalar_units_support_same_unit_arithmetic_traits() {
-    let angle = AngleDegrees::from_degrees(8.0) - AngleDegrees::from_degrees(3.0);
+    let mut angle = Angle::from_degrees(8.0) - Angle::from_degrees(3.0);
+    angle += Angle::from_degrees(2.0);
+    angle -= Angle::from_degrees(2.0);
     let rate = -AngularVelocity::from_degrees_per_second(12.0);
-    let current = Current::from_amps(10.0) * 0.25 + Current::from_amps(1.0);
+    let mut current = Current::from_amps(10.0) * 0.25 + Current::from_amps(1.0);
 
     assert_f32_eq!(angle.as_degrees(), 5.0);
     assert_f32_eq!(rate.as_degrees_per_second(), -12.0);
     assert_f32_eq!(current.as_amps(), 3.5);
     assert_f32_eq!((current / 2.0).as_amps(), 1.75);
+    current *= 2.0;
+    assert_f32_eq!(current.as_amps(), 7.0);
+    current /= 2.0;
+    assert_f32_eq!(current.as_amps(), 3.5);
+    assert!(current.is_finite());
+    assert!(!Current::from_amps(f32::NAN).is_finite());
+    assert!(!Current::from_amps(f32::INFINITY).is_finite());
+    assert_f32_eq!(
+        Current::from_amps(10.0)
+            .clamp(Current::from_amps(0.0), Current::from_amps(5.0))
+            .as_amps(),
+        5.0
+    );
+    assert_f32_eq!(
+        Current::from_amps(-3.0)
+            .clamp(Current::from_amps(0.0), Current::from_amps(5.0))
+            .as_amps(),
+        0.0
+    );
     assert_f32_eq!((-angle).abs().as_degrees(), 5.0);
     assert_eq!(
         Current::from_amps(-0.0).abs().as_amps().to_bits(),
@@ -201,10 +199,7 @@ fn scalar_units_support_same_unit_arithmetic_traits() {
             .as_amps(),
         4.0
     );
-    assert_f32_eq!(
-        AngleDegrees::from_degrees(6.0) / AngleDegrees::from_degrees(3.0),
-        2.0
-    );
+    assert_f32_eq!(Angle::from_degrees(6.0) / Angle::from_degrees(3.0), 2.0);
 }
 
 #[test]
@@ -399,6 +394,16 @@ fn fugit_timer_aliases_model_vesc_system_ticks() {
 
     assert_eq!(ticks.as_ticks(), 10_000);
     assert_eq!(ticks.as_millis(), 1_000);
+    assert_f32_eq!(ticks.as_vesc_seconds().as_seconds(), 1.0);
+    assert_eq!(Duration::from(ticks), Duration::from_secs(1));
+    assert_eq!(
+        Duration::from(SystemTicks::from_ticks(12_345)),
+        Duration::from_micros(1_234_500)
+    );
+    assert_eq!(
+        Duration::from(SystemTicks::from_ticks(u32::MAX)),
+        Duration::new(429_496, 729_500_000)
+    );
 }
 
 #[test]
@@ -428,11 +433,46 @@ fn timestamp_delta_preserves_vesc_unsigned_wraparound() {
     let now = TimestampTicks::from_ticks(5);
 
     assert_eq!(now.wrapping_duration_since(then).as_ticks(), 10);
+    assert_eq!(then.wrapping_add(SystemTicks::from_ticks(10)), now);
+    assert_eq!(now.wrapping_sub(SystemTicks::from_ticks(10)), then);
     assert!(now.is_after(then));
+    assert!(then.is_before(now));
     assert!(!then.is_after(now));
     assert!(!now.is_after(now));
     assert!(TimestampTicks::from_ticks(0).is_after(TimestampTicks::from_ticks(u32::MAX)));
     assert!(!TimestampTicks::from_ticks(u32::MAX).is_after(TimestampTicks::from_ticks(0)));
+}
+
+#[test]
+fn bounded_ratio_conversions_and_abs_stay_within_bounds() {
+    assert_eq!(
+        SignedRatio::from_ratio_const(-0.75).abs(),
+        Ratio::from_ratio_const(0.75)
+    );
+    assert_eq!(
+        Ratio::try_from(SignedRatio::from_ratio_const(0.5)),
+        Ok(Ratio::from_ratio_const(0.5))
+    );
+    assert!(Ratio::try_from(SignedRatio::from_ratio_const(-0.1)).is_err());
+    assert_eq!(
+        SignedRatio::from(Ratio::from_ratio_const(0.5)),
+        SignedRatio::from_ratio_const(0.5)
+    );
+    assert_eq!(
+        Percent::from(Ratio::from_ratio_const(0.25)),
+        Percent::from_percent_const(25.0)
+    );
+    assert_eq!(
+        Ratio::from(Percent::from_percent_const(25.0)),
+        Ratio::from_ratio_const(0.25)
+    );
+    assert_eq!(Ratio::try_from(0.5), Ok(Ratio::from_ratio_const(0.5)));
+    assert!(Ratio::try_from(1.5).is_err());
+    assert_eq!(
+        Ratio::from_ratio_const(0.8)
+            .clamp(Ratio::from_ratio_const(0.1), Ratio::from_ratio_const(0.5)),
+        Ratio::from_ratio_const(0.5)
+    );
 }
 
 #[test]
@@ -469,11 +509,11 @@ fn system_tick_duration_arithmetic_stays_typed() {
     );
     assert_eq!(VescSeconds::ZERO.as_sample_rate(), None);
     assert_eq!(VescSeconds::from_seconds(-0.1).as_sample_rate(), None);
-    assert!(AngleDegrees::ZERO.has_same_sign(AngleDegrees::from_degrees(-0.0)));
-    assert!(!AngleDegrees::ZERO.has_same_sign(AngleDegrees::from_degrees(-1.0)));
+    assert!(Angle::ZERO.has_same_sign(Angle::from_degrees(-0.0)));
+    assert!(!Angle::ZERO.has_same_sign(Angle::from_degrees(-1.0)));
     assert_f32_eq!(
-        AngleDegrees::from_degrees(2.0)
-            .lerp(AngleDegrees::from_degrees(6.0), 0.25)
+        Angle::from_degrees(2.0)
+            .lerp(Angle::from_degrees(6.0), 0.25)
             .as_degrees(),
         3.0
     );

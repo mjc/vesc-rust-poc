@@ -8,10 +8,11 @@ use crate::types::{
     AdcVoltage, AmpHoursCharged, AmpHoursDischarged, BrakeCurrent, BrakeCurrentRelative,
     CanControllerId, CanExtendedId, CanPayloadLen, CanStandardId, CurrentOffDelay, CurrentRelative,
     DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent,
-    MotorTemperature, PidPosition, PpmInput, TachometerSteps, WattHoursCharged,
-    WattHoursDischarged,
+    MotorTemperature, PidPosition, PpmInput, WattHoursCharged, WattHoursDischarged,
 };
-use crate::units::{Charge, Current, Energy, Rpm, SignedRatio, SystemTicks, TimestampTicks};
+use crate::units::{
+    Angle, Charge, Current, Energy, Rpm, SignedRatio, SystemTicks, TachometerSteps, TimestampTicks,
+};
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
@@ -41,7 +42,10 @@ impl CanReceiverId {
     /// Return whether this callback received an extended (29-bit) frame.
     #[must_use]
     pub const fn is_extended(self) -> bool {
-        matches!(self, Self::Extended(_))
+        match self {
+            Self::Extended(_) => true,
+            Self::Standard(_) => false,
+        }
     }
 }
 
@@ -146,11 +150,57 @@ impl CanHardwareType {
 
 impl core::error::Error for CanError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CanStatusHeader {
+    controller: CanControllerId,
+    received_at: TimestampTicks,
+}
+
+impl CanStatusHeader {
+    const fn new(controller: CanControllerId, received_at: TimestampTicks) -> Self {
+        Self {
+            controller,
+            received_at,
+        }
+    }
+}
+
+macro_rules! impl_can_status_header {
+    ($($status:ty),+ $(,)?) => {
+        $(
+            impl $status {
+                /// Return the firmware timestamp associated with this record.
+                #[must_use]
+                pub const fn received_at(self) -> TimestampTicks {
+                    self.header.received_at
+                }
+
+                /// Return the wrapping age of this snapshot at a current firmware tick.
+                #[must_use]
+                pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
+                    now.wrapping_duration_since(self.header.received_at)
+                }
+
+                /// Return whether this snapshot is older than the supplied tick budget.
+                #[must_use]
+                pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
+                    self.age_at(now) > max_age
+                }
+
+                /// Return the controller whose status was queried.
+                #[must_use]
+                pub const fn controller(self) -> CanControllerId {
+                    self.header.controller
+                }
+            }
+        )+
+    };
+}
+
 /// A copied snapshot of the firmware's primary CAN status record.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     electrical_speed: ElectricalSpeed,
     motor_current: MotorCurrent,
     duty_cycle: DutyCycle,
@@ -159,8 +209,7 @@ pub struct CanStatus {
 /// A copied snapshot of CAN status message 2.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus2 {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     amp_hours_discharged: AmpHoursDischarged,
     amp_hours_charged: AmpHoursCharged,
 }
@@ -168,8 +217,7 @@ pub struct CanStatus2 {
 /// A copied snapshot of CAN status message 3.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus3 {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     watt_hours_discharged: WattHoursDischarged,
     watt_hours_charged: WattHoursCharged,
 }
@@ -177,8 +225,7 @@ pub struct CanStatus3 {
 /// A copied snapshot of CAN status message 4.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus4 {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     fet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     input_current: InputCurrent,
@@ -188,8 +235,7 @@ pub struct CanStatus4 {
 /// A copied snapshot of CAN status message 5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus5 {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     input_voltage: InputVoltage,
     tachometer: TachometerSteps,
 }
@@ -197,39 +243,18 @@ pub struct CanStatus5 {
 /// A copied snapshot of CAN status message 6.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanStatus6 {
-    controller: CanControllerId,
-    received_at: TimestampTicks,
+    header: CanStatusHeader,
     adc_1: AdcVoltage,
     adc_2: AdcVoltage,
     adc_3: AdcVoltage,
     ppm: PpmInput,
 }
 
+impl_can_status_header!(
+    CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5, CanStatus6,
+);
+
 impl CanStatus6 {
-    /// Return the firmware timestamp associated with this record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
-    }
-
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
     /// Return ADC channel 1.
     #[must_use]
     pub const fn adc1(self) -> AdcVoltage {
@@ -256,30 +281,6 @@ impl CanStatus6 {
 }
 
 impl CanStatus5 {
-    /// Return the firmware timestamp associated with this record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
-    }
-
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
     /// Return the remote controller input voltage.
     #[must_use]
     pub const fn input_voltage(self) -> InputVoltage {
@@ -294,30 +295,6 @@ impl CanStatus5 {
 }
 
 impl CanStatus4 {
-    /// Return the firmware timestamp associated with this record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
-    }
-
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
     /// Return the remote FET temperature.
     #[must_use]
     pub const fn fet_temperature(self) -> MosfetTemperature {
@@ -344,30 +321,6 @@ impl CanStatus4 {
 }
 
 impl CanStatus3 {
-    /// Return the firmware timestamp associated with this record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
-    }
-
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
     /// Return discharged watt-hours reported by the remote controller.
     #[must_use]
     pub const fn watt_hours_discharged(self) -> WattHoursDischarged {
@@ -382,30 +335,6 @@ impl CanStatus3 {
 }
 
 impl CanStatus2 {
-    /// Return the firmware timestamp associated with this record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
-    }
-
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
     /// Return discharged amp-hours reported by the remote controller.
     #[must_use]
     pub const fn amp_hours_discharged(self) -> AmpHoursDischarged {
@@ -420,18 +349,6 @@ impl CanStatus2 {
 }
 
 impl CanStatus {
-    /// Return the controller whose status was queried.
-    #[must_use]
-    pub const fn controller(self) -> CanControllerId {
-        self.controller
-    }
-
-    /// Return the firmware timestamp associated with the record.
-    #[must_use]
-    pub const fn received_at(self) -> TimestampTicks {
-        self.received_at
-    }
-
     /// Return the remote motor's electrical speed.
     #[must_use]
     pub const fn electrical_speed(self) -> ElectricalSpeed {
@@ -448,18 +365,6 @@ impl CanStatus {
     #[must_use]
     pub const fn duty_cycle(self) -> DutyCycle {
         self.duty_cycle
-    }
-
-    /// Return the wrapping age of this snapshot at a current firmware tick.
-    #[must_use]
-    pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
-        now.wrapping_duration_since(self.received_at)
-    }
-
-    /// Return whether this snapshot is older than the supplied tick budget.
-    #[must_use]
-    pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
-        self.age_at(now) > max_age
     }
 }
 
@@ -878,8 +783,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             electrical_speed: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(raw.rpm)),
             motor_current: MotorCurrent::new(Current::from_amps(raw.current)),
             duty_cycle: DutyCycle::new(SignedRatio::from_ratio(raw.duty).ok()?),
@@ -892,8 +796,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_2_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_2_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus2 {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             amp_hours_discharged: AmpHoursDischarged::new(Charge::from_amp_hours(raw.amp_hours)),
             amp_hours_charged: AmpHoursCharged::new(Charge::from_amp_hours(raw.amp_hours_charged)),
         })
@@ -905,8 +808,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_3_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_3_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus3 {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             watt_hours_discharged: WattHoursDischarged::new(Energy::from_watt_hours(
                 raw.watt_hours,
             )),
@@ -922,8 +824,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_4_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_4_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus4 {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             fet_temperature: MosfetTemperature::new(crate::Temperature::from_degrees_celsius(
                 raw.temp_fet,
             )),
@@ -931,7 +832,7 @@ impl CanBus {
                 raw.temp_motor,
             )),
             input_current: InputCurrent::new(Current::from_amps(raw.current_in)),
-            position: PidPosition::new(crate::AngleDegrees::from_degrees(raw.pid_pos_now)),
+            position: PidPosition::new(Angle::from_degrees(raw.pid_pos_now)),
         })
     }
 
@@ -941,12 +842,9 @@ impl CanBus {
         // SAFETY: `can_status_msg_5_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_5_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus5 {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             input_voltage: InputVoltage::new(crate::Voltage::from_volts(raw.v_in)),
-            tachometer: TachometerSteps::new(crate::units::TachometerSteps::from_steps(
-                raw.tacho_value,
-            )),
+            tachometer: TachometerSteps::from_steps(raw.tacho_value),
         })
     }
 
@@ -956,8 +854,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_6_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_6_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus6 {
-            controller,
-            received_at: TimestampTicks::from_ticks(raw.rx_time),
+            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
             adc_1: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_1)),
             adc_2: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_2)),
             adc_3: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_3)),

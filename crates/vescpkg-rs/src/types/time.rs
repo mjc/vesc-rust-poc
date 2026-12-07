@@ -1,40 +1,30 @@
 //! Time semantic wrappers.
 
-use crate::units::{SystemTicks, VescSeconds};
-
-macro_rules! duration_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        #[repr(transparent)]
-        pub struct $name(SystemTicks);
-
-        impl $name {
-            /// Wrap system ticks with semantic duration meaning.
-            #[must_use]
-            pub const fn new(duration: SystemTicks) -> Self {
-                Self(duration)
-            }
-
-            /// Return the typed duration without erasing it to a primitive.
-            #[must_use]
-            pub const fn duration(self) -> SystemTicks {
-                self.0
-            }
-        }
-    };
-}
-
-duration_type!(SystemDuration, "Elapsed system duration.");
+use crate::units::VescSeconds;
 
 macro_rules! seconds_type {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
         #[repr(transparent)]
         pub struct $name(VescSeconds);
 
         impl $name {
+            /// Zero seconds in this domain.
+            pub const ZERO: Self = Self(VescSeconds::ZERO);
+
+            /// Construct directly from VESC float seconds.
+            #[must_use]
+            pub const fn from_seconds(seconds: f32) -> Self {
+                Self(VescSeconds::from_seconds(seconds))
+            }
+
+            /// Return the duration in VESC float seconds.
+            #[must_use]
+            pub const fn as_seconds(self) -> f32 {
+                self.0.as_seconds()
+            }
+
             /// Wrap VESC float seconds with semantic duration meaning.
             #[must_use]
             pub const fn new(seconds: VescSeconds) -> Self {
@@ -50,7 +40,6 @@ macro_rules! seconds_type {
     };
 }
 
-seconds_type!(TimeoutDuration, "Timeout duration in VESC seconds.");
 seconds_type!(
     CurrentOffDelay,
     "Motor current off-delay duration in VESC seconds."
@@ -62,8 +51,4 @@ seconds_type!(
 seconds_type!(
     PpmAge,
     "Age of the latest PPM input sample in VESC seconds."
-);
-seconds_type!(
-    MotorStatisticDuration,
-    "Elapsed motor-statistics count time in VESC seconds."
 );

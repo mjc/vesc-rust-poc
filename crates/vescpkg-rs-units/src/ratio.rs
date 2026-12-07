@@ -92,6 +92,13 @@ impl core::ops::Mul for Ratio {
         Self(self.0 * rhs.0)
     }
 }
+
+impl core::ops::MulAssign for Ratio {
+    fn mul_assign(&mut self, rhs: Self) {
+        self.0 *= rhs.0;
+    }
+}
+
 bounded_unit!(
     SignedRatio,
     from_ratio,
@@ -101,6 +108,58 @@ bounded_unit!(
     1.0,
     "signed normalized ratio"
 );
+
+impl SignedRatio {
+    /// Zero signed ratio.
+    pub const ZERO: Self = Self(0.0);
+
+    /// Return the non-negative magnitude as an unsigned [`Ratio`].
+    #[must_use]
+    pub const fn abs(self) -> Ratio {
+        Ratio(self.0.abs())
+    }
+
+    /// Return whether this signed ratio is exactly zero.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0.0
+    }
+
+    /// Return whether this signed ratio is strictly negative.
+    #[must_use]
+    pub const fn is_negative(self) -> bool {
+        self.0 < 0.0
+    }
+
+    /// Return whether this signed ratio is strictly positive.
+    #[must_use]
+    pub const fn is_positive(self) -> bool {
+        self.0 > 0.0
+    }
+}
+
+impl core::ops::Neg for SignedRatio {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self(-self.0)
+    }
+}
+
+impl From<Ratio> for SignedRatio {
+    fn from(ratio: Ratio) -> Self {
+        Self(ratio.0)
+    }
+}
+
+impl TryFrom<SignedRatio> for Ratio {
+    type Error = crate::BoundedUnitError;
+
+    fn try_from(ratio: SignedRatio) -> Result<Self, Self::Error> {
+        Self::from_ratio(ratio.0)
+    }
+}
+
 bounded_unit!(
     Percent,
     from_percent,
@@ -110,3 +169,15 @@ bounded_unit!(
     100.0,
     "percent"
 );
+
+impl From<Ratio> for Percent {
+    fn from(ratio: Ratio) -> Self {
+        Self::clamped(ratio.0 * 100.0)
+    }
+}
+
+impl From<Percent> for Ratio {
+    fn from(percent: Percent) -> Self {
+        Self::clamped(percent.0 / 100.0)
+    }
+}

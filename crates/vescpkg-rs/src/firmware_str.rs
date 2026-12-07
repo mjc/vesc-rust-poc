@@ -54,7 +54,9 @@ macro_rules! firmware_str {
         const {
             const VALUE: Option<$crate::FirmwareStr<'static>> =
                 $crate::FirmwareStr::from_str_with_nul(concat!($value, "\0"));
-            const _: [(); 1] = [(); VALUE.is_some() as usize];
+            const {
+                assert!(VALUE.is_some());
+            }
             match VALUE {
                 Some(value) => value,
                 None => $crate::FirmwareStr::__invalid(),

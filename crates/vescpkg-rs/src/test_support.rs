@@ -810,14 +810,14 @@ impl FirmwareTest {
         crate::test_ffi::shutdown_disabled()
     }
 
-    /// Make writes to one custom-EEPROM address fail.
-    pub fn fail_eeprom_write(&self, address: crate::CustomEepromAddress) {
-        crate::test_ffi::fail_eeprom_write(address);
+    /// Make writes to one custom-EEPROM word offset fail.
+    pub fn fail_eeprom_write(&self, offset: crate::EepromWordOffset) {
+        crate::test_ffi::fail_eeprom_write(offset);
     }
 
-    /// Make reads from one custom-EEPROM address fail.
-    pub fn fail_eeprom_read(&self, address: crate::CustomEepromAddress) {
-        crate::test_ffi::fail_eeprom_read(address);
+    /// Make reads from one custom-EEPROM word offset fail.
+    pub fn fail_eeprom_read(&self, offset: crate::EepromWordOffset) {
+        crate::test_ffi::fail_eeprom_read(offset);
     }
 
     /// Make the next custom-EEPROM write fail after this many successful writes.
@@ -841,13 +841,8 @@ impl FirmwareTest {
         crate::test_ffi::set_imu_calibration_valid(valid);
     }
 
-    /// Configure the typed firmware IMU attitude in radians.
-    pub fn set_imu_attitude(
-        &self,
-        roll: crate::AngleRadians,
-        pitch: crate::AngleRadians,
-        yaw: crate::AngleRadians,
-    ) {
+    /// Configure the typed firmware IMU attitude.
+    pub fn set_imu_attitude(&self, roll: crate::Angle, pitch: crate::Angle, yaw: crate::Angle) {
         crate::test_ffi::set_imu_attitude(roll, pitch, yaw);
     }
 
@@ -1202,9 +1197,9 @@ impl FirmwareTest {
     }
 
     #[must_use]
-    /// Return the number of motor-watchdog resets.
-    pub fn keep_alive_count(&self) -> usize {
-        crate::test_ffi::motor_output().keep_alive_count
+    /// Return the number of motor-watchdog timeout resets.
+    pub fn reset_timeout_count(&self) -> usize {
+        crate::test_ffi::motor_output().reset_timeout_count
     }
 
     #[must_use]
@@ -1279,26 +1274,22 @@ impl FirmwareTest {
 
     #[must_use]
     /// Return the latest FOC tone frequency.
-    pub fn commanded_foc_tone_frequency(&self) -> crate::AudioFrequency {
-        crate::AudioFrequency::new(crate::Frequency::from_hertz(
-            crate::test_ffi::motor_output().foc_tone_frequency,
-        ))
+    pub fn commanded_foc_tone_frequency(&self) -> crate::Frequency {
+        crate::Frequency::from_hertz(crate::test_ffi::motor_output().foc_tone_frequency)
     }
 
     #[must_use]
     /// Return the latest firmware PID-position offset write.
     pub fn pid_position_offset(&self) -> crate::PidPosition {
-        crate::PidPosition::new(crate::AngleDegrees::from_degrees(
+        crate::PidPosition::new(crate::Angle::from_degrees(
             crate::test_ffi::pid_position_offset(),
         ))
     }
 
     #[must_use]
     /// Return the latest FOC tone voltage.
-    pub fn commanded_foc_tone_voltage(&self) -> crate::AudioVoltage {
-        crate::AudioVoltage::new(crate::Voltage::from_volts(
-            crate::test_ffi::motor_output().foc_tone_voltage,
-        ))
+    pub fn commanded_foc_tone_voltage(&self) -> crate::Voltage {
+        crate::Voltage::from_volts(crate::test_ffi::motor_output().foc_tone_voltage)
     }
 
     #[must_use]
@@ -1540,7 +1531,10 @@ impl FirmwareCallResult {
     }
 
     const fn accepted(self) -> bool {
-        matches!(self, Self::Accept)
+        match self {
+            Self::Accept => true,
+            Self::Reject => false,
+        }
     }
 }
 

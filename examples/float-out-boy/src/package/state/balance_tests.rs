@@ -31,23 +31,23 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let setpoint = AngleDegrees::from_degrees(0.0);
+    let setpoint = Angle::from_degrees(0.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_setpoints(setpoints)
             .with_booster_torque(MotorTorque::ZERO),
     );
@@ -70,14 +70,14 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
-            AngleDegrees::from_degrees(100.0)
+            Angle::from_degrees(100.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
             MotorCurrent::new(Current::ZERO)
         ));
     });
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -89,7 +89,7 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    run_stationary_imu_tick(&mut state, AngleRadians::from_degrees(5.0));
+    run_stationary_imu_tick(&mut state, Angle::from_degrees(5.0));
 
     // C refreshes `imu.balance_pitch` from `balance_filter_get_pitch` at
     // `third_party/float-out-boy/src/imu.c:35-41` before `pid_update` computes
@@ -109,22 +109,22 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let setpoint = AngleDegrees::from_degrees(1.0);
+    let setpoint = Angle::from_degrees(1.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_setpoints(setpoints)
             .with_booster_torque(MotorTorque::ZERO),
     );
@@ -143,7 +143,7 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
         ));
     });
     assert!(tick_realtime_data(&mut state, &telemetry, 0));
-    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+    run_stationary_imu_tick(&mut state, Angle::ZERO);
     let first_payloads = state.all_data_payloads();
     let first_error = first_payloads.setpoints().board().as_degrees()
         - first_payloads.balance_pitch().as_degrees();
@@ -162,7 +162,7 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
         first_integral * torque_output_scale(&state) * output_alpha
     );
     assert!(tick_realtime_data(&mut state, &telemetry, 0));
-    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+    run_stationary_imu_tick(&mut state, Angle::ZERO);
     // Upstream `pid_update` accumulates `pid->i += pid->p * config->ki`
     // and clamps it at `third_party/float-out-boy/src/pid.c:40-46`; RUNNING adds P + I before
     // smoothing balance current at `third_party/float-out-boy/src/main.c:932-954`.
@@ -186,23 +186,23 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     );
-    let setpoint = AngleDegrees::from_degrees(10_000.0);
+    let setpoint = Angle::from_degrees(10_000.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_setpoints(setpoints)
             .with_booster_torque(MotorTorque::ZERO),
     );
@@ -223,7 +223,7 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+    run_stationary_imu_tick(&mut state, Angle::ZERO);
 
     // Float Out Boy default `ki_limit` is 30A (`settings.xml:1679-1707`);
     // `pid_update` clamps the I term at `third_party/float-out-boy/src/pid.c:40-46` before RUNNING
@@ -245,9 +245,9 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let imu = telemetry.imu();
 
@@ -256,13 +256,13 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
         (FloatOutBoyMode::Flywheel, 40.0_f32),
     ] {
         let payloads = sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode);
-        let setpoint = AngleDegrees::from_degrees(10.0);
+        let setpoint = Angle::from_degrees(10.0);
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
         let payloads = payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_setpoints(setpoints)
             .with_booster_torque(MotorTorque::ZERO);
         let payloads = if matches!(mode, FloatOutBoyMode::Flywheel) {
@@ -286,7 +286,7 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
-        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+        run_stationary_imu_tick(&mut state, Angle::ZERO);
         let expected_current = current_limit * output_alpha();
 
         // Upstream RUNNING clamps `new_current` to 7A for HANDTEST and
@@ -306,9 +306,9 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let imu = telemetry.imu();
     let payloads = sample_all_data_payloads_with_ride_state(
@@ -318,14 +318,14 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
     let ride_state = payloads
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
-    let setpoint = AngleDegrees::from_degrees(1.0);
+    let setpoint = Angle::from_degrees(1.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_ride_state(ride_state)
             .with_setpoints(setpoints),
     );
@@ -340,7 +340,7 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+    run_stationary_imu_tick(&mut state, Angle::ZERO);
 
     // Upstream RUNNING only sets `balance_current = 0` when
     // `traction_control` is set at `third_party/float-out-boy/src/main.c:949-954`; wheelslip alone
@@ -360,9 +360,9 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
     let telemetry = FirmwareTest::new().with_zero_motor();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_degrees(1.5),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_degrees(1.5),
+        Angle::from_radians(0.0),
     );
     telemetry.set_imu_angular_rate(ImuAngularRate::from_axes(
         ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
@@ -390,7 +390,7 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
             .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.0)))
             .with_foc_id_current(Some(MotorCurrent::new(Current::from_amps(0.0)))),
     );
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(2.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(2.0)));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
@@ -463,7 +463,7 @@ fn app_data_normal_algorithm_trace_matches_float_out_boy_loop_order() {
 
     assert!(tick_realtime_data(&mut state, &telemetry, 1));
     telemetry.set_clock_ticks(1);
-    run_stationary_imu_tick(&mut state, AngleRadians::from_degrees(2.0));
+    run_stationary_imu_tick(&mut state, Angle::from_degrees(2.0));
     let running_payloads = state.all_data_payloads();
     let expected_board_setpoint = 1.9;
     let expected_smoothed_current = expected_smoothed_current(&state, 1.9 - 2.0);
@@ -487,7 +487,7 @@ fn app_data_normal_algorithm_trace_matches_float_out_boy_loop_order() {
     // Upstream main loop calls `motor_control_apply` from the IMU callback;
     // requested current takes the current-control branch at
     // `third_party/float-out-boy/src/motor_control.c:92-99`.
-    assert_eq!(telemetry.keep_alive_count(), 1);
+    assert_eq!(telemetry.reset_timeout_count(), 1);
     assert_eq!(telemetry.current_off_delay_count(), 1);
     assert_eq!(telemetry.current_command_count(), 1);
     assert!(
@@ -507,14 +507,14 @@ fn app_data_input_tilt_changes_final_motor_current_with_source_cadence() {
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyConfigImage::INPUT_TILT_ANGLE_LIMIT_FIELD,
-            AngleDegrees::from_degrees(10.0)
+            Angle::from_degrees(10.0)
         ));
     });
 
     assert!(tick_realtime_data(&mut state, &telemetry, 0));
     assert!(tick_realtime_data(&mut state, &telemetry, 1));
     telemetry.set_clock_ticks(1);
-    run_stationary_imu_tick(&mut state, AngleRadians::from_degrees(2.0));
+    run_stationary_imu_tick(&mut state, Angle::from_degrees(2.0));
     let payloads = state.all_data_payloads();
     // Pinned Refloat SmoothSetpoint first step at 500 Hz for a five-degree target.
     let expected_remote = 0.000_089_363_82;
@@ -552,7 +552,7 @@ fn imu_sample_with_rates(
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
         ),
-        ImuSamplePeriod::new(elapsed),
+        elapsed,
     )
 }
 
@@ -568,12 +568,12 @@ fn darkride_balance_fixture(
         FloatOutBoyMode::Normal,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        AngleDegrees::from_degrees(setpoint_degrees),
-        AngleDegrees::ZERO,
-        AngleDegrees::ZERO,
-        AngleDegrees::ZERO,
-        AngleDegrees::ZERO,
-        AngleDegrees::ZERO,
+        Angle::from_degrees(setpoint_degrees),
+        Angle::ZERO,
+        Angle::ZERO,
+        Angle::ZERO,
+        Angle::ZERO,
+        Angle::ZERO,
     );
     let mut state = FloatOutBoyPackageState::new(payloads.with_setpoints(setpoints));
     edit_config(&mut state, |config| {
@@ -594,7 +594,7 @@ fn darkride_balance_fixture(
             MotorCurrent::new(Current::ZERO)
         ));
     });
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
     state.motor_config.motor_current_limits = vescpkg_rs::DirectionalCurrentLimits::new(
         MotorCurrentLimit::new(Current::from_amps(limits.0)),
         MotorCurrentLimit::new(Current::from_amps(limits.1)),
@@ -682,9 +682,9 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
     for (tick, (darkride, roll_deg, setpoint_deg, measured_amps, expected_limit, expect_clamped)) in
         steps.into_iter().enumerate()
     {
-        let roll = AngleRadians::from_degrees(roll_deg);
-        telemetry.set_imu_attitude(roll, AngleRadians::ZERO, AngleRadians::ZERO);
-        state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::ZERO));
+        let roll = Angle::from_degrees(roll_deg);
+        telemetry.set_imu_attitude(roll, Angle::ZERO, Angle::ZERO);
+        state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
         state.all_data_payloads = state
             .all_data_payloads()
             .with_ride_state(
@@ -694,12 +694,12 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
                     .with_darkride(darkride),
             )
             .with_setpoints(FloatOutBoyRealtimeRuntimeSetpoints::new(
-                AngleDegrees::from_degrees(setpoint_deg),
-                AngleDegrees::ZERO,
-                AngleDegrees::ZERO,
-                AngleDegrees::ZERO,
-                AngleDegrees::ZERO,
-                AngleDegrees::ZERO,
+                Angle::from_degrees(setpoint_deg),
+                Angle::ZERO,
+                Angle::ZERO,
+                Angle::ZERO,
+                Angle::ZERO,
+                Angle::ZERO,
             ))
             .with_currents(FloatOutBoyRealtimeMotorCurrents::new(
                 MotorCurrent::new(Current::from_amps(measured_amps)),

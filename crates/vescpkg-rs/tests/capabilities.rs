@@ -85,7 +85,7 @@ fn package_motor_construction_reports_a_missing_required_slot() {
 #[test]
 fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
     use vescpkg_rs::{
-        AppDataHandler, AppDataPacket, AppDataReply, CustomEepromAddress, EepromWord,
+        AppDataHandler, AppDataPacket, AppDataReply, EepromWord, EepromWordOffset,
         PackageRuntimeState, PackageStateStore, StatefulCallbackContext,
     };
 
@@ -111,7 +111,7 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
         ) {
             let missing_nvm = context.firmware().capabilities().nvm().is_err();
             let eeprom_matches = context.with_effects(|effects| {
-                let address = CustomEepromAddress::from_index(0).expect("valid EEPROM index");
+                let address = EepromWordOffset::from_index(0);
                 effects.eeprom().read(address) == Some(EXPECTED)
             });
             context.with_state_mut(|state| {
@@ -148,7 +148,7 @@ fn firmware_and_contexts_expose_live_capabilities_and_effect_handles() {
         VescIfAbi::READ_NVM
     );
 
-    let address = CustomEepromAddress::from_index(0).expect("valid EEPROM index");
+    let address = EepromWordOffset::from_index(0);
     firmware.with_effects(|effects| {
         assert_eq!(
             effects.firmware().capabilities().nvm().unwrap_err().slot(),

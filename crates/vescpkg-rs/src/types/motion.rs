@@ -1,6 +1,25 @@
 //! Motion-domain semantic wrappers.
 
-use crate::units::{AngleDegrees, Distance, Rpm, Speed, TachometerSteps as UnitTachometerSteps};
+use crate::units::{Angle, Distance, Rpm, Speed, TachometerSteps};
+
+/// Cumulative vehicle odometer reading in meters.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct OdometerMeters(u64);
+
+impl OdometerMeters {
+    /// Create an odometer reading from meters.
+    #[must_use]
+    pub const fn from_meters(meters: u64) -> Self {
+        Self(meters)
+    }
+
+    /// Return this odometer reading in meters.
+    #[must_use]
+    pub const fn as_meters(self) -> u64 {
+        self.0
+    }
+}
 
 /// Select whether a tachometer read preserves or resets firmware state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +34,10 @@ impl TachometerReset {
     /// Return the ABI reset flag for this semantic choice.
     #[must_use]
     pub const fn resets(self) -> bool {
-        matches!(self, Self::Reset)
+        match self {
+            Self::Preserve => false,
+            Self::Reset => true,
+        }
     }
 }
 
@@ -32,7 +54,10 @@ impl EnergyCounterReset {
     /// Return the ABI reset flag for this semantic choice.
     #[must_use]
     pub const fn resets(self) -> bool {
-        matches!(self, Self::Reset)
+        match self {
+            Self::Preserve => false,
+            Self::Reset => true,
+        }
     }
 }
 
@@ -49,7 +74,10 @@ impl PidPositionOffsetPersistence {
     /// Return the ABI persistence flag for this semantic choice.
     #[must_use]
     pub const fn stores(self) -> bool {
-        matches!(self, Self::Persistent)
+        match self {
+            Self::Volatile => false,
+            Self::Persistent => true,
+        }
     }
 }
 
@@ -61,6 +89,45 @@ macro_rules! speed_type {
         pub struct $name(Speed);
 
         impl $name {
+            /// Zero speed in this domain.
+            pub const ZERO: Self = Self(Speed::ZERO);
+
+            /// Construct directly from meters per second.
+            #[must_use]
+            pub const fn from_meters_per_second(value: f32) -> Self {
+                Self(Speed::from_meters_per_second(value))
+            }
+
+            /// Return the speed in meters per second.
+            #[must_use]
+            pub const fn as_meters_per_second(self) -> f32 {
+                self.0.as_meters_per_second()
+            }
+
+            /// Construct directly from kilometers per hour.
+            #[must_use]
+            pub const fn from_kilometers_per_hour(value: f32) -> Self {
+                Self(Speed::from_kilometers_per_hour(value))
+            }
+
+            /// Return the speed in kilometers per hour.
+            #[must_use]
+            pub const fn as_kilometers_per_hour(self) -> f32 {
+                self.0.as_kilometers_per_hour()
+            }
+
+            /// Construct directly from miles per hour.
+            #[must_use]
+            pub const fn from_miles_per_hour(value: f32) -> Self {
+                Self(Speed::from_miles_per_hour(value))
+            }
+
+            /// Return the speed in miles per hour.
+            #[must_use]
+            pub const fn as_miles_per_hour(self) -> f32 {
+                self.0.as_miles_per_hour()
+            }
+
             /// Wrap a generic speed with VESC-domain meaning.
             #[must_use]
             pub const fn new(speed: Speed) -> Self {
@@ -84,6 +151,21 @@ macro_rules! distance_type {
         pub struct $name(Distance);
 
         impl $name {
+            /// Zero distance in this domain.
+            pub const ZERO: Self = Self(Distance::ZERO);
+
+            /// Construct directly from meters.
+            #[must_use]
+            pub const fn from_meters(meters: f32) -> Self {
+                Self(Distance::from_meters(meters))
+            }
+
+            /// Return the distance in meters.
+            #[must_use]
+            pub const fn as_meters(self) -> f32 {
+                self.0.as_meters()
+            }
+
             /// Wrap a generic distance with VESC-domain meaning.
             #[must_use]
             pub const fn new(distance: Distance) -> Self {
@@ -99,7 +181,7 @@ macro_rules! distance_type {
     };
 }
 
-macro_rules! mechanical_rpm_type {
+macro_rules! rpm_type {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
         #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
@@ -107,7 +189,22 @@ macro_rules! mechanical_rpm_type {
         pub struct $name(Rpm);
 
         impl $name {
-            /// Wrap generic RPM with VESC-domain mechanical-speed meaning.
+            /// Zero speed in revolutions per minute.
+            pub const ZERO: Self = Self(Rpm::ZERO);
+
+            /// Construct directly from revolutions per minute.
+            #[must_use]
+            pub const fn from_revolutions_per_minute(rpm: f32) -> Self {
+                Self(Rpm::from_revolutions_per_minute(rpm))
+            }
+
+            /// Return the speed in revolutions per minute.
+            #[must_use]
+            pub const fn as_revolutions_per_minute(self) -> f32 {
+                self.0.as_revolutions_per_minute()
+            }
+
+            /// Wrap generic RPM with VESC-domain meaning.
             #[must_use]
             pub const fn new(rpm: Rpm) -> Self {
                 Self(rpm)
@@ -122,75 +219,81 @@ macro_rules! mechanical_rpm_type {
     };
 }
 
-macro_rules! electrical_rpm_type {
+/// Absolute tachometer position.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct AbsoluteTachometerSteps(TachometerSteps);
+
+impl AbsoluteTachometerSteps {
+    /// Construct absolute tachometer steps from the firmware's signed step count.
+    #[must_use]
+    pub const fn from_steps(steps: i32) -> Self {
+        Self(TachometerSteps::from_steps(steps))
+    }
+
+    /// Return the signed step count.
+    #[must_use]
+    pub const fn as_steps(self) -> i32 {
+        self.0.as_steps()
+    }
+
+    /// Wrap generic tachometer steps with absolute-tachometer domain meaning.
+    #[must_use]
+    pub const fn new(steps: TachometerSteps) -> Self {
+        Self(steps)
+    }
+
+    /// Return the typed tachometer steps without erasing it to a primitive.
+    #[must_use]
+    pub const fn steps(self) -> TachometerSteps {
+        self.0
+    }
+}
+
+macro_rules! angle_type {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
         #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
         #[repr(transparent)]
-        pub struct $name(Rpm);
+        pub struct $name(Angle);
 
         impl $name {
-            /// Wrap generic RPM with VESC-domain electrical-speed meaning.
+            /// Zero angle in this domain.
+            pub const ZERO: Self = Self(Angle::ZERO);
+
+            /// Construct directly from degrees.
             #[must_use]
-            pub const fn new(rpm: Rpm) -> Self {
-                Self(rpm)
+            pub const fn from_degrees(degrees: f32) -> Self {
+                Self(Angle::from_degrees(degrees))
             }
 
-            /// Return the generic RPM without erasing it to a primitive.
+            /// Return the angle in degrees.
             #[must_use]
-            pub const fn rpm(self) -> Rpm {
-                self.0
-            }
-        }
-    };
-}
-
-macro_rules! tachometer_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        #[repr(transparent)]
-        pub struct $name(UnitTachometerSteps);
-
-        impl $name {
-            /// Construct tachometer steps from the firmware's signed step count.
-            #[must_use]
-            pub const fn from_steps(steps: i32) -> Self {
-                Self(UnitTachometerSteps::from_steps(steps))
+            pub const fn as_degrees(self) -> f32 {
+                self.0.as_degrees()
             }
 
-            /// Wrap generic tachometer steps with VESC-domain meaning.
+            /// Construct directly from radians.
             #[must_use]
-            pub const fn new(steps: UnitTachometerSteps) -> Self {
-                Self(steps)
+            pub fn from_radians(radians: f32) -> Self {
+                Self(Angle::from_radians(radians))
             }
 
-            /// Return the typed tachometer steps without erasing it to a primitive.
+            /// Return the angle in radians.
             #[must_use]
-            pub const fn steps(self) -> UnitTachometerSteps {
-                self.0
+            pub fn as_radians(self) -> f32 {
+                self.0.as_radians()
             }
-        }
-    };
-}
 
-macro_rules! angle_degrees_type {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(AngleDegrees);
-
-        impl $name {
-            /// Wrap generic degrees with VESC-domain meaning.
+            /// Wrap a generic angle with VESC-domain meaning.
             #[must_use]
-            pub const fn new(angle: AngleDegrees) -> Self {
+            pub const fn new(angle: Angle) -> Self {
                 Self(angle)
             }
 
             /// Return the typed angle without erasing it to a primitive.
             #[must_use]
-            pub const fn angle(self) -> AngleDegrees {
+            pub const fn angle(self) -> Angle {
                 self.0
             }
         }
@@ -205,9 +308,7 @@ distance_type!(
     SignedTripDistance,
     "Signed trip distance travelled by the vehicle."
 );
-mechanical_rpm_type!(MechanicalSpeed, "Mechanical motor speed.");
-electrical_rpm_type!(ElectricalSpeed, "Electrical motor speed.");
-tachometer_type!(TachometerSteps, "Relative tachometer position.");
-tachometer_type!(AbsoluteTachometerSteps, "Absolute tachometer position.");
-angle_degrees_type!(PidPosition, "PID motor position command in degrees.");
-angle_degrees_type!(OpenLoopPhase, "FOC open-loop phase command in degrees.");
+rpm_type!(MechanicalSpeed, "Mechanical motor speed.");
+rpm_type!(ElectricalSpeed, "Electrical motor speed.");
+angle_type!(PidPosition, "PID motor position command in degrees.");
+angle_type!(OpenLoopPhase, "FOC open-loop phase command in degrees.");

@@ -419,12 +419,12 @@ mod tests {
             firmware.set_imu_ready(true);
             firmware.set_imu_attitude(
                 if inverted {
-                    AngleRadians::from_degrees(170.0)
+                    Angle::from_degrees(170.0)
                 } else {
-                    AngleRadians::ZERO
+                    Angle::ZERO
                 },
-                AngleRadians::ZERO,
-                AngleRadians::ZERO,
+                Angle::ZERO,
+                Angle::ZERO,
             );
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
             let mut state = FloatOutBoyPackageState::new(base_payloads);
@@ -672,13 +672,13 @@ mod tests {
         // wind down cleanly instead of stacking, and shadow tracks the legacy-free stock baseline.
         let (active_tel, active_sp, _, _, _) = run_scenario(TrailMode::TrailFeel, true);
         assert!(active_tel.theta_load_active_deg > 0.5);
-        assert!(active_sp.board() > disabled_sp.board() + AngleDegrees::from_degrees(0.5));
+        assert!(active_sp.board() > disabled_sp.board() + Angle::from_degrees(0.5));
         assert!(disabled_sp.atr().as_degrees().abs() > 0.04);
         assert!(active_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
         assert!(active_sp.atr().as_degrees().abs() < 1.0e-5);
         assert_f32_eq!(active_tel.theta_load_shadow_deg, 0.0);
         let active_baseline_deg = (active_sp.board()
-            - AngleDegrees::from_degrees(active_tel.theta_load_active_deg)
+            - Angle::from_degrees(active_tel.theta_load_active_deg)
             - active_sp.brake_tilt()
             - active_sp.turn_tilt())
         .as_degrees();

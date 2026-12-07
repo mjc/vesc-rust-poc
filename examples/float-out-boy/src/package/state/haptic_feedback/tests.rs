@@ -34,17 +34,8 @@ fn duty_pushback_starts_the_scaled_warning_tone_like_float_out_boy() {
     }
 
     assert_eq!(firmware.foc_tone_command_count(), 1);
-    assert_f32_eq!(
-        firmware
-            .commanded_foc_tone_frequency()
-            .frequency()
-            .as_hertz(),
-        495.0
-    );
-    assert_f32_eq!(
-        firmware.commanded_foc_tone_voltage().voltage().as_volts(),
-        0.6
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_frequency().as_hertz(), 495.0);
+    assert_f32_eq!(firmware.commanded_foc_tone_voltage().as_volts(), 0.6);
 }
 
 #[test]
@@ -52,11 +43,11 @@ fn generated_haptic_defaults_decode_at_the_float_out_boy_offsets() {
     let defaults = FloatOutBoyConfigImage::defaults();
     let config = defaults.haptic();
 
-    assert_f32_eq!(config.duty_frequency().frequency().as_hertz(), 495.0);
-    assert_f32_eq!(config.duty_strength().voltage().as_volts(), 3.0);
-    assert_f32_eq!(config.error_frequency().frequency().as_hertz(), 550.0);
-    assert_f32_eq!(config.error_strength().voltage().as_volts(), 3.0);
-    assert_f32_eq!(config.vibrate_frequency().frequency().as_hertz(), 70.0);
+    assert_f32_eq!(config.duty_frequency().as_hertz(), 495.0);
+    assert_f32_eq!(config.duty_strength().as_volts(), 3.0);
+    assert_f32_eq!(config.error_frequency().as_hertz(), 550.0);
+    assert_f32_eq!(config.error_strength().as_volts(), 3.0);
+    assert_f32_eq!(config.vibrate_frequency().as_hertz(), 70.0);
     assert_f32_eq!(config.vibrate_strength().current().as_amps(), 0.0);
     assert_f32_eq!(config.duty_solid_offset().as_ratio(), 0.05);
     assert_f32_eq!(config.current_threshold().as_ratio(), 0.0);
@@ -105,10 +96,7 @@ fn warning_pattern_stops_on_the_odd_beat_and_restarts_on_the_next_even_beat() {
     }
 
     assert_eq!(firmware.foc_tone_command_count(), 3);
-    assert_f32_eq!(
-        firmware.commanded_foc_tone_voltage().voltage().as_volts(),
-        0.6
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_voltage().as_volts(), 0.6);
 }
 
 #[test]
@@ -149,13 +137,7 @@ fn fatal_alert_uses_the_error_tone_before_pushback_selection() {
         command.apply(firmware.audio());
     }
 
-    assert_f32_eq!(
-        firmware
-            .commanded_foc_tone_frequency()
-            .frequency()
-            .as_hertz(),
-        550.0
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_frequency().as_hertz(), 550.0);
 }
 
 #[test]
@@ -188,10 +170,7 @@ fn handtest_stops_an_active_haptic_tone() {
     }
 
     assert_eq!(firmware.foc_tone_command_count(), 2);
-    assert_f32_eq!(
-        firmware.commanded_foc_tone_voltage().voltage().as_volts(),
-        0.0
-    );
+    assert_f32_eq!(firmware.commanded_foc_tone_voltage().as_volts(), 0.0);
 }
 
 #[test]

@@ -185,18 +185,18 @@ fn append_mask2(
     );
     let Some(gnss) = gnss else { return };
     if has_bit(mask, MASK2_GNSS_LAT) {
-        packet.extend(&gnss.latitude().latitude().as_degrees().to_be_bytes());
+        packet.extend(&gnss.latitude().as_degrees().to_be_bytes());
     }
     if has_bit(mask, MASK2_GNSS_LON) {
-        packet.extend(&gnss.longitude().longitude().as_degrees().to_be_bytes());
+        packet.extend(&gnss.longitude().as_degrees().to_be_bytes());
     }
     append_masked_values(
         packet,
         mask,
         11,
         &[
-            gnss.altitude().altitude().as_meters(),
-            gnss.speed().speed().as_kilometers_per_hour(),
+            gnss.altitude().as_meters(),
+            gnss.speed().as_kilometers_per_hour(),
             gnss.hdop().as_unitless(),
         ],
         precision,

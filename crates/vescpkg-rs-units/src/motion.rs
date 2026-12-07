@@ -1,8 +1,8 @@
-//! Motion, distance, angle, and count unit newtypes.
+//! Motion, distance, angle, torque, and count unit newtypes.
 
 use core::ops::{Div, Mul};
 
-use crate::time::{SampleRate, SystemTicks, VescSeconds, system_ticks_as_secs_f32};
+use crate::time::{SampleRate, SystemTicks, VescSeconds};
 use crate::{scalar_int_unit, scalar_unit};
 
 scalar_unit!(
@@ -24,8 +24,13 @@ scalar_unit!(
     as_meters_per_second,
     "meters per second"
 );
-scalar_unit!(AngleDegrees, from_degrees, as_degrees, "degrees");
-scalar_unit!(AngleRadians, from_radians, as_radians, "radians");
+scalar_unit!(Angle, from_degrees, as_degrees, "degrees");
+scalar_unit!(
+    Torque,
+    from_newton_meters,
+    as_newton_meters,
+    "newton-meters"
+);
 scalar_unit!(AccelerationG, from_g, as_g, "g");
 scalar_unit!(
     AngularVelocity,
@@ -40,18 +45,11 @@ scalar_int_unit!(
     i32,
     "tachometer steps"
 );
-scalar_int_unit!(
-    OdometerMeters,
-    from_meters,
-    as_meters,
-    u64,
-    "odometer meters"
-);
 
 const RADIANS_PER_DEGREE: f32 = core::f32::consts::PI / 180.0;
 const DEGREES_PER_RADIAN: f32 = 180.0 / core::f32::consts::PI;
 
-impl AngleDegrees {
+impl Angle {
     /// Create an angle value from radians.
     #[must_use]
     pub fn from_radians(value: f32) -> Self {
@@ -62,20 +60,6 @@ impl AngleDegrees {
     #[must_use]
     pub fn as_radians(self) -> f32 {
         self.as_degrees() * RADIANS_PER_DEGREE
-    }
-}
-
-impl AngleRadians {
-    /// Create an angle value from degrees.
-    #[must_use]
-    pub fn from_degrees(value: f32) -> Self {
-        Self::from_radians(value * RADIANS_PER_DEGREE)
-    }
-
-    /// Return this angle value in degrees.
-    #[must_use]
-    pub fn as_degrees(self) -> f32 {
-        self.as_radians() * DEGREES_PER_RADIAN
     }
 }
 
@@ -94,30 +78,26 @@ impl AngularVelocity {
 }
 
 impl Mul<VescSeconds> for AngularVelocity {
-    type Output = AngleRadians;
+    type Output = Angle;
 
     fn mul(self, rhs: VescSeconds) -> Self::Output {
-        AngleRadians::from_radians(self.as_radians_per_second() * rhs.as_seconds())
+        Angle::from_degrees(self.as_degrees_per_second() * rhs.as_seconds())
     }
 }
 
 impl Mul<AngularVelocity> for VescSeconds {
-    type Output = AngleRadians;
+    type Output = Angle;
 
     fn mul(self, rhs: AngularVelocity) -> Self::Output {
-        AngleRadians::from_radians(self.as_seconds() * rhs.as_radians_per_second())
+        Angle::from_degrees(self.as_seconds() * rhs.as_degrees_per_second())
     }
 }
 
-impl From<AngleDegrees> for AngleRadians {
-    fn from(angle: AngleDegrees) -> Self {
-        Self::from_degrees(angle.as_degrees())
-    }
-}
+impl Div<VescSeconds> for Angle {
+    type Output = AngularVelocity;
 
-impl From<AngleRadians> for AngleDegrees {
-    fn from(angle: AngleRadians) -> Self {
-        Self::from_radians(angle.as_radians())
+    fn div(self, rhs: VescSeconds) -> Self::Output {
+        AngularVelocity::from_degrees_per_second(self.as_degrees() / rhs.as_seconds())
     }
 }
 
@@ -151,7 +131,7 @@ impl Mul<SystemTicks> for Speed {
     type Output = Distance;
 
     fn mul(self, rhs: SystemTicks) -> Self::Output {
-        Distance::from_meters(self.as_meters_per_second() * system_ticks_as_secs_f32(rhs))
+        Distance::from_meters(self.as_meters_per_second() * rhs.as_vesc_seconds().as_seconds())
     }
 }
 
@@ -159,7 +139,7 @@ impl Div<SystemTicks> for Distance {
     type Output = Speed;
 
     fn div(self, rhs: SystemTicks) -> Self::Output {
-        Speed::from_meters_per_second(self.as_meters() / system_ticks_as_secs_f32(rhs))
+        Speed::from_meters_per_second(self.as_meters() / rhs.as_vesc_seconds().as_seconds())
     }
 }
 

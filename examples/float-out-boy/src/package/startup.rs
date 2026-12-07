@@ -27,12 +27,12 @@ pub(super) fn seed_startup_config_from_eeprom(
     let sig_word = start.with_effects(|effects| {
         effects
             .eeprom()
-            .read_at(vescpkg_rs::EepromWordOffset::from_index(0))
+            .read(vescpkg_rs::EepromWordOffset::from_index(0))
     });
     let Some(sig_word) = sig_word else {
         return;
     };
-    if sig_word.to_ne_bytes() != crate::config::FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES {
+    if sig_word.to_le_bytes() != crate::config::FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES {
         return;
     }
 
@@ -43,14 +43,14 @@ pub(super) fn seed_startup_config_from_eeprom(
         let Some(word) = start.with_effects(|effects| {
             effects
                 .eeprom()
-                .read_at(vescpkg_rs::EepromWordOffset::from_index(word_idx))
+                .read(vescpkg_rs::EepromWordOffset::from_index(word_idx))
         }) else {
             read_ok = false;
             break;
         };
         start.with_runtime_state_mut(|state| {
             let offset = word_idx.saturating_mul(vescpkg_rs::EepromWord::BYTE_LEN);
-            let word_bytes = word.to_ne_bytes();
+            let word_bytes = word.to_le_bytes();
             let remaining = crate::config::FLOAT_OUT_BOY_CONFIG_LEN.saturating_sub(offset);
             let len = vescpkg_rs::EepromWord::BYTE_LEN.min(remaining);
             if let Some(src) = word_bytes.get(..len) {

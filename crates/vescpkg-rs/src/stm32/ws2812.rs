@@ -549,13 +549,19 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
     /// Return whether circular DMA is currently running and ready for updates.
     #[must_use]
     pub const fn is_operational(&self) -> bool {
-        matches!(self.state, StripState::Running)
+        match self.state {
+            StripState::Running => true,
+            StripState::Quiesced | StripState::Faulted | StripState::Closed => false,
+        }
     }
 
     /// Return whether DMA is currently stopped in a clean quiesced state.
     #[must_use]
     pub const fn is_quiesced(&self) -> bool {
-        matches!(self.state, StripState::Quiesced)
+        match self.state {
+            StripState::Quiesced => true,
+            StripState::Running | StripState::Faulted | StripState::Closed => false,
+        }
     }
 
     /// Stop DMA cleanly without tearing down the peripheral or releasing storage.
@@ -588,8 +594,11 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
     /// Returns [`Ws2812Error::NotOperational`] if the strip is not quiesced, or
     /// [`Ws2812Error::RestartFailed`] if hardware restart fails.
     pub fn restart(&mut self) -> Result<(), Ws2812Error> {
-        if !matches!(self.state, StripState::Quiesced) {
-            return Err(Ws2812Error::NotOperational);
+        match self.state {
+            StripState::Quiesced => {}
+            StripState::Running | StripState::Faulted | StripState::Closed => {
+                return Err(Ws2812Error::NotOperational);
+            }
         }
         let Some(pulses) = self.storage.as_slice() else {
             self.state = StripState::Faulted;
@@ -652,8 +661,9 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
     }
 
     fn try_teardown_inner(&mut self) -> bool {
-        if matches!(self.state, StripState::Closed) {
-            return true;
+        match self.state {
+            StripState::Closed => return true,
+            StripState::Running | StripState::Quiesced | StripState::Faulted => {}
         }
         self.state = StripState::Faulted;
         // SAFETY: `self` exclusively owns the leased stream; storage and lease are
@@ -678,7 +688,11 @@ impl<const MAX_PULSES: usize> Ws2812Strip<MAX_PULSES> {
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
 impl<const MAX_PULSES: usize> Drop for Ws2812Strip<MAX_PULSES> {
     fn drop(&mut self) {
-        if !matches!(self.state, StripState::Closed) && !self.try_teardown_inner() {
+        let needs_teardown = match self.state {
+            StripState::Closed => false,
+            StripState::Running | StripState::Quiesced | StripState::Faulted => true,
+        };
+        if needs_teardown && !self.try_teardown_inner() {
             // Hardware did not confirm DMA shutdown: retain `self.storage`
             // permanently (suppressing `DmaHalfWordBuffer::drop` on ARM) and keep
             // `self.lease_mask` claimed so no subsequent strip can alias the
@@ -824,10 +838,9 @@ const PAL_OPEN_DRAIN: u32 = 1 << 2;
 #[cfg(any(test, target_arch = "arm"))]
 const fn output_mode(drive: OutputDrive) -> u32 {
     PAL_MODE_ALTERNATE_2_MID_SPEED
-        | if matches!(drive, OutputDrive::OpenDrain) {
-            PAL_OPEN_DRAIN
-        } else {
-            0
+        | match drive {
+            OutputDrive::OpenDrain => PAL_OPEN_DRAIN,
+            OutputDrive::PushPull => 0,
         }
 }
 

@@ -3,8 +3,7 @@
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    CustomEepromAddress, DeferredPersistence, EepromError, EepromWord, EepromWordOffset,
-    PersistedLoadOutcome,
+    DeferredPersistence, EepromError, EepromWord, EepromWordOffset, PersistedLoadOutcome,
 };
 
 #[test]
@@ -102,11 +101,8 @@ fn byte_image_round_trips_complete_and_partial_words() {
     let effects = firmware.effects();
     assert!(eeprom.write_bytes(effects, &expected).is_ok());
     assert_eq!(
-        eeprom.read(
-            effects,
-            CustomEepromAddress::from_index(1).expect("one fits"),
-        ),
-        Some(EepromWord::from_ne_bytes([5, 6, 0, 0]))
+        eeprom.read(effects, EepromWordOffset::from_index(1)),
+        Some(EepromWord::from_le_bytes([5, 6, 0, 0]))
     );
 
     let mut actual = [0; 6];
@@ -125,7 +121,7 @@ fn byte_image_operations_report_missing_reads_and_failed_writes() {
         Err(EepromError::Missing)
     );
 
-    let failed = CustomEepromAddress::from_index(1).expect("one fits");
+    let failed = EepromWordOffset::from_index(1);
     firmware.fail_eeprom_write(failed);
     assert_eq!(
         eeprom.write_bytes(effects, &[1, 2, 3, 4, 5]),
@@ -138,11 +134,11 @@ fn byte_image_operations_report_missing_reads_and_failed_writes() {
 fn byte_image_read_reports_interrupted_image_without_erasing_prefix() {
     let firmware = FirmwareTest::new();
     let eeprom = firmware.eeprom();
-    let first = CustomEepromAddress::from_index(100).expect("address fits");
+    let first = EepromWordOffset::from_index(100);
     let effects = firmware.effects();
     assert!(
         eeprom
-            .write(effects, first, EepromWord::from_ne_bytes([1, 2, 3, 4]))
+            .write(effects, first, EepromWord::from_le_bytes([1, 2, 3, 4]))
             .is_ok()
     );
 
@@ -169,7 +165,7 @@ fn eeprom_words_round_trip_supported_scalar_codecs() {
 fn byte_images_can_start_at_an_explicit_word_address() {
     let firmware = FirmwareTest::new();
     let eeprom = firmware.eeprom();
-    let start = CustomEepromAddress::from_index(3).expect("address fits");
+    let start = EepromWordOffset::from_index(3);
 
     let effects = firmware.effects();
     assert!(
@@ -208,16 +204,13 @@ fn signature_committed_image_invalidates_before_payload_and_commits_last() {
     );
     assert_eq!(eeprom.read_image::<9>(effects), Ok(image));
 
-    firmware.fail_eeprom_write(CustomEepromAddress::from_index(2).expect("two fits"));
+    firmware.fail_eeprom_write(EepromWordOffset::from_index(2));
     assert_eq!(
         eeprom.write_signature_committed_image(effects, &[1, 2, 3, 4, 5, 6, 7, 8, 9]),
         Err(EepromError::FirmwareRejected)
     );
     assert_eq!(
-        eeprom.read(
-            effects,
-            CustomEepromAddress::from_index(0).expect("zero fits")
-        ),
+        eeprom.read(effects, EepromWordOffset::from_index(0)),
         Some(EepromWord::from_u32(0))
     );
     assert_eq!(
@@ -252,12 +245,17 @@ fn typed_offset_conversion_rejects_an_abi_overflow() {
         Err(EepromError::AddressOverflow)
     );
     assert_eq!(
-        eeprom.read_bytes_at_offset(effects, offset, &mut image),
+        eeprom.read_bytes_at(effects, offset, &mut image),
         Err(EepromError::AddressOverflow)
     );
 }
 
 #[test]
-fn eeprom_address_rejects_indices_outside_the_signed_abi_range() {
-    assert!(CustomEepromAddress::from_index(usize::MAX).is_none());
+fn eeprom_offset_rejects_indices_outside_the_signed_abi_range() {
+    let firmware = FirmwareTest::new();
+    let eeprom = firmware.eeprom();
+    assert_eq!(
+        eeprom.read(firmware.effects(), EepromWordOffset::from_index(usize::MAX)),
+        None
+    );
 }

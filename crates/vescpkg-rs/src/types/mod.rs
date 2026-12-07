@@ -55,22 +55,21 @@ pub use config::{
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
     CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
     CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
-    CustomConfigWireByteField, CustomConfigWritableField, FocMotorFluxLinkage, FocMotorInductance,
-    FocMotorResistance, GearRatio, GearRatioError, ImuAhrsMode, MotorPoleCount,
-    MotorPoleCountError, ShutdownMode, WheelDiameter, WireByte,
+    CustomConfigWireByteField, CustomConfigWritableField, GearRatio, GearRatioError, ImuAhrsMode,
+    MotorPoleCount, MotorPoleCountError, ShutdownMode, WireByte,
 };
 pub use control::{
     AngleCurrentGain, IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, PidScale,
     RateCurrentGain,
 };
-pub use gnss::{GnssAccuracy, GnssAltitude, GnssHdop, GnssLatitude, GnssLongitude, GnssSpeed};
+pub use gnss::GnssHdop;
 pub use imu::{
     ImuAcceleration, ImuAccelerationOffset, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
     ImuAngularRate, ImuAngularRateOffset, ImuAngularRatePitch, ImuAngularRateRoll,
     ImuAngularRateYaw, ImuAttitude, ImuMadgwickBeta, ImuMagneticField, ImuMagneticFieldX,
     ImuMagneticFieldY, ImuMagneticFieldZ, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
     ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
-    ImuReadSample, ImuSamplePeriod, ImuSampleRate,
+    ImuReadSample,
 };
 pub use io::{
     BaudRate, BaudRateError, PacketLength, PacketLengthError, ThreadPriority, ThreadPriorityError,
@@ -81,16 +80,15 @@ pub use loader::PackageArgument;
 pub(crate) use loader::PackageArgument;
 pub use motion::{
     AbsoluteTachometerSteps, AverageVehicleSpeed, ElectricalSpeed, EnergyCounterReset,
-    MechanicalSpeed, OpenLoopPhase, PeakVehicleSpeed, PidPosition, PidPositionOffsetPersistence,
-    SignedTripDistance, TachometerReset, TachometerSteps, TripDistance, VehicleSpeed,
+    MechanicalSpeed, OdometerMeters, OpenLoopPhase, PeakVehicleSpeed, PidPosition,
+    PidPositionOffsetPersistence, SignedTripDistance, TachometerReset, TripDistance, VehicleSpeed,
 };
 pub use motor::{
-    AudioChannel, AudioChannelError, AudioDuration, AudioFrequency, AudioSampleRate, AudioVoltage,
-    AverageMotorCurrent, BrakeCurrent, DCurrent, DVoltage, DirectionalMotorCurrent, FirmwareFault,
-    FirmwareFaultId, FirmwareFaultWireCode, HandbrakeCurrent, InputCurrentLimit, MotorCurrent,
-    MotorCurrentLimit, MotorSelection, MotorSelectionError, MotorTorque, MotorTorqueConstant,
-    MotorTorqueLimit, OpenLoopCurrent, PeakMotorCurrent, PhaseCurrent, QCurrent, QVoltage,
-    TotalMotorCurrent,
+    AudioChannel, AudioChannelError, AverageMotorCurrent, BrakeCurrent, DCurrent, DVoltage,
+    DirectionalMotorCurrent, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode,
+    HandbrakeCurrent, InputCurrentLimit, MotorCurrent, MotorCurrentLimit, MotorSelection,
+    MotorSelectionError, MotorTorque, MotorTorqueConstant, MotorTorqueLimit, OpenLoopCurrent,
+    PeakMotorCurrent, PhaseCurrent, QCurrent, QVoltage, TotalMotorCurrent,
 };
 pub use power::{AveragePower, PeakPower};
 pub use ratio::{
@@ -98,11 +96,8 @@ pub use ratio::{
     HandbrakeRelative, JoystickX, JoystickY, PpmInput, Pwm,
 };
 pub use temperature::{
-    AverageMosfetTemperature, AverageMotorTemperature, FetTemperature, MosfetTemperature,
-    MotorTemperature, PeakMosfetTemperature, PeakMotorTemperature, TemperatureLimitEnd,
-    TemperatureLimitStart,
+    AverageMosfetTemperature, AverageMotorTemperature, MosfetTemperature, MotorTemperature,
+    PeakMosfetTemperature, PeakMotorTemperature, TemperatureLimitEnd, TemperatureLimitStart,
 };
-pub use time::{
-    CurrentOffDelay, MotorStatisticDuration, PpmAge, RemoteAge, SystemDuration, TimeoutDuration,
-};
+pub use time::{CurrentOffDelay, PpmAge, RemoteAge};
 pub use version::FirmwareVersion;

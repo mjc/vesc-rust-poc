@@ -13,11 +13,11 @@ use core::sync::atomic::{
 };
 
 use crate::{
-    AmpHoursCharged, AmpHoursDischarged, AngleRadians, BatteryLevel, DCurrent,
-    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate,
-    ImuOrientation, InputCurrent, InputCurrentLimit, InputVoltage, MosfetTemperature,
-    MotorCurrentLimit, MotorTemperature, OdometerMeters, TotalMotorCurrent, TripDistance,
-    VehicleSpeed, WattHoursCharged, WattHoursDischarged, WattHoursRemaining,
+    AmpHoursCharged, AmpHoursDischarged, Angle, BatteryLevel, DCurrent, DirectionalMotorCurrent,
+    DutyCycle, ElectricalSpeed, FirmwareFault, ImuAngularRate, ImuOrientation, InputCurrent,
+    InputCurrentLimit, InputVoltage, MosfetTemperature, MotorCurrentLimit, MotorTemperature,
+    OdometerMeters, TotalMotorCurrent, TripDistance, VehicleSpeed, WattHoursCharged,
+    WattHoursDischarged, WattHoursRemaining,
 };
 use vescpkg_rs_sys::raw::{
     AttitudeInfo, CanStatusMsg, CanStatusMsg2, CanStatusMsg3, CanStatusMsg4, CanStatusMsg5,
@@ -112,7 +112,7 @@ pub unsafe fn store_backup_data() -> Option<bool> {
 // as used by `third_party/float-out-boy/src/main.c:1075-1080,2439-2445`.
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
-static KEEP_ALIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RESET_TIMEOUT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_OFF_DELAY_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static DUTY_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -316,7 +316,7 @@ static LBM_CONS_CDR: AtomicU32 = AtomicU32::new(0);
 static LBM_SYMBOL_ID: AtomicU32 = AtomicU32::new(0);
 static LBM_MESSAGE_FAILURE: AtomicBool = AtomicBool::new(false);
 static LBM_EVAL_PAUSED: AtomicBool = AtomicBool::new(false);
-static LBM_STRING: [u8; 5] = *b"vesc\0";
+static LBM_STRING: &CStr = c"vesc";
 const LBM_BYTE_ARRAY: u32 = 0x03;
 static CLOCK_TICKS: AtomicU32 = AtomicU32::new(0);
 static TIMER_TICKS: AtomicU32 = AtomicU32::new(0);
@@ -340,7 +340,7 @@ static PRESENCE_OVERRIDE_BITS: [AtomicU64; vescpkg_rs_sys::VescIfPresence::WORD_
 static SHUTDOWN_DISABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct MotorOutputState {
-    pub keep_alive_count: usize,
+    pub reset_timeout_count: usize,
     pub current_off_delay_count: usize,
     pub current_count: usize,
     pub duty_count: usize,
@@ -373,7 +373,7 @@ fn reset_temperature_settings() {
 
 #[allow(clippy::too_many_lines, reason = "resets the flat fake-firmware state")]
 fn reset_motor_state() {
-    KEEP_ALIVE_COUNT.store(0, Ordering::Relaxed);
+    RESET_TIMEOUT_COUNT.store(0, Ordering::Relaxed);
     CURRENT_OFF_DELAY_COUNT.store(0, Ordering::Relaxed);
     CURRENT_COUNT.store(0, Ordering::Relaxed);
     DUTY_COUNT.store(0, Ordering::Relaxed);
@@ -635,12 +635,16 @@ pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: i32) -> bool {
     true
 }
 
-pub(crate) fn fail_eeprom_read(address: crate::CustomEepromAddress) {
-    EEPROM_READ_FAILURE.store(address.get(), Ordering::Relaxed);
+pub(crate) fn fail_eeprom_read(offset: crate::EepromWordOffset) {
+    if let Ok(address) = offset.checked_address() {
+        EEPROM_READ_FAILURE.store(address, Ordering::Relaxed);
+    }
 }
 
-pub(crate) fn fail_eeprom_write(address: crate::CustomEepromAddress) {
-    EEPROM_WRITE_FAILURE.store(address.get(), Ordering::Relaxed);
+pub(crate) fn fail_eeprom_write(offset: crate::EepromWordOffset) {
+    if let Ok(address) = offset.checked_address() {
+        EEPROM_WRITE_FAILURE.store(address, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn fail_eeprom_write_after(successful_writes: usize) {
@@ -757,7 +761,7 @@ pub unsafe fn lbm_dec_as_float(value: LbmValue) -> f32 {
 }
 
 pub unsafe fn lbm_dec_str(_value: LbmValue) -> *mut c_char {
-    LBM_STRING.as_ptr().cast_mut().cast()
+    LBM_STRING.as_ptr().cast_mut()
 }
 
 pub unsafe fn lbm_enc_i(value: i32) -> LbmValue {
@@ -1603,7 +1607,7 @@ pub(crate) fn set_imu_calibration_valid(valid: bool) {
     IMU_CALIBRATION_VALID.store(valid, Ordering::Relaxed);
 }
 
-pub(crate) fn set_imu_attitude(roll: AngleRadians, pitch: AngleRadians, yaw: AngleRadians) {
+pub(crate) fn set_imu_attitude(roll: Angle, pitch: Angle, yaw: Angle) {
     store(&IMU_ROLL, roll.as_radians());
     store(&IMU_PITCH, pitch.as_radians());
     store(&IMU_YAW, yaw.as_radians());
@@ -1619,10 +1623,10 @@ pub(crate) fn set_imu_angular_rate(rate: ImuAngularRate) {
 pub(crate) fn set_imu_orientation(orientation: ImuOrientation) {
     let quaternion = orientation.quaternion();
     [
-        f32::from(quaternion.w()),
-        f32::from(quaternion.x()),
-        f32::from(quaternion.y()),
-        f32::from(quaternion.z()),
+        quaternion.w().as_f32(),
+        quaternion.x().as_f32(),
+        quaternion.y().as_f32(),
+        quaternion.z().as_f32(),
     ]
     .into_iter()
     .zip(&IMU_QUATERNION)
@@ -1675,7 +1679,7 @@ pub(crate) fn thread_priorities() -> [i32; 2] {
 
 pub(crate) fn motor_output() -> MotorOutputState {
     MotorOutputState {
-        keep_alive_count: KEEP_ALIVE_COUNT.load(Ordering::Relaxed),
+        reset_timeout_count: RESET_TIMEOUT_COUNT.load(Ordering::Relaxed),
         current_off_delay_count: CURRENT_OFF_DELAY_COUNT.load(Ordering::Relaxed),
         current_count: CURRENT_COUNT.load(Ordering::Relaxed),
         duty_count: DUTY_COUNT.load(Ordering::Relaxed),
@@ -1700,7 +1704,7 @@ pub(crate) fn pid_position_offset_stored() -> bool {
 }
 
 pub unsafe fn timeout_reset() {
-    KEEP_ALIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    RESET_TIMEOUT_COUNT.fetch_add(1, Ordering::Relaxed);
     TIMEOUT_OCCURRED.store(false, Ordering::Relaxed);
 }
 

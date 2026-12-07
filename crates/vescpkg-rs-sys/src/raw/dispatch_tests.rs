@@ -48,7 +48,7 @@ use super::{
 
 struct SyncCounter(AtomicUsize);
 
-static LBM_STRING: [u8; 5] = *b"vesc\0";
+static LBM_STRING: &core::ffi::CStr = c"vesc";
 
 impl SyncCounter {
     const fn new() -> Self {
@@ -831,7 +831,7 @@ fn lbm_string_decode_forwards_through_mock_table() {
         let pointer = lbm_dec_str(LbmValue(1));
         assert_eq!(
             core::slice::from_raw_parts(pointer.cast::<u8>(), 5),
-            b"vesc\0"
+            c"vesc".to_bytes_with_nul()
         );
     });
 }

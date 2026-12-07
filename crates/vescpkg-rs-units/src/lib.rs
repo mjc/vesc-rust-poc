@@ -107,13 +107,13 @@ pub mod time;
 
 pub use battery::{Charge, DistancePerEnergy, Energy, EnergyPerDistance};
 pub use electrical::{
-    BatteryCellCount, BatteryCellCountError, Current, DeciampCurrent, FluxLinkage, Inductance,
-    MagneticFluxDensity, Power, Resistance, Voltage,
+    Current, DeciampCurrent, FluxLinkage, Inductance, MagneticFluxDensity, Power, Resistance,
+    Voltage,
 };
 pub use gnss::{Height, Latitude, Longitude};
 pub use motion::{
-    AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, Distance, OdometerMeters,
-    PropulsionGain, PropulsionGainError, Rpm, RpmPerSecond, Speed, TachometerSteps,
+    AccelerationG, Angle, AngularVelocity, Distance, PropulsionGain, PropulsionGainError, Rpm,
+    RpmPerSecond, Speed, TachometerSteps, Torque,
 };
 pub use ratio::{Percent, Ratio, SignedRatio};
 pub use temperature::Temperature;
@@ -124,13 +124,12 @@ pub use time::{
 /// Common package-author imports for typed unit calculations.
 pub mod prelude {
     pub use crate::{
-        AccelerationG, AngleDegrees, AngleRadians, AngularVelocity, BatteryCellCount,
-        BatteryCellCountError, BoundedUnitError, Charge, Current, DeciampCurrent, Distance,
-        DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height, Inductance,
-        Latitude, Longitude, MagneticFluxDensity, OdometerMeters, Percent, Power, PropulsionGain,
+        AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current, DeciampCurrent,
+        Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency, Height,
+        Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
         PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, SYSTEM_TICK_RATE_HZ, SampleRate,
-        SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, VescSeconds,
-        Voltage,
+        SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature, TimestampTicks, Torque,
+        VescSeconds, Voltage,
     };
 }
 

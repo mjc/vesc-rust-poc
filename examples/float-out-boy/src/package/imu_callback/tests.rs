@@ -24,7 +24,7 @@ fn pitch_rate_imu_sample() -> ImuReadSample {
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
         ),
-        ImuSamplePeriod::new(VescSeconds::from_seconds(0.1)),
+        VescSeconds::from_seconds(0.1),
     )
 }
 
@@ -57,7 +57,7 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
             MotorCurrent::new(Current::ZERO)
         ));
     });
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&telemetry.telemetry(), telemetry.settings());
 
     let mut ctx = TestCallbackContext::new(&mut state);
@@ -121,7 +121,7 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
             IntegralCurrentGain::new(0.0)
         ));
     });
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
 
@@ -214,7 +214,7 @@ fn imu_callback_sample_age_boundary_accepts_sub_100ms_and_handles_timer_wrap() {
             IntegralCurrentGain::new(0.0)
         ));
     });
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(5.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
 

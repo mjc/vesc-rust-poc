@@ -4,16 +4,16 @@ use crate::protocol::{
     FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{AngleDegrees, Rpm, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Rpm, TimestampTicks, VescSeconds};
 
 // C map: darkride roll hysteresis, READY grace/timeout, active runaway ERPM
 // guards, and upright roll guard mirror Refloat
 // `src/main.c:331-361,437-442,796-808,994-1002,1048-1063`.
-const ACTIVATE_ROLL: AngleDegrees = AngleDegrees::from_degrees(150.0);
-const CLEAR_ROLL: AngleDegrees = AngleDegrees::from_degrees(120.0);
+const ACTIVATE_ROLL: Angle = Angle::from_degrees(150.0);
+const CLEAR_ROLL: Angle = Angle::from_degrees(120.0);
 const READY_TIMEOUT_SECONDS: u32 = 10;
 const READY_ROLL_GRACE_SECONDS: u32 = 1;
-const UPSIDE_DOWN_ROLL: AngleDegrees = AngleDegrees::from_degrees(180.0);
+const UPSIDE_DOWN_ROLL: Angle = Angle::from_degrees(180.0);
 const TIMED_HIGH_ERPM: Rpm = Rpm::from_revolutions_per_minute(1_000.0);
 const TIMED_HIGH_DELAY: VescSeconds = VescSeconds::from_seconds(0.1);
 const HIGH_ERPM: Rpm = Rpm::from_revolutions_per_minute(2_000.0);
@@ -21,8 +21,8 @@ const WHEELSLIP_GRACE: VescSeconds = VescSeconds::from_seconds(1.0);
 const WHEELSLIP_DELAY: VescSeconds = VescSeconds::from_seconds(0.03);
 const LOW_ERPM: Rpm = Rpm::from_revolutions_per_minute(300.0);
 const LOW_DELAY: VescSeconds = VescSeconds::from_seconds(0.5);
-const UPRIGHT_ROLL_LOWER: AngleDegrees = AngleDegrees::from_degrees(100.0);
-const UPRIGHT_ROLL_UPPER: AngleDegrees = AngleDegrees::from_degrees(135.0);
+const UPRIGHT_ROLL_LOWER: Angle = Angle::from_degrees(100.0);
+const UPRIGHT_ROLL_UPPER: Angle = Angle::from_degrees(135.0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DarkRide {
@@ -38,7 +38,7 @@ impl DarkRide {
         mut ride_state: FloatOutBoyRideState,
         run_state: FloatOutBoyRunState,
         feature_enabled: bool,
-        roll_abs: AngleDegrees,
+        roll_abs: Angle,
         disengage_ticks: WrappingTimer,
         now: TimestampTicks,
     ) -> (FloatOutBoyRideState, Option<FloatOutBoyBeeperAlert>) {
@@ -83,10 +83,10 @@ impl DarkRide {
     pub(super) fn can_engage_ready(
         ride_state: FloatOutBoyRideState,
         imu_settled: bool,
-        balance_pitch_abs: AngleDegrees,
-        pitch_tolerance: AngleDegrees,
-        roll_abs: AngleDegrees,
-        roll_tolerance: AngleDegrees,
+        balance_pitch_abs: Angle,
+        pitch_tolerance: Angle,
+        roll_abs: Angle,
+        roll_tolerance: Angle,
         disengage_ticks: WrappingTimer,
         now: TimestampTicks,
     ) -> bool {
@@ -164,7 +164,7 @@ impl DarkRide {
     }
 
     /// Return whether an upright RUNNING tick falls inside the darkride roll-fault band.
-    pub(super) fn upright_roll_fault(feature_enabled: bool, roll_abs: AngleDegrees) -> bool {
+    pub(super) fn upright_roll_fault(feature_enabled: bool, roll_abs: Angle) -> bool {
         feature_enabled && roll_abs > UPRIGHT_ROLL_LOWER && roll_abs < UPRIGHT_ROLL_UPPER
     }
 
@@ -188,23 +188,23 @@ mod tests {
     fn upright_roll_fault_requires_enabled_feature_and_strict_band() {
         assert!(!DarkRide::upright_roll_fault(
             false,
-            AngleDegrees::from_degrees(115.0)
+            Angle::from_degrees(115.0)
         ));
         assert!(!DarkRide::upright_roll_fault(
             true,
-            AngleDegrees::from_degrees(100.0)
+            Angle::from_degrees(100.0)
         ));
         assert!(DarkRide::upright_roll_fault(
             true,
-            AngleDegrees::from_degrees(100.1)
+            Angle::from_degrees(100.1)
         ));
         assert!(DarkRide::upright_roll_fault(
             true,
-            AngleDegrees::from_degrees(134.9)
+            Angle::from_degrees(134.9)
         ));
         assert!(!DarkRide::upright_roll_fault(
             true,
-            AngleDegrees::from_degrees(135.0)
+            Angle::from_degrees(135.0)
         ));
     }
 

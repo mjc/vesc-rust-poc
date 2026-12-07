@@ -7,8 +7,7 @@ use vescpkg_rs::{
     ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
     ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ,
     ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
-    ImuReadSample, ImuSamplePeriod, MagneticFluxDensity, MahonyPitchGain, MahonyRollGain, Ratio,
-    VescSeconds,
+    ImuReadSample, MagneticFluxDensity, MahonyPitchGain, MahonyRollGain, Ratio, VescSeconds,
 };
 
 #[test]
@@ -37,7 +36,7 @@ fn sample(period: f32, acceleration: [f32; 3], yaw_rate: f32) -> ImuReadSample {
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
         ),
-        ImuSamplePeriod::new(VescSeconds::from_seconds(period)),
+        VescSeconds::from_seconds(period),
     )
 }
 
@@ -58,7 +57,7 @@ fn axis_sample(period: f32, acceleration: [f32; 3], rate: [f32; 3]) -> ImuReadSa
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
         ),
-        ImuSamplePeriod::new(VescSeconds::from_seconds(period)),
+        VescSeconds::from_seconds(period),
     )
 }
 
@@ -97,10 +96,10 @@ fn axis_mahony_preserves_refloat_projection_gains_and_trajectory() {
     let quaternion = filter.orientation().quaternion();
     assert_eq!(
         [
-            f32::from(quaternion.w()),
-            f32::from(quaternion.x()),
-            f32::from(quaternion.y()),
-            f32::from(quaternion.z()),
+            quaternion.w().as_f32(),
+            quaternion.x().as_f32(),
+            quaternion.y().as_f32(),
+            quaternion.z().as_f32(),
         ]
         .map(f32::to_bits),
         [
@@ -120,8 +119,8 @@ fn mahony_ahrs_integrates_rate_and_can_reset() {
     let estimate = ahrs.update(sample);
     assert_eq!(estimate, ahrs.orientation());
     let quaternion = ahrs.orientation().quaternion();
-    assert!(f32::from(quaternion.w()) < 1.0);
-    assert!(f32::from(quaternion.z()).abs() > 0.0);
+    assert!(quaternion.w().as_f32() < 1.0);
+    assert!(quaternion.z().as_f32().abs() > 0.0);
     ahrs.reset();
     let quaternion = ahrs.orientation().quaternion();
     assert_eq!(quaternion.w(), ImuQuaternionW::new(1.0));
@@ -150,7 +149,7 @@ fn madgwick_ahrs_integrates_rate_and_validates_beta() {
 
     let estimate = ahrs.update(sample);
     assert_eq!(estimate, ahrs.orientation());
-    assert!(f32::from(ahrs.orientation().quaternion().z()).abs() > 0.0);
+    assert!(ahrs.orientation().quaternion().z().as_f32().abs() > 0.0);
     assert_eq!(ahrs.set_beta(0.2), Ok(()));
     assert_eq!(
         ahrs.set_beta(f32::NAN),
@@ -181,10 +180,10 @@ fn madgwick_rejects_invalid_periods_and_survives_missing_acceleration() {
     let estimate = ahrs.update(sample(0.1, [0.0, 0.0, 0.0], 1.0));
     assert_eq!(estimate, ahrs.orientation());
     for component in [
-        f32::from(estimate.quaternion().w()),
-        f32::from(estimate.quaternion().x()),
-        f32::from(estimate.quaternion().y()),
-        f32::from(estimate.quaternion().z()),
+        estimate.quaternion().w().as_f32(),
+        estimate.quaternion().x().as_f32(),
+        estimate.quaternion().y().as_f32(),
+        estimate.quaternion().z().as_f32(),
     ] {
         assert!(component.is_finite());
     }

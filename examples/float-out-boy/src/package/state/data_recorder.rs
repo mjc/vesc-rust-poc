@@ -1,4 +1,4 @@
-use core::num::NonZeroU8;
+use core::num::NonZeroU16;
 
 use super::FloatOutBoyPackageState;
 use crate::protocol::{
@@ -18,7 +18,7 @@ const SAMPLE_SIZE: usize = 4 + 1 + 2 * RECORDED_VALUE_COUNT;
 const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS);
 pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
 pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
-const DEFAULT_SAMPLE_RATE_HZ: u16 = 620;
+const DEFAULT_SAMPLE_RATE_HZ: NonZeroU16 = NonZeroU16::new(620).unwrap();
 const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
 const TEST_SAMPLE_CAPACITY: usize = 24;
@@ -129,9 +129,9 @@ impl FloatOutBoyPackageState {
         let effective_hz = if hz.is_finite() && hz > 0.0 {
             let clamped =
                 vesc_protocol::buffer::saturating_round_f32_to_i16(hz.clamp(1.0, 10_000.0)).max(1);
-            u16::try_from(clamped).unwrap_or(DEFAULT_SAMPLE_RATE_HZ)
+            u16::try_from(clamped).unwrap_or(DEFAULT_SAMPLE_RATE_HZ.get())
         } else {
-            DEFAULT_SAMPLE_RATE_HZ
+            DEFAULT_SAMPLE_RATE_HZ.get()
         };
         self.data_recorder_sample_rate_hz = effective_hz;
         self.data_recorder.records_mut().configure_sample_rate(
@@ -273,7 +273,7 @@ impl FloatOutBoyPackageState {
                 DataRecorderReplySnapshot::Status {
                     capability: u8::from(self.data_recorder.has_capability()),
                     flags: self.data_recorder.flags().bits(),
-                    decimation: self.data_recorder.records().decimation(),
+                    decimation: self.data_recorder.records().decimation().get(),
                     duration,
                 }
             }
@@ -288,8 +288,7 @@ impl FloatOutBoyPackageState {
                                 .unwrap_or(1),
                             sample_size: u8::try_from(TRAIL_TUNING_SAMPLE_BYTES).unwrap_or(31),
                             sample_rate_hz: self.data_recorder_sample_rate_hz,
-                            decimation: NonZeroU8::new(self.data_recorder_capture_decimation)
-                                .unwrap_or(NonZeroU8::MIN),
+                            decimation: self.data_recorder_capture_decimation,
                         })
                     }
                 }

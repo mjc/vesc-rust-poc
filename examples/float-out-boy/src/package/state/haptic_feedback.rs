@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
 use vescpkg_rs::prelude::{
-    AudioChannel, AudioFrequency, AudioVoltage, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
+    AudioChannel, Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
 };
 use vescpkg_rs::{
     HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
@@ -61,8 +61,8 @@ pub(super) type HapticFeedbackState = HapticPulsePlayer<HapticFeedbackType>;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) enum HapticAudioCommand {
     Play {
-        frequency: AudioFrequency,
-        voltage: AudioVoltage,
+        frequency: Frequency,
+        voltage: Voltage,
     },
     Stop,
 }
@@ -116,15 +116,10 @@ pub(super) fn update_haptic_feedback(
                     (config.error_frequency(), config.error_strength())
                 }
             };
-            let foc_audio = voltage
-                .voltage()
-                .is_positive()
-                .then(|| HapticAudioCommand::Play {
-                    frequency,
-                    voltage: AudioVoltage::new(Voltage::from_volts(
-                        voltage.voltage().as_volts() * strength,
-                    )),
-                });
+            let foc_audio = voltage.is_positive().then(|| HapticAudioCommand::Play {
+                frequency,
+                voltage: Voltage::from_volts(voltage.as_volts() * strength),
+            });
             let vibrate_strength = config.vibrate_strength();
             if vibrate_strength.is_positive() {
                 motor_control.play_tone(

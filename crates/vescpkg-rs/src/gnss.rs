@@ -4,10 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use crate::{
-    GnssAltitude, GnssHdop, GnssLatitude, GnssLongitude, GnssSpeed, Height, Latitude, Longitude,
-    Speed, TimestampTicks,
-};
+use crate::{GnssHdop, Height, Latitude, Longitude, Speed, TimestampTicks};
 
 /// Failure returned by the GNSS capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,10 +21,10 @@ impl_error!(GnssError {
 /// Owned copy of one firmware GNSS record.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct GnssSnapshot {
-    latitude: GnssLatitude,
-    longitude: GnssLongitude,
-    altitude: GnssAltitude,
-    speed: GnssSpeed,
+    latitude: Latitude,
+    longitude: Longitude,
+    altitude: Height,
+    speed: Speed,
     hdop: GnssHdop,
     last_update: TimestampTicks,
     milliseconds_today: i32,
@@ -39,10 +36,10 @@ pub struct GnssSnapshot {
 impl GnssSnapshot {
     pub(crate) fn from_raw(data: vescpkg_rs_sys::raw::GnssData) -> Self {
         Self {
-            latitude: GnssLatitude::new(Latitude::from_degrees(data.lat)),
-            longitude: GnssLongitude::new(Longitude::from_degrees(data.lon)),
-            altitude: GnssAltitude::new(Height::from_meters(data.height)),
-            speed: GnssSpeed::new(Speed::from_meters_per_second(data.speed)),
+            latitude: Latitude::from_degrees(data.lat),
+            longitude: Longitude::from_degrees(data.lon),
+            altitude: Height::from_meters(data.height),
+            speed: Speed::from_meters_per_second(data.speed),
             hdop: GnssHdop::from_unitless(data.hdop),
             last_update: TimestampTicks::from_ticks(data.last_update),
             milliseconds_today: data.ms_today,
@@ -54,22 +51,22 @@ impl GnssSnapshot {
 
     /// Return typed latitude.
     #[must_use]
-    pub const fn latitude(self) -> GnssLatitude {
+    pub const fn latitude(self) -> Latitude {
         self.latitude
     }
     /// Return typed longitude.
     #[must_use]
-    pub const fn longitude(self) -> GnssLongitude {
+    pub const fn longitude(self) -> Longitude {
         self.longitude
     }
     /// Return typed altitude.
     #[must_use]
-    pub const fn altitude(self) -> GnssAltitude {
+    pub const fn altitude(self) -> Height {
         self.altitude
     }
     /// Return typed ground speed.
     #[must_use]
-    pub const fn speed(self) -> GnssSpeed {
+    pub const fn speed(self) -> Speed {
         self.speed
     }
     /// Return horizontal dilution of precision.

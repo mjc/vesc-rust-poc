@@ -221,7 +221,7 @@ mod trail_anti_windup_tests {
     use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{
-        AngleCurrentGain, AngleDegrees, AngularVelocity, ElectricalSpeed, IntegralCurrentGain,
+        Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain,
         MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
     };
 
@@ -233,21 +233,21 @@ mod trail_anti_windup_tests {
             kp_brake: PidScale::new(1.0),
             kp2_brake: PidScale::new(1.0),
             ki_limit: MotorCurrentLimit::new(Current::from_amps(30.0)),
-            booster_angle: AngleDegrees::from_degrees(0.0),
-            booster_ramp: AngleDegrees::from_degrees(0.0),
+            booster_angle: Angle::from_degrees(0.0),
+            booster_ramp: Angle::from_degrees(0.0),
             booster_current: MotorCurrent::ZERO,
-            brkbooster_angle: AngleDegrees::from_degrees(0.0),
-            brkbooster_ramp: AngleDegrees::from_degrees(0.0),
+            brkbooster_angle: Angle::from_degrees(0.0),
+            brkbooster_ramp: Angle::from_degrees(0.0),
             brkbooster_current: MotorCurrent::ZERO,
         }
     }
 
     fn test_loop_input(error_deg: f32, limit_a: f32) -> LoopInput {
         LoopInput {
-            setpoint: AngleDegrees::from_degrees(error_deg),
-            brake_tilt_setpoint: AngleDegrees::from_degrees(0.0),
-            balance_pitch: AngleDegrees::from_degrees(0.0),
-            raw_pitch: AngleDegrees::from_degrees(0.0),
+            setpoint: Angle::from_degrees(error_deg),
+            brake_tilt_setpoint: Angle::from_degrees(0.0),
+            balance_pitch: Angle::from_degrees(0.0),
+            raw_pitch: Angle::from_degrees(0.0),
             pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
             motor_erpm: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
             motor_current: MotorCurrent::ZERO,

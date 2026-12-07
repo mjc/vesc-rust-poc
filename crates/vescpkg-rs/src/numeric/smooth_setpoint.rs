@@ -1,4 +1,4 @@
-use crate::{AngleDegrees, AngularVelocity, Rpm, SampleRate, VescSeconds};
+use crate::{Angle, AngularVelocity, Rpm, SampleRate, VescSeconds};
 
 // TODO(vescpkg-rs): Split the generic filtered-slew state from Refloat's
 // forward/reverse on-speed/off-speed policy before another package adopts this
@@ -33,7 +33,10 @@ impl SmoothSetpointDirection {
     /// Return whether this is forward travel.
     #[must_use]
     pub const fn is_forward(self) -> bool {
-        matches!(self, Self::Forward)
+        match self {
+            Self::Forward => true,
+            Self::Reverse => false,
+        }
     }
 }
 
@@ -163,7 +166,7 @@ enum SetpointPhase {
 }
 
 impl SetpointPhase {
-    fn from_angles(value: AngleDegrees, target: AngleDegrees) -> Self {
+    fn from_angles(value: Angle, target: Angle) -> Self {
         if value.as_degrees() * target.as_degrees() < 0.0 {
             Self::Crossing
         } else if value.abs() > target.abs() {
@@ -176,18 +179,15 @@ impl SetpointPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SetpointMotion {
-    Tracking {
-        filtered_target: AngleDegrees,
-        step: AngleDegrees,
-    },
+    Tracking { filtered_target: Angle, step: Angle },
     WindDown,
 }
 
 impl Default for SetpointMotion {
     fn default() -> Self {
         Self::Tracking {
-            filtered_target: AngleDegrees::ZERO,
-            step: AngleDegrees::ZERO,
+            filtered_target: Angle::ZERO,
+            step: Angle::ZERO,
         }
     }
 }
@@ -204,10 +204,10 @@ pub struct SmoothSetpoint {
     off_speed_alpha: FilterAlpha,
     winddown_alpha: FilterAlpha,
     motion: SetpointMotion,
-    value: AngleDegrees,
+    value: Angle,
 }
 
-fn same_source_sign(lhs: AngleDegrees, rhs: AngleDegrees) -> bool {
+fn same_source_sign(lhs: Angle, rhs: Angle) -> bool {
     lhs.is_negative() == rhs.is_negative()
 }
 
@@ -231,13 +231,13 @@ impl SmoothSetpoint {
     /// Clear live filter motion while retaining the current configuration.
     pub fn reset(&mut self) {
         self.motion = SetpointMotion::default();
-        self.value = AngleDegrees::ZERO;
+        self.value = Angle::ZERO;
     }
 
     /// Advance the setpoint by one measured control-loop interval.
     pub fn update(
         &mut self,
-        target: AngleDegrees,
+        target: Angle,
         direction: SmoothSetpointDirection,
         multiplier: SmoothSetpointMultiplier,
         elapsed: VescSeconds,
@@ -251,7 +251,7 @@ impl SmoothSetpoint {
                 filtered_target,
                 step,
             } => (filtered_target, step),
-            SetpointMotion::WindDown => (self.value, AngleDegrees::ZERO),
+            SetpointMotion::WindDown => (self.value, Angle::ZERO),
         };
 
         let target_factor = self.target_alpha.factor(multiplier);
@@ -273,17 +273,11 @@ impl SmoothSetpoint {
         };
 
         let speed_limit = self.speed_limit(direction, target);
-        let limited_step = step.abs().min(AngleDegrees::from(
-            speed_limit * elapsed * multiplier.factor(),
-        ));
-        self.value = self.value + limited_step * step.signum();
+        let limited_step = step.abs().min(speed_limit * elapsed * multiplier.factor());
+        self.value += limited_step * step.signum();
     }
 
-    fn speed_limit(
-        &self,
-        direction: SmoothSetpointDirection,
-        target: AngleDegrees,
-    ) -> AngularVelocity {
+    fn speed_limit(&self, direction: SmoothSetpointDirection, target: Angle) -> AngularVelocity {
         let is_up = self.value.is_negative() != direction.is_forward();
         let (on_speed, off_speed) = if is_up {
             (self.on_speed_up, self.off_speed_up)
@@ -300,19 +294,19 @@ impl SmoothSetpoint {
     /// Exponentially decay the current value toward zero.
     pub fn wind_down(&mut self) {
         self.motion = SetpointMotion::WindDown;
-        self.value = self.value * self.winddown_alpha.retained();
+        self.value *= self.winddown_alpha.retained();
     }
 
     /// Return the current rate-limited value.
     #[must_use]
-    pub const fn value(self) -> AngleDegrees {
+    pub const fn value(self) -> Angle {
         self.value
     }
 
     /// Replace the live value without changing filter configuration.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
-    pub fn set_value_for_test(&mut self, value: AngleDegrees) {
+    pub fn set_value_for_test(&mut self, value: Angle) {
         self.value = value;
     }
 }
@@ -373,7 +367,7 @@ mod tests {
         setpoint
     }
 
-    fn assert_angle_close(actual: AngleDegrees, expected: f32) {
+    fn assert_angle_close(actual: Angle, expected: f32) {
         assert!((actual.as_degrees() - expected).abs() < EPSILON);
     }
 
@@ -382,7 +376,7 @@ mod tests {
         let mut setpoint = configured();
 
         setpoint.update(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
@@ -410,34 +404,22 @@ mod tests {
     #[test]
     fn speed_limit_selects_directional_on_and_off_speeds() {
         let mut setpoint = configured();
-        setpoint.value = AngleDegrees::from_degrees(2.0);
+        setpoint.value = Angle::from_degrees(2.0);
 
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Forward,
-                AngleDegrees::from_degrees(3.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(3.0)),
             AngularVelocity::from_degrees_per_second(24.0)
         );
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Forward,
-                AngleDegrees::from_degrees(1.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(1.0)),
             AngularVelocity::from_degrees_per_second(12.0)
         );
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Reverse,
-                AngleDegrees::from_degrees(3.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(3.0)),
             AngularVelocity::from_degrees_per_second(20.0)
         );
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Reverse,
-                AngleDegrees::from_degrees(1.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(1.0)),
             AngularVelocity::from_degrees_per_second(10.0)
         );
     }
@@ -445,20 +427,14 @@ mod tests {
     #[test]
     fn sign_crossing_uses_the_faster_directional_limit() {
         let mut setpoint = configured();
-        setpoint.value = AngleDegrees::from_degrees(2.0);
+        setpoint.value = Angle::from_degrees(2.0);
 
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Forward,
-                AngleDegrees::from_degrees(-3.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(-3.0)),
             AngularVelocity::from_degrees_per_second(24.0)
         );
         assert_eq!(
-            setpoint.speed_limit(
-                SmoothSetpointDirection::Reverse,
-                AngleDegrees::from_degrees(-3.0)
-            ),
+            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(-3.0)),
             AngularVelocity::from_degrees_per_second(20.0)
         );
     }
@@ -467,12 +443,12 @@ mod tests {
     fn speed_limit_caps_a_large_internal_step() {
         let mut setpoint = configured();
         setpoint.motion = SetpointMotion::Tracking {
-            filtered_target: AngleDegrees::from_degrees(100.0),
-            step: AngleDegrees::from_degrees(100.0),
+            filtered_target: Angle::from_degrees(100.0),
+            step: Angle::from_degrees(100.0),
         };
 
         setpoint.update(
-            AngleDegrees::from_degrees(100.0),
+            Angle::from_degrees(100.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
@@ -488,13 +464,13 @@ mod tests {
         let mut boosted_filter = normal_filter;
 
         normal_filter.update(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             elapsed,
         );
         boosted_filter.update(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::from_factor(2.0).expect("finite multiplier"),
             elapsed,
@@ -517,18 +493,18 @@ mod tests {
 
         let mut normal_limit = configured();
         normal_limit.motion = SetpointMotion::Tracking {
-            filtered_target: AngleDegrees::from_degrees(100.0),
-            step: AngleDegrees::from_degrees(100.0),
+            filtered_target: Angle::from_degrees(100.0),
+            step: Angle::from_degrees(100.0),
         };
         let mut boosted_limit = normal_limit;
         normal_limit.update(
-            AngleDegrees::from_degrees(100.0),
+            Angle::from_degrees(100.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             elapsed,
         );
         boosted_limit.update(
-            AngleDegrees::from_degrees(100.0),
+            Angle::from_degrees(100.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::from_factor(2.0).expect("finite multiplier"),
             elapsed,
@@ -543,7 +519,7 @@ mod tests {
     #[test]
     fn repeated_winddown_matches_refloat_exponential_decay() {
         let mut setpoint = configured();
-        setpoint.value = AngleDegrees::from_degrees(10.0);
+        setpoint.value = Angle::from_degrees(10.0);
 
         setpoint.wind_down();
         setpoint.wind_down();
@@ -566,10 +542,10 @@ mod tests {
     #[test]
     fn first_update_after_winddown_restarts_from_the_decayed_value() {
         let mut setpoint = configured();
-        setpoint.value = AngleDegrees::from_degrees(10.0);
+        setpoint.value = Angle::from_degrees(10.0);
         setpoint.motion = SetpointMotion::Tracking {
-            filtered_target: AngleDegrees::from_degrees(-20.0),
-            step: AngleDegrees::from_degrees(-5.0),
+            filtered_target: Angle::from_degrees(-20.0),
+            step: Angle::from_degrees(-5.0),
         };
         setpoint.wind_down();
         let decayed = setpoint.value;
@@ -586,7 +562,7 @@ mod tests {
             setpoint.motion,
             SetpointMotion::Tracking {
                 filtered_target: decayed,
-                step: AngleDegrees::ZERO,
+                step: Angle::ZERO,
             }
         );
     }
@@ -600,12 +576,12 @@ mod tests {
             setpoint.on_speed_down,
             setpoint.off_speed_down,
         );
-        setpoint.value = AngleDegrees::from_degrees(3.0);
+        setpoint.value = Angle::from_degrees(3.0);
         setpoint.motion = SetpointMotion::WindDown;
 
         setpoint.reset();
 
-        assert_eq!(setpoint.value, AngleDegrees::ZERO);
+        assert_eq!(setpoint.value, Angle::ZERO);
         assert_eq!(setpoint.motion, SetpointMotion::default());
         assert_eq!(
             configured_speeds,
@@ -622,15 +598,15 @@ mod tests {
     fn configure_does_not_reset_live_motion() {
         let mut setpoint = configured();
         let motion = SetpointMotion::Tracking {
-            filtered_target: AngleDegrees::from_degrees(4.0),
-            step: AngleDegrees::from_degrees(0.5),
+            filtered_target: Angle::from_degrees(4.0),
+            step: Angle::from_degrees(0.5),
         };
-        setpoint.value = AngleDegrees::from_degrees(3.0);
+        setpoint.value = Angle::from_degrees(3.0);
         setpoint.motion = motion;
 
         setpoint.configure(cutoff_config(), SampleRate::from_hertz(250.0));
 
-        assert_eq!(setpoint.value, AngleDegrees::from_degrees(3.0));
+        assert_eq!(setpoint.value, Angle::from_degrees(3.0));
         assert_eq!(setpoint.motion, motion);
     }
 
@@ -649,8 +625,8 @@ mod tests {
     #[test]
     fn positive_and_negative_zero_share_refloats_nonnegative_sign() {
         assert!(same_source_sign(
-            AngleDegrees::from_degrees(0.0),
-            AngleDegrees::from_degrees(-0.0)
+            Angle::from_degrees(0.0),
+            Angle::from_degrees(-0.0)
         ));
     }
 
@@ -680,7 +656,7 @@ mod tests {
     fn smooth_setpoint_update_ignores_non_positive_and_non_finite_elapsed() {
         let mut setpoint = configured();
         setpoint.update(
-            AngleDegrees::from_degrees(10.0),
+            Angle::from_degrees(10.0),
             SmoothSetpointDirection::Forward,
             SmoothSetpointMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
@@ -689,7 +665,7 @@ mod tests {
 
         for bad_elapsed in [0.0, -0.002, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             setpoint.update(
-                AngleDegrees::from_degrees(10.0),
+                Angle::from_degrees(10.0),
                 SmoothSetpointDirection::Forward,
                 SmoothSetpointMultiplier::ONE,
                 VescSeconds::from_seconds(bad_elapsed),

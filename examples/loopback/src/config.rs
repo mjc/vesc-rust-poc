@@ -25,7 +25,7 @@ impl LoopbackConfig {
     #[must_use]
     pub const fn new(probe: u32) -> Self {
         let [signature_0, signature_1, signature_2, signature_3] = LOOPBACK_CONFIG_SIGNATURE;
-        let [probe_0, probe_1, probe_2, probe_3] = probe.to_ne_bytes();
+        let [probe_0, probe_1, probe_2, probe_3] = probe.to_le_bytes();
         Self(CustomConfigImage::from_raw_bytes([
             signature_0,
             signature_1,
@@ -48,7 +48,7 @@ impl LoopbackConfig {
     #[must_use]
     pub const fn probe(self) -> u32 {
         let [_, _, _, _, probe_0, probe_1, probe_2, probe_3] = *self.0.as_bytes();
-        u32::from_ne_bytes([probe_0, probe_1, probe_2, probe_3])
+        u32::from_le_bytes([probe_0, probe_1, probe_2, probe_3])
     }
 
     fn read_from(eeprom: Eeprom<'_>) -> Option<Self> {
@@ -115,8 +115,7 @@ mod tests {
     fn package_config_reports_partial_eeprom_writes() {
         let firmware = FirmwareTest::new();
         let eeprom = firmware.effects().eeprom();
-        let failed = CustomEepromAddress::from_index(LOOPBACK_CONFIG_EEPROM_WORD + 1)
-            .expect("probe word fits");
+        let failed = EepromWordOffset::from_index(LOOPBACK_CONFIG_EEPROM_WORD + 1);
         firmware.fail_eeprom_write(failed);
 
         assert!(!LoopbackConfig::new(7).write_to(eeprom));

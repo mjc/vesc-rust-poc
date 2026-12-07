@@ -6,7 +6,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, Current, MahonyRollGain, MotorCurrent, Ratio,
+    Angle, AngleCurrentGain, AngularVelocity, Current, MahonyRollGain, MotorCurrent, Ratio,
     TimestampTicks,
 };
 use vescpkg_rs::test_support::FirmwareTest;
@@ -259,20 +259,14 @@ fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
     ));
 
     let balance = state.serialized_config.balance();
-    assert_eq!(balance.booster_angle(), AngleDegrees::from_degrees(8.0));
-    assert_eq!(balance.booster_ramp(), AngleDegrees::from_degrees(12.0));
+    assert_eq!(balance.booster_angle(), Angle::from_degrees(8.0));
+    assert_eq!(balance.booster_ramp(), Angle::from_degrees(12.0));
     assert_eq!(
         balance.booster_current(),
         MotorCurrent::new(Current::from_amps(16.0)),
     );
-    assert_eq!(
-        balance.brake_booster_angle(),
-        AngleDegrees::from_degrees(6.0),
-    );
-    assert_eq!(
-        balance.brake_booster_ramp(),
-        AngleDegrees::from_degrees(4.0),
-    );
+    assert_eq!(balance.brake_booster_angle(), Angle::from_degrees(6.0),);
+    assert_eq!(balance.brake_booster_ramp(), Angle::from_degrees(4.0),);
     assert_eq!(
         balance.brake_booster_current(),
         MotorCurrent::new(Current::from_amps(12.0)),
@@ -407,7 +401,7 @@ fn extended_runtime_tune_applies_cutoff_orientation_and_speed_fields() {
     assert_eq!(config.filter().mahony_kp_roll(), MahonyRollGain::new(1.4));
     assert_eq!(
         config.balance().turn_tilt_start_angle(),
-        AngleDegrees::from_degrees(5.0)
+        Angle::from_degrees(5.0)
     );
     assert_eq!(
         config.balance().atr_filter_on_speed_limit(),

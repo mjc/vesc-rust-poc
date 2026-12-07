@@ -112,7 +112,10 @@ impl VescIfManifestEntry {
     /// Return whether the entry is callable through a function pointer.
     #[must_use]
     pub const fn is_callable(self) -> bool {
-        matches!(self.kind, VescIfSlotKind::Function)
+        match self.kind {
+            VescIfSlotKind::Function => true,
+            VescIfSlotKind::Scalar => false,
+        }
     }
 }
 

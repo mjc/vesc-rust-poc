@@ -1383,7 +1383,7 @@ impl FloatOutBoyLedStripFrame {
 
     /// Render one currently implemented Refloat bar animation.
     pub fn render_bar(&mut self, mut bar: FloatOutBoyLedBarConfig, on_off_fade: Ratio, time: f32) {
-        bar.brightness = bar.brightness * on_off_fade;
+        bar.brightness *= on_off_fade;
         let time = time * bar.animation_speed;
         let target = match bar.animation_mode {
             FloatOutBoyLedAnimationMode::Felony => return self.render_felony(bar, time),

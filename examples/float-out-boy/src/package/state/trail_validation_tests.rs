@@ -622,7 +622,7 @@ fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot 
             vescpkg_rs::prelude::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
             vescpkg_rs::prelude::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
         ),
-        vescpkg_rs::prelude::ImuSamplePeriod::new(elapsed_imu),
+        elapsed_imu,
     );
     let base_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
@@ -1068,7 +1068,7 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
     firmware.set_imu_ready(true);
-    firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+    firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
     let mut state = FloatOutBoyPackageState::from_persisted_config(
         sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
@@ -1115,8 +1115,7 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
 
 #[test]
 fn trail_feel_gates_out_darkride_reversestop_and_flywheel_to_legacy_control() {
-    let sample =
-        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::from_degrees(3.0));
     let scenarios = [
         (
             FloatOutBoyMode::Normal,
@@ -1161,8 +1160,8 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_to_legacy_control() {
             state.trail_active_config = state.trail_config;
             state.handle_imu_control_sample_with_inputs(
                 sample,
-                AngleRadians::from_degrees(3.0),
-                AngleRadians::ZERO,
+                Angle::from_degrees(3.0),
+                Angle::ZERO,
                 &firmware.motor(),
                 TimestampTicks::from_ticks(1_000),
             );
@@ -1194,7 +1193,7 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
             .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
             .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
         firmware.set_imu_ready(true);
-        firmware.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
+        firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
         let adc = AdcVoltage::new(Voltage::from_volts(3.0));
         let mut state = FloatOutBoyPackageState::from_persisted_config(
             sample_all_data_payloads_with_ride_state(
@@ -1211,11 +1210,11 @@ fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
-            AngleDegrees::ZERO,
+            Angle::ZERO,
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD,
-            AngleDegrees::from_degrees(5.0),
+            Angle::from_degrees(5.0),
         ));
         assert!(config_bytes.editor().set(
             crate::config::FloatOutBoyBalanceConfig::ATR_AMPS_ACCEL_RATIO_FIELD,
@@ -1360,8 +1359,7 @@ fn deferred_trail_config_write_in_flight_blocks_ready_engagement() {
 
 #[test]
 fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
-    let sample =
-        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::from_degrees(3.0));
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let reverse_fw = vescpkg_rs::test_support::FirmwareTest::new()
         .with_runtime_motor(
@@ -1416,8 +1414,8 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
     for step in 0_u32..5 {
         rev_state.handle_imu_control_sample_with_inputs(
             sample,
-            AngleRadians::from_degrees(3.0),
-            AngleRadians::ZERO,
+            Angle::from_degrees(3.0),
+            Angle::ZERO,
             &reverse_fw.motor(),
             TimestampTicks::from_ticks(1_002 + step * 2),
         );
@@ -1432,8 +1430,7 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
 
 #[test]
 fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
-    let sample =
-        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::from_degrees(3.0));
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let firmware = vescpkg_rs::test_support::FirmwareTest::new()
         .with_runtime_motor(
@@ -1477,8 +1474,8 @@ fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
     for step in 0_u32..10 {
         state.handle_imu_control_sample_with_inputs(
             sample,
-            AngleRadians::from_degrees(3.0),
-            AngleRadians::ZERO,
+            Angle::from_degrees(3.0),
+            Angle::ZERO,
             &firmware.motor(),
             TimestampTicks::from_ticks(1_002 + step * 2),
         );
@@ -1509,8 +1506,8 @@ fn trail_feel_bumpless_handover_from_legacy_preserves_feedback_ema() {
     assert_eq!(state.trail_active_config.mode, TrailMode::TrailFeel);
     state.handle_imu_control_sample_with_inputs(
         sample,
-        AngleRadians::from_degrees(3.0),
-        AngleRadians::ZERO,
+        Angle::from_degrees(3.0),
+        Angle::ZERO,
         &firmware.motor(),
         TimestampTicks::from_ticks(1_042),
     );
@@ -1538,8 +1535,7 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
     firmware.set_imu_ready(true);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-    let sample =
-        crate::package::test_support::stationary_imu_sample(AngleRadians::from_degrees(3.0));
+    let sample = crate::package::test_support::stationary_imu_sample(Angle::from_degrees(3.0));
 
     let mut state =
         FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
@@ -1567,8 +1563,8 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
     assert_eq!(state.trail_active_config.mode, TrailMode::Disabled);
     state.handle_imu_control_sample_with_inputs(
         sample,
-        AngleRadians::from_degrees(3.0),
-        AngleRadians::ZERO,
+        Angle::from_degrees(3.0),
+        Angle::ZERO,
         &firmware.motor(),
         TimestampTicks::from_ticks(1_002),
     );
@@ -1591,8 +1587,8 @@ fn async_trail_mode_switch_while_running_defers_imu_handoff_until_main_refresh()
     assert!(state.trail_bounds.i_max_motor_a > 0.0);
     state.handle_imu_control_sample_with_inputs(
         sample,
-        AngleRadians::from_degrees(3.0),
-        AngleRadians::ZERO,
+        Angle::from_degrees(3.0),
+        Angle::ZERO,
         &firmware.motor(),
         TimestampTicks::from_ticks(1_022),
     );
@@ -1785,7 +1781,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
         adc,
         TimestampTicks::from_ticks(1_040),
     );
-    assert_eq!(pb_state.runtime_board_setpoint, AngleDegrees::ZERO);
+    assert_eq!(pb_state.runtime_board_setpoint, Angle::ZERO);
 }
 
 #[test]

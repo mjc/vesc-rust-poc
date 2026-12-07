@@ -10,6 +10,21 @@ macro_rules! power_type {
         pub struct $name(Power);
 
         impl $name {
+            /// Zero power in this domain.
+            pub const ZERO: Self = Self(Power::ZERO);
+
+            /// Construct directly from watts.
+            #[must_use]
+            pub const fn from_watts(watts: f32) -> Self {
+                Self(Power::from_watts(watts))
+            }
+
+            /// Return the power in watts.
+            #[must_use]
+            pub const fn as_watts(self) -> f32 {
+                self.0.as_watts()
+            }
+
             /// Wrap a generic power value with VESC-domain meaning.
             #[must_use]
             pub const fn new(power: Power) -> Self {

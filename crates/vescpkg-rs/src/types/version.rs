@@ -1,7 +1,7 @@
 //! VESC firmware version values.
 
 /// Firmware version reported by VESC as major, minor, and beta components.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FirmwareVersion {
     major: i32,
     minor: i32,

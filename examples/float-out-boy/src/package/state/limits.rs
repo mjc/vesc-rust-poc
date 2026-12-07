@@ -1,28 +1,28 @@
-use vescpkg_rs::prelude::{AngleDegrees, Rpm, RpmPerSecond, SignedRatio, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Rpm, RpmPerSecond, SignedRatio, VescSeconds};
 
 // These are named modules rather than one-instance structs: each value remains
 // domain typed, while the namespace preserves which FOB behavior owns it.
 pub(super) mod quick_stop {
-    use super::{AngleDegrees, Rpm};
+    use super::{Angle, Rpm};
 
     // C map: parking-brake quickstop thresholds at `third_party/float-out-boy/src/main.c:419-421`.
     pub(in crate::package::state) const STOPPED_ERPM: Rpm = Rpm::from_revolutions_per_minute(200.0);
-    pub(in crate::package::state) const PITCH: AngleDegrees = AngleDegrees::from_degrees(14.0);
+    pub(in crate::package::state) const PITCH: Angle = Angle::from_degrees(14.0);
 }
 
 // C map: pitch/quickstop remote-setpoint suppression at
 // `third_party/float-out-boy/src/main.c:419-421,499-506`.
-pub(super) const REMOTE_SETPOINT_FAULT_ANGLE: AngleDegrees = AngleDegrees::from_degrees(30.0);
+pub(super) const REMOTE_SETPOINT_FAULT_ANGLE: Angle = Angle::from_degrees(30.0);
 
 // C map: moving switch-fault suppression roll limit at `third_party/float-out-boy/src/main.c:393-397`.
-pub(super) const MOVING_FAULT_ROLL: AngleDegrees = AngleDegrees::from_degrees(40.0);
+pub(super) const MOVING_FAULT_ROLL: Angle = Angle::from_degrees(40.0);
 
 pub(super) mod push_start {
-    use super::{AngleDegrees, Rpm};
+    use super::{Angle, Rpm};
 
     // C map: push-start speed and angle thresholds at `third_party/float-out-boy/src/main.c:1055-1067`.
     pub(in crate::package::state) const ERPM_MIN: Rpm = Rpm::from_revolutions_per_minute(1000.0);
-    pub(in crate::package::state) const ANGLE: AngleDegrees = AngleDegrees::from_degrees(45.0);
+    pub(in crate::package::state) const ANGLE: Angle = Angle::from_degrees(45.0);
 }
 
 pub(super) mod traction_loss {

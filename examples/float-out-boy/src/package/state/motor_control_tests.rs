@@ -46,12 +46,9 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
     // Upstream `motor_control_apply` resets timeout, keeps current control
     // on for 50ms, sends the requested current, then clears the request at
     // `third_party/float-out-boy/src/motor_control.c:92-99` and `third_party/float-out-boy/src/motor_control.c:121-122`.
-    assert_eq!(motor.keep_alive_count(), 1);
+    assert_eq!(motor.reset_timeout_count(), 1);
     assert_eq!(motor.current_off_delay_count(), 1);
-    assert_f32_eq!(
-        motor.commanded_current_off_delay().duration().as_seconds(),
-        0.05
-    );
+    assert_f32_eq!(motor.commanded_current_off_delay().as_seconds(), 0.05);
     assert_eq!(motor.current_command_count(), 1);
     assert_f32_eq!(motor.commanded_current().current().as_amps(), 6.25);
     assert!(!state.apply_requested_motor_current(&bindings));
@@ -116,7 +113,7 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
             ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
             ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
         ),
-        ImuSamplePeriod::new(VescSeconds::from_seconds(0.002)),
+        VescSeconds::from_seconds(0.002),
     );
     state.handle_imu_control_sample(
         sample,
@@ -211,23 +208,23 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             );
         telemetry.set_imu_ready(true);
         telemetry.set_imu_attitude(
-            AngleRadians::from_radians(0.0),
-            AngleRadians::from_radians(0.0),
-            AngleRadians::from_radians(0.0),
+            Angle::from_radians(0.0),
+            Angle::from_radians(0.0),
+            Angle::from_radians(0.0),
         );
         let imu = telemetry.imu();
         let payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         );
-        let setpoint = AngleDegrees::from_degrees(10.0 * motor_current.signum());
+        let setpoint = Angle::from_degrees(10.0 * motor_current.signum());
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
         let mut state = FloatOutBoyPackageState::new(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-                .with_balance_pitch(AngleRadians::from_radians(0.0))
+                .with_balance_pitch(Angle::from_radians(0.0))
                 .with_ride_state(FloatOutBoyRideState::new(
                     FloatOutBoyRunState::Running,
                     FloatOutBoyMode::Normal,
@@ -267,7 +264,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
-        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+        run_stationary_imu_tick(&mut state, Angle::ZERO);
 
         // Upstream `motor_data_update` caches `l_current_max` and
         // `fabsf(l_current_min)` at `third_party/float-out-boy/src/motor_data.c:90-91`; RUNNING uses

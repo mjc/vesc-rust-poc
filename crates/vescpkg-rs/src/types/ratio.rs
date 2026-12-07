@@ -10,6 +10,42 @@ macro_rules! ratio_type {
         pub struct $name(Ratio);
 
         impl $name {
+            /// Zero ratio in this domain.
+            pub const ZERO: Self = Self(Ratio::ZERO);
+
+            /// Full ratio in this domain.
+            pub const FULL: Self = Self(Ratio::FULL);
+
+            /// Construct a checked ratio in `0.0..=1.0`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::BoundedUnitError`] when `ratio` is outside `0.0..=1.0`.
+            pub const fn from_ratio(ratio: f32) -> Result<Self, crate::BoundedUnitError> {
+                match Ratio::from_ratio(ratio) {
+                    Ok(ratio) => Ok(Self(ratio)),
+                    Err(err) => Err(err),
+                }
+            }
+
+            /// Construct from a known-good package constant in `0.0..=1.0`.
+            #[must_use]
+            pub const fn from_ratio_const(ratio: f32) -> Self {
+                Self(Ratio::from_ratio_const(ratio))
+            }
+
+            /// Clamp a scalar into `0.0..=1.0`.
+            #[must_use]
+            pub const fn clamped(ratio: f32) -> Self {
+                Self(Ratio::clamped(ratio))
+            }
+
+            /// Return the ratio as a primitive scalar.
+            #[must_use]
+            pub const fn as_ratio(self) -> f32 {
+                self.0.as_ratio()
+            }
+
             /// Wrap a generic ratio with VESC-domain meaning.
             #[must_use]
             pub const fn new(ratio: Ratio) -> Self {
@@ -33,6 +69,39 @@ macro_rules! signed_ratio_type {
         pub struct $name(SignedRatio);
 
         impl $name {
+            /// Zero signed ratio in this domain.
+            pub const ZERO: Self = Self(SignedRatio::ZERO);
+
+            /// Construct a checked signed ratio in `-1.0..=1.0`.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::BoundedUnitError`] when `ratio` is outside `-1.0..=1.0`.
+            pub const fn from_ratio(ratio: f32) -> Result<Self, crate::BoundedUnitError> {
+                match SignedRatio::from_ratio(ratio) {
+                    Ok(ratio) => Ok(Self(ratio)),
+                    Err(err) => Err(err),
+                }
+            }
+
+            /// Construct from a known-good package constant in `-1.0..=1.0`.
+            #[must_use]
+            pub const fn from_ratio_const(ratio: f32) -> Self {
+                Self(SignedRatio::from_ratio_const(ratio))
+            }
+
+            /// Clamp a scalar into `-1.0..=1.0`.
+            #[must_use]
+            pub const fn clamped(ratio: f32) -> Self {
+                Self(SignedRatio::clamped(ratio))
+            }
+
+            /// Return the signed ratio as a primitive scalar.
+            #[must_use]
+            pub const fn as_ratio(self) -> f32 {
+                self.0.as_ratio()
+            }
+
             /// Wrap a generic signed ratio with VESC-domain meaning.
             #[must_use]
             pub const fn new(ratio: SignedRatio) -> Self {
@@ -64,8 +133,8 @@ ratio_type!(
 impl DutyCycle {
     /// Return the unsigned magnitude used by firmware protection thresholds.
     #[must_use]
-    pub fn magnitude(self) -> Ratio {
-        Ratio::clamped(self.ratio().as_ratio().abs())
+    pub const fn magnitude(self) -> Ratio {
+        self.ratio().abs()
     }
 }
 

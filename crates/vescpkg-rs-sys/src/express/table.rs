@@ -59,7 +59,10 @@ macro_rules! define_express_slots {
             /// Return whether this slot contains a nullable function pointer.
             #[must_use]
             pub const fn is_callable(self) -> bool {
-                matches!(self.kind(), ExpressSlotKind::Function)
+                match self.kind() {
+                    ExpressSlotKind::Function => true,
+                    ExpressSlotKind::Scalar => false,
+                }
             }
         }
 

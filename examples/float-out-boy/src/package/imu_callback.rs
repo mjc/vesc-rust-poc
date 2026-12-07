@@ -1,5 +1,5 @@
 use super::FloatOutBoyPackageState;
-use vescpkg_rs::prelude::{AngleRadians, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Angle, TimestampTicks, VescSeconds};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, TimerInstant};
 
 struct FloatOutBoyImuRead;
@@ -7,8 +7,8 @@ struct FloatOutBoyImuRead;
 struct ImuCallbackInputs {
     sampled_at: TimerInstant,
     imu_ready: bool,
-    pitch: AngleRadians,
-    roll: AngleRadians,
+    pitch: Angle,
+    roll: Angle,
 }
 
 impl ImuCallbackInputs {
@@ -31,7 +31,7 @@ fn commit_imu_callback_sample(
     sample_age: VescSeconds,
     motor: &impl MotorOutput,
 ) {
-    state.update_imu_latency(inputs.imu_ready, entered_at, sample.period().duration());
+    state.update_imu_latency(inputs.imu_ready, entered_at, sample.period());
     if FloatOutBoyPackageState::accept_imu_callback_sample(sample_age) {
         state.handle_imu_control_sample_with_inputs(sample, inputs.pitch, inputs.roll, motor, now);
     }

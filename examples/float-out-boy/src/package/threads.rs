@@ -385,7 +385,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
         }
         let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
-        let imu_frequency = ctx.firmware().settings().imu_sample_rate().sample_rate();
+        let imu_frequency = ctx.firmware().settings().imu_sample_rate();
         let frequency_epoch = ctx.firmware().clock().now();
         let _ = ctx.with_state_mut(|state| {
             state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
@@ -497,14 +497,14 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
                 let _ = threads.set_priority(priority);
             }
         }
-        let mut last_imu_sample_rate = ctx.firmware().settings().imu_sample_rate().sample_rate();
+        let mut last_imu_sample_rate = ctx.firmware().settings().imu_sample_rate();
         while !ctx.firmware().threads().should_terminate() {
             let (odometer, system_time_ticks, current_time, changed_imu_sample_rate) = {
                 let firmware = ctx.firmware();
                 let odometer = firmware.telemetry().odometer();
                 let clock = firmware.clock();
                 let system_time_ticks = clock.now();
-                let current_imu_sample_rate = firmware.settings().imu_sample_rate().sample_rate();
+                let current_imu_sample_rate = firmware.settings().imu_sample_rate();
                 let changed_imu_sample_rate = (current_imu_sample_rate != last_imu_sample_rate)
                     .then(|| {
                         last_imu_sample_rate = current_imu_sample_rate;

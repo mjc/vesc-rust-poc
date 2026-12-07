@@ -323,7 +323,7 @@ fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
     firmware.with_effects(|effects| {
         effects
             .settings()
-            .set_foc_motor_flux_linkage(FocMotorFluxLinkage::new(FluxLinkage::from_webers(0.001)))
+            .set_foc_motor_flux_linkage(FluxLinkage::from_webers(0.001))
             .unwrap();
     });
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
@@ -382,9 +382,9 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     );
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
+        Angle::from_radians(0.0),
     );
     let telemetry = firmware.telemetry();
     let imu = firmware.imu();
@@ -400,14 +400,14 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
         Voltage::from_volts(0.0),
         FloatOutBoyFootpadState::None,
     );
-    let setpoint = AngleDegrees::from_degrees(1.0);
+    let setpoint = Angle::from_degrees(1.0);
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
-            .with_balance_pitch(AngleRadians::from_radians(0.0))
+            .with_balance_pitch(Angle::from_radians(0.0))
             .with_ride_state(ride_state)
             .with_footpad(no_footpads)
             .with_setpoints(setpoints)
@@ -429,7 +429,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
-    run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+    run_stationary_imu_tick(&mut state, Angle::ZERO);
 
     let ride_state = state.all_data_payloads().ride_state();
     // Upstream detects traction loss from acceleration, ERPM, and duty at

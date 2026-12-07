@@ -10,6 +10,21 @@ macro_rules! temperature_type {
         pub struct $name(Temperature);
 
         impl $name {
+            /// Zero temperature in degrees Celsius.
+            pub const ZERO: Self = Self(Temperature::ZERO);
+
+            /// Construct directly from degrees Celsius.
+            #[must_use]
+            pub const fn from_degrees_celsius(celsius: f32) -> Self {
+                Self(Temperature::from_degrees_celsius(celsius))
+            }
+
+            /// Return the temperature in degrees Celsius.
+            #[must_use]
+            pub const fn as_degrees_celsius(self) -> f32 {
+                self.0.as_degrees_celsius()
+            }
+
             /// Wrap a generic temperature with VESC-domain meaning.
             #[must_use]
             pub const fn new(temperature: Temperature) -> Self {
@@ -25,7 +40,6 @@ macro_rules! temperature_type {
     };
 }
 
-temperature_type!(FetTemperature, "FET temperature.");
 temperature_type!(MotorTemperature, "Motor temperature.");
 temperature_type!(MosfetTemperature, "MOSFET temperature.");
 temperature_type!(

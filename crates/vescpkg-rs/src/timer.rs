@@ -27,7 +27,7 @@ impl FixedRateLoopTiming {
     /// Return the nominal sleep duration before accounting for loop work.
     #[must_use]
     pub fn nominal_sleep(self) -> Duration {
-        ticks_to_duration(self.nominal_ticks.get())
+        Duration::from(SystemTicks::from_ticks(self.nominal_ticks.get()))
     }
 
     /// Return the remaining sleep after rounding work time to system ticks.
@@ -40,20 +40,15 @@ impl FixedRateLoopTiming {
         }
         let work_ticks =
             crate::protocol_buffer::saturating_trunc_f32_to_u32(elapsed * tick_rate + 0.5);
-        ticks_to_duration(self.nominal_ticks.get().saturating_sub(work_ticks).max(1))
+        Duration::from(SystemTicks::from_ticks(
+            self.nominal_ticks.get().saturating_sub(work_ticks).max(1),
+        ))
     }
 }
 
-const TICKS_PER_SECOND: u32 = 10_000;
-const NANOS_PER_TICK: u32 = 1_000_000_000 / TICKS_PER_SECOND;
-const _: () = assert!(SYSTEM_TICK_RATE_HZ == 10_000);
-
-fn ticks_to_duration(ticks: u32) -> Duration {
-    Duration::new(
-        u64::from(ticks / TICKS_PER_SECOND),
-        (ticks % TICKS_PER_SECOND) * NANOS_PER_TICK,
-    )
-}
+const _: () = {
+    assert!(SYSTEM_TICK_RATE_HZ == 10_000);
+};
 
 /// A restartable timer backed by the wrapping VESC system clock.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +74,12 @@ impl WrappingTimer {
         now.wrapping_duration_since(self.0)
     }
 
+    /// Return the wrapping elapsed duration in [`VescSeconds`] at one timestamp.
+    #[must_use]
+    pub fn elapsed_seconds(self, now: TimestampTicks) -> VescSeconds {
+        self.elapsed(now).as_vesc_seconds()
+    }
+
     /// Restart this timer at the supplied timestamp.
     pub fn restart(&mut self, now: TimestampTicks) {
         self.0 = now;
@@ -88,6 +89,12 @@ impl WrappingTimer {
     #[must_use]
     pub fn older_than(self, now: TimestampTicks, duration: VescSeconds) -> bool {
         timer_older(now, self.0, duration)
+    }
+
+    /// Return whether this timer is strictly older than a tick duration.
+    #[must_use]
+    pub const fn older_than_ticks(self, now: TimestampTicks, ticks: SystemTicks) -> bool {
+        self.elapsed(now).as_ticks() > ticks.as_ticks()
     }
 
     /// Return whether this timer is strictly older than whole seconds.
@@ -151,7 +158,7 @@ mod tests {
 
     #[test]
     fn tick_conversion_handles_boundaries_without_wide_division() {
-        use super::ticks_to_duration;
+        use crate::SystemTicks;
         for (ticks, expected) in [
             (0, Duration::ZERO),
             (1, Duration::from_micros(100)),
@@ -159,7 +166,7 @@ mod tests {
             (10_000, Duration::from_secs(1)),
             (u32::MAX, Duration::new(429_496, 729_500_000)),
         ] {
-            assert_eq!(ticks_to_duration(ticks), expected);
+            assert_eq!(Duration::from(SystemTicks::from_ticks(ticks)), expected);
         }
     }
 

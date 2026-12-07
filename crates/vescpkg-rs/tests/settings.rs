@@ -60,7 +60,7 @@ fn typed_settings_read_write_and_persist() {
             .as_revolutions_per_minute(),
         8_000.0
     );
-    assert_eq!(settings.imu_sample_rate().sample_rate().as_hertz(), 500.0);
+    assert_eq!(settings.imu_sample_rate().as_hertz(), 500.0);
     assert_eq!(settings.imu_rotation_roll().as_degrees(), 0.0);
     assert_eq!(settings.imu_rotation_pitch().as_degrees(), 0.0);
     assert_eq!(settings.imu_rotation_yaw().as_degrees(), 0.0);
@@ -117,16 +117,10 @@ fn typed_settings_read_write_and_persist() {
         vescpkg_rs::ShutdownMode::AlwaysOn
     );
     assert_eq!(settings.gear_ratio().unwrap().as_f32(), 2.5);
-    assert_eq!(settings.wheel_diameter().distance().as_meters(), 0.165);
-    assert_eq!(settings.foc_motor_resistance().resistance().as_ohms(), 0.03);
-    assert_eq!(
-        settings.foc_motor_inductance().inductance().as_henries(),
-        0.000_012
-    );
-    assert_eq!(
-        settings.foc_motor_flux_linkage().flux_linkage().as_webers(),
-        0.004
-    );
+    assert_eq!(settings.wheel_diameter().as_meters(), 0.165);
+    assert_eq!(settings.foc_motor_resistance().as_ohms(), 0.03);
+    assert_eq!(settings.foc_motor_inductance().as_henries(), 0.000_012);
+    assert_eq!(settings.foc_motor_flux_linkage().as_webers(), 0.004);
     assert_eq!(settings.battery_capacity().as_amp_hours(), 20.0);
     assert_eq!(settings.motor_no_load_current().current().as_amps(), 1.5);
     assert_eq!(settings.input_voltage_min().voltage().as_volts(), 20.0);
@@ -233,19 +227,16 @@ fn typed_settings_read_write_and_persist() {
         )
         .unwrap();
     settings
-        .set_imu_sample_rate(
-            effects,
-            vescpkg_rs::ImuSampleRate::new(vescpkg_rs::SampleRate::from_hertz(1_000.0)),
-        )
+        .set_imu_sample_rate(effects, vescpkg_rs::SampleRate::from_hertz(1_000.0))
         .unwrap();
     settings
-        .set_imu_rotation_roll(effects, vescpkg_rs::AngleDegrees::from_degrees(1.0))
+        .set_imu_rotation_roll(effects, vescpkg_rs::Angle::from_degrees(1.0))
         .unwrap();
     settings
-        .set_imu_rotation_pitch(effects, vescpkg_rs::AngleDegrees::from_degrees(-2.0))
+        .set_imu_rotation_pitch(effects, vescpkg_rs::Angle::from_degrees(-2.0))
         .unwrap();
     settings
-        .set_imu_rotation_yaw(effects, vescpkg_rs::AngleDegrees::from_degrees(3.0))
+        .set_imu_rotation_yaw(effects, vescpkg_rs::Angle::from_degrees(3.0))
         .unwrap();
     settings
         .set_imu_acceleration_confidence_decay(effects, vescpkg_rs::Ratio::from_ratio_const(0.8))
@@ -335,28 +326,16 @@ fn typed_settings_read_write_and_persist() {
         .set_gear_ratio(effects, vescpkg_rs::GearRatio::try_new(3.0).unwrap())
         .unwrap();
     settings
-        .set_wheel_diameter(
-            effects,
-            vescpkg_rs::WheelDiameter::new(vescpkg_rs::Distance::from_meters(0.2)),
-        )
+        .set_wheel_diameter(effects, vescpkg_rs::Distance::from_meters(0.2))
         .unwrap();
     settings
-        .set_foc_motor_resistance(
-            effects,
-            vescpkg_rs::FocMotorResistance::new(vescpkg_rs::Resistance::from_ohms(0.04)),
-        )
+        .set_foc_motor_resistance(effects, vescpkg_rs::Resistance::from_ohms(0.04))
         .unwrap();
     settings
-        .set_foc_motor_inductance(
-            effects,
-            vescpkg_rs::FocMotorInductance::new(vescpkg_rs::Inductance::from_henries(0.000_02)),
-        )
+        .set_foc_motor_inductance(effects, vescpkg_rs::Inductance::from_henries(0.000_02))
         .unwrap();
     settings
-        .set_foc_motor_flux_linkage(
-            effects,
-            vescpkg_rs::FocMotorFluxLinkage::new(vescpkg_rs::FluxLinkage::from_webers(0.005)),
-        )
+        .set_foc_motor_flux_linkage(effects, vescpkg_rs::FluxLinkage::from_webers(0.005))
         .unwrap();
     settings
         .set_battery_capacity(effects, vescpkg_rs::Charge::from_amp_hours(24.0))
@@ -483,7 +462,7 @@ fn typed_settings_read_write_and_persist() {
             .as_revolutions_per_minute(),
         7_000.0
     );
-    assert_eq!(settings.imu_sample_rate().sample_rate().as_hertz(), 1_000.0);
+    assert_eq!(settings.imu_sample_rate().as_hertz(), 1_000.0);
     assert_eq!(settings.imu_rotation_roll().as_degrees(), 1.0);
     assert_eq!(settings.imu_rotation_pitch().as_degrees(), -2.0);
     assert_eq!(settings.imu_rotation_yaw().as_degrees(), 3.0);
@@ -540,16 +519,10 @@ fn typed_settings_read_write_and_persist() {
         vescpkg_rs::ShutdownMode::OffAfter5Minutes
     );
     assert_eq!(settings.gear_ratio().unwrap().as_f32(), 3.0);
-    assert_eq!(settings.wheel_diameter().distance().as_meters(), 0.2);
-    assert_eq!(settings.foc_motor_resistance().resistance().as_ohms(), 0.04);
-    assert_eq!(
-        settings.foc_motor_inductance().inductance().as_henries(),
-        0.000_02
-    );
-    assert_eq!(
-        settings.foc_motor_flux_linkage().flux_linkage().as_webers(),
-        0.005
-    );
+    assert_eq!(settings.wheel_diameter().as_meters(), 0.2);
+    assert_eq!(settings.foc_motor_resistance().as_ohms(), 0.04);
+    assert_eq!(settings.foc_motor_inductance().as_henries(), 0.000_02);
+    assert_eq!(settings.foc_motor_flux_linkage().as_webers(), 0.005);
     assert_eq!(settings.battery_capacity().as_amp_hours(), 24.0);
     assert_eq!(settings.motor_no_load_current().current().as_amps(), 2.0);
     assert_eq!(settings.input_voltage_min().voltage().as_volts(), 24.0);

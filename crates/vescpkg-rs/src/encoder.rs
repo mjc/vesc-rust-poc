@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
 
-use crate::AngleDegrees;
+use crate::Angle;
 
 #[cfg(not(target_arch = "arm"))]
 static ENCODER_OWNED: AtomicBool = AtomicBool::new(false);
@@ -51,8 +51,8 @@ impl_error!(EncoderError {
 
 /// Safe callback behavior for one custom encoder provider.
 pub trait EncoderHandler {
-    /// Return the current encoder position in degrees.
-    fn read_degrees() -> AngleDegrees;
+    /// Return the current encoder position.
+    fn read_degrees() -> Angle;
     /// Return whether the encoder currently reports a fault.
     fn has_fault() -> bool;
     /// Return a static NUL-terminated encoder description.
@@ -183,15 +183,15 @@ impl crate::test_support::FirmwareTest {
 #[cfg(test)]
 mod tests {
     use super::{ENCODER_ACTIVE, EncoderHandler, fault, info, read};
-    use crate::AngleDegrees;
+    use crate::Angle;
     use core::ffi::CStr;
     use core::sync::atomic::Ordering;
 
     struct Handler;
 
     impl EncoderHandler for Handler {
-        fn read_degrees() -> AngleDegrees {
-            AngleDegrees::from_degrees(12.0)
+        fn read_degrees() -> Angle {
+            Angle::from_degrees(12.0)
         }
 
         fn has_fault() -> bool {

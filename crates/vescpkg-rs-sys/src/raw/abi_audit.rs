@@ -347,12 +347,9 @@ fn concrete_abi_field_offsets_match_the_pinned_header() {
     ];
 
     for (name, rust_offsets) in expected {
-        if !cfg!(target_arch = "arm")
-            && matches!(
-                name,
-                "lbm_flat_value_t" | "lbm_array_header_t" | "PACKET_STATE_t"
-            )
-        {
+        let host_pointer_layout =
+            name == "lbm_flat_value_t" || name == "lbm_array_header_t" || name == "PACKET_STATE_t";
+        if !cfg!(target_arch = "arm") && host_pointer_layout {
             // The pinned C oracle is parsed for the STM32 target. Host
             // pointers are wider; those pointer-bearing records are checked
             // directly by the ARM build instead.
