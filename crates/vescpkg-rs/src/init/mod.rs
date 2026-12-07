@@ -31,46 +31,50 @@ unsafe fn destroy_owned_package_state<T>(state: core::ptr::NonNull<T>) {
     drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(state.as_ptr()) });
 }
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
+#[cfg(target_arch = "arm")]
 unsafe fn quiesce_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
     state: core::ptr::NonNull<T>,
 ) {
-    #[cfg(not(target_arch = "arm"))]
-    let _ = state;
     crate::runtime::release_callback_registrations();
     crate::gpio::reset_leases();
-    #[cfg(target_arch = "arm")]
     // SAFETY: the caller supplies the live package state pointer allocated with
     // a `FirmwareRuntime` header immediately preceding `T`.
     unsafe {
         crate::runtime::reset_firmware_runtime_gpio_leases(state);
         crate::runtime::disable_firmware_runtime_callback_dispatch(state);
     };
-    #[cfg(all(not(target_arch = "arm"), feature = "test-support"))]
-    crate::runtime::disable_callback_dispatch();
-    #[cfg(all(not(test), any(feature = "test-support", target_arch = "arm")))]
+    #[cfg(not(test))]
     {
-        #[cfg(not(target_arch = "arm"))]
-        {
-            T::runtime_store()
-                .take_callbacks(state)
-                .clear_registered(&crate::bindings::RealBindings);
-            if let Some(threads) = T::runtime_store().take_threads(state) {
-                threads.terminate_reverse(&crate::thread::ThreadApi::new(
-                    crate::thread::RealThreadBindings,
-                ));
-            }
+        crate::PackageStateStore::<T>::take_callbacks(state)
+            .clear_registered(&crate::bindings::RealBindings);
+        if let Some(threads) = crate::PackageStateStore::<T>::take_threads(state) {
+            threads.terminate_reverse(&crate::thread::ThreadApi::new(
+                crate::thread::RealThreadBindings,
+            ));
         }
-        #[cfg(target_arch = "arm")]
-        {
-            crate::PackageStateStore::<T>::take_callbacks(state)
-                .clear_registered(&crate::bindings::RealBindings);
-            if let Some(threads) = crate::PackageStateStore::<T>::take_threads(state) {
-                threads.terminate_reverse(&crate::thread::ThreadApi::new(
-                    crate::thread::RealThreadBindings,
-                ));
-            }
-        }
+    }
+}
+
+#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
+unsafe fn quiesce_host_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
+    state: core::ptr::NonNull<T>,
+    runtime_owned: bool,
+) {
+    let runtime = T::runtime_store();
+    if runtime_owned || !runtime.is_installed() {
+        let callbacks = runtime.take_callbacks_for_stop(state);
+        callbacks.release_host_slots();
+        crate::gpio::reset_leases();
+        #[cfg(feature = "test-support")]
+        crate::runtime::disable_callback_dispatch();
+        #[cfg(not(test))]
+        callbacks.clear_registered(&crate::bindings::RealBindings);
+    }
+    #[cfg(not(test))]
+    if runtime_owned && let Some(threads) = runtime.take_threads(state) {
+        threads.terminate_reverse(&crate::thread::ThreadApi::new(
+            crate::thread::RealThreadBindings,
+        ));
     }
 }
 
@@ -80,21 +84,33 @@ unsafe extern "C" fn stop_owned_package_state<T: crate::PackageRuntimeState>(
 ) {
     #[cfg(not(target_arch = "arm"))]
     {
-        let Some(mut state) = core::ptr::NonNull::new(arg.cast::<T>()) else {
+        let Some(handle) = core::ptr::NonNull::new(arg) else {
             return;
         };
-        let runtime = T::runtime_store();
-        if !runtime.begin_stop(state) {
+        let Some((header, mut state)) = crate::runtime::host_header_and_state_for_stop::<T>(handle)
+        else {
+            return;
+        };
+        if !header.begin_stop() {
             return;
         }
-        // SAFETY: begin-stop admission exclusively owns this live state.
-        unsafe { quiesce_package_callbacks_and_threads(state) };
-        runtime.finish_stop(state);
+        let runtime = T::runtime_store();
+        let runtime_owned = runtime.begin_stop(state);
+        // SAFETY: `header.begin_stop()` exclusively owns this live host installation.
+        unsafe { quiesce_host_package_callbacks_and_threads(state, runtime_owned) };
+        if runtime_owned {
+            runtime.finish_stop(state);
+        }
+        let Some(taken) = crate::runtime::finish_stop_host_header::<T>(header) else {
+            return;
+        };
+        debug_assert_eq!(taken, state);
         // SAFETY: stop owns the live state exclusively after callback and thread draining.
         let disposition = unsafe { state.as_mut() }.stop();
         match disposition {
             crate::PackageStopDisposition::Drop => {
-                // SAFETY: stop owns the state exclusively and reported it safe to destroy.
+                // SAFETY: stop owns the state exclusively and reported it safe to destroy,
+                // leaving only the `STOPPED` admission header as a reload tombstone.
                 unsafe { destroy_owned_package_state(state) };
             }
             crate::PackageStopDisposition::Retain => {}
@@ -145,6 +161,7 @@ fn install_stop_hook(info: *mut ffi::LibInfo) -> Result<(), PackageStartError> {
     if info.stop_fun.is_some() {
         return Err(PackageStartError::StateAlreadyInstalled);
     }
+    info.arg = core::ptr::null_mut();
     info.stop_fun = Some(crate::firmware::stop_handler_for_loader(info, stop_package));
     Ok(())
 }
@@ -175,6 +192,14 @@ pub enum PackageStartError {
     PackageNotRetained,
     /// Firmware rejected at least one required `LispBM` extension.
     ExtensionRegistrationIncomplete,
+    /// Host loader slot reached [`crate::MAX_RETAINED_TOMBSTONE_GENERATIONS`] in this session.
+    ///
+    /// Host fixtures track per-slot reload generations in trusted host-owned
+    /// metadata and fail closed at [`crate::MAX_RETAINED_TOMBSTONE_GENERATIONS`].
+    /// On ARM firmware, `VESC_IF` exposes no loader-side slot provenance or
+    /// callback-drain barrier, so ARM `init` checks `stop_fun == NULL` without
+    /// dereferencing stale `LibInfo.arg`.
+    ReloadTombstoneLimitReached,
 }
 
 impl core::fmt::Display for PackageStartError {
@@ -196,6 +221,9 @@ impl core::fmt::Display for PackageStartError {
             Self::PackageNotRetained => "package image is not retained",
             Self::ExtensionRegistrationIncomplete => {
                 "firmware rejected a required LispBM extension"
+            }
+            Self::ReloadTombstoneLimitReached => {
+                "loader slot reached the in-session reload tombstone limit"
             }
         })
     }
@@ -390,9 +418,16 @@ impl<'info> PackageStart<'info> {
 
     /// Allocate loader-owned package state and publish it for callbacks.
     ///
+    /// On stop, `T`, the 511-byte reply buffer, spawned thread handles, and
+    /// `RuntimeMutex` OS handles are dropped and freed, leaving only a tiny
+    /// `STOPPED` admission tombstone so late callbacks fail closed. On host
+    /// test fixtures, trusted host-owned slot metadata enforces
+    /// [`crate::MAX_RETAINED_TOMBSTONE_GENERATIONS`] per loader slot.
+    ///
     /// # Errors
     ///
-    /// Returns [`PackageStartError`] when allocation or state installation fails.
+    /// Returns [`PackageStartError`] when allocation fails, the slot is already
+    /// occupied, or [`PackageStartError::ReloadTombstoneLimitReached`] is hit.
     pub fn install_runtime_state<S: crate::PackageRuntimeState>(
         self,
         state_value: S,
@@ -466,70 +501,77 @@ impl<'info> PackageStart<'info> {
             Err(PackageStartError::LoaderUnavailable)
         }
 
-        #[cfg(target_arch = "arm")]
+        #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
         {
-            let handle = crate::runtime::allocate_and_install_firmware_runtime::<S>(initialize)
-                .ok_or(PackageStartError::AllocationFailed)?;
-            info.arg = handle.as_ptr().cast();
-            info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
-                info,
-                stop_owned_package_state::<S>,
-            ));
-            let callback_recorder = CallbackRecorder::new(handle);
-            let info_ptr = self.info;
-            let extension_image_pinned = self.extension_image_pinned;
-            self.finished = true;
-            Ok(StatefulPackageStart {
-                info: info_ptr,
-                state: handle,
-                callback_recorder,
-                extension_image_pinned,
-                data_recorder_buffer_taken: false,
-                finished: false,
-                _info: core::marker::PhantomData,
-            })
-        }
-
-        #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-        {
-            let mut owned_state = {
-                // A user-provided in-place initializer may panic after initializing
-                // pinned fields. Leak the allocation during unwinding so their drop
-                // guarantee is not violated; device panics already do not unwind.
-                let mut state =
-                    core::mem::ManuallyDrop::new(crate::rust_alloc::boxed::Box::<S>::new_uninit());
-                initialize(&mut state);
-                // SAFETY: initialization completed, so ownership can leave the
-                // unwind guard and become a normal initialized box.
-                let state = unsafe { core::mem::ManuallyDrop::take(&mut state) };
-                // SAFETY: every internal initializer writes one complete `S`.
-                unsafe { state.assume_init() }
-            };
-            let state = owned_state.as_mut();
-            // SAFETY: this allocation owns `state` until package stop.
-            if !unsafe { S::runtime_store().install_owned(state) } {
-                return Err(PackageStartError::StateAlreadyInstalled);
+            #[cfg(target_arch = "arm")]
+            {
+                let handle = crate::runtime::allocate_and_install_firmware_runtime::<S>(initialize)
+                    .ok_or(PackageStartError::AllocationFailed)?;
+                info.arg = handle.as_ptr().cast();
+                info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
+                    info,
+                    stop_owned_package_state::<S>,
+                ));
+                let callback_recorder = CallbackRecorder::new(handle);
+                let info_ptr = self.info;
+                let extension_image_pinned = self.extension_image_pinned;
+                self.finished = true;
+                Ok(StatefulPackageStart {
+                    info: info_ptr,
+                    state: handle,
+                    callback_recorder,
+                    extension_image_pinned,
+                    data_recorder_buffer_taken: false,
+                    finished: false,
+                    _info: core::marker::PhantomData,
+                })
             }
-            let handle = core::ptr::NonNull::from(&mut *state);
-            info.arg = handle.as_ptr().cast();
-            info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
-                info,
-                stop_owned_package_state::<S>,
-            ));
-            let callback_recorder = CallbackRecorder::new(handle);
-            let _ = crate::rust_alloc::boxed::Box::into_raw(owned_state);
-            let info_ptr = self.info;
-            let extension_image_pinned = self.extension_image_pinned;
-            self.finished = true;
-            Ok(StatefulPackageStart {
-                info: info_ptr,
-                state: handle,
-                callback_recorder,
-                extension_image_pinned,
-                data_recorder_buffer_taken: false,
-                finished: false,
-                _info: core::marker::PhantomData,
-            })
+
+            #[cfg(not(target_arch = "arm"))]
+            {
+                crate::runtime::prepare_host_slot_install(info)?;
+                let mut owned_state = {
+                    // A user-provided in-place initializer may panic after initializing
+                    // pinned fields. Leak the allocation during unwinding so their drop
+                    // guarantee is not violated; device panics already do not unwind.
+                    let mut state = core::mem::ManuallyDrop::new(
+                        crate::rust_alloc::boxed::Box::<S>::new_uninit(),
+                    );
+                    initialize(&mut state);
+                    // SAFETY: initialization completed, so ownership can leave the
+                    // unwind guard and become a normal initialized box.
+                    let state = unsafe { core::mem::ManuallyDrop::take(&mut state) };
+                    // SAFETY: every internal initializer writes one complete `S`.
+                    unsafe { state.assume_init() }
+                };
+                let state = owned_state.as_mut();
+                // SAFETY: this allocation owns `state` until package stop.
+                if !unsafe { S::runtime_store().install_owned(state) } {
+                    return Err(PackageStartError::StateAlreadyInstalled);
+                }
+                let handle = core::ptr::NonNull::from(&mut *state);
+                let header =
+                    crate::runtime::alloc_and_register_host_runtime_header::<S>(info, handle);
+                info.arg = header.as_ptr().cast();
+                info.stop_fun = Some(crate::firmware::stop_handler_for_loader(
+                    info,
+                    stop_owned_package_state::<S>,
+                ));
+                let callback_recorder = CallbackRecorder::new(handle, header);
+                let _ = crate::rust_alloc::boxed::Box::into_raw(owned_state);
+                let info_ptr = self.info;
+                let extension_image_pinned = self.extension_image_pinned;
+                self.finished = true;
+                Ok(StatefulPackageStart {
+                    info: info_ptr,
+                    state: handle,
+                    callback_recorder,
+                    extension_image_pinned,
+                    data_recorder_buffer_taken: false,
+                    finished: false,
+                    _info: core::marker::PhantomData,
+                })
+            }
         }
     }
 

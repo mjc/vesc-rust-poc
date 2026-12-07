@@ -1624,6 +1624,7 @@ mod tests {
     struct EchoIntegerExtension;
 
     static SLOT: PackageStateStore<State> = PackageStateStore::new();
+    static SLOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl PackageRuntimeState for State {
         fn runtime_store() -> &'static PackageStateStore<Self> {
@@ -1658,6 +1659,9 @@ mod tests {
 
     #[test]
     fn stateful_lbm_extension_handler_passes_package_state() {
+        let _lock = SLOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             // SAFETY: `arg_count == 0` so the handler does not dereference null `args`.
             unsafe { stateful_lbm_extension_handler::<TestExtension>(core::ptr::null_mut(), 0) },
@@ -1736,6 +1740,9 @@ mod tests {
 
     #[test]
     fn extension_handlers_return_canonical_nil_for_invalid_arguments() {
+        let _lock = SLOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let nil = LispValue::nil().raw().0;
 
         assert_eq!(
@@ -1860,6 +1867,10 @@ mod tests {
             state.calls += delta;
             LispValue::from(u16::try_from(state.calls).unwrap_or(u16::MAX))
         }
+
+        let _lock = SLOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let state = Box::leak(Box::new(State { calls: 0 }));
         // SAFETY: `state` is leaked for the duration of this test and cleared before exit.

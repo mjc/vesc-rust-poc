@@ -136,9 +136,46 @@ unsafe impl crate::__macro_support::PackageImuReadCallback for TestPackageImuRea
 }
 
 static CALLBACK_REGISTRATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static OWNED_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static INIT_CALL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct TestLibInfo(ffi::LibInfo);
+
+impl TestLibInfo {
+    const fn new(base_addr: u32) -> Self {
+        Self(ffi::LibInfo {
+            stop_fun: None,
+            arg: core::ptr::null_mut(),
+            base_addr,
+        })
+    }
+}
+
+impl core::ops::Deref for TestLibInfo {
+    type Target = ffi::LibInfo;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for TestLibInfo {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for TestLibInfo {
+    fn drop(&mut self) {
+        crate::runtime::unregister_host_loader_slot(&self.0);
+    }
+}
 
 #[test]
 fn package_init_records_device_initialization() {
+    let _lock = INIT_CALL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reset_init_call_count_for_tests();
 
     assert_eq!(
@@ -150,14 +187,13 @@ fn package_init_records_device_initialization() {
 
 #[test]
 fn package_init_installs_a_stop_hook() {
+    let _lock = INIT_CALL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reset_init_call_count_for_tests();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
 
-    assert_eq!(init_for_tests(&raw mut info), Ok(()));
+    assert_eq!(init_for_tests(&raw mut *info), Ok(()));
 
     let stop_fun = info.stop_fun.expect("stop hook");
     // SAFETY: `stop_fun` and `info.arg` were installed by `init_for_tests`.
@@ -184,13 +220,12 @@ fn install_stop_hook_rejects_null_loader_metadata() {
 
 #[test]
 fn package_start_owns_runtime_state_until_stop() {
+    let _lock = OWNED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     OWNED_STATE_STOPS.store(0, Ordering::Relaxed);
     OWNED_STATE_DROPS.store(0, Ordering::Relaxed);
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(OwnedState(37))
         .expect("install state");
@@ -209,11 +244,7 @@ fn package_start_owns_runtime_state_until_stop() {
     let arg = started.raw_info_mut().unwrap().arg;
     assert!(started.finish_start(true));
 
-    let mut dup_info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut dup_info = TestLibInfo::new(0);
     assert_eq!(
         super::PackageStart::from_lib_info(&mut dup_info)
             .install_runtime_state(OwnedState(99))
@@ -237,11 +268,10 @@ fn package_start_owns_runtime_state_until_stop() {
 #[cfg(feature = "in-place-init")]
 #[test]
 fn runtime_state_initializer_writes_final_storage() {
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let _lock = OWNED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state_in_place(pin_init::init_pin!(OwnedState(41)))
         .expect("in-place install");
@@ -254,11 +284,7 @@ fn runtime_state_initializer_writes_final_storage() {
 #[test]
 fn package_stop_can_retain_state_when_hardware_cannot_quiesce() {
     RETAINED_STATE_DROPS.store(0, Ordering::Relaxed);
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(RetainedState)
         .expect("install retained state");
@@ -279,11 +305,7 @@ fn package_stop_can_retain_state_when_hardware_cannot_quiesce() {
         None
     );
 
-    let mut replacement_info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut replacement_info = TestLibInfo::new(0);
     let mut replacement = super::PackageStart::from_lib_info(&mut replacement_info)
         .install_runtime_state(RetainedState)
         .expect("install replacement retained state");
@@ -309,11 +331,10 @@ fn package_stop_can_retain_state_when_hardware_cannot_quiesce() {
 
 #[test]
 fn package_start_initializes_runtime_state_after_installing_it() {
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let _lock = OWNED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state_with(OwnedState(37), |state| state.0 = 42)
         .expect("install and init state");
@@ -330,13 +351,12 @@ fn package_start_initializes_runtime_state_after_installing_it() {
 
 #[test]
 fn failed_package_start_rolls_back_owned_runtime_state() {
+    let _lock = OWNED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     OWNED_STATE_STOPS.store(0, Ordering::Relaxed);
     OWNED_STATE_DROPS.store(0, Ordering::Relaxed);
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(OwnedState(37))
         .unwrap();
@@ -353,13 +373,12 @@ fn failed_package_start_rolls_back_owned_runtime_state() {
 
 #[test]
 fn dropping_stateful_package_start_without_finish_rolls_back_and_allows_reinstall() {
+    let _lock = OWNED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     OWNED_STATE_STOPS.store(0, Ordering::Relaxed);
     OWNED_STATE_DROPS.store(0, Ordering::Relaxed);
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
 
     {
         let mut started = super::PackageStart::from_lib_info(&mut info)
@@ -398,11 +417,7 @@ fn runtime_install_failure_drops_state_before_publishing_loader_metadata() {
     // SAFETY: `existing` stays live until `FAILED_STATE.clear()` below.
     assert!(unsafe { FAILED_STATE.install(&mut existing) });
 
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let start = super::PackageStart::from_lib_info(&mut info);
 
     let result = start.install_runtime_state(FailedState);
@@ -418,11 +433,7 @@ fn runtime_install_failure_drops_state_before_publishing_loader_metadata() {
 
 #[test]
 fn package_start_reuses_a_loader_slot_with_a_stopped_tombstone() {
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
 
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(ReloadState)
@@ -443,6 +454,7 @@ fn package_start_reuses_a_loader_slot_with_a_stopped_tombstone() {
         .install_runtime_state(ReloadState)
         .expect("reload into tombstone slot");
     assert!(!reloaded.raw_info_mut().unwrap().arg.is_null());
+    assert_ne!(reloaded.raw_info_mut().unwrap().arg, arg);
     let stop = reloaded.raw_info_mut().unwrap().stop_fun.unwrap();
     let arg = reloaded.raw_info_mut().unwrap().arg;
     assert!(reloaded.finish_start(true));
@@ -455,16 +467,12 @@ fn package_start_spawns_threads_with_the_loader_state_identity() {
     unsafe extern "C" fn thread_entry(_arg: *mut core::ffi::c_void) {}
 
     let bindings = crate::thread::test_support::FakeThreadBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let (stop, arg) = {
         let mut started = super::PackageStart::from_lib_info(&mut info)
             .install_runtime_state(SpawnState)
             .unwrap();
-        let state_arg = started.raw_info_mut().unwrap().arg as usize;
+        let state_arg = started.state.as_ptr() as usize;
         let specs = [
             crate::ThreadSpec::<SpawnState>::from_stateful_entry(
                 thread_entry,
@@ -496,11 +504,7 @@ fn package_start_spawns_threads_with_the_loader_state_identity() {
 
 #[test]
 fn package_start_exposes_native_image_identity_internally() {
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info = TestLibInfo::new(0x2000);
     let mut start = super::PackageStart::from_lib_info(&mut info);
 
     let image = start.native_image().expect("native image");
@@ -576,11 +580,7 @@ fn package_start_clears_custom_config_when_app_data_is_rejected() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::with_set_handler_result(false);
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x3000,
-    };
+    let mut info = TestLibInfo::new(0x3000);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(ConfigState)
         .unwrap();
@@ -640,11 +640,7 @@ fn app_data_registration_rejects_replacement_until_package_stop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(State)
         .unwrap();
@@ -668,11 +664,7 @@ fn app_data_registration_rejects_replacement_until_package_stop() {
     // SAFETY: `stop` and `arg` were installed by `install_runtime_state` above.
     unsafe { stop(arg) };
 
-    let mut reloaded_info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut reloaded_info = TestLibInfo::new(0);
     let mut reloaded = super::PackageStart::from_lib_info(&mut reloaded_info)
         .install_runtime_state(State)
         .unwrap();
@@ -724,16 +716,11 @@ fn app_data_registration_checks_runtime_recording_before_calling_firmware() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(State)
         .unwrap();
-    let state_ptr = core::ptr::NonNull::new(started.raw_info_mut().unwrap().arg.cast::<State>())
-        .expect("installed state");
+    let state_ptr = started.state;
     assert!(STATE.begin_stop(state_ptr));
 
     assert_eq!(
@@ -743,11 +730,10 @@ fn app_data_registration_checks_runtime_recording_before_calling_firmware() {
     assert_eq!(bindings.handler_calls.get(), 0);
 
     let stop = started.raw_info_mut().unwrap().stop_fun.expect("stop hook");
-    let arg = started.raw_info_mut().unwrap().arg;
     assert!(!started.finish_start(true));
     STATE.finish_stop(state_ptr);
-    // SAFETY: `arg` was boxed by `install_runtime_state` and detached by `finish_stop`.
-    drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(arg.cast::<State>()) });
+    // SAFETY: `state_ptr` was boxed by `install_runtime_state` and detached by `finish_stop`.
+    drop(unsafe { crate::rust_alloc::boxed::Box::from_raw(state_ptr.as_ptr()) });
     let _ = stop;
 }
 
@@ -799,11 +785,7 @@ fn custom_config_registration_rejects_replacement_until_package_stop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0,
-    };
+    let mut info = TestLibInfo::new(0);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(State)
         .unwrap();
@@ -874,11 +856,7 @@ fn package_start_rejects_custom_config_larger_than_the_firmware_buffer() {
     );
 
     let bindings = FakeAppDataBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x3000,
-    };
+    let mut info = TestLibInfo::new(0x3000);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(ConfigState)
         .unwrap();
@@ -894,11 +872,7 @@ fn package_start_rejects_custom_config_larger_than_the_firmware_buffer() {
 #[test]
 fn package_start_registers_typed_imu_callback_from_loader_image() {
     let bindings = FakeAppDataBindings::new();
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x3000,
-    };
+    let mut info = TestLibInfo::new(0x3000);
     let image = ffi::NativeImage::from_info(&info);
     let mut started = super::PackageStart::from_lib_info(&mut info)
         .install_runtime_state(TestImuState)
@@ -945,11 +919,7 @@ fn package_start_rejects_state_install_without_loader_metadata() {
 fn package_start_registers_extensions_from_loader_metadata() {
     use crate::test_support::{FakeBindings, stubs};
 
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info = TestLibInfo::new(0x2000);
     let bindings = FakeBindings::new();
     let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&bindings);
     let mut start = super::PackageStart::from_lib_info(&mut info);
@@ -974,11 +944,7 @@ fn package_start_registers_extensions_from_loader_metadata() {
     );
     assert_eq!(bindings.last_handler.get(), descriptor.handler() as usize);
 
-    let mut rejected_info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut rejected_info = TestLibInfo::new(0x2000);
     let rejecting_bindings = FakeBindings::rejecting();
     let rejecting_lifecycle = crate::lifecycle_core::PackageLifecycle::new(&rejecting_bindings);
     let mut rejecting_start = super::PackageStart::from_lib_info(&mut rejected_info);
@@ -998,11 +964,7 @@ fn package_start_registers_extensions_from_loader_metadata() {
 fn package_start_keeps_an_extension_image_loaded_after_later_failure() {
     use crate::test_support::{FakeBindings, stubs};
 
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info = TestLibInfo::new(0x2000);
     let bindings = FakeBindings::with_add_results([true, false]);
     let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&bindings);
     let mut start = super::PackageStart::from_lib_info(&mut info);
@@ -1027,11 +989,7 @@ fn package_start_keeps_an_extension_image_loaded_after_later_failure() {
 fn package_start_rejects_extensions_before_the_image_is_retained() {
     use crate::test_support::{FakeBindings, stubs};
 
-    let mut info = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info = TestLibInfo::new(0x2000);
     let bindings = FakeBindings::new();
     let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&bindings);
     let mut start = super::PackageStart::from_lib_info(&mut info);
@@ -1154,11 +1112,7 @@ fn symbol_free_callback_macros_support_multiple_handlers() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::new();
 
-    let mut info_a = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info_a = TestLibInfo::new(0x2000);
     let mut started_a = super::PackageStart::from_lib_info(&mut info_a)
         .install_runtime_state(StateA)
         .unwrap();
@@ -1180,11 +1134,7 @@ fn symbol_free_callback_macros_support_multiple_handlers() {
     // SAFETY: `stop_a` and `arg_a` were installed by `install_runtime_state` above.
     unsafe { stop_a(arg_a) };
 
-    let mut info_b = ffi::LibInfo {
-        stop_fun: None,
-        arg: core::ptr::null_mut(),
-        base_addr: 0x2000,
-    };
+    let mut info_b = TestLibInfo::new(0x2000);
     let mut started_b = super::PackageStart::from_lib_info(&mut info_b)
         .install_runtime_state(StateB)
         .unwrap();
@@ -1409,4 +1359,347 @@ fn init_in_place_initializes_fields_and_drops_previous_fields_on_error() {
     assert_eq!(failed.err(), Some("boom"));
     // Already-initialized fields must be dropped in reverse order on error.
     assert_eq!(*log.borrow(), [20, 10]);
+}
+
+#[test]
+fn repeated_in_session_unload_load_cycles_free_state_and_enforce_tombstone_bound() {
+    struct CycleState {
+        generation: usize,
+    }
+
+    static CYCLE_STATE: crate::PackageStateStore<CycleState> = crate::PackageStateStore::new();
+    static CYCLE_STOPS: AtomicUsize = AtomicUsize::new(0);
+    static CYCLE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    impl crate::PackageRuntimeState for CycleState {
+        fn runtime_store() -> &'static crate::PackageStateStore<Self> {
+            &CYCLE_STATE
+        }
+
+        fn stop(&mut self) -> crate::PackageStopDisposition {
+            CYCLE_STOPS.fetch_add(1, Ordering::AcqRel);
+            crate::PackageStopDisposition::Drop
+        }
+    }
+
+    impl Drop for CycleState {
+        fn drop(&mut self) {
+            CYCLE_DROPS.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn run_cycle_generation(
+        info: &mut TestLibInfo,
+        generation: usize,
+        previous_arg: &mut *mut core::ffi::c_void,
+    ) {
+        let mut started = super::PackageStart::from_lib_info(info)
+            .install_runtime_state(CycleState { generation })
+            .expect("start within tombstone generation bound");
+        assert_eq!(
+            started.with_runtime_state(|state| state.generation),
+            generation
+        );
+        let stop = started
+            .raw_info_mut()
+            .unwrap()
+            .stop_fun
+            .expect("stop hook installed");
+        let arg = started.raw_info_mut().unwrap().arg;
+        assert!(!arg.is_null());
+        assert_ne!(arg, *previous_arg);
+        *previous_arg = arg;
+
+        assert!(started.finish_start(true));
+        assert_eq!(
+            CYCLE_STATE.with_expected(crate::runtime::ExpectedState::Any, |s| s.generation),
+            Some(generation)
+        );
+
+        // VESC unloads by invoking `stop_fun(arg)` and setting `stop_fun = NULL`,
+        // leaving stale `arg` pointing to the stopped tombstone.
+        // SAFETY: `stop` and `arg` were installed by `install_runtime_state`.
+        unsafe { stop(arg) };
+        info.stop_fun = None;
+        assert_eq!(info.arg, arg);
+        assert!(!CYCLE_STATE.is_installed());
+        assert_eq!(CYCLE_STOPS.load(Ordering::Acquire), generation);
+        assert_eq!(CYCLE_DROPS.load(Ordering::Acquire), generation);
+        assert_eq!(
+            CYCLE_STATE.with_expected(crate::runtime::ExpectedState::Any, |s| s.generation),
+            None
+        );
+
+        // Simulate a replacement C package clearing `arg = NULL` on unload:
+        // trusted host slot metadata must still enforce the per-slot bound.
+        if generation == 1 {
+            info.arg = core::ptr::null_mut();
+        }
+    }
+
+    let _registration_lock = CALLBACK_REGISTRATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    CYCLE_STOPS.store(0, Ordering::Release);
+    CYCLE_DROPS.store(0, Ordering::Release);
+
+    let mut info = TestLibInfo::new(0x2000);
+    let mut fresh_info = TestLibInfo::new(0x2000);
+    let mut previous_arg = core::ptr::null_mut();
+
+    for generation in 1..=crate::MAX_RETAINED_TOMBSTONE_GENERATIONS {
+        run_cycle_generation(&mut info, generation, &mut previous_arg);
+    }
+
+    // Generation MAX + 1 in the same loader slot fails closed before installing or leaking state.
+    let overflow = super::PackageStart::from_lib_info(&mut info)
+        .install_runtime_state(CycleState {
+            generation: crate::MAX_RETAINED_TOMBSTONE_GENERATIONS + 1,
+        })
+        .err();
+    assert_eq!(
+        overflow,
+        Some(PackageStartError::ReloadTombstoneLimitReached)
+    );
+    // The rejected `CycleState` value passed by value is dropped cleanly, while `stop()` did not run.
+    assert_eq!(
+        CYCLE_STOPS.load(Ordering::Acquire),
+        crate::MAX_RETAINED_TOMBSTONE_GENERATIONS
+    );
+    assert_eq!(
+        CYCLE_DROPS.load(Ordering::Acquire),
+        crate::MAX_RETAINED_TOMBSTONE_GENERATIONS + 1
+    );
+    assert!(info.stop_fun.is_none());
+    assert_eq!(info.arg, previous_arg);
+    assert!(!CYCLE_STATE.is_installed());
+
+    // A fresh loader slot (simulating a LispBM session restart) resets at generation 1.
+    let mut fresh_started = super::PackageStart::from_lib_info(&mut fresh_info)
+        .install_runtime_state(CycleState { generation: 1 })
+        .expect("fresh session starts at generation 1");
+    let fresh_stop = fresh_started.raw_info_mut().unwrap().stop_fun.unwrap();
+    let fresh_arg = fresh_started.raw_info_mut().unwrap().arg;
+    assert!(fresh_started.finish_start(true));
+    // SAFETY: `fresh_stop` and `fresh_arg` were installed by `install_runtime_state`.
+    unsafe { fresh_stop(fresh_arg) };
+}
+
+#[test]
+fn late_callbacks_remain_inert_across_multiple_reload_generations() {
+    struct MultiGenState {
+        gen_tag: u8,
+    }
+    struct MultiGenCallback;
+
+    static MULTI_GEN_STATE: crate::PackageStateStore<MultiGenState> =
+        crate::PackageStateStore::new();
+
+    impl crate::PackageRuntimeState for MultiGenState {
+        fn runtime_store() -> &'static crate::PackageStateStore<Self> {
+            &MULTI_GEN_STATE
+        }
+    }
+
+    impl crate::AppDataHandler for MultiGenCallback {
+        type State = MultiGenState;
+
+        fn handle(
+            context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            packet: crate::AppDataPacket<'_>,
+            reply: &mut crate::AppDataReply<'_>,
+        ) {
+            let tag = context.with_state(|state| state.gen_tag);
+            let mut out = [0_u8; 2];
+            out[0] = tag;
+            out[1] = packet.as_bytes().first().copied().unwrap_or(0);
+            let _ = reply.write(&out);
+        }
+    }
+
+    // SAFETY: synthetic image address used only with `FakeAppDataBindings`.
+    unsafe impl crate::__macro_support::PackageAppDataCallback for MultiGenCallback {
+        fn image_address() -> usize {
+            0x400
+        }
+    }
+
+    let _registration_lock = CALLBACK_REGISTRATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bindings = FakeAppDataBindings::new();
+    let mut info = crate::LoaderInfo::new();
+    info.set_program_address(crate::PackageProgramAddress::new(0x3000));
+    let mut gen1_header: Option<*mut core::ffi::c_void> = None;
+
+    for gen_tag in [1_u8, 2_u8, 3_u8] {
+        let mut started = super::PackageStart::from_info(&mut info)
+            .install_runtime_state(MultiGenState { gen_tag })
+            .expect("install generation state");
+        started
+            .register_app_data_with_bindings::<MultiGenCallback, _>(&bindings)
+            .expect("register app-data handler");
+        let arg = started.raw_info_mut().unwrap().arg;
+        assert!(started.finish_start(true));
+
+        if gen_tag == 1 {
+            gen1_header = Some(arg);
+        }
+        if gen_tag == 2 {
+            // While generation 2 is live, stale generation 1 header probes fail closed (`None`)
+            // while generation 2's header and callback succeed.
+            assert_eq!(
+                crate::runtime::probe_live_host_header_for_tests::<MultiGenState>(
+                    gen1_header.expect("generation 1 header retained")
+                ),
+                None
+            );
+            assert_eq!(
+                crate::runtime::probe_live_host_header_for_tests::<MultiGenState>(arg),
+                Some(())
+            );
+        }
+
+        let mut reply_buf = [0_u8; 8];
+        let (phases, reply_len) = crate::firmware::invoke_stateful_app_data_handler_with_reply::<
+            MultiGenCallback,
+        >(&[0xaa], &mut reply_buf)
+        .expect("live callback succeeds");
+        assert_eq!(phases, 1);
+        assert_eq!(reply_len, Some(2));
+        assert_eq!(&reply_buf[..2], &[gen_tag, 0xaa]);
+
+        // Unload generation and leave stale `info.arg` tombstone.
+        assert!(info.stop_for_test());
+        assert_eq!(
+            crate::runtime::probe_live_host_header_for_tests::<MultiGenState>(arg),
+            None
+        );
+
+        // Late callback after stop must be completely inert.
+        assert_eq!(
+            crate::firmware::invoke_stateful_app_data_handler_with_reply::<MultiGenCallback>(
+                &[0xbb],
+                &mut reply_buf
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn clear_state_before_stop_package_keeps_host_fixtures_stoppable_and_reusable() {
+    struct ClearStopState {
+        value: u8,
+    }
+    struct ClearStopCallback;
+
+    static CLEAR_STOP_STATE: crate::PackageStateStore<ClearStopState> =
+        crate::PackageStateStore::new();
+    static CLEAR_STOP_STOPS: AtomicUsize = AtomicUsize::new(0);
+    static CLEAR_STOP_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    impl crate::PackageRuntimeState for ClearStopState {
+        fn runtime_store() -> &'static crate::PackageStateStore<Self> {
+            &CLEAR_STOP_STATE
+        }
+
+        fn stop(&mut self) -> crate::PackageStopDisposition {
+            CLEAR_STOP_STOPS.fetch_add(1, Ordering::AcqRel);
+            crate::PackageStopDisposition::Drop
+        }
+    }
+
+    impl Drop for ClearStopState {
+        fn drop(&mut self) {
+            CLEAR_STOP_DROPS.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    impl crate::AppDataHandler for ClearStopCallback {
+        type State = ClearStopState;
+
+        fn handle(
+            context: &mut crate::StatefulCallbackContext<'_, Self::State>,
+            _packet: crate::AppDataPacket<'_>,
+            reply: &mut crate::AppDataReply<'_>,
+        ) {
+            let value = context.with_state(|state| state.value);
+            let _ = reply.write(&[value]);
+        }
+    }
+
+    // SAFETY: synthetic image address used only with `FakeAppDataBindings`.
+    unsafe impl crate::__macro_support::PackageAppDataCallback for ClearStopCallback {
+        fn image_address() -> usize {
+            0x440
+        }
+    }
+
+    let _registration_lock = CALLBACK_REGISTRATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    CLEAR_STOP_STOPS.store(0, Ordering::Release);
+    CLEAR_STOP_DROPS.store(0, Ordering::Release);
+
+    let bindings = FakeAppDataBindings::new();
+    let mut info = crate::test_support::LoaderInfo::new();
+    info.set_program_address(crate::PackageProgramAddress::new(0x3200));
+
+    let mut started = crate::test_support::package_start(&mut info)
+        .install_runtime_state(ClearStopState { value: 11 })
+        .expect("install first state");
+    started
+        .register_app_data_with_bindings::<ClearStopCallback, _>(&bindings)
+        .expect("register first callback");
+    assert!(started.finish_start(true));
+
+    // Clearing runtime state first must not wedge `stop_package` or slot reuse.
+    crate::test_support::clear_state(&CLEAR_STOP_STATE);
+    assert!(!CLEAR_STOP_STATE.is_installed());
+    assert!(crate::test_support::stop_package(&mut info));
+    assert_eq!(CLEAR_STOP_STOPS.load(Ordering::Acquire), 1);
+    assert_eq!(CLEAR_STOP_DROPS.load(Ordering::Acquire), 1);
+    assert!(!crate::test_support::stop_package(&mut info));
+
+    // Both the loader slot and runtime store are reusable at the next generation.
+    let mut restarted = crate::test_support::package_start(&mut info)
+        .install_runtime_state(ClearStopState { value: 22 })
+        .expect("reuse loader slot after clear_state + stop_package");
+    restarted
+        .register_app_data_with_bindings::<ClearStopCallback, _>(&bindings)
+        .expect("re-register callback after stop_package");
+    assert!(restarted.finish_start(true));
+
+    let mut reply_buf = [0_u8; 4];
+    let (_, reply_len) = crate::firmware::invoke_stateful_app_data_handler_with_reply::<
+        ClearStopCallback,
+    >(&[0x01], &mut reply_buf)
+    .expect("restarted callback succeeds");
+    assert_eq!(reply_len, Some(1));
+    assert_eq!(reply_buf[0], 22);
+
+    assert!(crate::test_support::stop_package(&mut info));
+    assert_eq!(CLEAR_STOP_STOPS.load(Ordering::Acquire), 2);
+    assert_eq!(CLEAR_STOP_DROPS.load(Ordering::Acquire), 2);
+
+    // Direct callback-only fixtures stay clearable and reusable via `install_state` + `clear_state`.
+    let mut direct_a = ClearStopState { value: 33 };
+    let guard_a = crate::test_support::install_state(&CLEAR_STOP_STATE, &mut direct_a);
+    assert!(guard_a.is_some());
+    assert!(CLEAR_STOP_STATE.is_installed());
+    crate::test_support::clear_state(&CLEAR_STOP_STATE);
+    assert!(!CLEAR_STOP_STATE.is_installed());
+    drop(guard_a);
+
+    let mut direct_b = ClearStopState { value: 44 };
+    let guard_b = crate::test_support::install_state(&CLEAR_STOP_STATE, &mut direct_b);
+    assert!(guard_b.is_some());
+    assert_eq!(
+        crate::test_support::with_installed_state(&CLEAR_STOP_STATE, |s| s.value),
+        Some(44)
+    );
+    drop(guard_b);
+    assert!(!CLEAR_STOP_STATE.is_installed());
 }

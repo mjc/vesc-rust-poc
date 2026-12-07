@@ -1622,6 +1622,7 @@ fn regression_session_info_startup_race_and_parked_retry_backoff() {
     use crate::protocol::FloatOutBoyMode;
     use float_out_boy_protocol::trail_telemetry::TRAIL_GATE_CONFIG_PERSIST_FAILED;
 
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let mut state =
         FloatOutBoyPackageState::from_persisted_config(sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
