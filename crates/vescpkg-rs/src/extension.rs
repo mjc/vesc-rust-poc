@@ -1894,6 +1894,10 @@ mod tests {
             super::encode_integer(4)
         );
         assert_eq!(
+            crate::test_support::with_installed_state(&SLOT, |state| state.calls),
+            Some(4)
+        );
+        assert_eq!(
             // SAFETY: `arg_count == 0` so the handler does not dereference null `args`.
             unsafe { (closure_desc.handler())(core::ptr::null_mut(), 0) },
             super::LBM_TRUE
