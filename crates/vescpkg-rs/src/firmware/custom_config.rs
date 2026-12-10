@@ -157,7 +157,7 @@ pub unsafe trait PackageCustomConfigCallback<const LEN: usize>:
 /// # Safety
 ///
 /// `buffer` must point to `LEN` writable bytes when the firmware expects a config copy.
-pub unsafe extern "C" fn stateful_custom_config_get<T, const LEN: usize>(
+pub(super) unsafe extern "C" fn stateful_custom_config_get<T, const LEN: usize>(
     buffer: *mut u8,
     is_default: bool,
 ) -> c_int
@@ -183,7 +183,9 @@ where
 /// VESC must uphold its `set_cfg` callback contract: `buffer` points to the
 /// complete `LEN`-byte serialized config for the duration of this call. The C
 /// callback ABI does not provide a separate runtime length.
-pub unsafe extern "C" fn stateful_custom_config_set<T, const LEN: usize>(buffer: *mut u8) -> bool
+pub(super) unsafe extern "C" fn stateful_custom_config_set<T, const LEN: usize>(
+    buffer: *mut u8,
+) -> bool
 where
     T: PackageCustomConfigCallback<LEN>,
 {
@@ -231,7 +233,7 @@ impl CustomConfigXmlOut {
 /// # Safety
 ///
 /// `buffer` must be a valid writable pointer to the firmware's output pointer slot.
-pub unsafe extern "C" fn stateful_custom_config_xml<T, const LEN: usize>(
+pub(super) unsafe extern "C" fn stateful_custom_config_xml<T, const LEN: usize>(
     buffer: *mut *mut u8,
 ) -> c_int
 where

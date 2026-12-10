@@ -9,6 +9,7 @@ mod custom_config;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 pub(crate) use app_data::AppDataReplyBuffer;
 pub use app_data::{
     AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,
@@ -31,7 +32,7 @@ pub use custom_config::{
 ///
 /// `info` must be null or point to live, exclusively borrowed loader metadata
 /// for the returned borrow.
-pub unsafe fn loader_info_mut<'a>(info: *mut LibInfo) -> Option<&'a mut LibInfo> {
+pub(crate) unsafe fn loader_info_mut<'a>(info: *mut LibInfo) -> Option<&'a mut LibInfo> {
     // SAFETY: the caller guarantees a non-null pointer is live and exclusively borrowed.
     NonNull::new(info).map(|mut info| unsafe { info.as_mut() })
 }
@@ -312,14 +313,14 @@ pub unsafe fn __firmware_package_state_ptr<T: 'static>(
 /// # Safety
 ///
 /// `values` must be null or point to `N` initialized, readable `T` values.
-pub unsafe fn firmware_array<T: Copy, const N: usize>(values: *const T) -> Option<[T; N]> {
+pub(crate) unsafe fn firmware_array<T: Copy, const N: usize>(values: *const T) -> Option<[T; N]> {
     let values = NonNull::new(values.cast_mut())?;
     // SAFETY: the caller guarantees `values` covers `N` initialized `T` values.
     let values = unsafe { core::slice::from_raw_parts(values.as_ptr().cast_const(), N) };
     values.try_into().ok()
 }
 
-pub(super) unsafe fn borrowed_slice<'a, T>(data: *const T, len: usize) -> Option<&'a [T]> {
+unsafe fn borrowed_slice<'a, T>(data: *const T, len: usize) -> Option<&'a [T]> {
     if len == 0 {
         return Some(&[]);
     }
@@ -333,7 +334,7 @@ pub(super) unsafe fn borrowed_slice<'a, T>(data: *const T, len: usize) -> Option
     Some(unsafe { core::slice::from_raw_parts(data.as_ptr(), len) })
 }
 
-pub(super) unsafe fn mutable_bytes<'a>(data: *mut u8, len: usize) -> Option<MutablePacket<'a>> {
+unsafe fn mutable_bytes<'a>(data: *mut u8, len: usize) -> Option<MutablePacket<'a>> {
     isize::try_from(len).ok()?;
     let data = NonNull::new(data)?;
     // SAFETY: the caller guarantees exclusive access to `len` writable bytes;

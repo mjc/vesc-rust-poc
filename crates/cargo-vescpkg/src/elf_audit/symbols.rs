@@ -638,7 +638,6 @@ fn demangled_stem_before_unrecognized_suffix(candidate: &str) -> Option<String> 
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn is_forbidden_symbol(symbol: &str) -> bool {
     let raw = strip_compiler_suffixes(symbol);
     let candidate = raw.strip_prefix(".L").unwrap_or(raw);
@@ -712,7 +711,6 @@ fn crate_path_tails<'a>(demangled: &'a str, prefix: &str) -> Vec<&'a str> {
     tails
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn is_forbidden_demangled(demangled: &str) -> bool {
     if !crate_path_tails(demangled, "core::fmt::").is_empty()
         || demangled.contains("::panicking::")

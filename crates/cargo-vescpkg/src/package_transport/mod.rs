@@ -29,10 +29,12 @@ use ble::{
     run_resumable_upload,
 };
 use ble::{ble_write_chunk_size, write_ble_uart_packet};
+#[cfg(all(test, unix))]
+use serial::enable_nonblocking_serial;
 #[cfg(test)]
 use serial::{
-    PlainSerialWriter, PolledSerialPort, enable_nonblocking_serial, open_polled_serial_session,
-    open_serial_stream_session, select_usb_vesc_port,
+    PlainSerialWriter, PolledSerialPort, open_polled_serial_session, open_serial_stream_session,
+    select_usb_vesc_port,
 };
 use serial::{SerialLink, write_serial_packet};
 
