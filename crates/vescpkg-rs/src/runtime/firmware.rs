@@ -604,6 +604,55 @@ pub(crate) fn current_callback_flags() -> Option<&'static CallbackFlags> {
 }
 
 #[cfg(all(not(test), target_arch = "arm"))]
+pub(crate) struct RuntimeProbeGuard<'a> {
+    probe: &'a super::callbacks::RuntimeProbeState,
+    entry: Option<super::LifecycleEntry<'a>>,
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
+impl core::ops::Deref for RuntimeProbeGuard<'_> {
+    type Target = super::callbacks::RuntimeProbeState;
+
+    fn deref(&self) -> &Self::Target {
+        self.probe
+    }
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
+impl Drop for RuntimeProbeGuard<'_> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        self.entry.take();
+    }
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
+#[inline(never)]
+pub(crate) fn enter_runtime_probe() -> Option<RuntimeProbeGuard<'static>> {
+    let header = current_firmware_header()?;
+    let entry = header.lifecycle.enter()?;
+    // SAFETY: `entry` keeps `FirmwareRuntimePayload` live for the guard's lifetime.
+    let meta = unsafe { header.payload_meta()? };
+    Some(RuntimeProbeGuard {
+        probe: &meta.probe,
+        entry: Some(entry),
+    })
+}
+
+#[cfg(not(target_arch = "arm"))]
+static HOST_RUNTIME_PROBE: super::callbacks::RuntimeProbeState =
+    super::callbacks::RuntimeProbeState::new();
+
+#[cfg(not(target_arch = "arm"))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "ARM resolves Option dynamically from RuntimePayloadMeta"
+)]
+pub(crate) fn enter_runtime_probe() -> Option<&'static super::callbacks::RuntimeProbeState> {
+    Some(&HOST_RUNTIME_PROBE)
+}
+
+#[cfg(all(not(test), target_arch = "arm"))]
 pub(crate) fn current_gpio_leases() -> Option<&'static AtomicU32> {
     let header = current_firmware_header()?;
     header

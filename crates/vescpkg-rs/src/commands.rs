@@ -10,10 +10,58 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
 
 const MAX_COMMAND_PACKET: usize = 512;
+const COMM_FW_VERSION_PACKET_ID: u8 = 0;
+const COMM_TERMINAL_CMD_PACKET_ID: u8 = 20;
+const COMM_PRINT_PACKET_ID: u8 = 21;
+const MAX_TERMINAL_PROBE_PACKET: usize = 64;
+const TERMINAL_PROBE_IDLE: u8 = 0;
+const TERMINAL_PROBE_PENDING: u8 = 1;
+const TERMINAL_PROBE_MATCHED: u8 = 2;
+
 #[cfg(not(target_arch = "arm"))]
 static COMMAND_REPLY_OWNED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_arch = "arm"))]
 static COMMAND_REPLY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn prefix_digest(bytes: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for &byte in bytes {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+struct ProbeCommandReply;
+
+impl CommandReplyHandler for ProbeCommandReply {
+    fn reply(data: &[u8]) {
+        let Some(&packet_id) = data.first() else {
+            return;
+        };
+        let Some(probe) = crate::runtime::enter_runtime_probe() else {
+            return;
+        };
+        if packet_id == COMM_FW_VERSION_PACKET_ID
+            && let (Some(&major), Some(&minor)) = (data.get(1), data.get(2))
+        {
+            probe.fw_version_reply_major.store(major, Ordering::Release);
+            probe.fw_version_reply_minor.store(minor, Ordering::Release);
+            probe.fw_version_reply_state.store(1, Ordering::Release);
+        } else if packet_id == COMM_PRINT_PACKET_ID
+            && probe.terminal_probe_state.load(Ordering::Acquire) == TERMINAL_PROBE_PENDING
+        {
+            let prefix_len = usize::from(probe.terminal_probe_prefix_len.load(Ordering::Acquire));
+            if let Some(actual) = data.get(1..).and_then(|body| body.get(..prefix_len))
+                && prefix_digest(actual) == probe.terminal_probe_hash.load(Ordering::Acquire)
+            {
+                probe
+                    .terminal_probe_state
+                    .store(TERMINAL_PROBE_MATCHED, Ordering::Release);
+            }
+        }
+    }
+}
 
 #[cfg(not(target_arch = "arm"))]
 #[cfg_attr(test, allow(dead_code))]
@@ -84,9 +132,13 @@ pub struct Commands {
 /// RAII lease for a registered command reply callback.
 #[must_use = "dropping CommandReplyLease immediately unregisters the command reply callback"]
 pub struct CommandReplyLease<H: CommandReplyHandler> {
+    inner: RawCommandReplyLease,
+    _handler: PhantomData<H>,
+}
+
+struct RawCommandReplyLease {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
-    _handler: PhantomData<H>,
 }
 
 impl Commands {
@@ -100,17 +152,106 @@ impl Commands {
         packet: &mut [u8],
     ) -> Result<CommandReplyLease<H>, CommandError> {
         let _ = self;
-        Self::process_with(packet, |data, length, reply_fn| {
-            // SAFETY: `data` points to `length` writable packet bytes for this
-            // call, and `reply_fn` is the relocated static C ABI trampoline.
-            unsafe { crate::ffi::commands_process_packet(data, length, reply_fn) }.is_some()
+        Self::process_raw(packet, resolved_reply::<H>()).map(|inner| CommandReplyLease {
+            inner,
+            _handler: PhantomData,
         })
     }
 
-    fn process_with<H: CommandReplyHandler>(
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn process_raw(
         packet: &mut [u8],
+        reply_fn: unsafe extern "C" fn(*mut u8, u32),
+    ) -> Result<RawCommandReplyLease, CommandError> {
+        Self::process_raw_with(packet, reply_fn, |data, length, callback| {
+            // SAFETY: `data` points to `length` writable packet bytes for this
+            // call, and `callback` is the relocated static C ABI trampoline.
+            unsafe { crate::ffi::commands_process_packet(data, length, callback) }.is_some()
+        })
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn run_probe(self, packet: &mut [u8]) -> Result<(), CommandError> {
+        let lease = self.process::<ProbeCommandReply>(packet)?;
+        drop(lease);
+        Ok(())
+    }
+
+    pub(crate) fn probe_fw_version_with(
+        self,
+        probe: &crate::runtime::RuntimeProbeState,
+    ) -> Result<(u8, u8), CommandError> {
+        probe.fw_version_reply_state.store(0, Ordering::Release);
+        let mut packet = [COMM_FW_VERSION_PACKET_ID];
+        self.run_probe(&mut packet)?;
+        if probe.fw_version_reply_state.load(Ordering::Acquire) == 1 {
+            Ok((
+                probe.fw_version_reply_major.load(Ordering::Acquire),
+                probe.fw_version_reply_minor.load(Ordering::Acquire),
+            ))
+        } else {
+            Err(CommandError::Unavailable)
+        }
+    }
+
+    /// Dispatch one `COMM_TERMINAL_CMD` packet and ignore its terminal print output.
+    pub fn send_terminal_command(self, command: &[u8]) -> Result<(), CommandError> {
+        if command.is_empty() {
+            return Err(CommandError::EmptyPacket);
+        }
+        let mut packet = [0_u8; MAX_TERMINAL_PROBE_PACKET];
+        let Some(cmd_dst) = packet.get_mut(1..=command.len()) else {
+            return Err(CommandError::PacketTooLong);
+        };
+        cmd_dst.copy_from_slice(command);
+        let Some(first) = packet.first_mut() else {
+            return Err(CommandError::PacketTooLong);
+        };
+        *first = COMM_TERMINAL_CMD_PACKET_ID;
+        let packet_slice = packet
+            .get_mut(..=command.len())
+            .ok_or(CommandError::PacketTooLong)?;
+        self.run_probe(packet_slice)
+    }
+
+    /// Synchronously run `COMM_TERMINAL_CMD` and return whether any `COMM_PRINT`
+    /// reply line starts with `expected_prefix`.
+    pub fn probe_terminal_prefix(
+        self,
+        command: &[u8],
+        expected_prefix: &[u8],
+    ) -> Result<bool, CommandError> {
+        if expected_prefix.is_empty() {
+            return Err(CommandError::EmptyPacket);
+        }
+        let prefix_len =
+            u8::try_from(expected_prefix.len()).map_err(|_| CommandError::PacketTooLong)?;
+        let probe = crate::runtime::enter_runtime_probe().ok_or(CommandError::Unavailable)?;
+        probe
+            .terminal_probe_hash
+            .store(prefix_digest(expected_prefix), Ordering::Release);
+        probe
+            .terminal_probe_prefix_len
+            .store(prefix_len, Ordering::Release);
+        probe
+            .terminal_probe_state
+            .store(TERMINAL_PROBE_PENDING, Ordering::Release);
+
+        let result = self.send_terminal_command(command);
+        let matched = result.is_ok()
+            && probe.terminal_probe_state.load(Ordering::Acquire) == TERMINAL_PROBE_MATCHED;
+        probe
+            .terminal_probe_state
+            .store(TERMINAL_PROBE_IDLE, Ordering::Release);
+        result?;
+        Ok(matched)
+    }
+
+    fn process_raw_with(
+        packet: &mut [u8],
+        reply_fn: unsafe extern "C" fn(*mut u8, u32),
         process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
-    ) -> Result<CommandReplyLease<H>, CommandError> {
+    ) -> Result<RawCommandReplyLease, CommandError> {
         if packet.is_empty() {
             return Err(CommandError::EmptyPacket);
         }
@@ -135,21 +276,33 @@ impl Commands {
         // Arm before invoking firmware because `commands_process_packet` may
         // call the reply callback synchronously before returning.
         active.store(true, Ordering::Release);
-        let registered = process_packet(packet.as_mut_ptr(), length, resolved_reply::<H>());
+        let registered = process_packet(packet.as_mut_ptr(), length, reply_fn);
         if !registered {
             active.store(false, Ordering::Release);
             owned.store(false, Ordering::Release);
             return Err(CommandError::Unavailable);
         }
-        Ok(CommandReplyLease {
+        Ok(RawCommandReplyLease {
             #[cfg(target_arch = "arm")]
             flags,
-            _handler: PhantomData,
+        })
+    }
+
+    #[cfg(test)]
+    fn process_with<H: CommandReplyHandler>(
+        packet: &mut [u8],
+        process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
+    ) -> Result<CommandReplyLease<H>, CommandError> {
+        Self::process_raw_with(packet, resolved_reply::<H>(), process_packet).map(|inner| {
+            CommandReplyLease {
+                inner,
+                _handler: PhantomData,
+            }
         })
     }
 }
 
-impl<H: CommandReplyHandler> CommandReplyLease<H> {
+impl RawCommandReplyLease {
     #[cfg_attr(
         not(target_arch = "arm"),
         allow(
@@ -157,7 +310,7 @@ impl<H: CommandReplyHandler> CommandReplyLease<H> {
             reason = "ARM leases read CallbackFlags from self"
         )
     )]
-    fn release(&self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
+    fn release_firmware(&self, reply_fn: unsafe extern "C" fn(*mut u8, u32)) {
         #[cfg(target_arch = "arm")]
         let (owned, active) = (
             &self.flags.command_reply_owned,
@@ -167,26 +320,41 @@ impl<H: CommandReplyHandler> CommandReplyLease<H> {
         let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
 
         active.store(false, Ordering::Release);
-        // Keep the ownership bit set if the optional cleanup slot is absent;
-        // replacing a callback we could not unregister would be unsafe.
-        if unregister(resolved_reply::<H>()) {
+        // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
+        if unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some() {
             owned.store(false, Ordering::Release);
         }
     }
 
     #[cfg(test)]
+    #[allow(
+        clippy::unused_self,
+        reason = "host test helper mirrors ARM RawCommandReplyLease::release_firmware"
+    )]
+    fn release_raw(
+        &self,
+        reply_fn: unsafe extern "C" fn(*mut u8, u32),
+        unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool,
+    ) {
+        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
+        active.store(false, Ordering::Release);
+        if unregister(reply_fn) {
+            owned.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl<H: CommandReplyHandler> CommandReplyLease<H> {
+    #[cfg(test)]
     fn drop_with(self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
-        self.release(unregister);
+        self.inner.release_raw(resolved_reply::<H>(), unregister);
         core::mem::forget(self);
     }
 }
 
 impl<H: CommandReplyHandler> Drop for CommandReplyLease<H> {
     fn drop(&mut self) {
-        self.release(|reply_fn| {
-            // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
-            unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some()
-        });
+        self.inner.release_firmware(resolved_reply::<H>());
     }
 }
 

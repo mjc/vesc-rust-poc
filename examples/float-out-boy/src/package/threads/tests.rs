@@ -762,18 +762,25 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
 #[test]
 fn terminal_command_helper_formats_batt_soc_ocv_and_handles_unavailable_slot() {
     let firmware = FirmwareTest::new();
-    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv enable").is_ok());
+    assert!(
+        firmware
+            .commands()
+            .send_terminal_command(b"batt_soc ocv enable")
+            .is_ok()
+    );
     assert_eq!(firmware.command_packet_count(), 1);
     let mut packet = [0_u8; 32];
     let len = firmware
         .copy_command_packet(0, &mut packet)
         .expect("recorded command");
-    assert_eq!(packet[0], super::COMM_TERMINAL_CMD_PACKET_ID);
+    assert_eq!(packet[0], 20);
     assert_eq!(&packet[1..len], b"batt_soc ocv enable");
 
     firmware.set_commands_available(false);
     assert_eq!(
-        super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save"),
+        firmware
+            .commands()
+            .send_terminal_command(b"batt_soc ocv save"),
         Err(CommandError::Unavailable)
     );
 }
@@ -786,14 +793,31 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
         FloatOutBoyMode::Normal,
     ));
     let t0 = TimestampTicks::from_ticks(10_000);
-    assert!(!state.parked_ocv_save_ready(t0));
+    // Without confirmed OCV support on firmware, parked saves never arm.
+    state.refresh_running_epochs(t0);
+    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_001)));
+
+    // Only an explicit "OCV learn enabled" probe reply enables parked OCV saves.
+    firmware.set_terminal_reply(b"Invalid command: batt_soc\n");
+    assert!(!super::probe_and_enable_ocv(firmware.commands()));
+    firmware.set_terminal_reply(b"Usage: batt_soc ...\n");
+    assert!(!super::probe_and_enable_ocv(firmware.commands()));
+    firmware.set_terminal_reply(b"OCV learn enabled (saved)\n");
+    let supported = super::probe_and_enable_ocv(firmware.commands());
+    assert!(supported);
+    state.set_ocv_persistence_supported(supported);
 
     state.refresh_running_epochs(t0);
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_000)));
 
     let t_park_1s = TimestampTicks::from_ticks(20_001);
     assert!(state.parked_ocv_save_ready(t_park_1s));
-    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save").is_ok());
+    assert!(
+        firmware
+            .commands()
+            .send_terminal_command(b"batt_soc ocv save")
+            .is_ok()
+    );
     state.complete_parked_ocv_save(true, false);
 
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(360_000)));
@@ -803,10 +827,15 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
     // Busy keeps the save pending; subsequent dispatch moves cleanly to Idle.
     state.complete_parked_ocv_save(false, true);
     assert!(state.parked_ocv_save_ready(t_park_35s));
-    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save").is_ok());
+    assert!(
+        firmware
+            .commands()
+            .send_terminal_command(b"batt_soc ocv save")
+            .is_ok()
+    );
     state.complete_parked_ocv_save(true, false);
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(500_000)));
-    assert_eq!(firmware.command_packet_count(), 2);
+    assert_eq!(firmware.command_packet_count(), 5);
 }
 
 #[test]

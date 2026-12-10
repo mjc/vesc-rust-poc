@@ -83,8 +83,9 @@ pub(crate) use callbacks::disable_callback_dispatch;
 #[cfg(target_arch = "arm")]
 pub(crate) use callbacks::release_callback_registrations;
 pub(crate) use callbacks::{
-    CallbackRecorder, claim_app_data_registration, claim_custom_config_registration,
-    release_app_data_registration, release_custom_config_registration,
+    CallbackRecorder, RuntimeProbeState, claim_app_data_registration,
+    claim_custom_config_registration, release_app_data_registration,
+    release_custom_config_registration,
 };
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -99,6 +100,8 @@ pub(crate) use firmware::FirmwareRuntimeHeader;
 use firmware::allocate_and_install_firmware_runtime_with_hooks;
 #[cfg(all(not(test), target_arch = "arm", feature = "alloc"))]
 pub(crate) use firmware::current_ws2812_leases;
+#[cfg(not(target_arch = "arm"))]
+pub(crate) use firmware::enter_runtime_probe;
 #[cfg(target_arch = "arm")]
 use firmware::firmware_runtime_header_from_untyped;
 #[cfg(target_arch = "arm")]
@@ -118,7 +121,9 @@ pub(crate) use firmware::{
     reset_firmware_runtime_gpio_leases,
 };
 #[cfg(all(not(test), target_arch = "arm"))]
-pub(crate) use firmware::{current_callback_flags, current_gpio_leases, current_native_image};
+pub(crate) use firmware::{
+    current_callback_flags, current_gpio_leases, current_native_image, enter_runtime_probe,
+};
 #[cfg(target_arch = "arm")]
 use mutex::HeaderEntryStateLockGuard;
 

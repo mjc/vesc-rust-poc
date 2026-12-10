@@ -199,6 +199,12 @@ static FOC_TONE_VOLTAGE: AtomicU32 = AtomicU32::new(0);
 static FOC_OPEN_LOOP_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static FOC_FW_OVERRIDE_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static BULK_EEPROM_AVAILABLE: AtomicBool = AtomicBool::new(true);
+static FW_VERSION_MAJOR: AtomicU8 = AtomicU8::new(7);
+static FW_VERSION_MINOR: AtomicU8 = AtomicU8::new(0);
+const MAX_TERMINAL_REPLY_LEN: usize = 64;
+static TERMINAL_REPLY_BYTES: [AtomicU8; MAX_TERMINAL_REPLY_LEN] =
+    [const { AtomicU8::new(0) }; MAX_TERMINAL_REPLY_LEN];
+static TERMINAL_REPLY_LEN: AtomicUsize = AtomicUsize::new(0);
 static UART_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static PACKET_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static COMMANDS_AVAILABLE: AtomicBool = AtomicBool::new(true);
@@ -470,6 +476,9 @@ fn reset_motor_state() {
     FOC_OPEN_LOOP_AVAILABLE.store(true, Ordering::Relaxed);
     FOC_FW_OVERRIDE_AVAILABLE.store(true, Ordering::Relaxed);
     BULK_EEPROM_AVAILABLE.store(true, Ordering::Relaxed);
+    FW_VERSION_MAJOR.store(7, Ordering::Relaxed);
+    FW_VERSION_MINOR.store(0, Ordering::Relaxed);
+    TERMINAL_REPLY_LEN.store(0, Ordering::Relaxed);
     UART_AVAILABLE.store(true, Ordering::Relaxed);
     PACKET_AVAILABLE.store(true, Ordering::Relaxed);
     COMMANDS_AVAILABLE.store(true, Ordering::Relaxed);
@@ -590,6 +599,7 @@ fn reset_storage_and_sync() {
     for word in &PRESENCE_OVERRIDE_BITS {
         word.store(0, Ordering::Relaxed);
     }
+    crate::eeprom::reset_provisional_bulk_eeprom_cache();
 }
 
 pub(crate) fn copy_last_log(output: &mut [u8]) -> usize {
@@ -1473,6 +1483,24 @@ pub(crate) fn set_bulk_eeprom_available(available: bool) {
     BULK_EEPROM_AVAILABLE.store(available, Ordering::Relaxed);
 }
 
+pub(crate) fn bulk_eeprom_slot_present() -> bool {
+    BULK_EEPROM_AVAILABLE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_fw_version(major: u8, minor: u8) {
+    FW_VERSION_MAJOR.store(major, Ordering::Relaxed);
+    FW_VERSION_MINOR.store(minor, Ordering::Relaxed);
+    crate::eeprom::reset_provisional_bulk_eeprom_cache();
+}
+
+pub(crate) fn set_terminal_reply(reply: &[u8]) {
+    let len = reply.len().min(MAX_TERMINAL_REPLY_LEN);
+    for (dst, &byte) in TERMINAL_REPLY_BYTES.iter().zip(reply).take(len) {
+        dst.store(byte, Ordering::Relaxed);
+    }
+    TERMINAL_REPLY_LEN.store(len, Ordering::Release);
+}
+
 pub(crate) fn bulk_eeprom_call_count() -> usize {
     BULK_EEPROM_CALL_COUNT.load(Ordering::Relaxed)
 }
@@ -2321,24 +2349,52 @@ pub unsafe fn mc_gnss() -> Option<GnssData> {
 pub unsafe fn commands_process_packet(
     data: *mut u8,
     len: u32,
-    _reply: unsafe extern "C" fn(*mut u8, u32),
+    reply: unsafe extern "C" fn(*mut u8, u32),
 ) -> Option<()> {
     if !COMMANDS_AVAILABLE.load(Ordering::Relaxed) {
         return None;
     }
     if !data.is_null() {
         let len = (len as usize).min(MAX_COMMAND_RECORD_LEN);
+        // SAFETY: caller provides `len` readable bytes at `data`.
+        let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+        if bytes == [0] {
+            let mut fw_reply = [
+                0,
+                FW_VERSION_MAJOR.load(Ordering::Relaxed),
+                FW_VERSION_MINOR.load(Ordering::Relaxed),
+            ];
+            let fw_len = u32::try_from(fw_reply.len()).unwrap_or(0);
+            // SAFETY: `fw_reply` points to `fw_len` initialized bytes for this synchronous callback.
+            unsafe { reply(fw_reply.as_mut_ptr(), fw_len) };
+            return Some(());
+        }
         let index = COMMAND_RECORD_COUNT.fetch_add(1, Ordering::Relaxed);
         if let (Some(slot), Some(slot_len)) = (
             COMMAND_RECORD_BYTES.get(index),
             COMMAND_RECORD_LENS.get(index),
         ) {
-            // SAFETY: caller provides `len` readable bytes at `data`.
-            let bytes = unsafe { core::slice::from_raw_parts(data, len) };
             for (dst, &byte) in slot.iter().zip(bytes) {
                 dst.store(byte, Ordering::Relaxed);
             }
             slot_len.store(len, Ordering::Release);
+        }
+        if bytes.first() == Some(&20) {
+            let reply_len = TERMINAL_REPLY_LEN
+                .load(Ordering::Acquire)
+                .min(MAX_TERMINAL_REPLY_LEN);
+            if reply_len > 0 {
+                let mut print_packet = [0_u8; MAX_TERMINAL_REPLY_LEN + 1];
+                print_packet[0] = 21;
+                if let Some(body) = print_packet.get_mut(1..=reply_len) {
+                    for (dst, src) in body.iter_mut().zip(&TERMINAL_REPLY_BYTES) {
+                        *dst = src.load(Ordering::Relaxed);
+                    }
+                }
+                let pkt_len = u32::try_from(reply_len + 1).unwrap_or(0);
+                // SAFETY: `print_packet` points to `pkt_len` initialized bytes for the callback.
+                unsafe { reply(print_packet.as_mut_ptr(), pkt_len) };
+            }
         }
     }
     Some(())

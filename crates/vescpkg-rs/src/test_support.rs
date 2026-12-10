@@ -939,6 +939,16 @@ impl FirmwareTest {
         crate::test_ffi::set_commands_available(available);
     }
 
+    /// Set the simulated firmware `(major, minor)` version returned by `COMM_FW_VERSION`.
+    pub fn set_fw_version(&self, major: u8, minor: u8) {
+        crate::test_ffi::set_fw_version(major, minor);
+    }
+
+    /// Configure the ASCII reply emitted for simulated `COMM_TERMINAL_CMD` packets.
+    pub fn set_terminal_reply(&self, reply: &[u8]) {
+        crate::test_ffi::set_terminal_reply(reply);
+    }
+
     /// Toggle whether the fake firmware exposes its optional terminal slots.
     pub fn set_terminal_available(&self, available: bool) {
         crate::test_ffi::set_terminal_available(available);

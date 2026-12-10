@@ -1,9 +1,11 @@
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
 #[cfg(target_arch = "arm")]
-use core::sync::atomic::{AtomicBool, AtomicU32};
+use core::sync::atomic::AtomicBool;
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(not(target_arch = "arm"), target_arch = "arm"))]
+use core::sync::atomic::{AtomicU8, AtomicU32};
 
 #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 use super::FirmwareRuntimeHeader;
@@ -71,6 +73,34 @@ impl CallbackRegistrations {
     }
 }
 
+pub(crate) struct RuntimeProbeState {
+    pub(crate) fw_version_reply_state: AtomicU8,
+    pub(crate) fw_version_reply_major: AtomicU8,
+    pub(crate) fw_version_reply_minor: AtomicU8,
+    pub(crate) provisional_bulk_eeprom_state: AtomicU8,
+    pub(crate) terminal_probe_state: AtomicU8,
+    pub(crate) terminal_probe_prefix_len: AtomicU8,
+    pub(crate) terminal_probe_hash: AtomicU32,
+}
+
+impl RuntimeProbeState {
+    pub(crate) const fn new() -> Self {
+        Self {
+            fw_version_reply_state: AtomicU8::new(0),
+            fw_version_reply_major: AtomicU8::new(0),
+            fw_version_reply_minor: AtomicU8::new(0),
+            provisional_bulk_eeprom_state: AtomicU8::new(0),
+            terminal_probe_state: AtomicU8::new(0),
+            terminal_probe_prefix_len: AtomicU8::new(0),
+            terminal_probe_hash: AtomicU32::new(0),
+        }
+    }
+
+    pub(crate) const fn as_state(&self) -> &Self {
+        self
+    }
+}
+
 /// Shared mutex-protected runtime metadata (threads and callback registrations)
 /// embedded in both host [`super::RuntimeSlot`] and ARM `FirmwareRuntimePayload`.
 pub(super) struct RuntimePayloadMeta {
@@ -78,6 +108,8 @@ pub(super) struct RuntimePayloadMeta {
     pub(super) threads: UnsafeCell<Option<crate::thread::ThreadGroup>>,
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
     pub(super) callbacks: UnsafeCell<CallbackRegistrations>,
+    #[cfg(target_arch = "arm")]
+    pub(super) probe: RuntimeProbeState,
 }
 
 // SAFETY: `threads` and `callbacks` are only accessed while `state_lock` is held.
@@ -100,6 +132,8 @@ impl RuntimePayloadMeta {
             state_lock: RuntimeMutex::new(),
             threads: UnsafeCell::new(None),
             callbacks: UnsafeCell::new(CallbackRegistrations::new()),
+            #[cfg(target_arch = "arm")]
+            probe: RuntimeProbeState::new(),
         }
     }
 

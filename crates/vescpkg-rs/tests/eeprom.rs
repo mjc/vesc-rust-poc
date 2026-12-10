@@ -280,6 +280,18 @@ fn bulk_eeprom_write_batches_multi_chunk_images_and_falls_back_when_slot_is_null
         Some(words[1])
     );
 
+    firmware.set_fw_version(7, 1);
+    assert!(!firmware.capabilities().has_bulk_custom_eeprom());
+    let before_bulk_on_71 = firmware.eeprom_bulk_call_count();
+    let before_words_on_71 = firmware.eeprom_write_count();
+    let bytes_71 = [0x11, 0x22, 0x33, 0x44];
+    assert!(eeprom.write_bytes_at(word_start, &bytes_71).is_ok());
+    assert_eq!(firmware.eeprom_bulk_call_count(), before_bulk_on_71);
+    assert_eq!(firmware.eeprom_write_count(), before_words_on_71 + 1);
+
+    firmware.set_fw_version(7, 0);
+    assert!(firmware.capabilities().has_bulk_custom_eeprom());
+
     firmware.set_bulk_eeprom_available(false);
     assert!(!firmware.capabilities().has_bulk_custom_eeprom());
     let before_bulk_calls = firmware.eeprom_bulk_call_count();

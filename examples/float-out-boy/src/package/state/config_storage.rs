@@ -12,6 +12,7 @@ const PARKED_OCV_REST_SAVE_DELAY_SECONDS: u32 = 35;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OcvParkedSaveState {
     #[default]
+    Unsupported,
     Idle,
     PendingInitialSave,
     PendingRestSave,
@@ -265,8 +266,21 @@ impl FloatOutBoyPackageState {
         }
     }
 
+    pub(in crate::package) fn set_ocv_persistence_supported(&mut self, supported: bool) {
+        self.ocv_parked_save = if supported {
+            match self.ocv_parked_save {
+                OcvParkedSaveState::Unsupported => OcvParkedSaveState::Idle,
+                other => other,
+            }
+        } else {
+            OcvParkedSaveState::Unsupported
+        };
+    }
+
     pub(in crate::package) fn mark_ocv_parked_save_needed(&mut self) {
-        self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave;
+        if self.ocv_parked_save != OcvParkedSaveState::Unsupported {
+            self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave;
+        }
     }
 
     pub(in crate::package) fn parked_ocv_save_ready(&self, now: TimestampTicks) -> bool {
@@ -274,7 +288,7 @@ impl FloatOutBoyPackageState {
             return false;
         }
         match self.ocv_parked_save {
-            OcvParkedSaveState::Idle => false,
+            OcvParkedSaveState::Unsupported | OcvParkedSaveState::Idle => false,
             OcvParkedSaveState::PendingInitialSave => true,
             OcvParkedSaveState::PendingRestSave => self
                 .disengage_ticks
@@ -287,11 +301,12 @@ impl FloatOutBoyPackageState {
         dispatched: bool,
         retry_later: bool,
     ) {
-        if retry_later {
+        if retry_later || self.ocv_parked_save == OcvParkedSaveState::Unsupported {
             return;
         }
         self.ocv_parked_save = if dispatched {
             match self.ocv_parked_save {
+                OcvParkedSaveState::Unsupported => OcvParkedSaveState::Unsupported,
                 OcvParkedSaveState::Idle | OcvParkedSaveState::PendingRestSave => {
                     OcvParkedSaveState::Idle
                 }

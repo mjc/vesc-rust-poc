@@ -326,30 +326,10 @@ fn prepare_main_thread_state_tick(
     }
 }
 
-const COMM_TERMINAL_CMD_PACKET_ID: u8 = 20;
-
-struct NoOpCommandReply;
-
-impl vescpkg_rs::CommandReplyHandler for NoOpCommandReply {
-    fn reply(_data: &[u8]) {}
-}
-
-fn dispatch_terminal_command(
-    commands: vescpkg_rs::Commands,
-    command: &[u8],
-) -> Result<(), vescpkg_rs::CommandError> {
-    let mut packet = [0_u8; 32];
-    let Some(payload) = packet.get_mut(1..=command.len()) else {
-        return Err(vescpkg_rs::CommandError::PacketTooLong);
-    };
-    payload.copy_from_slice(command);
-    packet[0] = COMM_TERMINAL_CMD_PACKET_ID;
-    let packet_slice = packet
-        .get_mut(..=command.len())
-        .ok_or(vescpkg_rs::CommandError::PacketTooLong)?;
-    let lease = commands.process::<NoOpCommandReply>(packet_slice)?;
-    drop(lease);
-    Ok(())
+fn probe_and_enable_ocv(commands: vescpkg_rs::Commands) -> bool {
+    commands
+        .probe_terminal_prefix(b"batt_soc ocv enable", b"OCV learn enabled")
+        .unwrap_or(false)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -402,14 +382,15 @@ fn finish_pending_main_thread_tick(
         .with_state_mut(|state| state.parked_ocv_save_ready(system_time_ticks))
         .unwrap_or(false)
     {
-        let result = dispatch_terminal_command(ctx.firmware().commands(), b"batt_soc ocv save");
-        let (dispatched, retry_later) = match result {
-            Ok(()) => (true, false),
-            Err(vescpkg_rs::CommandError::Busy) => (false, true),
-            Err(_) => (false, false),
-        };
+        let result = ctx
+            .firmware()
+            .commands()
+            .send_terminal_command(b"batt_soc ocv save");
         let _ = ctx.with_state_mut(|state| {
-            state.complete_parked_ocv_save(dispatched, retry_later);
+            state.complete_parked_ocv_save(
+                result.is_ok(),
+                result == Err(vescpkg_rs::CommandError::Busy),
+            );
         });
     }
 
@@ -454,13 +435,14 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
             .write_digital(DigitalPin::PPM, crate::beeper::FloatOutBoyBeeperLevel::Low);
     }
     let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-    let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
     let imu_frequency = ctx.firmware().settings().imu_sample_rate();
     let frequency_epoch = ctx.firmware().clock().now();
+    let ocv_supported = probe_and_enable_ocv(ctx.firmware().commands());
     let _ = ctx.with_state_mut(|state| {
+        state.finish_startup_configure(migration);
         state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
+        state.set_ocv_persistence_supported(ocv_supported);
     });
-    let _ = dispatch_terminal_command(ctx.firmware().commands(), b"batt_soc ocv enable");
 }
 
 #[derive(Default)]
