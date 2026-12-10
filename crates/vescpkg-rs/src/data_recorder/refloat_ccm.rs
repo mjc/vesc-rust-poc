@@ -166,6 +166,7 @@ pub(crate) fn set_host_buffer_len(len: Option<usize>) {
 static DATA_RECORDER_BUFFER_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// Exclusive package handle to a validated recorder-firmware RAM region.
+#[must_use = "dropping FirmwareDataRecorderBuffer releases exclusive access to the recorder region"]
 pub struct FirmwareDataRecorderBuffer {
     #[cfg(not(all(not(target_arch = "arm"), any(test, feature = "test-support"))))]
     address: NonNull<u8>,
@@ -240,7 +241,6 @@ unsafe impl Send for FirmwareDataRecorderBuffer {}
 impl FirmwareDataRecorderBuffer {
     /// Construct a host-backed data-recorder buffer with `len` zeroed bytes for tests.
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    #[must_use]
     pub fn for_test(len: usize) -> Self {
         Self {
             storage: HostRecorderBufferStorage::Owned(

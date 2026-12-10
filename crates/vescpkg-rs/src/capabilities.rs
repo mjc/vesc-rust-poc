@@ -103,7 +103,7 @@ impl FirmwareCapabilities {
 
     /// Construct NVM with a separately discovered byte capacity.
     pub fn nvm_with_capacity(self, capacity: NvmCapacity) -> Result<Nvm, AbiError> {
-        self.inner.nvm().map(|_| Nvm::with_capacity(capacity))
+        self.inner.nvm().map(|_| Nvm::new().with_capacity(capacity))
     }
 
     /// Construct an FOC audio handle only when its observed beep entry exists.

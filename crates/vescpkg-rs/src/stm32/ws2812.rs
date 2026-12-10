@@ -435,6 +435,7 @@ enum StripState {
 ///   retains both the pinned DMA buffer and peripheral lease if hardware
 ///   refuses to stop DMA.
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+#[must_use = "dropping Ws2812Strip releases and stops the WS2812 peripheral lease"]
 pub struct Ws2812Strip<const MAX_PULSES: usize> {
     pin: OutputPin,
     drive: OutputDrive,

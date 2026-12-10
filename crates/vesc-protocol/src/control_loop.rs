@@ -63,6 +63,7 @@ impl ControlLoopStatus {
     /// # Errors
     ///
     /// Returns [`CommandError::ResponseTooShort`] when `out.len() < STATUS_BYTES`.
+    #[must_use = "encoding returns the written length or error"]
     pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CommandError> {
         let mut writer = LeWriter::new(out);
         let err = |_| CommandError::ResponseTooShort;

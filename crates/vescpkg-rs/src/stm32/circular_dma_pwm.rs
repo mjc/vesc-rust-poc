@@ -142,6 +142,7 @@ impl<const N: usize> Default for DmaHalfWordStorage<N> {
 /// Dropping this buffer frees the underlying VESC heap allocation automatically;
 /// call [`Self::retain`] when hardware teardown could not confirm DMA stopped.
 #[cfg(all(feature = "alloc", any(target_arch = "arm", test)))]
+#[must_use = "dropping DmaHalfWordBuffer frees the allocated DMA half-word buffer"]
 #[derive(Debug)]
 pub struct DmaHalfWordBuffer {
     pointer: NonNull<u16>,
