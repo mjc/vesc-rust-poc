@@ -397,6 +397,8 @@ pub struct FloatOutBoyPackageState {
     trail_config: crate::trail::TrailConfigV1,
     trail_active_config: crate::trail::TrailConfigV1,
     trail_active_config_crc32: Option<crate::trail::ConfigCrc32>,
+    trail_persisted_config_crc32: Option<crate::trail::ConfigCrc32>,
+    trail_config_sync_state: crate::package::state::trail_config::TrailConfigSyncState,
     trail_config_revision: u32,
     trail_config_persistence: DeferredTrailConfigPersistence,
     trail_config_persist_retry: crate::package::state::trail_config::TrailPersistRetry,
@@ -525,6 +527,9 @@ impl FloatOutBoyPackageState {
             trail_config: crate::trail::TrailConfigV1::default(),
             trail_active_config: crate::trail::TrailConfigV1::default(),
             trail_active_config_crc32: Option::default(),
+            trail_persisted_config_crc32: Option::default(),
+            trail_config_sync_state:
+                crate::package::state::trail_config::TrailConfigSyncState::default(),
             trail_config_revision: 0,
             trail_config_persistence: DeferredTrailConfigPersistence::default(),
             trail_config_persist_retry:

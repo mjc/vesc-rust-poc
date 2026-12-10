@@ -371,18 +371,16 @@ readonly property int comms_Initialized:3
 property int commsState:comms_Info
 signal trailConfigSynced
 onCommsStateChanged:{if(commsState==comms_Initialized){resetTrailConfigState();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
-function resetTrailConfigState(){disengageSettleTimer.stop();disengageSettled=true;trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailRlsValid=false;trailRlsKaEst=0;trailRlsArrEst=0;trailRPackOhm=0;trailRSEstOhm=0;trailFocDutyPred=0;trailLearnedMassKg=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
+function resetTrailConfigState(){trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailPersistStatus=0;trailSaveReadiness=0;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailRlsValid=false;trailRlsKaEst=0;trailRlsArrEst=0;trailRPackOhm=0;trailRSEstOhm=0;trailFocDutyPred=0;trailLearnedMassKg=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
 property bool trailConfigUnsaved:false
-property bool disengageSettled:true
-property int prevPkgState:s_Connecting
-property Timer disengageSettleTimer:Timer{interval:1100
-repeat:false
-onTriggered:{state.disengageSettled=true;}}
-onPkgStateChanged:{if(prevPkgState===s_Running&&pkgState===s_Ready){disengageSettled=false;disengageSettleTimer.restart();}else if(pkgState===s_Running||pkgState===s_Disconnected||pkgState===s_Connecting){disengageSettleTimer.stop();disengageSettled=true;}prevPkgState=pkgState;}
-property bool isParked:commsState===comms_Initialized&&pkgState!==s_Running&&pkgState!==s_Disconnected&&pkgState!==s_Connecting&&disengageSettled&&!(Math.abs(rtData["speed"])>0.9)
+property int trailPersistStatus:0
+property int trailSaveReadiness:0
+readonly property var trailPersistStatusLabels:["Synced","Unsaved in RAM","Saving...","EEPROM save failed (RAM only)"]
+readonly property var trailSaveReadinessLabels:["Settling after stop...","Stop riding to save","Stop wheel to save","EEPROM busy","Ready to save"]
+property bool isParked:commsState===comms_Initialized&&trailTelemetryValid&&trailSaveReadiness===4
 property real trailConfigWriteSentMs:0
 property real trailExpectedWriteCrc:-1
 property int trailPendingWriteCount:0
@@ -442,11 +440,11 @@ readonly property var trailObserverStatusLabels:["Standby · Parked (READY)","St
 readonly property var trailGateFlagLabels:[[0x01,"TrailFeel"],[0x02,"Running"],[0x04,"Mode OK"],[0x08,"Upright"],[0x10,"No RevStop"],[0x20,"Observer"],[0x80,"Active"],[0x200,"EEPROM Err"],[0x80000000,"Protect/Fault"]]
 readonly property var trailLimitFlagLabels:[[0x01,"Wheelslip"],[0x02,"PB Duty"],[0x04,"PB Speed"],[0x08,"PB Volt"],[0x10,"PB Temp"],[0x20,"PB Err"],[0x40,"Centering"],[0x80,"Theta Clamp"],[0x100,"Slew Limit"],[0x200,"Tick 1 Mask"],[0x400,"Protect Release"],[0x800,"Spinup Cap"],[0x1000,"Airborne Cap"],[0x2000,"Early HV"],[0x4000,"Slip TC"]]
 readonly property var trailExpFlagLabels:[[0x01,"IMU"],[0x02,"Curvature"],[0x04,"AHRS"],[0x08,"Aided AHRS"],[0x10,"RLS"],[0x20,"R_pack"],[0x40,"R_s"],[0x80,"Contact"]]
-property int trailGateMask:0
-property int trailLimitMask:0
-property int trailLatchedGateMask:0
-property int trailLatchedLimitMask:0
-property int trailExpValidMask:0
+property real trailGateMask:0
+property real trailLimitMask:0
+property real trailLatchedGateMask:0
+property real trailLatchedLimitMask:0
+property real trailExpValidMask:0
 property int trailMotorSampleAgeMs:0
 property int trailIntervalSamples:0
 property real trailLastTelemetryMs:0
@@ -520,9 +518,9 @@ var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,184);var copy=new Uint8A
 trailConfigSynced();trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
-trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailFzWorld=dv.getFloat32(132,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
+trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailPersistStatus=dv.getUint8(81);trailSaveReadiness=dv.getUint8(82);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailFzWorld=dv.getFloat32(132,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
 trailCsvRows.push(formatTrailCsvRow(dv,Math.max(0,Math.round(trailLastTelemetryMs-trailCsvStartMs))));trailCsvSampleCount=trailCsvRows.length;}
-if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending&&((trailGateMask>>>0)&0x200)!==0){trailConfigUnsaved=true;trailConfigWriteStatus="EEPROM save failed (RAM only)";}}
+if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending){var persistLabel=trailPersistStatusLabels[trailPersistStatus]??"Synced";trailConfigUnsaved=(trailPersistStatus===1||trailPersistStatus===3);if(trailPersistStatus===0){if(trailConfigWriteStatus!=="Saved to EEPROM"){trailConfigWriteStatus=persistLabel;}}else{trailConfigWriteStatus=persistLabel;}}}
 property int ticksPerSecond
 readonly property int cap_Lights:1
 readonly property int cap_LightsExternal:2
@@ -599,7 +597,7 @@ property var rtData:newRtData();function newRtData(values){let newData=new Proxy
 var names=rtDataAllItems;for(var i=0;i<names.length;i++){newData[names[i]]=values[i];}
 return newData;}}
 QtObject{id:alerts
-property int activeAlertsMask:0
+property real activeAlertsMask:0
 property int activeAlertHighlight:0
 property int activeAlertCount:0
 property bool isFatalActive:false
@@ -2179,7 +2177,7 @@ spacing:0.12*mainItem.unit
 DText{Layout.fillWidth:true
 font.pixelSize:mainItem.fontSizeSuperSmall
 wrapMode:Text.WordWrap
-text:!mainItem.state.isParked?"Park board to save":(mainItem.state.trailConfigUnsaved?"Unsaved RAM changes":"Saved on board")}
+text:!mainItem.state.isParked?(mainItem.state.trailTelemetryValid?(mainItem.state.trailSaveReadinessLabels[mainItem.state.trailSaveReadiness]??"Park board to save"):"Park board to save"):(mainItem.state.trailConfigUnsaved?"Unsaved RAM changes":"Saved on board")}
 Button{text:"Save"
 enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending&&mainItem.state.isParked
 highlighted:mainItem.state.trailConfigUnsaved&&mainItem.state.isParked
