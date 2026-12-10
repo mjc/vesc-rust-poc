@@ -46,9 +46,8 @@ pub(super) struct FloatOutBoyInternalLedDriver {
 impl FloatOutBoyInternalLedDriver {
     pub(super) fn try_open(hardware: FloatOutBoyHardwareLedsConfig) -> Option<Self> {
         let pulse_count = required_pulse_count(hardware)?;
-        let strip =
-            Ws2812Strip::try_open(hardware.pin.into(), hardware.pin_config.into(), pulse_count)
-                .ok()?;
+        let pin = hardware.pin.ws2812_pin()?;
+        let strip = Ws2812Strip::try_open(pin, hardware.pin_config.into(), pulse_count).ok()?;
         Some(Self {
             hardware,
             strip: Some(strip),

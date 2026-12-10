@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use vescpkg_rs::Ratio;
-use vescpkg_rs::stm32::ws2812::{ONE_PULSE, OutputDrive, OutputPin, RESET_PULSE, ZERO_PULSE};
+use vescpkg_rs::stm32::ws2812::{ONE_PULSE, OutputDrive, RESET_PULSE, ZERO_PULSE};
 use vescpkg_rs::test_support::FirmwareTest;
 
 use super::{FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, for_each_ordered_strip};
@@ -153,7 +153,13 @@ fn setup_builds_source_sized_zero_pulse_buffer() {
 
     assert_eq!(
         firmware.ws2812_last_setup(),
-        Some((OutputPin::C9, OutputDrive::PushPull, 65))
+        Some((
+            FloatOutBoyLedPin::C9
+                .ws2812_pin()
+                .expect("C9 custom WS2812 route"),
+            OutputDrive::PushPull,
+            65,
+        ))
     );
     assert_eq!(driver.pulses()[..64], [ZERO_PULSE; 64]);
     assert_eq!(driver.pulses()[64], RESET_PULSE);

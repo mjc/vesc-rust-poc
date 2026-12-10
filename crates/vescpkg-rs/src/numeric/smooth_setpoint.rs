@@ -1,57 +1,17 @@
-use crate::{Angle, AngularVelocity, Rpm, SampleRate, VescSeconds};
-
-// TODO(vescpkg-rs): Split the generic filtered-slew state from Refloat's
-// forward/reverse on-speed/off-speed policy before another package adopts this
-// API.
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Travel direction used to select directional setpoint slew limits.
-pub enum SmoothSetpointDirection {
-    /// Forward travel.
-    Forward,
-    /// Reverse travel.
-    Reverse,
-}
-
-impl SmoothSetpointDirection {
-    /// Select a direction from a forward flag.
-    #[must_use]
-    pub const fn from_forward(forward: bool) -> Self {
-        if forward {
-            Self::Forward
-        } else {
-            Self::Reverse
-        }
-    }
-
-    /// Select forward for non-negative electrical RPM and reverse otherwise.
-    #[must_use]
-    pub fn from_erpm(erpm: Rpm) -> Self {
-        Self::from_forward(!erpm.is_negative())
-    }
-
-    /// Return whether this is forward travel.
-    #[must_use]
-    pub const fn is_forward(self) -> bool {
-        match self {
-            Self::Forward => true,
-            Self::Reverse => false,
-        }
-    }
-}
+use crate::{Angle, AngularVelocity, SampleRate, VescSeconds};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(transparent)]
 /// Per-update multiplier for filter response and speed limits.
-pub struct SmoothSetpointMultiplier(f32);
+pub struct FilteredSlewMultiplier(f32);
 
-impl Default for SmoothSetpointMultiplier {
+impl Default for FilteredSlewMultiplier {
     fn default() -> Self {
         Self::ONE
     }
 }
 
-impl SmoothSetpointMultiplier {
+impl FilteredSlewMultiplier {
     /// An unscaled update.
     pub const ONE: Self = Self(1.0);
 
@@ -98,85 +58,22 @@ impl FilterAlpha {
         Self(self.0 * factor)
     }
 
-    const fn factor(self, multiplier: SmoothSetpointMultiplier) -> f32 {
+    const fn factor(self, multiplier: FilteredSlewMultiplier) -> f32 {
         self.0 * multiplier.factor()
-    }
-
-    const fn retained(self) -> f32 {
-        1.0 - self.0
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-/// Time constants and directional slew limits for [`SmoothSetpoint`].
-pub struct SmoothSetpointConfig {
+/// Time constants for [`FilteredSlew`].
+pub struct FilteredSlewConfig {
     /// Target low-pass time constant.
     pub time_constant: VescSeconds,
     /// Engaging-step filter time constant.
-    pub on_speed_time_constant: VescSeconds,
+    pub engaging_time_constant: VescSeconds,
     /// Disengaging-step filter time constant.
-    pub off_speed_time_constant: VescSeconds,
+    pub disengaging_time_constant: VescSeconds,
     /// Exponential wind-down time constant.
     pub winddown_time_constant: VescSeconds,
-    /// Engaging slew limit while moving forward.
-    pub on_speed_up: AngularVelocity,
-    /// Disengaging slew limit while moving forward.
-    pub off_speed_up: AngularVelocity,
-    /// Engaging slew limit while moving in reverse.
-    pub on_speed_down: AngularVelocity,
-    /// Disengaging slew limit while moving in reverse.
-    pub off_speed_down: AngularVelocity,
-}
-
-impl SmoothSetpointConfig {
-    /// Build a configuration with the same slew limits in both travel directions.
-    #[must_use]
-    pub const fn symmetric(
-        time_constant: VescSeconds,
-        on_speed_time_constant: VescSeconds,
-        off_speed_time_constant: VescSeconds,
-        winddown_time_constant: VescSeconds,
-        on_speed: AngularVelocity,
-        off_speed: AngularVelocity,
-    ) -> Self {
-        Self {
-            time_constant,
-            on_speed_time_constant,
-            off_speed_time_constant,
-            winddown_time_constant,
-            on_speed_up: on_speed,
-            off_speed_up: off_speed,
-            on_speed_down: on_speed,
-            off_speed_down: off_speed,
-        }
-    }
-
-    /// Replace the shared forward and reverse disengaging slew limit.
-    #[must_use]
-    pub const fn with_off_speed(mut self, off_speed: AngularVelocity) -> Self {
-        self.off_speed_up = off_speed;
-        self.off_speed_down = off_speed;
-        self
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SetpointPhase {
-    Engaging,
-    Disengaging,
-    Crossing,
-}
-
-impl SetpointPhase {
-    fn from_angles(value: Angle, target: Angle) -> Self {
-        if value.as_degrees() * target.as_degrees() < 0.0 {
-            Self::Crossing
-        } else if value.abs() > target.abs() {
-            Self::Disengaging
-        } else {
-            Self::Engaging
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,15 +92,11 @@ impl Default for SetpointMotion {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-/// Fixed-state, second-order filtered and directionally rate-limited angle setpoint.
-pub struct SmoothSetpoint {
-    on_speed_up: AngularVelocity,
-    off_speed_up: AngularVelocity,
-    on_speed_down: AngularVelocity,
-    off_speed_down: AngularVelocity,
+/// Fixed-state, second-order filtered and rate-limited angle setpoint.
+pub struct FilteredSlew {
     target_alpha: FilterAlpha,
-    on_speed_alpha: FilterAlpha,
-    off_speed_alpha: FilterAlpha,
+    engaging_alpha: FilterAlpha,
+    disengaging_alpha: FilterAlpha,
     winddown_alpha: FilterAlpha,
     motion: SetpointMotion,
     value: Angle,
@@ -213,19 +106,16 @@ fn same_source_sign(lhs: Angle, rhs: Angle) -> bool {
     lhs.is_negative() == rhs.is_negative()
 }
 
-impl SmoothSetpoint {
-    /// Update filter coefficients and directional speed limits without resetting live motion.
-    pub fn configure(&mut self, config: SmoothSetpointConfig, frequency: SampleRate) {
-        self.on_speed_up = config.on_speed_up;
-        self.off_speed_up = config.off_speed_up;
-        self.on_speed_down = config.on_speed_down;
-        self.off_speed_down = config.off_speed_down;
+impl FilteredSlew {
+    /// Update filter coefficients without resetting live motion.
+    pub fn configure(&mut self, config: FilteredSlewConfig, frequency: SampleRate) {
+        // The second-order step response uses this scale for the target filter.
         self.target_alpha =
             FilterAlpha::from_time_constant(config.time_constant, frequency).scaled(2.146);
-        self.on_speed_alpha =
-            FilterAlpha::from_time_constant(config.on_speed_time_constant, frequency);
-        self.off_speed_alpha =
-            FilterAlpha::from_time_constant(config.off_speed_time_constant, frequency);
+        self.engaging_alpha =
+            FilterAlpha::from_time_constant(config.engaging_time_constant, frequency);
+        self.disengaging_alpha =
+            FilterAlpha::from_time_constant(config.disengaging_time_constant, frequency);
         self.winddown_alpha =
             FilterAlpha::from_time_constant(config.winddown_time_constant, frequency);
     }
@@ -236,12 +126,12 @@ impl SmoothSetpoint {
         self.value = Angle::ZERO;
     }
 
-    /// Advance the setpoint by one measured control-loop interval.
+    /// Advance the setpoint by one measured control-loop interval using the supplied speed limit.
     pub fn update(
         &mut self,
         target: Angle,
-        direction: SmoothSetpointDirection,
-        multiplier: SmoothSetpointMultiplier,
+        max_speed: AngularVelocity,
+        multiplier: FilteredSlewMultiplier,
         elapsed: VescSeconds,
     ) {
         let seconds = elapsed.as_seconds();
@@ -261,9 +151,9 @@ impl SmoothSetpoint {
         let delta = (filtered_target - self.value) * target_factor;
         if delta.abs() > step.abs() || !same_source_sign(delta, step) {
             let alpha = if same_source_sign(self.value, delta) {
-                self.on_speed_alpha
+                self.engaging_alpha
             } else {
-                self.off_speed_alpha
+                self.disengaging_alpha
             };
             step = step + (delta - step) * alpha.factor(multiplier);
         } else {
@@ -274,29 +164,15 @@ impl SmoothSetpoint {
             step,
         };
 
-        let speed_limit = self.speed_limit(direction, target);
-        let limited_step = step.abs().min(speed_limit * elapsed * multiplier.factor());
+        let limited_step = step.abs().min(max_speed * elapsed * multiplier.factor());
         self.value += limited_step * step.signum();
     }
 
-    fn speed_limit(&self, direction: SmoothSetpointDirection, target: Angle) -> AngularVelocity {
-        let is_up = self.value.is_negative() != direction.is_forward();
-        let (on_speed, off_speed) = if is_up {
-            (self.on_speed_up, self.off_speed_up)
-        } else {
-            (self.on_speed_down, self.off_speed_down)
-        };
-        match SetpointPhase::from_angles(self.value, target) {
-            SetpointPhase::Engaging => on_speed,
-            SetpointPhase::Disengaging => off_speed,
-            SetpointPhase::Crossing => on_speed.max(off_speed),
-        }
-    }
-
-    /// Exponentially decay the current value toward zero.
-    pub fn wind_down(&mut self) {
+    /// Exponentially decay the current value using the scaled wind-down coefficient.
+    pub fn wind_down(&mut self, multiplier: FilteredSlewMultiplier) {
         self.motion = SetpointMotion::WindDown;
-        self.value *= self.winddown_alpha.retained();
+        let retention = (1.0 - self.winddown_alpha.factor(multiplier)).max(0.0);
+        self.value *= retention;
     }
 
     /// Return the current rate-limited value.
@@ -319,53 +195,18 @@ mod tests {
 
     const EPSILON: f32 = 0.000_001;
 
-    fn cutoff_config() -> SmoothSetpointConfig {
-        SmoothSetpointConfig {
+    fn filter_config() -> FilteredSlewConfig {
+        FilteredSlewConfig {
             time_constant: VescSeconds::from_seconds(0.2),
-            on_speed_time_constant: VescSeconds::from_seconds(0.08),
-            off_speed_time_constant: VescSeconds::from_seconds(0.16),
+            engaging_time_constant: VescSeconds::from_seconds(0.08),
+            disengaging_time_constant: VescSeconds::from_seconds(0.16),
             winddown_time_constant: VescSeconds::from_seconds(0.2),
-            on_speed_up: AngularVelocity::from_degrees_per_second(24.0),
-            off_speed_up: AngularVelocity::from_degrees_per_second(12.0),
-            on_speed_down: AngularVelocity::from_degrees_per_second(20.0),
-            off_speed_down: AngularVelocity::from_degrees_per_second(10.0),
         }
     }
 
-    #[test]
-    fn symmetric_config_pairs_forward_and_reverse_speed_limits() {
-        let on_speed = AngularVelocity::from_degrees_per_second(24.0);
-        let off_speed = AngularVelocity::from_degrees_per_second(12.0);
-        let replacement_off_speed = AngularVelocity::from_degrees_per_second(8.0);
-        let config = SmoothSetpointConfig::symmetric(
-            VescSeconds::from_seconds(0.2),
-            VescSeconds::from_seconds(0.08),
-            VescSeconds::from_seconds(0.16),
-            VescSeconds::from_seconds(0.2),
-            on_speed,
-            off_speed,
-        )
-        .with_off_speed(replacement_off_speed);
-
-        assert_eq!(
-            (
-                config.on_speed_up,
-                config.on_speed_down,
-                config.off_speed_up,
-                config.off_speed_down,
-            ),
-            (
-                on_speed,
-                on_speed,
-                replacement_off_speed,
-                replacement_off_speed,
-            )
-        );
-    }
-
-    fn configured() -> SmoothSetpoint {
-        let mut setpoint = SmoothSetpoint::default();
-        setpoint.configure(cutoff_config(), SampleRate::from_hertz(500.0));
+    fn configured() -> FilteredSlew {
+        let mut setpoint = FilteredSlew::default();
+        setpoint.configure(filter_config(), SampleRate::from_hertz(500.0));
         setpoint
     }
 
@@ -374,13 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn first_update_matches_refloat_second_order_filter() {
+    fn first_update_matches_second_order_filter() {
         let mut setpoint = configured();
 
         setpoint.update(
             Angle::from_degrees(10.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
         );
 
@@ -393,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn time_constant_alpha_uses_refloat_half_omega_cap() {
+    fn time_constant_alpha_uses_half_omega_cap() {
         let alpha = FilterAlpha::from_time_constant(
             VescSeconds::from_seconds(0.000_1),
             SampleRate::from_hertz(500.0),
@@ -401,44 +242,6 @@ mod tests {
 
         assert!((alpha.0 - 0.375).abs() < f32::EPSILON);
         assert!((alpha.scaled(2.146).0 - 0.804_75).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn speed_limit_selects_directional_on_and_off_speeds() {
-        let mut setpoint = configured();
-        setpoint.value = Angle::from_degrees(2.0);
-
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(3.0)),
-            AngularVelocity::from_degrees_per_second(24.0)
-        );
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(1.0)),
-            AngularVelocity::from_degrees_per_second(12.0)
-        );
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(3.0)),
-            AngularVelocity::from_degrees_per_second(20.0)
-        );
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(1.0)),
-            AngularVelocity::from_degrees_per_second(10.0)
-        );
-    }
-
-    #[test]
-    fn sign_crossing_uses_the_faster_directional_limit() {
-        let mut setpoint = configured();
-        setpoint.value = Angle::from_degrees(2.0);
-
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Forward, Angle::from_degrees(-3.0)),
-            AngularVelocity::from_degrees_per_second(24.0)
-        );
-        assert_eq!(
-            setpoint.speed_limit(SmoothSetpointDirection::Reverse, Angle::from_degrees(-3.0)),
-            AngularVelocity::from_degrees_per_second(20.0)
-        );
     }
 
     #[test]
@@ -451,8 +254,8 @@ mod tests {
 
         setpoint.update(
             Angle::from_degrees(100.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
         );
 
@@ -467,14 +270,14 @@ mod tests {
 
         normal_filter.update(
             Angle::from_degrees(10.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             elapsed,
         );
         boosted_filter.update(
             Angle::from_degrees(10.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::from_factor(2.0).expect("finite multiplier"),
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::from_factor(2.0).expect("finite multiplier"),
             elapsed,
         );
 
@@ -501,14 +304,14 @@ mod tests {
         let mut boosted_limit = normal_limit;
         normal_limit.update(
             Angle::from_degrees(100.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             elapsed,
         );
         boosted_limit.update(
             Angle::from_degrees(100.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::from_factor(2.0).expect("finite multiplier"),
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::from_factor(2.0).expect("finite multiplier"),
             elapsed,
         );
 
@@ -519,24 +322,34 @@ mod tests {
     }
 
     #[test]
-    fn repeated_winddown_matches_refloat_exponential_decay() {
+    fn repeated_winddown_matches_exponential_decay() {
         let mut setpoint = configured();
         setpoint.value = Angle::from_degrees(10.0);
 
-        setpoint.wind_down();
-        setpoint.wind_down();
+        setpoint.wind_down(FilteredSlewMultiplier::ONE);
+        setpoint.wind_down(FilteredSlewMultiplier::ONE);
 
         assert_angle_close(setpoint.value(), 10.0 * 0.990_05 * 0.990_05);
         assert_eq!(setpoint.motion, SetpointMotion::WindDown);
     }
 
     #[test]
+    fn multiplier_scales_winddown_coefficient() {
+        let mut setpoint = configured();
+        setpoint.set_value_for_test(Angle::from_degrees(10.0));
+
+        setpoint.wind_down(FilteredSlewMultiplier::from_factor(2.0).expect("finite multiplier"));
+
+        assert_angle_close(setpoint.value(), 10.0 * 0.980_1);
+    }
+
+    #[test]
     fn multiplier_rejects_non_finite_and_negative_factors() {
-        assert_eq!(SmoothSetpointMultiplier::from_factor(-1.0), None);
-        assert_eq!(SmoothSetpointMultiplier::from_factor(f32::NAN), None);
-        assert_eq!(SmoothSetpointMultiplier::from_factor(f32::INFINITY), None);
+        assert_eq!(FilteredSlewMultiplier::from_factor(-1.0), None);
+        assert_eq!(FilteredSlewMultiplier::from_factor(f32::NAN), None);
+        assert_eq!(FilteredSlewMultiplier::from_factor(f32::INFINITY), None);
         assert_eq!(
-            SmoothSetpointMultiplier::from_factor(0.0).map(SmoothSetpointMultiplier::factor),
+            FilteredSlewMultiplier::from_factor(0.0).map(FilteredSlewMultiplier::factor),
             Some(0.0)
         );
     }
@@ -549,13 +362,13 @@ mod tests {
             filtered_target: Angle::from_degrees(-20.0),
             step: Angle::from_degrees(-5.0),
         };
-        setpoint.wind_down();
+        setpoint.wind_down(FilteredSlewMultiplier::ONE);
         let decayed = setpoint.value;
 
         setpoint.update(
             decayed,
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
         );
 
@@ -572,11 +385,11 @@ mod tests {
     #[test]
     fn reset_clears_motion_but_retains_configuration() {
         let mut setpoint = configured();
-        let configured_speeds = (
-            setpoint.on_speed_up,
-            setpoint.off_speed_up,
-            setpoint.on_speed_down,
-            setpoint.off_speed_down,
+        let configured_alphas = (
+            setpoint.target_alpha,
+            setpoint.engaging_alpha,
+            setpoint.disengaging_alpha,
+            setpoint.winddown_alpha,
         );
         setpoint.value = Angle::from_degrees(3.0);
         setpoint.motion = SetpointMotion::WindDown;
@@ -586,12 +399,12 @@ mod tests {
         assert_eq!(setpoint.value, Angle::ZERO);
         assert_eq!(setpoint.motion, SetpointMotion::default());
         assert_eq!(
-            configured_speeds,
+            configured_alphas,
             (
-                setpoint.on_speed_up,
-                setpoint.off_speed_up,
-                setpoint.on_speed_down,
-                setpoint.off_speed_down,
+                setpoint.target_alpha,
+                setpoint.engaging_alpha,
+                setpoint.disengaging_alpha,
+                setpoint.winddown_alpha,
             )
         );
     }
@@ -606,26 +419,14 @@ mod tests {
         setpoint.value = Angle::from_degrees(3.0);
         setpoint.motion = motion;
 
-        setpoint.configure(cutoff_config(), SampleRate::from_hertz(250.0));
+        setpoint.configure(filter_config(), SampleRate::from_hertz(250.0));
 
         assert_eq!(setpoint.value, Angle::from_degrees(3.0));
         assert_eq!(setpoint.motion, motion);
     }
 
     #[test]
-    fn direction_from_erpm_treats_zero_as_forward_like_refloat() {
-        assert_eq!(
-            SmoothSetpointDirection::from_erpm(Rpm::ZERO),
-            SmoothSetpointDirection::Forward
-        );
-        assert_eq!(
-            SmoothSetpointDirection::from_erpm(Rpm::from_revolutions_per_minute(-1.0)),
-            SmoothSetpointDirection::Reverse
-        );
-    }
-
-    #[test]
-    fn positive_and_negative_zero_share_refloats_nonnegative_sign() {
+    fn positive_and_negative_zero_share_nonnegative_sign() {
         assert!(same_source_sign(
             Angle::from_degrees(0.0),
             Angle::from_degrees(-0.0)
@@ -655,12 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn smooth_setpoint_update_ignores_non_positive_and_non_finite_elapsed() {
+    fn filtered_slew_update_ignores_non_positive_and_non_finite_elapsed() {
         let mut setpoint = configured();
         setpoint.update(
             Angle::from_degrees(10.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
         );
         let snapshot = setpoint;
@@ -668,11 +469,37 @@ mod tests {
         for bad_elapsed in [0.0, -0.002, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             setpoint.update(
                 Angle::from_degrees(10.0),
-                SmoothSetpointDirection::Forward,
-                SmoothSetpointMultiplier::ONE,
+                AngularVelocity::from_degrees_per_second(24.0),
+                FilteredSlewMultiplier::ONE,
                 VescSeconds::from_seconds(bad_elapsed),
             );
             assert_eq!(setpoint, snapshot);
         }
+    }
+
+    #[test]
+    fn filtered_slew_wind_down_clamps_retention_factor_for_large_multipliers() {
+        let mut setpoint = FilteredSlew::default();
+        setpoint.configure(
+            FilteredSlewConfig {
+                time_constant: VescSeconds::from_seconds(0.004),
+                engaging_time_constant: VescSeconds::from_seconds(0.004),
+                disengaging_time_constant: VescSeconds::from_seconds(0.004),
+                winddown_time_constant: VescSeconds::from_seconds(0.004),
+            },
+            SampleRate::from_hertz(500.0),
+        );
+        setpoint.set_value_for_test(Angle::from_degrees(6.0));
+
+        // Product = 2.0 -> omega = 0.5 -> alpha = 0.375; with factor 4.0, un-clamped (1 - 1.5)
+        // would flip sign and diverge. Clamping clamps retention cleanly to 0.0.
+        let large = FilteredSlewMultiplier::from_factor(4.0).expect("finite factor");
+        setpoint.wind_down(large);
+        assert_eq!(setpoint.value(), Angle::ZERO);
+
+        setpoint.set_value_for_test(Angle::from_degrees(-3.5));
+        let moderate = FilteredSlewMultiplier::from_factor(3.0).expect("finite factor");
+        setpoint.wind_down(moderate);
+        assert_eq!(setpoint.value(), Angle::ZERO);
     }
 }

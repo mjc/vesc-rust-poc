@@ -1,11 +1,9 @@
 //! VESC STM32F4 WS2812 peripheral driver.
 //!
-//! This module supports the source-backed VESC/Refloat outputs on B6, B7, and
-//! C9. C6 and C7 are retained as additional STM32F4 timer/DMA mappings for
-//! boards that explicitly wire those pads; they are not outputs declared by
-//! the current `vesc_pkg` or Refloat package source and must not be selected
-//! without board-level verification. Each pin resolves to its complete GPIO,
-//! timer-channel, and DMA-stream tuple.
+//! Each output resolves to a GPIO pad, timer channel, and DMA stream.
+//! Package authors can select a built-in output or validate a custom STM32F405
+//! AF2 mapping with
+//! [`CustomOutputPin::for_stm32f4_af2`](crate::stm32::ws2812::CustomOutputPin::for_stm32f4_af2).
 //!
 //! Package authors should use the safe, target-agnostic `Ws2812Strip` RAII
 //! wrapper, which enforces exclusive peripheral leasing (preventing pin or
@@ -33,10 +31,70 @@ pub enum OutputPin {
     ///
     /// This mapping is not declared by the current VESC package source.
     C7,
-    // TODO(vescpkg-rs): Move this Refloat-only tuple behind a package-specific
-    // mapping when a second nonstandard WS2812 output is added.
-    /// STM32 pin C9, TIM3 channel 4, DMA1 stream 2/channel 5.
-    C9,
+    /// Package-selected STM32F405 AF2 output.
+    Custom(CustomOutputPin),
+}
+
+/// GPIO port for an STM32F405 AF2 output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GpioPort {
+    /// GPIOA.
+    A = 0,
+    /// GPIOB.
+    B = 1,
+    /// GPIOC.
+    C = 2,
+    /// GPIOD.
+    D = 3,
+}
+
+/// Timer channel requested for an STM32F405 AF2 output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerChannel {
+    /// TIM3 channel 1.
+    Tim3Ch1,
+    /// TIM3 channel 2.
+    Tim3Ch2,
+    /// TIM3 channel 3.
+    Tim3Ch3,
+    /// TIM3 channel 4.
+    Tim3Ch4,
+    /// TIM4 channel 1.
+    Tim4Ch1,
+    /// TIM4 channel 2.
+    Tim4Ch2,
+    /// TIM4 channel 3.
+    Tim4Ch3,
+}
+
+/// A validated STM32F405 AF2 pad, timer channel, and DMA route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomOutputPin(CompactPinHardware);
+
+impl CustomOutputPin {
+    /// Resolve a supported AF2 output, returning `None` for unsupported routes.
+    ///
+    /// Assumes the target board and `ChibiOS` startup (`palInit`) enabled the
+    /// selected GPIO port's clock in `RCC_AHB1ENR` and that the pad is wired for
+    /// LED output on the package's physical MCU package.
+    /// TIM3 and TIM4 channel 3 both use DMA1 stream 7 and are unsupported.
+    #[must_use]
+    pub const fn for_stm32f4_af2(port: GpioPort, pin: u8, timer: TimerChannel) -> Option<Self> {
+        use GpioPort::{A, B, C, D};
+        use TimerChannel::{Tim3Ch1, Tim3Ch2, Tim3Ch4, Tim4Ch1, Tim4Ch2};
+
+        // DS8626, alternate function mapping. TimerDma holds the RM0090 routes.
+        let route = match (port, pin, timer) {
+            (A | C, 6, Tim3Ch1) | (B, 4, Tim3Ch1) => TimerDma::TIM3_CH1,
+            (A | C, 7, Tim3Ch2) | (B, 5, Tim3Ch2) => TimerDma::TIM3_CH2,
+            (B, 1, Tim3Ch4) | (C, 9, Tim3Ch4) => TimerDma::TIM3_CH4,
+            (B, 6, Tim4Ch1) | (D, 12, Tim4Ch1) => TimerDma::TIM4_CH1,
+            (B, 7, Tim4Ch2) | (D, 13, Tim4Ch2) => TimerDma::TIM4_CH2,
+            _ => return None,
+        };
+        Some(Self(CompactPinHardware::new(port, pin, route)))
+    }
 }
 
 /// WS2812 output-driver electrical mode.
@@ -120,9 +178,15 @@ static WS2812_LEASES: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 mod host_mock {
-    use super::{AtomicBool, AtomicU8, AtomicUsize, Ordering, OutputDrive, OutputPin};
+    use core::sync::atomic::AtomicU64;
+
+    use super::{
+        AtomicBool, AtomicU8, AtomicUsize, CompactPinHardware, CustomOutputPin, Ordering,
+        OutputDrive, OutputPin, TimerDma,
+    };
 
     const NONE_TAG: u8 = u8::MAX;
+    const CUSTOM_PIN_TAG: u8 = 4;
 
     pub(super) static FAIL_SETUP: AtomicBool = AtomicBool::new(false);
     pub(super) static FAIL_QUIESCE: AtomicBool = AtomicBool::new(false);
@@ -133,27 +197,50 @@ mod host_mock {
     pub(super) static RESTART_COUNT: AtomicUsize = AtomicUsize::new(0);
     pub(super) static TEARDOWN_COUNT: AtomicUsize = AtomicUsize::new(0);
     pub(super) static RETAINED_BUFFER_COUNT: AtomicUsize = AtomicUsize::new(0);
-    pub(super) static LAST_PIN: AtomicU8 = AtomicU8::new(NONE_TAG);
+    static LAST_PIN: AtomicU64 = AtomicU64::new(u64::MAX);
     pub(super) static LAST_DRIVE: AtomicU8 = AtomicU8::new(NONE_TAG);
     pub(super) static LAST_PULSE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-    const fn encode_pin(pin: OutputPin) -> u8 {
+    const fn encode_pin(pin: OutputPin) -> u64 {
         match pin {
             OutputPin::B6 => 0,
             OutputPin::B7 => 1,
             OutputPin::C6 => 2,
             OutputPin::C7 => 3,
-            OutputPin::C9 => 4,
+            OutputPin::Custom(CustomOutputPin(hw)) => u64::from_le_bytes([
+                CUSTOM_PIN_TAG,
+                hw.gpio_pin,
+                hw.timer.and_channel,
+                hw.timer.dma_stream_offset,
+                hw.timer.dma_flag_shift,
+                0,
+                0,
+                0,
+            ]),
         }
     }
 
-    const fn decode_pin(tag: u8) -> Option<OutputPin> {
-        match tag {
-            0 => Some(OutputPin::B6),
-            1 => Some(OutputPin::B7),
-            2 => Some(OutputPin::C6),
-            3 => Some(OutputPin::C7),
-            4 => Some(OutputPin::C9),
+    const fn decode_pin(encoded: u64) -> Option<OutputPin> {
+        match encoded.to_le_bytes() {
+            [0, ..] => Some(OutputPin::B6),
+            [1, ..] => Some(OutputPin::B7),
+            [2, ..] => Some(OutputPin::C6),
+            [3, ..] => Some(OutputPin::C7),
+            [
+                CUSTOM_PIN_TAG,
+                gpio_pin,
+                and_channel,
+                dma_stream_offset,
+                dma_flag_shift,
+                ..,
+            ] => Some(OutputPin::Custom(CustomOutputPin(CompactPinHardware {
+                gpio_pin,
+                timer: TimerDma {
+                    and_channel,
+                    dma_stream_offset,
+                    dma_flag_shift,
+                },
+            }))),
             _ => None,
         }
     }
@@ -184,7 +271,7 @@ mod host_mock {
         RESTART_COUNT.store(0, Ordering::Release);
         TEARDOWN_COUNT.store(0, Ordering::Release);
         RETAINED_BUFFER_COUNT.store(0, Ordering::Release);
-        LAST_PIN.store(NONE_TAG, Ordering::Release);
+        LAST_PIN.store(u64::MAX, Ordering::Release);
         LAST_DRIVE.store(NONE_TAG, Ordering::Release);
         LAST_PULSE_COUNT.store(0, Ordering::Release);
     }
@@ -281,11 +368,11 @@ pub(crate) fn host_last_setup() -> Option<(OutputPin, OutputDrive, usize)> {
 
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
 const fn peripheral_lease_mask(pin: OutputPin) -> u8 {
-    match pin {
-        // B6 and B7 share TIM4; setup/teardown pulses TIM4's RCC reset bit.
-        OutputPin::B6 | OutputPin::B7 => 1 << 0,
-        // C6, C7, and C9 share TIM3; setup/teardown pulses TIM3's RCC reset bit.
-        OutputPin::C6 | OutputPin::C7 | OutputPin::C9 => 1 << 1,
+    // Setup and teardown pulse the timer's RCC reset bit.
+    if CompactPinHardware::for_pin(pin).timer.is_tim4() {
+        1 << 0
+    } else {
+        1 << 1
     }
 }
 
@@ -425,8 +512,9 @@ enum StripState {
 ///
 /// `Ws2812Strip` encapsulates:
 /// - Exclusive leasing of the STM32 output pin and its shared timer/DMA tuple
-///   (`TIM4` for `B6`/`B7`, `TIM3` for `C6`/`C7`/`C9`), stored in the live
-///   package runtime on ARM (zero `.bss` statics) and a process atomic on host.
+///   (`TIM4` for `B6`/`B7` and `Custom` TIM4 routes, `TIM3` for `C6`/`C7` and
+///   `Custom` TIM3 routes), stored in the live package runtime on ARM (zero `.bss`
+///   statics) and a process atomic on host.
 /// - Pinned DMA half-word buffer storage (`DmaHalfWordBuffer` on ARM so moving
 ///   `Ws2812Strip` never relocates the DMA source address; inline storage with
 ///   host test observability on non-ARM targets).
@@ -845,13 +933,57 @@ const fn output_mode(drive: OutputDrive) -> u32 {
         }
 }
 
-#[cfg(any(test, target_arch = "arm"))]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CompactPinHardware {
     gpio_pin: u8,
-    timer_and_channel: u8,
+    timer: TimerDma,
+}
+
+impl CompactPinHardware {
+    const fn new(port: GpioPort, pin: u8, timer: TimerDma) -> Self {
+        // High nibble selects the GPIO port, low nibble selects its pad.
+        Self {
+            gpio_pin: ((port as u8) << 4) | pin,
+            timer,
+        }
+    }
+
+    const fn for_pin(pin: OutputPin) -> Self {
+        match pin {
+            OutputPin::B6 => Self::new(GpioPort::B, 6, TimerDma::TIM4_CH1),
+            OutputPin::B7 => Self::new(GpioPort::B, 7, TimerDma::TIM4_CH2),
+            OutputPin::C6 => Self::new(GpioPort::C, 6, TimerDma::TIM3_CH1),
+            OutputPin::C7 => Self::new(GpioPort::C, 7, TimerDma::TIM3_CH2),
+            OutputPin::Custom(CustomOutputPin(hw)) => hw,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TimerDma {
+    and_channel: u8,
     dma_stream_offset: u8,
     dma_flag_shift: u8,
+}
+
+impl TimerDma {
+    const TIM4_CH1: Self = Self::new(0x80, 0, 0);
+    const TIM4_CH2: Self = Self::new(0x81, 3, 22);
+    const TIM3_CH1: Self = Self::new(0, 4, 0);
+    const TIM3_CH2: Self = Self::new(1, 5, 6);
+    const TIM3_CH4: Self = Self::new(3, 2, 16);
+
+    const fn new(and_channel: u8, dma_stream: u8, dma_flag_shift: u8) -> Self {
+        Self {
+            and_channel,
+            dma_stream_offset: 0x10 + dma_stream * 0x18,
+            dma_flag_shift,
+        }
+    }
+
+    const fn is_tim4(self) -> bool {
+        self.and_channel & 0x80 != 0
+    }
 }
 
 #[cfg(any(test, target_arch = "arm"))]
@@ -873,54 +1005,14 @@ struct PinHardware {
 
 #[cfg(any(test, target_arch = "arm"))]
 impl PinHardware {
-    const fn compact_for_pin(pin: OutputPin) -> CompactPinHardware {
-        match pin {
-            // B6: GPIOB, TIM4 CH1, DMA1 stream 0 (+0x10), flag shift 0
-            OutputPin::B6 => CompactPinHardware {
-                gpio_pin: 6,
-                timer_and_channel: 0x80,
-                dma_stream_offset: 0x10,
-                dma_flag_shift: 0,
-            },
-            // B7: GPIOB, TIM4 CH2, DMA1 stream 3 (+0x58), flag shift 22
-            OutputPin::B7 => CompactPinHardware {
-                gpio_pin: 7,
-                timer_and_channel: 0x80 | 1,
-                dma_stream_offset: 0x58,
-                dma_flag_shift: 22,
-            },
-            // C6: GPIOC, TIM3 CH1, DMA1 stream 4 (+0x70), flag shift 0
-            OutputPin::C6 => CompactPinHardware {
-                gpio_pin: 6,
-                timer_and_channel: 0,
-                dma_stream_offset: 0x70,
-                dma_flag_shift: 0,
-            },
-            // C7: GPIOC, TIM3 CH2, DMA1 stream 5 (+0x88), flag shift 6
-            OutputPin::C7 => CompactPinHardware {
-                gpio_pin: 7,
-                timer_and_channel: 1,
-                dma_stream_offset: 0x88,
-                dma_flag_shift: 6,
-            },
-            // C9: GPIOC, TIM3 CH4, DMA1 stream 2 (+0x40), flag shift 16
-            OutputPin::C9 => CompactPinHardware {
-                gpio_pin: 9,
-                timer_and_channel: 3,
-                dma_stream_offset: 0x40,
-                dma_flag_shift: 16,
-            },
-        }
-    }
-
     const fn for_pin(pin: OutputPin) -> Self {
-        let compact = Self::compact_for_pin(pin);
-        let is_tim4 = compact.timer_and_channel & 0x80 != 0;
-        let channel = (compact.timer_and_channel & 0x03) as u32;
+        let compact = CompactPinHardware::for_pin(pin);
+        let is_tim4 = compact.timer.is_tim4();
+        let channel = (compact.timer.and_channel & 0x03) as u32;
         let channel_usize = channel as usize;
         Self {
-            gpio: if is_tim4 { 0x4002_0400 } else { 0x4002_0800 },
-            gpio_pin: compact.gpio_pin as u32,
+            gpio: 0x4002_0000 + (compact.gpio_pin >> 4) as usize * 0x400,
+            gpio_pin: (compact.gpio_pin & 0x0f) as u32,
             timer: if is_tim4 { 0x4000_0800 } else { 0x4000_0400 },
             timer_ccr: TIM_CCR1 + channel_usize * 4,
             timer_ccmr: if channel >= 2 { TIM_CCMR2 } else { TIM_CCMR1 },
@@ -928,9 +1020,9 @@ impl PinHardware {
             timer_ccer_shift: channel * 4,
             timer_dma_source: 0x0200 << channel,
             rcc_apb1_peripheral: if is_tim4 { 0x0000_0004 } else { 0x0000_0002 },
-            dma_stream: DMA1_BASE + compact.dma_stream_offset as usize,
+            dma_stream: DMA1_BASE + compact.timer.dma_stream_offset as usize,
             dma_channel: if is_tim4 { 0x0400_0000 } else { 0x0a00_0000 },
-            dma_flag_shift: compact.dma_flag_shift as u32,
+            dma_flag_shift: compact.timer.dma_flag_shift as u32,
         }
     }
 
@@ -1024,12 +1116,13 @@ mod tests {
     use core::cell::Cell;
 
     use super::{
-        DMA1_BASE, ONE_PULSE, OutputDrive, OutputPin, PAL_MODE_ALTERNATE_2_MID_SPEED,
-        PAL_OPEN_DRAIN, PinHardware, RESET_PULSE, TIM_CCR1, TIM_CCR2, TIM_CCR4, Ws2812DmaBuffer,
-        Ws2812Error, Ws2812Strip, ZERO_PULSE, encode_byte, host_last_setup, host_quiesce_count,
-        host_restart_count, host_retained_buffer_count, host_setup_count, host_teardown_count,
-        output_mode, reset_host_state, set_host_fail_quiesce, set_host_fail_restart,
-        set_host_fail_setup, set_host_fail_teardown,
+        CustomOutputPin, DMA1_BASE, GpioPort, ONE_PULSE, OutputDrive, OutputPin,
+        PAL_MODE_ALTERNATE_2_MID_SPEED, PAL_OPEN_DRAIN, PinHardware, RESET_PULSE, TIM_CCR1,
+        TIM_CCR2, TIM_CCR4, TimerChannel, Ws2812DmaBuffer, Ws2812Error, Ws2812Strip, ZERO_PULSE,
+        encode_byte, host_last_setup, host_quiesce_count, host_restart_count,
+        host_retained_buffer_count, host_setup_count, host_teardown_count, output_mode,
+        reset_host_state, set_host_fail_quiesce, set_host_fail_restart, set_host_fail_setup,
+        set_host_fail_teardown,
     };
 
     #[test]
@@ -1080,15 +1173,198 @@ mod tests {
     }
 
     #[test]
-    fn refloat_c9_extension_keeps_its_timer_dma_tuple() {
-        let c9 = PinHardware::for_pin(OutputPin::C9);
-        assert_eq!(
-            (c9.gpio, c9.gpio_pin, c9.timer, c9.timer_ccr, c9.dma_stream),
-            (0x4002_0800, 9, 0x4000_0400, TIM_CCR4, DMA1_BASE + 0x40)
-        );
-        assert_eq!(c9.timer_dma_source, 0x1000);
-        assert_eq!(c9.dma_channel, 0x0a00_0000);
-        assert_eq!(c9.dma_flag_shift, 16);
+    #[allow(clippy::too_many_lines)]
+    fn custom_af2_extension_keeps_its_timer_dma_tuple_and_validates_routes() {
+        const GPIOA: usize = 0x4002_0000;
+        const GPIOB: usize = 0x4002_0400;
+        const GPIOC: usize = 0x4002_0800;
+        const GPIOD: usize = 0x4002_0c00;
+        const TIM3: usize = 0x4000_0400;
+        const TIM4: usize = 0x4000_0800;
+        const DMA1_TIM3_CH: u32 = 0x0a00_0000;
+        const DMA1_TIM4_CH: u32 = 0x0400_0000;
+
+        let valid_routes = [
+            (
+                GpioPort::A,
+                6_u8,
+                TimerChannel::Tim3Ch1,
+                GPIOA,
+                TIM3,
+                TIM_CCR1,
+                0x0200_u32,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0_u32,
+            ),
+            (
+                GpioPort::C,
+                6,
+                TimerChannel::Tim3Ch1,
+                GPIOC,
+                TIM3,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0,
+            ),
+            (
+                GpioPort::B,
+                4,
+                TimerChannel::Tim3Ch1,
+                GPIOB,
+                TIM3,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0,
+            ),
+            (
+                GpioPort::A,
+                7,
+                TimerChannel::Tim3Ch2,
+                GPIOA,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::C,
+                7,
+                TimerChannel::Tim3Ch2,
+                GPIOC,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::B,
+                5,
+                TimerChannel::Tim3Ch2,
+                GPIOB,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::B,
+                1,
+                TimerChannel::Tim3Ch4,
+                GPIOB,
+                TIM3,
+                TIM_CCR4,
+                0x1000,
+                DMA1_BASE + 0x40,
+                DMA1_TIM3_CH,
+                16,
+            ),
+            (
+                GpioPort::C,
+                9,
+                TimerChannel::Tim3Ch4,
+                GPIOC,
+                TIM3,
+                TIM_CCR4,
+                0x1000,
+                DMA1_BASE + 0x40,
+                DMA1_TIM3_CH,
+                16,
+            ),
+            (
+                GpioPort::B,
+                6,
+                TimerChannel::Tim4Ch1,
+                GPIOB,
+                TIM4,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x10,
+                DMA1_TIM4_CH,
+                0,
+            ),
+            (
+                GpioPort::D,
+                12,
+                TimerChannel::Tim4Ch1,
+                GPIOD,
+                TIM4,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x10,
+                DMA1_TIM4_CH,
+                0,
+            ),
+            (
+                GpioPort::B,
+                7,
+                TimerChannel::Tim4Ch2,
+                GPIOB,
+                TIM4,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x58,
+                DMA1_TIM4_CH,
+                22,
+            ),
+            (
+                GpioPort::D,
+                13,
+                TimerChannel::Tim4Ch2,
+                GPIOD,
+                TIM4,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x58,
+                DMA1_TIM4_CH,
+                22,
+            ),
+        ];
+
+        for (port, pin, channel, gpio, timer, ccr, dma_src, stream, dma_ch, flag_shift) in
+            valid_routes
+        {
+            let custom = CustomOutputPin::for_stm32f4_af2(port, pin, channel)
+                .expect("valid STM32F405 AF2 route");
+            let hw = PinHardware::for_pin(OutputPin::Custom(custom));
+            assert_eq!(
+                (
+                    hw.gpio,
+                    hw.gpio_pin,
+                    hw.timer,
+                    hw.timer_ccr,
+                    hw.timer_dma_source,
+                    hw.dma_stream,
+                    hw.dma_channel,
+                    hw.dma_flag_shift,
+                ),
+                (
+                    gpio,
+                    u32::from(pin),
+                    timer,
+                    ccr,
+                    dma_src,
+                    stream,
+                    dma_ch,
+                    flag_shift,
+                ),
+                "unexpected hardware route for {port:?}{pin} / {channel:?}"
+            );
+        }
+
+        assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch1).is_none());
+        assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::C, 8, TimerChannel::Tim3Ch3).is_none());
+        assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::B, 8, TimerChannel::Tim4Ch3).is_none());
     }
 
     #[test]
@@ -1098,11 +1374,15 @@ mod tests {
         const DMA1_LIFCR: usize = DMA1_BASE + 0x08;
         const DMA1_HIFCR: usize = DMA1_BASE + 0x0c;
 
+        let custom_c9 = OutputPin::Custom(
+            CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch4)
+                .expect("PC9 TIM3 CH4 route"),
+        );
         let expected = [
             // Streams 0–3 use LISR/LIFCR.
             (OutputPin::B6, DMA1_LISR, DMA1_LIFCR, 0),
             (OutputPin::B7, DMA1_LISR, DMA1_LIFCR, 22),
-            (OutputPin::C9, DMA1_LISR, DMA1_LIFCR, 16),
+            (custom_c9, DMA1_LISR, DMA1_LIFCR, 16),
             // Streams 4–5 use HISR/HIFCR.
             (OutputPin::C6, DMA1_HISR, DMA1_HIFCR, 0),
             (OutputPin::C7, DMA1_HISR, DMA1_HIFCR, 6),
@@ -1232,8 +1512,12 @@ mod tests {
             Err(Ws2812Error::PeripheralBusy)
         );
 
-        // Disjoint TIM3 pin C9 can open simultaneously, while C6/C7 conflict with C9.
-        let c9 = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
+        // Disjoint TIM3 custom pin can open simultaneously, while C6/C7 conflict with it.
+        let custom_c9 = OutputPin::Custom(
+            CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch4)
+                .expect("PC9 TIM3 CH4 route"),
+        );
+        let c9 = Ws2812Strip::<16>::try_open(custom_c9, OutputDrive::PushPull, 9)
             .expect("disjoint TIM3 strip opens");
         assert_eq!(
             Ws2812Strip::<16>::try_open(OutputPin::C6, OutputDrive::PushPull, 9),
@@ -1261,8 +1545,12 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
-        let mut strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
-            .expect("strip opens");
+        let custom_c9 = OutputPin::Custom(
+            CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch4)
+                .expect("PC9 TIM3 CH4 route"),
+        );
+        let mut strip =
+            Ws2812Strip::<16>::try_open(custom_c9, OutputDrive::PushPull, 9).expect("strip opens");
         assert_eq!(
             strip.pulses_for_test(),
             &[
@@ -1382,8 +1670,12 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_host_state();
 
-        let strip = Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9)
-            .expect("strip opens");
+        let custom_c9 = OutputPin::Custom(
+            CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch4)
+                .expect("PC9 TIM3 CH4 route"),
+        );
+        let strip =
+            Ws2812Strip::<16>::try_open(custom_c9, OutputDrive::PushPull, 9).expect("strip opens");
         set_host_fail_teardown(true);
         drop(strip);
 
@@ -1391,7 +1683,7 @@ mod tests {
         assert_eq!(host_retained_buffer_count(), 1);
         // Lease stays claimed so no new strip can alias the stuck DMA stream.
         assert_eq!(
-            Ws2812Strip::<16>::try_open(OutputPin::C9, OutputDrive::PushPull, 9),
+            Ws2812Strip::<16>::try_open(custom_c9, OutputDrive::PushPull, 9),
             Err(Ws2812Error::PeripheralBusy)
         );
         assert_eq!(

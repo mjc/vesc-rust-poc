@@ -39,12 +39,19 @@ pub enum FloatOutBoyLedPinConfig {
 }
 }
 
-impl From<FloatOutBoyLedPin> for vescpkg_rs::stm32::ws2812::OutputPin {
-    fn from(pin: FloatOutBoyLedPin) -> Self {
-        match pin {
-            FloatOutBoyLedPin::B6 => Self::B6,
-            FloatOutBoyLedPin::B7 => Self::B7,
-            FloatOutBoyLedPin::C9 => Self::C9,
+impl FloatOutBoyLedPin {
+    const REFLOAT_C9_OUTPUT: Option<vescpkg_rs::stm32::ws2812::CustomOutputPin> =
+        vescpkg_rs::stm32::ws2812::CustomOutputPin::for_stm32f4_af2(
+            vescpkg_rs::stm32::ws2812::GpioPort::C,
+            9,
+            vescpkg_rs::stm32::ws2812::TimerChannel::Tim3Ch4,
+        );
+
+    pub(crate) fn ws2812_pin(self) -> Option<vescpkg_rs::stm32::ws2812::OutputPin> {
+        match self {
+            Self::B6 => Some(vescpkg_rs::stm32::ws2812::OutputPin::B6),
+            Self::B7 => Some(vescpkg_rs::stm32::ws2812::OutputPin::B7),
+            Self::C9 => Self::REFLOAT_C9_OUTPUT.map(vescpkg_rs::stm32::ws2812::OutputPin::Custom),
         }
     }
 }

@@ -5,6 +5,7 @@
 use crate::balance::LoopConfig;
 pub(crate) use crate::package::motor_control::ParkingBrakeMode as FloatOutBoyParkingBrakeMode;
 use crate::protocol::FloatOutBoyFootpadAdcMapping;
+use crate::smooth_setpoint::SmoothSetpointConfig;
 use crate::{
     leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
@@ -22,8 +23,7 @@ use vescpkg_rs::{
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
     CustomConfigImage, CustomConfigScaledField, CustomConfigWireByteField,
     CustomConfigWireU16Field, ElectricalSpeed, IntegralCurrentGain, MahonyPitchGain,
-    MahonyRollGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain,
-    SmoothSetpointConfig, WireByte,
+    MahonyRollGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, WireByte,
 };
 
 mod flywheel;

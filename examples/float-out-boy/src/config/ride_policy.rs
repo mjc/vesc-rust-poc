@@ -1,9 +1,8 @@
 use core::ops::Mul;
 
+use crate::smooth_setpoint::SmoothSetpointMultiplier;
 use vescpkg_rs::prelude::{Angle, AngularVelocity, Rpm};
-use vescpkg_rs::{
-    CustomConfigScaledValue, MotorTorque, MotorTorqueConstant, SmoothSetpointMultiplier,
-};
+use vescpkg_rs::{CustomConfigScaledValue, MotorTorque, MotorTorqueConstant};
 
 macro_rules! refloat_policy_scalar {
     ($name:ident, $doc:literal) => {
