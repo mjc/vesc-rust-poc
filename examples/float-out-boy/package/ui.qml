@@ -52,11 +52,12 @@ interval:250
 triggeredOnStart:true
 onTriggered:{commands.sendLightsControl();}}
 Timer{id:trailPollTimer
-running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===2||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording)
+property int contactTick:0
+running:state.commsState===state.comms_Initialized
 repeat:true
 interval:100
 triggeredOnStart:true
-onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}else if((!state.trailSessionInfo||state.trailSessionInfo.configCrc32!==state.trailConfigCrc32)&&(Date.now()-state.trailSessionReqMs)>=1000){state.trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}}
+onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}else{contactTick=(contactTick+1)%2;if(contactTick===0){commands.sendTrailContactTelemetry();}}if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}else if((!state.trailSessionInfo||state.trailSessionInfo.configCrc32!==state.trailConfigCrc32)&&(Date.now()-state.trailSessionReqMs)>=1000){state.trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}}
 QtObject{id:board
 function getId(){return VescIf.getLastBleAddr();}
 function getName(){var name=VescIf.getBleName(VescIf.getLastBleAddr());if(!name){return null;}
@@ -209,7 +210,9 @@ property alias showBattVoltagePerCell:prefShowBattVoltagePerCell.checked
 property alias battCurrentLog:prefBattCurrentLog.checked
 property int tempWarningOffset:10
 property alias showWelcomeDialog:prefShowWelcomeDialog.checked
-property alias checkForNewVersions:prefCheckForNewVersions.checked}
+property alias checkForNewVersions:prefCheckForNewVersions.checked
+property int speedSubMode:0
+property bool hudShowLoadBar:false}
 Settings{id:persistentData
 category:"fob_persistentData"
 property var lastPackageUpdateCheck
@@ -517,6 +520,12 @@ property int trailContactObsEpisodes:0
 property int trailContactObsGe80Episodes:0
 property int trailContactObsMaxMs:0
 property int trailContactSpinMaxMs:0
+property bool trailHudLive:trailTelemetryValid&&trailTelemetryAgeMs<=1500
+property bool trailContactHudLive:trailContactReceived&&trailContactAgeMs<=1500
+property string hudContactAlertText:{if(trailContactHudLive){if(trailContactRegime===2){return"AIRBORNE";}if(trailContactRegime===5){return"SPINUP";}if(trailContactRegime===4){return"WHEELSLIP";}if(trailContactRegime===6){return"OBSTACLE";}if(trailContactRegime===3){return"TOUCHDOWN";}if(trailContactRegime===1){return"DEWEIGHTED";}}return wheelslip?"WHEELSLIP":"";}
+property string hudContactAlertColor:hudContactAlertText==="OBSTACLE"||hudContactAlertText==="TOUCHDOWN"||hudContactAlertText==="DEWEIGHTED"?Utility.getAppHexColor("orange"):Utility.getAppHexColor("red")
+property string hudLimiterText:{if(setpointAdjustmentTypeString!==""){return setpointAdjustmentTypeString;}if(trailHudLive){var m=trailLimitMask>>>0;if((m&0x1000)!==0){return"airborne cap";}if((m&0x800)!==0){return"spinup cap";}if((m&0x2000)!==0){return"early hv";}if((m&0x4000)!==0){return"slip tc";}if((m&0x400)!==0){return"prot release";}if((m&0x80)!==0){return"theta clamp";}}return"";}
+property int hudLimiterClass:{if(setpointAdjustmentTypeString!==""){return setpointAdjustmentClass;}if(trailHudLive){var m=trailLimitMask>>>0;if((m&0x3800)!==0){return sac_Error;}if((m&0x4480)!==0){return sac_Warning;}}return sac_Normal;}
 property var trailSessionInfo:null
 property real trailSessionReqMs:0
 property bool trailCsvRecording:false
@@ -732,19 +741,24 @@ property real maxValue
 property real minValue
 property real value
 property real topValue
+property real secondaryValue:NaN
+property string secondaryColor:""
 property real warnThresholdAbs:0
 property bool allowNegative:false
 property string valueUnit:""
 property real valueFontSize:fontSizeNormal
 property real valueAngle:value>0?Math.min(360*value/maxValue,360):Math.max(360*value/-minValue,-360)
 property real topAngle:Math.min(360*topValue/maxValue,360)
+property real secondaryAngle:(!allowNegative&&Number.isFinite(secondaryValue)&&Number.isFinite(value)&&secondaryValue>value+3&&maxValue>0)?Math.min(Math.max(360*secondaryValue/maxValue,0),360):0
 property real topAngleRads:topAngle*Math.PI/180
 property real dialRadius:width*0.3
 Behavior on value{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 Behavior on topValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
-onValueAngleChanged:canvas.requestPaint();onTopAngleChanged:canvas.requestPaint();Canvas{id:canvas
+Behavior on secondaryAngle{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+onValueAngleChanged:canvas.requestPaint();onTopAngleChanged:canvas.requestPaint();onSecondaryAngleChanged:canvas.requestPaint();Canvas{id:canvas
 anchors.fill:parent
 contextType:"2d"
 Path{id:dialBackground
@@ -761,6 +775,13 @@ radiusX:dialRadius+lineWidth*0.5
 radiusY:radiusX
 startAngle:-270
 sweepAngle:topAngle}}
+Path{id:secondaryFill
+PathAngleArc{centerX:width*0.5
+centerY:centerX
+radiusX:dialRadius+lineWidth*0.5
+radiusY:radiusX
+startAngle:-270
+sweepAngle:secondaryAngle}}
 Path{id:valueFill
 PathAngleArc{centerX:width*0.5
 centerY:centerX
@@ -769,8 +790,20 @@ radiusY:radiusX
 startAngle:-270
 sweepAngle:valueAngle}}
 onPaint:{var context=getContext("2d");context.reset();context.lineWidth=lineWidth;context.strokeStyle=Utility.getAppHexColor("lightBackground");context.path=dialBackground;context.stroke();if(!allowNegative){context.strokeStyle=Utility.getAppHexColor("lightestBackground");context.path=topFill;context.stroke();}
+if(!allowNegative&&secondaryAngle>valueAngle&&secondaryAngle>0){context.save();context.lineWidth=lineWidth*0.45;context.globalAlpha=0.75;context.strokeStyle=secondaryColor.length>0?secondaryColor:Utility.getAppHexColor("orange");context.path=secondaryFill;context.stroke();context.restore();}
 if(warnThresholdAbs>0&&Math.abs(value)>warnThresholdAbs){context.strokeStyle=Utility.getAppHexColor("orange");}else{if(valueAngle>0){context.strokeStyle=Utility.getAppHexColor("lightAccent");}else{context.strokeStyle=Utility.getAppHexColor("green");}}
 context.path=valueFill;context.stroke();}}
+Rectangle{id:secondaryMarker
+width:2
+height:1.3*lineWidth
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.top:parent.verticalCenter
+anchors.topMargin:dialRadius
+visible:!allowNegative&&secondaryAngle>valueAngle+4
+z:3
+color:secondaryColor.length>0?secondaryColor:Utility.getAppHexColor("orange")
+transform:Rotation{origin.x:1;origin.y:-dialRadius;angle:secondaryAngle}
+antialiasing:true}
 Rectangle{id:zeroMarker
 width:1
 height:1.3*lineWidth
@@ -828,6 +861,7 @@ when:statusTextMode.visible||statusTextAlert.visible
 AnchorChanges{target:statusTextState;anchors.top:parent.top;anchors.verticalCenter:undefined;}}]
 LText{id:statusTextState
 anchors.verticalCenter:parent.verticalCenter
+anchors.verticalCenterOffset:statusTextTrail.visible?-0.1*unit:0
 width:parent.width
 font.pixelSize:(statusTextMode.visible&&statusTextAlert.visible?0.3:globState.pkgStateString.length>=10?0.42:0.55)*unit
 font.family:"Exan"
@@ -880,7 +914,20 @@ samples:radius*2+1
 opacity:0.3
 color:statusTextAlert.color
 visible:statusTextAlert.visible
-source:statusTextAlert}}
+source:statusTextAlert}
+Text{id:statusTextTrail
+property bool trailPersistErr:globState.trailConfigLoaded&&globState.trailHudLive&&(((globState.trailGateMask>>>0)&0x200)!==0)
+anchors.top:statusTextState.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+color:trailPersistErr?Utility.getAppHexColor("red"):Utility.getAppHexColor("disabledText")
+font.pixelSize:fontSizeSuperSmall
+horizontalAlignment:Text.AlignHCenter
+visible:!statusTextMode.visible&&!statusTextAlert.visible&&globState.pkgState!==globState.s_Disconnected&&globState.pkgState!==globState.s_Connecting
+text:trailPersistErr?"EEPROM ERR":"Trail Feel"
+MouseArea{z:2
+anchors.fill:parent
+anchors.margins:-0.08*unit
+onClicked:{bottomStackTabs.currentIndex=3;}}}}
 function locateButton(comp,name){for(var i=0;i<comp.children.length;i++){var child=comp.children[i];if(child.toString().startsWith("Button_QMLTYPE")&&child.text===name){return child;}
 var res=locateButton(child,name);if(res){return res;}}
 return null;}
@@ -1729,6 +1776,7 @@ valueFontSize:width*0.18
 lineWidth:0.25*unit
 value:Math.abs(state.rtData["speed"])*vescConfig.imperialFactor
 property int erpm:Math.abs(state.rtData["erpm"])
+property int activeSubMode:preferences.speedSubMode
 Behavior on erpm{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 NText{id:speedDialValueErpm
@@ -1736,23 +1784,31 @@ anchors.top:parent.verticalCenter
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.topMargin:font.pixelSize*1.25
 font.pixelSize:fontSizeNormal
-text:parent.erpm}
+text:{if(parent.activeSubMode===1){if(!state.trailHudLive||!Number.isFinite(state.trailALoad)){return"--";}var g=state.trailALoad/9.80665*100;return(g>=0.5?"+":"")+fmtFix(g,0)+"%";}if(parent.activeSubMode===2){return state.trailContactHudLive&&state.trailContactValid&&Number.isFinite(state.trailContactNormalLoadG)?fmtFix(state.trailContactNormalLoadG,2)+"g":"--";}return String(parent.erpm);}}
 DText{id:speedDialValueErpmLabel
 anchors.top:speedDialValueErpm.bottom
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.topMargin:-font.pixelSize*0.25
 font.pixelSize:fontSizeSmall
-text:"erpm"}
+text:parent.activeSubMode===1?"grade":(parent.activeSubMode===2?"load n_z":"erpm")}
+MouseArea{id:speedSubModeTap
+anchors.top:parent.verticalCenter
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+width:parent.width*0.7
+onClicked:{preferences.speedSubMode=(preferences.speedSubMode+1)%3;}}
 Text{id:speedDialWheelslip
 anchors.bottom:parent.verticalCenter
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.bottomMargin:0.5*unit
+property string alertText:state.hudContactAlertText
+onAlertTextChanged:{if(alertText!==""){text=alertText;color=state.hudContactAlertColor;}}
 color:Utility.getAppHexColor("red")
 font.family:"Exan"
 font.pixelSize:fontSizeSmall
 opacity:0
 text:"WHEELSLIP"
-states:State{name:"shown";when:state.wheelslip
+states:State{name:"shown";when:speedDialWheelslip.alertText!==""
 PropertyChanges{target:speedDialWheelslip;opacity:1;}}
 transitions:[Transition{to:"shown"
 PropertyAnimation{target:speedDialWheelslip;property:"opacity";duration:200;easing.type:Easing.OutExpo;}},Transition{from:"shown"
@@ -1761,8 +1817,8 @@ Glow{anchors.fill:speedDialWheelslip
 radius:Math.round(0.09*unit)
 samples:2*radius+1
 opacity:0.6*speedDialWheelslip.opacity
-color:Utility.getAppHexColor("red")
-visible:state.wheelslip
+color:speedDialWheelslip.color
+visible:speedDialWheelslip.opacity>0.01
 source:speedDialWheelslip}}}
 Item{anchors.top:speedDialFrame.bottom
 anchors.topMargin:-speedDialFrame.width*0.125
@@ -1794,6 +1850,8 @@ anchors.right:parent.right
 width:parent.height
 height:width
 value:state.rtData["duty_cycle"]*100
+secondaryValue:state.trailHudLive&&Number.isFinite(state.trailFocDutyPred)?state.trailFocDutyPred*100:NaN
+secondaryColor:Utility.getAppHexColor("orange")
 maxValue:100
 warnThresholdAbs:80
 valueUnit:"%"}
@@ -1812,12 +1870,18 @@ horizontalAlignment:Text.AlignHCenter
 text:"Wh/%1".arg(vescConfig.distanceUnit)}
 function add(v){value=(1.0-alpha)*value+alpha*v;}}}
 Item{id:batteryCurrent
+property bool showLoadMode:preferences.hudShowLoadBar
 property var value:state.rtData["batt_current"]
+property real loadValue:state.trailHudLive&&Number.isFinite(state.trailALoad)?state.trailALoad:0
+property real loadMax:4.0
+property real loadConfOpacity:state.trailHudLive?0.35+0.65*clamp(state.trailSv,0,1):0.25
 property var minValue:preferences.battCurrentLog?-Math.log(-motorConfig.inCurrentMin+1):motorConfig.inCurrentMin
 property var maxValue:preferences.battCurrentLog?Math.log(motorConfig.inCurrentMax+1):motorConfig.inCurrentMax
-property var positiveWidth:value>0?(preferences.battCurrentLog?Math.log(value+1):value)/maxValue:0
-property var negativeWidth:value<0?(preferences.battCurrentLog?-Math.log(-value+1):value)/minValue:0
+property var positiveWidth:showLoadMode?(loadValue>0?clamp(loadValue/loadMax,0,1):0):(value>0?(preferences.battCurrentLog?Math.log(value+1):value)/maxValue:0)
+property var negativeWidth:showLoadMode?(loadValue<0?clamp(-loadValue/loadMax,0,1):0):(value<0?(preferences.battCurrentLog?-Math.log(-value+1):value)/minValue:0)
 Behavior on value{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+Behavior on loadValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 anchors.bottom:parent.bottom
 width:parent.width
@@ -1825,7 +1889,7 @@ NText{id:batteryCurrentLabel
 anchors.bottom:parent.bottom
 anchors.horizontalCenter:parent.horizontalCenter
 font.pixelSize:fontSizeSmall
-text:"battery current"}
+text:parent.showLoadMode?"terrain load":"battery current"}
 Rectangle{id:batteryCurrentBar
 anchors.bottom:batteryCurrentLabel.top
 anchors.bottomMargin:0.06*unit
@@ -1840,28 +1904,56 @@ width:1
 height:hudLeft.barThicknessSmall*1.2
 z:2
 color:Utility.getAppHexColor("lightText")}
+Rectangle{id:loadDeadbandPosTick
+visible:batteryCurrent.showLoadMode&&state.trailLoadDeadband>0
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.horizontalCenterOffset:clamp(state.trailLoadDeadband/batteryCurrent.loadMax,0,1)*parent.sideWidth
+width:1
+height:hudLeft.barThicknessSmall*1.15
+z:2
+opacity:0.75
+color:Utility.getAppHexColor("disabledText")}
+Rectangle{id:loadDeadbandNegTick
+visible:batteryCurrent.showLoadMode&&state.trailLoadDeadband>0
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.horizontalCenterOffset:-clamp(state.trailLoadDeadband/batteryCurrent.loadMax,0,1)*parent.sideWidth
+width:1
+height:hudLeft.barThicknessSmall*1.15
+z:2
+opacity:0.75
+color:Utility.getAppHexColor("disabledText")}
 Rectangle{anchors.left:parent.horizontalCenter
 width:batteryCurrent.positiveWidth*parent.sideWidth
 height:hudLeft.barThicknessSmall
 z:1
-color:Utility.getAppHexColor("lightAccent")}
+opacity:batteryCurrent.showLoadMode?batteryCurrent.loadConfOpacity:1.0
+color:batteryCurrent.showLoadMode?(Math.abs(batteryCurrent.loadValue)>state.trailLoadDeadband?Utility.getAppHexColor("orange"):Utility.getAppHexColor("lightAccent")):Utility.getAppHexColor("lightAccent")}
 Rectangle{anchors.right:parent.horizontalCenter
 width:batteryCurrent.negativeWidth*parent.sideWidth
 height:hudLeft.barThicknessSmall
 z:1
+opacity:batteryCurrent.showLoadMode?batteryCurrent.loadConfOpacity:1.0
 color:Utility.getAppHexColor("green")}}
 LText{id:batteryCurrentValue
 anchors.bottom:batteryCurrentBar.top
 anchors.bottomMargin:0.06*unit
 anchors.horizontalCenter:parent.horizontalCenter
 font.pixelSize:hudLeft.fontSizeBars
-text:toFixed1Zero(parent.value)}
+text:parent.showLoadMode?fmtFix(state.trailALoad,2,state.trailHudLive):toFixed1Zero(parent.value)}
 DText{id:batteryCurrentValueUnit
 anchors.left:batteryCurrentValue.right
 anchors.baseline:batteryCurrentValue.baseline
 anchors.leftMargin:font.pixelSize*0.1
 font.pixelSize:fontSizeSmall
-text:"A"}}}
+text:parent.showLoadMode?(batteryCurrentValue.text==="--"?"":"m/s²"):"A"}
+MouseArea{id:hudLoadBarTap
+anchors.top:batteryCurrentValue.top
+anchors.bottom:batteryCurrentLabel.bottom
+anchors.left:parent.left
+anchors.right:parent.right
+onClicked:{preferences.hudShowLoadBar=!preferences.hudShowLoadBar;}}}}
 Item{id:hudRight
 anchors.right:parent.right
 width:parent.width/2
@@ -1980,6 +2072,9 @@ property real textWidth:1.4*unit
 property real pitchValue:state.rtData["pitch"]
 property real balancePitchValue:state.rtData["balance_pitch"]
 property real setpointValue:state.rtData["setpoint"]
+property real trailGradeDeg:state.trailHudLive&&Number.isFinite(state.trailALoad)?clamp(Math.atan2(state.trailALoad,9.80665)*180.0/Math.PI,-25.0,25.0):0
+property real trailGroundOpacity:state.trailHudLive?(state.trailContactHudLive&&state.trailContactRegime===2?0.25:0.15+0.55*clamp(state.trailSv,0,1)):0
+property real trailAirDrop:state.trailContactHudLive?(state.trailContactRegime===2?10:(state.trailContactRegime===1?5:0)):0
 property real runtimeOpacity:0
 states:State{name:"running";when:state.pkgState===state.s_Running
 PropertyChanges{target:pitch;runtimeOpacity:1;}}
@@ -1992,9 +2087,18 @@ Behavior on balancePitchValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 Behavior on setpointValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
+Behavior on trailGradeDeg{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+Behavior on trailGroundOpacity{NumberAnimation{easing.type:Easing.OutCirc
+duration:150}}
+Behavior on trailAirDrop{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
 onPitchValueChanged:pitchCanvas.requestPaint()
 onBalancePitchValueChanged:pitchCanvas.requestPaint()
 onSetpointValueChanged:pitchCanvas.requestPaint()
+onTrailGradeDegChanged:pitchCanvas.requestPaint()
+onTrailGroundOpacityChanged:pitchCanvas.requestPaint()
+onTrailAirDropChanged:pitchCanvas.requestPaint()
 Canvas{id:pitchCanvas
 anchors.centerIn:parent
 width:height
@@ -2015,13 +2119,14 @@ PathSvg{path:"M -86 0 L -43 0 M 43 0 L 86 0"}}
 function paintPath(context,paths,rotation,color){context.save();context.translate(width/2,height/2);context.rotate(Math.PI/180*rotation);context.lineWidth=2;context.strokeStyle=Utility.getAppHexColor(color);for(let path of paths){context.path=path;context.stroke();}
 context.restore();}
 onPaint:{var context=getContext("2d");context.reset()
+if(parent.trailGroundOpacity>0.01){context.save();context.translate(width/2,height/2);context.rotate(Math.PI/180*parent.trailGradeDeg);context.globalAlpha=parent.trailGroundOpacity;context.lineWidth=1.5;context.strokeStyle=Utility.getAppHexColor("lightText");var gy=(39+parent.trailAirDrop)*scale;var gx=82*scale;context.beginPath();context.moveTo(-gx,gy);context.lineTo(gx,gy);context.stroke();context.restore();}
 paintPath(context,[pitchBoardPath],parent.balancePitchValue,"lightAccent");paintPath(context,[pitchBoardPath,pitchWheelPath],parent.pitchValue,"lightText");context.globalAlpha=parent.runtimeOpacity;paintPath(context,[pitchSetpointPath],parent.setpointValue,"orange");}}
 Text{id:pitchPushbackText
 anchors.top:parent.top
 anchors.left:parent.left
 anchors.leftMargin:0.17*unit
-property string satText:state.setpointAdjustmentTypeString
-onSatTextChanged:{if(satText){text=satText;if(state.setpointAdjustmentClass==state.sac_Error){color=Utility.getAppHexColor("red");}else if(state.setpointAdjustmentClass==state.sac_Warning){color=Utility.getAppHexColor("orange");}else{color=Utility.getAppHexColor("normalText");}}}
+property string satText:state.hudLimiterText
+onSatTextChanged:{if(satText){text=satText;if(state.hudLimiterClass==state.sac_Error){color=Utility.getAppHexColor("red");}else if(state.hudLimiterClass==state.sac_Warning){color=Utility.getAppHexColor("orange");}else{color=Utility.getAppHexColor("normalText");}}}
 font.pixelSize:fontSizeSmall
 opacity:0
 states:State{name:"shown";when:pitchPushbackText.satText!=""&&state.pkgState===state.s_Running

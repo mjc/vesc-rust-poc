@@ -523,9 +523,13 @@ fn qml_timers_wire_real_handlers() {
         trail_poll_timer.bindings.get("repeat").map(String::as_str),
         Some("true")
     );
-    assert!(trail_poll_timer.bindings.get("running").is_some_and(|s| {
-        s.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===2||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording")
-    }));
+    assert_eq!(
+        trail_poll_timer
+            .bindings
+            .get("running")
+            .map(String::as_str),
+        Some("state.commsState===state.comms_Initialized")
+    );
     assert!(
         trail_poll_timer
             .bindings
@@ -745,7 +749,7 @@ fn qml_data_tab_shows_trail_feel_and_contact_debug_telemetry() {
     assert!(FLOAT_OUT_BOY_QML.contains(
         "function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}"
     ));
-    assert!(FLOAT_OUT_BOY_QML.contains("||bottomStackTabs.currentIndex===2||"));
+    assert!(FLOAT_OUT_BOY_QML.contains("running:state.commsState===state.comms_Initialized"));
     assert!(FLOAT_OUT_BOY_QML.contains(
         "if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}"
     ));
@@ -758,4 +762,31 @@ fn qml_data_tab_shows_trail_feel_and_contact_debug_telemetry() {
     assert!(FLOAT_OUT_BOY_QML.contains("trailLatchedLimitMask=dv.getUint32(40,true)>>>0"));
     assert!(FLOAT_OUT_BOY_QML.contains("trailFocDutyPred=dv.getFloat32(184,true)"));
     assert!(FLOAT_OUT_BOY_QML.contains("trailContactSpinMaxMs=dv.getUint16(70,true)"));
+}
+
+#[test]
+fn qml_upper_hud_integrates_trail_feel_visuals_and_toggles() {
+    assert!(FLOAT_OUT_BOY_QML.contains("running:state.commsState===state.comms_Initialized"));
+    assert!(FLOAT_OUT_BOY_QML.contains(
+        "else{contactTick=(contactTick+1)%2;if(contactTick===0){commands.sendTrailContactTelemetry();}}"
+    ));
+    assert!(FLOAT_OUT_BOY_QML.contains("property int speedSubMode:0"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property bool hudShowLoadBar:false"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property string hudContactAlertText:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property string hudLimiterText:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property real secondaryValue:NaN"));
+    assert!(FLOAT_OUT_BOY_QML.contains("Rectangle{id:secondaryMarker"));
+    assert!(FLOAT_OUT_BOY_QML.contains(
+        "secondaryValue:state.trailHudLive&&Number.isFinite(state.trailFocDutyPred)?state.trailFocDutyPred*100:NaN"
+    ));
+    assert!(FLOAT_OUT_BOY_QML.contains("Text{id:statusTextTrail"));
+    assert!(FLOAT_OUT_BOY_QML.contains("onClicked:{bottomStackTabs.currentIndex=3;}"));
+    assert!(FLOAT_OUT_BOY_QML.contains("MouseArea{id:speedSubModeTap"));
+    assert!(FLOAT_OUT_BOY_QML.contains("MouseArea{id:hudLoadBarTap"));
+    assert!(FLOAT_OUT_BOY_QML.contains("Rectangle{id:loadDeadbandPosTick"));
+    assert!(FLOAT_OUT_BOY_QML.contains("Rectangle{id:loadDeadbandNegTick"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property real trailGradeDeg:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property real trailGroundOpacity:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property real trailAirDrop:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property string satText:state.hudLimiterText"));
 }
