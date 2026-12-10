@@ -7,17 +7,17 @@
 use core::ffi::CStr;
 
 use crate::types::{
-    AbsoluteTachometerSteps, AmpHoursCharged, AmpHoursDischarged, AverageMosfetTemperature,
-    AverageMotorCurrent, AverageMotorTemperature, AveragePower, AverageVehicleSpeed,
-    BatteryCellCount, BatteryLevel, BatteryLevelSnapshot, BrakeCurrent, BrakeCurrentRelative,
-    CurrentOffDelay, CurrentRelative, DCurrent, DVoltage, DirectionalMotorCurrent, DutyCycle,
-    DutyCycleLimit, ElectricalSpeed, EnergyCounterReset, FirmwareFault, FirmwareFaultWireCode,
-    HandbrakeCurrent, HandbrakeRelative, InputCurrent, InputVoltage, MosfetTemperature,
-    MotorCurrent, MotorCurrentLimit, MotorSelection, MotorSelectionError, MotorTemperature,
-    OdometerMeters, PeakMosfetTemperature, PeakMotorCurrent, PeakMotorTemperature, PeakPower,
-    PeakVehicleSpeed, PidPosition, PidPositionOffsetPersistence, QCurrent, QVoltage,
-    SignedTripDistance, TachometerReset, TemperatureLimitStart, TotalMotorCurrent, TripDistance,
-    VehicleSpeed, WattHoursCharged, WattHoursDischarged,
+    AbsoluteTachometerSteps, ActiveMotor, ActiveMotorError, AmpHoursCharged, AmpHoursDischarged,
+    AverageMosfetTemperature, AverageMotorCurrent, AverageMotorTemperature, AveragePower,
+    AverageVehicleSpeed, BatteryCellCount, BatteryLevel, BatteryLevelSnapshot, BrakeCurrent,
+    BrakeCurrentRelative, CurrentOffDelay, CurrentRelative, DCurrent, DVoltage,
+    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, EnergyCounterReset,
+    FirmwareFault, FirmwareFaultWireCode, HandbrakeCurrent, HandbrakeRelative, InputCurrent,
+    InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit, MotorSelection,
+    MotorSelectionError, MotorTemperature, OdometerMeters, PeakMosfetTemperature, PeakMotorCurrent,
+    PeakMotorTemperature, PeakPower, PeakVehicleSpeed, PidPosition, PidPositionOffsetPersistence,
+    QCurrent, QVoltage, SignedTripDistance, TachometerReset, TemperatureLimitStart,
+    TotalMotorCurrent, TripDistance, VehicleSpeed, WattHoursCharged, WattHoursDischarged,
 };
 use crate::units::{
     Angle, Charge, Current, Distance, Energy, Frequency, Power, Ratio, Rpm, SignedRatio, Speed,
@@ -315,6 +315,8 @@ pub trait MotorOutput: private::MotorOutput {
         &self,
         callback: PwmCallback,
     ) -> Result<PwmCallbackLease, PwmCallbackError>;
+    /// Return the resolved active motor (`1` or `2`), honoring ISR context and fallback from `0`.
+    fn active_motor(&self) -> Result<ActiveMotor, ActiveMotorError>;
     /// Return the firmware-selected motor-control thread.
     fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError>;
     /// Select the active firmware motor-control thread.
@@ -1089,6 +1091,12 @@ impl FirmwareMotorOutput {
         unsafe { PwmCallbackLease::register(callback) }
     }
 
+    /// Return the resolved active motor (`1` or `2`), honoring ISR context and fallback from `0`.
+    pub fn active_motor(&self) -> Result<ActiveMotor, ActiveMotorError> {
+        // SAFETY: `mc_motor_now` takes no pointers and returns a resolved motor index scalar.
+        ActiveMotor::try_from(unsafe { crate::ffi::mc_motor_now() })
+    }
+
     /// Return the firmware-selected motor-control thread.
     pub fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError> {
         // SAFETY: `mc_get_motor_thread` takes no pointers and returns a motor thread index scalar.
@@ -1260,6 +1268,10 @@ impl MotorOutput for FirmwareMotorOutput {
     ) -> Result<PwmCallbackLease, PwmCallbackError> {
         // SAFETY: the caller upholds the PWM callback lifetime and ISR-context contract.
         unsafe { Self::register_pwm_callback(self, callback) }
+    }
+
+    fn active_motor(&self) -> Result<ActiveMotor, ActiveMotorError> {
+        Self::active_motor(self)
     }
 
     fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError> {

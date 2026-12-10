@@ -962,6 +962,68 @@ impl TryFrom<i32> for MotorSelection {
     }
 }
 
+/// Active physical motor resolved by firmware (`1` or `2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(i32)]
+pub enum ActiveMotor {
+    /// Primary motor (`1`).
+    Motor1 = 1,
+    /// Secondary motor (`2`).
+    Motor2 = 2,
+}
+
+impl ActiveMotor {
+    /// Return the firmware active-motor index (`1` or `2`).
+    #[must_use]
+    pub const fn index(self) -> i32 {
+        self as i32
+    }
+}
+
+impl From<ActiveMotor> for MotorSelection {
+    fn from(motor: ActiveMotor) -> Self {
+        match motor {
+            ActiveMotor::Motor1 => Self::Motor1,
+            ActiveMotor::Motor2 => Self::Motor2,
+        }
+    }
+}
+
+/// A firmware active-motor value outside the documented `1..=2` contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveMotorError(pub i32);
+
+impl core::fmt::Display for ActiveMotorError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[cfg(any(test, feature = "fmt"))]
+        {
+            write!(
+                formatter,
+                "active motor {} is outside the firmware range 1..=2",
+                self.0
+            )
+        }
+        #[cfg(not(any(test, feature = "fmt")))]
+        {
+            formatter.write_str("active motor is outside the firmware range 1..=2")
+        }
+    }
+}
+
+impl core::error::Error for ActiveMotorError {}
+
+impl TryFrom<i32> for ActiveMotor {
+    type Error = ActiveMotorError;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::Motor1),
+            2 => Ok(Self::Motor2),
+            value => Err(ActiveMotorError(value)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

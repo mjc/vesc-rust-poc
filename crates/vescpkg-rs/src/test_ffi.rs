@@ -215,6 +215,7 @@ static SIGNED_DISTANCE: AtomicU32 = AtomicU32::new(0);
 static TACHOMETER_VALUE: AtomicI32 = AtomicI32::new(1234);
 static TACHOMETER_ABS_VALUE: AtomicI32 = AtomicI32::new(5678);
 static SELECTED_MOTOR: AtomicI32 = AtomicI32::new(1);
+static ISR_ACTIVE_MOTOR: AtomicI32 = AtomicI32::new(0);
 static MOSFET_TEMPERATURE: AtomicU32 = AtomicU32::new(0);
 static MOTOR_TEMPERATURE: AtomicU32 = AtomicU32::new(0);
 static ODOMETER: AtomicU64 = AtomicU64::new(0);
@@ -476,6 +477,7 @@ fn reset_motor_state() {
     TACHOMETER_VALUE.store(1234, Ordering::Relaxed);
     TACHOMETER_ABS_VALUE.store(5678, Ordering::Relaxed);
     SELECTED_MOTOR.store(1, Ordering::Relaxed);
+    ISR_ACTIVE_MOTOR.store(0, Ordering::Relaxed);
     MOSFET_TEMPERATURE.store(0.0_f32.to_bits(), Ordering::Relaxed);
     MOTOR_TEMPERATURE.store(0.0_f32.to_bits(), Ordering::Relaxed);
     ODOMETER.store(0, Ordering::Relaxed);
@@ -1284,6 +1286,13 @@ pub(crate) fn set_input_current_limits(max: InputCurrentLimit, min: InputCurrent
 
 pub(crate) fn set_duty_cycle_limit(limit: crate::DutyCycleLimit) {
     store(&DUTY_CYCLE_LIMIT, limit.ratio().as_ratio());
+}
+
+pub(crate) fn set_isr_active_motor(motor: Option<crate::ActiveMotor>) {
+    ISR_ACTIVE_MOTOR.store(
+        motor.map_or(0, crate::ActiveMotor::index),
+        Ordering::Relaxed,
+    );
 }
 
 pub(crate) fn set_temperature_limit_starts(
@@ -2386,6 +2395,17 @@ pub unsafe fn mc_get_fault() -> FaultCode {
 
 pub unsafe fn mc_get_motor_thread() -> i32 {
     SELECTED_MOTOR.load(Ordering::Relaxed)
+}
+
+pub unsafe fn mc_motor_now() -> i32 {
+    let isr = ISR_ACTIVE_MOTOR.load(Ordering::Relaxed);
+    if isr != 0 {
+        return isr;
+    }
+    match SELECTED_MOTOR.load(Ordering::Relaxed) {
+        0 => 1,
+        other => other,
+    }
 }
 
 pub unsafe fn mc_dccal_done() -> bool {

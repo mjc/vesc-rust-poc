@@ -447,6 +447,7 @@ impl VescIfCapabilities {
     pub fn motor(self) -> Result<VescIfCapability, AbiError> {
         let checks = [
             VescIfAbi::MC_DCCAL_DONE,
+            VescIfAbi::MC_MOTOR_NOW,
             VescIfAbi::MC_GET_MOTOR_THREAD,
             VescIfAbi::MC_SELECT_MOTOR_THREAD,
             VescIfAbi::TIMEOUT_RESET,
