@@ -495,6 +495,33 @@ fn qml_dashboard_motor_config_and_preset_bindings_resolve_declared_ids() {
         cursor = idx + ident_len;
     }
 
+    // Verify every `mainItem.<prop>` lookup resolves to an item declared directly on mainItem
+    // (catching sibling QML id scope mistakes such as `mainItem.commands` or `mainItem.trailPresets`).
+    let main_item_props = [
+        "clamp",
+        "fontSizeBig",
+        "fontSizeSmall",
+        "fontSizeSuperSmall",
+        "state",
+        "toFixed1Zero",
+        "toFixed2Zero",
+        "trailSafetyOverrideKeys",
+        "unit",
+    ];
+    let mut main_cursor = 0;
+    while let Some(rel) = FLOAT_OUT_BOY_QML[main_cursor..].find("mainItem.") {
+        let idx = main_cursor + rel + "mainItem.".len();
+        let ident_len = FLOAT_OUT_BOY_QML[idx..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(FLOAT_OUT_BOY_QML.len() - idx);
+        let ident = &FLOAT_OUT_BOY_QML[idx..idx + ident_len];
+        assert!(
+            main_item_props.contains(&ident),
+            "ui.qml references undeclared mainItem property `{ident}`"
+        );
+        main_cursor = idx + ident_len;
+    }
+
     // Verify Presets page buttons stay wired to trailPresets and parked-only Save gating.
     assert!(FLOAT_OUT_BOY_QML.contains(
         "onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData),false);}"
