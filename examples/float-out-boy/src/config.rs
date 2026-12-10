@@ -5,7 +5,6 @@
 use crate::balance::LoopConfig;
 pub(crate) use crate::package::motor_control::ParkingBrakeMode as FloatOutBoyParkingBrakeMode;
 use crate::protocol::FloatOutBoyFootpadAdcMapping;
-use crate::smooth_setpoint::SmoothSetpointConfig;
 use crate::{
     leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{

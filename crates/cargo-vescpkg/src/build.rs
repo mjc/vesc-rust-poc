@@ -2512,10 +2512,10 @@ mod tests {
         for name in [
             "\"adc_left\"",
             "\"adc_right\"",
-            "\"brake_tilt.setpoint\"",
-            "\"turn_tilt.setpoint\"",
             "\"balance_current\"",
+            "\"filt_current\"",
             "\"remote.input\"",
+            "\"remote.setpoint\"",
         ] {
             assert!(FLOAT_OUT_BOY_QML.contains(name));
         }
@@ -2526,6 +2526,8 @@ mod tests {
         assert!(!FLOAT_OUT_BOY_QML.contains("\"booster.current\""));
         assert!(!FLOAT_OUT_BOY_QML.contains("\"booster.torque\""));
         assert!(!FLOAT_OUT_BOY_QML.contains("\"atr.transition_boost\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("\"brake_tilt.setpoint\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("\"turn_tilt.setpoint\""));
     }
 
     #[test]
