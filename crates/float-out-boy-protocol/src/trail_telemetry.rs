@@ -91,6 +91,10 @@ pub enum TrailTelemetryError {
     InvalidMode(u8),
     /// Unknown [`TrailObserverStatus`] discriminant.
     InvalidObserverStatus(u8),
+    /// Unknown [`TrailConfigPersistStatus`] discriminant.
+    InvalidConfigPersistStatus(u8),
+    /// Unknown [`TrailConfigSaveReadiness`] discriminant.
+    InvalidConfigSaveReadiness(u8),
     /// Wire `observer_valid` boolean disagreed with `observer_status`.
     StatusMismatch {
         /// Wire `observer_valid` flag at byte 25.
@@ -118,6 +122,12 @@ impl core::fmt::Display for TrailTelemetryError {
             Self::InvalidMode(mode) => write!(f, "invalid trail mode: {mode}"),
             Self::InvalidObserverStatus(status) => {
                 write!(f, "invalid trail observer status: {status}")
+            }
+            Self::InvalidConfigPersistStatus(status) => {
+                write!(f, "invalid trail config persist status: {status}")
+            }
+            Self::InvalidConfigSaveReadiness(readiness) => {
+                write!(f, "invalid trail config save readiness: {readiness}")
             }
             Self::StatusMismatch {
                 observer_valid,
@@ -287,6 +297,113 @@ impl TrailObserverStatus {
             Self::PrimingFirstTick => "Priming · Tick 1",
             Self::PrimedActive => "Active · Primed",
             Self::InvalidInputs => "Paused · Invalid inputs",
+        }
+    }
+}
+
+vesc_protocol::wire_enum! {
+    /// Authoritative companion EEPROM persistence status of the active Trail Feel config.
+    #[derive(Default)]
+    pub enum TrailConfigPersistStatus {
+        /// Active RAM config matches persisted EEPROM (or clean startup default).
+        #[default]
+        Synced = 0,
+        /// Active RAM config differs from persisted EEPROM (unpersisted edit or deferred write pending).
+        UnsavedInRam = 1,
+        /// Companion EEPROM write is currently in progress.
+        Saving = 2,
+        /// Latest companion EEPROM save failed; active changes remain in RAM only.
+        SaveFailed = 3,
+    }
+}
+
+impl TrailConfigPersistStatus {
+    /// All [`TrailConfigPersistStatus`] variants in exact wire ID order (`0..=3`).
+    pub const ALL: [Self; 4] = [
+        Self::Synced,
+        Self::UnsavedInRam,
+        Self::Saving,
+        Self::SaveFailed,
+    ];
+
+    /// True when active RAM config has not been cleanly persisted to EEPROM.
+    #[must_use]
+    pub const fn is_unsaved(self) -> bool {
+        match self {
+            Self::UnsavedInRam | Self::SaveFailed => true,
+            Self::Synced | Self::Saving => false,
+        }
+    }
+
+    /// True when the latest companion EEPROM save failed.
+    #[must_use]
+    pub const fn is_error(self) -> bool {
+        match self {
+            Self::SaveFailed => true,
+            Self::Synced | Self::UnsavedInRam | Self::Saving => false,
+        }
+    }
+
+    /// Concise human-readable status label displayed in header badges.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Synced => "Synced",
+            Self::UnsavedInRam => "Unsaved in RAM",
+            Self::Saving => "Saving...",
+            Self::SaveFailed => "EEPROM save failed (RAM only)",
+        }
+    }
+}
+
+vesc_protocol::wire_enum! {
+    /// Whether the board is currently parked and eligible to persist Trail Feel config to EEPROM.
+    #[derive(Default)]
+    pub enum TrailConfigSaveReadiness {
+        /// Board recently disengaged and is waiting out the 1 s settle delay (`default = 0`).
+        #[default]
+        SettlingAfterDisengage = 0,
+        /// Board is currently engaged (`Running`).
+        Riding = 1,
+        /// Wheel is still turning above parked thresholds.
+        WheelMoving = 2,
+        /// An EEPROM read or write operation is already active.
+        EepromBusy = 3,
+        /// Board is stopped, settled, and idle: safe to write EEPROM.
+        ParkedReady = 4,
+    }
+}
+
+impl TrailConfigSaveReadiness {
+    /// All [`TrailConfigSaveReadiness`] variants in exact wire ID order (`0..=4`).
+    pub const ALL: [Self; 5] = [
+        Self::SettlingAfterDisengage,
+        Self::Riding,
+        Self::WheelMoving,
+        Self::EepromBusy,
+        Self::ParkedReady,
+    ];
+
+    /// True when persistence to companion EEPROM is currently permitted.
+    #[must_use]
+    pub const fn is_parked(self) -> bool {
+        match self {
+            Self::ParkedReady => true,
+            Self::SettlingAfterDisengage | Self::Riding | Self::WheelMoving | Self::EepromBusy => {
+                false
+            }
+        }
+    }
+
+    /// Concise human-readable parked/blocked guidance shown next to the Save button.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SettlingAfterDisengage => "Settling after stop...",
+            Self::Riding => "Stop riding to save",
+            Self::WheelMoving => "Stop wheel to save",
+            Self::EepromBusy => "EEPROM busy",
+            Self::ParkedReady => "Ready to save",
         }
     }
 }
@@ -639,6 +756,10 @@ pub struct TrailTelemetryV1 {
     pub mode: TrailMode,
     /// Authoritative observer priming/pause/standby status (`observer_valid() == observer_status.is_primed()`).
     pub observer_status: TrailObserverStatus,
+    /// Authoritative companion EEPROM persistence status (`byte 81`).
+    pub config_persist_status: TrailConfigPersistStatus,
+    /// Authoritative parked-save readiness classification (`byte 82`).
+    pub config_save_readiness: TrailConfigSaveReadiness,
     /// Raw packed ride-state word (`u16::from_le_bytes(ride_state.into())`).
     pub ride_state_raw: u16,
     /// Latest tick eligibility/gate bitmask.
@@ -739,6 +860,8 @@ impl TrailTelemetryV1 {
         interval_sample_count: 0,
         mode: TrailMode::TrailFeel,
         observer_status: TrailObserverStatus::StandbyReady,
+        config_persist_status: TrailConfigPersistStatus::Synced,
+        config_save_readiness: TrailConfigSaveReadiness::SettlingAfterDisengage,
         ride_state_raw: 0,
         gate_mask: TrailGateMask::EMPTY,
         limit_mask: TrailLimitMask::EMPTY,
@@ -820,9 +943,9 @@ impl TrailTelemetryV1 {
             writer.write_f32(value).ok()?;
         }
         writer.write_u8(self.observer_status.id()).ok()?;
-        for _ in 0..3 {
-            writer.write_u8(0).ok()?;
-        }
+        writer.write_u8(self.config_persist_status.id()).ok()?;
+        writer.write_u8(self.config_save_readiness.id()).ok()?;
+        writer.write_u8(0).ok()?;
         writer.write_f32(self.setpoint_active_deg).ok()?;
         writer.write_f32(self.learned_mass_kg).ok()?;
         writer.write_f32(self.i_cmd_active_a).ok()?;
@@ -882,6 +1005,7 @@ impl TrailTelemetryV1 {
         .map_err(TrailTelemetryError::Frame)?;
 
         let err = cursor_to_telemetry_err(response.len());
+        let bool_err = bool_to_telemetry_err(response.len());
         let mut reader = LeReader::new(payload);
         let schema_version = reader.read_u16().map_err(err)?;
         if schema_version != TRAIL_TELEMETRY_SCHEMA_VERSION {
@@ -896,9 +1020,7 @@ impl TrailTelemetryV1 {
         let mode_byte = reader.read_u8().map_err(err)?;
         let mode = TrailMode::from_wire_id(mode_byte)
             .ok_or(TrailTelemetryError::InvalidMode(mode_byte))?;
-        let observer_valid = reader
-            .read_bool()
-            .map_err(bool_to_telemetry_err(response.len()))?;
+        let observer_valid = reader.read_bool().map_err(bool_err)?;
         let ride_state_raw = reader.read_u16().map_err(err)?;
         let gate_mask = TrailGateMask::from_bits(reader.read_u32().map_err(err)?);
         let limit_mask = TrailLimitMask::from_bits(reader.read_u32().map_err(err)?);
@@ -913,71 +1035,98 @@ impl TrailTelemetryV1 {
         let a_load_m_s2 = reader.read_f32().map_err(err)?;
         let s_v = reader.read_f32().map_err(err)?;
         let theta_load_active_deg = reader.read_f32().map_err(err)?;
-        let observer_status = read_observer_status(&mut reader, observer_valid, err)?;
+        let (observer_status, config_persist_status, config_save_readiness) =
+            read_observer_and_config_status(&mut reader, observer_valid, err)?;
         let setpoint_active_deg = reader.read_f32().map_err(err)?;
         let learned_mass_kg = reader.read_f32().map_err(err)?;
         let i_cmd_active_a = reader.read_f32().map_err(err)?;
         let _reserved_icmd_shadow = reader.read_f32().map_err(err)?;
-
-        Ok(Self {
-            schema_version,
-            device_time_us,
-            imu_seq,
-            main_seq,
-            motor_sample_age_ms,
-            interval_sample_count,
-            mode,
-            observer_status,
-            ride_state_raw,
-            gate_mask,
-            limit_mask,
-            latched_gate_mask,
-            latched_limit_mask,
-            v_vesc_m_s,
-            gyro_axle_rad_s,
-            v_board_m_s,
-            i_q_meas_a,
-            a_meas_board_m_s2,
-            a_free_board_m_s2,
-            a_load_m_s2,
-            s_v,
-            theta_load_active_deg,
-            setpoint_active_deg,
-            i_cmd_active_a,
-            a_load_min_m_s2: reader.read_f32().map_err(err)?,
-            a_load_max_m_s2: reader.read_f32().map_err(err)?,
-            i_q_meas_min_a: reader.read_f32().map_err(err)?,
-            i_q_meas_max_a: reader.read_f32().map_err(err)?,
-            theta_load_peak_abs_deg: reader.read_f32().map_err(err)?,
-            experiments_valid_mask: TrailExperimentsMask::from_bits(
-                reader.read_u32().map_err(err)?,
-            ),
-            accel_norm_g: reader.read_f32().map_err(err)?,
-            accel_norm_min_g: reader.read_f32().map_err(err)?,
-            f_z_world_mps2: reader.read_f32().map_err(err)?,
-            f_z_world_max_mps2: reader.read_f32().map_err(err)?,
-            slip_imu_mps2: reader.read_f32().map_err(err)?,
-            curvature_grad_rate: reader.read_f32().map_err(err)?,
-            pitch_aided_deg: reader.read_f32().map_err(err)?,
-            roll_aided_deg: reader.read_f32().map_err(err)?,
-            pitch_unaided_deg: reader.read_f32().map_err(err)?,
-            roll_unaided_deg: reader.read_f32().map_err(err)?,
-            rls_k_a_est: reader.read_f32().map_err(err)?,
-            rls_a_rr_est: reader.read_f32().map_err(err)?,
-            rls_k_v_est: reader.read_f32().map_err(err)?,
-            r_pack_ohm: reader.read_f32().map_err(err)?,
-            r_s_est_ohm: reader.read_f32().map_err(err)?,
-            foc_duty_pred: reader.read_f32().map_err(err)?,
-            learned_mass_kg,
-        })
+        let a_load_min_m_s2 = reader.read_f32().map_err(err)?;
+        let a_load_max_m_s2 = reader.read_f32().map_err(err)?;
+        let i_q_meas_min_a = reader.read_f32().map_err(err)?;
+        let i_q_meas_max_a = reader.read_f32().map_err(err)?;
+        let theta_load_peak_abs_deg = reader.read_f32().map_err(err)?;
+        let experiments_valid_mask =
+            TrailExperimentsMask::from_bits(reader.read_u32().map_err(err)?);
+        read_telemetry_tail(
+            &mut reader,
+            Self {
+                schema_version,
+                device_time_us,
+                imu_seq,
+                main_seq,
+                motor_sample_age_ms,
+                interval_sample_count,
+                mode,
+                observer_status,
+                config_persist_status,
+                config_save_readiness,
+                ride_state_raw,
+                gate_mask,
+                limit_mask,
+                latched_gate_mask,
+                latched_limit_mask,
+                v_vesc_m_s,
+                gyro_axle_rad_s,
+                v_board_m_s,
+                i_q_meas_a,
+                a_meas_board_m_s2,
+                a_free_board_m_s2,
+                a_load_m_s2,
+                s_v,
+                theta_load_active_deg,
+                setpoint_active_deg,
+                i_cmd_active_a,
+                a_load_min_m_s2,
+                a_load_max_m_s2,
+                i_q_meas_min_a,
+                i_q_meas_max_a,
+                theta_load_peak_abs_deg,
+                experiments_valid_mask,
+                learned_mass_kg,
+                ..Self::DEFAULT
+            },
+            err,
+        )
     }
 }
 
-fn read_observer_status(
+fn read_telemetry_tail(
+    reader: &mut LeReader<'_>,
+    mut out: TrailTelemetryV1,
+    err: impl Fn(CursorError) -> TrailTelemetryError + Copy,
+) -> Result<TrailTelemetryV1, TrailTelemetryError> {
+    out.accel_norm_g = reader.read_f32().map_err(err)?;
+    out.accel_norm_min_g = reader.read_f32().map_err(err)?;
+    out.f_z_world_mps2 = reader.read_f32().map_err(err)?;
+    out.f_z_world_max_mps2 = reader.read_f32().map_err(err)?;
+    out.slip_imu_mps2 = reader.read_f32().map_err(err)?;
+    out.curvature_grad_rate = reader.read_f32().map_err(err)?;
+    out.pitch_aided_deg = reader.read_f32().map_err(err)?;
+    out.roll_aided_deg = reader.read_f32().map_err(err)?;
+    out.pitch_unaided_deg = reader.read_f32().map_err(err)?;
+    out.roll_unaided_deg = reader.read_f32().map_err(err)?;
+    out.rls_k_a_est = reader.read_f32().map_err(err)?;
+    out.rls_a_rr_est = reader.read_f32().map_err(err)?;
+    out.rls_k_v_est = reader.read_f32().map_err(err)?;
+    out.r_pack_ohm = reader.read_f32().map_err(err)?;
+    out.r_s_est_ohm = reader.read_f32().map_err(err)?;
+    out.foc_duty_pred = reader.read_f32().map_err(err)?;
+    Ok(out)
+}
+
+fn read_observer_and_config_status(
     reader: &mut LeReader<'_>,
     observer_valid: bool,
     err: impl Fn(CursorError) -> TrailTelemetryError + Copy,
-) -> Result<TrailObserverStatus, TrailTelemetryError> {
+) -> Result<
+    (
+        TrailObserverStatus,
+        TrailConfigPersistStatus,
+        TrailConfigSaveReadiness,
+    ),
+    TrailTelemetryError,
+> {
     let status_byte = reader.read_u8().map_err(err)?;
     let observer_status = TrailObserverStatus::from_wire_id(status_byte)
         .ok_or(TrailTelemetryError::InvalidObserverStatus(status_byte))?;
@@ -987,10 +1136,20 @@ fn read_observer_status(
             status: observer_status,
         });
     }
-    for _ in 0..3 {
-        let _reserved_status_pad = reader.read_u8().map_err(err)?;
-    }
-    Ok(observer_status)
+    let persist_byte = reader.read_u8().map_err(err)?;
+    let config_persist_status = TrailConfigPersistStatus::from_wire_id(persist_byte).ok_or(
+        TrailTelemetryError::InvalidConfigPersistStatus(persist_byte),
+    )?;
+    let readiness_byte = reader.read_u8().map_err(err)?;
+    let config_save_readiness = TrailConfigSaveReadiness::from_wire_id(readiness_byte).ok_or(
+        TrailTelemetryError::InvalidConfigSaveReadiness(readiness_byte),
+    )?;
+    let _reserved_status_pad = reader.read_u8().map_err(err)?;
+    Ok((
+        observer_status,
+        config_persist_status,
+        config_save_readiness,
+    ))
 }
 
 /// Encode a `TrailSessionInfo` request packet `[101, 46]`.
@@ -1464,6 +1623,20 @@ mod tests {
             Err(TrailTelemetryError::InvalidObserverStatus(99))
         );
 
+        let mut bad_persist_wire = TrailTelemetryV1::default().encode_response();
+        bad_persist_wire[81] = 77;
+        assert_eq!(
+            TrailTelemetryV1::decode_response(&bad_persist_wire),
+            Err(TrailTelemetryError::InvalidConfigPersistStatus(77))
+        );
+
+        let mut bad_readiness_wire = TrailTelemetryV1::default().encode_response();
+        bad_readiness_wire[82] = 55;
+        assert_eq!(
+            TrailTelemetryV1::decode_response(&bad_readiness_wire),
+            Err(TrailTelemetryError::InvalidConfigSaveReadiness(55))
+        );
+
         let mut mismatch_wire = TrailTelemetryV1::default().encode_response();
         mismatch_wire[25] = 1;
         assert_eq!(
@@ -1484,6 +1657,26 @@ mod tests {
             assert_eq!(
                 status.is_primed(),
                 status == TrailObserverStatus::PrimedActive
+            );
+        }
+        for (idx, status) in TrailConfigPersistStatus::ALL.into_iter().enumerate() {
+            assert_eq!(usize::from(status.id()), idx);
+            assert_eq!(
+                TrailConfigPersistStatus::from_wire_id(status.id()),
+                Some(status)
+            );
+            assert!(!status.label().is_empty());
+        }
+        for (idx, readiness) in TrailConfigSaveReadiness::ALL.into_iter().enumerate() {
+            assert_eq!(usize::from(readiness.id()), idx);
+            assert_eq!(
+                TrailConfigSaveReadiness::from_wire_id(readiness.id()),
+                Some(readiness)
+            );
+            assert!(!readiness.label().is_empty());
+            assert_eq!(
+                readiness.is_parked(),
+                readiness == TrailConfigSaveReadiness::ParkedReady
             );
         }
     }
@@ -1542,6 +1735,8 @@ mod tests {
             interval_sample_count: 10,
             mode: TrailMode::TrailFeel,
             observer_status: TrailObserverStatus::PrimedActive,
+            config_persist_status: TrailConfigPersistStatus::UnsavedInRam,
+            config_save_readiness: TrailConfigSaveReadiness::ParkedReady,
             ride_state_raw: 0x0312,
             gate_mask: TrailGateMask::from_bits(0x8000_009F),
             limit_mask: TrailLimitMask::from_bits(0x8000_0101),
@@ -1588,6 +1783,9 @@ mod tests {
         assert_eq!(wire.len(), TrailTelemetryV1::RESPONSE_BYTES);
         assert_eq!(wire[25], 1);
         assert_eq!(wire[80], TrailObserverStatus::PrimedActive.id());
+        assert_eq!(wire[81], TrailConfigPersistStatus::UnsavedInRam.id());
+        assert_eq!(wire[82], TrailConfigSaveReadiness::ParkedReady.id());
+        assert_eq!(wire[83], 0);
         let decoded = TrailTelemetryV1::decode_response(&wire).expect("valid telemetry");
         assert_eq!(decoded, sample);
         assert_eq!(decoded.gate_mask, TrailGateMask::from_bits(0x8000_009F));
@@ -1670,6 +1868,8 @@ mod tests {
         let telemetry = TrailTelemetryV1 {
             mode: TrailMode::TrailFeel,
             observer_status: TrailObserverStatus::PrimedActive,
+            config_persist_status: TrailConfigPersistStatus::UnsavedInRam,
+            config_save_readiness: TrailConfigSaveReadiness::ParkedReady,
             gate_mask: TrailGateMask::from_bits(0x8000_00AF),
             limit_mask: TrailLimitMask::from_bits(0x8000_0305),
             v_board_m_s: -6.42,

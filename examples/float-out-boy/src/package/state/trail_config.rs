@@ -4,8 +4,9 @@ use super::FloatOutBoyPackageState;
 #[cfg(test)]
 use crate::trail::TrailConfigAckStatus;
 use crate::trail::{
-    TrailConfigV1, TrailControlCompensationSnapshot, TrailControlTickSnapshot,
-    TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1, load_persisted_trail_config,
+    TrailConfigPersistStatus, TrailConfigSaveReadiness, TrailConfigV1,
+    TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailExperimentsSnapshot,
+    TrailSessionInfoV1, TrailTelemetryV1, load_persisted_trail_config,
     store_persisted_trail_config,
 };
 use vescpkg_rs::{
@@ -16,6 +17,14 @@ pub(super) type DeferredTrailConfigPersistence = DeferredPersistence<TrailConfig
 
 const MAX_TRAIL_DEFERRED_PERSIST_RETRIES: u8 = 3;
 const TRAIL_DEFERRED_PERSIST_BACKOFF_SECS: f32 = 2.0;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum TrailConfigSyncState {
+    #[default]
+    Synced,
+    UnsavedInRam,
+    SaveFailed,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::package) enum TrailPersistRetry {
@@ -88,6 +97,47 @@ impl FloatOutBoyPackageState {
         )
     }
 
+    #[must_use]
+    pub(in crate::package) fn trail_config_save_readiness(
+        &self,
+        now: TimestampTicks,
+    ) -> TrailConfigSaveReadiness {
+        if self.is_running() {
+            TrailConfigSaveReadiness::Riding
+        } else if self.config_eeprom_operation_in_progress() {
+            TrailConfigSaveReadiness::EepromBusy
+        } else if !self.can_persist_config_immediately(now) {
+            TrailConfigSaveReadiness::SettlingAfterDisengage
+        } else if !self.is_wheel_stationary() {
+            TrailConfigSaveReadiness::WheelMoving
+        } else {
+            TrailConfigSaveReadiness::ParkedReady
+        }
+    }
+
+    #[must_use]
+    pub(in crate::package) const fn trail_config_persist_status(&self) -> TrailConfigPersistStatus {
+        match self.trail_config_persistence {
+            DeferredPersistence::Writing(_) => TrailConfigPersistStatus::Saving,
+            _ if self.is_trail_config_persist_failed()
+                || matches!(
+                    self.trail_config_sync_state,
+                    TrailConfigSyncState::SaveFailed
+                ) =>
+            {
+                TrailConfigPersistStatus::SaveFailed
+            }
+            DeferredPersistence::Pending(_) | DeferredPersistence::Failed(_) => {
+                TrailConfigPersistStatus::UnsavedInRam
+            }
+            DeferredPersistence::Clean => match self.trail_config_sync_state {
+                TrailConfigSyncState::Synced => TrailConfigPersistStatus::Synced,
+                TrailConfigSyncState::UnsavedInRam => TrailConfigPersistStatus::UnsavedInRam,
+                TrailConfigSyncState::SaveFailed => TrailConfigPersistStatus::SaveFailed,
+            },
+        }
+    }
+
     pub(in crate::package) fn retry_failed_trail_config_persistence(&mut self) {
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config_persistence.retry_failed();
@@ -130,12 +180,15 @@ impl FloatOutBoyPackageState {
             let age_ms = now.wrapping_duration_since(sample_at).as_millis();
             u16::try_from(age_ms).unwrap_or(u16::MAX)
         });
-        self.trail_telemetry.take_snapshot(
+        let mut snapshot = self.trail_telemetry.take_snapshot(
             device_time_us,
             self.trail_imu_seq,
             self.trail_main_seq,
             motor_age_ms,
-        )
+        );
+        snapshot.config_persist_status = self.trail_config_persist_status();
+        snapshot.config_save_readiness = self.trail_config_save_readiness(now);
+        snapshot
     }
 
     pub(in crate::package) fn take_trail_contact_telemetry_snapshot(
@@ -177,6 +230,8 @@ impl FloatOutBoyPackageState {
         }
         let config = *loaded.value();
         self.trail_config = config;
+        self.trail_persisted_config_crc32 = Some(config.crc32());
+        self.trail_config_sync_state = TrailConfigSyncState::Synced;
         self.set_trail_active_config(config);
         self.trail_config_persistence.supersede(config);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
@@ -192,6 +247,14 @@ impl FloatOutBoyPackageState {
         self.trail_config_revision = self.trail_config_revision.wrapping_add(1);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config = next;
+        let baseline_crc = self
+            .trail_persisted_config_crc32
+            .unwrap_or_else(|| TrailConfigV1::DEFAULT.crc32());
+        self.trail_config_sync_state = if next.crc32() == baseline_crc {
+            TrailConfigSyncState::Synced
+        } else {
+            TrailConfigSyncState::UnsavedInRam
+        };
         if plant_changed {
             self.trail_online_id.reset();
             self.trail_observer.reset();
@@ -229,10 +292,7 @@ impl FloatOutBoyPackageState {
         match write_mode {
             TrailConfigWriteMode::ApplyInMemoryOnly => self.cancel_pending_trail_persistence(),
             TrailConfigWriteMode::SaveWhenParked => {
-                let can_save_now = can_persist
-                    && self.is_wheel_stationary()
-                    && !self.trail_config_persistence.is_writing();
-                if can_save_now {
+                if self.trail_config_save_readiness(now).is_parked() {
                     self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
                     let _ = self.trail_config_persistence.request(next, true);
                     TrailConfigUpdateDisposition::PersistNow
@@ -282,6 +342,17 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) {
         let no_retry = self.trail_config_persist_retry == TrailPersistRetry::NoRetry;
+        if stored {
+            let persisted_crc = config.crc32();
+            self.trail_persisted_config_crc32 = Some(persisted_crc);
+            self.trail_config_sync_state = if self.trail_config.crc32() == persisted_crc {
+                TrailConfigSyncState::Synced
+            } else {
+                TrailConfigSyncState::UnsavedInRam
+            };
+        } else if no_retry {
+            self.trail_config_sync_state = TrailConfigSyncState::SaveFailed;
+        }
         self.trail_config_persistence
             .finish(*config, stored || no_retry);
         if no_retry {
@@ -1091,5 +1162,154 @@ mod tests {
         assert_runtime_wheel_radius_behavior(0.08, 0.0, 0.133);
         // 3) Explicit non-zero override (`0.10 m`) supersedes firmware `0.40 / 2 = 0.20 m`.
         assert_runtime_wheel_radius_behavior(0.40, 0.10, 0.10);
+    }
+
+    #[test]
+    fn telemetry_classifies_trail_save_readiness_in_rust() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
+        use crate::trail::TrailConfigSaveReadiness;
+
+        let payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+        )
+        .with_electrical_speed(vescpkg_rs::ElectricalSpeed::new(
+            vescpkg_rs::Rpm::from_revolutions_per_minute(0.0),
+        ))
+        .with_vehicle_speed(vescpkg_rs::VehicleSpeed::new(
+            vescpkg_rs::Speed::from_meters_per_second(0.0),
+        ));
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        state
+            .disengage_ticks
+            .restart(TimestampTicks::from_ticks(10_000));
+
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(TimestampTicks::from_ticks(15_000))
+                .config_save_readiness,
+            TrailConfigSaveReadiness::SettlingAfterDisengage
+        );
+
+        let t_parked = TimestampTicks::from_ticks(25_000);
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(t_parked)
+                .config_save_readiness,
+            TrailConfigSaveReadiness::ParkedReady
+        );
+
+        state.all_data_payloads =
+            state
+                .all_data_payloads
+                .with_vehicle_speed(vescpkg_rs::VehicleSpeed::new(
+                    vescpkg_rs::Speed::from_meters_per_second(0.5),
+                ));
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(t_parked)
+                .config_save_readiness,
+            TrailConfigSaveReadiness::WheelMoving
+        );
+    }
+
+    #[test]
+    fn telemetry_classifies_trail_persist_status_in_rust() {
+        use crate::package::test_support::sample_all_data_payloads_with_ride_state;
+        use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
+        use crate::trail::{TrailConfigPersistStatus, TrailConfigSaveReadiness, TrailConfigV1};
+        use float_out_boy_protocol::trail::{
+            TrailConfigWriteMode, encode_set_trail_config_with_mode_request,
+        };
+
+        let payloads = sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+        )
+        .with_electrical_speed(vescpkg_rs::ElectricalSpeed::new(
+            vescpkg_rs::Rpm::from_revolutions_per_minute(0.0),
+        ))
+        .with_vehicle_speed(vescpkg_rs::VehicleSpeed::new(
+            vescpkg_rs::Speed::from_meters_per_second(0.0),
+        ));
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        state
+            .disengage_ticks
+            .restart(TimestampTicks::from_ticks(10_000));
+        let t_parked = TimestampTicks::from_ticks(25_000);
+
+        state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
+            config_persist_failed: false,
+            ..crate::trail::TrailControlCompensationSnapshot::default()
+        });
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(t_parked)
+                .config_persist_status,
+            TrailConfigPersistStatus::Synced
+        );
+
+        let edited = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.45,
+            ..TrailConfigV1::DEFAULT
+        };
+        let ram_req = encode_set_trail_config_with_mode_request(
+            &edited,
+            TrailConfigWriteMode::ApplyInMemoryOnly,
+        );
+        let prepared_ram = state.prepare_trail_config_update(&ram_req[2..], t_parked);
+        assert_eq!(
+            prepared_ram.disposition,
+            TrailConfigUpdateDisposition::AppliedInMemoryOnly
+        );
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(t_parked)
+                .config_persist_status,
+            TrailConfigPersistStatus::UnsavedInRam
+        );
+
+        let save_req = encode_set_trail_config_with_mode_request(
+            &edited,
+            TrailConfigWriteMode::SaveWhenParked,
+        );
+        let prepared_save = state.prepare_trail_config_update(&save_req[2..], t_parked);
+        assert_eq!(
+            prepared_save.disposition,
+            TrailConfigUpdateDisposition::PersistNow
+        );
+        let snap_saving = state.take_trail_telemetry_snapshot(t_parked);
+        assert_eq!(
+            snap_saving.config_persist_status,
+            TrailConfigPersistStatus::Saving
+        );
+        assert_eq!(
+            snap_saving.config_save_readiness,
+            TrailConfigSaveReadiness::EepromBusy
+        );
+        state.finish_trail_config_persistence(&prepared_save.config, false, t_parked);
+        assert_eq!(
+            state
+                .take_trail_telemetry_snapshot(t_parked)
+                .config_persist_status,
+            TrailConfigPersistStatus::SaveFailed
+        );
+
+        let prepared_ok = state.prepare_trail_config_update(&save_req[2..], t_parked);
+        assert_eq!(
+            prepared_ok.disposition,
+            TrailConfigUpdateDisposition::PersistNow
+        );
+        state.finish_trail_config_persistence(&prepared_ok.config, true, t_parked);
+        let snap_saved = state.take_trail_telemetry_snapshot(t_parked);
+        assert_eq!(
+            snap_saved.config_persist_status,
+            TrailConfigPersistStatus::Synced
+        );
+        assert_eq!(
+            snap_saved.config_save_readiness,
+            TrailConfigSaveReadiness::ParkedReady
+        );
     }
 }

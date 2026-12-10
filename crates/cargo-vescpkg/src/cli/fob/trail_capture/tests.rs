@@ -32,6 +32,10 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         interval_sample_count: 10,
         mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
         observer_status: float_out_boy_protocol::trail_telemetry::TrailObserverStatus::PrimedActive,
+        config_persist_status:
+            float_out_boy_protocol::trail_telemetry::TrailConfigPersistStatus::Synced,
+        config_save_readiness:
+            float_out_boy_protocol::trail_telemetry::TrailConfigSaveReadiness::SettlingAfterDisengage,
         ride_state_raw: 0x0201,
         gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_009F),
         limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0001),

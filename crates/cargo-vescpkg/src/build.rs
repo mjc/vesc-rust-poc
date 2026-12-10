@@ -2691,7 +2691,9 @@ mod tests {
         assert!(!FLOAT_OUT_BOY_QML.contains("trailShadowSwitch"));
         assert!(!FLOAT_OUT_BOY_QML.contains("ObserverOnly"));
         assert!(FLOAT_OUT_BOY_QML.contains("dv.setUint8(6,2);"));
-        assert!(FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x200)!==0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailPersistStatus=dv.getUint8(81);"));
+        assert!(FLOAT_OUT_BOY_QML.contains("trailSaveReadiness=dv.getUint8(82);"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("((trailGateMask>>>0)&0x200)!==0"));
         assert!(
             FLOAT_OUT_BOY_QML.contains("state.resetTrailConfigState();state.trailConfigCrc32=0")
         );
@@ -2721,6 +2723,39 @@ mod tests {
         assert!(
             FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32!==state.trailConfigCrc32")
         );
+        // 32-bit unsigned bitmasks (with bit 31 used) must be `real` to avoid ARM64 QML int32 saturation to 0x7FFFFFFF.
+        let expected_persist_statuses =
+            float_out_boy_protocol::trail_telemetry::TrailConfigPersistStatus::ALL
+                .iter()
+                .map(|status| format!("\"{}\"", status.label()))
+                .collect::<Vec<_>>()
+                .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailPersistStatusLabels:[{expected_persist_statuses}]"
+            )),
+            "QML persist status labels drifted from TrailConfigPersistStatus::ALL"
+        );
+        let expected_save_readiness =
+            float_out_boy_protocol::trail_telemetry::TrailConfigSaveReadiness::ALL
+                .iter()
+                .map(|readiness| format!("\"{}\"", readiness.label()))
+                .collect::<Vec<_>>()
+                .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailSaveReadinessLabels:[{expected_save_readiness}]"
+            )),
+            "QML save readiness labels drifted from TrailConfigSaveReadiness::ALL"
+        );
+
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailGateMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailLimitMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailLatchedGateMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailLatchedLimitMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real trailExpValidMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property real activeAlertsMask:0"));
+        assert!(FLOAT_OUT_BOY_QML.contains("property bool isParked:commsState===comms_Initialized&&trailTelemetryValid&&trailSaveReadiness===4"));
     }
 
     #[test]
@@ -2760,8 +2795,8 @@ mod tests {
             FLOAT_OUT_BOY_QML
                 .contains("property real currentMin:mcConfig.getParamDouble(\"l_current_min\")")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains("property bool disengageSettled:true"));
-        assert!(FLOAT_OUT_BOY_QML.contains("!(Math.abs(rtData[\"speed\"])>0.9)"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("disengageSettleTimer"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("Math.abs(rtData[\"speed\"])>0.9"));
         assert!(FLOAT_OUT_BOY_QML.contains("var keepUnsaved=ackStatus===0&&trailConfigLoaded&&trailConfigUnsaved&&recvdCrc===trailConfigCrc32;"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "height:Math.max(presetsColumn.implicitHeight+0.30*mainItem.unit,presetsPage.height)"

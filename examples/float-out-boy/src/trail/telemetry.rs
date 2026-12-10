@@ -404,6 +404,8 @@ impl TrailTelemetryAccumulator {
             interval_sample_count: metrics.sample_count,
             mode: tick.config.mode,
             observer_status,
+            config_persist_status: self.latest.config_persist_status,
+            config_save_readiness: self.latest.config_save_readiness,
             ride_state_raw,
             gate_mask,
             limit_mask,

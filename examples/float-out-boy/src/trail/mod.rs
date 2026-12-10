@@ -52,9 +52,9 @@ pub use float_out_boy_protocol::trail::{
     encode_set_trail_config_response_into,
 };
 pub use float_out_boy_protocol::trail_telemetry::{
-    DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
-    TrailObserverStatus, TrailSessionInfoV1, TrailTelemetryError, TrailTelemetryV1,
-    TrailTuningHeaderError,
+    DataRecorderProfileError, TrailConfigPersistStatus, TrailConfigSaveReadiness,
+    TrailExperimentsMask, TrailGateMask, TrailLimitMask, TrailObserverStatus, TrailSessionInfoV1,
+    TrailTelemetryError, TrailTelemetryV1, TrailTuningHeaderError,
 };
 pub use landing::{
     LandingInput, LandingOutput, LandingPhase, LandingSample, TrailLandingDetector,
