@@ -571,16 +571,9 @@ fn run_aux_housekeeping_step(
         let backup_due = state.aux_backup_due(odometer);
         let refresh_motor_config =
             !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
-        let trail_log_snapshot = state.take_trail_firmware_log_due(system_time_ticks);
-        (backup_due, refresh_motor_config, trail_log_snapshot)
+        (backup_due, refresh_motor_config)
     });
-    let (backup_due, mut refresh_motor_config, trail_log_snapshot) =
-        finish.unwrap_or((false, false, None));
-    if let Some(snapshot) = trail_log_snapshot {
-        ctx.with_effects(|effects| {
-            crate::trail::emit_trail_firmware_log(&snapshot, effects);
-        });
-    }
+    let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
     if backup_due {
         let stored = ctx.with_effects(|effects| effects.inputs().store_backup().is_ok());
         refresh_motor_config = ctx

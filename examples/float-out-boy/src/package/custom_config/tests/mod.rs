@@ -44,7 +44,7 @@ fn custom_config_xml_callback_returns_float_out_boy_settings_blob() {
     assert_eq!(bytes.as_bytes().len(), FLOAT_OUT_BOY_CONFIG_XML.len());
     assert_eq!(
         &bytes.as_bytes()[..6],
-        &[0x00, 0x01, 0x6b, 0x24, 0x78, 0xda]
+        &[0x00, 0x01, 0x63, 0xdc, 0x78, 0xda]
     );
 }
 

@@ -3,20 +3,18 @@
 use crate::protocol::{
     FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
-    saturating_trunc_f32_to_i16,
 };
 use crate::trail::{
     Acceleration, AccelerationG, AllocatorOutput, Angle, DirectionalMotorCurrent,
     ImuExperimentsOutput, MotorCurrent, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
-    TrailConfigV1, TrailMode, trail_control_eligibility,
+    TrailConfigV1, trail_control_eligibility,
 };
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CONTACT_VALID, TRAIL_EXP_CURVATURE_VALID,
     TRAIL_EXP_IMU_VALID, TRAIL_EXP_RLS_VALID, TRAIL_EXP_RPACK_VALID, TRAIL_EXP_RS_VALID,
     TRAIL_GATE_CONFIG_PERSIST_FAILED, TRAIL_GATE_MODE_ELIGIBLE, TRAIL_GATE_MODE_ENABLED,
     TRAIL_GATE_NOT_REVERSE_STOP, TRAIL_GATE_OBSERVER_VALID, TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT,
-    TRAIL_GATE_RUNNING, TRAIL_GATE_SHADOW_ACTIVE, TRAIL_GATE_SHADOW_ENABLED,
-    TRAIL_GATE_TRAIL_FEEL_ACTIVE, TRAIL_GATE_UPRIGHT, TRAIL_LIMIT_CENTERING,
+    TRAIL_GATE_RUNNING, TRAIL_GATE_TRAIL_FEEL_ACTIVE, TRAIL_GATE_UPRIGHT, TRAIL_LIMIT_CENTERING,
     TRAIL_LIMIT_PUSHBACK_DUTY, TRAIL_LIMIT_PUSHBACK_ERROR, TRAIL_LIMIT_PUSHBACK_SPEED,
     TRAIL_LIMIT_PUSHBACK_TEMP, TRAIL_LIMIT_PUSHBACK_VOLTAGE, TRAIL_LIMIT_WHEELSLIP,
     TRAIL_TELEMETRY_SCHEMA_VERSION, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
@@ -28,16 +26,10 @@ use float_out_boy_protocol::trail_telemetry::{
 pub struct TrailControlCompensationSnapshot {
     /// Active applied `theta_load` offset.
     pub theta_load_active: Angle,
-    /// Shadow-branch computed `theta_load` offset.
-    pub theta_load_shadow: Angle,
     /// Active total board setpoint.
     pub setpoint_active: Angle,
-    /// Shadow-branch total setpoint.
-    pub setpoint_shadow: Angle,
     /// Active commanded PID current.
     pub i_cmd_active: MotorCurrent,
-    /// Shadow-branch commanded PID current.
-    pub i_cmd_shadow: MotorCurrent,
     /// Additional `TRAIL_LIMIT_*` bits set by compensation/protection guards.
     pub limit_flags: TrailLimitMask,
     /// Smoothed downhill brake demand in `[0.0, 1.0]`.
@@ -60,8 +52,6 @@ pub struct TrailControlCompensationSnapshot {
     pub m_i: f32,
     /// Latest feedback-first allocator output and directional headrooms.
     pub allocator: AllocatorOutput,
-    /// True when the latest tick actually evaluated the shadow control branch.
-    pub shadow_active: bool,
     /// True when deferred companion config persistence reached terminal failure while parked.
     pub config_persist_failed: bool,
 }
@@ -70,11 +60,8 @@ impl Default for TrailControlCompensationSnapshot {
     fn default() -> Self {
         Self {
             theta_load_active: Angle::ZERO,
-            theta_load_shadow: Angle::ZERO,
             setpoint_active: Angle::ZERO,
-            setpoint_shadow: Angle::ZERO,
             i_cmd_active: MotorCurrent::ZERO,
-            i_cmd_shadow: MotorCurrent::ZERO,
             limit_flags: TrailLimitMask::EMPTY,
             brake_demand: 0.0,
             theta_brake: Angle::ZERO,
@@ -86,7 +73,6 @@ impl Default for TrailControlCompensationSnapshot {
             m_r: 1.0,
             m_i: 1.0,
             allocator: AllocatorOutput::default(),
-            shadow_active: false,
             config_persist_failed: false,
         }
     }
@@ -158,18 +144,12 @@ pub const fn build_experiments_valid_mask(exp: &TrailExperimentsSnapshot) -> Tra
 /// Build the typed eligibility/gating mask for one control tick.
 #[must_use]
 pub const fn build_gate_mask(
-    config: &TrailConfigV1,
+    _config: &TrailConfigV1,
     ride_state: FloatOutBoyRideState,
     observer_valid: bool,
 ) -> TrailGateMask {
     let mut mask = TrailGateMask::EMPTY;
-    let mode_enabled = match config.mode {
-        TrailMode::Disabled => false,
-        TrailMode::ObserverOnly | TrailMode::TrailFeel => true,
-    };
-    if mode_enabled {
-        mask.insert(TRAIL_GATE_MODE_ENABLED);
-    }
+    mask.insert(TRAIL_GATE_MODE_ENABLED);
     let is_running = match ride_state.run_state() {
         FloatOutBoyRunState::Running => true,
         FloatOutBoyRunState::Disabled
@@ -207,14 +187,7 @@ pub const fn build_gate_mask(
     if observer_valid {
         mask.insert(TRAIL_GATE_OBSERVER_VALID);
     }
-    if config.shadow_eval {
-        mask.insert(TRAIL_GATE_SHADOW_ENABLED);
-    }
-    let trail_feel = match config.mode {
-        TrailMode::TrailFeel => true,
-        TrailMode::Disabled | TrailMode::ObserverOnly => false,
-    };
-    if trail_feel && trail_control_eligibility(ride_state).is_eligible() && is_running {
+    if trail_control_eligibility(ride_state).is_eligible() && is_running {
         mask.insert(TRAIL_GATE_TRAIL_FEEL_ACTIVE);
     }
     let has_stop = match ride_state.stop_condition() {
@@ -374,9 +347,6 @@ impl TrailTelemetryAccumulator {
     /// Record one control tick and fold interval peaks/latches.
     pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot<'_>) {
         let mut gate_mask = build_gate_mask(tick.config, tick.ride_state, tick.observer.valid);
-        if tick.compensation.shadow_active {
-            gate_mask.insert(TRAIL_GATE_SHADOW_ACTIVE);
-        }
         if tick.compensation.config_persist_failed {
             gate_mask.insert(TRAIL_GATE_CONFIG_PERSIST_FAILED);
         }
@@ -413,11 +383,8 @@ impl TrailTelemetryAccumulator {
             a_load_m_s2: tick.observer.a_load.as_meters_per_second_squared(),
             s_v: tick.observer.s_v,
             theta_load_active_deg: tick.compensation.theta_load_active.as_degrees(),
-            theta_load_shadow_deg: tick.compensation.theta_load_shadow.as_degrees(),
             setpoint_active_deg: tick.compensation.setpoint_active.as_degrees(),
-            setpoint_shadow_deg: tick.compensation.setpoint_shadow.as_degrees(),
             i_cmd_active_a: tick.compensation.i_cmd_active.as_amps(),
-            i_cmd_shadow_a: tick.compensation.i_cmd_shadow.as_amps(),
             a_load_min_m_s2: metrics.a_load_min_m_s2,
             a_load_max_m_s2: metrics.a_load_max_m_s2,
             i_q_meas_min_a: metrics.i_q_meas_min_a,
@@ -513,61 +480,6 @@ impl TrailTelemetryAccumulator {
     }
 }
 
-const ASCII_DIGITS: [u8; 10] = *b"0123456789";
-
-fn ascii_digit(digit: u16) -> u8 {
-    ASCII_DIGITS
-        .get(usize::from(digit % 10))
-        .copied()
-        .unwrap_or(b'0')
-}
-
-fn write_centi_i16(log: &mut vescpkg_rs::FirmwareLog<192>, value: f32) {
-    let scaled = saturating_trunc_f32_to_i16((value * 100.0).clamp(-32_000.0, 32_000.0));
-    if scaled < 0 {
-        log.write_bytes(b"-");
-    }
-    let abs_val = scaled.unsigned_abs();
-    let whole = abs_val / 100;
-    let frac = abs_val % 100;
-    if whole >= 100 {
-        log.write_u8_decimal(u8::try_from((whole / 100).min(255)).unwrap_or(9));
-    }
-    if whole >= 10 {
-        log.write_bytes(&[ascii_digit(whole / 10)]);
-    }
-    log.write_bytes(&[
-        ascii_digit(whole),
-        b'.',
-        ascii_digit(frac / 10),
-        ascii_digit(frac),
-    ]);
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn write_centi_field(log: &mut vescpkg_rs::FirmwareLog<192>, label: &[u8], value: f32) {
-    log.write_bytes(label);
-    write_centi_i16(log, value);
-}
-
-/// Emit a compact fixed-point summary line through VESC native `VESC_IF->printf`.
-///
-/// Format uses fixed-point scaling (no `core::fmt::float`) to keep aux-thread stack and flash small.
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub fn emit_trail_firmware_log(snapshot: &TrailTelemetryV1, effects: &vescpkg_rs::FirmwareEffects) {
-    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
-    write_centi_field(&mut log, b"trail a_load=", snapshot.a_load_m_s2);
-    write_centi_field(&mut log, b" g_min=", snapshot.accel_norm_min_g);
-    write_centi_field(&mut log, b" slip=", snapshot.slip_imu_mps2);
-    write_centi_field(&mut log, b" p=", snapshot.pitch_aided_deg);
-    write_centi_field(&mut log, b"/", snapshot.pitch_unaided_deg);
-    write_centi_field(&mut log, b" r=", snapshot.roll_aided_deg);
-    write_centi_field(&mut log, b"/", snapshot.roll_unaided_deg);
-    write_centi_field(&mut log, b" rp=", snapshot.r_pack_ohm);
-    write_centi_field(&mut log, b" rs=", snapshot.r_s_est_ohm);
-    let _ = log.flush(effects);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,11 +534,7 @@ mod tests {
     #[test]
     fn interval_latch_retains_transient_spike_and_resets_after_poll() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1 {
-            mode: TrailMode::ObserverOnly,
-            shadow_eval: true,
-            ..TrailConfigV1::DEFAULT
-        };
+        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -695,11 +603,7 @@ mod tests {
     #[test]
     fn imu_extrema_seed_from_first_valid_observation_ignoring_prior_invalid_ticks() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
-            shadow_eval: true,
-            ..TrailConfigV1::DEFAULT
-        };
+        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -707,16 +611,13 @@ mod tests {
             FloatOutBoyStopCondition::None,
         );
 
-        // Tick 0: IMU experiment invalid (0 g default), shadow bypassed -> must not seed extrema.
+        // Tick 0: IMU experiment invalid (0 g default) -> must not seed extrema.
         acc.record_tick(&TrailControlTickSnapshot {
             config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
-            compensation: &TrailControlCompensationSnapshot {
-                shadow_active: false,
-                ..TrailControlCompensationSnapshot::default()
-            },
+            compensation: &TrailControlCompensationSnapshot::default(),
             experiments: &TrailExperimentsSnapshot::default(),
         });
         // Tick 1: first valid 1.0 g sample must become the interval minimum rather than 0.0.
@@ -726,7 +627,6 @@ mod tests {
             i_q_meas: DirectionalMotorCurrent::from_amps(5.0),
             observer: &ObserverOutput::default(),
             compensation: &TrailControlCompensationSnapshot {
-                shadow_active: true,
                 config_persist_failed: true,
                 ..TrailControlCompensationSnapshot::default()
             },
@@ -745,8 +645,7 @@ mod tests {
         assert_eq!(snap.interval_sample_count, 2);
         assert_f32_eq!(snap.accel_norm_min_g, 1.0);
         assert_f32_eq!(snap.f_z_world_max_mps2, 9.81);
-        assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ENABLED));
-        assert!(snap.gate_mask.contains(TRAIL_GATE_SHADOW_ACTIVE));
+        assert!(snap.gate_mask.contains(TRAIL_GATE_TRAIL_FEEL_ACTIVE));
         assert!(snap.gate_mask.contains(TRAIL_GATE_CONFIG_PERSIST_FAILED));
     }
 

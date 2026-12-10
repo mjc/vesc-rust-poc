@@ -71,11 +71,10 @@ fn write_fob_contact_log_header(
 ) -> std::io::Result<()> {
     writeln!(
         output,
-        "# command=48 firmware={}.{} mode={:?} shadow_eval={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={}",
+        "# command=48 firmware={}.{} mode={:?} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={}",
         fw.major(),
         fw.minor(),
         info.mode,
-        info.shadow_eval,
         info.config_crc32.as_u32(),
         info.wheel_radius_m,
         info.mass_kg,

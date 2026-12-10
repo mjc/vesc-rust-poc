@@ -403,17 +403,9 @@ impl TrailCurrentAllocator {
         self.voc_estimator.reset();
     }
 
-    /// Synchronize the filtered feedback state from the active legacy balance loop
-    /// while keeping feedforward slew and OCV history reset across handoff ticks.
-    pub fn sync_from_legacy(&mut self, balance_current: MotorCurrent) {
-        self.prev_ff_motor_a = 0.0;
-        let balance_current_a = balance_current.as_amps();
-        self.fb_ema_motor_a = if balance_current_a.is_finite() {
-            balance_current_a
-        } else {
-            0.0
-        };
-        self.voc_estimator.reset();
+    #[cfg(test)]
+    pub(crate) fn seed_fb_ema_for_test(&mut self, amps: f32) {
+        self.fb_ema_motor_a = amps;
     }
 
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.

@@ -1,8 +1,9 @@
 use core::ops::Mul;
 
+#[cfg(test)]
 use crate::smooth_setpoint::SmoothSetpointMultiplier;
-use vescpkg_rs::prelude::{Angle, AngularVelocity, Rpm};
-use vescpkg_rs::{CustomConfigScaledValue, MotorTorque, MotorTorqueConstant};
+use vescpkg_rs::CustomConfigScaledValue;
+use vescpkg_rs::prelude::{Angle, Rpm};
 
 macro_rules! refloat_policy_scalar {
     ($name:ident, $doc:literal) => {
@@ -98,16 +99,6 @@ impl TorqueTiltStrength {
     pub(crate) const fn scaled_by(self, factor: f32) -> Self {
         Self(self.0 * factor)
     }
-
-    #[inline]
-    pub(crate) fn angle_for_excess_torque(
-        self,
-        excess_torque: MotorTorque,
-        torque_constant: MotorTorqueConstant,
-    ) -> Angle {
-        let strength = self.0 / torque_constant.as_newton_meters_per_amp();
-        Angle::from_degrees(excess_torque.as_newton_meters() * strength)
-    }
 }
 
 impl TurnTiltStrength {
@@ -115,12 +106,6 @@ impl TurnTiltStrength {
     #[must_use]
     pub(crate) const fn value(self) -> f32 {
         self.0
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) const fn is_zero(self) -> bool {
-        self.0 == 0.0
     }
 }
 
@@ -146,12 +131,6 @@ impl AtrStrength {
     pub(crate) const fn value(self) -> f32 {
         self.0
     }
-
-    #[inline]
-    #[must_use]
-    pub(crate) const fn with_speed_boost(self, speed_boost: f32) -> Self {
-        Self(self.0 + self.0 * speed_boost)
-    }
 }
 
 impl Mul<Rpm> for AtrStrength {
@@ -170,6 +149,7 @@ impl Mul<AtrStrength> for Rpm {
     }
 }
 
+#[cfg(test)]
 impl AtrSpeedBoost {
     #[inline]
     pub(crate) fn boost_for_erpm(self, abs_erpm: Rpm, boost_start_erpm: Rpm) -> f32 {
@@ -183,6 +163,7 @@ impl AtrSpeedBoost {
     }
 }
 
+#[cfg(test)]
 impl AtrTransitionBoost {
     #[inline]
     pub(crate) fn multiplier_for_excess(self, excess: Angle) -> SmoothSetpointMultiplier {
@@ -191,33 +172,10 @@ impl AtrTransitionBoost {
     }
 }
 
-impl AtrAmpsRatio {
-    #[inline]
-    pub(crate) const fn torque_factor(self, torque_constant: MotorTorqueConstant) -> f32 {
-        self.0 * torque_constant.as_newton_meters_per_amp()
-    }
-}
-
 impl BrakeTiltStrength {
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn value(self) -> f32 {
         self.0
-    }
-
-    #[inline]
-    pub(crate) const fn brake_factor(self) -> f32 {
-        if self.0 == 0.0 {
-            0.0
-        } else {
-            -(0.5 + (20.0 - self.0) / 5.0)
-        }
-    }
-}
-
-impl BrakeTiltLingering {
-    #[inline]
-    pub(crate) fn attenuate_off_speed(self, off_speed: AngularVelocity) -> AngularVelocity {
-        off_speed / self.0.max(1.0)
     }
 }

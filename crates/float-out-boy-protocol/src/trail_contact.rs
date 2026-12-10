@@ -1150,7 +1150,7 @@ mod tests {
             config_crc32: ConfigCrc32::from_raw(0xDEAD_BEEF),
             wheel_radius_m: 0.133,
             rho_body_m: [-0.22, 0.01, 0.04],
-            trail_mode: TrailMode::ObserverOnly,
+            trail_mode: TrailMode::TrailFeel,
         };
         let wire = hdr.encode_response();
         assert_eq!(wire.len(), 33);

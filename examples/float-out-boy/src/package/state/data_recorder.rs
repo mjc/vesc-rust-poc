@@ -291,7 +291,6 @@ impl FloatOutBoyPackageState {
         let fast = TrailTuningFastFields {
             mode: self.trail_active_config.mode,
             running: ride_state.run_state() == FloatOutBoyRunState::Running,
-            shadow_eval: self.trail_active_config.shadow_eval,
             i_q_meas_a: self
                 .all_data_payloads
                 .directional_motor_current()

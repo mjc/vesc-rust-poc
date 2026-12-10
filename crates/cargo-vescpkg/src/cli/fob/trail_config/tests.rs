@@ -6,9 +6,7 @@ fn parse_args_and_patch_map_fob_trail_config_flags() {
         "cargo-vescpkg",
         "fob-trail-config",
         "--mode",
-        "observer-only",
-        "--shadow-eval",
-        "true",
+        "trail-feel",
         "--calibration-id",
         "12",
         "--k-a",
@@ -27,9 +25,8 @@ fn parse_args_and_patch_map_fob_trail_config_flags() {
     .expect("valid patch");
     assert_eq!(
         patched.mode,
-        float_out_boy_protocol::trail::TrailMode::ObserverOnly
+        float_out_boy_protocol::trail::TrailMode::TrailFeel
     );
-    assert!(patched.shadow_eval);
     assert_eq!(patched.calibration_id, 12);
     assert_eq!(patched.load_gain_up_deg_per_m_s2, 1.25);
     assert_eq!(patched.rolling_resistance_accel_m_s2, 0.2);

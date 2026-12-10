@@ -68,12 +68,8 @@ vesc_protocol::wire_enum! {
     /// Trail Feel operating mode.
     #[derive(Default)]
     pub enum TrailMode {
-        /// Fail-closed default: observer, setpoint, and shadow remain inactive.
+        /// Active Trail Feel balance and terrain control path.
         #[default]
-        Disabled = 0,
-        /// Run the longitudinal load observer and telemetry without setpoint offset.
-        ObserverOnly = 1,
-        /// Compute active longitudinal load compensation (bounded Phase 1 path).
         TrailFeel = 2,
     }
 }
@@ -95,8 +91,6 @@ vesc_protocol::wire_enum! {
 crate::trail_bitmask! {
     /// Typed `u8` feature-flag bitfield stored in [`TrailConfigV1`] wire/EEPROM images.
     pub struct TrailConfigFlags(u8);
-    /// Enable shadow-branch evaluation for offline active-vs-shadow comparison.
-    const SHADOW_EVAL = 1 << 0;
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     const GAINS_ENABLE = 1 << 1;
     /// Enable stock-firmware `I_q` unloaded spin-up drive capping on traction loss.
@@ -421,14 +415,12 @@ impl Default for TorqueConstant {
 /// Minimal companion configuration stored in EEPROM words `80..128`.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "Wire flags_byte unpacks five independent binary toggles directly into public config fields."
+    reason = "Wire flags_byte unpacks seven independent binary toggles directly into public config fields."
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailConfigV1 {
-    /// Active operating mode (`Disabled` default).
+    /// Active operating mode (`TrailFeel` only).
     pub mode: TrailMode,
-    /// Enable shadow-branch evaluation for offline active-vs-shadow comparison.
-    pub shadow_eval: bool,
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     pub gains_enable: bool,
     /// Enable stock-firmware `I_q` unloaded spin-up drive capping on traction loss.
@@ -545,10 +537,9 @@ impl TrailConfigV1 {
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
     pub const SET_RESPONSE_BYTES: usize = 3 + Self::BYTES;
 
-    /// Default companion configuration (`TrailMode::TrailFeel`, `gains_enable = true`, `shadow_eval = false`).
+    /// Default companion configuration (`TrailMode::TrailFeel`, `gains_enable = true`).
     pub const DEFAULT: Self = Self {
         mode: TrailMode::TrailFeel,
-        shadow_eval: false,
         gains_enable: true,
         unloaded_spinup_cap_enable: false,
         airborne_iq_cap_enable: false,
@@ -601,13 +592,29 @@ impl TrailConfigV1 {
         load_steep_ramp: 0.0,
     };
 
-    /// Fail-closed companion configuration (`TrailMode::Disabled`, `gains_enable = false`).
+    /// Fail-closed companion configuration (`TrailMode::TrailFeel` with neutral zeroed terrain gains).
     ///
     /// Used when an existing companion EEPROM image is corrupt or interrupted by a torn write,
-    /// ensuring an invalid image never silently re-enables Trail Feel after the rider disabled it.
+    /// disabling terrain/feedforward compensation while keeping safety protections enabled.
     pub const FAIL_CLOSED: Self = Self {
-        mode: TrailMode::Disabled,
+        mode: TrailMode::TrailFeel,
         gains_enable: false,
+        unloaded_spinup_cap_enable: true,
+        airborne_iq_cap_enable: true,
+        early_hv_pushback_enable: true,
+        aided_ahrs_enable: false,
+        slip_tc_enable: false,
+        auto_calibrate_ka_enable: false,
+        load_gain_up_deg_per_m_s2: 0.0,
+        load_velocity_damping_deg_per_m_s: 0.0,
+        theta_load_max_up_deg: 0.0,
+        ff_load_gain: 0.0,
+        ff_hit_gain: 0.0,
+        theta_brake_max_deg: 0.0,
+        turn_k_deg_per_g: 0.0,
+        load_gain_down_deg_per_m_s2: 0.0,
+        load_bump_gain_deg_per_m_s2: 0.0,
+        theta_load_max_down_deg: 0.0,
         ..Self::DEFAULT
     };
 
@@ -615,7 +622,6 @@ impl TrailConfigV1 {
     #[must_use]
     pub const fn flags(&self) -> TrailConfigFlags {
         TrailConfigFlags::EMPTY
-            .with_set(TrailConfigFlags::SHADOW_EVAL, self.shadow_eval)
             .with_set(TrailConfigFlags::GAINS_ENABLE, self.gains_enable)
             .with_set(
                 TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE,
@@ -904,7 +910,6 @@ impl TrailConfigV1 {
 
         Self {
             mode,
-            shadow_eval: flags.contains(TrailConfigFlags::SHADOW_EVAL),
             gains_enable: flags.contains(TrailConfigFlags::GAINS_ENABLE),
             unloaded_spinup_cap_enable: flags
                 .contains(TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE),
@@ -1227,7 +1232,6 @@ mod tests {
         const { assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES) };
         let cfg = TrailConfigV1 {
             mode: TrailMode::TrailFeel,
-            shadow_eval: true,
             gains_enable: true,
             unloaded_spinup_cap_enable: true,
             airborne_iq_cap_enable: true,
@@ -1256,8 +1260,7 @@ mod tests {
         };
         assert_eq!(
             cfg.flags(),
-            TrailConfigFlags::SHADOW_EVAL
-                | TrailConfigFlags::GAINS_ENABLE
+            TrailConfigFlags::GAINS_ENABLE
                 | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
                 | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
                 | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
@@ -1267,17 +1270,20 @@ mod tests {
     }
 
     #[test]
-    fn trail_config_flags_cover_all_eight_wire_bits_and_v3_rejects_other_versions() {
+    fn trail_config_flags_cover_all_seven_active_bits_and_v3_rejects_other_versions() {
         assert_eq!(
-            TrailConfigFlags::try_from(0xFF),
-            Ok(TrailConfigFlags::SHADOW_EVAL
-                | TrailConfigFlags::GAINS_ENABLE
+            TrailConfigFlags::try_from(0xFE),
+            Ok(TrailConfigFlags::GAINS_ENABLE
                 | TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE
                 | TrailConfigFlags::AIRBORNE_IQ_CAP_ENABLE
                 | TrailConfigFlags::EARLY_HV_PUSHBACK_ENABLE
                 | TrailConfigFlags::AIDED_AHRS_ENABLE
                 | TrailConfigFlags::SLIP_TC_ENABLE
                 | TrailConfigFlags::AUTO_CALIBRATE_KA_ENABLE)
+        );
+        assert_eq!(
+            TrailConfigFlags::try_from(0x01),
+            Err(TrailConfigError::InvalidFlags(0x01))
         );
 
         let mut old_ver = TrailConfigV1::DEFAULT.encode();
@@ -1537,7 +1543,7 @@ mod tests {
     fn request_and_response_frames_round_trip() {
         assert_eq!(encode_get_trail_config_request(), [101, 44]);
         let cfg = TrailConfigV1 {
-            mode: TrailMode::ObserverOnly,
+            mode: TrailMode::TrailFeel,
             calibration_id: 7,
             ..TrailConfigV1::DEFAULT
         };

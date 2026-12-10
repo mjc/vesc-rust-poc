@@ -1,13 +1,18 @@
 use super::super::{
-    booster::Branch,
     loop_io::{LoopConfig, LoopInput, LoopState, PidState},
     pid::pitch_rate,
 };
+use super::TrailBalanceStepInput;
 use crate::motor_torque::{
     MotorTorque, MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT,
     motor_torque_constant_from_firmware_config,
 };
-use crate::protocol::FloatOutBoyMode;
+use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+use crate::trail::{
+    Acceleration, AllocatorOutput, BoardSpeed, FeedforwardPermission, GainScheduleOutput,
+    HardwareHeadroomInput, RideCurrent, TrailConfigV1, TrailCurrentAllocator,
+    precompute_motor_bounds,
+};
 use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm, VescSeconds};
 use vescpkg_rs::{
     AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrent, MotorCurrentLimit,
@@ -44,21 +49,13 @@ fn base_config() -> LoopConfig {
         kp_brake: PidScale::new(1.0),
         kp2_brake: PidScale::new(1.0),
         ki_limit: motor_current_limit(Current::from_amps(0.0)),
-        booster_angle: Angle::from_degrees(0.0),
-        booster_ramp: Angle::from_degrees(0.0),
-        booster_current: motor_current(Current::from_amps(0.0)),
-        brkbooster_angle: Angle::from_degrees(0.0),
-        brkbooster_ramp: Angle::from_degrees(0.0),
-        brkbooster_current: motor_current(Current::from_amps(0.0)),
     }
 }
 
 fn base_input() -> LoopInput {
     LoopInput {
         setpoint: Angle::from_degrees(0.0),
-        brake_tilt_setpoint: Angle::from_degrees(0.0),
         balance_pitch: Angle::from_degrees(0.0),
-        raw_pitch: Angle::from_degrees(0.0),
         pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
         motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
         motor_current: motor_current(Current::from_amps(1.0)),
@@ -74,7 +71,6 @@ fn base_input() -> LoopInput {
 fn base_state() -> LoopState {
     LoopState {
         balance_current: motor_current(Current::from_amps(0.0)),
-        booster_torque: MotorTorque::ZERO,
         pid: PidState::default(),
         softstart_pid_limit: motor_current(Current::from_amps(100.0)),
     }
@@ -104,21 +100,73 @@ fn assert_scale(actual: PidScale, expected: PidScale) {
 
 struct SmoothedLoopOutput {
     state: LoopState,
+    allocator: TrailCurrentAllocator,
     requested_current: MotorCurrent,
+    i_fb_granted: RideCurrent,
+}
+
+fn pure_pid_trail_config() -> TrailConfigV1 {
+    TrailConfigV1 {
+        anti_windup_gain: 0.0,
+        ..TrailConfigV1::FAIL_CLOSED
+    }
+}
+
+fn advance_loop_with_alloc(
+    config: LoopConfig,
+    input: LoopInput,
+    mut state: LoopState,
+    mut allocator: TrailCurrentAllocator,
+    elapsed: VescSeconds,
+) -> SmoothedLoopOutput {
+    let trail_config = pure_pid_trail_config();
+    let hw = HardwareHeadroomInput {
+        motor_current_limits: input.motor_current_limits,
+        electrical_speed: input.motor_erpm,
+        v_bus: vescpkg_rs::InputVoltage::ZERO,
+        ..HardwareHeadroomInput::default()
+    };
+    let bounds = precompute_motor_bounds(&trail_config, &hw, BoardSpeed::ZERO, input.mode);
+    let mut out_alloc = AllocatorOutput::default();
+    let (requested_current, i_fb_granted) = state.advance_balance_loop_in_place_with_trail(
+        &config,
+        &input,
+        &TrailBalanceStepInput {
+            elapsed,
+            darkride: FloatOutBoyDarkRideState::Upright,
+            traction_control: false,
+            ff_permitted_gate: FeedforwardPermission::Suppressed,
+            trail_config: &trail_config,
+            gains: GainScheduleOutput::default(),
+            observer_valid: false,
+            v_board: BoardSpeed::ZERO,
+            r_slow: Acceleration::ZERO,
+            r_transient: Acceleration::ZERO,
+            s_v: 0.0,
+            confidence: 0.0,
+            propulsion_gain: None,
+            ff_derate: 0.0,
+            bounds: &bounds,
+        },
+        &mut allocator,
+        &mut out_alloc,
+    );
+    SmoothedLoopOutput {
+        state,
+        allocator,
+        requested_current,
+        i_fb_granted,
+    }
 }
 
 fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> SmoothedLoopOutput {
-    let mut output = state.advance_balance_loop_elapsed(config, input, base_elapsed());
-    let requested_current = output.state.smooth_current(
-        output
-            .target_current
-            .into_motor_current(crate::protocol::FloatOutBoyDarkRideState::Upright),
+    advance_loop_with_alloc(
+        config,
+        input,
+        state,
+        TrailCurrentAllocator::new(),
         base_elapsed(),
-    );
-    SmoothedLoopOutput {
-        state: output.state,
-        requested_current,
-    }
+    )
 }
 
 fn base_elapsed() -> VescSeconds {
@@ -129,6 +177,10 @@ fn alpha(cutoff_hertz: f32) -> f32 {
     super::super::ema_alpha(cutoff_hertz, base_elapsed())
 }
 
+fn trail_alpha(cutoff_hertz: f32, elapsed: VescSeconds) -> f32 {
+    1.0 - vescpkg_rs::exp(-elapsed.as_seconds() * core::f32::consts::TAU * cutoff_hertz)
+}
+
 #[test]
 fn balance_loop_softstart_uses_measured_elapsed_time() {
     let state = LoopState {
@@ -136,9 +188,11 @@ fn balance_loop_softstart_uses_measured_elapsed_time() {
         ..base_state()
     };
 
-    let output = state.advance_balance_loop_elapsed(
+    let output = advance_loop_with_alloc(
         base_config(),
         base_input(),
+        state,
+        TrailCurrentAllocator::new(),
         VescSeconds::from_seconds(0.004),
     );
 
@@ -157,20 +211,44 @@ fn pid_integral_matches_over_equal_elapsed_time_at_different_cadences() {
     };
     let input = LoopInput {
         setpoint: Angle::from_degrees(1.0),
+        motor_current_limits: motor_current_limits(
+            Current::from_amps(1_000.0),
+            Current::from_amps(1_000.0),
+        ),
         ..base_input()
     };
-    let mut fast = base_state();
-    let mut slow = base_state();
+    let mut fast = LoopState {
+        softstart_pid_limit: motor_current(Current::from_amps(1_000.0)),
+        ..base_state()
+    };
+    let mut fast_alloc = TrailCurrentAllocator::new();
+    let mut slow = LoopState {
+        softstart_pid_limit: motor_current(Current::from_amps(1_000.0)),
+        ..base_state()
+    };
+    let mut slow_alloc = TrailCurrentAllocator::new();
 
     for _ in 0..100 {
-        fast = fast
-            .advance_balance_loop_elapsed(config, input, VescSeconds::from_seconds(0.01))
-            .state;
+        let step = advance_loop_with_alloc(
+            config,
+            input,
+            fast,
+            fast_alloc,
+            VescSeconds::from_seconds(0.01),
+        );
+        fast = step.state;
+        fast_alloc = step.allocator;
     }
     for _ in 0..50 {
-        slow = slow
-            .advance_balance_loop_elapsed(config, input, VescSeconds::from_seconds(0.02))
-            .state;
+        let step = advance_loop_with_alloc(
+            config,
+            input,
+            slow,
+            slow_alloc,
+            VescSeconds::from_seconds(0.02),
+        );
+        slow = step.state;
+        slow_alloc = step.allocator;
     }
 
     let integral_amps = |state: LoopState| {
@@ -248,7 +326,8 @@ fn balance_loop_unit_persists_pid_integral_across_ticks_like_float_out_boy_pid()
     };
 
     let first = advance_loop(config, input, base_state());
-    let second = advance_loop(config, input, first.state);
+    let second =
+        advance_loop_with_alloc(config, input, first.state, first.allocator, base_elapsed());
 
     assert_compat_torque(
         second.state.pid.integral_torque,
@@ -274,6 +353,10 @@ fn pid_torque_converts_to_current_with_the_firmware_motor_constant() {
         config,
         LoopInput {
             setpoint: Angle::from_degrees(1.0),
+            motor_current_limits: motor_current_limits(
+                Current::from_amps(200.0),
+                Current::from_amps(200.0),
+            ),
             motor_torque_constant: low_torque_constant(),
             ..base_input()
         },
@@ -282,7 +365,7 @@ fn pid_torque_converts_to_current_with_the_firmware_motor_constant() {
 
     let compatibility_amps = compatibility.requested_current.current().as_amps();
     let configured_amps = configured.requested_current.current().as_amps();
-    assert_f32_eq!(compatibility_amps, alpha(25.0));
+    assert_f32_eq!(compatibility_amps, trail_alpha(25.0, base_elapsed()));
     assert_f32_eq!(
         configured_amps / compatibility_amps,
         REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp()
@@ -308,6 +391,10 @@ fn pid_integral_stays_in_torque_when_the_output_motor_constant_changes() {
         config,
         LoopInput {
             setpoint: Angle::from_degrees(1.0),
+            motor_current_limits: motor_current_limits(
+                Current::from_amps(200.0),
+                Current::from_amps(200.0),
+            ),
             motor_torque_constant: low_torque_constant(),
             ..base_input()
         },
@@ -345,7 +432,7 @@ fn firmware_current_limit_still_clamps_after_torque_conversion() {
 
     assert_current(
         output.requested_current,
-        motor_current(Current::from_amps(3.0 * alpha(25.0))),
+        motor_current(Current::from_amps(3.0 * trail_alpha(25.0, base_elapsed()))),
     );
 }
 
@@ -358,7 +445,6 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         kp_brake: PidScale::new(1.8),
         kp2_brake: PidScale::new(0.65),
         ki_limit: motor_current_limit(Current::from_amps(50.0)),
-        ..base_config()
     };
     let inputs = [
         LoopInput {
@@ -396,11 +482,19 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         },
     ];
     let mut state = base_state();
+    let mut alloc = TrailCurrentAllocator::new();
+    let mut ema_a = 0.0_f32;
+    let alpha_25hz = trail_alpha(25.0, base_elapsed());
     let actual = inputs.map(|input| {
-        let output = advance_loop(config, input, state);
+        let output = advance_loop_with_alloc(config, input, state, alloc, base_elapsed());
         state = output.state;
+        alloc = output.allocator;
+        ema_a += alpha_25hz * (output.i_fb_granted.as_amps() - ema_a);
+        assert_current(
+            output.requested_current,
+            motor_current(Current::from_amps(ema_a)),
+        );
         [
-            output.requested_current.current().as_amps(),
             REFLOAT_COMPAT_TORQUE_CONSTANT
                 .current_from_torque(state.pid.integral_torque)
                 .as_amps(),
@@ -415,7 +509,6 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         actual.map(|sample| sample.map(f32::to_bits)),
         [
             [
-                1_057_393_222,
                 1_069_421_691,
                 1_065_761_627,
                 1_064_995_857,
@@ -423,7 +516,6 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_065_353_216,
             ],
             [
-                993_932_288,
                 0,
                 1_065_736_772,
                 1_065_017_605,
@@ -431,7 +523,6 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_064_995_857,
             ],
             [
-                1_032_880_664,
                 1_059_900_620,
                 1_065_713_430,
                 1_065_038_030,
@@ -459,8 +550,20 @@ fn balance_loop_unit_zero_ki_limit_keeps_integrating_like_float_out_boy_pid() {
     };
 
     let first = advance_loop(config, positive, base_state());
-    let second = advance_loop(config, positive, first.state);
-    let reversed = advance_loop(config, negative, second.state);
+    let second = advance_loop_with_alloc(
+        config,
+        positive,
+        first.state,
+        first.allocator,
+        base_elapsed(),
+    );
+    let reversed = advance_loop_with_alloc(
+        config,
+        negative,
+        second.state,
+        second.allocator,
+        base_elapsed(),
+    );
 
     assert_compat_torque(
         first.state.pid.integral_torque,
@@ -487,21 +590,27 @@ fn balance_loop_unit_limits_normal_current_like_float_out_boy_main_loop() {
             motor_current(Current::from_amps(1.0)),
             Angle::from_degrees(10.0),
             motor_current(Current::from_amps(3.0)),
-            motor_current(Current::from_amps(3.0 * alpha(25.0))),
+            motor_current(Current::from_amps(3.0 * trail_alpha(25.0, base_elapsed()))),
         ),
         (
             motor_current(Current::from_amps(-1.0)),
             Angle::from_degrees(-10.0),
             motor_current(Current::from_amps(2.0)),
-            motor_current(Current::from_amps(-2.0 * alpha(25.0))),
+            motor_current(Current::from_amps(-2.0 * trail_alpha(25.0, base_elapsed()))),
         ),
     ];
 
     for (measured_current, board_setpoint, current_limit, expected_current) in cases {
+        let erpm = if board_setpoint.as_degrees() < 0.0 {
+            1_000.0
+        } else {
+            0.0
+        };
         let output = advance_loop(
             config,
             LoopInput {
                 setpoint: board_setpoint,
+                motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(erpm)),
                 motor_current: measured_current,
                 motor_current_limits: motor_current_limits(
                     Current::from_amps(3.0),
@@ -529,6 +638,7 @@ fn balance_loop_unit_treats_motor_current_min_as_magnitude_like_float_out_boy_ma
         },
         LoopInput {
             setpoint: Angle::from_degrees(-10.0),
+            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_000.0)),
             motor_current: motor_current(Current::from_amps(-1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(100.0),
@@ -544,7 +654,7 @@ fn balance_loop_unit_treats_motor_current_min_as_magnitude_like_float_out_boy_ma
     // though VESC stores braking current as a negative config value.
     assert_current(
         output.requested_current,
-        motor_current(Current::from_amps(-2.0 * alpha(25.0))),
+        motor_current(Current::from_amps(-2.0 * trail_alpha(25.0, base_elapsed()))),
     );
 }
 
@@ -585,7 +695,9 @@ fn balance_loop_unit_positive_pitch_rate_commands_negative_damping_current() {
     // current at `third_party/float-out-boy/src/main.c:949-954`.
     assert_current(
         output.requested_current,
-        motor_current(Current::from_amps(-20.0 * alpha(25.0))),
+        motor_current(Current::from_amps(
+            -20.0 * trail_alpha(25.0, base_elapsed()),
+        )),
     );
 }
 
@@ -608,24 +720,19 @@ fn balance_loop_unit_negative_pitch_rate_commands_positive_damping_current() {
     // current at `third_party/float-out-boy/src/main.c:949-954`.
     assert_current(
         output.requested_current,
-        motor_current(Current::from_amps(20.0 * alpha(25.0))),
+        motor_current(Current::from_amps(20.0 * trail_alpha(25.0, base_elapsed()))),
     );
 }
 
 #[test]
-fn balance_loop_unit_filters_booster_and_softstart_like_float_out_boy_main_loop() {
+fn balance_loop_softstart_clamps_rate_damping_and_ramps_limit() {
     let output = advance_loop(
         LoopConfig {
-            booster_angle: Angle::from_degrees(1.0),
-            booster_ramp: Angle::from_degrees(1.0),
-            booster_current: motor_current(Current::from_amps(20.0)),
-            brkbooster_angle: Angle::from_degrees(1.0),
-            brkbooster_ramp: Angle::from_degrees(1.0),
-            brkbooster_current: motor_current(Current::from_amps(20.0)),
+            kp2: RateCurrentGain::new(1.0),
             ..base_config()
         },
         LoopInput {
-            setpoint: Angle::from_degrees(3.0),
+            pitch_rate: AngularVelocity::from_degrees_per_second(-10.0),
             motor_current: motor_current(Current::from_amps(1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(3.0),
@@ -639,14 +746,6 @@ fn balance_loop_unit_filters_booster_and_softstart_like_float_out_boy_main_loop(
         },
     );
 
-    // Upstream `booster_update` ramps/filter current at
-    // `third_party/float-out-boy/src/booster.c:63-75`; RUNNING soft-start clamps
-    // pitch-based current and increments the limit at
-    // `third_party/float-out-boy/src/main.c:924-930`.
-    assert_compat_torque(
-        output.state.booster_torque,
-        motor_current(Current::from_amps(20.0 * alpha(1.0))),
-    );
     assert_current(
         output.state.balance_current,
         motor_current(Current::from_amps(0.0)),
@@ -658,140 +757,6 @@ fn balance_loop_unit_filters_booster_and_softstart_like_float_out_boy_main_loop(
     assert_current(
         output.state.softstart_pid_limit,
         motor_current(Current::from_amps(1.0)),
-    );
-}
-
-#[test]
-fn balance_loop_unit_booster_proportional_subtracts_raw_pitch_like_float_out_boy_main_loop() {
-    let output = advance_loop(
-        LoopConfig {
-            booster_angle: Angle::ZERO,
-            booster_ramp: Angle::from_degrees(1.0),
-            booster_current: motor_current(Current::from_amps(20.0)),
-            ..base_config()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(5.0),
-            brake_tilt_setpoint: Angle::from_degrees(2.0),
-            raw_pitch: Angle::from_degrees(3.0),
-            ..base_input()
-        },
-        base_state(),
-    );
-
-    // Upstream subtracts brake tilt and raw pitch from booster proportional before
-    // `booster_update` at `third_party/float-out-boy/src/main.c:921-922`.
-    assert_compat_torque(
-        output.state.booster_torque,
-        motor_current(Current::from_amps(0.0)),
-    );
-}
-
-#[test]
-fn balance_loop_unit_booster_subtracts_brake_tilt_like_float_out_boy_main_loop() {
-    let output = advance_loop(
-        LoopConfig {
-            booster_angle: Angle::from_degrees(0.0),
-            booster_ramp: Angle::from_degrees(1.0),
-            booster_current: motor_current(Current::from_amps(20.0)),
-            brkbooster_angle: Angle::from_degrees(0.0),
-            brkbooster_ramp: Angle::from_degrees(1.0),
-            brkbooster_current: motor_current(Current::from_amps(20.0)),
-            ..base_config()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(5.0),
-            brake_tilt_setpoint: Angle::from_degrees(5.0),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1000.0)),
-            motor_current: motor_current(Current::from_amps(1.0)),
-            ..base_input()
-        },
-        base_state(),
-    );
-
-    // Upstream subtracts brake tilt from booster proportional before
-    // `booster_update` at `third_party/float-out-boy/src/main.c:921-922`.
-    assert_compat_torque(
-        output.state.booster_torque,
-        motor_current(Current::from_amps(0.0)),
-    );
-    assert_current(
-        output.requested_current,
-        motor_current(Current::from_amps(0.0)),
-    );
-}
-
-#[test]
-fn booster_profile_deadbands_ramps_and_saturates_like_float_out_boy_booster() {
-    let config = LoopConfig {
-        booster_current: motor_current(Current::from_amps(20.0)),
-        booster_angle: Angle::from_degrees(1.0),
-        booster_ramp: Angle::from_degrees(2.0),
-        ..base_config()
-    };
-    let target = |angle| {
-        Branch::Accel.target_torque(
-            &config,
-            electrical_speed(Rpm::ZERO),
-            Angle::from_degrees(angle),
-        )
-    };
-
-    assert_compat_torque(target(0.5), motor_current(Current::from_amps(0.0)));
-    assert_compat_torque(target(2.0), motor_current(Current::from_amps(10.0)));
-    assert_compat_torque(target(-2.0), motor_current(Current::from_amps(-10.0)));
-    assert_compat_torque(target(4.0), motor_current(Current::from_amps(20.0)));
-}
-
-#[test]
-fn balance_loop_preserves_multisample_booster_trajectory() {
-    let config = LoopConfig {
-        booster_angle: Angle::from_degrees(2.0),
-        booster_ramp: Angle::from_degrees(4.0),
-        booster_current: motor_current(Current::from_amps(20.0)),
-        brkbooster_angle: Angle::from_degrees(3.0),
-        brkbooster_ramp: Angle::from_degrees(5.0),
-        brkbooster_current: motor_current(Current::from_amps(15.0)),
-        ..base_config()
-    };
-    let inputs = [
-        LoopInput {
-            setpoint: Angle::from_degrees(3.0),
-            motor_current: motor_current(Current::from_amps(1.0)),
-            ..base_input()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(5.0),
-            motor_current: motor_current(Current::from_amps(1.0)),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(8_000.0)),
-            ..base_input()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(-5.0),
-            motor_current: motor_current(Current::from_amps(-1.0)),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(8_000.0)),
-            ..base_input()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(-10.0),
-            motor_current: motor_current(Current::from_amps(-1.0)),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(15_000.0)),
-            ..base_input()
-        },
-    ];
-    let mut state = base_state();
-    let actual = inputs.map(|input| {
-        let output = advance_loop(config, input, state);
-        state = output.state;
-        REFLOAT_COMPAT_TORQUE_CONSTANT
-            .current_from_torque(state.booster_torque)
-            .as_amps()
-            .to_bits()
-    });
-
-    assert_eq!(
-        actual,
-        [1_050_397_660, 1_068_721_242, 1_061_469_059, 3_213_709_451]
     );
 }
 
@@ -819,12 +784,12 @@ fn balance_loop_unit_pitch_rate_projects_pitch_and_yaw_through_roll() {
 }
 
 #[test]
-fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
+fn balance_loop_clamps_to_limits_and_zeros_non_finite() {
     let seeded_state = LoopState {
         balance_current: motor_current(Current::from_amps(10.0)),
         ..base_state()
     };
-    let clamped = seeded_state.advance_balance_loop_elapsed(
+    let clamped = advance_loop(
         LoopConfig {
             kp: AngleCurrentGain::new(10.0),
             ..base_config()
@@ -837,15 +802,15 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
             ),
             ..base_input()
         },
-        base_elapsed(),
+        seeded_state,
     );
-    assert_f32_eq!(clamped.target_current.as_amps(), 12.0);
+    assert_f32_eq!(clamped.i_fb_granted.as_amps(), 12.0);
     assert_current(
-        clamped.state.balance_current,
-        motor_current(Current::from_amps(10.0)),
+        clamped.requested_current,
+        motor_current(Current::from_amps(12.0 * trail_alpha(25.0, base_elapsed()))),
     );
 
-    let nan_output = seeded_state.advance_balance_loop_elapsed(
+    let nan_output = advance_loop(
         LoopConfig {
             kp: AngleCurrentGain::new(1.0),
             ..base_config()
@@ -854,19 +819,17 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
             setpoint: Angle::from_degrees(f32::NAN),
             ..base_input()
         },
-        base_elapsed(),
+        seeded_state,
     );
-    assert!(nan_output.target_current.as_amps().is_nan());
+    assert_f32_eq!(nan_output.requested_current.current().as_amps(), 0.0);
 }
 
 #[test]
-fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_emas() {
+fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_state() {
     let mut state = base_state();
     state.balance_current = motor_current(Current::from_amps(12.0));
-    state.booster_torque = MotorTorque::from_newton_meters(4.0);
     state.reset_pid();
     assert_current(state.balance_current, motor_current(Current::ZERO));
-    assert_eq!(state.booster_torque, MotorTorque::ZERO);
 
     let config = LoopConfig {
         kp: AngleCurrentGain::new(2.0),
@@ -881,16 +844,16 @@ fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_em
         alpha(1.0),
     );
     assert_scale(at_500.pid.kp_brake_scale, PidScale::new(1.0));
-    let above_500 = state.advance_balance_loop_elapsed(
+    let above_500 = advance_loop(
         config,
         LoopInput {
             balance_pitch: Angle::from_degrees(1.0),
             motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_000.0)),
             ..base_input()
         },
-        base_elapsed(),
+        state,
     );
     // Error is -1 deg while erpm > 500 -> brake scale updates first and scales p immediately.
     let expected_scale = 1.0 + alpha(1.0);
-    assert!((above_500.target_current.as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
+    assert!((above_500.i_fb_granted.as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
 }

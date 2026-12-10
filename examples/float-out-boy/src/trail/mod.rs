@@ -1,4 +1,4 @@
-//! Trail Feel Control runtime subsystem (config, observer, telemetry, setpoint, shadow eval).
+//! Trail Feel Control runtime subsystem (config, observer, telemetry, setpoint).
 
 pub mod allocator;
 pub mod brake;
@@ -15,7 +15,6 @@ pub mod math;
 pub mod observer;
 pub mod physics;
 pub mod setpoint;
-pub mod shadow;
 pub mod spinup_guard;
 pub mod telemetry;
 pub mod turn;
@@ -68,14 +67,12 @@ pub use physics::{
     world_yaw_rate,
 };
 pub use setpoint::{SetpointInput, SetpointOutput, TrailLoadSetpointState};
-pub(crate) use shadow::ShadowEvalInput;
-pub use shadow::{ShadowEvalOutput, ShadowEvalState};
 pub use spinup_guard::{
     DriveCapLimit, SpinupGuardInput, TrailUnloadedDriveGuard, UnloadedDriveGuardOutput,
 };
 pub use telemetry::{
     TrailControlCompensationSnapshot, TrailControlTickSnapshot, TrailExperimentsSnapshot,
-    TrailTelemetryAccumulator, emit_trail_firmware_log,
+    TrailTelemetryAccumulator,
 };
 pub use vescpkg_rs::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Current, DirectionalMotorCurrent,

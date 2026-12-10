@@ -66,8 +66,8 @@ pub const fn trail_control_eligibility(
 ///
 /// Initializes fresh unwritten companion EEPROM (`DefaultAfterReadFailure`) to
 /// [`TrailConfigV1::DEFAULT`] (`TrailMode::TrailFeel`, `gains_enable = true`),
-/// and fails closed to [`TrailConfigV1::FAIL_CLOSED`] (`TrailMode::Disabled`,
-/// `gains_enable = false`) on any corrupt, legacy, or torn image (`DefaultAfterInvalidImage`).
+/// and fails closed to [`TrailConfigV1::FAIL_CLOSED`] (`TrailMode::TrailFeel`,
+/// `gains_enable = false`, neutral zeroed terrain gains) on any corrupt, legacy, or torn image (`DefaultAfterInvalidImage`).
 #[must_use]
 pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<TrailConfigV1> {
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
@@ -198,8 +198,7 @@ mod tests {
         assert!(effects.eeprom().write_bytes(&legacy_sentinel).is_ok());
 
         let expected = TrailConfigV1 {
-            mode: TrailMode::ObserverOnly,
-            shadow_eval: true,
+            mode: TrailMode::TrailFeel,
             calibration_id: 19,
             load_gain_up_deg_per_m_s2: 1.25,
             load_bump_gain_deg_per_m_s2: 0.5,
@@ -232,7 +231,7 @@ mod tests {
         assert!(empty.value().gains_enable);
 
         let non_default = TrailConfigV1 {
-            mode: TrailMode::Disabled,
+            mode: TrailMode::TrailFeel,
             gains_enable: false,
             ..TrailConfigV1::DEFAULT
         };
@@ -252,8 +251,9 @@ mod tests {
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
         assert_eq!(*corrupt.value(), TrailConfigV1::FAIL_CLOSED);
-        assert_eq!(corrupt.value().mode, TrailMode::Disabled);
+        assert_eq!(corrupt.value().mode, TrailMode::TrailFeel);
         assert!(!corrupt.value().gains_enable);
+        assert_f32_eq!(corrupt.value().load_gain_up_deg_per_m_s2, 0.0);
     }
 
     #[test]
@@ -261,7 +261,7 @@ mod tests {
         let firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let effects = firmware.effects();
         let non_default = TrailConfigV1 {
-            mode: TrailMode::Disabled,
+            mode: TrailMode::TrailFeel,
             gains_enable: false,
             ..TrailConfigV1::DEFAULT
         };

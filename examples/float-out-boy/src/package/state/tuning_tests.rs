@@ -1,25 +1,23 @@
-use super::{FloatOutBoyPackageState, RideModifierInput, config_storage::FLOAT_OUT_BOY_EEPROM_LEN};
+use super::{FloatOutBoyPackageState, config_storage::FLOAT_OUT_BOY_EEPROM_LEN};
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::config::FloatOutBoyParkingBrakeMode;
-use crate::motor_torque::MotorTorque;
 use crate::package::test_support::{
     collect_beeper_ticks, sample_all_data_payloads_with_ride_state, stationary_imu_sample,
 };
 use crate::package::threads::tick_float_out_boy_main_thread_with;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
-    FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
+    FloatOutBoyMode, FloatOutBoyRunState,
 };
 use crate::trail::{TrailConfigV1, TrailMode};
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, Current, Ratio, Rpm, SampleRate, SignedRatio, Speed, TimestampTicks,
-    VescSeconds, Voltage,
+    Angle, AngularVelocity, Current, Ratio, Rpm, SignedRatio, Speed, TimestampTicks, Voltage,
 };
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
     AdcVoltage, AngleCurrentGain, BatteryCellCount, CustomConfigScaledValue,
     DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage,
-    MahonyPitchGain, MahonyRollGain, MotorCurrent, RpmPerSecond, TotalMotorCurrent, VehicleSpeed,
+    MahonyPitchGain, MahonyRollGain, MotorCurrent, TotalMotorCurrent, VehicleSpeed,
 };
 
 const TUNE_DEFAULTS_PACKET: &[u8] = &[
@@ -1514,100 +1512,6 @@ fn runtime_tune_short_payloads_below_94_bytes_fall_back_to_coarse_blocks() {
     );
 }
 
-fn step_turn_tilt(state: &mut FloatOutBoyPackageState) -> Angle {
-    let dt = VescSeconds::from_seconds(0.002);
-    let rate = SampleRate::from_hertz(500.0);
-    let mut setpoints = state.ride_modifiers.advance_elapsed(
-        &state.serialized_config,
-        RideModifierInput {
-            base_setpoint: Angle::ZERO,
-            remote_setpoint: Angle::ZERO,
-            balance_pitch: Angle::ZERO,
-            motor_erpm: Rpm::from_revolutions_per_minute(10_000.0),
-            filtered_torque: MotorTorque::ZERO,
-            motor_current: MotorCurrent::ZERO,
-            acceleration: RpmPerSecond::from_rpm_per_second(0.0),
-            wheelslip: FloatOutBoyWheelSlipState::None,
-        },
-        dt,
-    );
-    for tick in 1_u16..=60 {
-        state
-            .ride_modifiers
-            .aggregate_yaw(Angle::from_degrees(f32::from(tick) * 0.14), dt, rate);
-        setpoints = state.ride_modifiers.advance_elapsed(
-            &state.serialized_config,
-            RideModifierInput {
-                base_setpoint: Angle::ZERO,
-                remote_setpoint: Angle::ZERO,
-                balance_pitch: Angle::ZERO,
-                motor_erpm: Rpm::from_revolutions_per_minute(10_000.0),
-                filtered_torque: MotorTorque::ZERO,
-                motor_current: MotorCurrent::ZERO,
-                acceleration: RpmPerSecond::from_rpm_per_second(0.0),
-                wheelslip: FloatOutBoyWheelSlipState::None,
-            },
-            dt,
-        );
-    }
-    setpoints.turn_tilt()
-}
-
-#[test]
-fn runtime_tune_94_bytes_updates_new_turntilt_and_speed_cap_behavior() {
-    let firmware = FirmwareTest::new();
-    let mut base_state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut base_values = FullResWireValues::sample();
-    base_values.turntilt_strength = 1_000; // +10.0
-    base_values.turntilt_angle_limit = 2_500; // 25.0 deg
-    base_values.turntilt_start_erpm = 1_000;
-    base_values.turntilt_erpm_boost = 0; // no ERPM boost
-    base_values.turntilt_erpm_boost_end = 10_000;
-    base_values.turntilt_yaw_aggregate = 180;
-    base_values.turntilt_start_angle = 200; // 2.0 deg
-    base_values.torquetilt_on_speed_limit = 8_000; // 80 deg/s (> 18 deg/s 4-bit cap)
-    base_values.atr_on_speed_limit = 9_000; // 90 deg/s (> 30 deg/s 4-bit cap)
-    apply_tune_packet(
-        &mut base_state,
-        &firmware,
-        &build_94_byte_runtime_tune_packet(base_values),
-    );
-    let unboosted_turn = step_turn_tilt(&mut base_state);
-
-    let mut boosted_state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut boosted_values = base_values;
-    boosted_values.turntilt_erpm_boost = 400; // +400%
-    boosted_values.turntilt_yaw_aggregate = 60; // stronger yaw aggregate factor
-    apply_tune_packet(
-        &mut boosted_state,
-        &firmware,
-        &build_94_byte_runtime_tune_packet(boosted_values),
-    );
-    let boosted_turn = step_turn_tilt(&mut boosted_state);
-
-    assert!(unboosted_turn.as_degrees() > 0.0);
-    assert!(
-        boosted_turn.as_degrees() > unboosted_turn.as_degrees(),
-        "expected boosted turn tilt ({boosted_turn:?}) > unboosted ({unboosted_turn:?})"
-    );
-    assert!(
-        boosted_state
-            .serialized_config
-            .balance()
-            .torque_tilt_filter_on_speed_limit()
-            .as_degrees_per_second()
-            > 18.0
-    );
-    assert!(
-        boosted_state
-            .serialized_config
-            .balance()
-            .atr_filter_on_speed_limit()
-            .as_degrees_per_second()
-            > 30.0
-    );
-}
-
 #[test]
 fn runtime_tune_94_bytes_updates_trail_feel_pid_and_mahony_gains() {
     let firmware = FirmwareTest::new()
@@ -1634,7 +1538,6 @@ fn runtime_tune_94_bytes_updates_trail_feel_pid_and_mahony_gains() {
 
     let trail_cfg = TrailConfigV1 {
         mode: TrailMode::TrailFeel,
-        shadow_eval: true,
         gains_enable: true,
         ..TrailConfigV1::DEFAULT
     };

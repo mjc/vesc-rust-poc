@@ -795,7 +795,7 @@ mod tests {
             config_crc32: ConfigCrc32::from_raw(0xCAFE_BABE),
             wheel_radius_m: fixture.wheel_radius_m,
             rho_body_m: fixture.rho_body_m,
-            trail_mode: TrailMode::ObserverOnly,
+            trail_mode: TrailMode::TrailFeel,
         };
         let mut out = hdr.encode_response().to_vec();
         for t in &fixture.ticks {
