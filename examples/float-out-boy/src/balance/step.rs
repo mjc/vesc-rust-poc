@@ -24,7 +24,6 @@ impl LoopState {
             config,
             input,
             elapsed,
-            trail_scale_alpha(step_input.trail_config, elapsed),
             step_input.gains,
             step_input.trail_config.gains_enable,
         );
@@ -91,15 +90,6 @@ impl LoopState {
     }
 }
 
-fn trail_scale_alpha(trail_config: &TrailConfigV1, elapsed: VescSeconds) -> f32 {
-    if trail_config.gains_enable {
-        let tau = trail_config.gain_sched_tau_s.max(0.02);
-        crate::trail::lpf_alpha(elapsed.as_seconds(), tau)
-    } else {
-        super::ema_alpha(1.0, elapsed)
-    }
-}
-
 fn compute_trail_fb_request(
     input: &LoopInput,
     eval: super::pid::TrailPidEval,
@@ -159,8 +149,7 @@ mod trail_anti_windup_tests {
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm};
     use vescpkg_rs::{
-        AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrentLimit, PidScale,
-        RateCurrentGain,
+        AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrentLimit, RateCurrentGain,
     };
 
     fn test_loop_config(ki_val: f32) -> LoopConfig {
@@ -168,8 +157,6 @@ mod trail_anti_windup_tests {
             kp: AngleCurrentGain::new(4.0),
             kp2: RateCurrentGain::new(0.5),
             ki: IntegralCurrentGain::new(ki_val),
-            kp_brake: PidScale::new(1.0),
-            kp2_brake: PidScale::new(1.0),
             ki_limit: MotorCurrentLimit::new(Current::from_amps(30.0)),
         }
     }
@@ -414,7 +401,6 @@ mod trail_anti_windup_tests {
         let cross = LoopState {
             pid: crate::balance::loop_io::PidState {
                 integral_torque: MotorTorque::from_newton_meters(small_nm),
-                ..Default::default()
             },
             softstart_pid_limit: MotorCurrent::new(Current::from_amps(100.0)),
             ..LoopState::default()
@@ -423,7 +409,6 @@ mod trail_anti_windup_tests {
             &cfg,
             &test_loop_input(-1.0, 20.0),
             VescSeconds::from_seconds(0.01),
-            0.01,
             GainScheduleOutput::default(),
             false,
         );

@@ -19,8 +19,9 @@ use crate::protocol::{
 use std::{vec, vec::Vec};
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    Angle, Current, FirmwareFloatSetting, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
-    MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, TimestampTicks,
+    Angle, Current, CustomConfigScaledValue, FirmwareFloatSetting, ImuMahonyIntegralGain,
+    ImuMahonyProportionalGain, MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio,
+    SYSTEM_TICK_RATE_HZ, TimestampTicks,
 };
 
 fn persist_deferred_config_for_test(
@@ -305,7 +306,7 @@ fn cutoff_axis_fault_angles_use_one_byte_integer_degrees() {
 
     assert_eq!(config.faults().pitch_angle(), Angle::from_degrees(60.0));
     assert_eq!(config.faults().roll_angle(), Angle::from_degrees(60.0));
-    assert_eq!(&config.as_bytes()[42..44], &[60, 60]);
+    assert_eq!(&config.as_bytes()[16..18], &[60, 60]);
 
     assert!(config.editor().set_fault_angle(
         crate::config::FloatOutBoyFaultConfig::PITCH_FIELD,
@@ -318,9 +319,9 @@ fn cutoff_axis_fault_angles_use_one_byte_integer_degrees() {
 
     assert_eq!(config.faults().pitch_angle(), Angle::from_degrees(45.0));
     assert_eq!(config.faults().roll_angle(), Angle::from_degrees(90.0));
-    assert_eq!(&config.as_bytes()[42..44], &[45, 90]);
-    assert_eq!(&config.as_bytes()[..42], &original[..42]);
-    assert_eq!(&config.as_bytes()[44..], &original[44..]);
+    assert_eq!(&config.as_bytes()[16..18], &[45, 90]);
+    assert_eq!(&config.as_bytes()[..16], &original[..16]);
+    assert_eq!(&config.as_bytes()[18..], &original[18..]);
 }
 
 fn handle_config_command(
@@ -345,7 +346,7 @@ fn config_with_mahony_and_hardware_mode(
     hardware_mode: u8,
 ) -> FloatOutBoyConfigImage {
     let mut bytes = *state.serialized_config();
-    bytes[232] = hardware_mode;
+    bytes[151] = hardware_mode;
     let mut config = FloatOutBoyConfigImage::from_serialized(&bytes).expect("valid test config");
     assert!(config.editor().set(
         crate::config::FloatOutBoyFilterConfig::MAHONY_KP_FIELD,
@@ -438,7 +439,7 @@ fn refloat_1_2_1_config_signature_resets_to_cutoff_defaults() {
     assert_eq!(FloatOutBoyPackageState::configured_loop_time_us(), 2_000);
     assert_eq!(
         &state.serialized_config.as_bytes()[..4],
-        &[0x19, 0x1a, 0x6c, 0x1b]
+        &crate::config::FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES
     );
 }
 
@@ -954,7 +955,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
     let packet = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -976,44 +977,6 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
         &packet,
     ));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
-}
-
-#[test]
-fn tune_defaults_resets_only_the_fields_named_by_float_out_boy() {
-    let firmware = FirmwareTest::new();
-    let defaults = default_float_out_boy_config_bytes();
-    let mut changed = defaults;
-    for range in [4..18, 24..28, 87..95, 97..99, 108..118, 119..135, 143..180] {
-        changed[range].fill(0xAA);
-    }
-    changed[248] = 1;
-    changed[48] = 0x55;
-    changed[95] = 0x66;
-    changed[105] = 0x77;
-    changed[135] = 0x88;
-    changed[180] = 0x99;
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.replace_serialized_config_for_test(
-        &FloatOutBoyConfigImage::from_serialized(&changed).expect("valid test image"),
-    );
-
-    assert!(handle_config_command(
-        &firmware,
-        &mut state,
-        FloatOutBoyAppDataCommand::TuneDefaults,
-        &[],
-    ));
-    let actual = state.serialized_config.as_bytes();
-    for range in [4..18, 24..28, 87..95, 97..99, 108..118, 119..135, 143..180] {
-        assert_eq!(&actual[range.clone()], &defaults[range]);
-    }
-    assert_eq!(actual[248], defaults[248]);
-    assert_eq!(actual[48], 0x55);
-    assert_eq!(actual[95], 0x66);
-    assert_eq!(actual[105], 0x77);
-    assert_eq!(actual[135], 0x88);
-    assert_eq!(actual[180], 0x99);
-    assert_eq!(state.tick_beeper(), None);
 }
 
 #[test]
@@ -1104,7 +1067,7 @@ fn successful_lock_starts_led_confirmation_like_refloat() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
     let packet = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -1169,15 +1132,10 @@ fn lock_rejects_a_missing_disabled_flag() {
 fn default_config_decodes_pid_scales_like_float_out_boy_settings() {
     let state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
-    // Float Out Boy generated settings serialize `kp` with scale 10 at
-    // `third_party/float-out-boy/src/conf/settings.xml:28-54`, `kp2` with scale
-    // 100 at `third_party/float-out-boy/src/conf/settings.xml:55-84`, and
-    // `kp2_brake` with scale 100 at
-    // `third_party/float-out-boy/src/conf/settings.xml:199-222`.
+    // `kp` uses scale 10 and `kp2` uses scale 100 in `conf/settings.xml`.
     let balance = state.balance_config_for_test();
     assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
-    assert_f32_eq!(balance.kp2_brake().value(), 1.0);
 }
 
 #[test]
@@ -1224,15 +1182,7 @@ fn default_scaled_config_fields_decode_to_semantic_values() {
     assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.005);
-    assert_f32_eq!(balance.kp_brake().value(), 1.0);
-    assert_f32_eq!(balance.kp2_brake().value(), 1.0);
     assert_f32_eq!(balance.ki_limit().current().as_amps(), 30.0);
-    assert_f32_eq!(balance.booster_angle().as_degrees(), 8.0);
-    assert_f32_eq!(balance.booster_ramp().as_degrees(), 4.0);
-    assert_f32_eq!(balance.booster_current().current().as_amps(), 0.0);
-    assert_f32_eq!(balance.brake_booster_angle().as_degrees(), 8.0);
-    assert_f32_eq!(balance.brake_booster_ramp().as_degrees(), 4.0);
-    assert_f32_eq!(balance.brake_booster_current().current().as_amps(), 0.0);
     assert_eq!(config.remote().max_move_speed(), vescpkg_rs::Speed::ZERO);
     assert_f32_eq!(config.remote().grace_period().as_seconds(), 10.0);
 }
@@ -1244,9 +1194,9 @@ fn default_led_runtime_flags_follow_generated_config_image() {
     assert!(config.leds_enabled());
     assert!(config.headlights_enabled());
     assert!(config.lights_off_when_lifted());
-    assert_eq!(config.as_bytes()[180], 1);
-    assert_eq!(config.as_bytes()[181], 1);
-    assert_eq!(config.as_bytes()[184], 1);
+    assert_eq!(config.as_bytes()[99], 1);
+    assert_eq!(config.as_bytes()[100], 1);
+    assert_eq!(config.as_bytes()[103], 1);
 }
 
 #[test]
@@ -1281,34 +1231,6 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             vescpkg_rs::IntegralCurrentGain::new(0.004)
         ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::KP_BRAKE_FIELD,
-            vescpkg_rs::PidScale::new(0.8)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
-            vescpkg_rs::Angle::from_degrees(7.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_RAMP_FIELD,
-            vescpkg_rs::Angle::from_degrees(2.5)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
-            vescpkg_rs::MotorCurrent::new(vescpkg_rs::Current::from_amps(4.0),)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_ANGLE_FIELD,
-            vescpkg_rs::Angle::from_degrees(6.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_RAMP_FIELD,
-            vescpkg_rs::Angle::from_degrees(2.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_CURRENT_FIELD,
-            vescpkg_rs::MotorCurrent::new(vescpkg_rs::Current::from_amps(3.0),)
-        ));
     });
 
     let config = editable_config_from_bytes(&bytes);
@@ -1324,13 +1246,6 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
     assert_f32_eq!(balance.kp().effective_amps_per_degree(), 15.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.75);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.004);
-    assert_f32_eq!(balance.kp_brake().value(), 0.8);
-    assert_f32_eq!(balance.booster_angle().as_degrees(), 7.0);
-    assert_f32_eq!(balance.booster_ramp().as_degrees(), 2.5);
-    assert_f32_eq!(balance.booster_current().current().as_amps(), 4.0);
-    assert_f32_eq!(balance.brake_booster_angle().as_degrees(), 6.0);
-    assert_f32_eq!(balance.brake_booster_ramp().as_degrees(), 2.0);
-    assert_f32_eq!(balance.brake_booster_current().current().as_amps(), 3.0);
 }
 
 #[test]
@@ -1343,7 +1258,7 @@ fn parking_brake_mode_field_decodes_known_and_rejects_unknown_values() {
         crate::config::FloatOutBoyParkingBrakeMode::IDLE
     );
 
-    bytes[118] = 0xff;
+    bytes[92] = 0xff;
     assert_eq!(
         u8::from(crate::config::FloatOutBoyParkingBrakeMode::from(0xff)),
         0xff
@@ -1358,18 +1273,10 @@ fn handtest_safety_overrides_encode_named_semantic_values() {
 
     let balance = config.balance();
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.0);
-    assert_f32_eq!(balance.kp_brake().value(), 1.0);
-    assert_f32_eq!(balance.kp2_brake().value(), 1.0);
-    assert_f32_eq!(balance.booster_angle().as_degrees(), 100.0);
-    assert_f32_eq!(balance.brake_booster_angle().as_degrees(), 100.0);
+    assert_f32_eq!(config.tiltback_constant().as_degrees(), 0.0);
+    assert_f32_eq!(config.tiltback_variable().encode_scaled(), 0.0);
     assert_f32_eq!(config.faults().pitch_delay().as_seconds(), 0.05);
     assert_f32_eq!(config.faults().roll_delay().as_seconds(), 0.05);
-
-    // These currently unwired tune categories have no domain readers yet;
-    // verify their generated float16 storage at the serializer boundary.
-    for offset in [87, 91, 139, 141, 143, 156, 158] {
-        assert_eq!(&config.as_bytes()[offset..offset + 2], &[0, 0]);
-    }
 }
 
 #[test]
@@ -1378,7 +1285,7 @@ fn float_out_boy_config_image_rejects_short_payload_like_confparser() {
 
     // C map: `third_party/float-out-boy/src/conf/confparser.h:11-12` fixes the serialized config length,
     // so shorter payloads must fail before any typed parsing or state mutation.
-    assert!(FloatOutBoyConfigImage::from_serialized(&bytes[..275]).is_none());
+    assert!(FloatOutBoyConfigImage::from_serialized(&bytes[..bytes.len() - 7]).is_none());
 }
 
 #[test]
@@ -1398,7 +1305,7 @@ fn store_serialized_config_rejects_short_payload_like_float_out_boy() {
     ));
     let bytes = default_float_out_boy_config_bytes();
 
-    assert!(!state.store_serialized_config(&bytes[..275]));
+    assert!(!state.store_serialized_config(&bytes[..bytes.len() - 7]));
 
     // C map: upstream rejects truncated custom-config writes before storing them at
     // `third_party/float-out-boy/src/main.c:2360-2368`.
@@ -1702,13 +1609,13 @@ fn storing_led_config_defers_internal_renderer_replacement_to_the_aux_thread() {
     let mut bytes = default_float_out_boy_config_bytes();
 
     assert!(state.internal_leds.is_none());
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
     assert!(state.internal_leds.is_none());
     state.apply_pending_internal_led_refresh();
     assert!(state.internal_leds.is_some());
 
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Off.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Off.id();
     assert!(state.store_serialized_config(&bytes));
     assert!(state.internal_leds.is_some());
     state.apply_pending_internal_led_refresh();
@@ -1720,7 +1627,7 @@ fn failed_internal_led_teardown_retains_runtime_for_retry() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
     state.apply_pending_internal_led_refresh();
 
@@ -1742,7 +1649,7 @@ fn storing_internal_led_config_while_both_footpads_are_pressed_still_sets_up() {
         FloatOutBoyMode::Normal,
     ));
     let mut bytes = default_float_out_boy_config_bytes();
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
 
     assert!(state.store_serialized_config(&bytes));
     state.apply_pending_internal_led_refresh();
@@ -1755,7 +1662,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
-    bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    bytes[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     state.serialized_config = editable_config_from_bytes(&bytes);
 
     state.configure_loaded_config_on_main_thread();
@@ -1780,24 +1687,4 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
 
     assert!(state.internal_leds.is_some());
     assert!(state.internal_leds_operational());
-}
-
-#[test]
-fn atr_filter_time_constant_accepts_0_01_seconds() {
-    let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut image = state.serialized_config;
-    assert!(image.editor().set(
-        crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_TIME_CONSTANT_FIELD,
-        vescpkg_rs::VescSeconds::from_seconds(0.01),
-    ));
-    assert!(state.store_serialized_config(image.as_bytes()));
-    assert_f32_eq!(
-        state
-            .serialized_config
-            .balance()
-            .atr_filter_time_constant()
-            .as_seconds(),
-        0.01
-    );
 }

@@ -1965,19 +1965,11 @@ fn apply_trail_active_setpoints(
     }
 }
 
-fn compute_brake_kp_eff(
-    state: &FloatOutBoyPackageState,
-    held_dir: f32,
-) -> vescpkg_rs::AngleCurrentGain {
+fn compute_brake_kp_eff(state: &FloatOutBoyPackageState) -> vescpkg_rs::AngleCurrentGain {
     let torque_k = state
         .motor_torque_constant()
         .as_newton_meters_per_amp()
         .max(1.0e-3);
-    let brake_pid_scale = if held_dir >= 0.0 {
-        state.balance_loop.pid.kp_brake_scale
-    } else {
-        state.balance_loop.pid.kp_accel_scale
-    };
     let m_p = if state.trail_config.gains_enable {
         state.trail_gains_output.m_p
     } else {
@@ -1989,7 +1981,6 @@ fn compute_brake_kp_eff(
         .serialized_config
         .balance()
         .kp()
-        .scaled_by(brake_pid_scale)
         .scaled_by(vescpkg_rs::PidScale::new(torque_ratio * m_p))
 }
 
@@ -2011,7 +2002,7 @@ fn step_trail_phase2_modules(
         gates.trail_feel_permitted && phase.ride_state.mode() == FloatOutBoyMode::Normal;
     let observer = state.trail_observer_output;
     let setpoint_brake_free = load_plus_stock + state.trail_turn.current_theta_turn();
-    let kp_eff = compute_brake_kp_eff(state, observer.held_dir);
+    let kp_eff = compute_brake_kp_eff(state);
 
     let brake_out = state.trail_brake.step(
         &state.trail_config,

@@ -52,10 +52,6 @@ fn imu_read_handler_updates_float_out_boy_balance_filter() {
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             IntegralCurrentGain::new(0.0)
         ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
-            MotorCurrent::new(Current::ZERO)
-        ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&telemetry.telemetry(), telemetry.settings());

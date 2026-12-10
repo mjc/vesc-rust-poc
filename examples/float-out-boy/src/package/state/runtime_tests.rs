@@ -239,10 +239,6 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     state.balance_loop.pid.integral_torque = state
         .motor_torque_constant()
         .torque_from_motor_current(MotorCurrent::new(Current::from_amps(8.0)));
-    state.balance_loop.pid.kp_brake_scale = PidScale::new(0.2);
-    state.balance_loop.pid.kp2_brake_scale = PidScale::new(0.3);
-    state.balance_loop.pid.kp_accel_scale = PidScale::new(0.4);
-    state.balance_loop.pid.kp2_accel_scale = PidScale::new(0.5);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -275,10 +271,6 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
             .current(),
         Current::ZERO
     );
-    assert_eq!(state.balance_loop.pid.kp_brake_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp2_brake_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp_accel_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
     let expected_startup_setpoint = Angle::from_radians(1.2).as_degrees();
     assert!((payloads.setpoints().board().as_degrees() - expected_startup_setpoint).abs() < 0.0001);
     for setpoint in [
@@ -358,10 +350,6 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     state.balance_loop.pid.integral_torque = state
         .motor_torque_constant()
         .torque_from_motor_current(MotorCurrent::new(Current::from_amps(8.0)));
-    state.balance_loop.pid.kp_brake_scale = PidScale::new(0.2);
-    state.balance_loop.pid.kp2_brake_scale = PidScale::new(0.3);
-    state.balance_loop.pid.kp_accel_scale = PidScale::new(0.4);
-    state.balance_loop.pid.kp2_accel_scale = PidScale::new(0.5);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -404,10 +392,6 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
             .current(),
         Current::ZERO
     );
-    assert_eq!(state.balance_loop.pid.kp_brake_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp2_brake_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp_accel_scale, PidScale::new(1.0));
-    assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
     assert_eq!(
         state.motor_kinematics.0.average(),
         vescpkg_rs::RpmPerSecond::ZERO
@@ -1273,7 +1257,7 @@ fn tick_running_protective_pushback(
 
 fn enable_bms(state: &mut FloatOutBoyPackageState) {
     let mut config = default_float_out_boy_config_bytes();
-    config[271] = 1;
+    config[190] = 1;
     assert!(state.store_serialized_config(&config));
 }
 

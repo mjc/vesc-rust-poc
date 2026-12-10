@@ -27,18 +27,13 @@ This table is checked by the `FloatOutBoyAppDataCommand` unit test.
 | --- | ---: | --- | --- |
 | `Info` | `0` | Query package metadata | Yes |
 | `GetRealtimeData` | `1` | Query legacy realtime data | Yes |
-| `RuntimeTune` | `2` | Change active tune | No |
-| `TuneDefaults` | `3` | Reset active tune fields | No |
 | `ConfigSave` | `4` | Persist the active configuration | No |
 | `ConfigRestore` | `5` | Reload persisted configuration | No |
-| `TuneOther` | `6` | Change active startup, tiltback, and input settings | No |
-| `Booster` | `8` | Change active booster settings | No |
 | `PrintInfo` | `9` | Compatibility no-op | No |
 | `GetAllData` | `10` | Query legacy all-data modes | Yes |
 | `Experiment` | `11` | Compatibility no-op | No |
 | `Lock` | `12` | Reload, enable or disable, and persist while not running | No |
 | `HandTest` | `13` | Enter or leave hand-test mode | No |
-| `TuneTilt` | `14` | Change active duty and speed pushback settings | No |
 | `Remote` | `15` | Update unified remote tilt/move input | No |
 | `LightsControl` | `20` | Query or change runtime light overrides | Yes |
 | `Flywheel` | `22` | Enter or leave flywheel mode | No |
@@ -79,97 +74,6 @@ Boundary example: `[101, 0, 255, 255]` is accepted as an unknown info version
 and receives the highest known response shape without echoing the unknown
 flags.
 
-## Runtime tuning
-
-Commands `2`, `3`, `6`, `8`, and `14` modify the active 282-byte configuration
-only. They do not write EEPROM. Send command `4` separately to persist the
-result.
-
-### Command 2: progressive tune blocks
-
-The payload is decoded only when a complete block is present:
-
-| Payload length | Newly available block |
-| ---: | --- |
-| `0..=11` | No tune block; the command is still handled |
-| `12..=15` | Primary PID, booster, turn, ATR, and brake-tilt nibbles |
-| `16` | Torque-tilt block |
-| `17` | Brake-gain byte |
-| `18` | No additional block |
-| `19..=25` | Orientation and revised ATR-speed block |
-| `26..=93` | Seven 1-centisecond setpoint smoothing time-constant bytes (`19..26`) |
-| `94+` | Full-resolution 34-field big-endian 16-bit override block (`26..94`) |
-
-The primary and torque blocks pack two four-bit settings into most bytes.
-The precise scaling lives in
-[`tuning.rs`](../examples/float-out-boy/src/package/state/tuning.rs); clients
-should preserve unused nibbles rather than inventing values.
-
-When at least 94 payload bytes are present, bytes `26..94` supply 34 big-endian
-16-bit values encoded with the `settings.xml` scaling factors (`i16` scaled
-fields except `u16` for `turntilt_start_erpm`, `turntilt_erpm_boost`,
-`turntilt_erpm_boost_end`, and `turntilt_yaw_aggregate`) and clamped to their
-configured `settings.xml` bounds. This block overrides the coarse nibble fields
-(including expanding `torque_tilt.filter` and `atr.filter` speed limits up to
-`100` deg/s and `kp` up to `60.0`), adds `turntilt_erpm_boost`,
-`turntilt_erpm_boost_end`, and `turntilt_yaw_aggregate`, and leaves the booster
-fields (`2..4`) and smoothing time constants (`19..26`) intact. Payloads shorter
-than 94 bytes fall back to the legacy blocks without applying a partial
-override.
-
-Minimal example: `[101, 2]` performs a runtime reconfigure without changing a
-tune field.
-
-Boundary example: a 26-byte payload after `[101, 2]` enables every legacy and
-smoothing block; a 94-byte payload enables the full-resolution override block,
-while a 93-byte payload ignores bytes `26..93`.
-
-### Command 6: startup and other tune settings
-
-The first 12 payload bytes are required:
-
-```text
-flags, startup_speed, pitch_tolerance, roll_tolerance,
-brake_current, click_current, constant_tilt, nose_speed,
-constant_erpm, variable_rate, variable_max, variable_erpm
-```
-
-Optional bytes 13-14 carry input-tilt type/limit and its compatibility speed
-byte. Optional byte 15 is the secondary flag byte:
-
-- bit 0 disables moving faults;
-- bit 1 enables the footpad beep;
-- bits 2-3 select parking-brake mode.
-
-`variable_max` uses a signed compatibility encoding: `0..=100` means
-`value / 10` degrees; `101..=255` means `-(value - 100) / 10` degrees. Thus
-`100` is `+10.0°`, `101` is `-0.1°`, and `255` is `-15.5°`.
-
-Minimal valid example:
-`[101, 6, 0, 0, 0, 0, 0, 0, 80, 0, 0, 0, 0, 0]`. The seventh payload byte
-uses the lowest accepted constant-tilt encoding; the other required fields are
-zero.
-
-Boundary example: a payload with `variable_max = 255` applies `-15.5°`; a
-15-byte payload also applies the secondary flags.
-
-### Command 14: duty and speed pushback
-
-The five required payload bytes are:
-
-```text
-flags, return_speed, duty_threshold, duty_angle, duty_speed
-```
-
-An optional sixth byte sets the speed-pushback threshold in km/h. Flag bit 0
-controls the duty beep. A zero return-speed byte preserves the current return
-speed.
-
-Minimal example: `[101, 14, 0, 0, 0, 0, 0]`.
-
-Boundary example: append `255` to set the optional speed threshold to the
-maximum wire-byte value.
-
 ## Persistence commands
 
 - `[101, 4]` stores the active configuration. The package intentionally sends
@@ -178,7 +82,7 @@ maximum wire-byte value.
   invalid signature, refreshes derived runtime state, and intentionally sends
   no app-data response.
 
-The custom-config callback is a separate path: a valid 282-byte image is
+The custom-config callback is a separate path: a valid 201-byte image is
 validated, stored, installed as active state, and reconfigured. The package
 stores it inside a zero-padded 320-byte EEPROM image. See
 [the architecture reference](float-out-boy-architecture.md#configuration-and-persistence).

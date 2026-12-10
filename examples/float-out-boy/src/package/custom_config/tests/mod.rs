@@ -44,21 +44,19 @@ fn custom_config_xml_callback_returns_float_out_boy_settings_blob() {
     assert_eq!(bytes.as_bytes().len(), FLOAT_OUT_BOY_CONFIG_XML.len());
     assert_eq!(
         &bytes.as_bytes()[..6],
-        &[0x00, 0x01, 0x63, 0xdc, 0x78, 0xda]
+        &[0x00, 0x01, 0x10, 0xe4, 0x78, 0xda]
     );
 }
 
 #[test]
-fn custom_config_default_callback_returns_upstream_serialized_defaults() {
+fn custom_config_default_callback_returns_serialized_defaults() {
     let config = FloatOutBoyCustomConfig::default_config();
 
-    // The pinned cutoff default `get_cfg` allocates a temporary config,
-    // applies generated defaults, and serializes it at `third_party/float-out-boy/src/main.c:2339-2350`.
-    // The generated format comes from `third_party/float-out-boy/src/Makefile:28-31`;
-    // generated `conf/confparser.h:11-12` fixes signature/length, and
-    // generated `conf/confparser.c:8-178,363-531` writes these bytes.
     assert_eq!(*config.as_bytes(), default_float_out_boy_config_bytes());
-    assert_eq!(&config.as_bytes()[..4], &[0x19, 0x1a, 0x6c, 0x1b]);
+    assert_eq!(
+        &config.as_bytes()[..4],
+        &crate::config::FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES
+    );
 }
 
 #[test]
@@ -164,7 +162,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     let mut incoming = default_float_out_boy_config_bytes();
-    incoming[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    incoming[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
     incoming.edit_float_out_boy_config(|config| {
         assert!(config.set(
             crate::config::FloatOutBoyMetadataConfig::IS_DEFAULT_FIELD,
@@ -202,14 +200,14 @@ fn custom_config_set_callback_rejects_bad_signature_like_float_out_boy() {
 }
 
 #[test]
-fn custom_config_set_callback_rejects_zero_filter_time_constant_before_persistence() {
+fn custom_config_set_callback_rejects_negative_pushback_speed_before_persistence() {
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut incoming = default_float_out_boy_config_bytes();
     incoming.edit_float_out_boy_config(|config| {
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_TIME_CONSTANT_FIELD,
-            vescpkg_rs::VescSeconds::ZERO
+            crate::config::FloatOutBoyConfigImage::HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD,
+            vescpkg_rs::prelude::AngularVelocity::from_degrees_per_second(-1.0)
         ));
     });
 
@@ -235,7 +233,7 @@ fn custom_config_set_callback_rejects_full_input_deadband() {
 
     assert!(!set_config_direct(&mut state, &incoming));
     let mut invalid_raw_deadband = default_float_out_boy_config_bytes();
-    invalid_raw_deadband[103..105].copy_from_slice(&0xffff_u16.to_be_bytes());
+    invalid_raw_deadband[77..79].copy_from_slice(&0xffff_u16.to_be_bytes());
     assert!(!set_config_direct(&mut state, &invalid_raw_deadband));
     assert_eq!(
         *FloatOutBoyCustomConfig::current_config(&state).as_bytes(),
@@ -248,7 +246,7 @@ fn custom_config_set_callback_rejects_zero_runtime_divisors() {
     let _firmware = FirmwareTest::new();
     let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    for offset in [153, 250, 254, 258] {
+    for offset in [169, 173, 177] {
         let mut incoming = default_float_out_boy_config_bytes();
         incoming[offset..offset + 2].fill(0);
         assert!(
@@ -256,10 +254,6 @@ fn custom_config_set_callback_rejects_zero_runtime_divisors() {
             "zero divisor at offset {offset} must be rejected"
         );
     }
-
-    let mut incoming = default_float_out_boy_config_bytes();
-    incoming[155] = 0;
-    assert!(state.prepare_serialized_config(&incoming).is_none());
 }
 
 #[test]
@@ -267,7 +261,7 @@ fn custom_config_set_callback_rejects_invalid_modes_and_led_layout() {
     let _firmware = FirmwareTest::new();
     let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    for (offset, value) in [(99, 3), (118, u8::MAX), (232, u8::MAX)] {
+    for (offset, value) in [(73, 3), (92, u8::MAX), (151, u8::MAX)] {
         let mut incoming = default_float_out_boy_config_bytes();
         incoming[offset] = value;
         assert!(

@@ -169,15 +169,15 @@ previous distance accumulator live.
 [`config.rs`](../examples/float-out-boy/src/config.rs) owns the generated
 custom-config layout:
 
-- serialized config length: **282 bytes**;
-- signature: `0x191a6c1b`;
-- default image: generated from the pinned settings XML;
+- serialized config length: **201 bytes**;
+- signature: `0x3d45f17b`;
+- default image: generated from `conf/settings.xml`;
 - access: typed field views and `FloatOutBoyConfigEditor`, not open-coded
   offsets in control code.
 
 [`config_storage.rs`](../examples/float-out-boy/src/package/state/config_storage.rs)
 wraps that config in a deterministic **320-byte EEPROM image**. The first word
-is the signature; the 282-byte config follows and the tail is zero-filled.
+is the signature; the 201-byte config follows, with `FOB1` at `[316..320]` and zero padding between.
 Writes invalidate the signature first, write the payload, then write the valid
 signature last, so an interrupted write cannot look valid.
 
@@ -190,13 +190,11 @@ Load behavior is explicit:
 - startup and restore refresh every derived runtime slice after installing the
   chosen image.
 
-There are three mutation boundaries:
+There are two mutation boundaries:
 
-- **Runtime tune commands** change the active image and reconfigure runtime
-  state but never write EEPROM.
 - **Command 4** persists the current active image; **command 5** discards
   unsaved changes and reloads EEPROM.
-- **The firmware custom-config callback** validates an exact 282-byte image,
+- **The firmware custom-config callback** validates an exact 201-byte image,
   rejects special-mode writes, preserves the enabled state while running,
   persists the image, and then reconfigures.
 
@@ -225,8 +223,8 @@ Float Out Boy owns:
 
 - command IDs and wire layouts;
 - ride states, fault policy, setpoint modifiers, and transition timing;
-- PID, booster, torque normalization, saturation, and motor-command policy;
-- its 282-byte config schema and 320-byte persistence policy;
+- PID, torque normalization, saturation, and motor-command policy;
+- its 201-byte config schema and 320-byte persistence policy;
 - recorder field selection and pagination; and
 - board/package-specific footpad, LED, LCM, remote, and safety behavior.
 

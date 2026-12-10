@@ -94,7 +94,7 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
     );
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.request_internal_led_refresh();
@@ -141,7 +141,7 @@ fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.request_internal_led_refresh();
@@ -168,7 +168,7 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
@@ -360,8 +360,8 @@ fn refresh_leds_with_unchanged_hardware_updates_config_in_place_without_teardown
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = *FloatOutBoyConfigImage::defaults().as_bytes();
-    bytes[232] = FloatOutBoyLedMode::Internal.id();
-    bytes[180] = 1;
+    bytes[151] = FloatOutBoyLedMode::Internal.id();
+    bytes[99] = 1;
     assert!(state.store_serialized_config(&bytes));
     state.apply_pending_internal_led_refresh();
     assert!(state.internal_leds_operational());
@@ -370,7 +370,7 @@ fn refresh_leds_with_unchanged_hardware_updates_config_in_place_without_teardown
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
     assert!(state.internal_leds_ref().is_some_and(|leds| leds.config.on));
 
-    bytes[180] = 0;
+    bytes[99] = 0;
     assert!(state.store_serialized_config(&bytes));
 
     assert!(state.internal_leds_operational());

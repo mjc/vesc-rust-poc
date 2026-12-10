@@ -4,17 +4,8 @@ use super::{
 };
 use vescpkg_rs::CustomConfigRawField;
 
-const HANDTEST_RAW_OVERRIDES: [(CustomConfigRawField<2>, i16); 14] = [
+const HANDTEST_RAW_OVERRIDES: [(CustomConfigRawField<2>, i16); 5] = [
     (B::KI_FIELD.raw_field(), 0),
-    (B::KP_BRAKE_FIELD.raw_field(), 100),
-    (B::KP2_BRAKE_FIELD.raw_field(), 100),
-    (B::BOOSTER_ANGLE_FIELD.raw_field(), 10_000),
-    (B::BRAKE_BOOSTER_ANGLE_FIELD.raw_field(), 10_000),
-    (B::TORQUE_TILT_STRENGTH_FIELD.raw_field(), 0),
-    (B::TORQUE_TILT_REGEN_STRENGTH_FIELD.raw_field(), 0),
-    (B::ATR_STRENGTH_UP_FIELD.raw_field(), 0),
-    (B::ATR_STRENGTH_DOWN_FIELD.raw_field(), 0),
-    (B::TURN_TILT_STRENGTH_FIELD.raw_field(), 0),
     (C::TILTBACK_CONSTANT_ANGLE_FIELD.raw_field(), 0),
     (C::TILTBACK_VARIABLE_RATE_FIELD.raw_field(), 0),
     (F::DELAY_PITCH_FIELD.raw_field(), 50),

@@ -27,18 +27,10 @@ vesc_protocol::wire_enum! {
     Info = 0,
     /// Legacy realtime data request retained for existing clients.
     GetRealtimeData = 1,
-    /// Runtime tune without EEPROM write.
-    RuntimeTune = 2,
-    /// Reset tune defaults without EEPROM write.
-    TuneDefaults = 3,
     /// Save config to EEPROM.
     ConfigSave = 4,
     /// Restore config from EEPROM.
     ConfigRestore = 5,
-    /// Runtime startup/config change.
-    TuneOther = 6,
-    /// Booster settings.
-    Booster = 8,
     /// Print verbose info.
     PrintInfo = 9,
     /// Legacy compact all-data request retained for existing clients.
@@ -49,8 +41,6 @@ vesc_protocol::wire_enum! {
     Lock = 12,
     /// Hand-test mode command.
     HandTest = 13,
-    /// Tilt tuning command.
-    TuneTilt = 14,
     /// Unified remote input and idle movement command.
     Remote = 15,
     /// Lights-control command.

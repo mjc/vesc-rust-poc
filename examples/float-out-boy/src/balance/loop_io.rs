@@ -3,22 +3,15 @@ use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::prelude::{Angle, AngularVelocity};
 use vescpkg_rs::{
     AngleCurrentGain, DirectionalCurrentLimits, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
-    MotorCurrentLimit, PidScale, RateCurrentGain,
+    MotorCurrentLimit, RateCurrentGain,
 };
 
 /// Config inputs consumed by one Float Out Boy RUNNING balance-current step.
-///
-/// Source map: upstream reads these values from `FloatOutBoyConfig` in
-/// `third_party/float-out-boy/src/pid.c:37-73`,
-/// `third_party/float-out-boy/src/booster.c:32-75`, and
-/// `third_party/float-out-boy/src/main.c:924-942`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopConfig {
     pub(crate) kp: AngleCurrentGain,
     pub(crate) kp2: RateCurrentGain,
     pub(crate) ki: IntegralCurrentGain,
-    pub(crate) kp_brake: PidScale,
-    pub(crate) kp2_brake: PidScale,
     pub(crate) ki_limit: MotorCurrentLimit,
 }
 
@@ -36,28 +29,9 @@ pub(crate) struct LoopInput {
 }
 
 /// Mutable PID state for one Float Out Boy balance-current step.
-///
-/// Source map: upstream stores these fields together in `Data.pid` and updates
-/// them at `third_party/float-out-boy/src/pid.c:31-73`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct PidState {
     pub(crate) integral_torque: MotorTorque,
-    pub(crate) kp_brake_scale: PidScale,
-    pub(crate) kp2_brake_scale: PidScale,
-    pub(crate) kp_accel_scale: PidScale,
-    pub(crate) kp2_accel_scale: PidScale,
-}
-
-impl Default for PidState {
-    fn default() -> Self {
-        Self {
-            integral_torque: MotorTorque::ZERO,
-            kp_brake_scale: PidScale::new(1.0),
-            kp2_brake_scale: PidScale::new(1.0),
-            kp_accel_scale: PidScale::new(1.0),
-            kp2_accel_scale: PidScale::new(1.0),
-        }
-    }
 }
 
 /// Mutable control-loop state surrounding Float Out Boy's PID state.

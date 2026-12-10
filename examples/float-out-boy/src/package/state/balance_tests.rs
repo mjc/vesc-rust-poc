@@ -64,18 +64,6 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             vescpkg_rs::IntegralCurrentGain::new(0.0)
         ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::KP_BRAKE_FIELD,
-            vescpkg_rs::PidScale::new(1.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
-            Angle::from_degrees(100.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
-            MotorCurrent::new(Current::ZERO)
-        ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
 
@@ -588,10 +576,6 @@ fn darkride_balance_fixture(
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             IntegralCurrentGain::new(0.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
-            MotorCurrent::new(Current::ZERO)
         ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
