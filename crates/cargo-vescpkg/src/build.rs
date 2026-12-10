@@ -2512,15 +2512,19 @@ mod tests {
             assert!(FLOAT_OUT_BOY_QML.contains(declaration));
         }
 
-        for name in [
-            "\"adc_left\"",
-            "\"adc_right\"",
-            "\"balance_current\"",
-            "\"filt_current\"",
-            "\"remote.input\"",
-            "\"remote.setpoint\"",
-        ] {
+        for name in ["\"adc_left\"", "\"adc_right\"", "\"remote.setpoint\""] {
             assert!(FLOAT_OUT_BOY_QML.contains(name));
+        }
+        for removed in [
+            "Requested current",
+            "Filtered current",
+            "Remote input",
+            "Remote Tilt setpoint",
+        ] {
+            assert!(
+                !FLOAT_OUT_BOY_QML.contains(removed),
+                "legacy debug tab field {removed} still present"
+            );
         }
 
         assert!(!FLOAT_OUT_BOY_QML.contains("c_RC_MOVE"));
@@ -2554,6 +2558,10 @@ mod tests {
 
         for kept in [
             "Column{id:debugColumn",
+            "text:\"Trail Feel Debug\"",
+            "DebugField{label:\"Trail load\"",
+            "DebugField{label:\"Aided pitch\"",
+            "DebugField{label:\"RLS k_a\"",
             "CloseToolButton",
             "trailUploadUrl",
             "trailCsvRecording",
@@ -2858,7 +2866,7 @@ mod tests {
             )
         );
         assert!(FLOAT_OUT_BOY_QML.contains("Math.round(mainItem.state.trailLearnedMassKg*2)/2"));
-        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording"));
+        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===2||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording"));
         assert!(
             FLOAT_OUT_BOY_QML.contains("state.resetTrailConfigState();state.trailConfigCrc32=0")
         );
