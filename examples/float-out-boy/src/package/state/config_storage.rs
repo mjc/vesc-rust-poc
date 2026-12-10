@@ -7,6 +7,15 @@ use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 const PARKED_MAX_SPEED: vescpkg_rs::Speed = vescpkg_rs::Speed::from_meters_per_second(0.25);
+const PARKED_OCV_REST_SAVE_DELAY_SECONDS: u32 = 35;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OcvParkedSaveState {
+    #[default]
+    Idle,
+    PendingInitialSave,
+    PendingRestSave,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConfigEepromReadState {
@@ -254,6 +263,43 @@ impl FloatOutBoyPackageState {
         if stored {
             self.acknowledge_command_config_write(now);
         }
+    }
+
+    pub(in crate::package) fn mark_ocv_parked_save_needed(&mut self) {
+        self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave;
+    }
+
+    pub(in crate::package) fn parked_ocv_save_ready(&self, now: TimestampTicks) -> bool {
+        if self.config_eeprom_operation_in_progress() || !self.can_persist_config_immediately(now) {
+            return false;
+        }
+        match self.ocv_parked_save {
+            OcvParkedSaveState::Idle => false,
+            OcvParkedSaveState::PendingInitialSave => true,
+            OcvParkedSaveState::PendingRestSave => self
+                .disengage_ticks
+                .older_than_secs(now, PARKED_OCV_REST_SAVE_DELAY_SECONDS),
+        }
+    }
+
+    pub(in crate::package) fn complete_parked_ocv_save(
+        &mut self,
+        dispatched: bool,
+        retry_later: bool,
+    ) {
+        if retry_later {
+            return;
+        }
+        self.ocv_parked_save = if dispatched {
+            match self.ocv_parked_save {
+                OcvParkedSaveState::Idle | OcvParkedSaveState::PendingRestSave => {
+                    OcvParkedSaveState::Idle
+                }
+                OcvParkedSaveState::PendingInitialSave => OcvParkedSaveState::PendingRestSave,
+            }
+        } else {
+            OcvParkedSaveState::Idle
+        };
     }
 
     pub(super) const fn config_persistence_blocks_engagement(&self) -> bool {

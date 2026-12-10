@@ -99,7 +99,7 @@ fn raw_vesc_if_table_covers_the_current_vesc_firmware_header() {
     );
     assert_eq!(
         table_size,
-        core::mem::offset_of!(crate::raw::VescIf, foc_set_fw_override) + pointer_size
+        core::mem::offset_of!(crate::raw::VescIf, store_eeprom_vars) + pointer_size
     );
 }
 
@@ -245,8 +245,8 @@ fn transparent_wrappers_expose_raw_tuple_fields() {
 #[test]
 fn vesc_if_manifest_matches_generated_header_descriptors() {
     assert_eq!(crate::c_vesc_if::FIELD_COUNT, VescIfAbi::FIELD_COUNT);
-    assert_eq!(VescIfAbi::FIELD_COUNT, 254);
-    assert_eq!(VescIfAbi::CALLABLE_SLOT_COUNT, 249);
+    assert_eq!(VescIfAbi::FIELD_COUNT, 255);
+    assert_eq!(VescIfAbi::CALLABLE_SLOT_COUNT, 250);
     assert_eq!(VescIfAbi::ALL_SLOTS.len(), VescIfAbi::FIELD_COUNT);
     assert_eq!(VescIfAbi::ALL_ENTRIES.len(), VescIfAbi::FIELD_COUNT);
     assert_eq!(
@@ -260,6 +260,7 @@ fn vesc_if_manifest_matches_generated_header_descriptors() {
     assert_eq!(VescIfAbi::SOURCE_HEADER, "lispBM/c_libs/vesc_c_if.h");
     assert_eq!(VescIfAbi::ALL_SLOTS[0].name(), "lbm_add_extension");
     assert_eq!(VescIfAbi::ALL_SLOTS[253].name(), "foc_set_fw_override");
+    assert_eq!(VescIfAbi::ALL_SLOTS[254].name(), "store_eeprom_vars");
     assert_eq!(
         VescIfAbi::ALL_SLOTS[0].minimum_revision(),
         Stm32AbiRevision::Base
@@ -438,6 +439,13 @@ fn vesc_if_presence_tracks_holes_and_profiles_from_observed_words() {
             slot: VescIfAbi::THREAD_SET_PRIORITY,
         })
     );
+
+    let mut stock_700_words = [1_u32; VescIfAbi::FIELD_COUNT];
+    stock_700_words[VescIfAbi::STORE_EEPROM_VARS.slot_index()] = 0;
+    let stock_700 = crate::VescIfPresence::from_words(&stock_700_words);
+    assert!(stock_700.supports_revision(Stm32AbiRevision::Firmware700));
+    assert_eq!(stock_700.revision(), Stm32AbiRevision::Firmware700);
+    assert!(!stock_700.contains(VescIfAbi::STORE_EEPROM_VARS));
 }
 
 #[test]

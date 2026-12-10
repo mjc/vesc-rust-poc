@@ -443,6 +443,7 @@ pub struct FloatOutBoyPackageState {
     trail_main_seq: u32,
     trail_motor_sample_ticks: Option<TimestampTicks>,
     config_eeprom_read_state: ConfigEepromReadState,
+    ocv_parked_save: config_storage::OcvParkedSaveState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
     trail_contact_recorder: FloatOutBoyContactDataRecorder,
@@ -575,6 +576,7 @@ impl FloatOutBoyPackageState {
             trail_main_seq: 0,
             trail_motor_sample_ticks: Option::default(),
             config_eeprom_read_state: ConfigEepromReadState::default(),
+            ocv_parked_save: config_storage::OcvParkedSaveState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
             trail_contact_recorder: data_recorder::default_trail_contact_recorder(),
@@ -1390,6 +1392,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
         self.deferred_config_persistence.retry_failed();
         self.retry_failed_trail_config_persistence();
+        self.mark_ocv_parked_save_needed();
         self.disengage_ticks.restart(now);
         self.refresh_idle_epoch(now);
     }
@@ -1407,6 +1410,7 @@ impl FloatOutBoyPackageState {
         self.play_motor_click();
         self.engage_ticks.restart(now);
         self.faults.reset_on_engage(now);
+        self.mark_ocv_parked_save_needed();
         self.trigger_data_recorder(true);
     }
 

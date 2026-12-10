@@ -25,8 +25,11 @@
 })
 
 (if (or (>= (first fw-ver) 7) (and (= (first fw-ver) 6) (>= (second fw-ver) 5)))
-    (if (sync-regen-cut)
-        (spawn "FOB regen cut" 50 regen-cut-loop)
+    (progn
+        (trap (set-batt-soc-mode 2))
+        (if (sync-regen-cut)
+            (spawn "FOB regen cut" 50 regen-cut-loop)
+        )
     )
 )
 

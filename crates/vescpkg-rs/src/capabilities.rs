@@ -144,6 +144,15 @@ impl FirmwareCapabilities {
             .require_settings()
             .map(|_| FirmwareSettings::new())
     }
+
+    /// Return whether firmware exposes the provisional bulk custom-EEPROM write slot.
+    ///
+    /// Tracks unmerged upstream `mjc/bldc#31`; slot availability may change until finalized.
+    #[must_use]
+    pub fn has_bulk_custom_eeprom(self) -> bool {
+        self.presence()
+            .contains(vescpkg_rs_sys::VescIfAbi::STORE_EEPROM_VARS)
+    }
 }
 
 #[cfg(test)]

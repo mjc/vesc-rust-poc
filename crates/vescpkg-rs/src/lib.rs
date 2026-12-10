@@ -232,7 +232,7 @@ pub(crate) mod ffi {
         read_eeprom_var, read_nvm, request_terminate, sem_create, sem_reset, sem_signal, sem_wait,
         sem_wait_to, send_app_data, set_app_data_handler, set_cfg_float, set_cfg_int,
         should_terminate, shutdown_disable, sleep_us, spawn, store_cfg, store_eeprom_var,
-        system_time, system_time_ticks, terminal_register_command_callback,
+        store_eeprom_vars, system_time, system_time_ticks, terminal_register_command_callback,
         terminal_unregister_callback, thread_set_priority, timer_seconds_elapsed_since,
         timer_time_now, ts_to_age_s, uart_read, uart_read_available, uart_start, uart_write,
         uart_write_available, wipe_nvm, write_nvm,

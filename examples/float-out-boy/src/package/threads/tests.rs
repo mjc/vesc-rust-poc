@@ -758,3 +758,74 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     assert_eq!(state.aux_backup_failures(), 1);
     assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
 }
+
+#[test]
+fn terminal_command_helper_formats_batt_soc_ocv_and_handles_unavailable_slot() {
+    let firmware = FirmwareTest::new();
+    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv enable").is_ok());
+    assert_eq!(firmware.command_packet_count(), 1);
+    let mut packet = [0_u8; 32];
+    let len = firmware
+        .copy_command_packet(0, &mut packet)
+        .expect("recorded command");
+    assert_eq!(packet[0], super::COMM_TERMINAL_CMD_PACKET_ID);
+    assert_eq!(&packet[1..len], b"batt_soc ocv enable");
+
+    firmware.set_commands_available(false);
+    assert_eq!(
+        super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save"),
+        Err(CommandError::Unavailable)
+    );
+}
+
+#[test]
+fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles_busy() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    ));
+    let t0 = TimestampTicks::from_ticks(10_000);
+    assert!(!state.parked_ocv_save_ready(t0));
+
+    state.refresh_running_epochs(t0);
+    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_000)));
+
+    let t_park_1s = TimestampTicks::from_ticks(20_001);
+    assert!(state.parked_ocv_save_ready(t_park_1s));
+    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save").is_ok());
+    state.complete_parked_ocv_save(true, false);
+
+    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(360_000)));
+    let t_park_35s = TimestampTicks::from_ticks(360_001);
+    assert!(state.parked_ocv_save_ready(t_park_35s));
+
+    // Busy keeps the save pending; subsequent dispatch moves cleanly to Idle.
+    state.complete_parked_ocv_save(false, true);
+    assert!(state.parked_ocv_save_ready(t_park_35s));
+    assert!(super::dispatch_terminal_command(firmware.commands(), b"batt_soc ocv save").is_ok());
+    state.complete_parked_ocv_save(true, false);
+    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(500_000)));
+    assert_eq!(firmware.command_packet_count(), 2);
+}
+
+#[test]
+fn store_persisted_config_uses_bulk_eeprom_and_falls_back_cleanly() {
+    let firmware = FirmwareTest::new();
+    let config = default_float_out_boy_config_bytes();
+    let image = crate::config::FloatOutBoyConfigImage::from_serialized(&config).expect("valid cfg");
+
+    assert!(
+        firmware
+            .with_effects(|effects| crate::package::state::store_persisted_config(effects, &image))
+    );
+    assert_eq!(firmware.eeprom_bulk_call_count(), 3);
+
+    firmware.set_bulk_eeprom_available(false);
+    let bulk_before = firmware.eeprom_bulk_call_count();
+    assert!(
+        firmware
+            .with_effects(|effects| crate::package::state::store_persisted_config(effects, &image))
+    );
+    assert_eq!(firmware.eeprom_bulk_call_count(), bulk_before);
+}

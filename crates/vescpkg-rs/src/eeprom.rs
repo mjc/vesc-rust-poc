@@ -283,9 +283,41 @@ pub struct Eeprom<'effects> {
     effects: &'effects crate::FirmwareEffects,
 }
 
+const BULK_WRITE_CHUNK_WORDS: usize = 32;
+
 impl<'effects> Eeprom<'effects> {
     pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
         Self { effects }
+    }
+
+    fn write_chunk(
+        self,
+        start: EepromWordOffset,
+        words: &[crate::ffi::EepromVar],
+    ) -> Result<(), EepromError> {
+        let _ = self.effects;
+        if words.is_empty() {
+            return Ok(());
+        }
+        let start_address = start.checked_address()?;
+        let _end_address = start.checked_add(words.len() - 1)?.checked_address()?;
+        // Provisional `mjc/bldc#31` slot: use bulk writes when present, else fall back per-word.
+        // SAFETY: `words.as_ptr()` points to `words.len()` initialized `EepromVar` elements.
+        match unsafe { crate::ffi::store_eeprom_vars(words.as_ptr(), start_address, words.len()) } {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(EepromError::FirmwareRejected),
+            None => {}
+        }
+        for (index, &word) in words.iter().enumerate() {
+            let mut raw = word;
+            let offset = start.checked_add(index)?;
+            let address = offset.checked_address()?;
+            // SAFETY: `&raw mut raw` points to a valid `EepromVar` for the duration of the call.
+            if !unsafe { crate::ffi::store_eeprom_var(&raw mut raw, address) } {
+                return Err(EepromError::FirmwareRejected);
+            }
+        }
+        Ok(())
     }
 
     /// Read one word at a typed word offset, returning `None` when absent or out of range.
@@ -410,6 +442,36 @@ impl<'effects> Eeprom<'effects> {
         }
     }
 
+    /// Store contiguous custom-EEPROM words at offset zero.
+    ///
+    /// Uses the provisional firmware bulk custom-EEPROM slot (`mjc/bldc#31`) when
+    /// available and falls back word-by-word on older firmware.
+    pub fn write_words(self, words: &[EepromWord]) -> Result<(), EepromError> {
+        self.write_words_at(EepromWordOffset::from_index(0), words)
+    }
+
+    /// Store contiguous custom-EEPROM words starting at a typed word offset.
+    ///
+    /// Uses the provisional firmware bulk custom-EEPROM slot (`mjc/bldc#31`) when
+    /// available and falls back word-by-word on older firmware.
+    pub fn write_words_at(
+        self,
+        start: EepromWordOffset,
+        words: &[EepromWord],
+    ) -> Result<(), EepromError> {
+        let mut offset = start;
+        for chunk in words.chunks(BULK_WRITE_CHUNK_WORDS) {
+            let mut raw = [crate::ffi::EepromVar { as_u32: 0 }; BULK_WRITE_CHUNK_WORDS];
+            for (dst, &word) in raw.iter_mut().zip(chunk) {
+                dst.as_u32 = word.to_u32();
+            }
+            let chunk_raw = raw.get(..chunk.len()).ok_or(EepromError::AddressOverflow)?;
+            self.write_chunk(offset, chunk_raw)?;
+            offset = offset.checked_add(chunk.len())?;
+        }
+        Ok(())
+    }
+
     /// Store a serialized byte image in consecutive custom-EEPROM words at offset zero.
     ///
     /// A final partial word is padded with zeroes. Returns a typed error after
@@ -420,21 +482,29 @@ impl<'effects> Eeprom<'effects> {
 
     /// Store a serialized byte image at a typed word offset.
     ///
-    /// A final partial word is padded with zeroes. Returns a typed error after
-    /// the first address or firmware write failure.
+    /// A final partial word is padded with zeroes. Uses the provisional firmware
+    /// bulk custom-EEPROM slot (`mjc/bldc#31`) when available and falls back
+    /// word-by-word on older firmware. Returns a typed error after an address or
+    /// firmware failure.
     pub fn write_bytes_at(self, start: EepromWordOffset, bytes: &[u8]) -> Result<(), EepromError> {
-        bytes
-            .chunks(EepromWord::BYTE_LEN)
-            .enumerate()
-            .try_for_each(|(index, bytes)| {
-                let offset = start.checked_add(index)?;
+        let mut offset = start;
+        for chunk_bytes in bytes.chunks(BULK_WRITE_CHUNK_WORDS * EepromWord::BYTE_LEN) {
+            let mut raw = [crate::ffi::EepromVar { as_u32: 0 }; BULK_WRITE_CHUNK_WORDS];
+            let mut chunk_words = 0;
+            for (dst, word_slice) in raw.iter_mut().zip(chunk_bytes.chunks(EepromWord::BYTE_LEN)) {
                 let mut word = [0; EepromWord::BYTE_LEN];
                 let word_bytes = word
-                    .get_mut(..bytes.len())
+                    .get_mut(..word_slice.len())
                     .ok_or(EepromError::AddressOverflow)?;
-                word_bytes.copy_from_slice(bytes);
-                self.write(offset, EepromWord::from_le_bytes(word))
-            })
+                word_bytes.copy_from_slice(word_slice);
+                dst.as_u32 = EepromWord::from_le_bytes(word).to_u32();
+                chunk_words += 1;
+            }
+            let chunk_raw = raw.get(..chunk_words).ok_or(EepromError::AddressOverflow)?;
+            self.write_chunk(offset, chunk_raw)?;
+            offset = offset.checked_add(chunk_words)?;
+        }
+        Ok(())
     }
 
     /// Store an owned fixed-size byte image at offset zero.

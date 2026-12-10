@@ -312,6 +312,7 @@ fn prepare_main_thread_state_tick(
     if !prepared.restore_flywheel_config
         && !state.deferred_config_persistence_ready(system_time_ticks)
         && !state.deferred_trail_config_persistence_ready(system_time_ticks)
+        && !state.parked_ocv_save_ready(system_time_ticks)
     {
         MainThreadTickOutcome::Finished(
             finish_float_out_boy_main_thread_tick(state, prepared),
@@ -323,6 +324,32 @@ fn prepare_main_thread_state_tick(
             prepared,
         }
     }
+}
+
+const COMM_TERMINAL_CMD_PACKET_ID: u8 = 20;
+
+struct NoOpCommandReply;
+
+impl vescpkg_rs::CommandReplyHandler for NoOpCommandReply {
+    fn reply(_data: &[u8]) {}
+}
+
+fn dispatch_terminal_command(
+    commands: vescpkg_rs::Commands,
+    command: &[u8],
+) -> Result<(), vescpkg_rs::CommandError> {
+    let mut packet = [0_u8; 32];
+    let Some(payload) = packet.get_mut(1..=command.len()) else {
+        return Err(vescpkg_rs::CommandError::PacketTooLong);
+    };
+    payload.copy_from_slice(command);
+    packet[0] = COMM_TERMINAL_CMD_PACKET_ID;
+    let packet_slice = packet
+        .get_mut(..=command.len())
+        .ok_or(vescpkg_rs::CommandError::PacketTooLong)?;
+    let lease = commands.process::<NoOpCommandReply>(packet_slice)?;
+    drop(lease);
+    Ok(())
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -368,6 +395,21 @@ fn finish_pending_main_thread_tick(
         let finished_at = ctx.firmware().clock().now();
         let _ = ctx.with_state_mut(|state| {
             state.finish_trail_config_persistence(&config, stored, finished_at);
+        });
+    }
+
+    if ctx
+        .with_state_mut(|state| state.parked_ocv_save_ready(system_time_ticks))
+        .unwrap_or(false)
+    {
+        let result = dispatch_terminal_command(ctx.firmware().commands(), b"batt_soc ocv save");
+        let (dispatched, retry_later) = match result {
+            Ok(()) => (true, false),
+            Err(vescpkg_rs::CommandError::Busy) => (false, true),
+            Err(_) => (false, false),
+        };
+        let _ = ctx.with_state_mut(|state| {
+            state.complete_parked_ocv_save(dispatched, retry_later);
         });
     }
 
@@ -418,6 +460,7 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
     let _ = ctx.with_state_mut(|state| {
         state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
     });
+    let _ = dispatch_terminal_command(ctx.firmware().commands(), b"batt_soc ocv enable");
 }
 
 #[derive(Default)]
