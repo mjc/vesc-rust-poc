@@ -479,7 +479,7 @@ property real trailFocDutyPred:0
 property real trailLearnedMassKg:0
 function formatTrailNum(val,dec){return trailTelemetryValid&&Number.isFinite(val)?val.toFixed(dec):"--";}
 function formatTrailUnit(cond,val,dec,suffix){return cond&&trailTelemetryValid&&Number.isFinite(val)?val.toFixed(dec)+suffix:"--";}
-function trailObserverStatusText(){if(!trailTelemetryValid){return"Waiting telemetry";}var label=trailObserverStatusLabels[trailObserverStatus]??("Status %1".arg(trailObserverStatus));return"%1 (%2 ms)".arg(label).arg(trailTelemetryAgeMs);}
+function trailObserverStatusText(){if(!trailTelemetryValid){return"Waiting telemetry";}var label=trailObserverStatusLabels[trailObserverStatus]??("Status %1".arg(trailObserverStatus));return trailTelemetryAgeMs>500?"%1 (stale)".arg(label):label;}
 function formatTrailFlags(mask,table,emptyText){var u=mask>>>0;var out=[];for(var i=0;i<table.length;i++){if((u&(table[i][0]>>>0))!==0){out.push(table[i][1]);}}return out.length>0?"%1 (0x%2)".arg(out.join(", ")).arg(u.toString(16)):emptyText;}
 property var trailSessionInfo:null
 property real trailSessionReqMs:0
@@ -2262,6 +2262,7 @@ width:parent.width
 padding:0.15*unit
 spacing:0.10*unit
 component DebugField:RowLayout{Layout.fillWidth:true
+Layout.preferredWidth:1
 spacing:0.06*unit
 property string label
 property string value
@@ -2271,13 +2272,16 @@ text:parent.label}
 LText{Layout.fillWidth:true
 horizontalAlignment:Text.AlignRight
 wrapMode:Text.WordWrap
+font.family:"Mono"
 font.pixelSize:fontSizeSmall
 text:parent.value}}
 RowLayout{width:parent.width-0.30*unit
 LText{font.pixelSize:fontSizeBig
 text:"Trail Feel Debug"}
-Item{Layout.fillWidth:true}
-DText{font.pixelSize:fontSizeSmall
+DText{Layout.fillWidth:true
+horizontalAlignment:Text.AlignRight
+elide:Text.ElideRight
+font.pixelSize:fontSizeSmall
 text:state.trailObserverStatusText()}}
 LText{font.pixelSize:fontSizeSmall
 text:"Control & Load"}
@@ -2292,7 +2296,9 @@ DebugField{label:"Load conf (s_v)";value:state.formatTrailNum(state.trailSv,2)}
 DebugField{label:"PID cmd i_q";value:state.formatTrailNum(state.trailICmdActive,1)+" A"}
 DebugField{label:"Meas i_q";value:state.formatTrailNum(state.trailIqMeas,1)+" A"}
 DebugField{label:"Pred FOC duty";value:state.trailTelemetryValid&&Number.isFinite(state.trailFocDutyPred)?(state.trailFocDutyPred*100).toFixed(1)+"%":"--"}
-DebugField{label:"Motor age";value:state.trailTelemetryValid?"%1 ms".arg(state.trailMotorSampleAgeMs):"--"}}
+DebugField{label:"Motor age";value:state.trailTelemetryValid?"%1 ms".arg(state.trailMotorSampleAgeMs):"--"}
+DebugField{label:"Telemetry age";value:state.trailTelemetryValid?"%1 ms".arg(state.trailTelemetryAgeMs):"--"}
+DebugField{label:"Interval";value:state.trailTelemetryValid?"%1 ticks".arg(state.trailIntervalSamples):"--"}}
 LText{font.pixelSize:fontSizeSmall
 text:"Kinematics & Gates"}
 GridLayout{width:parent.width-0.30*unit
