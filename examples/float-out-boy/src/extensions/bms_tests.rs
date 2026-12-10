@@ -2,7 +2,7 @@ use super::ext_bms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 use crate::package::test_support::sample_all_data_payloads;
 use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
-use vescpkg_rs::{BmsFaults, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
+use vescpkg_rs::{BmsFaults, BmsSample, BmsTemperature, BmsThresholds};
 use vescpkg_rs::{LispArgs, LispValue, TimestampTicks, VescSeconds, Voltage};
 
 fn sample() -> BmsSample {
@@ -95,14 +95,16 @@ fn bms_thresholds_decode_exact_generated_offsets_and_signed_temperatures() {
 
 #[test]
 fn disabled_bms_clears_every_fault_like_float_out_boy_bms_update() {
-    let faults = BmsFaults::evaluate(false, sample(), thresholds(), BmsStartupGrace::Elapsed);
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.record_bms_sample(sample());
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
-    assert_eq!(faults, BmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }
 
 #[test]
 fn stale_bms_after_startup_timeout_reports_connection_only() {
-    let stale = BmsSample::new(
+    let stale_sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
         BmsTemperature::from_degrees_celsius(-1),
@@ -111,14 +113,17 @@ fn stale_bms_after_startup_timeout_reports_connection_only() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Elapsed);
+    let mut state = enabled_state();
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    state.record_bms_sample(stale_sample);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
 
-    assert_eq!(faults, BmsFaults::CONNECTION);
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::CONNECTION);
 }
 
 #[test]
 fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
-    let stale = BmsSample::new(
+    let stale_sample = BmsSample::new(
         Voltage::ZERO,
         Voltage::ZERO,
         BmsTemperature::from_degrees_celsius(-100),
@@ -127,14 +132,16 @@ fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
+    let mut state = enabled_state();
+    state.record_bms_sample(stale_sample);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
-    assert_eq!(faults, BmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }
 
 #[test]
 fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
-    let stale = BmsSample::new(
+    let stale_sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
         BmsTemperature::from_degrees_celsius(-1),
@@ -143,9 +150,11 @@ fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
+    let mut state = enabled_state();
+    state.record_bms_sample(stale_sample);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
-    assert_eq!(faults, BmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }
 
 #[test]
@@ -159,9 +168,12 @@ fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
         VescSeconds::from_seconds(5.0),
     );
 
-    let faults = BmsFaults::evaluate(true, at_timeout, thresholds(), BmsStartupGrace::Elapsed);
+    let mut state = enabled_state();
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    state.record_bms_sample(at_timeout);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
 
-    assert_eq!(faults, BmsFaults::CELL_UNDER_VOLTAGE);
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::CELL_UNDER_VOLTAGE);
 }
 
 #[test]
@@ -175,7 +187,10 @@ fn bms_threshold_crossings_set_every_float_out_boy_fault() {
         VescSeconds::ZERO,
     );
 
-    let faults = BmsFaults::evaluate(true, sample, thresholds(), BmsStartupGrace::Active);
+    let mut state = enabled_state();
+    state.record_bms_sample(sample);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    let faults = state.bms_faults_for_test();
 
     for fault in [
         BmsFaults::BMS_OVER_TEMPERATURE,
@@ -201,25 +216,30 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
         BmsTemperature::from_degrees_celsius(80),
         VescSeconds::ZERO,
     );
-    let thresholds = BmsThresholds::new(
-        Voltage::from_volts(3.0),
-        Voltage::from_volts(4.0),
-        Voltage::from_volts(1.0),
-        BmsTemperature::from_degrees_celsius(0),
-        BmsTemperature::from_degrees_celsius(0),
-        BmsTemperature::from_degrees_celsius(0),
-    );
+    let mut state = enabled_state();
+    let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    config[271] = 1;
+    config[272..274].copy_from_slice(&3_000_u16.to_be_bytes());
+    config[274..276].copy_from_slice(&4_000_u16.to_be_bytes());
+    config[276..278].copy_from_slice(&1_000_u16.to_be_bytes());
+    config[278] = 0;
+    config[279] = 0;
+    config[280] = 0;
+    assert!(set_float_out_boy_custom_config_for_test(
+        &mut state, &config
+    ));
+    state.record_bms_sample(sample);
+    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
-    let faults = BmsFaults::evaluate(true, sample, thresholds, BmsStartupGrace::Active);
-
-    assert_eq!(faults, BmsFaults::empty());
+    assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }
 
 #[test]
 fn bms_state_starts_like_float_out_boy_bms_init() {
     let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    assert_eq!(state.bms_sample_for_test(), BmsSample::source_startup());
+    let startup = BmsSample::with_startup_age(VescSeconds::from_seconds(42.0));
+    assert_eq!(state.bms_sample_for_test(), startup);
 }
 
 #[test]

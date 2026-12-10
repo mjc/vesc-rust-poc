@@ -1,14 +1,33 @@
 use core::ops::{Deref, DerefMut};
 
 use crate::protocol::FloatOutBoyBeepReason;
-use vescpkg_rs::BmsFaults;
-use vescpkg_rs::{BmsMonitor, TimestampTicks, WrappingTimer};
+use vescpkg_rs::{
+    BmsFaults, BmsMonitor, BmsPolicy, BmsTemperaturePolicy, TimestampTicks, VescSeconds,
+    WrappingTimer,
+};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) const REFLOAT_BMS_POLICY: BmsPolicy = BmsPolicy::new(
+    VescSeconds::from_seconds(42.0),
+    VescSeconds::from_seconds(5.0),
+    VescSeconds::from_seconds(5.0),
+    BmsTemperaturePolicy::NonPositiveMaxDisables,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct BmsRuntimeState {
     monitor: BmsMonitor,
     alert_ticks: WrappingTimer,
     hv_alert_latched: bool,
+}
+
+impl Default for BmsRuntimeState {
+    fn default() -> Self {
+        Self {
+            monitor: BmsMonitor::new(REFLOAT_BMS_POLICY),
+            alert_ticks: WrappingTimer::default(),
+            hv_alert_latched: false,
+        }
+    }
 }
 
 impl Deref for BmsRuntimeState {

@@ -1,11 +1,11 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
+use crate::smooth_setpoint::{
+    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+};
 use vescpkg_rs::prelude::{
     Angle, AngularVelocity, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
-use vescpkg_rs::{
-    FirmwareInputs, MotorCurrent, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-    SmoothSetpointMultiplier, TimerInstant,
-};
+use vescpkg_rs::{FirmwareInputs, MotorCurrent, TimerInstant};
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
 const PPM_AGE_TRUNCATION: VescSeconds = VescSeconds::from_seconds(0.001);

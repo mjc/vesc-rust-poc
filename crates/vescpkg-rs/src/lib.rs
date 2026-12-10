@@ -303,9 +303,8 @@ pub use numeric::BiquadLowPass;
 #[cfg(feature = "math")]
 pub use numeric::MotorKinematicsConfig;
 pub use numeric::{
-    FixedRingIndex, MotorKinematics, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-    SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion, angle_step, ema_alpha,
-    ema_alpha_elapsed, slew_toward,
+    FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier, FixedRingIndex, MotorKinematics,
+    SmoothedAngleSlew, WrappedAngleMotion, angle_step, ema_alpha, ema_alpha_elapsed, slew_toward,
 };
 
 // Exported macros need public implementation hooks after downstream expansion.
@@ -318,7 +317,10 @@ pub mod __macro_support;
 #[cfg(feature = "math")]
 pub use ahrs::{Ahrs, AhrsParameterError, AxisMahony, Madgwick};
 pub use audio::{FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode};
-pub use bms::{BmsFaults, BmsMonitor, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
+pub use bms::{
+    BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsStartupGrace, BmsTemperature,
+    BmsTemperaturePolicy, BmsThresholds,
+};
 pub use firmware::{
     AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,
     ConfigBytes, ConfigXml, FirmwareEffects, MAX_APP_DATA_PAYLOAD_LEN, PacketWriter,

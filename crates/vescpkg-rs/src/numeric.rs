@@ -3,9 +3,7 @@ use core::ops::{Add, Sub};
 use crate::{Angle, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds};
 
 mod smooth_setpoint;
-pub use smooth_setpoint::{
-    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
-};
+pub use smooth_setpoint::{FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier};
 
 /// Cursor for replacing the oldest value in a small fixed-size ring.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -460,35 +458,30 @@ mod tests {
     #[cfg(feature = "math")]
     use super::MotorKinematicsConfig;
     use super::{
-        FixedRingIndex, MotorKinematics, SmoothSetpoint, SmoothSetpointConfig,
-        SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew, WrappedAngleMotion,
-        angle_step, slew_toward,
+        FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier, FixedRingIndex, MotorKinematics,
+        SmoothedAngleSlew, WrappedAngleMotion, angle_step, slew_toward,
     };
     use crate::{
         Angle, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleRate, VescSeconds,
     };
 
     #[test]
-    fn smooth_setpoint_preserves_the_refloat_second_order_step() {
-        let mut state = SmoothSetpoint::default();
+    fn filtered_slew_preserves_the_second_order_step() {
+        let mut state = FilteredSlew::default();
         state.configure(
-            SmoothSetpointConfig {
+            FilteredSlewConfig {
                 time_constant: VescSeconds::from_seconds(0.2),
-                on_speed_time_constant: VescSeconds::from_seconds(0.08),
-                off_speed_time_constant: VescSeconds::from_seconds(0.16),
+                engaging_time_constant: VescSeconds::from_seconds(0.08),
+                disengaging_time_constant: VescSeconds::from_seconds(0.16),
                 winddown_time_constant: VescSeconds::from_seconds(0.2),
-                on_speed_up: AngularVelocity::from_degrees_per_second(24.0),
-                off_speed_up: AngularVelocity::from_degrees_per_second(12.0),
-                on_speed_down: AngularVelocity::from_degrees_per_second(20.0),
-                off_speed_down: AngularVelocity::from_degrees_per_second(10.0),
             },
             SampleRate::from_hertz(500.0),
         );
 
         state.update(
             Angle::from_degrees(10.0),
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            AngularVelocity::from_degrees_per_second(24.0),
+            FilteredSlewMultiplier::ONE,
             VescSeconds::from_seconds(0.002),
         );
 

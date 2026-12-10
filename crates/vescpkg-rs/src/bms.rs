@@ -1,9 +1,5 @@
 //! Shared VESC package BMS monitoring state and threshold evaluation.
 
-// TODO(vescpkg-rs): Move the Refloat-derived 42-second startup sentinel,
-// five-second stale/grace window, and zero-temperature threshold disabling
-// rules into package-supplied policy.
-
 use crate::{TimestampTicks, VescSeconds, Voltage, timer_older};
 
 /// Integer BMS temperature used by VESC package configuration and telemetry.
@@ -22,6 +18,37 @@ impl BmsTemperature {
     #[must_use]
     pub fn from_config_byte(encoded: u8) -> Self {
         Self(i32::from(i8::from_be_bytes([encoded])))
+    }
+}
+
+/// Controls which configured temperature limits the BMS monitor checks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum BmsTemperaturePolicy {
+    /// Apply all configured cell and BMS temperature limits.
+    #[default]
+    AlwaysCheck,
+    /// A nonpositive cell maximum disables both cell temperature checks.
+    /// A nonpositive BMS maximum disables the BMS temperature check.
+    NonPositiveMaxDisables,
+}
+
+impl BmsTemperaturePolicy {
+    fn checks_maximum(self, maximum: BmsTemperature) -> bool {
+        match self {
+            Self::AlwaysCheck => true,
+            Self::NonPositiveMaxDisables => maximum > BmsTemperature::default(),
+        }
+    }
+}
+
+crate::typed_fields! {
+    /// Package-supplied startup, timeout, and temperature policy for BMS monitoring.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct BmsPolicy {
+        startup_sample_age: VescSeconds => startup_sample_age,
+        stale_timeout: VescSeconds => stale_timeout,
+        startup_grace_window: VescSeconds => startup_grace_window,
+        temperature_policy: BmsTemperaturePolicy => temperature_policy,
     }
 }
 
@@ -53,21 +80,21 @@ crate::typed_fields! {
 
 impl Default for BmsSample {
     fn default() -> Self {
-        Self::source_startup()
+        Self::with_startup_age(VescSeconds::ZERO)
     }
 }
 
 impl BmsSample {
-    /// Build the placeholder used by VESC's shared package BMS monitor.
+    /// Build a startup placeholder with zero readings and the supplied message age.
     #[must_use]
-    pub const fn source_startup() -> Self {
+    pub const fn with_startup_age(message_age: VescSeconds) -> Self {
         Self::new(
             Voltage::ZERO,
             Voltage::ZERO,
             BmsTemperature::from_degrees_celsius(0),
             BmsTemperature::from_degrees_celsius(0),
             BmsTemperature::from_degrees_celsius(0),
-            VescSeconds::from_seconds(42.0),
+            message_age,
         )
     }
 
@@ -136,18 +163,19 @@ impl BmsStartupGrace {
 }
 
 impl BmsFaults {
-    /// Evaluate the shared VESC package BMS threshold and timeout policy.
+    /// Evaluate BMS faults using the supplied thresholds, startup grace, and policy.
     #[must_use]
     pub fn evaluate(
         enabled: bool,
         sample: BmsSample,
         thresholds: BmsThresholds,
         startup_grace: BmsStartupGrace,
+        policy: BmsPolicy,
     ) -> Self {
         if !enabled {
             return Self::empty();
         }
-        if sample.message_age() > VescSeconds::from_seconds(5.0) {
+        if sample.message_age() > policy.stale_timeout() {
             return match startup_grace {
                 BmsStartupGrace::Active => Self::empty(),
                 BmsStartupGrace::Elapsed => Self::CONNECTION,
@@ -163,20 +191,22 @@ impl BmsFaults {
             Self::CELL_OVER_VOLTAGE,
             sample.cell_high_voltage() > thresholds.cell_high_voltage(),
         );
-        let temperatures_enabled = thresholds.cell_high_temperature() > BmsTemperature::default();
+        let temperature_policy = policy.temperature_policy();
+        let cell_temperatures_enabled =
+            temperature_policy.checks_maximum(thresholds.cell_high_temperature());
         faults.set(
             Self::CELL_OVER_TEMPERATURE,
-            temperatures_enabled
+            cell_temperatures_enabled
                 && sample.cell_high_temperature() > thresholds.cell_high_temperature(),
         );
         faults.set(
             Self::CELL_UNDER_TEMPERATURE,
-            temperatures_enabled
+            cell_temperatures_enabled
                 && sample.cell_low_temperature() < thresholds.cell_low_temperature(),
         );
         faults.set(
             Self::BMS_OVER_TEMPERATURE,
-            thresholds.bms_high_temperature() > BmsTemperature::default()
+            temperature_policy.checks_maximum(thresholds.bms_high_temperature())
                 && sample.bms_high_temperature() > thresholds.bms_high_temperature(),
         );
         faults.set(
@@ -191,6 +221,7 @@ impl BmsFaults {
 /// Shared latest-sample, fault-mask, and startup-grace BMS monitor state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BmsMonitor {
+    policy: BmsPolicy,
     sample: BmsSample,
     faults: BmsFaults,
     start_ticks: Option<TimestampTicks>,
@@ -198,19 +229,26 @@ pub struct BmsMonitor {
     sample_stale: bool,
 }
 
-impl Default for BmsMonitor {
-    fn default() -> Self {
+impl BmsMonitor {
+    /// Initialize a monitor with the supplied package policy and startup sample age.
+    #[must_use]
+    pub const fn new(policy: BmsPolicy) -> Self {
         Self {
-            sample: BmsSample::default(),
+            policy,
+            sample: BmsSample::with_startup_age(policy.startup_sample_age()),
             faults: BmsFaults::empty(),
             start_ticks: None,
             last_push_ticks: None,
             sample_stale: false,
         }
     }
-}
 
-impl BmsMonitor {
+    /// Return the policy used to initialize and refresh the monitor.
+    #[must_use]
+    pub const fn policy(self) -> BmsPolicy {
+        self.policy
+    }
+
     /// Atomically replace the latest BMS sample.
     pub fn record_sample(&mut self, sample: BmsSample) {
         self.sample = sample;
@@ -229,18 +267,20 @@ impl BmsMonitor {
             + TimestampTicks::from_ticks(now.wrapping_duration_since(last_push_ticks).as_ticks())
                 .as_vesc_seconds();
         let sample = self.sample.with_message_age(message_age);
-        self.sample_stale = enabled && sample.message_age() > VescSeconds::from_seconds(5.0);
+        self.sample_stale = enabled && sample.message_age() > self.policy.stale_timeout();
         let start_ticks = *self.start_ticks.get_or_insert(now);
-        let startup_timeout_elapsed = timer_older(now, start_ticks, VescSeconds::from_seconds(5.0));
+        let startup_timeout_elapsed =
+            timer_older(now, start_ticks, self.policy.startup_grace_window());
         self.faults = BmsFaults::evaluate(
             enabled,
             sample,
             thresholds,
             BmsStartupGrace::from_elapsed(startup_timeout_elapsed),
+            self.policy,
         );
     }
 
-    /// Return whether the latest evaluated sample exceeded the 5-second timeout window.
+    /// Return whether monitoring was enabled and the evaluated sample exceeded the stale timeout.
     #[must_use]
     pub const fn is_sample_stale(self) -> bool {
         self.sample_stale
@@ -261,11 +301,20 @@ impl BmsMonitor {
 
 #[cfg(test)]
 mod tests {
-    use super::{BmsFaults, BmsMonitor, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
-    use crate::{TimestampTicks, Voltage};
+    use super::{
+        BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsStartupGrace, BmsTemperature,
+        BmsTemperaturePolicy, BmsThresholds,
+    };
+    use crate::{TimestampTicks, VescSeconds, Voltage};
 
     #[test]
-    fn shared_bms_monitor_preserves_threshold_and_startup_grace_policy() {
+    fn evaluate_applies_thresholds_and_suppresses_faults_as_configured() {
+        let policy = BmsPolicy::new(
+            VescSeconds::ZERO,
+            VescSeconds::from_seconds(2.0),
+            VescSeconds::from_seconds(7.0),
+            BmsTemperaturePolicy::NonPositiveMaxDisables,
+        );
         let thresholds = BmsThresholds::new(
             Voltage::from_volts(3.0),
             Voltage::from_volts(4.2),
@@ -277,7 +326,7 @@ mod tests {
         let sample =
             BmsSample::try_from_telemetry(2.9, 4.3, 4, 51, 61, 0.0).expect("finite BMS sample");
         assert_eq!(
-            BmsFaults::evaluate(true, sample, thresholds, BmsStartupGrace::Elapsed),
+            BmsFaults::evaluate(true, sample, thresholds, BmsStartupGrace::Elapsed, policy),
             BmsFaults::CELL_UNDER_VOLTAGE
                 | BmsFaults::CELL_OVER_VOLTAGE
                 | BmsFaults::CELL_UNDER_TEMPERATURE
@@ -286,24 +335,64 @@ mod tests {
                 | BmsFaults::CELL_BALANCE
         );
 
-        let stale =
-            BmsSample::try_from_telemetry(2.9, 4.3, 4, 51, 61, 5.1).expect("finite BMS sample");
+        let stale = sample.with_message_age(VescSeconds::from_seconds(2.1));
         assert_eq!(
-            BmsFaults::evaluate(true, stale, thresholds, BmsStartupGrace::Active),
+            BmsFaults::evaluate(true, stale, thresholds, BmsStartupGrace::Active, policy),
             BmsFaults::empty()
         );
         assert_eq!(
-            BmsFaults::evaluate(true, stale, thresholds, BmsStartupGrace::Elapsed),
+            BmsFaults::evaluate(true, stale, thresholds, BmsStartupGrace::Elapsed, policy),
             BmsFaults::CONNECTION
         );
         assert_eq!(
-            BmsFaults::evaluate(false, sample, thresholds, BmsStartupGrace::Elapsed),
+            BmsFaults::evaluate(false, sample, thresholds, BmsStartupGrace::Elapsed, policy),
             BmsFaults::empty()
         );
     }
 
     #[test]
-    fn shared_bms_monitor_owns_sample_faults_and_strict_startup_timeout() {
+    fn monitor_applies_the_configured_temperature_policy() {
+        let thresholds = BmsThresholds::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(4.2),
+            Voltage::from_volts(0.2),
+            BmsTemperature::from_degrees_celsius(-10),
+            BmsTemperature::from_degrees_celsius(0),
+            BmsTemperature::from_degrees_celsius(-5),
+        );
+        let sample =
+            BmsSample::try_from_telemetry(3.9, 4.0, -11, 1, -4, 0.0).expect("finite BMS sample");
+        for (temperature_policy, expected) in [
+            (
+                BmsTemperaturePolicy::AlwaysCheck,
+                BmsFaults::CELL_UNDER_TEMPERATURE
+                    | BmsFaults::CELL_OVER_TEMPERATURE
+                    | BmsFaults::BMS_OVER_TEMPERATURE,
+            ),
+            (
+                BmsTemperaturePolicy::NonPositiveMaxDisables,
+                BmsFaults::empty(),
+            ),
+        ] {
+            let mut monitor = BmsMonitor::new(BmsPolicy::new(
+                VescSeconds::ZERO,
+                VescSeconds::from_seconds(1.0),
+                VescSeconds::ZERO,
+                temperature_policy,
+            ));
+            monitor.record_sample(sample);
+            monitor.refresh(true, thresholds, TimestampTicks::from_ticks(0));
+            assert_eq!(monitor.faults(), expected);
+        }
+    }
+
+    #[test]
+    fn default_sample_has_zero_message_age() {
+        assert_eq!(BmsSample::default().message_age(), VescSeconds::ZERO);
+    }
+
+    #[test]
+    fn monitor_applies_custom_startup_age_and_strict_stale_and_grace_boundaries() {
         let thresholds = BmsThresholds::new(
             Voltage::from_volts(3.0),
             Voltage::from_volts(4.2),
@@ -312,18 +401,36 @@ mod tests {
             BmsTemperature::default(),
             BmsTemperature::default(),
         );
-        let mut monitor = BmsMonitor::default();
+        let startup_age = VescSeconds::from_seconds(2.0);
+        let policy = BmsPolicy::new(
+            startup_age,
+            VescSeconds::from_seconds(3.0),
+            VescSeconds::from_seconds(7.0),
+            BmsTemperaturePolicy::NonPositiveMaxDisables,
+        );
+        let mut monitor = BmsMonitor::new(policy);
+        assert_eq!(monitor.sample().message_age(), startup_age);
+        assert_eq!(monitor.policy(), policy);
         monitor.initialize_start_epoch(TimestampTicks::from_ticks(100));
-        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(50_100));
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(100));
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(10_100));
+        assert!(!monitor.is_sample_stale());
+        assert_eq!(monitor.faults(), BmsFaults::CELL_UNDER_VOLTAGE);
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(10_101));
+        assert!(monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::empty());
-        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(50_101));
+
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(70_100));
+        assert_eq!(monitor.faults(), BmsFaults::empty());
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(70_101));
         assert_eq!(monitor.faults(), BmsFaults::CONNECTION);
 
         let sample =
             BmsSample::try_from_telemetry(3.9, 4.0, 20, 30, 35, 0.0).expect("finite BMS sample");
         monitor.record_sample(sample);
-        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(50_102));
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(70_102));
         assert_eq!(monitor.sample(), sample);
+        assert!(!monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::empty());
     }
 }
