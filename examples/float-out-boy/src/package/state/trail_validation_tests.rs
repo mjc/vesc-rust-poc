@@ -1316,11 +1316,13 @@ fn deferred_trail_config_write_in_flight_blocks_ready_engagement() {
         ));
     let mut next_cfg = calibrated_trail_config(TrailMode::TrailFeel);
     next_cfg.calibration_id = 55;
-    let (active, should_store, ack) =
+    let prepared =
         state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
-    assert_eq!(active.calibration_id, 55);
-    assert!(!should_store);
-    assert_eq!(ack, crate::trail::TrailConfigAckStatus::AppliedInMemoryOnly);
+    assert_eq!(prepared.config.calibration_id, 55);
+    assert_eq!(
+        prepared.disposition,
+        crate::package::state::TrailConfigUpdateDisposition::AppliedInMemoryOnly
+    );
     state
         .all_data_payloads
         .set_ride_state(crate::protocol::FloatOutBoyRideState::new(
@@ -2965,12 +2967,11 @@ fn phase3_startup_trail_config_load_does_not_clobber_runtime_update() {
         ..TrailConfigV1::DEFAULT
     };
     let payload = runtime_cfg.encode();
-    let (prepared, _persist_now, status) =
-        state.prepare_trail_config_update(&payload, TimestampTicks::from_ticks(1_000));
-    assert_eq!(prepared, runtime_cfg);
+    let prepared = state.prepare_trail_config_update(&payload, TimestampTicks::from_ticks(1_000));
+    assert_eq!(prepared.config, runtime_cfg);
     assert_ne!(
-        status,
-        crate::trail::TrailConfigAckStatus::RejectedInvalidPayload
+        prepared.disposition,
+        crate::package::state::TrailConfigUpdateDisposition::RejectedInvalidPayload
     );
 
     assert!(!state.apply_persisted_trail_config_if_current(&stale_eeprom, 0));

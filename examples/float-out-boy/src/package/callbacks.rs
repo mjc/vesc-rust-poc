@@ -203,24 +203,35 @@ fn handle_set_trail_config_packet(
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let (active, should_store, mut status) =
+    use super::state::TrailConfigUpdateDisposition;
+
+    let prepared =
         context.with_state_mut(|state| state.prepare_trail_config_update(payload, now()));
-    if should_store {
-        let stored = context
-            .with_effects(|effects| super::state::store_companion_trail_config(effects, &active));
-        let finished_at = now();
-        context.with_state_mut(|state| {
-            state.finish_trail_config_persistence(&active, stored, finished_at);
-        });
-        status = if stored {
-            crate::trail::TrailConfigAckStatus::AppliedAndPersisted
-        } else {
-            crate::trail::TrailConfigAckStatus::AppliedPersistenceFailed
-        };
-    }
+    let status = match prepared.disposition {
+        TrailConfigUpdateDisposition::RejectedInvalidPayload => {
+            crate::trail::TrailConfigAckStatus::RejectedInvalidPayload
+        }
+        TrailConfigUpdateDisposition::AppliedInMemoryOnly => {
+            crate::trail::TrailConfigAckStatus::AppliedInMemoryOnly
+        }
+        TrailConfigUpdateDisposition::PersistNow => {
+            let stored = context.with_effects(|effects| {
+                super::state::store_companion_trail_config(effects, &prepared.config)
+            });
+            let finished_at = now();
+            context.with_state_mut(|state| {
+                state.finish_trail_config_persistence(&prepared.config, stored, finished_at);
+            });
+            if stored {
+                crate::trail::TrailConfigAckStatus::AppliedAndPersisted
+            } else {
+                crate::trail::TrailConfigAckStatus::AppliedPersistenceFailed
+            }
+        }
+    };
     reply
         .write_with_scratch::<{ crate::trail::TrailConfigV1::SET_RESPONSE_BYTES }>(|scratch| {
-            crate::trail::encode_set_trail_config_response_into(status, &active, scratch)
+            crate::trail::encode_set_trail_config_response_into(status, &prepared.config, scratch)
         })
         .is_ok()
 }

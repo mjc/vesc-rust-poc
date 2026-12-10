@@ -233,6 +233,14 @@ impl<T> DeferredPersistence<T> {
         };
     }
 
+    /// Discard pending or failed persistence work without interrupting an active write.
+    pub fn drop_pending(&mut self) {
+        *self = match core::mem::take(self) {
+            Self::Writing(_) => Self::Writing(None),
+            Self::Clean | Self::Pending(_) | Self::Failed(_) => Self::Clean,
+        };
+    }
+
     /// Move a failed value back to the pending state.
     pub fn retry_failed(&mut self) {
         *self = match core::mem::take(self) {

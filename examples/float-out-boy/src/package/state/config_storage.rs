@@ -6,6 +6,7 @@ use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
+const PARKED_MAX_SPEED: vescpkg_rs::Speed = vescpkg_rs::Speed::from_meters_per_second(0.25);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConfigEepromReadState {
@@ -197,6 +198,12 @@ impl FloatOutBoyPackageState {
                 .older_than_secs(now, DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS),
             FloatOutBoyRunState::Disabled | FloatOutBoyRunState::Startup => true,
         }
+    }
+
+    pub(super) fn is_wheel_stationary(&self) -> bool {
+        self.all_data_payloads.electrical_speed().rpm().abs()
+            < super::limits::quick_stop::STOPPED_ERPM
+            && self.all_data_payloads.vehicle_speed().speed().abs() <= PARKED_MAX_SPEED
     }
 
     pub(super) fn can_persist_config_immediately(&self, now: TimestampTicks) -> bool {

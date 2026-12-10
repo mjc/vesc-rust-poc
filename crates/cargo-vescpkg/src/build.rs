@@ -2438,11 +2438,10 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_qml_migrates_tunes_without_restoring_refloat_backups() {
+    fn float_out_boy_qml_drops_refloat_compatibility_and_legacy_migrations() {
         assert!(!FLOAT_OUT_BOY_QML.contains("[tuneManager.packageName,\"Refloat\"].includes"));
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "config.package.name!==tuneManager.packageName&&!(config.package.name===\"Refloat\"&&isTuneConfig(config))"
-        ));
+        assert!(!FLOAT_OUT_BOY_QML.contains("Refloat"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(!config.package||config.package.name!==tuneManager.packageName){VescIf.emitStatusMessage(\"Error: Backup belongs to another package\",false);return false;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_configs\""));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_preferences\""));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_persistentData\""));
@@ -2450,27 +2449,42 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("backup.package.name!==packageName"));
         assert!(
             FLOAT_OUT_BOY_QML
-                .contains("normalized.package={\"name\":packageName,\"version\":packageVersion}")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
                 .contains("\"package\":{\"name\":packageName,\"version\":packageVersion}")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains("var lines=csv.split(/\\r?\\n/)"));
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("append({\"tune\":tuneManager.normalizeArchiveTune(tunes[i])})")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("if(tuneArchive&&tuneArchive.length>0){downloadedTunesModel.setTunes")
-        );
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "https://us-central1-mimetic-union-377520.cloudfunctions.net/float_package_tunes_via_http"
-        ));
-        assert!(!FLOAT_OUT_BOY_QML.contains(
-            "http://us-central1-mimetic-union-377520.cloudfunctions.net/float_package_tunes_via_http"
-        ));
+        for removed in [
+            "tuneArchiveDialog",
+            "float_package_tunes_via_http",
+            "editTuneDialog",
+            "parseCsv",
+            "loadTuneArchive",
+            "saveTuneArchive",
+            "getTuneArchiveDate",
+            "normalizeArchiveTune",
+            "loadTune",
+            "saveTune",
+            "eraseTune",
+            "createTune",
+            "updateTune",
+            "tuneSlotCount",
+            "showTuneDiffCount",
+            "downloadTunesButton",
+            "tunesPage",
+            "convertTuneDialog",
+            "canConvertFrom12",
+            "convertFromOldFormat",
+            "convertToOldFormat",
+            "migrateTune",
+            "torqueConstantRatio",
+            "torqueConversionDiff",
+            "applyTorqueConversion",
+            "replaceProperty",
+            "Convert from 1.2",
+        ] {
+            assert!(
+                !FLOAT_OUT_BOY_QML.contains(removed),
+                "removed tune UI/downloader symbol {removed} still present"
+            );
+        }
         assert!(
             FLOAT_OUT_BOY_QML.contains(
                 "function versionMajorMinor(ver){if(typeof ver!==\"string\"){return[0,0];}"
@@ -2480,23 +2494,12 @@ mod tests {
         assert!(
             FLOAT_OUT_BOY_QML.contains("Number.isSafeInteger(major)&&Number.isSafeInteger(minor)")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains("function canConvertFrom12(tune)"));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "normalized=migrateTune(normalized);normalized.package={\"name\":packageName,\"version\":packageVersion}"
-        ));
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "var imported=tuneManager.convertFromOldFormat(JSON.parse(request.responseText));var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
+            "var imported=JSON.parse(request.responseText);var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));"
         ));
-        assert!(
-            FLOAT_OUT_BOY_QML.contains("visible:tuneManager.canConvertFrom12(editTuneDialog.tune)")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("visible:tuneManager.canConvertFrom12(applyConfigDialog.config)")
-        );
     }
 
     #[test]
@@ -2575,10 +2578,11 @@ mod tests {
     #[test]
     fn float_out_boy_qml_has_cutoff_defaults_tips_and_led_status() {
         assert!(FLOAT_OUT_BOY_QML.contains("standardButton(Dialog.Close).text=\"Keep Defaults\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("value:6"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("prefTuneSlotCount"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("prefShowTuneDiffCount"));
         assert!(FLOAT_OUT_BOY_QML.contains("Glow{anchors.fill:uiHintRect"));
         assert!(FLOAT_OUT_BOY_QML.contains("\"persistent_fatal_error\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("leds.status.motor_utilization_threshold"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("leds.status.duty_threshold"));
         assert!(FLOAT_OUT_BOY_QML.contains("property string tabTitle:\"Float Out Boy\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Float Out Boy 0.1.0\""));
         assert!(!FLOAT_OUT_BOY_QML.contains("text:\"Refloat"));
@@ -2586,7 +2590,8 @@ mod tests {
 
     #[test]
     fn float_out_boy_qml_has_trail_tab_without_legacy_shadow_or_mode_selector() {
-        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Tunes\"}"));
+        assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Presets\"}"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Tunes\"}"));
         assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Control\"}"));
         assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Data\"}"));
         assert!(FLOAT_OUT_BOY_QML.contains("TabButton{text:\"Trail\"}"));
@@ -2598,7 +2603,11 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<187){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("state.trailConfigRaw.length!==184"));
         assert!(FLOAT_OUT_BOY_QML.contains("magic!==0x314C5254||ver!==3"));
-        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Ride Preset\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("text:\"Ride Preset\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("applyRidePreset"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("draftPresetLabel"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var buf=new ArrayBuffer(187);"));
+        assert!(FLOAT_OUT_BOY_QML.contains("out[186]=persist?1:0;"));
         assert!(FLOAT_OUT_BOY_QML.contains("Advanced Terrain Shaping"));
         assert!(FLOAT_OUT_BOY_QML.contains("Uphill Lift:"));
         assert!(FLOAT_OUT_BOY_QML.contains("Downhill Tilt:"));
@@ -2644,6 +2653,70 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
         assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
+    }
+
+    #[test]
+    fn float_out_boy_qml_replaces_tunes_tab_with_shared_trail_feel_presets() {
+        assert_eq!(
+            FLOAT_OUT_BOY_QML
+                .matches("readonly property var trailRidePresets:[")
+                .count(),
+            1
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("QtObject{id:trailPresets"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Item{id:presetsPage"));
+        for label in [
+            "\"Balanced\"",
+            "\"Snowboard\"",
+            "\"Skateboard\"",
+            "\"Longboard\"",
+            "\"Trail\"",
+        ] {
+            assert!(FLOAT_OUT_BOY_QML.contains(label), "missing preset {label}");
+        }
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData),false);}"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "onClicked:{commands.sendSetTrailConfig(trailPresets.stateConfig(),true);}"
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "property real tempMotorStart:mcConfig.getParamDouble(\"l_temp_motor_start\")"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("property real currentMin:mcConfig.getParamDouble(\"l_current_min\")")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("property bool disengageSettled:true"));
+        assert!(FLOAT_OUT_BOY_QML.contains("!(Math.abs(rtData[\"speed\"])>0.9)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var keepUnsaved=ackStatus===0&&trailConfigLoaded&&trailConfigUnsaved&&recvdCrc===trailConfigCrc32;"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "height:Math.max(presetsColumn.implicitHeight+0.30*mainItem.unit,presetsPage.height)"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending&&mainItem.state.isParked"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:mainItem.state.trailConfigWriteStatus"));
+        assert!(FLOAT_OUT_BOY_QML.contains("visible:trailPresets.livePresetLabel===\"Custom\""));
+        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Reset Default Tune\""));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("applyConfigDialog.show(tuneManager.defaultTuneConfig(),false,true);")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("function onTrailConfigSynced()"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),false);}"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),true);}"
+            )
+        );
     }
 
     #[test]
@@ -2719,15 +2792,16 @@ mod tests {
             FLOAT_OUT_BOY_QML
                 .contains("Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>1e-6")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains("invalidValues.length>0?\"Invalid tune values\""));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("This file contains invalid values and cannot be applied.")
+        );
         assert!(FLOAT_OUT_BOY_QML.contains("Safety/fault/voltage/duty limit overrides"));
         assert!(
             FLOAT_OUT_BOY_QML
                 .contains("applyConfigDialog.trailWarnings.length>0||applyConfigDialog.invalidConfigValues.length>0?0:Dialog.Apply")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "trailFeelApplyBlocked(tune,true)){applyConfigDialog.show(tune,false,true);"
-        ));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(config,isTune)"));
+        assert!(FLOAT_OUT_BOY_QML.contains("tuneManager.trailFeelApplyBlocked(config)"));
         assert!(
             FLOAT_OUT_BOY_QML.contains(
                 "readonly property var trailSafetyOverrideKeys:[\"tiltback_return_speed\""
@@ -2763,38 +2837,17 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_qml_validates_legacy_imports_and_archive_tokens_before_conversion() {
+    fn float_out_boy_qml_validates_imports_and_trail_ack_guards() {
         assert!(FLOAT_OUT_BOY_QML.contains(
             "function configValidationErrors(config){if(!pkgConfig||!config||!config.settings"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "getParamType(keys[i])!==null&&!isParamValueValid(keys[i],config.settings[keys[i]])"
         ));
-        assert!(FLOAT_OUT_BOY_QML.contains("tune=convertFromOldFormat(tune);if(packageConfig.configValidationErrors(tune).length>0){return tune;}"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
         ));
-        assert!(FLOAT_OUT_BOY_QML.contains("function show(tune,ratio,acceptAction){tune=tuneManager.convertFromOldFormat(tune);var invalid=packageConfig.configValidationErrors(tune)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("function applyTorqueConversion(tune,diff){if(packageConfig.configValidationErrors(tune).length>0)return false;"));
-        assert!(
-            FLOAT_OUT_BOY_QML.contains("var boolToken=token.toLowerCase();if(boolToken===\"0\")")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("else if(boolToken===\"false\"){result[j].settings[name]=false;}")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("/^-?\\d+$/.test(token)&&Number.isSafeInteger(Number(token))")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("var floatPattern=/^-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/")
-        );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("floatPattern.test(token)&&Number.isFinite(floatValue)?floatValue:token")
-        );
+        assert!(!FLOAT_OUT_BOY_QML.contains("function parseCsv"));
         assert!(
             FLOAT_OUT_BOY_QML
                 .contains("onInvalidConfigValuesChanged:{Qt.callLater(syncApplyButtonLabel);}")
@@ -2805,15 +2858,15 @@ mod tests {
             )
         );
         assert!(FLOAT_OUT_BOY_QML.contains("Math.round(mainItem.state.trailLearnedMassKg*2)/2"));
-        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||tuneArchiveDialog.visible"));
+        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording"));
         assert!(
             FLOAT_OUT_BOY_QML.contains("state.resetTrailConfigState();state.trailConfigCrc32=0")
         );
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\""
+            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\"||Array.isArray(config.settings)"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "property var invalidConfigValues:config?packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(config)):[]"
+            "property var invalidConfigValues:config?packageConfig.configValidationErrors(config):[]"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "if(state.trailConfigWritePending){state.trailConfigWriteStatus=\"Write already pending\";return;}"
