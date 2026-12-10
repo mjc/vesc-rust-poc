@@ -2438,11 +2438,10 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_qml_migrates_tunes_without_restoring_refloat_backups() {
+    fn float_out_boy_qml_drops_refloat_compatibility_and_legacy_migrations() {
         assert!(!FLOAT_OUT_BOY_QML.contains("[tuneManager.packageName,\"Refloat\"].includes"));
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "config.package.name!==tuneManager.packageName&&!(config.package.name===\"Refloat\"&&isTuneConfig(config))"
-        ));
+        assert!(!FLOAT_OUT_BOY_QML.contains("Refloat"));
+        assert!(FLOAT_OUT_BOY_QML.contains("if(!config.package||config.package.name!==tuneManager.packageName){VescIf.emitStatusMessage(\"Error: Backup belongs to another package\",false);return false;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_configs\""));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_preferences\""));
         assert!(FLOAT_OUT_BOY_QML.contains("category:\"fob_persistentData\""));
@@ -2470,6 +2469,16 @@ mod tests {
             "showTuneDiffCount",
             "downloadTunesButton",
             "tunesPage",
+            "convertTuneDialog",
+            "canConvertFrom12",
+            "convertFromOldFormat",
+            "convertToOldFormat",
+            "migrateTune",
+            "torqueConstantRatio",
+            "torqueConversionDiff",
+            "applyTorqueConversion",
+            "replaceProperty",
+            "Convert from 1.2",
         ] {
             assert!(
                 !FLOAT_OUT_BOY_QML.contains(removed),
@@ -2485,17 +2494,12 @@ mod tests {
         assert!(
             FLOAT_OUT_BOY_QML.contains("Number.isSafeInteger(major)&&Number.isSafeInteger(minor)")
         );
-        assert!(FLOAT_OUT_BOY_QML.contains("function canConvertFrom12(tune)"));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "var imported=tuneManager.convertFromOldFormat(JSON.parse(request.responseText));var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
+            "var imported=JSON.parse(request.responseText);var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "applyConfigDialog.show(imported,false,packageConfig.isTuneConfig(imported));"
         ));
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("visible:tuneManager.canConvertFrom12(applyConfigDialog.config)")
-        );
     }
 
     #[test]
@@ -2578,7 +2582,7 @@ mod tests {
         assert!(!FLOAT_OUT_BOY_QML.contains("prefShowTuneDiffCount"));
         assert!(FLOAT_OUT_BOY_QML.contains("Glow{anchors.fill:uiHintRect"));
         assert!(FLOAT_OUT_BOY_QML.contains("\"persistent_fatal_error\""));
-        assert!(FLOAT_OUT_BOY_QML.contains("leds.status.motor_utilization_threshold"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("leds.status.duty_threshold"));
         assert!(FLOAT_OUT_BOY_QML.contains("property string tabTitle:\"Float Out Boy\""));
         assert!(FLOAT_OUT_BOY_QML.contains("text:\"Float Out Boy 0.1.0\""));
         assert!(!FLOAT_OUT_BOY_QML.contains("text:\"Refloat"));
@@ -2599,7 +2603,11 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("if(dv.byteLength<187){return;}"));
         assert!(FLOAT_OUT_BOY_QML.contains("state.trailConfigRaw.length!==184"));
         assert!(FLOAT_OUT_BOY_QML.contains("magic!==0x314C5254||ver!==3"));
-        assert!(FLOAT_OUT_BOY_QML.contains("text:\"Ride Preset\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("text:\"Ride Preset\""));
+        assert!(!FLOAT_OUT_BOY_QML.contains("applyRidePreset"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("draftPresetLabel"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var buf=new ArrayBuffer(187);"));
+        assert!(FLOAT_OUT_BOY_QML.contains("out[186]=persist?1:0;"));
         assert!(FLOAT_OUT_BOY_QML.contains("Advanced Terrain Shaping"));
         assert!(FLOAT_OUT_BOY_QML.contains("Uphill Lift:"));
         assert!(FLOAT_OUT_BOY_QML.contains("Downhill Tilt:"));
@@ -2667,10 +2675,18 @@ mod tests {
             assert!(FLOAT_OUT_BOY_QML.contains(label), "missing preset {label}");
         }
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData));}"
+            "onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData),false);}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(
+                "onClicked:{commands.sendSetTrailConfig(trailPresets.stateConfig(),true);}"
+            )
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending&&mainItem.state.isParked"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains("text:mainItem.state.trailConfigWriteStatus"));
         assert!(FLOAT_OUT_BOY_QML.contains("visible:trailPresets.livePresetLabel===\"Custom\""));
@@ -2679,17 +2695,14 @@ mod tests {
             FLOAT_OUT_BOY_QML
                 .contains("applyConfigDialog.show(tuneManager.defaultTuneConfig(),false,true);")
         );
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("readonly property var trailRidePresets:trailPresets.trailRidePresets")
-        );
-        assert!(FLOAT_OUT_BOY_QML.contains(
-            "readonly property string draftPresetLabel:trailPresets.matchingPresetLabel(trailPresets.draftConfig())"
-        ));
         assert!(FLOAT_OUT_BOY_QML.contains("function onTrailConfigSynced()"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),false);}"
+        ));
         assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig());}")
+            FLOAT_OUT_BOY_QML.contains(
+                "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),true);}"
+            )
         );
     }
 
@@ -2811,19 +2824,16 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_qml_validates_legacy_imports_and_trail_ack_guards() {
+    fn float_out_boy_qml_validates_imports_and_trail_ack_guards() {
         assert!(FLOAT_OUT_BOY_QML.contains(
             "function configValidationErrors(config){if(!pkgConfig||!config||!config.settings"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "getParamType(keys[i])!==null&&!isParamValueValid(keys[i],config.settings[keys[i]])"
         ));
-        assert!(FLOAT_OUT_BOY_QML.contains("tune=convertFromOldFormat(tune);if(packageConfig.configValidationErrors(tune).length>0){return tune;}"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "var invalid=packageConfig.configValidationErrors(imported);if(invalid.length>0)"
         ));
-        assert!(FLOAT_OUT_BOY_QML.contains("function show(tune,ratio,acceptAction){tune=tuneManager.convertFromOldFormat(tune);var invalid=packageConfig.configValidationErrors(tune)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("function applyTorqueConversion(tune,diff){if(packageConfig.configValidationErrors(tune).length>0)return false;"));
         assert!(!FLOAT_OUT_BOY_QML.contains("function parseCsv"));
         assert!(
             FLOAT_OUT_BOY_QML
@@ -2840,10 +2850,10 @@ mod tests {
             FLOAT_OUT_BOY_QML.contains("state.resetTrailConfigState();state.trailConfigCrc32=0")
         );
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\""
+            "function isTuneConfig(config){if(!config||!config.settings||typeof config.settings!==\"object\"||Array.isArray(config.settings)"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "property var invalidConfigValues:config?packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(config)):[]"
+            "property var invalidConfigValues:config?packageConfig.configValidationErrors(config):[]"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "if(state.trailConfigWritePending){state.trailConfigWriteStatus=\"Write already pending\";return;}"

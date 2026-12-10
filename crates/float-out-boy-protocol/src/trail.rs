@@ -75,6 +75,20 @@ vesc_protocol::wire_enum! {
 }
 
 vesc_protocol::wire_enum! {
+    /// Persistence policy attached to a `SetTrailConfig` request.
+    #[derive(Default)]
+    pub enum TrailConfigWriteMode {
+        /// Apply in RAM immediately without writing or arming companion EEPROM persistence.
+        ApplyInMemoryOnly = 0,
+        /// Apply in RAM immediately and persist to companion EEPROM only while parked.
+        SaveWhenParked = 1,
+        /// Legacy 184-byte `SetTrailConfig`: persist when stopped or defer until stopped.
+        #[default]
+        ApplyAndDeferPersist = 2,
+    }
+}
+
+vesc_protocol::wire_enum! {
     /// Status byte returned in `SetTrailConfig` replies.
     pub enum TrailConfigAckStatus {
         /// Applied in RAM while riding; companion EEPROM persistence deferred until safe stop.
@@ -289,6 +303,8 @@ pub enum TrailConfigError {
     InvalidFlags(u8),
     /// Unknown `SetTrailConfig` acknowledgement status byte.
     InvalidAckStatus(u8),
+    /// Unknown `SetTrailConfig` persistence write-mode byte.
+    InvalidWriteMode(u8),
     /// A floating-point parameter was NaN, infinite, or outside its allowed physical bounds.
     OutOfRangeParameter(TrailConfigField),
     /// CRC-32 mismatch across the serialized image body.
@@ -316,6 +332,9 @@ impl core::fmt::Display for TrailConfigError {
             Self::InvalidFlags(flags) => write!(f, "invalid trail config flags: 0x{flags:02x}"),
             Self::InvalidAckStatus(status) => {
                 write!(f, "invalid trail config ack status: {status}")
+            }
+            Self::InvalidWriteMode(mode) => {
+                write!(f, "invalid trail config write mode: {mode}")
             }
             Self::OutOfRangeParameter(field) => {
                 write!(f, "trail config parameter out of range: {}", field.name())
@@ -532,6 +551,8 @@ impl TrailConfigV1 {
     pub const BYTES: usize = 184;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
+    /// Serialized extended request payload length (`3 + BYTES`) with trailing write-mode byte.
+    pub const SET_WITH_MODE_REQUEST_BYTES: usize = Self::SET_REQUEST_BYTES + 1;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
     pub const GET_RESPONSE_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
@@ -809,6 +830,44 @@ impl TrailConfigV1 {
     /// Returns [`TrailConfigError`] when length, magic, version, CRC, mode, flags, or field bounds fail.
     pub fn decode(bytes: &[u8]) -> Result<Self, TrailConfigError> {
         Self::decode_inner(bytes, false)
+    }
+
+    /// Split a `SetTrailConfig` payload (`184` or `185` bytes) into image bytes and [`TrailConfigWriteMode`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] when payload length or write-mode byte is invalid.
+    pub fn split_set_payload(
+        payload: &[u8],
+    ) -> Result<(&[u8], TrailConfigWriteMode), TrailConfigError> {
+        if payload.len() == Self::BYTES {
+            return Ok((payload, TrailConfigWriteMode::ApplyAndDeferPersist));
+        }
+        if payload.len() == Self::BYTES + 1
+            && let Some((mode_byte, config_bytes)) = payload.split_last()
+        {
+            let write_mode = match *mode_byte {
+                0 => TrailConfigWriteMode::ApplyInMemoryOnly,
+                1 => TrailConfigWriteMode::SaveWhenParked,
+                other => return Err(TrailConfigError::InvalidWriteMode(other)),
+            };
+            return Ok((config_bytes, write_mode));
+        }
+        Err(TrailConfigError::InvalidLength {
+            actual: payload.len(),
+        })
+    }
+
+    /// Decode a `SetTrailConfig` payload (`184` legacy bytes or `185` bytes with write mode).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrailConfigError`] when length, write mode, header, CRC, or fields are invalid.
+    pub fn decode_set_payload(
+        payload: &[u8],
+    ) -> Result<(Self, TrailConfigWriteMode), TrailConfigError> {
+        let (config_bytes, write_mode) = Self::split_set_payload(payload)?;
+        Ok((Self::decode(config_bytes)?, write_mode))
     }
 
     /// Decode and migrate a persisted 184-byte v3 Trail Feel EEPROM image.
@@ -1181,6 +1240,30 @@ pub fn encode_set_trail_config_request(
 ) -> [u8; TrailConfigV1::SET_REQUEST_BYTES] {
     let mut out = [0_u8; TrailConfigV1::SET_REQUEST_BYTES];
     let _ = encode_set_trail_config_request_into(config, &mut out);
+    out
+}
+
+/// Encode an extended `SetTrailConfig` packet `[101, 45, ...image, write_mode]` into `out`.
+#[must_use]
+pub fn encode_set_trail_config_with_mode_request_into(
+    config: &TrailConfigV1,
+    write_mode: TrailConfigWriteMode,
+    out: &mut [u8],
+) -> Option<usize> {
+    let written = encode_set_trail_config_request_into(config, out)?;
+    let slot = out.get_mut(written)?;
+    *slot = write_mode.id();
+    Some(written.saturating_add(1))
+}
+
+/// Build an extended `SetTrailConfig` packet `[101, 45, ...image, write_mode]`.
+#[must_use]
+pub fn encode_set_trail_config_with_mode_request(
+    config: &TrailConfigV1,
+    write_mode: TrailConfigWriteMode,
+) -> [u8; TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES] {
+    let mut out = [0_u8; TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES];
+    let _ = encode_set_trail_config_with_mode_request_into(config, write_mode, &mut out);
     out
 }
 
@@ -1673,5 +1756,38 @@ mod tests {
             assert_eq!(migrated.calibration_id, 42);
             assert!(migrated.unloaded_spinup_cap_enable);
         }
+    }
+
+    #[test]
+    fn decode_set_payload_supports_legacy_and_explicit_write_modes() {
+        let cfg = TrailConfigV1::DEFAULT;
+        assert_eq!(
+            TrailConfigV1::decode_set_payload(&cfg.encode()),
+            Ok((cfg, TrailConfigWriteMode::ApplyAndDeferPersist))
+        );
+
+        let ram_pkt = encode_set_trail_config_with_mode_request(
+            &cfg,
+            TrailConfigWriteMode::ApplyInMemoryOnly,
+        );
+        assert_eq!(ram_pkt.len(), TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES);
+        assert_eq!(
+            TrailConfigV1::decode_set_payload(&ram_pkt[2..]),
+            Ok((cfg, TrailConfigWriteMode::ApplyInMemoryOnly))
+        );
+
+        let save_pkt =
+            encode_set_trail_config_with_mode_request(&cfg, TrailConfigWriteMode::SaveWhenParked);
+        assert_eq!(
+            TrailConfigV1::decode_set_payload(&save_pkt[2..]),
+            Ok((cfg, TrailConfigWriteMode::SaveWhenParked))
+        );
+
+        let mut bad_mode = save_pkt;
+        bad_mode[TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES - 1] = 2;
+        assert_eq!(
+            TrailConfigV1::decode_set_payload(&bad_mode[2..]),
+            Err(TrailConfigError::InvalidWriteMode(2))
+        );
     }
 }

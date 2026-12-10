@@ -158,26 +158,36 @@ impl FloatOutBoyPackageState {
         true
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn prepare_trail_config_update(
         &mut self,
         payload: &[u8],
         now: TimestampTicks,
     ) -> (TrailConfigV1, bool, TrailConfigAckStatus) {
-        let Ok(next) = TrailConfigV1::decode(payload) else {
+        use float_out_boy_protocol::trail::TrailConfigWriteMode;
+
+        let Ok((config_bytes, write_mode)) = TrailConfigV1::split_set_payload(payload) else {
             return (
                 self.trail_config,
                 false,
                 TrailConfigAckStatus::RejectedInvalidPayload,
             );
         };
-        let prev = self.trail_config;
+        let Ok(next) = TrailConfigV1::decode(config_bytes) else {
+            return (
+                self.trail_config,
+                false,
+                TrailConfigAckStatus::RejectedInvalidPayload,
+            );
+        };
+        let plant_changed = self.trail_config.mass_kg.to_bits() != next.mass_kg.to_bits()
+            || self.trail_config.wheel_radius_m.to_bits() != next.wheel_radius_m.to_bits()
+            || self.trail_config.torque_constant_nm_per_a.to_bits()
+                != next.torque_constant_nm_per_a.to_bits()
+            || self.trail_config.calibration_id != next.calibration_id;
         self.trail_config_revision = self.trail_config_revision.wrapping_add(1);
         self.trail_config_persist_retry = TrailPersistRetry::Idle;
         self.trail_config = next;
-        let plant_changed = prev.mass_kg.to_bits() != next.mass_kg.to_bits()
-            || prev.wheel_radius_m.to_bits() != next.wheel_radius_m.to_bits()
-            || prev.torque_constant_nm_per_a.to_bits() != next.torque_constant_nm_per_a.to_bits()
-            || prev.calibration_id != next.calibration_id;
         if plant_changed {
             self.trail_online_id.reset();
             self.trail_observer.reset();
@@ -194,6 +204,15 @@ impl FloatOutBoyPackageState {
             }
         }
         let can_persist = self.can_persist_config_immediately(now);
+        let use_persistence = match write_mode {
+            TrailConfigWriteMode::ApplyInMemoryOnly => false,
+            TrailConfigWriteMode::SaveWhenParked => can_persist,
+            TrailConfigWriteMode::ApplyAndDeferPersist => true,
+        };
+        if !use_persistence {
+            self.trail_config_persistence.supersede(next);
+            return (next, false, TrailConfigAckStatus::AppliedInMemoryOnly);
+        }
         match self.trail_config_persistence.request(next, can_persist) {
             Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
             None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
@@ -412,6 +431,104 @@ mod tests {
             &[],
         ));
         assert_eq!(decode_get_trail_config_response(&replies[0]), Ok(updated));
+    }
+
+    #[test]
+    fn ram_only_apply_skips_eeprom_and_save_when_parked_persists_only_when_stopped() {
+        use float_out_boy_protocol::trail::{
+            TrailConfigWriteMode, encode_set_trail_config_with_mode_request,
+        };
+
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+        let telemetry = firmware.telemetry();
+        let mut payloads = FloatOutBoyAllDataPayloads::default();
+        payloads.set_ride_state(
+            payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Ready),
+        );
+        let mut state = FloatOutBoyPackageState::new(payloads);
+        let tick = 50_000_u32;
+        let send_mode = |state: &mut FloatOutBoyPackageState, cfg: &TrailConfigV1, mode, t: u32| {
+            let pkt = encode_set_trail_config_with_mode_request(cfg, mode);
+            let mut reply = std::vec::Vec::new();
+            assert!(state.handle_packet_with_telemetry(
+                &telemetry,
+                &mut || TimestampTicks::from_ticks(t),
+                &mut |bytes| {
+                    reply = bytes.to_vec();
+                    true
+                },
+                &pkt,
+            ));
+            decode_set_trail_config_response(&reply).expect("valid set_trail_config reply")
+        };
+
+        let ram_cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.5,
+            ..TrailConfigV1::DEFAULT
+        };
+        assert_eq!(
+            send_mode(
+                &mut state,
+                &ram_cfg,
+                TrailConfigWriteMode::ApplyInMemoryOnly,
+                tick
+            ),
+            (TrailConfigAckStatus::AppliedInMemoryOnly, ram_cfg)
+        );
+        assert_eq!(state.trail_active_config, ram_cfg);
+        assert!(
+            !state
+                .deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(tick + 20_000))
+        );
+        assert_eq!(
+            vescpkg_rs::test_support::with_firmware_effects(load_companion_trail_config).outcome(),
+            vescpkg_rs::PersistedLoadOutcome::DefaultAfterReadFailure
+        );
+
+        state.all_data_payloads.set_ride_state(
+            state
+                .all_data_payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Running),
+        );
+        assert_eq!(
+            send_mode(
+                &mut state,
+                &ram_cfg,
+                TrailConfigWriteMode::SaveWhenParked,
+                tick
+            ),
+            (TrailConfigAckStatus::AppliedInMemoryOnly, ram_cfg)
+        );
+        assert!(
+            !state
+                .deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(tick + 20_000))
+        );
+
+        state.all_data_payloads.set_ride_state(
+            state
+                .all_data_payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Ready),
+        );
+        assert_eq!(
+            send_mode(
+                &mut state,
+                &ram_cfg,
+                TrailConfigWriteMode::SaveWhenParked,
+                tick + 20_000
+            ),
+            (TrailConfigAckStatus::AppliedAndPersisted, ram_cfg)
+        );
+        let persisted =
+            vescpkg_rs::test_support::with_firmware_effects(load_companion_trail_config);
+        assert_eq!(
+            persisted.outcome(),
+            vescpkg_rs::PersistedLoadOutcome::Persisted
+        );
+        assert_eq!(*persisted.value(), ram_cfg);
     }
 
     #[test]
