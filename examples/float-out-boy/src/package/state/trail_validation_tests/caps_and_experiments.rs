@@ -261,34 +261,6 @@ fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_suppo
 
 #[test]
 fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
-    use vescpkg_rs::{
-        AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
-        ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
-        ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
-        MagneticFluxDensity,
-    };
-
-    let make_accel_sample = |ax_g: f32| {
-        ImuReadSample::from_parts(
-            ImuAcceleration::from_axes(
-                ImuAccelerationX::new(AccelerationG::from_g(ax_g)),
-                ImuAccelerationY::new(AccelerationG::from_g(0.0)),
-                ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
-            ),
-            ImuAngularRate::from_axes(
-                ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
-                ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
-                ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
-            ),
-            ImuMagneticField::from_axes(
-                ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-                ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-                ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
-            ),
-            VescSeconds::from_seconds(0.002),
-        )
-    };
-
     let mut aided =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let mut unaided =
@@ -316,7 +288,7 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
             Acceleration::from_meters_per_second_squared(0.3 * 9.806_65);
     }
 
-    let sample = make_accel_sample(-0.3);
+    let sample = make_level_accel_sample(-0.3, 1.0);
     for _ in 0..750 {
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);
@@ -720,27 +692,6 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
     );
 }
 
-fn phase3_imu_with_az_g(az_g: f32) -> vescpkg_rs::ImuReadSample {
-    vescpkg_rs::ImuReadSample::from_parts(
-        vescpkg_rs::ImuAcceleration::from_axes(
-            vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::ZERO),
-            vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::ZERO),
-            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(az_g)),
-        ),
-        vescpkg_rs::ImuAngularRate::from_axes(
-            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
-            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
-            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::ZERO),
-        ),
-        vescpkg_rs::ImuMagneticField::from_axes(
-            vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
-            vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
-            vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
-        ),
-        VescSeconds::from_seconds(0.002),
-    )
-}
-
 #[test]
 fn c14_trail_feel_airborne_pushback_immunity_from_contact_observer() {
     let fw = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
@@ -795,7 +746,7 @@ fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
     use float_out_boy_protocol::trail_telemetry::{TRAIL_EXP_CONTACT_VALID, TrailTelemetryV1};
 
     let fw = phase3_test_firmware(2_000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
-    let grounded = phase3_imu_with_az_g(1.0);
+    let grounded = make_level_accel_sample(0.0, 1.0);
     let freefall = phase3_freefall_imu_sample();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,

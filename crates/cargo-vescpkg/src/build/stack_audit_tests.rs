@@ -499,8 +499,7 @@ fn stack_audit_metadata_validates_explicit_callbacks_and_thread_working_areas() 
 }
 
 #[test]
-fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and_cross_symbol_tail()
-{
+fn stack_audit_tracks_single_register_writeback_and_post_indexed_releases() {
     let str_writeback = "\
 00001000 <init>:\n\
     1000: f84d ed04 str.w lr, [sp, #-4]!\n\
@@ -561,6 +560,21 @@ fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and
         "post-indexed ldr.w [sp], #-4 must parse cleanly without failing on #-4"
     );
 
+    let post_indexed_str_release = "\
+00001000 <init>:\n\
+    1000: b081 sub sp, #4\n\
+    1002: f84d 4b04 str.w r4, [sp], #4\n\
+    1006: f000 f801 bl 2000 <tiny_helper>\n\
+00002000 <tiny_helper>:\n\
+    2000: f5ad 7d80 sub.w sp, sp, #1024\n";
+    assert!(
+        validate_loader_init_stack_report(post_indexed_str_release).is_ok(),
+        "post-indexed str.w r4, [sp], #4 must release its 4-byte stack slot"
+    );
+}
+
+#[test]
+fn stack_audit_handles_predicated_and_dynamic_or_unmodeled_sp_writes() {
     let predicated_push = "\
 00001000 <init>:\n\
     1000: b510 push {r4, lr}\n\
@@ -570,6 +584,16 @@ fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and
     let err = validate_loader_init_stack_report(predicated_push)
         .expect_err("predicated pusheq must be conservatively included");
     assert!(err.to_string().contains("1028 bytes"), "{err}");
+
+    let predicated_cmp_sp = "\
+00001000 <init>:\n\
+    1000: 4585 cmp sp, r0\n\
+    1002: bf08 it eq\n\
+    1004: 4585 cmpeq sp, r0\n";
+    assert!(
+        validate_loader_init_stack_report(predicated_cmp_sp).is_ok(),
+        "predicated read-only cmpeq sp, r0 must be allowed"
+    );
 
     let dynamic_add_sp = "\
 00001000 <init>:\n\
@@ -591,33 +615,23 @@ fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and
         "{err}"
     );
 
-    let cross_symbol_offset_tail = "\
-00001000 <init>:\n\
-    1000: b510 push {r4, lr}\n\
-    1002: b088 sub sp, #32\n\
-    1004: b008 add sp, #32\n\
-    1006: e8bd 4010 ldmia.w sp!, {r4, lr}\n\
-    100a: f000 b801 b.w 2002 <helper+0x2>\n\
-00002000 <helper>:\n\
-    2000: b510 push {r4, lr}\n\
-    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
-    2006: 4770 bx lr\n";
-    let err = validate_loader_init_stack_report(cross_symbol_offset_tail)
-        .expect_err("cross-symbol tail branch to <helper+0x2> must charge stack from 2002 onward");
-    assert!(err.to_string().contains("1040 bytes"), "{err}");
+    for unmodeled_sp in [
+        "00001000 <init>:\n    1000: 46a5 mov sp, r4\n",
+        "00001000 <init>:\n    1000: f1ad 0d10 sub.w sp, r7, #16\n",
+        "00001000 <init>:\n    1000: bc20 pop {r5, sp}\n",
+        "00001000 <init>:\n    1000: e91d 0030 ldmdb sp!, {r4, r5}\n",
+    ] {
+        let err = validate_loader_init_stack_report(unmodeled_sp)
+            .expect_err("unmodeled stack-pointer write must fail closed");
+        assert!(
+            err.to_string().contains("stack") || err.to_string().contains("dynamic"),
+            "{err}"
+        );
+    }
+}
 
-    let cross_symbol_shared_epilogue = "\
-00001000 <init>:\n\
-    1000: f000 b801 b.w 2006 <helper+0x6>\n\
-00002000 <helper>:\n\
-    2000: b510 push {r4, lr}\n\
-    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
-    2006: 4770 bx lr\n";
-    assert!(
-        validate_loader_init_stack_report(cross_symbol_shared_epilogue).is_ok(),
-        "cross-symbol tail branch to shared bx lr epilogue must not charge skipped prologue"
-    );
-
+#[test]
+fn stack_audit_evaluates_diamond_call_graph_into_zero_growth_cycle_linearly() {
     // 30-level diamond feeding a zero-growth cycle must finish in linear O(V + E) time.
     let mut diamond = String::from(
         "00001000 <init>:\n\
@@ -652,43 +666,10 @@ fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and
         validate_loader_init_stack_report(&diamond).is_ok(),
         "diamond call graph into zero-growth cycle must evaluate linearly without hanging"
     );
+}
 
-    let post_indexed_str_release = "\
-00001000 <init>:\n\
-    1000: b081 sub sp, #4\n\
-    1002: f84d 4b04 str.w r4, [sp], #4\n\
-    1006: f000 f801 bl 2000 <tiny_helper>\n\
-00002000 <tiny_helper>:\n\
-    2000: f5ad 7d80 sub.w sp, sp, #1024\n";
-    assert!(
-        validate_loader_init_stack_report(post_indexed_str_release).is_ok(),
-        "post-indexed str.w r4, [sp], #4 must release its 4-byte stack slot"
-    );
-
-    for unmodeled_sp in [
-        "00001000 <init>:\n    1000: 46a5 mov sp, r4\n",
-        "00001000 <init>:\n    1000: f1ad 0d10 sub.w sp, r7, #16\n",
-        "00001000 <init>:\n    1000: bc20 pop {r5, sp}\n",
-        "00001000 <init>:\n    1000: e91d 0030 ldmdb sp!, {r4, r5}\n",
-    ] {
-        let err = validate_loader_init_stack_report(unmodeled_sp)
-            .expect_err("unmodeled stack-pointer write must fail closed");
-        assert!(
-            err.to_string().contains("stack") || err.to_string().contains("dynamic"),
-            "{err}"
-        );
-    }
-
-    let predicated_cmp_sp = "\
-00001000 <init>:\n\
-    1000: 4585 cmp sp, r0\n\
-    1002: bf08 it eq\n\
-    1004: 4585 cmpeq sp, r0\n";
-    assert!(
-        validate_loader_init_stack_report(predicated_cmp_sp).is_ok(),
-        "predicated read-only cmpeq sp, r0 must be allowed"
-    );
-
+#[test]
+fn stack_audit_handles_jump_table_dispatch_depths_and_data_isolation() {
     let jump_table_shared_target = "\
 00001000 <init>:\n\
     1000: b510 push {r4, lr}\n\
@@ -719,6 +700,36 @@ fn stack_audit_handles_single_register_writeback_predicated_push_dynamic_add_and
     assert!(
         validate_loader_init_stack_report(jump_table_data_isolated).is_ok(),
         "jump-table .short data must not seed Case 0 with Case 1 max_stack"
+    );
+}
+
+#[test]
+fn stack_audit_resolves_cross_symbol_tail_offsets_and_name_collisions() {
+    let cross_symbol_offset_tail = "\
+00001000 <init>:\n\
+    1000: b510 push {r4, lr}\n\
+    1002: b088 sub sp, #32\n\
+    1004: b008 add sp, #32\n\
+    1006: e8bd 4010 ldmia.w sp!, {r4, lr}\n\
+    100a: f000 b801 b.w 2002 <helper+0x2>\n\
+00002000 <helper>:\n\
+    2000: b510 push {r4, lr}\n\
+    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
+    2006: 4770 bx lr\n";
+    let err = validate_loader_init_stack_report(cross_symbol_offset_tail)
+        .expect_err("cross-symbol tail branch to <helper+0x2> must charge stack from 2002 onward");
+    assert!(err.to_string().contains("1040 bytes"), "{err}");
+
+    let cross_symbol_shared_epilogue = "\
+00001000 <init>:\n\
+    1000: f000 b801 b.w 2006 <helper+0x6>\n\
+00002000 <helper>:\n\
+    2000: b510 push {r4, lr}\n\
+    2002: f5ad 7d82 sub.w sp, sp, #1040\n\
+    2006: 4770 bx lr\n";
+    assert!(
+        validate_loader_init_stack_report(cross_symbol_shared_epilogue).is_ok(),
+        "cross-symbol tail branch to shared bx lr epilogue must not charge skipped prologue"
     );
 
     let cross_symbol_collision = "\

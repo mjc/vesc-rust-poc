@@ -298,3 +298,27 @@ fn cst_to_json(node: Node<'_>, src: &str) -> Result<Value, String> {
         )),
     }
 }
+
+#[test]
+fn qml_parser_ignores_braces_in_comments_and_strings() {
+    let fixture = r#"
+        import QtQuick 2.15
+        Item {
+            property string pkgName: "Float } Out Boy"
+            // } closing brace in line comment must not terminate Item
+            /* } closing brace in block comment */
+            function isCompatible(fwRxParams) {
+                return fwRxParams.hwTypeStr().toLowerCase() === "vesc";
+            }
+        }
+    "#;
+    let parsed = ParsedQml::parse(fixture, "comment_brace_fixture");
+    let root = parsed.root_object();
+    assert_eq!(
+        root.properties
+            .get("pkgName")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"Float } Out Boy\"")
+    );
+    assert!(root.functions.contains_key("isCompatible"));
+}

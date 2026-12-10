@@ -442,13 +442,9 @@ fn qml_trail_telemetry_labels_match_protocol_crate() {
 }
 
 #[test]
-fn qml_timers_and_connections_wire_real_handlers() {
+fn qml_connections_wire_real_handlers() {
     let qml = ParsedQml::parse(FLOAT_OUT_BOY_QML, "ui.qml");
     let vesc_connection = qml.object_by_id("vescConnection");
-    let trail_poll_timer = qml.object_by_id("trailPollTimer");
-    let watchdog_timer = qml.object_by_id("packageConnectionWatchdog");
-    let timers = qml.objects_of_type("Timer");
-
     assert_eq!(
         vesc_connection.bindings.get("target").map(String::as_str),
         Some("VescIf")
@@ -469,6 +465,41 @@ fn qml_timers_and_connections_wire_real_handlers() {
             .map(String::as_str),
         Some("function onUnintentionalBleDisconnect(){state.resetTrailConfigState();}")
     );
+
+    let trail_presets = qml.object_by_id("trailPresets");
+    let state_conn_src = trail_presets
+        .properties
+        .get("stateConnections")
+        .and_then(|p| p.value_src.as_deref())
+        .expect("trailPresets.stateConnections");
+    assert!(state_conn_src.contains("target:mainItem.state"));
+    let preset_connections = qml
+        .objects_of_type("Connections")
+        .into_iter()
+        .find(|c| c.bindings.get("target").map(String::as_str) == Some("mainItem.state"))
+        .expect("Connections targeting mainItem.state");
+    assert_eq!(
+        preset_connections
+            .functions
+            .get("onTrailConfigLoadedChanged")
+            .map(String::as_str),
+        Some("function onTrailConfigLoadedChanged(){trailPresets.refreshLivePresetLabel();}")
+    );
+    assert_eq!(
+        preset_connections
+            .functions
+            .get("onTrailConfigSynced")
+            .map(String::as_str),
+        Some("function onTrailConfigSynced(){trailPresets.refreshLivePresetLabel();}")
+    );
+}
+
+#[test]
+fn qml_timers_wire_real_handlers() {
+    let qml = ParsedQml::parse(FLOAT_OUT_BOY_QML, "ui.qml");
+    let trail_poll_timer = qml.object_by_id("trailPollTimer");
+    let watchdog_timer = qml.object_by_id("packageConnectionWatchdog");
+    let timers = qml.objects_of_type("Timer");
 
     assert_eq!(
         watchdog_timer.bindings.get("interval").map(String::as_str),
