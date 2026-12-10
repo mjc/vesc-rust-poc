@@ -94,58 +94,6 @@ const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> Pid
 }
 
 impl LoopState {
-    /// Update Float Out Boy's P/I/rate-P currents and scale state for one tick.
-    #[inline]
-    pub(super) fn update_pid(
-        self,
-        config: &LoopConfig,
-        input: &LoopInput,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
-        alpha_1hz: f32,
-    ) -> (Torques, Self) {
-        // C map: `pid.c:61-89` computes raw proportional/integral/rate terms, updates
-        // the directional scale EMAs, and then multiplies by the updated scales.
-        let error = input.setpoint - input.balance_pitch;
-        let increment = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
-        let integral = self
-            .pid
-            .integral_torque
-            .plus(REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(increment));
-        let integral = if config.ki_limit.current().is_positive() {
-            integral.clamped_to(
-                REFLOAT_COMPAT_TORQUE_CONSTANT.torque_limit_from_current_limit(config.ki_limit),
-            )
-        } else {
-            integral
-        };
-        let next_state = self.with_updated_pid_state(config, input.motor_erpm, integral, alpha_1hz);
-
-        let angle_scale = selected_scale(
-            error.is_positive(),
-            next_state.pid.kp_accel_scale,
-            next_state.pid.kp_brake_scale,
-        );
-        let angle_proportional = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(error * config.kp.scaled_by(angle_scale));
-
-        let raw_rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(input.pitch_rate * -config.kp2);
-        let rate_scale = selected_scale(
-            raw_rate_damping.is_positive(),
-            next_state.pid.kp2_accel_scale,
-            next_state.pid.kp2_brake_scale,
-        );
-        let rate_damping = raw_rate_damping * rate_scale;
-
-        let torques = Torques {
-            angle_proportional,
-            rate_damping,
-            integral,
-        };
-
-        (torques, next_state)
-    }
-
     /// Store integral current and smooth PID scales like upstream `pid_update`.
     #[inline]
     pub(super) fn with_updated_pid_state(

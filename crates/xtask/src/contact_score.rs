@@ -827,7 +827,7 @@ mod tests {
 
     fn make_csv(rows: &[String]) -> String {
         let mut out = String::from(
-            "# command=48 firmware=7.0 mode=ObserverOnly shadow_eval=false config_crc32=0xdeadbeef wheel_radius_m=0.133 mass_kg=75 torque_constant_nm_per_a=0.5\n",
+            "# command=48 firmware=7.0 mode=TrailFeel config_crc32=0xdeadbeef wheel_radius_m=0.133 mass_kg=75 torque_constant_nm_per_a=0.5\n",
         );
         out.push_str(EXPECTED_CSV_HEADER);
         out.push('\n');

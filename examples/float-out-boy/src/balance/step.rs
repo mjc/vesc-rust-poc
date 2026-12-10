@@ -1,5 +1,4 @@
-use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
-use crate::motor_torque::MotorTorque;
+use super::loop_io::{LoopConfig, LoopInput, LoopState};
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::{
     Acceleration, AllocatorOutput, BoardSpeed, BoundedAllocatorInput, FeedforwardPermission,
@@ -10,63 +9,6 @@ use vescpkg_rs::MotorCurrent;
 use vescpkg_rs::prelude::VescSeconds;
 
 impl LoopState {
-    #[inline]
-    pub(crate) fn advance_balance_loop_elapsed(
-        self,
-        config: LoopConfig,
-        input: LoopInput,
-        elapsed: VescSeconds,
-    ) -> LoopOutput {
-        let alpha_1hz = super::ema_alpha(1.0, elapsed);
-        let (pid_torques, state) = self.update_pid(&config, &input, elapsed, alpha_1hz);
-        let booster_torque =
-            input.filtered_booster_torque(&config, state.booster_torque, alpha_1hz);
-        let pitch_based = super::current::PitchBasedCurrent::from_rate_and_booster(
-            pid_torques.rate_damping,
-            booster_torque,
-            input.motor_torque_constant,
-            state.softstart_pid_limit,
-            input.motor_current_limits.positive(),
-            elapsed,
-        );
-
-        // C map: `third_party/float-out-boy/src/main.c:941-942` clamps the requested
-        // balance current to the selected magnitude while preserving sign and NaN.
-        let target_current = RideCurrent::new(
-            input
-                .current_limit()
-                .clamp(
-                    input.motor_torque_constant.motor_current_from_torque(
-                        pid_torques.angle_proportional.plus(pid_torques.integral),
-                    ) + pitch_based.current,
-                )
-                .current(),
-        );
-        let state = LoopState {
-            booster_torque,
-            softstart_pid_limit: pitch_based.softstart_pid_limit,
-            ..state
-        };
-
-        LoopOutput {
-            state,
-            target_current,
-        }
-    }
-
-    /// Filter a motor-coordinate target current into `balance_current` with a 25 Hz EMA.
-    #[inline]
-    pub(crate) fn smooth_current(
-        &mut self,
-        target: MotorCurrent,
-        elapsed: VescSeconds,
-    ) -> MotorCurrent {
-        self.balance_current = self
-            .balance_current
-            .lerp(target, super::ema_alpha(25.0, elapsed));
-        self.balance_current
-    }
-
     /// Evaluate tentative PID, run feedback-first allocation, commit anti-windup, and clamp post-EMA current.
     #[inline]
     pub(crate) fn advance_balance_loop_in_place_with_trail(
@@ -120,7 +62,6 @@ impl LoopState {
         let i_fb_clip_pid =
             RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_clip_motor);
         *self = Self {
-            booster_torque: MotorTorque::ZERO,
             softstart_pid_limit,
             ..eval.next_state
         }
@@ -164,10 +105,8 @@ fn compute_trail_fb_request(
     eval: super::pid::TrailPidEval,
     elapsed: VescSeconds,
 ) -> (RideCurrent, MotorCurrent, bool) {
-    // Suppress legacy booster in `TrailFeel` so `theta_brake` / feedforward never double-actuate.
-    let pitch_based = super::current::PitchBasedCurrent::from_rate_and_booster(
+    let pitch_based = super::current::PitchBasedCurrent::from_rate(
         eval.torques.rate_damping,
-        MotorTorque::ZERO,
         input.motor_torque_constant,
         eval.next_state.softstart_pid_limit,
         input.motor_current_limits.positive(),
@@ -215,7 +154,7 @@ mod tests;
 #[cfg(test)]
 mod trail_anti_windup_tests {
     use super::*;
-    use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
+    use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
     use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm};
@@ -232,21 +171,13 @@ mod trail_anti_windup_tests {
             kp_brake: PidScale::new(1.0),
             kp2_brake: PidScale::new(1.0),
             ki_limit: MotorCurrentLimit::new(Current::from_amps(30.0)),
-            booster_angle: Angle::from_degrees(0.0),
-            booster_ramp: Angle::from_degrees(0.0),
-            booster_current: MotorCurrent::ZERO,
-            brkbooster_angle: Angle::from_degrees(0.0),
-            brkbooster_ramp: Angle::from_degrees(0.0),
-            brkbooster_current: MotorCurrent::ZERO,
         }
     }
 
     fn test_loop_input(error_deg: f32, limit_a: f32) -> LoopInput {
         LoopInput {
             setpoint: Angle::from_degrees(error_deg),
-            brake_tilt_setpoint: Angle::from_degrees(0.0),
             balance_pitch: Angle::from_degrees(0.0),
-            raw_pitch: Angle::from_degrees(0.0),
             pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
             motor_erpm: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
             motor_current: MotorCurrent::ZERO,

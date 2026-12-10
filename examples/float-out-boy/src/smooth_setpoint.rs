@@ -1,4 +1,6 @@
-use vescpkg_rs::prelude::{Angle, AngularVelocity, Rpm, SampleRate, VescSeconds};
+#[cfg(test)]
+use vescpkg_rs::prelude::Rpm;
+use vescpkg_rs::prelude::{Angle, AngularVelocity, SampleRate, VescSeconds};
 use vescpkg_rs::{FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier};
 
 pub(crate) type SmoothSetpointMultiplier = FilteredSlewMultiplier;
@@ -9,11 +11,13 @@ pub(crate) enum SmoothSetpointDirection {
     /// Forward travel.
     Forward,
     /// Reverse travel.
+    #[cfg(test)]
     Reverse,
 }
 
 impl SmoothSetpointDirection {
     /// Select a direction from a forward flag.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn from_forward(forward: bool) -> Self {
         if forward {
@@ -24,6 +28,7 @@ impl SmoothSetpointDirection {
     }
 
     /// Select forward for non-negative electrical RPM and reverse otherwise.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_erpm(erpm: Rpm) -> Self {
         Self::from_forward(!erpm.is_negative())
@@ -34,6 +39,7 @@ impl SmoothSetpointDirection {
     pub(crate) const fn is_forward(self) -> bool {
         match self {
             Self::Forward => true,
+            #[cfg(test)]
             Self::Reverse => false,
         }
     }
@@ -74,6 +80,7 @@ impl SmoothSetpointConfig {
     }
 
     /// Replace the shared forward and reverse disengaging slew limit.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn with_off_speed(mut self, off_speed: AngularVelocity) -> Self {
         self.off_speed_up = off_speed;
@@ -147,10 +154,6 @@ impl SmoothSetpoint {
             SetpointPhase::Disengaging => off_speed,
             SetpointPhase::Crossing => on_speed.max(off_speed),
         }
-    }
-
-    pub(crate) fn wind_down(&mut self) {
-        self.filter.wind_down(SmoothSetpointMultiplier::ONE);
     }
 
     #[must_use]

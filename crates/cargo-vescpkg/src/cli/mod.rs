@@ -194,16 +194,12 @@ struct FobContactDumpArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum CliTrailMode {
-    Disabled,
-    ObserverOnly,
     TrailFeel,
 }
 
 impl From<CliTrailMode> for float_out_boy_protocol::trail::TrailMode {
     fn from(mode: CliTrailMode) -> Self {
         match mode {
-            CliTrailMode::Disabled => Self::Disabled,
-            CliTrailMode::ObserverOnly => Self::ObserverOnly,
             CliTrailMode::TrailFeel => Self::TrailFeel,
         }
     }
@@ -237,8 +233,6 @@ struct FobTrailConfigArgs {
     preset: Option<CliTrailPreset>,
     #[arg(long, value_enum)]
     mode: Option<CliTrailMode>,
-    #[arg(long)]
-    shadow_eval: Option<bool>,
     #[arg(long)]
     gains_enable: Option<bool>,
     #[arg(long)]

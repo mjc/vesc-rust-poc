@@ -5,7 +5,6 @@
 use crate::balance::LoopConfig;
 pub(crate) use crate::package::motor_control::ParkingBrakeMode as FloatOutBoyParkingBrakeMode;
 use crate::protocol::FloatOutBoyFootpadAdcMapping;
-use crate::smooth_setpoint::SmoothSetpointConfig;
 use crate::{
     leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
@@ -43,7 +42,7 @@ pub(crate) use ride_policy::{
 // `third_party/float-out-boy/src/main.c:2388-2396`.
 vescpkg_rs::firmware_section_static!(
     ".text.float_out_boy_config_xml",
-    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 8_267] = *include_bytes!("conf/float_out_boy_config.dat")
+    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 8_389] = *include_bytes!("conf/float_out_boy_config.dat")
 );
 
 // Pinned Refloat cutoff generated serialized default custom config. Upstream
@@ -256,12 +255,6 @@ impl FloatOutBoyConfigImage {
             kp_brake: balance.kp_brake(),
             kp2_brake: balance.kp2_brake(),
             ki_limit: balance.ki_limit(),
-            booster_angle: balance.booster_angle(),
-            booster_ramp: balance.booster_ramp(),
-            booster_current: balance.booster_current(),
-            brkbooster_angle: balance.brake_booster_angle(),
-            brkbooster_ramp: balance.brake_booster_ramp(),
-            brkbooster_current: balance.brake_booster_current(),
         }
     }
 
@@ -649,33 +642,6 @@ vescpkg_rs::generated_custom_config_view! {
         ATR_AMPS_DECEL_RATIO_FIELD: CustomConfigScaledField<AtrAmpsRatio> => atr_amps_decel_ratio -> AtrAmpsRatio, offset: 174, scale: 100.0;
         BRAKE_TILT_STRENGTH_FIELD: CustomConfigScaledField<BrakeTiltStrength> => brake_tilt_strength -> BrakeTiltStrength, offset: 176, scale: 100.0;
         BRAKE_TILT_LINGERING_FIELD: CustomConfigScaledField<BrakeTiltLingering> => brake_tilt_lingering -> BrakeTiltLingering, offset: 178, scale: 1000.0;
-    }
-}
-
-impl FloatOutBoyBalanceConfig<'_> {
-    pub(crate) fn torque_tilt_filter(
-        self,
-        winddown_time_constant: VescSeconds,
-    ) -> SmoothSetpointConfig {
-        SmoothSetpointConfig::symmetric(
-            self.torque_tilt_filter_time_constant(),
-            self.torque_tilt_filter_on_speed_time_constant(),
-            self.torque_tilt_filter_off_speed_time_constant(),
-            winddown_time_constant,
-            self.torque_tilt_filter_on_speed_limit(),
-            self.torque_tilt_filter_off_speed_limit(),
-        )
-    }
-
-    pub(crate) fn atr_filter(self, winddown_time_constant: VescSeconds) -> SmoothSetpointConfig {
-        SmoothSetpointConfig::symmetric(
-            self.atr_filter_time_constant(),
-            self.atr_filter_on_speed_time_constant(),
-            self.atr_filter_off_speed_time_constant(),
-            winddown_time_constant,
-            self.atr_filter_on_speed_limit(),
-            self.atr_filter_off_speed_limit(),
-        )
     }
 }
 

@@ -526,16 +526,14 @@ impl TrailOnlineIdTracker {
     /// Snapshot preserved telemetry while stopped or when online ID is inactive.
     ///
     /// Keeps converged `delta_ka` visible in QML ("Learned: XX kg" / "Use Learned") after stopping
-    /// when `calibration_id == 0` and either `auto_calibrate_ka_enable` or `shadow_eval` is active,
+    /// when `calibration_id == 0` and `auto_calibrate_ka_enable` is active,
     /// and resets stale slew state whenever auto-calibration is disabled.
     #[must_use]
     pub fn persisted_output(&mut self, config: &TrailConfigV1) -> OnlineIdOutput {
         if !config.auto_calibrate_ka_enable || config.calibration_id != 0 {
             self.delta_ka.reset_active_slew();
         }
-        if config.calibration_id == 0
-            && (config.auto_calibrate_ka_enable || config.shadow_eval)
-            && self.delta_ka.converged
+        if config.calibration_id == 0 && config.auto_calibrate_ka_enable && self.delta_ka.converged
         {
             OnlineIdOutput {
                 rls_valid: true,
@@ -602,8 +600,7 @@ impl TrailOnlineIdTracker {
             self.delta_ka.reset_ride_filters();
         }
 
-        let run_rls_3param =
-            config.shadow_eval || config.calibration_id != 0 || !config.auto_calibrate_ka_enable;
+        let run_rls_3param = config.calibration_id != 0 || !config.auto_calibrate_ka_enable;
         if run_rls_3param && input.eligible && config.observer_tau_s > 0.0 {
             self.update_rls(config, &input);
         } else {
@@ -1546,7 +1543,6 @@ mod tests {
         let mut tracker = TrailOnlineIdTracker::new();
         let cfg = TrailConfigV1 {
             mode: crate::trail::TrailMode::TrailFeel,
-            shadow_eval: true,
             auto_calibrate_ka_enable: true,
             mass_kg: 120.0,
             ..TrailConfigV1::DEFAULT
@@ -1592,7 +1588,39 @@ mod tests {
             calibration_id: 42,
             ..cfg
         };
-        let manual_out = tracker.current_output(&manual_cfg, 0.0);
+        let mut manual_observer = LongitudinalLoadObserver::new();
+        let mut manual_tracker = TrailOnlineIdTracker::new();
+        let mut manual_v_m_s = 2.0_f32;
+        let mut manual_out = OnlineIdOutput::default();
+        for step in 0_u16..2_000 {
+            let t = f32::from(step) * dt_s;
+            let i_q_cmd = 14.0 + 18.0 * (2.4 * t).sin();
+            manual_v_m_s = (manual_v_m_s + (true_k_a * i_q_cmd - 0.18) * dt_s).clamp(1.0, 8.0);
+            let obs = manual_observer.step(
+                &manual_cfg,
+                make_observer_test_input(dt_s, manual_v_m_s, i_q_cmd, k_t, wheel_radius),
+            );
+            manual_out = manual_tracker.step(
+                &manual_cfg,
+                OnlineIdInput {
+                    dt: VescSeconds::from_seconds(dt_s),
+                    eligible: true,
+                    observer_valid: obs.valid,
+                    wheelslip: false,
+                    v_board: obs.v_board,
+                    a_meas_board: obs.a_meas_board,
+                    held_dir: obs.held_dir,
+                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(i_q_cmd)),
+                    torque_constant: TorqueConstant::try_new(k_t).expect("valid torque constant"),
+                    wheel_radius,
+                    yaw_rate: WorldYawRate::ZERO,
+                    roll: Angle::ZERO,
+                    f_z_world_max: Some(Acceleration::STANDARD_GRAVITY),
+                    slip_imu: None,
+                    ..OnlineIdInput::default()
+                },
+            );
+        }
         assert!(manual_out.rls_valid);
         assert!((manual_out.rls_k_a_est - true_k_a).abs() < 0.008);
     }

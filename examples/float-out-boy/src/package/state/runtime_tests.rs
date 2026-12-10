@@ -1216,74 +1216,6 @@ fn running_nose_angling_changes_the_production_setpoint_like_float_out_boy() {
     assert!((board - expected).abs() < 0.000_001, "board={board}");
 }
 
-#[test]
-fn running_torque_and_atr_update_runtime_setpoints_like_float_out_boy() {
-    let (now, telemetry, mut state) = running_speed_or_sag_fixture(
-        InputVoltage::new(Voltage::from_volts(72.0)),
-        DirectionalMotorCurrent::new(Current::from_amps(30.0)),
-        VehicleSpeed::new(Speed::ZERO),
-    );
-    state.disable_trail_for_legacy_test();
-    let telemetry = telemetry
-        .with_runtime_motor(
-            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(3_000.0)),
-            VehicleSpeed::new(Speed::ZERO),
-            TotalMotorCurrent::new(Current::from_amps(30.0)),
-            InputCurrent::new(Current::ZERO),
-            DutyCycle::new(SignedRatio::from_ratio_const(0.1)),
-        )
-        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)));
-    edit_config(&mut state, |config| {
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
-            MotorCurrent::new(Current::ZERO)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            crate::config::TorqueTiltStrength::new(0.1)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
-            Angle::from_degrees(10.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(100.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
-            crate::config::AtrStrength::new(1.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_DOWN_FIELD,
-            crate::config::AtrStrength::new(1.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_UP_FIELD,
-            Angle::ZERO
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_THRESHOLD_DOWN_FIELD,
-            Angle::ZERO
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_ON_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(100.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::ATR_FILTER_OFF_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(100.0)
-        ));
-    });
-
-    tick_running_protective_pushback(&mut state, &telemetry, now);
-    run_stationary_imu_tick(&mut state, Angle::ZERO);
-
-    let setpoints = state.all_data_payloads().setpoints();
-    assert!(setpoints.torque_tilt().is_positive());
-    assert!(setpoints.atr().is_negative());
-}
-
 fn set_protective_ride_state(
     state: &mut FloatOutBoyPackageState,
     mode: FloatOutBoyMode,
@@ -1712,7 +1644,6 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
         DirectionalMotorCurrent::new(Current::from_amps(30.0)),
         VehicleSpeed::new(Speed::ZERO),
     );
-    state.disable_trail_for_legacy_test();
     let telemetry = telemetry
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(200.0)),
@@ -1725,37 +1656,29 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
     edit_config(&mut state, |config| {
         assert!(config.set(crate::config::FloatOutBoyFaultConfig::DARKRIDE_FIELD, true));
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
-            MotorCurrent::new(Current::ZERO)
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD,
+            Angle::from_degrees(2.0)
         ));
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            crate::config::TorqueTiltStrength::new(0.5)
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD,
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(100.0))
         ));
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
-            Angle::from_degrees(5.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(100.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(50.0)
+            crate::config::FloatOutBoyConfigImage::NOSE_ANGLING_SPEED_FIELD,
+            AngularVelocity::from_degrees_per_second(20.0)
         ));
     });
     state.reconfigure_main_loop_filters(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE);
 
-    // Build non-zero torque tilt while upright so the modifier state is seeded.
+    // Build non-zero nose angling while upright so modifier state is seeded below target.
     for tick in 1..=20 {
         tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(tick));
     }
-    let seeded_torque = state.all_data_payloads().setpoints().torque_tilt();
-    assert!(seeded_torque.as_degrees() > 0.0);
+    let seeded_board = state.all_data_payloads().setpoints().board();
+    assert!(seeded_board.as_degrees() > 0.0 && seeded_board.as_degrees() < 2.0);
 
-    // Activate darkride together with wheelslip: modifiers must freeze (no wind-down)
-    // and contribute zero to `board_setpoint`, while preserving frozen telemetry channels.
+    // Activate darkride together with wheelslip: modifiers freeze (no advance)
+    // and `board_setpoint` stays zeroed while inverted.
     telemetry.set_imu_attitude(Angle::from_degrees(160.0), Angle::ZERO, Angle::ZERO);
     let darkride_wheelslip = state
         .all_data_payloads()
@@ -1775,10 +1698,9 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
         state.all_data_payloads().ride_state().darkride(),
         crate::protocol::FloatOutBoyDarkRideState::Active
     );
-    assert_eq!(during_darkride.torque_tilt(), seeded_torque);
     assert_eq!(during_darkride.board(), Angle::ZERO);
 
-    // Return upright with wheelslip still active: modifiers resume and wind down from frozen state.
+    // Return upright: nose angling resumes cleanly from frozen state (`seeded_board + 1 step`).
     telemetry.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
     state.all_data_payloads =
         state
@@ -1794,8 +1716,8 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
         state.all_data_payloads().ride_state().darkride(),
         crate::protocol::FloatOutBoyDarkRideState::Upright
     );
-    assert!(resumed.torque_tilt() < seeded_torque);
-    assert!(resumed.board().is_positive());
+    assert!(resumed.board() > seeded_board);
+    assert!(resumed.board() < seeded_board + Angle::from_degrees(0.1));
 }
 
 #[test]
@@ -2707,7 +2629,7 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(60.0)));
     firmware.set_imu_ready(true);
     firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
-    let mut state = FloatOutBoyPackageState::new_legacy_refloat(
+    let mut state = FloatOutBoyPackageState::new(
         sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Ready,
             FloatOutBoyMode::Normal,
@@ -2720,24 +2642,16 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_START_CURRENT_FIELD,
-            MotorCurrent::new(Current::from_amps(1.0))
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ANGLE_FIELD,
+            Angle::from_degrees(2.0)
         ));
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-            crate::config::TorqueTiltStrength::new(0.1)
+            crate::config::FloatOutBoyConfigImage::TILTBACK_CONSTANT_ERPM_FIELD,
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(100.0))
         ));
         assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_ANGLE_LIMIT_FIELD,
-            Angle::from_degrees(3.0)
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(100.0),
-        ));
-        assert!(config.set(
-            crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD,
-            AngularVelocity::from_degrees_per_second(50.0),
+            crate::config::FloatOutBoyConfigImage::NOSE_ANGLING_SPEED_FIELD,
+            AngularVelocity::from_degrees_per_second(20.0)
         ));
     });
 
@@ -2763,8 +2677,8 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
         payloads.filtered_motor_current()
     );
     assert!(
-        payloads.setpoints().torque_tilt().as_degrees() > 0.0,
-        "torque tilt stayed unconfigured after engage reset: {:?}",
+        payloads.setpoints().board().as_degrees() > 0.0,
+        "nose angling stayed unconfigured after engage reset: {:?}",
         payloads.setpoints()
     );
 }

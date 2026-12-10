@@ -47,7 +47,7 @@ pub(in crate::cli) fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,theta_load_shadow_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg,experiments_valid_mask,accel_norm_g,accel_norm_min_g,f_z_world_mps2,f_z_world_max_mps2,slip_imu_mps2,curvature_grad_rate,pitch_aided_deg,roll_aided_deg,pitch_unaided_deg,roll_unaided_deg,rls_k_a_est,rls_a_rr_est,rls_k_v_est,r_pack_ohm,r_s_est_ohm,foc_duty_pred";
+const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,i_cmd_active_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg,experiments_valid_mask,accel_norm_g,accel_norm_min_g,f_z_world_mps2,f_z_world_max_mps2,slip_imu_mps2,curvature_grad_rate,pitch_aided_deg,roll_aided_deg,pitch_unaided_deg,roll_unaided_deg,rls_k_a_est,rls_a_rr_est,rls_k_v_est,r_pack_ohm,r_s_est_ohm,foc_duty_pred";
 
 fn write_fob_trail_log_csv(
     output: &mut impl std::io::Write,
@@ -57,12 +57,11 @@ fn write_fob_trail_log_csv(
     let info = report.session_info();
     writeln!(
         output,
-        "# schema_version={} firmware={}.{} mode={:?} shadow_eval={} calibration_id={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} observer_tau_s={} k_a={} theta_max_deg={}",
+        "# schema_version={} firmware={}.{} mode={:?} calibration_id={} config_crc32=0x{:08x} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} observer_tau_s={} k_a={} theta_max_deg={}",
         info.schema_version,
         fw.major(),
         fw.minor(),
         info.mode,
-        info.shadow_eval,
         info.calibration_id,
         info.config_crc32.as_u32(),
         info.wheel_radius_m,
@@ -77,7 +76,7 @@ fn write_fob_trail_log_csv(
         let t = sample.telemetry();
         writeln!(
             output,
-            "{},{},{},{},{},{},{},{},{},0x{:08x},0x{:08x},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+            "{},{},{},{},{},{},{},{},{},0x{:08x},0x{:08x},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
             sample.elapsed().as_millis(),
             t.device_time_us,
             t.imu_seq,
@@ -100,11 +99,8 @@ fn write_fob_trail_log_csv(
             t.a_load_m_s2,
             t.s_v,
             t.theta_load_active_deg,
-            t.theta_load_shadow_deg,
             t.setpoint_active_deg,
-            t.setpoint_shadow_deg,
             t.i_cmd_active_a,
-            t.i_cmd_shadow_a,
             t.a_load_min_m_s2,
             t.a_load_max_m_s2,
             t.i_q_meas_min_a,
@@ -191,7 +187,7 @@ pub(in crate::cli) fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode 
     ExitCode::SUCCESS
 }
 
-const TRAIL_DUMP_CSV_HEADER: &str = "device_time_us,mode,observer_valid,running,shadow_eval,gate_mask,limit_mask,v_board_m_s,i_q_meas_a,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,setpoint_shadow_deg,i_cmd_active_a,i_cmd_shadow_a,timestamp_ticks";
+const TRAIL_DUMP_CSV_HEADER: &str = "device_time_us,mode,observer_valid,running,gate_mask,limit_mask,v_board_m_s,i_q_meas_a,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,i_cmd_active_a,timestamp_ticks";
 
 fn write_fob_trail_dump_csv(
     output: &mut impl std::io::Write,
@@ -202,14 +198,13 @@ fn write_fob_trail_dump_csv(
     let hdr = report.header();
     writeln!(
         output,
-        "# schema_version={} firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} download_mode={:?} download_shadow_eval={} download_calibration_id={} download_config_crc32=0x{:08x} download_wheel_radius_m={} download_mass_kg={} download_torque_constant_nm_per_a={} download_observer_tau_s={} download_k_a={} download_theta_max_deg={}",
+        "# schema_version={} firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} download_mode={:?} download_calibration_id={} download_config_crc32=0x{:08x} download_wheel_radius_m={} download_mass_kg={} download_torque_constant_nm_per_a={} download_observer_tau_s={} download_k_a={} download_theta_max_deg={}",
         info.schema_version,
         fw.major(),
         fw.minor(),
         hdr.sample_rate_hz,
         hdr.decimation,
         info.mode,
-        info.shadow_eval,
         info.calibration_id,
         info.config_crc32.as_u32(),
         info.wheel_radius_m,
@@ -228,12 +223,11 @@ fn write_fob_trail_dump_csv(
         let elapsed_us = u64::from(sample.timestamp_ticks.wrapping_sub(first_tick)) * 100;
         writeln!(
             output,
-            "{},{},{},{},{},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
+            "{},{},{},{},0x{:08x},0x{:08x},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}",
             elapsed_us,
             u8::from(sample.mode),
             u8::from(sample.observer_valid),
             u8::from(sample.running()),
-            u8::from(sample.shadow_eval()),
             sample.gate_mask,
             sample.limit_mask,
             sample.v_board_m_s,
@@ -242,9 +236,7 @@ fn write_fob_trail_dump_csv(
             sample.s_v,
             sample.theta_load_active_deg,
             sample.setpoint_active_deg,
-            sample.setpoint_shadow_deg,
             sample.i_cmd_active_a,
-            sample.i_cmd_shadow_a,
             sample.timestamp_ticks,
         )?;
     }

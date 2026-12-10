@@ -634,7 +634,6 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     );
     let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
     cfg.mode = crate::trail::TrailMode::TrailFeel;
-    cfg.shadow_eval = true;
     state.trail_config = cfg;
     state.set_trail_active_config(cfg);
     state.trail_observer_output = crate::trail::ObserverOutput {
@@ -659,9 +658,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         theta_load_active: vescpkg_rs::Angle::from_degrees(-1.8),
         setpoint_active: vescpkg_rs::Angle::from_degrees(-1.5),
-        setpoint_shadow: vescpkg_rs::Angle::from_degrees(0.3),
         i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(24.5),
-        i_cmd_shadow: vescpkg_rs::MotorCurrent::from_amps(-12.2),
         limit_flags: TRAIL_LIMIT_HIGH_BIT_DIAG,
         ..crate::trail::TrailControlCompensationSnapshot::default()
     });
@@ -697,7 +694,6 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     assert_eq!(first.timestamp_ticks, 104);
     assert_eq!(first.mode, crate::trail::TrailMode::TrailFeel);
     assert!(first.observer_valid);
-    assert!(first.shadow_eval());
     assert!(
         first.gate_mask.contains(
             float_out_boy_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT
@@ -707,9 +703,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
     assert!((first.v_board_m_s - 5.5).abs() <= 0.01);
     assert!((first.a_load_m_s2 - 1.75).abs() <= 0.002);
     assert!((first.setpoint_active_deg - (-1.5)).abs() <= 0.01);
-    assert!((first.setpoint_shadow_deg - 0.3).abs() <= 0.01);
     assert!((first.i_cmd_active_a - 24.5).abs() <= 0.02);
-    assert!((first.i_cmd_shadow_a - (-12.2)).abs() <= 0.02);
 }
 
 #[test]
@@ -890,7 +884,7 @@ fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPacka
         capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
     )));
     state.trail_config = crate::trail::TrailConfigV1 {
-        mode: crate::trail::TrailMode::ObserverOnly,
+        mode: crate::trail::TrailMode::TrailFeel,
         wheel_radius_m: 0.133,
         ..crate::trail::TrailConfigV1::DEFAULT
     };

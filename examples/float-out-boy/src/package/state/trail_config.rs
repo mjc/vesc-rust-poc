@@ -96,29 +96,6 @@ impl FloatOutBoyPackageState {
         self.trail_telemetry.record_tick(&tick);
     }
 
-    pub(in crate::package) fn take_trail_firmware_log_due(
-        &mut self,
-        now: TimestampTicks,
-    ) -> Option<TrailTelemetryV1> {
-        let mode_active = match self.trail_config.mode {
-            crate::trail::TrailMode::Disabled => false,
-            crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-        };
-        if !mode_active
-            || !self.trail_config.shadow_eval
-            || self.all_data_payloads.ride_state().run_state()
-                != crate::protocol::FloatOutBoyRunState::Running
-        {
-            self.trail_firmware_log_ticks.restart(now);
-            return None;
-        }
-        if !self.trail_firmware_log_ticks.older_than_secs(now, 1) {
-            return None;
-        }
-        self.trail_firmware_log_ticks.restart(now);
-        Some(self.trail_telemetry.latest_snapshot())
-    }
-
     pub(in crate::package) fn take_trail_telemetry_snapshot(
         &mut self,
         now: TimestampTicks,
@@ -361,7 +338,6 @@ mod tests {
         replies.clear();
         let updated = TrailConfigV1 {
             mode: TrailMode::TrailFeel,
-            shadow_eval: true,
             calibration_id: 303,
             load_gain_up_deg_per_m_s2: 1.4,
             ..TrailConfigV1::DEFAULT
@@ -439,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn observer_only_tracks_uphill_load_without_altering_setpoint_and_resets_when_inverted() {
+    fn trail_feel_tracks_uphill_load_and_resets_when_inverted() {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
@@ -450,7 +426,7 @@ mod tests {
             FloatOutBoyMode::Normal,
         );
 
-        let run_ticks = |observer_only: bool, inverted: bool| {
+        let run_ticks = |inverted: bool| {
             let firmware = vescpkg_rs::test_support::FirmwareTest::new()
                 .with_runtime_motor(
                     ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
@@ -475,14 +451,12 @@ mod tests {
                 Angle::ZERO,
             );
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-            let mut state = FloatOutBoyPackageState::new_legacy_refloat(base_payloads);
-            if observer_only {
-                state.trail_config = TrailConfigV1 {
-                    mode: TrailMode::ObserverOnly,
-                    torque_constant_nm_per_a: 0.4,
-                    ..TrailConfigV1::DEFAULT
-                };
-            }
+            let mut state = FloatOutBoyPackageState::new(base_payloads);
+            state.trail_config = TrailConfigV1 {
+                mode: TrailMode::TrailFeel,
+                torque_constant_nm_per_a: 0.4,
+                ..TrailConfigV1::DEFAULT
+            };
             if inverted {
                 let dark = state
                     .all_data_payloads()
@@ -509,16 +483,12 @@ mod tests {
             )
         };
 
-        let (disabled_out, disabled_sp) = run_ticks(false, false);
-        assert!(!disabled_out.valid);
-        assert_f32_eq!(disabled_out.a_load.as_meters_per_second_squared(), 0.0);
-
-        let (obs_out, obs_sp) = run_ticks(true, false);
+        let (obs_out, obs_sp) = run_ticks(false);
         assert!(obs_out.valid);
         assert!(obs_out.a_load.as_meters_per_second_squared() > 0.5);
-        assert_eq!(obs_sp, disabled_sp);
+        assert!(obs_sp.as_degrees() > 0.5);
 
-        let (inverted_out, _) = run_ticks(true, true);
+        let (inverted_out, _) = run_ticks(true);
         assert!(!inverted_out.valid);
         assert_f32_eq!(inverted_out.a_load.as_meters_per_second_squared(), 0.0);
     }
@@ -552,7 +522,7 @@ mod tests {
         let adc = AdcVoltage::new(Voltage::from_volts(3.0));
         let mut state = FloatOutBoyPackageState::new(base_payloads);
         state.trail_config = TrailConfigV1 {
-            mode: TrailMode::ObserverOnly,
+            mode: TrailMode::TrailFeel,
             calibration_id: 91,
             torque_constant_nm_per_a: 0.4,
             ..TrailConfigV1::DEFAULT
@@ -585,7 +555,7 @@ mod tests {
         ));
         let info = TrailSessionInfoV1::decode_response(&replies[0]).unwrap();
         assert_eq!(info.calibration_id, 91);
-        assert_eq!(info.mode, TrailMode::ObserverOnly);
+        assert_eq!(info.mode, TrailMode::TrailFeel);
         assert_f32_eq!(info.wheel_radius_m, 0.0825);
         assert_f32_eq!(info.torque_constant_nm_per_a, 0.4);
 
@@ -628,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn s2_shadow_eval_is_strictly_isolated_in_observer_only_and_trail_feel_updates_setpoint() {
+    fn trail_feel_updates_setpoint_and_suppresses_legacy_modifier_channels() {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
@@ -639,104 +609,47 @@ mod tests {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         );
-
-        let run_scenario = |mode: TrailMode, shadow_eval: bool| {
-            let firmware = vescpkg_rs::test_support::FirmwareTest::new()
-                .with_runtime_motor(
-                    ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
-                    VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
-                    TotalMotorCurrent::new(Current::from_amps(30.0)),
-                    InputCurrent::new(Current::from_amps(10.0)),
-                    DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
-                )
-                .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
-                    30.0,
-                )))
-                .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
-                .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
-            firmware.set_imu_ready(true);
-            let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-            let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
-            state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-            state.trail_config = TrailConfigV1 {
-                mode,
-                shadow_eval,
-                torque_constant_nm_per_a: 0.4,
-                load_gain_up_deg_per_m_s2: 1.5,
-                theta_load_max_up_deg: 4.0,
-                ..TrailConfigV1::DEFAULT
-            };
-            let mut ticks = 20_000_u32;
-            for _ in 0..150 {
-                ticks += 20;
-                let _ = tick_float_out_boy_main_thread_with(
-                    &mut state,
-                    &firmware.telemetry(),
-                    &firmware.imu(),
-                    &firmware.motor(),
-                    adc,
-                    adc,
-                    TimestampTicks::from_ticks(ticks),
-                );
-            }
-            let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(ticks));
-            let fw_log_emitted = state
-                .take_trail_firmware_log_due(TimestampTicks::from_ticks(ticks + 15_000))
-                .map(|snap| {
-                    firmware.with_effects(|effects| {
-                        crate::trail::emit_trail_firmware_log(&snap, effects);
-                    });
-                })
-                .is_some();
-            (
-                telemetry,
-                state.all_data_payloads().setpoints(),
-                state.balance_loop,
-                state.balance_filter,
-                fw_log_emitted,
+        let firmware = vescpkg_rs::test_support::FirmwareTest::new()
+            .with_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
+                VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
+                TotalMotorCurrent::new(Current::from_amps(30.0)),
+                InputCurrent::new(Current::from_amps(10.0)),
+                DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
             )
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(30.0)))
+            .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
+            .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
+        firmware.set_imu_ready(true);
+        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+        let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
+        state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+        state.trail_config = TrailConfigV1 {
+            mode: TrailMode::TrailFeel,
+            torque_constant_nm_per_a: 0.4,
+            load_gain_up_deg_per_m_s2: 1.5,
+            theta_load_max_up_deg: 4.0,
+            ..TrailConfigV1::DEFAULT
         };
-
-        let (disabled_tel, disabled_sp, disabled_loop, disabled_filter, disabled_log) =
-            run_scenario(TrailMode::Disabled, false);
-        let (shadow_tel, shadow_sp, shadow_loop, shadow_filter, shadow_log) =
-            run_scenario(TrailMode::ObserverOnly, true);
-
-        // Active setpoints, balance_filter, and balance_loop must remain bit-for-bit identical in ObserverOnly + Shadow!
-        assert_eq!(shadow_sp, disabled_sp);
-        assert_eq!(shadow_loop, disabled_loop);
-        assert_eq!(shadow_filter, disabled_filter);
-        assert!(!disabled_log);
-        assert!(shadow_log);
-        assert!(shadow_tel.experiments_valid_mask.contains(
-            float_out_boy_protocol::trail_telemetry::TRAIL_EXP_IMU_VALID
-                | float_out_boy_protocol::trail_telemetry::TRAIL_EXP_AHRS_VALID
-        ));
-        assert_f32_eq!(shadow_tel.theta_load_active_deg, 0.0);
-        assert_f32_eq!(
-            shadow_tel.setpoint_active_deg,
-            disabled_tel.setpoint_active_deg
-        );
-        // Meanwhile shadow branch evaluated a positive uphill theta_load and nonzero shadow current delta!
-        assert!(shadow_tel.theta_load_shadow_deg > 0.5);
-        assert!(shadow_tel.setpoint_shadow_deg > shadow_tel.setpoint_active_deg + 0.5);
-        assert_f32_ne!(shadow_tel.i_cmd_shadow_a, shadow_tel.i_cmd_active_a);
-
-        // In active TrailFeel + Shadow, active setpoint rises by positive theta_load while legacy ATR/TorqueTilt
-        // wind down cleanly instead of stacking, and shadow tracks the legacy-free stock baseline.
-        let (active_tel, active_sp, _, _, _) = run_scenario(TrailMode::TrailFeel, true);
+        let mut ticks = 20_000_u32;
+        for _ in 0..150 {
+            ticks += 20;
+            let _ = tick_float_out_boy_main_thread_with(
+                &mut state,
+                &firmware.telemetry(),
+                &firmware.imu(),
+                &firmware.motor(),
+                adc,
+                adc,
+                TimestampTicks::from_ticks(ticks),
+            );
+        }
+        let active_tel = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(ticks));
+        let active_sp = state.all_data_payloads().setpoints();
         assert!(active_tel.theta_load_active_deg > 0.5);
-        assert!(active_sp.board() > disabled_sp.board() + Angle::from_degrees(0.5));
-        assert!(disabled_sp.atr().as_degrees().abs() > 0.04);
+        assert!(active_sp.board() > Angle::from_degrees(0.5));
         assert!(active_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
         assert!(active_sp.atr().as_degrees().abs() < 1.0e-5);
-        assert_f32_eq!(active_tel.theta_load_shadow_deg, 0.0);
-        let active_baseline_deg = (active_sp.board()
-            - Angle::from_degrees(active_tel.theta_load_active_deg)
-            - active_sp.brake_tilt()
-            - active_sp.turn_tilt())
-        .as_degrees();
-        assert_f32_eq!(active_tel.setpoint_shadow_deg, active_baseline_deg);
         let _ = TrailTelemetryV1::RESPONSE_BYTES;
     }
 
@@ -798,7 +711,8 @@ mod tests {
         state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
         state.trail_config = TrailConfigV1 {
             mode: TrailMode::TrailFeel,
-            shadow_eval: true,
+            auto_calibrate_ka_enable: true,
+            calibration_id: 1,
             wheel_radius_m: configured_radius_m,
             mass_kg: 50.0,
             torque_constant_nm_per_a: 0.4,

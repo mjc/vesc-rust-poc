@@ -8,8 +8,8 @@ use super::{
     Angle, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
-    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm, TimestampTicks,
-    float_out_boy_state_transition,
+    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, RideModifierState, Rpm,
+    TimestampTicks, float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
@@ -435,7 +435,6 @@ fn prepare_phase_inputs(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
     system_time_ticks: TimestampTicks,
-    elapsed: VescSeconds,
 ) -> PhaseInputs {
     let mut ride_state = state.all_data_payloads.ride_state();
     let startup_became_ready =
@@ -462,11 +461,6 @@ fn prepare_phase_inputs(
     let (imu_pitch, imu_roll) = read_phase_attitude(state, ride_state.mode(), imu);
     let pitch_abs = imu_pitch.abs();
     let roll_abs = imu_roll.abs();
-    state.ride_modifiers.aggregate_yaw(
-        imu.yaw,
-        elapsed,
-        state.frequency_trackers.main.filter_frequency(),
-    );
     let (next_ride_state, darkride_alert) = state.darkride.refresh_state(
         ride_state,
         run_state,
@@ -511,7 +505,7 @@ fn evaluate_transition_phase(
     system_time_ticks: TimestampTicks,
     elapsed: VescSeconds,
 ) -> TransitionPhase {
-    let inputs = prepare_phase_inputs(state, imu, system_time_ticks, elapsed);
+    let inputs = prepare_phase_inputs(state, imu, system_time_ticks);
     let ride_state = inputs.ride_state;
     let mut run_state = inputs.run_state;
 
@@ -1475,29 +1469,17 @@ fn advance_running_control(
         darkride.apply_sign(state.serialized_config.input_tilt_angle_limit()),
         elapsed,
     );
-    let suppress_legacy_modifiers = state.trail_config.mode == crate::trail::TrailMode::TrailFeel
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let setpoints = if darkride.is_active() {
-        state
-            .ride_modifiers
-            .frozen_setpoints(board_setpoint, remote_setpoint)
+        RideModifierState::frozen_setpoints(board_setpoint, remote_setpoint)
     } else {
-        state.ride_modifiers.advance_elapsed_with_trail_suppression(
+        state.ride_modifiers.advance_elapsed(
             &state.serialized_config,
             RideModifierInput {
                 base_setpoint: board_setpoint,
                 remote_setpoint,
-                balance_pitch: phase.balance_pitch,
                 motor_erpm: phase.motor_erpm,
-                filtered_torque: state.motor_torque_constant().torque_from_current(
-                    state.all_data_payloads.filtered_motor_current().current(),
-                ),
-                motor_current: state.all_data_payloads.motor_current(),
-                acceleration: phase.motor_acceleration,
-                wheelslip: phase.ride_state.wheelslip(),
             },
             elapsed,
-            suppress_legacy_modifiers,
         )
     };
     state.all_data_payloads.set_setpoints(setpoints);
@@ -1531,10 +1513,6 @@ pub(super) fn refresh(
         state.traction_control = false;
         state.remote_control.reset_runtime_vars();
         state.ride_modifiers.reset();
-        state.ride_modifiers.configure_smooth_setpoints(
-            state.serialized_config.balance(),
-            state.frequency_trackers.main.filter_frequency(),
-        );
         let balance_pitch = phase.balance_pitch;
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
@@ -1610,8 +1588,6 @@ fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         state.all_data_payloads.ride_state().mode(),
     );
     state.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
-    state.trail_shadow.reset();
-    state.trail_shadow_output = crate::trail::ShadowEvalOutput::default();
     state.trail_contact.reset();
     state.trail_contact_output = crate::trail::ContactOutput::default();
     if state.trail_contact_activity == super::TrailContactActivity::Active {
@@ -1633,11 +1609,8 @@ fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
     }
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         theta_load_active: state.trail_setpoint_output.theta_load,
-        theta_load_shadow: state.trail_shadow_output.theta_load_shadow,
         setpoint_active: active_setpoint,
-        setpoint_shadow: state.trail_shadow_output.setpoint_shadow,
         i_cmd_active: active_current,
-        i_cmd_shadow: state.trail_shadow_output.i_cmd_shadow,
         limit_flags,
         brake_demand: state.trail_brake_output.brake_demand,
         theta_brake: state.trail_brake_output.theta_brake,
@@ -1649,7 +1622,6 @@ fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
         m_r: state.trail_gains_output.m_r,
         m_i: state.trail_gains_output.m_i,
         allocator: state.trail_allocator_output,
-        shadow_active: state.trail_shadow_output.shadow_active,
         config_persist_failed: state.is_trail_config_persist_failed(),
     });
 }
@@ -1662,12 +1634,7 @@ fn update_trail_control(
     elapsed: VescSeconds,
     above_duty_limit: bool,
 ) {
-    let mode_enabled = match state.trail_config.mode {
-        crate::trail::TrailMode::Disabled => false,
-        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-    };
-    let eligible =
-        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let plant = state.trail_plant_params(&state.trail_config);
     let angular_rate = imu.angular_rate;
     let gyro_axle =
@@ -1691,11 +1658,7 @@ fn update_trail_control(
     );
     state.trail_observer_output = observer;
 
-    let trail_feel_permitted = eligible
-        && match state.trail_config.mode {
-            crate::trail::TrailMode::TrailFeel => true,
-            crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
-        };
+    let trail_feel_permitted = eligible;
     let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let centering =
         phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
@@ -1731,19 +1694,6 @@ fn update_trail_control(
         stock_setpoints,
     );
 
-    let shadow_out = step_trail_shadow_eval(
-        state,
-        phase,
-        (eligible, protection_active, trail_feel_permitted),
-        elapsed,
-        (
-            observer,
-            gyro_axle,
-            stock_setpoints,
-            setpoint_out.theta_load,
-        ),
-    );
-    state.trail_shadow_output = shadow_out;
     update_trail_online_id_experiment(
         state,
         imu,
@@ -1768,19 +1718,9 @@ fn resolve_contact_tick_context(
     Option<crate::trail::LandingSample>,
     bool,
 ) {
-    let mode_enabled = match state.trail_config.mode {
-        crate::trail::TrailMode::Disabled => false,
-        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-    };
-    let trail_feel_mode = match state.trail_config.mode {
-        crate::trail::TrailMode::TrailFeel => true,
-        crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
-    };
-    let eligible =
-        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
-    let active_aided = trail_feel_mode
-        && state.trail_config.aided_ahrs_enable
-        && state.trail_config.aided_ahrs_strength > 0.0;
+    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let active_aided =
+        state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
     let orientation = if let Some(active_aided_ori) = active_aided
         .then_some(state.trail_active_ahrs_orientation)
         .flatten()
@@ -1983,54 +1923,6 @@ fn sample_trail_contact_from_runtime(
         held_dir: if running { observer.held_dir } else { 1.0 },
     };
     state.sample_trail_contact_data_recorder(sample);
-}
-
-fn step_trail_shadow_eval(
-    state: &mut FloatOutBoyPackageState,
-    phase: &TransitionPhase,
-    (eligible, protection_active, trail_feel_permitted): (bool, bool, bool),
-    elapsed: VescSeconds,
-    (observer, gyro_axle, stock_setpoints, active_theta_load): (
-        crate::trail::ObserverOutput,
-        vescpkg_rs::prelude::AngularVelocity,
-        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
-        Angle,
-    ),
-) -> crate::trail::ShadowEvalOutput {
-    let active_theta_brake = if trail_feel_permitted {
-        state.trail_brake_output.theta_brake
-    } else {
-        Angle::ZERO
-    };
-    let active_theta_turn = if trail_feel_permitted {
-        state.trail_turn_output.theta_turn
-    } else {
-        Angle::ZERO
-    };
-    let loop_config = state.runtime_balance_loop_config();
-    let motor_torque_constant = state.motor_torque_constant();
-    state.trail_shadow.step(&crate::trail::ShadowEvalInput {
-        config: &state.trail_config,
-        eligible,
-        protection_active,
-        elapsed,
-        observer: &observer,
-        stock_setpoint: stock_setpoints.board(),
-        brake_tilt_setpoint: stock_setpoints.brake_tilt(),
-        active_theta_load,
-        active_theta_brake,
-        active_theta_turn,
-        active_loop_state: &state.balance_loop,
-        balance_pitch: phase.balance_pitch,
-        raw_pitch: phase.imu_pitch,
-        pitch_rate: gyro_axle,
-        motor_erpm: state.all_data_payloads.electrical_speed(),
-        motor_current: state.all_data_payloads.motor_current(),
-        motor_current_limits: &state.motor_config.motor_current_limits,
-        ride_mode: phase.ride_state.mode(),
-        motor_torque_constant,
-        loop_config: &loop_config,
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -2299,35 +2191,16 @@ fn update_trail_ahrs_and_imu_experiments(
     wheelslip: bool,
     observer: crate::trail::ObserverOutput,
 ) {
-    let mode_enabled = match state.trail_config.mode {
-        crate::trail::TrailMode::Disabled => false,
-        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-    };
-    let trail_feel_mode = match state.trail_config.mode {
-        crate::trail::TrailMode::TrailFeel => true,
-        crate::trail::TrailMode::Disabled | crate::trail::TrailMode::ObserverOnly => false,
-    };
-    let ride_eligible =
-        mode_enabled && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
-    let active_experiments = state.trail_config.shadow_eval && ride_eligible;
-    let active_aided = trail_feel_mode
-        && state.trail_config.aided_ahrs_enable
-        && state.trail_config.aided_ahrs_strength > 0.0;
+    let ride_eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let active_aided =
+        state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
     let slip_consumers_active =
         state.trail_config.slip_tc_enable || state.trail_config.auto_calibrate_ka_enable;
-    let imu_exp_active = active_experiments || (slip_consumers_active && ride_eligible);
+    let imu_exp_active = slip_consumers_active && ride_eligible;
     // Keep shadow AHRS primed whenever Slip TC is enabled even if active aiding is on, so
     // Slip TC engagement can hold attitude via bounded gyro propagation while active AHRS falls back.
-    let shadow_ahrs_active = active_experiments
-        || (imu_exp_active && (!active_aided || state.trail_config.slip_tc_enable));
-    let shadow_ahrs_strength =
-        if slip_consumers_active && state.trail_config.aided_ahrs_strength <= 0.0 {
-            1.0
-        } else if active_experiments {
-            state.trail_config.aided_ahrs_strength
-        } else {
-            1.0
-        };
+    let shadow_ahrs_active = imu_exp_active && (!active_aided || state.trail_config.slip_tc_enable);
+    let shadow_ahrs_strength = 1.0_f32;
 
     let accel = imu.acceleration;
     let accel_body = crate::trail::BodyAccelG::from_imu(accel);
@@ -2391,14 +2264,8 @@ fn update_trail_online_id_experiment(
     observer: crate::trail::ObserverOutput,
     plant: super::TrailPlantParams,
 ) {
-    let ride_eligible = match state.trail_config.mode {
-        crate::trail::TrailMode::Disabled => false,
-        crate::trail::TrailMode::ObserverOnly | crate::trail::TrailMode::TrailFeel => true,
-    } && crate::trail::trail_control_eligibility(phase.ride_state)
-        .is_eligible();
-    let online_id_active = (state.trail_config.shadow_eval
-        || state.trail_config.auto_calibrate_ka_enable)
-        && ride_eligible;
+    let ride_eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let online_id_active = state.trail_config.auto_calibrate_ka_enable && ride_eligible;
 
     if !online_id_active {
         state.trail_online_id.reset_ride_filters();

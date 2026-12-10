@@ -9,7 +9,6 @@ impl FobTrailConfigArgs {
             || self.seed_ka_prior
             || self.preset.is_some()
             || self.mode.is_some()
-            || self.shadow_eval.is_some()
             || self.gains_enable.is_some()
             || self.unloaded_spinup_cap.is_some()
             || self.airborne_iq_cap.is_some()
@@ -96,9 +95,6 @@ fn apply_trail_config_patch(
     }
     if let Some(mode) = args.mode {
         next.mode = mode.into();
-    }
-    if let Some(shadow_eval) = args.shadow_eval {
-        next.shadow_eval = shadow_eval;
     }
     if let Some(gains_enable) = args.gains_enable {
         next.gains_enable = gains_enable;
@@ -255,9 +251,8 @@ fn format_trail_config_summary(cfg: &float_out_boy_protocol::trail::TrailConfigV
         .torque_constant_override()
         .map_or_else(|| "auto".to_owned(), |kt| format!("{}", kt.as_nm_per_a()));
     format!(
-        "preset={preset_name} mode={:?} shadow_eval={} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} auto_calibrate_ka={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} load_gain_up={} load_gain_down={} load_bump_gain={} k_v={} deadband={} theta_load_max_up_deg={} theta_load_max_down_deg={} rate_deg_s={} release_rate_deg_s={} theta_load_reversal_boost={} load_speed_boost={} load_steep_ramp={} min_speed_m_s={}",
+        "preset={preset_name} mode={:?} gains_enable={} unloaded_spinup_cap={} airborne_iq_cap={} early_hv_pushback={} aided_ahrs={} aided_ahrs_strength={} slip_tc={} slip_tc_threshold={} slip_tc_derate={} auto_calibrate_ka={} hv_margin_v={} ff_load_gain={} ff_hit_gain={} calibration_id={} wheel_radius_m={} mass_kg={} torque_constant_nm_per_a={} k_a_prior_m_s2_per_a={:.6} a_rr={} aero_drag={} observer_tau_s={} load_gain_up={} load_gain_down={} load_bump_gain={} k_v={} deadband={} theta_load_max_up_deg={} theta_load_max_down_deg={} rate_deg_s={} release_rate_deg_s={} theta_load_reversal_boost={} load_speed_boost={} load_steep_ramp={} min_speed_m_s={}",
         cfg.mode,
-        cfg.shadow_eval,
         cfg.gains_enable,
         cfg.unloaded_spinup_cap_enable,
         cfg.airborne_iq_cap_enable,

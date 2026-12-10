@@ -30,13 +30,13 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         main_seq: 10,
         motor_sample_age_ms: 1,
         interval_sample_count: 10,
-        mode: float_out_boy_protocol::trail::TrailMode::ObserverOnly,
+        mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
         observer_valid: true,
         ride_state_raw: 0x0201,
-        gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_005F),
+        gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_009F),
         limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0001),
         latched_gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(
-            0x8000_007F,
+            0x8000_00BF,
         ),
         latched_limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(
             0x8000_0101,
@@ -50,11 +50,8 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         a_load_m_s2: 1.4,
         s_v: 1.0,
         theta_load_active_deg: 0.0,
-        theta_load_shadow_deg: -1.12,
         setpoint_active_deg: 0.5,
-        setpoint_shadow_deg: -0.62,
         i_cmd_active_a: 12.0,
-        i_cmd_shadow_a: 9.5,
         a_load_min_m_s2: -0.2,
         a_load_max_m_s2: 2.0,
         i_q_meas_min_a: 2.0,
@@ -95,11 +92,11 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
     assert!(meta.starts_with("# schema_version=1 firmware=6.5 "));
     let header = lines.next().expect("header line");
     assert_eq!(header, super::TRAIL_LOG_CSV_HEADER);
-    assert_eq!(header.split(',').count(), 49);
+    assert_eq!(header.split(',').count(), 46);
     let row = lines.next().expect("row line");
-    assert_eq!(row.split(',').count(), 49);
+    assert_eq!(row.split(',').count(), 46);
     assert!(
-        row.starts_with("20,20000,40,10,1,10,1,1,513,0x8000005f,0x80000001,0x8000007f,0x80000101,")
+        row.starts_with("20,20000,40,10,1,10,2,1,513,0x8000009f,0x80000001,0x800000bf,0x80000101,")
     );
     assert!(row.contains(",0x0000005f,"));
     assert!(!row.contains("-2147"));
@@ -132,7 +129,7 @@ fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
         timestamp_ticks: 1000,
         mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
         observer_valid: true,
-        gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF),
+        gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_009F),
         limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0305),
         v_board_m_s: 4.5,
         i_q_meas_a: 22.0,
@@ -140,9 +137,7 @@ fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
         s_v: 0.99,
         theta_load_active_deg: -1.75,
         setpoint_active_deg: -1.4,
-        setpoint_shadow_deg: 0.35,
         i_cmd_active_a: 25.0,
-        i_cmd_shadow_a: 21.0,
     };
     let mut page = vec![101_u8, 43, 0, 0, 0, 7];
     page.extend_from_slice(&sample.encode());
@@ -152,7 +147,7 @@ fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
     assert_eq!(decoded.len(), 1);
     assert_eq!(
         decoded[0].gate_mask,
-        float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_00DF)
+        float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_009F)
     );
     assert_eq!(
         decoded[0].limit_mask,
@@ -187,9 +182,9 @@ fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
     assert!(meta.contains("download_config_crc32=0x"));
     let header = lines.next().expect("header line");
     assert_eq!(header, super::TRAIL_DUMP_CSV_HEADER);
-    assert_eq!(header.split(',').count(), 17);
+    assert_eq!(header.split(',').count(), 14);
     let row = lines.next().expect("row line");
-    assert_eq!(row.split(',').count(), 17);
-    assert!(row.starts_with("0,2,1,1,1,0x800000df,0x80000305,"));
+    assert_eq!(row.split(',').count(), 14);
+    assert!(row.starts_with("0,2,1,1,0x8000009f,0x80000305,"));
     assert!(row.ends_with(",1000"));
 }

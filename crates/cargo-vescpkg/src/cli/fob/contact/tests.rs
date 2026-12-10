@@ -222,7 +222,7 @@ fn fob_contact_dump_parses_flags_decodes_pages_and_encodes_ccm_and_csv() {
         config_crc32: ConfigCrc32::from_raw(0x1234_5678),
         wheel_radius_m: 0.135,
         rho_body_m: [-0.22, 0.0, 0.05],
-        trail_mode: TrailMode::ObserverOnly,
+        trail_mode: TrailMode::TrailFeel,
     };
     let info = TrailSessionInfoV1::from_resolved_config(
         &TrailConfigV1::DEFAULT,

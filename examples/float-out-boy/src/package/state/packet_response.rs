@@ -323,7 +323,7 @@ impl FloatOutBoyPackageState {
         LegacyRealtimeSnapshot {
             all_data_payloads: self.all_data_payloads,
             remote_input: self.remote_control.input(),
-            atr_accel_diff: self.ride_modifiers.atr_accel_diff(),
+            atr_accel_diff: 0.0,
         }
     }
 

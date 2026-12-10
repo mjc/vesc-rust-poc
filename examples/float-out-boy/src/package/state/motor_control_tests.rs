@@ -196,7 +196,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         let expected_current = current_limit * output_alpha();
         let telemetry = FirmwareTest::new()
             .with_runtime_motor(
-                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
                 VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
                 TotalMotorCurrent::new(Current::from_amps(motor_current)),
                 InputCurrent::new(Current::from_amps(0.0)),
@@ -221,7 +221,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
-        let mut state = FloatOutBoyPackageState::new_legacy_refloat(
+        let mut state = FloatOutBoyPackageState::new(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
                 .with_balance_pitch(Angle::from_radians(0.0))
