@@ -393,9 +393,9 @@ function mergeTuneWithDefaults(cfg){if(!cfg){return cfg;}var norm=convertFromOld
 function trailFeelTuneWarnings(cfg,isTune){if(!cfg)return[];var converted=convertFromOldFormat(cfg);var raw=converted.settings||converted.params||converted;var p=raw;if(Array.isArray(raw)){p={};for(var i=0;i<raw.length;i++){if(raw[i]&&raw[i].name){p[raw[i].name]=raw[i].value;}}}
 if(!p||typeof p!=="object")return[];var w=[];function numeric(name){if(!p.hasOwnProperty(name))return null;var n=p[name];return typeof n==="number"&&Number.isFinite(n)?n:NaN;}
 var kp=numeric("kp"),kp2=numeric("kp2"),ki=numeric("ki");if((kp!==null&&!Number.isFinite(kp))||(kp2!==null&&!Number.isFinite(kp2))||(ki!==null&&!Number.isFinite(ki))){w.push("Invalid numeric tune values");}else if((kp!==null&&kp>30)||(kp2!==null&&kp2>1.0)||(ki!==null&&ki>0.02)){w.push("High PID gains (kp/kp2/ki)");}
-var kpBrake=numeric("kp_brake"),kp2Brake=numeric("kp2_brake");if((kpBrake!==null&&!Number.isFinite(kpBrake))||(kp2Brake!==null&&!Number.isFinite(kp2Brake))||(kpBrake!==null&&Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>0.05)||(kp2Brake!==null&&Math.abs(kp2Brake-Number(defaultTuneSettings.kp2_brake))>0.05)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
+var kpBrake=numeric("kp_brake"),kp2Brake=numeric("kp2_brake");if((kpBrake!==null&&!Number.isFinite(kpBrake))||(kp2Brake!==null&&!Number.isFinite(kp2Brake))||(kpBrake!==null&&Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>1e-6)||(kp2Brake!==null&&Math.abs(kp2Brake-Number(defaultTuneSettings.kp2_brake))>1e-6)){w.push("Asymmetric brake gains (kp_brake/kp2_brake)");}
 var mahonyKp=numeric("mahony_kp"),mahonyRoll=numeric("mahony_kp_roll");if((mahonyKp!==null&&!Number.isFinite(mahonyKp))||(mahonyRoll!==null&&!Number.isFinite(mahonyRoll))||(mahonyKp!==null&&mahonyKp>2.0)||(mahonyRoll!==null&&mahonyRoll>2.0)){w.push("Aggressive Mahony AHRS gains");}
-var tiltback=numeric("tiltback_constant");if(tiltback!==null&&(!Number.isFinite(tiltback)||Math.abs(tiltback)>0.05)){w.push("Non-zero constant tiltback");}
+var tiltback=numeric("tiltback_constant");if(tiltback!==null&&(!Number.isFinite(tiltback)||Math.abs(tiltback)>1e-6)){w.push("Non-zero constant tiltback");}
 var limits=mainItem.trailSafetyOverrideKeys;for(var j=0;j<limits.length;j++){var name=limits[j];if(!p.hasOwnProperty(name))continue;if(!packageConfig.isParamValueValid(name,p[name])){w.push("Invalid safety override value: "+name);break;}if(isTune){w.push("Safety/fault/voltage/duty limit overrides");break;}var current=packageConfig.getParamValue(name);if(p[name]!==current){w.push("Safety/fault/voltage/duty limit overrides");break;}}
 return w;}
 function trailFeelApplyBlocked(cfg,isTune){if(isTune===undefined){isTune=packageConfig.isTuneConfig(cfg);}return trailFeelTuneWarnings(cfg,isTune).length>0;}
@@ -1270,6 +1270,7 @@ clip:true
 model:ListModel{id:downloadedTunesModel
 function setTunes(tunes){clear();for(var i in tunes){append({"tune":tuneManager.normalizeArchiveTune(tunes[i])});}}}
 delegate:Button{width:tuneArchiveTunesList.width
+property var invalidValues:packageConfig.configValidationErrors(tuneManager.convertFromOldFormat(model.tune))
 property var trailWarn:tuneManager.trailFeelTuneWarnings(model.tune,true)
 implicitHeight:Math.max(48,tuneDelegateCol.implicitHeight+16)
 contentItem:ColumnLayout{id:tuneDelegateCol
@@ -1281,8 +1282,8 @@ color:Utility.getAppHexColor("lightText")}
 NText{Layout.fillWidth:true
 horizontalAlignment:Text.AlignHCenter
 font.pixelSize:11
-text:trailWarn.length>0?"Blocked under Trail Feel":"TrailFeel-safe"
-color:trailWarn.length>0?Utility.getAppHexColor("orange"):Utility.getAppHexColor("green")}}
+text:invalidValues.length>0?"Invalid tune values":trailWarn.length>0?"Blocked under Trail Feel":"TrailFeel-safe"
+color:invalidValues.length>0?Utility.getAppHexColor("red"):trailWarn.length>0?Utility.getAppHexColor("orange"):Utility.getAppHexColor("green")}}
 onClicked:{applyConfigDialog.show(tune,false,true);}}}}}
 BaseDialog{id:alertsDialog
 title:"Alerts"

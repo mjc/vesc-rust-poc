@@ -2714,6 +2714,12 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("Asymmetric brake gains (kp_brake/kp2_brake)"));
         assert!(FLOAT_OUT_BOY_QML.contains("Aggressive Mahony AHRS gains"));
         assert!(FLOAT_OUT_BOY_QML.contains("Non-zero constant tiltback"));
+        assert!(FLOAT_OUT_BOY_QML.contains("Math.abs(tiltback)>1e-6"));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>1e-6")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("invalidValues.length>0?\"Invalid tune values\""));
         assert!(FLOAT_OUT_BOY_QML.contains("Safety/fault/voltage/duty limit overrides"));
         assert!(
             FLOAT_OUT_BOY_QML
