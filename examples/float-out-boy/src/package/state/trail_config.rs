@@ -1,10 +1,12 @@
 //! Package-state integration for Trail Feel companion config & persistence.
 
 use super::FloatOutBoyPackageState;
+#[cfg(test)]
+use crate::trail::TrailConfigAckStatus;
 use crate::trail::{
-    TrailConfigAckStatus, TrailConfigV1, TrailControlCompensationSnapshot,
-    TrailControlTickSnapshot, TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1,
-    load_persisted_trail_config, store_persisted_trail_config,
+    TrailConfigV1, TrailControlCompensationSnapshot, TrailControlTickSnapshot,
+    TrailExperimentsSnapshot, TrailSessionInfoV1, TrailTelemetryV1, load_persisted_trail_config,
+    store_persisted_trail_config,
 };
 use vescpkg_rs::{
     DeferredPersistence, FirmwareEffects, PersistedValue, TimestampTicks, prelude::VescSeconds,
@@ -27,6 +29,21 @@ pub(in crate::package) enum TrailPersistRetry {
     /// Active write was superseded by a non-persisting request or is a synchronous
     /// `SaveWhenParked` attempt whose failure is reported inline without retrying.
     NoRetry,
+}
+
+/// Immediate action required by the caller after applying a `SetTrailConfig` packet in state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum TrailConfigUpdateDisposition {
+    RejectedInvalidPayload,
+    AppliedInMemoryOnly,
+    PersistNow,
+}
+
+/// Result of validating and staging a `SetTrailConfig` request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::package) struct PreparedTrailConfigUpdate {
+    pub(in crate::package) config: TrailConfigV1,
+    pub(in crate::package) disposition: TrailConfigUpdateDisposition,
 }
 
 impl FloatOutBoyPackageState {
@@ -161,28 +178,7 @@ impl FloatOutBoyPackageState {
         true
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    pub(in crate::package) fn prepare_trail_config_update(
-        &mut self,
-        payload: &[u8],
-        now: TimestampTicks,
-    ) -> (TrailConfigV1, bool, TrailConfigAckStatus) {
-        use float_out_boy_protocol::trail::TrailConfigWriteMode;
-
-        let Ok((config_bytes, write_mode)) = TrailConfigV1::split_set_payload(payload) else {
-            return (
-                self.trail_config,
-                false,
-                TrailConfigAckStatus::RejectedInvalidPayload,
-            );
-        };
-        let Ok(next) = TrailConfigV1::decode(config_bytes) else {
-            return (
-                self.trail_config,
-                false,
-                TrailConfigAckStatus::RejectedInvalidPayload,
-            );
-        };
+    fn apply_decoded_trail_config(&mut self, next: TrailConfigV1) {
         let plant_changed = self.trail_config.mass_kg.to_bits() != next.mass_kg.to_bits()
             || self.trail_config.wheel_radius_m.to_bits() != next.wheel_radius_m.to_bits()
             || self.trail_config.torque_constant_nm_per_a.to_bits()
@@ -206,15 +202,27 @@ impl FloatOutBoyPackageState {
                 self.trail_telemetry.clear_online_id_validity();
             }
         }
+    }
+
+    fn cancel_pending_trail_persistence(&mut self) -> TrailConfigUpdateDisposition {
+        if self.trail_config_persistence.is_writing() {
+            self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
+        }
+        self.trail_config_persistence.drop_pending();
+        TrailConfigUpdateDisposition::AppliedInMemoryOnly
+    }
+
+    fn schedule_trail_config_persistence(
+        &mut self,
+        next: TrailConfigV1,
+        write_mode: float_out_boy_protocol::trail::TrailConfigWriteMode,
+        now: TimestampTicks,
+    ) -> TrailConfigUpdateDisposition {
+        use float_out_boy_protocol::trail::TrailConfigWriteMode;
+
         let can_persist = self.can_persist_config_immediately(now);
         match write_mode {
-            TrailConfigWriteMode::ApplyInMemoryOnly => {
-                if self.trail_config_persistence.is_writing() {
-                    self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
-                }
-                self.trail_config_persistence.drop_pending();
-                (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
-            }
+            TrailConfigWriteMode::ApplyInMemoryOnly => self.cancel_pending_trail_persistence(),
             TrailConfigWriteMode::SaveWhenParked => {
                 let can_save_now = can_persist
                     && self.is_wheel_stationary()
@@ -222,21 +230,43 @@ impl FloatOutBoyPackageState {
                 if can_save_now {
                     self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
                     let _ = self.trail_config_persistence.request(next, true);
-                    (next, true, TrailConfigAckStatus::AppliedAndPersisted)
+                    TrailConfigUpdateDisposition::PersistNow
                 } else {
-                    if self.trail_config_persistence.is_writing() {
-                        self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
-                    }
-                    self.trail_config_persistence.drop_pending();
-                    (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
+                    self.cancel_pending_trail_persistence()
                 }
             }
             TrailConfigWriteMode::ApplyAndDeferPersist => {
                 match self.trail_config_persistence.request(next, can_persist) {
-                    Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
-                    None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
+                    Some(_) => TrailConfigUpdateDisposition::PersistNow,
+                    None => TrailConfigUpdateDisposition::AppliedInMemoryOnly,
                 }
             }
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(in crate::package) fn prepare_trail_config_update(
+        &mut self,
+        payload: &[u8],
+        now: TimestampTicks,
+    ) -> PreparedTrailConfigUpdate {
+        let Ok((config_bytes, write_mode)) = TrailConfigV1::split_set_payload(payload) else {
+            return PreparedTrailConfigUpdate {
+                config: self.trail_config,
+                disposition: TrailConfigUpdateDisposition::RejectedInvalidPayload,
+            };
+        };
+        let Ok(next) = TrailConfigV1::decode(config_bytes) else {
+            return PreparedTrailConfigUpdate {
+                config: self.trail_config,
+                disposition: TrailConfigUpdateDisposition::RejectedInvalidPayload,
+            };
+        };
+        self.apply_decoded_trail_config(next);
+        let disposition = self.schedule_trail_config_persistence(next, write_mode, now);
+        PreparedTrailConfigUpdate {
+            config: next,
+            disposition,
         }
     }
 
@@ -247,17 +277,11 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) {
         let no_retry = self.trail_config_persist_retry == TrailPersistRetry::NoRetry;
-        self.trail_config_persistence.finish(*config, stored);
+        self.trail_config_persistence
+            .finish(*config, stored || no_retry);
         if no_retry {
             self.trail_config_persist_retry = TrailPersistRetry::Idle;
-            match self.trail_config_persistence {
-                DeferredPersistence::Failed(_) => {
-                    self.trail_config_persistence = DeferredPersistence::Clean;
-                }
-                DeferredPersistence::Clean
-                | DeferredPersistence::Pending(_)
-                | DeferredPersistence::Writing(_) => {}
-            }
+            return;
         }
         match self.trail_config_persistence {
             DeferredPersistence::Clean
@@ -586,21 +610,25 @@ mod tests {
             &initial,
             TrailConfigWriteMode::SaveWhenParked,
         );
-        let (_, should_store, ack) =
+        let prepared =
             state.prepare_trail_config_update(&save_pkt[2..], TimestampTicks::from_ticks(1_000));
-        assert!(should_store);
-        assert_eq!(ack, TrailConfigAckStatus::AppliedAndPersisted);
+        assert_eq!(
+            prepared.disposition,
+            TrailConfigUpdateDisposition::PersistNow
+        );
 
         // ApplyInMemoryOnly arriving while Writing must not enqueue `Pending(ram_only)`.
         let ram_pkt = encode_set_trail_config_with_mode_request(
             &ram_only,
             TrailConfigWriteMode::ApplyInMemoryOnly,
         );
-        let (applied, should_store_ram, ack_ram) =
+        let prepared_ram =
             state.prepare_trail_config_update(&ram_pkt[2..], TimestampTicks::from_ticks(1_100));
-        assert_eq!(applied, ram_only);
-        assert!(!should_store_ram);
-        assert_eq!(ack_ram, TrailConfigAckStatus::AppliedInMemoryOnly);
+        assert_eq!(prepared_ram.config, ram_only);
+        assert_eq!(
+            prepared_ram.disposition,
+            TrailConfigUpdateDisposition::AppliedInMemoryOnly
+        );
         state.finish_trail_config_persistence(&initial, false, TimestampTicks::from_ticks(1_200));
         assert!(!state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(50_000)));
         assert!(
@@ -626,10 +654,12 @@ mod tests {
             &deferred,
             TrailConfigWriteMode::SaveWhenParked,
         );
-        let (_, should_store_roll, ack_roll) = state
+        let prepared_roll = state
             .prepare_trail_config_update(&rolling_pkt[2..], TimestampTicks::from_ticks(60_000));
-        assert!(!should_store_roll);
-        assert_eq!(ack_roll, TrailConfigAckStatus::AppliedInMemoryOnly);
+        assert_eq!(
+            prepared_roll.disposition,
+            TrailConfigUpdateDisposition::AppliedInMemoryOnly
+        );
         assert!(
             state
                 .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(80_000))
@@ -650,10 +680,12 @@ mod tests {
         };
         let save_pkt =
             encode_set_trail_config_with_mode_request(&cfg, TrailConfigWriteMode::SaveWhenParked);
-        let (_, should_store, ack) =
+        let prepared =
             state.prepare_trail_config_update(&save_pkt[2..], TimestampTicks::from_ticks(1_000));
-        assert!(should_store);
-        assert_eq!(ack, TrailConfigAckStatus::AppliedAndPersisted);
+        assert_eq!(
+            prepared.disposition,
+            TrailConfigUpdateDisposition::PersistNow
+        );
 
         state.finish_trail_config_persistence(&cfg, false, TimestampTicks::from_ticks(1_100));
         assert!(!state.is_trail_config_persist_failed());

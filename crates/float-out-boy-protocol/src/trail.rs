@@ -549,10 +549,12 @@ impl TrailConfigV1 {
     pub const VERSION: u16 = 3;
     /// Fixed serialized length in bytes (`184` bytes = `46` 32-bit EEPROM words).
     pub const BYTES: usize = 184;
+    /// Extended `SetTrailConfig` command payload length (`BYTES + 1` write-mode byte).
+    pub const SET_WITH_MODE_PAYLOAD_BYTES: usize = Self::BYTES + 1;
     /// Serialized request payload length (`2 + BYTES`).
     pub const SET_REQUEST_BYTES: usize = 2 + Self::BYTES;
     /// Serialized extended request payload length (`3 + BYTES`) with trailing write-mode byte.
-    pub const SET_WITH_MODE_REQUEST_BYTES: usize = Self::SET_REQUEST_BYTES + 1;
+    pub const SET_WITH_MODE_REQUEST_BYTES: usize = 2 + Self::SET_WITH_MODE_PAYLOAD_BYTES;
     /// Serialized `GetTrailConfig` response payload length (`2 + BYTES`).
     pub const GET_RESPONSE_BYTES: usize = 2 + Self::BYTES;
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
@@ -840,19 +842,20 @@ impl TrailConfigV1 {
     pub fn split_set_payload(
         payload: &[u8],
     ) -> Result<(&[u8], TrailConfigWriteMode), TrailConfigError> {
-        if payload.len() == Self::BYTES {
-            return Ok((payload, TrailConfigWriteMode::ApplyAndDeferPersist));
+        match payload.len() {
+            Self::BYTES => Ok((payload, TrailConfigWriteMode::ApplyAndDeferPersist)),
+            Self::SET_WITH_MODE_PAYLOAD_BYTES => {
+                let Some((mode_byte, config_bytes)) = payload.split_last() else {
+                    return Err(TrailConfigError::InvalidLength {
+                        actual: payload.len(),
+                    });
+                };
+                let write_mode = TrailConfigWriteMode::from_wire_id(*mode_byte)
+                    .ok_or(TrailConfigError::InvalidWriteMode(*mode_byte))?;
+                Ok((config_bytes, write_mode))
+            }
+            actual => Err(TrailConfigError::InvalidLength { actual }),
         }
-        if payload.len() == Self::BYTES + 1
-            && let Some((mode_byte, config_bytes)) = payload.split_last()
-        {
-            let write_mode = TrailConfigWriteMode::from_wire_id(*mode_byte)
-                .ok_or(TrailConfigError::InvalidWriteMode(*mode_byte))?;
-            return Ok((config_bytes, write_mode));
-        }
-        Err(TrailConfigError::InvalidLength {
-            actual: payload.len(),
-        })
     }
 
     /// Decode a `SetTrailConfig` payload (`184` legacy bytes or `185` bytes with write mode).

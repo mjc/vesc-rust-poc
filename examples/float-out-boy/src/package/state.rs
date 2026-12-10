@@ -114,7 +114,7 @@ use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
 use trail_config::DeferredTrailConfigPersistence;
 pub(in crate::package) use trail_config::{
-    load_companion_trail_config, store_companion_trail_config,
+    TrailConfigUpdateDisposition, load_companion_trail_config, store_companion_trail_config,
 };
 use transition::{
     FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput,
