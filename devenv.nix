@@ -8,7 +8,7 @@
     inherit system;
     overlays = [(import inputs.rust-overlay)];
   };
-  rustToolchain = rustPkgs.rust-bin.stable."1.100.0".default.override {
+  rustToolchain = rustPkgs.rust-bin.stable."1.100.1".default.override {
     targets = ["thumbv7em-none-eabihf"];
     extensions = ["llvm-tools-preview" "rust-src"];
   };
@@ -46,7 +46,7 @@ in {
     pkg-config
   ] ++ [rustToolchain];
 
-  env.CARGO_TARGET_DIR = "${config.devenv.root}/target/devenv-rust-1.100.0";
+  env.CARGO_TARGET_DIR = "${config.devenv.root}/target/devenv-rust-1.100.1";
   env.LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
   # The host Cargo config can point at a cross-worktree cache with incompatible rustc metadata.
   env.RUSTC_WRAPPER = "";
