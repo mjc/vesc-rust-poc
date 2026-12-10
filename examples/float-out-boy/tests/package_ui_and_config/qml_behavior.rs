@@ -734,3 +734,28 @@ fn qml_dashboard_motor_config_and_preset_bindings_resolve_declared_ids() {
         "applyConfigDialog.trailWarnings.length>0||applyConfigDialog.invalidConfigValues.length>0?0:Dialog.Apply"
     ));
 }
+
+#[test]
+fn qml_data_tab_shows_trail_feel_and_contact_debug_telemetry() {
+    assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_CONTACT_TELEMETRY:48"));
+    assert!(FLOAT_OUT_BOY_QML.contains("function sendTrailContactTelemetry()"));
+    assert!(FLOAT_OUT_BOY_QML.contains(
+        "else if(msgtype===c_TRAIL_CONTACT_TELEMETRY){if(dv.byteLength<72){return;}"
+    ));
+    assert!(FLOAT_OUT_BOY_QML.contains(
+        "function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}"
+    ));
+    assert!(FLOAT_OUT_BOY_QML.contains("||bottomStackTabs.currentIndex===2||"));
+    assert!(FLOAT_OUT_BOY_QML.contains(
+        "if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}"
+    ));
+    assert!(FLOAT_OUT_BOY_QML.contains("function contactRegimeLabel(r)"));
+    assert!(FLOAT_OUT_BOY_QML.contains("function contactFlagLabels(mask)"));
+    assert!(FLOAT_OUT_BOY_QML.contains("text:\"Control & Load\""));
+    assert!(FLOAT_OUT_BOY_QML.contains("text:\"Kinematics & Gates\""));
+    assert!(FLOAT_OUT_BOY_QML.contains("text:\"Contact Observer\""));
+    assert!(FLOAT_OUT_BOY_QML.contains("text:\"AHRS & Plant ID\""));
+    assert!(FLOAT_OUT_BOY_QML.contains("trailLatchedLimitMask=dv.getUint32(40,true)>>>0"));
+    assert!(FLOAT_OUT_BOY_QML.contains("trailFocDutyPred=dv.getFloat32(184,true)"));
+    assert!(FLOAT_OUT_BOY_QML.contains("trailContactSpinMaxMs=dv.getUint16(70,true)"));
+}
