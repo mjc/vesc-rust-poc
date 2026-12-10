@@ -56,15 +56,15 @@ fn decodes_pinned_refloat_cutoff_default_led_config() {
 }
 
 #[test]
-fn decodes_hardware_mode_from_cutoff_byte_232() {
+fn decodes_hardware_mode_from_serialized_offset() {
     let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    bytes[229] = FloatOutBoyLedColor::Fuchsia.id();
-    bytes[232] = FloatOutBoyLedMode::Both.id();
-    bytes[233] = FloatOutBoyLedPin::C9.id();
-    bytes[234] = FloatOutBoyLedPinConfig::NoPullup.id();
-    bytes[235] = FloatOutBoyLedStripOrder::Third.id();
-    bytes[237] = FloatOutBoyLedColorOrder::Wrgb.id();
-    bytes[238] = 1;
+    bytes[148] = FloatOutBoyLedColor::Fuchsia.id();
+    bytes[151] = FloatOutBoyLedMode::Both.id();
+    bytes[152] = FloatOutBoyLedPin::C9.id();
+    bytes[153] = FloatOutBoyLedPinConfig::NoPullup.id();
+    bytes[154] = FloatOutBoyLedStripOrder::Third.id();
+    bytes[156] = FloatOutBoyLedColorOrder::Wrgb.id();
+    bytes[157] = 1;
 
     let image = FloatOutBoyConfigImage::from_serialized(&bytes).expect("valid image");
     let (hardware, _) = image.led_configs().expect("valid LED fields");
@@ -80,8 +80,8 @@ fn decodes_hardware_mode_from_cutoff_byte_232() {
 }
 
 #[test]
-fn serialized_image_rejects_out_of_range_refloat_led_enums() {
-    for offset in [182, 186, 189, 232, 233, 234, 235, 237] {
+fn serialized_image_rejects_out_of_range_led_enums() {
+    for offset in [101, 105, 108, 151, 152, 153, 154, 156] {
         let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
         bytes[offset] = u8::MAX;
 
@@ -94,7 +94,7 @@ fn serialized_image_rejects_out_of_range_refloat_led_enums() {
 
 #[test]
 fn serialized_image_rejects_out_of_range_led_ratios() {
-    for offset in [187, 194, 201, 208, 214, 216, 219, 221, 226] {
+    for offset in [106, 113, 120, 127, 133, 135, 138, 140, 145] {
         let mut max_valid = FLOAT_OUT_BOY_DEFAULT_CONFIG;
         max_valid[offset..offset + 2].copy_from_slice(&10_000_u16.to_be_bytes());
         assert!(
@@ -113,7 +113,7 @@ fn serialized_image_rejects_out_of_range_led_ratios() {
 
 #[test]
 fn led_validation_acceptance_matches_typed_decode_for_every_single_byte_mutation() {
-    for offset in 180..247 {
+    for offset in 99..166 {
         for value in u8::MIN..=u8::MAX {
             let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
             bytes[offset] = value;

@@ -787,7 +787,7 @@ fn headlight_konami_actions_are_temporary_and_start_confirmation() {
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::ZERO, Angle::ZERO));
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     assert!(state.serialized_config.headlights_enabled());
 
@@ -1018,7 +1018,7 @@ fn headlight_konami_sequences_are_ignored_outside_ready() {
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::ZERO, Angle::ZERO));
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     assert!(state.led_runtime_status().headlights_enabled);
 

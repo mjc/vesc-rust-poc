@@ -4,13 +4,12 @@ use crate::beeper::{FloatOutBoyBeeper, FloatOutBoyBeeperAlert};
 use crate::config::FloatOutBoyConfigImage;
 use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
 #[cfg(test)]
-use crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::protocol::{
-    FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyChargingState,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeAtrAccelerationDiff,
-    FloatOutBoyRealtimeAtrSpeedBoost, FloatOutBoyRealtimeControlLatency,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyAllDataPayloads, FloatOutBoyChargingState, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::SignedRatio;
@@ -64,9 +63,6 @@ mod trail_validation_tests;
 mod transition;
 #[cfg(test)]
 mod transition_tests;
-mod tuning;
-#[cfg(test)]
-mod tuning_tests;
 
 #[cfg(test)]
 use alerts::ALERTS_RESPONSE_CAPACITY;
@@ -1724,9 +1720,6 @@ impl FloatOutBoyPackageState {
                 return handled;
             }
         }
-        if self.handle_tuning_command(now, command, payload) {
-            return true;
-        }
         match command {
             FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => true,
             FloatOutBoyAppDataCommand::ChargingState => {
@@ -1807,21 +1800,6 @@ impl FloatOutBoyPackageState {
             return false;
         };
         self.handle_command_with_telemetry(telemetry, now, reply, command, payload)
-    }
-
-    #[cfg(test)]
-    fn handle_tuning_command(
-        &mut self,
-        now: &mut impl FnMut() -> TimestampTicks,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        let mut config = *self.serialized_config();
-        let Some(commit) = Self::prepare_tune_config(&mut config, command, payload) else {
-            return false;
-        };
-        self.commit_prepared_tune(&config, commit, now());
-        true
     }
 
     #[cfg(test)]

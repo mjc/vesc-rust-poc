@@ -143,7 +143,7 @@ fn external_lcm_configuration_uses_serialized_led_brightness_like_refloat() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -161,7 +161,7 @@ fn lights_control_is_temporary_across_later_config_writes() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -183,7 +183,7 @@ fn lights_control_is_temporary_across_later_config_writes() {
     assert!(state.serialized_config.leds_enabled());
     assert!(state.serialized_config.headlights_enabled());
 
-    config[137] = 40;
+    config[4] = 40;
     assert!(state.store_serialized_config(&config));
     assert_eq!(
         dispatch(
@@ -208,7 +208,7 @@ fn lights_control_partial_mask_tracks_unoverridden_config_field() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -228,7 +228,7 @@ fn lights_control_partial_mask_tracks_unoverridden_config_field() {
         [101, 20, 2]
     );
 
-    config[181] = 0;
+    config[100] = 0;
     assert!(state.store_serialized_config(&config));
     assert_eq!(
         dispatch(
@@ -258,7 +258,7 @@ fn lights_control_preserves_live_internal_renderer_state_like_refloat() {
                 crate::protocol::FloatOutBoyFootpadState::None,
             ));
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     let mut tick = crate::package::threads::prepare_float_out_boy_aux_thread_tick(
         &mut state,

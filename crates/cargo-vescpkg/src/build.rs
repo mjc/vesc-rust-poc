@@ -2385,30 +2385,50 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_config_xml_has_cutoff_tuning_fields_and_limits() {
+    fn float_out_boy_config_xml_removes_retired_refloat_algorithm_fields() {
         let xml = float_out_boy_config_xml();
-        let regen = xml_parameter(&xml, "torquetilt_strength_regen");
 
-        assert!(regen.contains("<stepDouble>0.01</stepDouble>"));
-        assert!(xml.contains("<atr.transition_boost>"));
-        assert!(xml.contains("<atr.filter.on_speed_time_constant>"));
-        assert!(xml.contains("<atr.filter.off_speed_time_constant>"));
-        assert!(xml.contains("<torque_tilt.filter.on_speed_limit>"));
-        assert!(xml.contains("<torque_tilt.filter.off_speed_limit>"));
+        for removed in [
+            "<kp_brake>",
+            "<kp2_brake>",
+            "<atr.transition_boost>",
+            "<atr.filter.time_constant>",
+            "<atr.filter.on_speed_time_constant>",
+            "<atr.filter.off_speed_time_constant>",
+            "<torque_tilt.filter.time_constant>",
+            "<torque_tilt.filter.on_speed_limit>",
+            "<torque_tilt.filter.off_speed_limit>",
+            "<turn_tilt.filter.time_constant>",
+            "<booster_angle>",
+            "<brkbooster_angle>",
+            "<torquetilt_strength>",
+            "<turntilt_strength>",
+            "<atr_strength_up>",
+            "<braketilt_strength>",
+            "<atr_filter>",
+            "<hertz>",
+            "<turntilt_speed>",
+            "<inputtilt_speed>",
+            "<atr_response_boost>",
+            "<subgroupName>ATR</subgroupName>",
+            "::sep::Brake Scaling",
+            "::sep::Torque Tiltback",
+            "::sep::Turn Tiltback",
+            "::sep::Booster (Acceleration)",
+            "::sep::Booster (Braking)",
+            "<param>kp_brake</param>",
+            "<param>kp2_brake</param>",
+        ] {
+            assert!(
+                !xml.contains(removed),
+                "unexpected retired XML entry {removed}"
+            );
+        }
+        assert!(xml.contains("<motor_current_filter>"));
         assert!(xml.contains("<hardware.swap_footpad_adcs>"));
-        assert!(!xml.contains("<hertz>"));
-        assert!(!xml.contains("<turntilt_speed>"));
-        assert!(!xml.contains("<inputtilt_speed>"));
-        assert!(!xml.contains("<atr_response_boost>"));
-        assert!(!xml.contains("<subgroupName>ATR</subgroupName>"));
-        assert!(!xml.contains("::sep::Torque Tiltback"));
-        assert!(!xml.contains("::sep::Turn Tiltback"));
-        assert!(!xml.contains("::sep::Booster (Acceleration)"));
-        assert!(!xml.contains("::sep::Booster (Braking)"));
         assert!(xml.contains("<subgroupName>Tune</subgroupName>"));
         assert!(xml.contains("<subgroupName>Tune Modifiers</subgroupName>"));
         assert!(xml.contains("<param>::sep::Nose Angling</param>"));
-        assert!(xml.contains("<param>kp_brake</param>"));
     }
 
     #[test]
@@ -2841,17 +2861,17 @@ mod tests {
             serde_json::from_str(&FLOAT_OUT_BOY_QML[start..start + end])
                 .expect("valid JSON object in defaultTuneSettings");
         let obj = parsed.as_object().expect("defaultTuneSettings object");
-        assert_eq!(obj.len(), 14);
+        assert_eq!(obj.len(), 12);
         assert_eq!(obj.get("kp"), Some(&serde_json::json!(20)));
         assert_eq!(obj.get("kp2"), Some(&serde_json::json!(0.6)));
         assert_eq!(obj.get("ki"), Some(&serde_json::json!(0.005)));
-        assert_eq!(obj.get("kp_brake"), Some(&serde_json::json!(1)));
-        assert_eq!(obj.get("kp2_brake"), Some(&serde_json::json!(1)));
         assert_eq!(obj.get("mahony_kp"), Some(&serde_json::json!(2)));
         assert_eq!(obj.get("mahony_kp_roll"), Some(&serde_json::json!(1.4)));
         assert_eq!(obj.get("tiltback_constant"), Some(&serde_json::json!(0)));
         assert_eq!(obj.get("noseangling_speed"), Some(&serde_json::json!(5)));
         for legacy in [
+            "kp_brake",
+            "kp2_brake",
             "booster_current",
             "brkbooster_current",
             "torquetilt_strength",
@@ -2887,14 +2907,11 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("function trailFeelApplyBlocked(cfg,isTune)"));
         assert!(!FLOAT_OUT_BOY_QML.contains("Disabled (Safe Mode)"));
         assert!(FLOAT_OUT_BOY_QML.contains("High PID gains (kp/kp2/ki)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("Asymmetric brake gains (kp_brake/kp2_brake)"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("kp_brake"));
+        assert!(!FLOAT_OUT_BOY_QML.contains("kp2_brake"));
         assert!(FLOAT_OUT_BOY_QML.contains("Aggressive Mahony AHRS gains"));
         assert!(FLOAT_OUT_BOY_QML.contains("Non-zero constant tiltback"));
         assert!(FLOAT_OUT_BOY_QML.contains("Math.abs(tiltback)>1e-6"));
-        assert!(
-            FLOAT_OUT_BOY_QML
-                .contains("Math.abs(kpBrake-Number(defaultTuneSettings.kp_brake))>1e-6")
-        );
         assert!(
             FLOAT_OUT_BOY_QML.contains("This file contains invalid values and cannot be applied.")
         );

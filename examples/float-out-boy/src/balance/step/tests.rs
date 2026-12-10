@@ -16,7 +16,7 @@ use crate::trail::{
 use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm, VescSeconds};
 use vescpkg_rs::{
     AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrent, MotorCurrentLimit,
-    PidScale, RateCurrentGain,
+    RateCurrentGain,
 };
 
 fn motor_current(current: Current) -> MotorCurrent {
@@ -46,8 +46,6 @@ fn base_config() -> LoopConfig {
         kp: AngleCurrentGain::new(0.0),
         kp2: RateCurrentGain::new(0.0),
         ki: IntegralCurrentGain::new(0.0),
-        kp_brake: PidScale::new(1.0),
-        kp2_brake: PidScale::new(1.0),
         ki_limit: motor_current_limit(Current::from_amps(0.0)),
     }
 }
@@ -92,10 +90,6 @@ fn assert_compat_torque(actual: MotorTorque, expected: MotorCurrent) {
         REFLOAT_COMPAT_TORQUE_CONSTANT.motor_current_from_torque(actual),
         expected,
     );
-}
-
-fn assert_scale(actual: PidScale, expected: PidScale) {
-    assert!((actual.value() - expected.value()).abs() < 0.0001);
 }
 
 struct SmoothedLoopOutput {
@@ -171,10 +165,6 @@ fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> Smoot
 
 fn base_elapsed() -> VescSeconds {
     VescSeconds::from_seconds(0.01)
-}
-
-fn alpha(cutoff_hertz: f32) -> f32 {
-    super::super::ema_alpha(cutoff_hertz, base_elapsed())
 }
 
 fn trail_alpha(cutoff_hertz: f32, elapsed: VescSeconds) -> f32 {
@@ -258,59 +248,6 @@ fn pid_integral_matches_over_equal_elapsed_time_at_different_cadences() {
     };
     assert!((integral_amps(fast) - integral_amps(slow)).abs() < 0.001);
     assert!((integral_amps(fast) - 720.0).abs() < 0.001);
-}
-
-#[test]
-fn balance_loop_unit_updates_pid_scales_by_erpm_direction_like_float_out_boy_pid() {
-    let config = LoopConfig {
-        kp_brake: PidScale::new(2.0),
-        kp2_brake: PidScale::new(3.0),
-        ..base_config()
-    };
-    let state = base_state();
-    let elapsed = base_elapsed();
-
-    let alpha_1hz = crate::balance::ema_alpha(1.0, elapsed);
-
-    let coasting = state.with_updated_pid_state(
-        &config,
-        electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
-        state.pid.integral_torque,
-        alpha_1hz,
-    );
-    let forward = state.with_updated_pid_state(
-        &config,
-        electrical_speed(Rpm::from_revolutions_per_minute(1000.0)),
-        state.pid.integral_torque,
-        alpha_1hz,
-    );
-    let reverse = state.with_updated_pid_state(
-        &config,
-        electrical_speed(Rpm::from_revolutions_per_minute(-1000.0)),
-        state.pid.integral_torque,
-        alpha_1hz,
-    );
-
-    assert_scale(coasting.pid.kp_brake_scale, PidScale::new(1.0));
-    assert_scale(coasting.pid.kp2_brake_scale, PidScale::new(1.0));
-    assert_scale(coasting.pid.kp_accel_scale, PidScale::new(1.0));
-    assert_scale(coasting.pid.kp2_accel_scale, PidScale::new(1.0));
-
-    assert_scale(forward.pid.kp_brake_scale, PidScale::new(1.0 + alpha(1.0)));
-    assert_scale(
-        forward.pid.kp2_brake_scale,
-        PidScale::new(1.0 + 2.0 * alpha(1.0)),
-    );
-    assert_scale(forward.pid.kp_accel_scale, PidScale::new(1.0));
-    assert_scale(forward.pid.kp2_accel_scale, PidScale::new(1.0));
-
-    assert_scale(reverse.pid.kp_brake_scale, PidScale::new(1.0));
-    assert_scale(reverse.pid.kp2_brake_scale, PidScale::new(1.0));
-    assert_scale(reverse.pid.kp_accel_scale, PidScale::new(1.0 + alpha(1.0)));
-    assert_scale(
-        reverse.pid.kp2_accel_scale,
-        PidScale::new(1.0 + 2.0 * alpha(1.0)),
-    );
 }
 
 #[test]
@@ -442,8 +379,6 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         kp: AngleCurrentGain::new(1.25),
         kp2: RateCurrentGain::new(0.35),
         ki: IntegralCurrentGain::new(0.075),
-        kp_brake: PidScale::new(1.8),
-        kp2_brake: PidScale::new(0.65),
         ki_limit: motor_current_limit(Current::from_amps(50.0)),
     };
     let inputs = [
@@ -494,43 +429,12 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
             output.requested_current,
             motor_current(Current::from_amps(ema_a)),
         );
-        [
-            REFLOAT_COMPAT_TORQUE_CONSTANT
-                .current_from_torque(state.pid.integral_torque)
-                .as_amps(),
-            state.pid.kp_brake_scale.value(),
-            state.pid.kp2_brake_scale.value(),
-            state.pid.kp_accel_scale.value(),
-            state.pid.kp2_accel_scale.value(),
-        ]
+        REFLOAT_COMPAT_TORQUE_CONSTANT
+            .current_from_torque(state.pid.integral_torque)
+            .as_amps()
     });
 
-    assert_eq!(
-        actual.map(|sample| sample.map(f32::to_bits)),
-        [
-            [
-                1_069_421_691,
-                1_065_761_627,
-                1_064_995_857,
-                1_065_353_216,
-                1_065_353_216,
-            ],
-            [
-                0,
-                1_065_736_772,
-                1_065_017_605,
-                1_065_761_627,
-                1_064_995_857,
-            ],
-            [
-                1_059_900_620,
-                1_065_713_430,
-                1_065_038_030,
-                1_065_736_772,
-                1_065_017_605,
-            ],
-        ],
-    );
+    assert_eq!(actual.map(f32::to_bits), [1_069_421_691, 0, 1_059_900_620],);
 }
 
 #[test]
@@ -825,25 +729,19 @@ fn balance_loop_clamps_to_limits_and_zeros_non_finite() {
 }
 
 #[test]
-fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_state() {
+fn pid_uses_symmetric_kp_and_reset_clears_loop_state() {
     let mut state = base_state();
     state.balance_current = motor_current(Current::from_amps(12.0));
+    state.pid.integral_torque =
+        REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_current(Current::from_amps(5.0));
     state.reset_pid();
     assert_current(state.balance_current, motor_current(Current::ZERO));
+    assert_compat_torque(state.pid.integral_torque, motor_current(Current::ZERO));
 
     let config = LoopConfig {
         kp: AngleCurrentGain::new(2.0),
-        kp_brake: PidScale::new(2.0),
-        kp2_brake: PidScale::new(3.0),
         ..base_config()
     };
-    let at_500 = state.with_updated_pid_state(
-        &config,
-        electrical_speed(Rpm::from_revolutions_per_minute(500.0)),
-        MotorTorque::ZERO,
-        alpha(1.0),
-    );
-    assert_scale(at_500.pid.kp_brake_scale, PidScale::new(1.0));
     let above_500 = advance_loop(
         config,
         LoopInput {
@@ -853,7 +751,5 @@ fn pid_brake_scales_apply_same_tick_use_strict_500_erpm_and_reset_clears_loop_st
         },
         state,
     );
-    // Error is -1 deg while erpm > 500 -> brake scale updates first and scales p immediately.
-    let expected_scale = 1.0 + alpha(1.0);
-    assert!((above_500.i_fb_granted.as_amps() - (-2.0 * expected_scale)).abs() < 1e-5);
+    assert!((above_500.i_fb_granted.as_amps() - (-2.0)).abs() < 1e-5);
 }

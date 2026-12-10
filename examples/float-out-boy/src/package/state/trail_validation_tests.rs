@@ -1208,69 +1208,6 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_terrain_and_ff() {
 }
 
 #[test]
-fn trail_feel_suppresses_legacy_atr_and_torque_tilt_stacking() {
-    let firmware = vescpkg_rs::test_support::FirmwareTest::new()
-        .with_runtime_motor(
-            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2_000.0)),
-            VehicleSpeed::new(Speed::from_meters_per_second(4.0)),
-            TotalMotorCurrent::new(Current::from_amps(35.0)),
-            InputCurrent::new(Current::from_amps(12.0)),
-            DutyCycle::new(SignedRatio::from_ratio_const(0.2)),
-        )
-        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(35.0)))
-        .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
-        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
-    firmware.set_imu_ready(true);
-    firmware.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
-    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-    let mut state = FloatOutBoyPackageState::from_persisted_config(
-        sample_all_data_payloads_with_ride_state(
-            FloatOutBoyRunState::Running,
-            FloatOutBoyMode::Normal,
-        )
-        .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0))),
-    );
-    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    let mut config_bytes = state.serialized_config;
-    assert!(config_bytes.editor().set(
-        crate::config::FloatOutBoyBalanceConfig::ATR_STRENGTH_UP_FIELD,
-        crate::config::AtrStrength::new(2.0),
-    ));
-    assert!(config_bytes.editor().set(
-        crate::config::FloatOutBoyBalanceConfig::TORQUE_TILT_STRENGTH_FIELD,
-        crate::config::TorqueTiltStrength::new(0.1),
-    ));
-    assert!(state.store_serialized_config(config_bytes.as_bytes()));
-    state.trail_config = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
-        load_gain_up_deg_per_m_s2: 0.0,
-        load_gain_down_deg_per_m_s2: 0.0,
-        ff_load_gain: 0.0,
-        ff_hit_gain: 0.0,
-        theta_brake_max_deg: 0.0,
-        turn_k_deg_per_g: 0.0,
-        gains_enable: false,
-        ..TrailConfigV1::DEFAULT
-    };
-    let mut ticks = 20_000_u32;
-    for _ in 0..200 {
-        ticks += 20;
-        let _ = tick_float_out_boy_main_thread_with(
-            &mut state,
-            &firmware.telemetry(),
-            &firmware.imu(),
-            &firmware.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(ticks),
-        );
-    }
-    let trail_sp = state.all_data_payloads().setpoints();
-    assert!(trail_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
-    assert!(trail_sp.atr().as_degrees().abs() < 1.0e-5);
-}
-
-#[test]
 fn online_id_stays_isolated_and_clears_when_auto_calibrate_disabled() {
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     firmware.set_imu_ready(true);
@@ -1672,7 +1609,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
 
     let mut bms_state = FloatOutBoyPackageState::default();
     let mut bms_cfg = *crate::config::FloatOutBoyConfigImage::defaults().as_bytes();
-    bms_cfg[271] = 1;
+    bms_cfg[190] = 1;
     assert!(bms_state.store_serialized_config(&bms_cfg));
     let hv_sample = vescpkg_rs::BmsSample::try_from_telemetry(4.0, 4.4, 4, 25, 30, 4.0).unwrap();
     bms_state.bms.record_sample(hv_sample);
@@ -1686,10 +1623,10 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     assert!(!bms_state.bms.is_hv_alert_active());
 
     let mut bad_speed = crate::config::FloatOutBoyConfigImage::defaults();
-    assert!(bad_speed.write_payload_bytes(73, &(-100_i16).to_be_bytes()));
+    assert!(bad_speed.write_payload_bytes(47, &(-100_i16).to_be_bytes()));
     assert!(crate::config::FloatOutBoyConfigImage::from_serialized(bad_speed.as_bytes()).is_none());
     let mut bad_lv_speed = crate::config::FloatOutBoyConfigImage::defaults();
-    assert!(bad_lv_speed.write_payload_bytes(79, &(3100_i16).to_be_bytes()));
+    assert!(bad_lv_speed.write_payload_bytes(53, &(3100_i16).to_be_bytes()));
     assert!(
         crate::config::FloatOutBoyConfigImage::from_serialized(bad_lv_speed.as_bytes()).is_none()
     );
@@ -1713,12 +1650,12 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     assert!(
         pb_state
             .serialized_config
-            .write_payload_bytes(73, &0_i16.to_be_bytes())
+            .write_payload_bytes(47, &0_i16.to_be_bytes())
     );
     assert!(
         pb_state
             .serialized_config
-            .write_payload_bytes(84, &0_i16.to_be_bytes())
+            .write_payload_bytes(58, &0_i16.to_be_bytes())
     );
     pb_state.refresh_motor_config_runtime_state(&slip_fw.telemetry(), slip_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
@@ -1824,14 +1761,12 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         ));
     let cfg = &mut brk_state.serialized_config;
     assert!(cfg.write_payload_bytes(4, &(100_i16).to_be_bytes()));
-    assert!(cfg.write_payload_bytes(14, &(200_i16).to_be_bytes()));
     brk_state.trail_config = TrailConfigV1 {
         mode: TrailMode::TrailFeel,
         gains_enable: false,
         theta_brake_max_deg: 6.0,
         ..calibrated_trail_config(TrailMode::TrailFeel)
     };
-    brk_state.balance_loop.pid.kp_brake_scale = PidScale::new(2.0);
     brk_state.trail_observer_output = crate::trail::ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         held_dir: 1.0,
@@ -2338,7 +2273,7 @@ fn phase3_early_hv_does_not_mask_cell_under_voltage_during_tight_regen() {
         },
     );
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    config[271] = 1;
+    config[190] = 1;
     assert!(crate::package::set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
@@ -3087,7 +3022,7 @@ fn phase3_hard_hv_window_yields_to_cell_low_voltage_and_retains_early_hv_angle()
         },
     );
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    config[271] = 1;
+    config[190] = 1;
     assert!(crate::package::set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));

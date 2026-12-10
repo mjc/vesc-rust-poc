@@ -15,14 +15,14 @@ use crate::{
 };
 use vescpkg_rs::CustomConfigVoltageField;
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, Frequency, Ratio, Rpm, SampleRate, Speed, VescSeconds, Voltage,
+    Angle, AngularVelocity, Frequency, Ratio, SampleRate, Speed, VescSeconds, Voltage,
 };
 use vescpkg_rs::{
     AngleCurrentGain, BmsTemperature, BmsThresholds, CustomConfigDurationField, CustomConfigEditor,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigImage, CustomConfigScaledField, CustomConfigWireByteField,
-    CustomConfigWireU16Field, ElectricalSpeed, IntegralCurrentGain, MahonyPitchGain,
-    MahonyRollGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, WireByte,
+    CustomConfigImage, CustomConfigScaledField, CustomConfigWireByteField, ElectricalSpeed,
+    IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, MotorCurrent, MotorCurrentLimit,
+    RateCurrentGain, WireByte,
 };
 
 mod flywheel;
@@ -30,36 +30,23 @@ mod handtest_safety;
 mod ride_policy;
 
 pub(crate) use flywheel::FloatOutBoyFlywheelConfig;
-pub(crate) use ride_policy::{
-    AtrAmpsRatio, AtrSpeedBoost, AtrStrength, AtrTransitionBoost, BrakeTiltLingering,
-    BrakeTiltStrength, TiltbackVariableRate, TorqueTiltStrength, TurnTiltStrength,
-};
+pub(crate) use ride_policy::TiltbackVariableRate;
 
-// Pinned Refloat cutoff generated custom-config XML blob, Zopfli-compressed in
-// Qt `qCompress` format from `conf/settings.xml`; upstream generates the
-// equivalent data via `third_party/float-out-boy/src/Makefile:28-31` and
-// exposes `data_float_out_boy_config_` through `get_cfg_xml` at
-// `third_party/float-out-boy/src/main.c:2388-2396`.
+// Compressed Float Out Boy custom-config XML blob in Qt `qCompress` format
+// from `conf/settings.xml`.
 vescpkg_rs::firmware_section_static!(
     ".text.float_out_boy_config_xml",
-    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 8_389] = *include_bytes!("conf/float_out_boy_config.dat")
+    pub(crate) static FLOAT_OUT_BOY_CONFIG_XML: [u8; 6_895] = *include_bytes!("conf/float_out_boy_config.dat")
 );
 
-// Pinned Refloat cutoff generated serialized default custom config. Upstream
-// `get_cfg(..., is_default=true)` allocates `FloatOutBoyConfig`, fills defaults,
-// serializes it, then frees it at `third_party/float-out-boy/src/main.c:2335-2356`.
-// `third_party/float-out-boy/src/Makefile:12-13` declares the generated
-// `conf/confparser.*` files, and `third_party/float-out-boy/src/Makefile:28-29`
-// regenerates them from `third_party/float-out-boy/src/conf/settings.xml`.
+// Serialized default custom config matching `conf/settings.xml`.
 vescpkg_rs::firmware_section_static!(
     ".text.float_out_boy_default_config",
-    pub(crate) static FLOAT_OUT_BOY_DEFAULT_CONFIG: [u8; 282] = *include_bytes!("conf/default_config.dat")
+    pub(crate) static FLOAT_OUT_BOY_DEFAULT_CONFIG: [u8; 201] = *include_bytes!("conf/default_config.dat")
 );
-// Upstream generated `conf/confparser.h` derives signature `421162011`
-// (`0x191a6c1b`) and serialized length `282` from
-// `third_party/float-out-boy/src/conf/settings.xml`; the generator is wired in
-// `third_party/float-out-boy/src/Makefile:12-29`.
-pub(crate) const FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES: [u8; 4] = [0x19, 0x1a, 0x6c, 0x1b];
+// VESC Tool `ConfigParams::getSignature()` (`0x3d45f17b`) and serialized length `201`
+// derived from `conf/settings.xml`.
+pub(crate) const FLOAT_OUT_BOY_CONFIG_SIGNATURE_BYTES: [u8; 4] = [0x3d, 0x45, 0xf1, 0x7b];
 pub(crate) const FLOAT_OUT_BOY_CONFIG_LEN: usize = FLOAT_OUT_BOY_DEFAULT_CONFIG.len();
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE: SampleRate = SampleRate::from_hertz(500.0);
 #[cfg(test)]
@@ -67,13 +54,6 @@ pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_LOOP_TIME_US: u32 = 2_000;
 #[cfg(test)]
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_PERIOD: VescSeconds =
     VescSeconds::from_seconds(1.0 / 500.0);
-
-fn is_tune_default_byte(index: usize) -> bool {
-    matches!(
-        index,
-        4..=17 | 24..=27 | 87..=94 | 97..=98 | 108..=117 | 119..=134 | 143..=179 | 248
-    )
-}
 
 macro_rules! config_views {
     ($( $getter:ident => $view:ident; )+) => {
@@ -110,48 +90,38 @@ impl FloatOutBoyConfigImage {
     vescpkg_rs::generated_custom_config_image_fields! {
         len: FLOAT_OUT_BOY_CONFIG_LEN;
         visibility: pub(crate),
-        ATR_FILTER_FIELD: CustomConfigScaledField<Frequency> => motor_current_filter_frequency -> Frequency, offset: 170, scale: 100.0;
-        DUTY_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => duty_pushback_angle -> Angle, offset: 64, scale: 100.0;
-        DUTY_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => duty_pushback_speed -> AngularVelocity, offset: 66, scale: 100.0;
-        DUTY_PUSHBACK_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => duty_pushback_threshold -> Ratio, offset: 68, scale: 1000.0;
-        DUTY_BEEP_ENABLED_FIELD: CustomConfigFlagField => duty_beep_enabled -> bool, offset: 70;
-        FOOT_BEEP_ENABLED_FIELD: CustomConfigFlagField => foot_beep_enabled -> bool, offset: 48;
-        TILTBACK_RETURN_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => tiltback_return_speed -> AngularVelocity, offset: 84, scale: 100.0;
-        PERSISTENT_FATAL_ERROR_FIELD: CustomConfigFlagField => persistent_fatal_error -> bool, offset: 86;
-        TILTBACK_CONSTANT_ANGLE_FIELD: CustomConfigScaledField<Angle> => tiltback_constant -> Angle, offset: 87, scale: 1000.0;
-        TILTBACK_CONSTANT_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_constant_erpm -> ElectricalSpeed, offset: 89;
-        TILTBACK_VARIABLE_RATE_FIELD: CustomConfigScaledField<TiltbackVariableRate> => tiltback_variable -> TiltbackVariableRate, offset: 91, scale: 1000.0;
-        TILTBACK_VARIABLE_MAX_FIELD: CustomConfigScaledField<Angle> => tiltback_variable_max -> Angle, offset: 93, scale: 100.0;
-        TILTBACK_VARIABLE_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_variable_erpm -> ElectricalSpeed, offset: 95;
-        NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 97, scale: 100.0;
-        INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => input_tilt_angle_limit -> Angle, offset: 100, scale: 100.0;
-        HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => high_voltage_pushback_angle -> Angle, offset: 71, scale: 100.0;
-        HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => high_voltage_pushback_speed -> AngularVelocity, offset: 73, scale: 100.0;
-        HIGH_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => high_voltage_threshold -> Voltage, offset: 75, scale: 100.0;
-        LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => low_voltage_pushback_angle -> Angle, offset: 77, scale: 100.0;
-        LOW_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => low_voltage_pushback_speed -> AngularVelocity, offset: 79, scale: 100.0;
-        LOW_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => low_voltage_threshold -> Voltage, offset: 81, scale: 100.0;
-        BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 248;
-        LEDS_ON_FIELD: CustomConfigFlagField => leds_enabled -> bool, offset: 180;
-        LEDS_HEADLIGHTS_ON_FIELD: CustomConfigFlagField => headlights_enabled -> bool, offset: 181;
-        LEDS_LIGHTS_OFF_WHEN_LIFTED_FIELD: CustomConfigFlagField => lights_off_when_lifted -> bool, offset: 184;
-        INPUT_TILT_REMOTE_TYPE_FIELD: CustomConfigWireByteField => input_tilt_remote_type -> u8, offset: 99, map: WireByte::as_u8;
-        INPUT_TILT_INVERT_FIELD: CustomConfigFlagField => input_tilt_inverted -> bool, offset: 102;
-        INPUT_TILT_DEADBAND_FIELD: CustomConfigScaledField<Ratio> => input_tilt_deadband -> Ratio, offset: 103, scale: 10000.0;
-        FOOTPAD_ADC_SWAP_FIELD: CustomConfigFlagField => footpad_adc_swapped -> bool, offset: 247;
-        SPEED_PUSHBACK_THRESHOLD_FIELD: CustomConfigWireByteField => speed_pushback_threshold -> Speed, offset: 83, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
-        HARDWARE_LED_MODE_FIELD: CustomConfigWireByteField => hardware_led_mode -> FloatOutBoyLedMode, offset: 232, map: |value: WireByte| FloatOutBoyLedMode::try_from(value.as_u8()).unwrap_or(FloatOutBoyLedMode::Off);
+        MOTOR_CURRENT_FILTER_FIELD: CustomConfigScaledField<Frequency> => motor_current_filter_frequency -> Frequency, offset: 97, scale: 100.0;
+        DUTY_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => duty_pushback_angle -> Angle, offset: 38, scale: 100.0;
+        DUTY_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => duty_pushback_speed -> AngularVelocity, offset: 40, scale: 100.0;
+        DUTY_PUSHBACK_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => duty_pushback_threshold -> Ratio, offset: 42, scale: 1000.0;
+        DUTY_BEEP_ENABLED_FIELD: CustomConfigFlagField => duty_beep_enabled -> bool, offset: 44;
+        FOOT_BEEP_ENABLED_FIELD: CustomConfigFlagField => foot_beep_enabled -> bool, offset: 22;
+        TILTBACK_RETURN_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => tiltback_return_speed -> AngularVelocity, offset: 58, scale: 100.0;
+        PERSISTENT_FATAL_ERROR_FIELD: CustomConfigFlagField => persistent_fatal_error -> bool, offset: 60;
+        TILTBACK_CONSTANT_ANGLE_FIELD: CustomConfigScaledField<Angle> => tiltback_constant -> Angle, offset: 61, scale: 1000.0;
+        TILTBACK_CONSTANT_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_constant_erpm -> ElectricalSpeed, offset: 63;
+        TILTBACK_VARIABLE_RATE_FIELD: CustomConfigScaledField<TiltbackVariableRate> => tiltback_variable -> TiltbackVariableRate, offset: 65, scale: 1000.0;
+        TILTBACK_VARIABLE_MAX_FIELD: CustomConfigScaledField<Angle> => tiltback_variable_max -> Angle, offset: 67, scale: 100.0;
+        TILTBACK_VARIABLE_ERPM_FIELD: CustomConfigElectricalSpeedField => tiltback_variable_erpm -> ElectricalSpeed, offset: 69;
+        NOSE_ANGLING_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => nose_angling_speed -> AngularVelocity, offset: 71, scale: 100.0;
+        INPUT_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => input_tilt_angle_limit -> Angle, offset: 74, scale: 100.0;
+        HIGH_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => high_voltage_pushback_angle -> Angle, offset: 45, scale: 100.0;
+        HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => high_voltage_pushback_speed -> AngularVelocity, offset: 47, scale: 100.0;
+        HIGH_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => high_voltage_threshold -> Voltage, offset: 49, scale: 100.0;
+        LOW_VOLTAGE_PUSHBACK_ANGLE_FIELD: CustomConfigScaledField<Angle> => low_voltage_pushback_angle -> Angle, offset: 51, scale: 100.0;
+        LOW_VOLTAGE_PUSHBACK_SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => low_voltage_pushback_speed -> AngularVelocity, offset: 53, scale: 100.0;
+        LOW_VOLTAGE_THRESHOLD_FIELD: CustomConfigScaledField<Voltage> => low_voltage_threshold -> Voltage, offset: 55, scale: 100.0;
+        BEEPER_ENABLED_FIELD: CustomConfigFlagField => beeper_enabled -> bool, offset: 167;
+        LEDS_ON_FIELD: CustomConfigFlagField => leds_enabled -> bool, offset: 99;
+        LEDS_HEADLIGHTS_ON_FIELD: CustomConfigFlagField => headlights_enabled -> bool, offset: 100;
+        LEDS_LIGHTS_OFF_WHEN_LIFTED_FIELD: CustomConfigFlagField => lights_off_when_lifted -> bool, offset: 103;
+        INPUT_TILT_REMOTE_TYPE_FIELD: CustomConfigWireByteField => input_tilt_remote_type -> u8, offset: 73, map: WireByte::as_u8;
+        INPUT_TILT_INVERT_FIELD: CustomConfigFlagField => input_tilt_inverted -> bool, offset: 76;
+        INPUT_TILT_DEADBAND_FIELD: CustomConfigScaledField<Ratio> => input_tilt_deadband -> Ratio, offset: 77, scale: 10000.0;
+        FOOTPAD_ADC_SWAP_FIELD: CustomConfigFlagField => footpad_adc_swapped -> bool, offset: 166;
+        SPEED_PUSHBACK_THRESHOLD_FIELD: CustomConfigWireByteField => speed_pushback_threshold -> Speed, offset: 57, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
+        HARDWARE_LED_MODE_FIELD: CustomConfigWireByteField => hardware_led_mode -> FloatOutBoyLedMode, offset: 151, map: |value: WireByte| FloatOutBoyLedMode::try_from(value.as_u8()).unwrap_or(FloatOutBoyLedMode::Off);
     }
-    // The cutoff schema serializes `is_beeper_enabled` after the 15-byte
-    // hardware LED block beginning at offset 232 and immediately before
-    // `disabled` at offset 249.
-
-    // Generated `hardware.leds.mode` follows the 52-byte `leds` block beginning
-    // at offset 180 in the pinned cutoff's generated `confparser.c`.
-    // These fields immediately follow `braketilt_lingering` in the generated
-    // `SerOrder` at `third_party/float-out-boy/src/conf/settings.xml:4134-4140`.
-    // The generated default image confirms the bytes at 180, 181, and 184 as
-    // the default-on LEDs/headlights and lifted-lights flags.
     pub(crate) const fn defaults() -> Self {
         Self(CustomConfigImage::from_raw_bytes(
             FLOAT_OUT_BOY_DEFAULT_CONFIG,
@@ -183,12 +153,9 @@ impl FloatOutBoyConfigImage {
     }
 
     fn has_valid_semantics(&self) -> bool {
-        let balance = self.balance();
         let haptic = self.haptic();
-        (VescSeconds::from_seconds(0.01)..=VescSeconds::from_seconds(4.0))
-            .contains(&balance.atr_filter_time_constant())
-            && (AngularVelocity::ZERO..=AngularVelocity::from_degrees_per_second(30.0))
-                .contains(&self.high_voltage_pushback_speed())
+        (AngularVelocity::ZERO..=AngularVelocity::from_degrees_per_second(30.0))
+            .contains(&self.high_voltage_pushback_speed())
             && (AngularVelocity::ZERO..=AngularVelocity::from_degrees_per_second(30.0))
                 .contains(&self.low_voltage_pushback_speed())
             && Self::INPUT_TILT_DEADBAND_FIELD
@@ -197,8 +164,6 @@ impl FloatOutBoyConfigImage {
             && self.input_tilt_remote_type() <= 2
             && u8::from(self.motor_control().parking_brake_mode()) <= 2
             && validate_led_config(self.as_bytes()).is_some()
-            && balance.turn_tilt_erpm_boost_end().is_positive()
-            && balance.turn_tilt_yaw_aggregate().is_positive()
             && haptic.duty_frequency().is_positive()
             && haptic.error_frequency().is_positive()
             && haptic.vibrate_frequency().is_positive()
@@ -252,8 +217,6 @@ impl FloatOutBoyConfigImage {
             kp: balance.kp(),
             kp2: balance.kp2(),
             ki: balance.ki(),
-            kp_brake: balance.kp_brake(),
-            kp2_brake: balance.kp2_brake(),
             ki_limit: balance.ki_limit(),
         }
     }
@@ -272,24 +235,24 @@ vescpkg_rs::generated_custom_config_view! {
     pub(crate) struct FloatOutBoyHapticConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        DUTY_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => duty_frequency -> Frequency, offset: 250, scale: 1.0;
-        DUTY_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => duty_strength -> Voltage, offset: 252, scale: 10.0;
-        ERROR_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => error_frequency -> Frequency, offset: 254, scale: 1.0;
-        ERROR_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => error_strength -> Voltage, offset: 256, scale: 10.0;
-        VIBRATE_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => vibrate_frequency -> Frequency, offset: 258, scale: 1.0;
-        VIBRATE_STRENGTH_FIELD: CustomConfigScaledField<MotorCurrent> => vibrate_strength -> MotorCurrent, offset: 260, scale: 10.0;
-        DUTY_SOLID_OFFSET_FIELD: CustomConfigScaledField<Ratio> => duty_solid_offset -> Ratio, offset: 262, scale: 10000.0;
-        CURRENT_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => current_threshold -> Ratio, offset: 264, scale: 10000.0;
-        MIN_STRENGTH_FIELD: CustomConfigScaledField<Ratio> => min_strength -> Ratio, offset: 266, scale: 10000.0;
-        STRENGTH_CURVATURE_FIELD: CustomConfigScaledField<Ratio> => strength_curvature -> Ratio, offset: 269, scale: 1000.0;
-        MAX_STRENGTH_SPEED_FIELD: CustomConfigWireByteField => max_strength_speed -> Speed, offset: 268, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
+        DUTY_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => duty_frequency -> Frequency, offset: 169, scale: 1.0;
+        DUTY_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => duty_strength -> Voltage, offset: 171, scale: 10.0;
+        ERROR_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => error_frequency -> Frequency, offset: 173, scale: 1.0;
+        ERROR_STRENGTH_FIELD: CustomConfigScaledField<Voltage> => error_strength -> Voltage, offset: 175, scale: 10.0;
+        VIBRATE_FREQUENCY_FIELD: CustomConfigScaledField<Frequency> => vibrate_frequency -> Frequency, offset: 177, scale: 1.0;
+        VIBRATE_STRENGTH_FIELD: CustomConfigScaledField<MotorCurrent> => vibrate_strength -> MotorCurrent, offset: 179, scale: 10.0;
+        DUTY_SOLID_OFFSET_FIELD: CustomConfigScaledField<Ratio> => duty_solid_offset -> Ratio, offset: 181, scale: 10000.0;
+        CURRENT_THRESHOLD_FIELD: CustomConfigScaledField<Ratio> => current_threshold -> Ratio, offset: 183, scale: 10000.0;
+        MIN_STRENGTH_FIELD: CustomConfigScaledField<Ratio> => min_strength -> Ratio, offset: 185, scale: 10000.0;
+        STRENGTH_CURVATURE_FIELD: CustomConfigScaledField<Ratio> => strength_curvature -> Ratio, offset: 188, scale: 1000.0;
+        MAX_STRENGTH_SPEED_FIELD: CustomConfigWireByteField => max_strength_speed -> Speed, offset: 187, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
     }
 }
 
 fn decode_led_config(
     bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> Option<(FloatOutBoyHardwareLedsConfig, FloatOutBoyLedsConfig)> {
-    let bytes = <&[u8; 67]>::try_from(bytes.get(180..247)?).ok()?;
+    let bytes = <&[u8; 67]>::try_from(bytes.get(99..166)?).ok()?;
     let mut cursor = LedConfigReader::new(bytes);
     let leds = FloatOutBoyLedsConfig {
         on: cursor.boolean(),
@@ -330,7 +293,7 @@ fn decode_led_config(
 // discarding the small per-bar/per-strip results so decoded LED structs stay off
 // the 1536-byte ARM app-data callback stack budget.
 fn validate_led_config(bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Option<()> {
-    let bytes = <&[u8; 67]>::try_from(bytes.get(180..247)?).ok()?;
+    let bytes = <&[u8; 67]>::try_from(bytes.get(99..166)?).ok()?;
     validate_led_fields(LedConfigReader::new(bytes))
 }
 
@@ -422,18 +385,6 @@ fn decode_led_strip(cursor: &mut LedConfigReader<'_>) -> Option<FloatOutBoyLedSt
 
 pub(crate) struct FloatOutBoyConfigEditor<'a>(CustomConfigEditor<'a, FLOAT_OUT_BOY_CONFIG_LEN>);
 
-pub(crate) fn reset_tune_defaults(bytes: &mut [u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
-    for (index, (byte, default)) in bytes
-        .iter_mut()
-        .zip(FLOAT_OUT_BOY_DEFAULT_CONFIG.iter())
-        .enumerate()
-    {
-        if is_tune_default_byte(index) {
-            *byte = *default;
-        }
-    }
-}
-
 impl<'a> core::ops::Deref for FloatOutBoyConfigEditor<'a> {
     type Target = CustomConfigEditor<'a, FLOAT_OUT_BOY_CONFIG_LEN>;
 
@@ -448,11 +399,7 @@ impl core::ops::DerefMut for FloatOutBoyConfigEditor<'_> {
     }
 }
 
-impl<'a> FloatOutBoyConfigEditor<'a> {
-    pub(crate) fn from_bytes(bytes: &'a mut [u8; FLOAT_OUT_BOY_CONFIG_LEN]) -> Self {
-        Self(CustomConfigEditor::from_bytes(bytes))
-    }
-
+impl FloatOutBoyConfigEditor<'_> {
     pub(crate) fn clear_meta_is_default(&mut self) {
         // C map: `set_cfg` always clears `meta.is_default` after a write at
         // `third_party/float-out-boy/src/main.c:2375-2377`.
@@ -489,25 +436,23 @@ vescpkg_rs::generated_custom_config_view! {
     pub(crate) struct FloatOutBoyMetadataConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        DISABLED_FIELD: CustomConfigFlagField => disabled -> bool, offset: 249;
-        IS_DEFAULT_FIELD: CustomConfigFlagField => is_default -> bool, offset: 281;
+        DISABLED_FIELD: CustomConfigFlagField => disabled -> bool, offset: 168;
+        IS_DEFAULT_FIELD: CustomConfigFlagField => is_default -> bool, offset: 200;
     }
 }
 
-// The pinned cutoff serialization places `bms.enabled` after the haptic fields
-// and before the six BMS thresholds.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct FloatOutBoyBmsConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        ENABLED_FIELD: CustomConfigFlagField => enabled -> bool, offset: 271;
-        CELL_LOW_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_low_voltage -> Voltage, offset: 272, scale: 1000.0;
-        CELL_HIGH_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_high_voltage -> Voltage, offset: 274, scale: 1000.0;
-        CELL_BALANCE_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_balance_voltage -> Voltage, offset: 276, scale: 1000.0;
-        CELL_HIGH_TEMPERATURE_FIELD: CustomConfigWireByteField => cell_high_temperature -> BmsTemperature, offset: 278, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
-        CELL_LOW_TEMPERATURE_FIELD: CustomConfigWireByteField => cell_low_temperature -> BmsTemperature, offset: 279, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
-        BMS_HIGH_TEMPERATURE_FIELD: CustomConfigWireByteField => bms_high_temperature -> BmsTemperature, offset: 280, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
+        ENABLED_FIELD: CustomConfigFlagField => enabled -> bool, offset: 190;
+        CELL_LOW_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_low_voltage -> Voltage, offset: 191, scale: 1000.0;
+        CELL_HIGH_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_high_voltage -> Voltage, offset: 193, scale: 1000.0;
+        CELL_BALANCE_VOLTAGE_FIELD: CustomConfigScaledField<Voltage> => cell_balance_voltage -> Voltage, offset: 195, scale: 1000.0;
+        CELL_HIGH_TEMPERATURE_FIELD: CustomConfigWireByteField => cell_high_temperature -> BmsTemperature, offset: 197, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
+        CELL_LOW_TEMPERATURE_FIELD: CustomConfigWireByteField => cell_low_temperature -> BmsTemperature, offset: 198, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
+        BMS_HIGH_TEMPERATURE_FIELD: CustomConfigWireByteField => bms_high_temperature -> BmsTemperature, offset: 199, map: |value: WireByte| BmsTemperature::from_config_byte(value.as_u8());
     }
 }
 
@@ -524,20 +469,16 @@ impl FloatOutBoyBmsConfig<'_> {
     }
 }
 
-// Upstream serializes default parking brake mode and brake current at
-// `third_party/float-out-boy/src/conf/settings.xml:3973-3974`.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct FloatOutBoyMotorControlConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        PARKING_BRAKE_MODE_FIELD: CustomConfigEnumField<FloatOutBoyParkingBrakeMode> => parking_brake_mode -> FloatOutBoyParkingBrakeMode, offset: 118;
-        BRAKE_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => brake_current -> MotorCurrent, offset: 119, scale: 100.0;
+        PARKING_BRAKE_MODE_FIELD: CustomConfigEnumField<FloatOutBoyParkingBrakeMode> => parking_brake_mode -> FloatOutBoyParkingBrakeMode, offset: 92;
+        BRAKE_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => brake_current -> MotorCurrent, offset: 93, scale: 100.0;
     }
 }
 
-// Upstream serializes Mahony pitch/roll KP after `ki` at
-// `third_party/float-out-boy/src/conf/settings.xml:3916-3921`; both use scale 10000.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FloatOutBoyFilterConfig<'a>(&'a FloatOutBoyConfigImage);
@@ -548,49 +489,43 @@ vescpkg_rs::generated_custom_config_view! {
     }
 }
 
-// Upstream serializes fault angles, ADC thresholds, delays, ERPM gates,
-// and feature flags at `third_party/float-out-boy/src/conf/settings.xml:3925-3939`.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FloatOutBoyFaultConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        PITCH_FIELD: CustomConfigWireByteField => pitch_angle -> Angle, offset: 42, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
-        ROLL_FIELD: CustomConfigWireByteField => roll_angle -> Angle, offset: 43, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
-        ADC_HALF_ERPM_FIELD: CustomConfigElectricalSpeedField => adc_half_erpm -> ElectricalSpeed, offset: 57;
-        ADC1_FIELD: CustomConfigVoltageField => adc1_voltage -> vescpkg_rs::Voltage, offset: 44;
-        ADC2_FIELD: CustomConfigVoltageField => adc2_voltage -> vescpkg_rs::Voltage, offset: 46;
-        DELAY_PITCH_FIELD: CustomConfigDurationField => pitch_delay -> VescSeconds, offset: 49;
-        DELAY_ROLL_FIELD: CustomConfigDurationField => roll_delay -> VescSeconds, offset: 51;
-        DELAY_SWITCH_HALF_FIELD: CustomConfigDurationField => switch_half_delay -> VescSeconds, offset: 53;
-        DELAY_SWITCH_FULL_FIELD: CustomConfigDurationField => switch_full_delay -> VescSeconds, offset: 55;
-        DUAL_SWITCH_FIELD: CustomConfigFlagField => dual_switch -> bool, offset: 59;
-        MOVING_FAULT_DISABLED_FIELD: CustomConfigFlagField => moving_faults_disabled -> bool, offset: 60;
-        QUICKSTOP_FIELD: CustomConfigFlagField => quickstop_enabled -> bool, offset: 61;
-        DARKRIDE_FIELD: CustomConfigFlagField => darkride_enabled -> bool, offset: 62;
-        REVERSESTOP_FIELD: CustomConfigFlagField => reversestop_enabled -> bool, offset: 63;
+        PITCH_FIELD: CustomConfigWireByteField => pitch_angle -> Angle, offset: 16, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
+        ROLL_FIELD: CustomConfigWireByteField => roll_angle -> Angle, offset: 17, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
+        ADC_HALF_ERPM_FIELD: CustomConfigElectricalSpeedField => adc_half_erpm -> ElectricalSpeed, offset: 31;
+        ADC1_FIELD: CustomConfigVoltageField => adc1_voltage -> vescpkg_rs::Voltage, offset: 18;
+        ADC2_FIELD: CustomConfigVoltageField => adc2_voltage -> vescpkg_rs::Voltage, offset: 20;
+        DELAY_PITCH_FIELD: CustomConfigDurationField => pitch_delay -> VescSeconds, offset: 23;
+        DELAY_ROLL_FIELD: CustomConfigDurationField => roll_delay -> VescSeconds, offset: 25;
+        DELAY_SWITCH_HALF_FIELD: CustomConfigDurationField => switch_half_delay -> VescSeconds, offset: 27;
+        DELAY_SWITCH_FULL_FIELD: CustomConfigDurationField => switch_full_delay -> VescSeconds, offset: 29;
+        DUAL_SWITCH_FIELD: CustomConfigFlagField => dual_switch -> bool, offset: 33;
+        MOVING_FAULT_DISABLED_FIELD: CustomConfigFlagField => moving_faults_disabled -> bool, offset: 34;
+        QUICKSTOP_FIELD: CustomConfigFlagField => quickstop_enabled -> bool, offset: 35;
+        DARKRIDE_FIELD: CustomConfigFlagField => darkride_enabled -> bool, offset: 36;
+        REVERSESTOP_FIELD: CustomConfigFlagField => reversestop_enabled -> bool, offset: 37;
     }
 }
 
-// The pinned cutoff no longer serializes the legacy `hertz` field; startup
-// fields begin at offset 108 in the new layout.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FloatOutBoyStartupConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        PITCH_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => pitch_tolerance -> Angle, offset: 108, scale: 100.0;
-        ROLL_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => roll_tolerance -> Angle, offset: 110, scale: 100.0;
-        SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => startup_speed -> AngularVelocity, offset: 112, scale: 100.0;
-        SIMPLESTART_FIELD: CustomConfigFlagField => simplestart_enabled -> bool, offset: 115;
-        PUSHSTART_FIELD: CustomConfigFlagField => pushstart_enabled -> bool, offset: 116;
-        CLICK_CURRENT_FIELD: CustomConfigWireByteField => click_current -> WireByte, offset: 114;
-        DIRTY_LANDINGS_FIELD: CustomConfigFlagField => dirty_landings_enabled -> bool, offset: 117;
+        PITCH_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => pitch_tolerance -> Angle, offset: 82, scale: 100.0;
+        ROLL_TOLERANCE_FIELD: CustomConfigScaledField<Angle> => roll_tolerance -> Angle, offset: 84, scale: 100.0;
+        SPEED_FIELD: CustomConfigScaledField<AngularVelocity> => startup_speed -> AngularVelocity, offset: 86, scale: 100.0;
+        SIMPLESTART_FIELD: CustomConfigFlagField => simplestart_enabled -> bool, offset: 89;
+        PUSHSTART_FIELD: CustomConfigFlagField => pushstart_enabled -> bool, offset: 90;
+        CLICK_CURRENT_FIELD: CustomConfigWireByteField => click_current -> WireByte, offset: 88;
+        DIRTY_LANDINGS_FIELD: CustomConfigFlagField => dirty_landings_enabled -> bool, offset: 91;
     }
 }
 
-// Upstream serializes balance tuning fields in
-// `third_party/float-out-boy/src/conf/settings.xml:3916-3923,3975-3984`.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FloatOutBoyBalanceConfig<'a>(&'a FloatOutBoyConfigImage);
@@ -599,60 +534,17 @@ vescpkg_rs::generated_custom_config_view! {
         KP_FIELD: CustomConfigScaledField<AngleCurrentGain> => kp -> AngleCurrentGain, offset: 4, scale: 10.0;
         KP2_FIELD: CustomConfigScaledField<RateCurrentGain> => kp2 -> RateCurrentGain, offset: 6, scale: 100.0;
         KI_FIELD: CustomConfigScaledField<IntegralCurrentGain> => ki -> IntegralCurrentGain, offset: 8, scale: 100_000.0;
-        KP_BRAKE_FIELD: CustomConfigScaledField<PidScale> => kp_brake -> PidScale, offset: 14, scale: 100.0;
-        KP2_BRAKE_FIELD: CustomConfigScaledField<PidScale> => kp2_brake -> PidScale, offset: 16, scale: 100.0;
-        KI_LIMIT_FIELD: CustomConfigScaledField<MotorCurrent> => ki_limit -> MotorCurrentLimit, offset: 121, scale: 10.0, map: |value: MotorCurrent| MotorCurrentLimit::new(value.current());
-        BOOSTER_ANGLE_FIELD: CustomConfigScaledField<Angle> => booster_angle -> Angle, offset: 123, scale: 100.0;
-        BOOSTER_RAMP_FIELD: CustomConfigScaledField<Angle> => booster_ramp -> Angle, offset: 125, scale: 100.0;
-        BOOSTER_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => booster_current -> MotorCurrent, offset: 127, scale: 100.0;
-        BRAKE_BOOSTER_ANGLE_FIELD: CustomConfigScaledField<Angle> => brake_booster_angle -> Angle, offset: 129, scale: 100.0;
-        BRAKE_BOOSTER_RAMP_FIELD: CustomConfigScaledField<Angle> => brake_booster_ramp -> Angle, offset: 131, scale: 100.0;
-        BRAKE_BOOSTER_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => brake_booster_current -> MotorCurrent, offset: 133, scale: 100.0;
-        TORQUE_TILT_START_CURRENT_FIELD: CustomConfigScaledField<MotorCurrent> => torque_tilt_start_current -> MotorCurrent, offset: 135, scale: 100.0;
-        TORQUE_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => torque_tilt_angle_limit -> Angle, offset: 137, scale: 100.0;
-        ATR_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_time_constant -> VescSeconds, offset: 18, scale: 1000.0;
-        ATR_FILTER_ON_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_on_speed_time_constant -> VescSeconds, offset: 20, scale: 1000.0;
-        ATR_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => atr_filter_off_speed_time_constant -> VescSeconds, offset: 22, scale: 1000.0;
-        ATR_FILTER_ON_SPEED_LIMIT_FIELD: CustomConfigScaledField<AngularVelocity> => atr_filter_on_speed_limit -> AngularVelocity, offset: 24, scale: 100.0;
-        ATR_FILTER_OFF_SPEED_LIMIT_FIELD: CustomConfigScaledField<AngularVelocity> => atr_filter_off_speed_limit -> AngularVelocity, offset: 26, scale: 100.0;
-        TORQUE_TILT_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => torque_tilt_filter_time_constant -> VescSeconds, offset: 28, scale: 1000.0;
-        TORQUE_TILT_FILTER_ON_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => torque_tilt_filter_on_speed_time_constant -> VescSeconds, offset: 30, scale: 1000.0;
-        TORQUE_TILT_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => torque_tilt_filter_off_speed_time_constant -> VescSeconds, offset: 32, scale: 1000.0;
-        TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD: CustomConfigScaledField<AngularVelocity> => torque_tilt_filter_on_speed_limit -> AngularVelocity, offset: 34, scale: 100.0;
-        TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD: CustomConfigScaledField<AngularVelocity> => torque_tilt_filter_off_speed_limit -> AngularVelocity, offset: 36, scale: 100.0;
-        TURN_TILT_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => turn_tilt_filter_time_constant -> VescSeconds, offset: 38, scale: 1000.0;
-        REMOTE_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => remote_filter_time_constant -> VescSeconds, offset: 40, scale: 1000.0;
-        TORQUE_TILT_STRENGTH_FIELD: CustomConfigScaledField<TorqueTiltStrength> => torque_tilt_strength -> TorqueTiltStrength, offset: 139, scale: 1000.0;
-        TORQUE_TILT_REGEN_STRENGTH_FIELD: CustomConfigScaledField<TorqueTiltStrength> => torque_tilt_regen_strength -> TorqueTiltStrength, offset: 141, scale: 1000.0;
-        TURN_TILT_STRENGTH_FIELD: CustomConfigScaledField<TurnTiltStrength> => turn_tilt_strength -> TurnTiltStrength, offset: 143, scale: 100.0;
-        TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => turn_tilt_angle_limit -> Angle, offset: 145, scale: 100.0;
-        TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<Angle> => turn_tilt_start_angle -> Angle, offset: 147, scale: 100.0;
-        TURN_TILT_START_ERPM_FIELD: CustomConfigElectricalSpeedField => turn_tilt_start_erpm -> ElectricalSpeed, offset: 149;
-        TURN_TILT_ERPM_BOOST_FIELD: CustomConfigWireU16Field => turn_tilt_erpm_boost -> u16, offset: 151;
-        TURN_TILT_START_ERPM_BOOST_END_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_end -> Rpm, offset: 153, map: ElectricalSpeed::rpm;
-        TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> Angle, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, Angle::from_degrees);
-        ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<AtrStrength> => atr_strength_up -> AtrStrength, offset: 156, scale: 1000.0;
-        ATR_STRENGTH_DOWN_FIELD: CustomConfigScaledField<AtrStrength> => atr_strength_down -> AtrStrength, offset: 158, scale: 1000.0;
-        ATR_THRESHOLD_UP_FIELD: CustomConfigScaledField<Angle> => atr_threshold_up -> Angle, offset: 160, scale: 100.0;
-        ATR_THRESHOLD_DOWN_FIELD: CustomConfigScaledField<Angle> => atr_threshold_down -> Angle, offset: 162, scale: 100.0;
-        ATR_SPEED_BOOST_FIELD: CustomConfigScaledField<AtrSpeedBoost> => atr_speed_boost -> AtrSpeedBoost, offset: 164, scale: 10000.0;
-        ATR_ANGLE_LIMIT_FIELD: CustomConfigScaledField<Angle> => atr_angle_limit -> Angle, offset: 166, scale: 100.0;
-        ATR_TRANSITION_BOOST_FIELD: CustomConfigScaledField<AtrTransitionBoost> => atr_transition_boost -> AtrTransitionBoost, offset: 168, scale: 1000.0;
-        ATR_AMPS_ACCEL_RATIO_FIELD: CustomConfigScaledField<AtrAmpsRatio> => atr_amps_accel_ratio -> AtrAmpsRatio, offset: 172, scale: 100.0;
-        ATR_AMPS_DECEL_RATIO_FIELD: CustomConfigScaledField<AtrAmpsRatio> => atr_amps_decel_ratio -> AtrAmpsRatio, offset: 174, scale: 100.0;
-        BRAKE_TILT_STRENGTH_FIELD: CustomConfigScaledField<BrakeTiltStrength> => brake_tilt_strength -> BrakeTiltStrength, offset: 176, scale: 100.0;
-        BRAKE_TILT_LINGERING_FIELD: CustomConfigScaledField<BrakeTiltLingering> => brake_tilt_lingering -> BrakeTiltLingering, offset: 178, scale: 1000.0;
+        KI_LIMIT_FIELD: CustomConfigScaledField<MotorCurrent> => ki_limit -> MotorCurrentLimit, offset: 95, scale: 10.0, map: |value: MotorCurrent| MotorCurrentLimit::new(value.current());
+        REMOTE_FILTER_TIME_CONSTANT_FIELD: CustomConfigScaledField<VescSeconds> => remote_filter_time_constant -> VescSeconds, offset: 14, scale: 1000.0;
     }
 }
 
-// The pinned cutoff serializes remote move fields immediately before startup
-// tolerances.
 vescpkg_rs::generated_custom_config_view! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FloatOutBoyRemoteConfig<'a>(&'a FloatOutBoyConfigImage);
     len: FLOAT_OUT_BOY_CONFIG_LEN;
     fields {
-        MAX_MOVE_SPEED_FIELD: CustomConfigWireByteField => max_move_speed -> Speed, offset: 105, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
-        GRACE_PERIOD_FIELD: CustomConfigScaledField<VescSeconds> => grace_period -> VescSeconds, offset: 106, scale: 10.0;
+        MAX_MOVE_SPEED_FIELD: CustomConfigWireByteField => max_move_speed -> Speed, offset: 79, map: |value: WireByte| value.scaled(1.0, 0.0, Speed::from_kilometers_per_hour);
+        GRACE_PERIOD_FIELD: CustomConfigScaledField<VescSeconds> => grace_period -> VescSeconds, offset: 80, scale: 10.0;
     }
 }

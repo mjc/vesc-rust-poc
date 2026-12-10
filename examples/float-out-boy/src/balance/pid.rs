@@ -1,8 +1,8 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::trail::{GainScheduleOutput, RideCurrent};
-use vescpkg_rs::prelude::{Angle, AngularVelocity, Rpm, SampleRate, VescSeconds};
-use vescpkg_rs::{ElectricalSpeed, MotorCurrentLimit, PidScale};
+use vescpkg_rs::prelude::{Angle, AngularVelocity, SampleRate, VescSeconds};
+use vescpkg_rs::{MotorCurrentLimit, PidScale};
 
 const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
 
@@ -88,50 +88,12 @@ fn clamp_ki_torque(torque: MotorTorque, ki_limit: MotorCurrentLimit) -> MotorTor
     }
 }
 
-#[inline]
-const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> PidScale {
-    if positive { accel } else { brake }
-}
-
 impl LoopState {
-    /// Store integral current and smooth PID scales like upstream `pid_update`.
-    #[inline]
-    pub(super) fn with_updated_pid_state(
-        self,
-        config: &LoopConfig,
-        motor_erpm: ElectricalSpeed,
-        integral: MotorTorque,
-        alpha: f32,
-    ) -> Self {
-        let unity = PidScale::new(1.0);
-        let erpm = motor_erpm.rpm();
-        let threshold = Rpm::from_revolutions_per_minute(500.0);
-        let ((brake_angle_target, brake_rate_target), (accel_angle_target, accel_rate_target)) =
-            if erpm > threshold {
-                ((config.kp_brake, config.kp2_brake), (unity, unity))
-            } else if erpm < -threshold {
-                ((unity, unity), (config.kp_brake, config.kp2_brake))
-            } else {
-                ((unity, unity), (unity, unity))
-            };
-        Self {
-            pid: PidState {
-                integral_torque: integral,
-                kp_brake_scale: self.pid.kp_brake_scale.lerp(brake_angle_target, alpha),
-                kp2_brake_scale: self.pid.kp2_brake_scale.lerp(brake_rate_target, alpha),
-                kp_accel_scale: self.pid.kp_accel_scale.lerp(accel_angle_target, alpha),
-                kp2_accel_scale: self.pid.kp2_accel_scale.lerp(accel_rate_target, alpha),
-            },
-            ..self
-        }
-    }
-
     pub(super) fn evaluate_pid_trail(
         self,
         config: &LoopConfig,
         input: &LoopInput,
         elapsed: VescSeconds,
-        alpha_scale: f32,
         gains: GainScheduleOutput,
         gains_enable: bool,
     ) -> TrailPidEval {
@@ -154,41 +116,20 @@ impl LoopState {
             (MotorTorque::ZERO, MotorTorque::ZERO, MotorTorque::ZERO)
         };
 
-        let unity = PidScale::new(1.0);
-        let next_state = if gains_enable {
-            // Trail gain scheduling owns `kp`/`kp2` scaling directly and replaces
-            // all four legacy brake/accel scales smoothly toward 1.0.
-            Self {
-                pid: PidState {
-                    integral_torque: integral,
-                    kp_brake_scale: self.pid.kp_brake_scale.lerp(unity, alpha_scale),
-                    kp2_brake_scale: self.pid.kp2_brake_scale.lerp(unity, alpha_scale),
-                    kp_accel_scale: self.pid.kp_accel_scale.lerp(unity, alpha_scale),
-                    kp2_accel_scale: self.pid.kp2_accel_scale.lerp(unity, alpha_scale),
-                },
-                ..self
-            }
-        } else {
-            self.with_updated_pid_state(config, input.motor_erpm, integral, alpha_scale)
+        let next_state = Self {
+            pid: PidState {
+                integral_torque: integral,
+            },
+            ..self
         };
 
-        let angle_scale = selected_scale(
-            error.is_positive(),
-            next_state.pid.kp_accel_scale,
-            next_state.pid.kp_brake_scale,
-        );
         let angle_proportional = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(error * config.kp.scaled_by(angle_scale))
+            .torque_from_motor_current(error * config.kp)
             .scaled_by(m_p);
 
-        let raw_rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(input.pitch_rate * -config.kp2);
-        let rate_scale = selected_scale(
-            raw_rate_damping.is_positive(),
-            next_state.pid.kp2_accel_scale,
-            next_state.pid.kp2_brake_scale,
-        );
-        let rate_damping = raw_rate_damping * (rate_scale * m_r);
+        let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
+            .torque_from_motor_current(input.pitch_rate * -config.kp2)
+            .scaled_by(m_r);
 
         TrailPidEval {
             torques: Torques {

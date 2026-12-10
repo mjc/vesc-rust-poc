@@ -32,7 +32,7 @@ fn enabled_state() -> FloatOutBoyPackageState {
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     // The pinned cutoff order places `bms.enabled` after the final haptic
     // field and before the BMS thresholds.
-    config[271] = 1;
+    config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
@@ -71,12 +71,12 @@ fn default_bms_thresholds_decode_like_float_out_boy_generated_config() {
 #[test]
 fn bms_thresholds_decode_exact_generated_offsets_and_signed_temperatures() {
     let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    bytes[272..274].copy_from_slice(&[0x0c, 0x1c]);
-    bytes[274..276].copy_from_slice(&[0x10, 0x68]);
-    bytes[276..278].copy_from_slice(&[0x00, 0x96]);
-    bytes[278] = 50;
-    bytes[279] = 0xf6;
-    bytes[280] = 70;
+    bytes[191..193].copy_from_slice(&[0x0c, 0x1c]);
+    bytes[193..195].copy_from_slice(&[0x10, 0x68]);
+    bytes[195..197].copy_from_slice(&[0x00, 0x96]);
+    bytes[197] = 50;
+    bytes[198] = 0xf6;
+    bytes[199] = 70;
     let config =
         FloatOutBoyConfigImage::from_serialized(&bytes).expect("valid Float Out Boy config");
 
@@ -218,13 +218,13 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
     );
     let mut state = enabled_state();
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    config[271] = 1;
-    config[272..274].copy_from_slice(&3_000_u16.to_be_bytes());
-    config[274..276].copy_from_slice(&4_000_u16.to_be_bytes());
-    config[276..278].copy_from_slice(&1_000_u16.to_be_bytes());
-    config[278] = 0;
-    config[279] = 0;
-    config[280] = 0;
+    config[190] = 1;
+    config[191..193].copy_from_slice(&3_000_u16.to_be_bytes());
+    config[193..195].copy_from_slice(&4_000_u16.to_be_bytes());
+    config[195..197].copy_from_slice(&1_000_u16.to_be_bytes());
+    config[197] = 0;
+    config[198] = 0;
+    config[199] = 0;
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
@@ -386,7 +386,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     assert_eq!(ext_bms(&mut state, LispArgs::empty()), LispValue::nil());
     assert_eq!(state.bms_sample_for_test(), recorded);
 
-    config[271] = 1;
+    config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
@@ -401,7 +401,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
 fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    config[271] = 1;
+    config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
         &mut state, &config
     ));
