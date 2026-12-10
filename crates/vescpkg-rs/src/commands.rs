@@ -10,6 +10,7 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
 
 const MAX_COMMAND_PACKET: usize = 512;
+#[cfg(feature = "provisional-bulk-eeprom")]
 const COMM_FW_VERSION_PACKET_ID: u8 = 0;
 const COMM_TERMINAL_CMD_PACKET_ID: u8 = 20;
 const COMM_PRINT_PACKET_ID: u8 = 21;
@@ -17,6 +18,7 @@ const MAX_TERMINAL_PROBE_PACKET: usize = 64;
 const TERMINAL_PROBE_IDLE: u8 = 0;
 const TERMINAL_PROBE_PENDING: u8 = 1;
 const TERMINAL_PROBE_MATCHED: u8 = 2;
+const TERMINAL_PROBE_UNMATCHED: u8 = 3;
 
 #[cfg(not(target_arch = "arm"))]
 static COMMAND_REPLY_OWNED: AtomicBool = AtomicBool::new(false);
@@ -42,22 +44,30 @@ impl CommandReplyHandler for ProbeCommandReply {
         let Some(probe) = crate::runtime::enter_runtime_probe() else {
             return;
         };
+        #[cfg(feature = "provisional-bulk-eeprom")]
         if packet_id == COMM_FW_VERSION_PACKET_ID
             && let (Some(&major), Some(&minor)) = (data.get(1), data.get(2))
         {
             probe.fw_version_reply_major.store(major, Ordering::Release);
             probe.fw_version_reply_minor.store(minor, Ordering::Release);
             probe.fw_version_reply_state.store(1, Ordering::Release);
-        } else if packet_id == COMM_PRINT_PACKET_ID
-            && probe.terminal_probe_state.load(Ordering::Acquire) == TERMINAL_PROBE_PENDING
-        {
-            let prefix_len = usize::from(probe.terminal_probe_prefix_len.load(Ordering::Acquire));
-            if let Some(actual) = data.get(1..).and_then(|body| body.get(..prefix_len))
-                && prefix_digest(actual) == probe.terminal_probe_hash.load(Ordering::Acquire)
-            {
-                probe
-                    .terminal_probe_state
-                    .store(TERMINAL_PROBE_MATCHED, Ordering::Release);
+            return;
+        }
+        if packet_id == COMM_PRINT_PACKET_ID {
+            let state = probe.terminal_state.load(Ordering::Acquire);
+            if state == TERMINAL_PROBE_PENDING || state == TERMINAL_PROBE_UNMATCHED {
+                let prefix_len = usize::from(probe.prefix_len.load(Ordering::Acquire));
+                if let Some(actual) = data.get(1..).and_then(|body| body.get(..prefix_len))
+                    && prefix_digest(actual) == probe.prefix_hash.load(Ordering::Acquire)
+                {
+                    probe
+                        .terminal_state
+                        .store(TERMINAL_PROBE_MATCHED, Ordering::Release);
+                } else if state == TERMINAL_PROBE_PENDING {
+                    probe
+                        .terminal_state
+                        .store(TERMINAL_PROBE_UNMATCHED, Ordering::Release);
+                }
             }
         }
     }
@@ -116,6 +126,17 @@ impl_error!(CommandError {
     PacketTooLong => "command packet exceeds the firmware payload limit",
     Busy => "command reply callback is already owned",
 });
+
+/// Result of waiting for a `COMM_PRINT` reply to a `COMM_TERMINAL_CMD` probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalProbeOutcome {
+    /// A `COMM_PRINT` reply started with the expected prefix.
+    Matched,
+    /// One or more `COMM_PRINT` replies arrived, none matching the expected prefix.
+    Unmatched,
+    /// No `COMM_PRINT` reply arrived before the polling budget elapsed.
+    NoReply,
+}
 
 /// Safe callback behavior for one command reply.
 pub trait CommandReplyHandler {
@@ -177,6 +198,7 @@ impl Commands {
         Ok(())
     }
 
+    #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) fn probe_fw_version_with(
         self,
         probe: &crate::runtime::RuntimeProbeState,
@@ -194,13 +216,18 @@ impl Commands {
         }
     }
 
-    /// Dispatch one `COMM_TERMINAL_CMD` packet and ignore its terminal print output.
-    pub fn send_terminal_command(self, command: &[u8]) -> Result<(), CommandError> {
+    fn build_terminal_packet(
+        command: &[u8],
+    ) -> Result<([u8; MAX_TERMINAL_PROBE_PACKET], usize), CommandError> {
         if command.is_empty() {
             return Err(CommandError::EmptyPacket);
         }
         let mut packet = [0_u8; MAX_TERMINAL_PROBE_PACKET];
-        let Some(cmd_dst) = packet.get_mut(1..=command.len()) else {
+        let packet_len = command
+            .len()
+            .checked_add(1)
+            .ok_or(CommandError::PacketTooLong)?;
+        let Some(cmd_dst) = packet.get_mut(1..packet_len) else {
             return Err(CommandError::PacketTooLong);
         };
         cmd_dst.copy_from_slice(command);
@@ -208,43 +235,114 @@ impl Commands {
             return Err(CommandError::PacketTooLong);
         };
         *first = COMM_TERMINAL_CMD_PACKET_ID;
+        Ok((packet, packet_len))
+    }
+
+    /// Dispatch one `COMM_TERMINAL_CMD` packet and ignore its terminal print output.
+    pub fn send_terminal_command(self, command: &[u8]) -> Result<(), CommandError> {
+        let (mut packet, packet_len) = Self::build_terminal_packet(command)?;
         let packet_slice = packet
-            .get_mut(..=command.len())
+            .get_mut(..packet_len)
             .ok_or(CommandError::PacketTooLong)?;
         self.run_probe(packet_slice)
     }
 
-    /// Synchronously run `COMM_TERMINAL_CMD` and return whether any `COMM_PRINT`
-    /// reply line starts with `expected_prefix`.
+    /// Dispatch `COMM_TERMINAL_CMD` and keep the reply lease open while waiting
+    /// up to `poll_steps_10ms` x 10 ms for firmware's async `COMM_PRINT` reply.
     pub fn probe_terminal_prefix(
         self,
+        threads: crate::FirmwareThreadControl,
         command: &[u8],
         expected_prefix: &[u8],
-    ) -> Result<bool, CommandError> {
+        poll_steps_10ms: u16,
+    ) -> Result<TerminalProbeOutcome, CommandError> {
+        use crate::thread::FirmwareThreads as _;
+
+        const POLL_STEP: core::time::Duration = core::time::Duration::from_millis(10);
+        let probe = crate::runtime::enter_runtime_probe().ok_or(CommandError::Unavailable)?;
+        Self::probe_terminal_prefix_with(
+            probe.as_state(),
+            command,
+            expected_prefix,
+            poll_steps_10ms,
+            |packet| self.process::<ProbeCommandReply>(packet),
+            || {
+                let stop = threads.should_terminate();
+                if !stop {
+                    threads.sleep_for(POLL_STEP);
+                }
+                !stop
+            },
+            drop,
+        )
+    }
+
+    fn probe_terminal_prefix_with<L>(
+        probe: &crate::runtime::RuntimeProbeState,
+        command: &[u8],
+        expected_prefix: &[u8],
+        poll_steps_10ms: u16,
+        send: impl FnOnce(&mut [u8]) -> Result<L, CommandError>,
+        mut sleep_once: impl FnMut() -> bool,
+        release_lease: impl FnOnce(L),
+    ) -> Result<TerminalProbeOutcome, CommandError> {
         if expected_prefix.is_empty() {
             return Err(CommandError::EmptyPacket);
         }
         let prefix_len =
             u8::try_from(expected_prefix.len()).map_err(|_| CommandError::PacketTooLong)?;
-        let probe = crate::runtime::enter_runtime_probe().ok_or(CommandError::Unavailable)?;
+        let (mut packet, packet_len) = Self::build_terminal_packet(command)?;
+        let packet_slice = packet
+            .get_mut(..packet_len)
+            .ok_or(CommandError::PacketTooLong)?;
+
         probe
-            .terminal_probe_hash
+            .prefix_hash
             .store(prefix_digest(expected_prefix), Ordering::Release);
+        probe.prefix_len.store(prefix_len, Ordering::Release);
         probe
-            .terminal_probe_prefix_len
-            .store(prefix_len, Ordering::Release);
-        probe
-            .terminal_probe_state
+            .terminal_state
             .store(TERMINAL_PROBE_PENDING, Ordering::Release);
 
-        let result = self.send_terminal_command(command);
-        let matched = result.is_ok()
-            && probe.terminal_probe_state.load(Ordering::Acquire) == TERMINAL_PROBE_MATCHED;
-        probe
-            .terminal_probe_state
-            .store(TERMINAL_PROBE_IDLE, Ordering::Release);
-        result?;
-        Ok(matched)
+        let lease = match send(packet_slice) {
+            Ok(lease) => lease,
+            Err(err) => {
+                probe
+                    .terminal_state
+                    .store(TERMINAL_PROBE_IDLE, Ordering::Release);
+                return Err(err);
+            }
+        };
+
+        let mut unmatched_polls = 0_u8;
+        let mut step = 0_u16;
+        loop {
+            let state = probe.terminal_state.load(Ordering::Acquire);
+            if state == TERMINAL_PROBE_MATCHED {
+                break;
+            }
+            if state == TERMINAL_PROBE_UNMATCHED {
+                unmatched_polls = unmatched_polls.saturating_add(1);
+                if unmatched_polls > 1 {
+                    break;
+                }
+            }
+            if step >= poll_steps_10ms || !sleep_once() {
+                break;
+            }
+            step = step.saturating_add(1);
+        }
+
+        release_lease(lease);
+        let outcome = match probe
+            .terminal_state
+            .swap(TERMINAL_PROBE_IDLE, Ordering::AcqRel)
+        {
+            TERMINAL_PROBE_MATCHED => TerminalProbeOutcome::Matched,
+            TERMINAL_PROBE_UNMATCHED => TerminalProbeOutcome::Unmatched,
+            _ => TerminalProbeOutcome::NoReply,
+        };
+        Ok(outcome)
     }
 
     fn process_raw_with(
@@ -384,7 +482,7 @@ impl crate::Firmware {
 mod tests {
     use super::{
         COMMAND_REPLY_ACTIVE, COMMAND_REPLY_OWNED, CommandError, CommandReplyHandler, Commands,
-        reply,
+        ProbeCommandReply, TerminalProbeOutcome, reply,
     };
     use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -481,6 +579,79 @@ mod tests {
         .expect("subsequent command processing succeeds after error cleanup");
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
         lease.drop_with(|_| true);
+    }
+
+    #[test]
+    fn terminal_probe_holds_lease_for_delayed_reply_and_distinguishes_unmatched_and_timeout() {
+        let (_lock, _reset) = lock_command_tests();
+        let probe = crate::runtime::enter_runtime_probe().expect("runtime probe");
+
+        // Delayed match arriving while polling keeps lease armed across sleeps.
+        let mut sleeps = 0_usize;
+        let delayed = Commands::probe_terminal_prefix_with(
+            probe,
+            b"batt_soc ocv enable",
+            b"OCV learn enabled",
+            10,
+            |packet| Commands::process_with::<ProbeCommandReply>(packet, |_, _, _| true),
+            || {
+                sleeps += 1;
+                if sleeps == 2 {
+                    let mut reply_pkt = *b"\x15OCV learn enabled\n";
+                    // SAFETY: `reply_pkt` is valid for its length and active while lease is held.
+                    unsafe {
+                        reply::<ProbeCommandReply>(reply_pkt.as_mut_ptr(), reply_pkt.len() as u32);
+                    }
+                }
+                true
+            },
+            |lease| lease.drop_with(|_| true),
+        );
+        assert_eq!(delayed, Ok(TerminalProbeOutcome::Matched));
+        assert_eq!(sleeps, 2);
+        assert!(!COMMAND_REPLY_ACTIVE.load(Ordering::Acquire));
+
+        // Silent drop / timeout reports NoReply after full poll budget and drops lease.
+        let mut timeout_sleeps = 0_usize;
+        let no_reply = Commands::probe_terminal_prefix_with(
+            probe,
+            b"batt_soc ocv save",
+            b"OCV EEPROM: saved",
+            3,
+            |packet| Commands::process_with::<ProbeCommandReply>(packet, |_, _, _| true),
+            || {
+                timeout_sleeps += 1;
+                true
+            },
+            |lease| lease.drop_with(|_| true),
+        );
+        assert_eq!(no_reply, Ok(TerminalProbeOutcome::NoReply));
+        assert_eq!(timeout_sleeps, 3);
+        assert!(!COMMAND_REPLY_ACTIVE.load(Ordering::Acquire));
+
+        // Isolated unmatched reply returns Unmatched without burning full timeout.
+        let mut unmatched_sleeps = 0_usize;
+        let unmatched = Commands::probe_terminal_prefix_with(
+            probe,
+            b"batt_soc ocv save",
+            b"OCV EEPROM: saved",
+            10,
+            |packet| {
+                Commands::process_with::<ProbeCommandReply>(packet, |_, _, reply_fn| {
+                    let mut pkt = *b"\x15OCV EEPROM: RAM only - spinning\n";
+                    // SAFETY: `pkt` stays valid for synchronous reply call.
+                    unsafe { reply_fn(pkt.as_mut_ptr(), pkt.len() as u32) };
+                    true
+                })
+            },
+            || {
+                unmatched_sleeps += 1;
+                true
+            },
+            |lease| lease.drop_with(|_| true),
+        );
+        assert_eq!(unmatched, Ok(TerminalProbeOutcome::Unmatched));
+        assert_eq!(unmatched_sleeps, 1);
     }
 }
 

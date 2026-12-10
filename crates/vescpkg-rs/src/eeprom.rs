@@ -284,12 +284,22 @@ pub struct Eeprom<'effects> {
 }
 
 const BULK_WRITE_CHUNK_WORDS: usize = 32;
-#[cfg(all(feature = "test-support", not(test)))]
+#[cfg(all(
+    feature = "provisional-bulk-eeprom",
+    feature = "test-support",
+    not(test)
+))]
 const PROVISIONAL_BULK_FW_UNCHECKED: u8 = 0;
+#[cfg(feature = "provisional-bulk-eeprom")]
 const PROVISIONAL_BULK_FW_SUPPORTED: u8 = 1;
+#[cfg(feature = "provisional-bulk-eeprom")]
 const PROVISIONAL_BULK_FW_UNSUPPORTED: u8 = 2;
 
-#[cfg(all(feature = "test-support", not(test)))]
+#[cfg(all(
+    feature = "provisional-bulk-eeprom",
+    feature = "test-support",
+    not(test)
+))]
 pub(crate) fn reset_provisional_bulk_eeprom_cache() {
     if let Some(probe) = crate::runtime::enter_runtime_probe() {
         probe.provisional_bulk_eeprom_state.store(
@@ -299,6 +309,14 @@ pub(crate) fn reset_provisional_bulk_eeprom_cache() {
     }
 }
 
+#[cfg(all(
+    not(feature = "provisional-bulk-eeprom"),
+    feature = "test-support",
+    not(test)
+))]
+pub(crate) fn reset_provisional_bulk_eeprom_cache() {}
+
+#[cfg(feature = "provisional-bulk-eeprom")]
 fn bulk_slot_present_on_target() -> bool {
     #[cfg(all(feature = "test-support", not(test)))]
     {
@@ -310,6 +328,7 @@ fn bulk_slot_present_on_target() -> bool {
     }
 }
 
+#[cfg(feature = "provisional-bulk-eeprom")]
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn provisional_bulk_eeprom_permitted() -> bool {
     use core::sync::atomic::Ordering;
@@ -342,6 +361,11 @@ pub(crate) fn provisional_bulk_eeprom_permitted() -> bool {
     }
 }
 
+#[cfg(not(feature = "provisional-bulk-eeprom"))]
+pub(crate) const fn provisional_bulk_eeprom_permitted() -> bool {
+    false
+}
+
 impl<'effects> Eeprom<'effects> {
     pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
         Self { effects }
@@ -357,9 +381,13 @@ impl<'effects> Eeprom<'effects> {
         if words.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "provisional-bulk-eeprom")]
         let start_address = start.checked_address()?;
+        #[cfg(not(feature = "provisional-bulk-eeprom"))]
+        let _ = start.checked_address()?;
         let _end_address = start.checked_add(words.len() - 1)?.checked_address()?;
-        // Provisional `mjc/bldc#31` slot: use bulk writes only when verified on 7.0x, else fall back per-word.
+        // Provisional `mjc/bldc#31` slot: opt-in only via `provisional-bulk-eeprom` when verified on 7.0x.
+        #[cfg(feature = "provisional-bulk-eeprom")]
         if use_bulk {
             // SAFETY: `words.as_ptr()` points to `words.len()` initialized `EepromVar` elements.
             match unsafe {
@@ -370,6 +398,8 @@ impl<'effects> Eeprom<'effects> {
                 None => {}
             }
         }
+        #[cfg(not(feature = "provisional-bulk-eeprom"))]
+        let _ = use_bulk;
         for (index, &word) in words.iter().enumerate() {
             let mut raw = word;
             let offset = start.checked_add(index)?;

@@ -8,14 +8,19 @@ pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 const PARKED_MAX_SPEED: vescpkg_rs::Speed = vescpkg_rs::Speed::from_meters_per_second(0.25);
 const PARKED_OCV_REST_SAVE_DELAY_SECONDS: u32 = 35;
+const MAX_OCV_SAVE_RETRIES: u8 = 2;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OcvParkedSaveState {
     #[default]
     Unsupported,
     Idle,
-    PendingInitialSave,
-    PendingRestSave,
+    PendingInitialSave {
+        retries: u8,
+    },
+    PendingRestSave {
+        retries: u8,
+    },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +284,7 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn mark_ocv_parked_save_needed(&mut self) {
         if self.ocv_parked_save != OcvParkedSaveState::Unsupported {
-            self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave;
+            self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave { retries: 0 };
         }
     }
 
@@ -289,8 +294,8 @@ impl FloatOutBoyPackageState {
         }
         match self.ocv_parked_save {
             OcvParkedSaveState::Unsupported | OcvParkedSaveState::Idle => false,
-            OcvParkedSaveState::PendingInitialSave => true,
-            OcvParkedSaveState::PendingRestSave => self
+            OcvParkedSaveState::PendingInitialSave { .. } => true,
+            OcvParkedSaveState::PendingRestSave { .. } => self
                 .disengage_ticks
                 .older_than_secs(now, PARKED_OCV_REST_SAVE_DELAY_SECONDS),
         }
@@ -298,22 +303,45 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn complete_parked_ocv_save(
         &mut self,
-        dispatched: bool,
-        retry_later: bool,
+        outcome: Result<vescpkg_rs::TerminalProbeOutcome, vescpkg_rs::CommandError>,
     ) {
-        if retry_later || self.ocv_parked_save == OcvParkedSaveState::Unsupported {
+        if self.ocv_parked_save == OcvParkedSaveState::Unsupported {
             return;
         }
-        self.ocv_parked_save = if dispatched {
-            match self.ocv_parked_save {
+        self.ocv_parked_save = match outcome {
+            Ok(
+                vescpkg_rs::TerminalProbeOutcome::Matched
+                | vescpkg_rs::TerminalProbeOutcome::Unmatched,
+            ) => match self.ocv_parked_save {
                 OcvParkedSaveState::Unsupported => OcvParkedSaveState::Unsupported,
-                OcvParkedSaveState::Idle | OcvParkedSaveState::PendingRestSave => {
+                OcvParkedSaveState::Idle | OcvParkedSaveState::PendingRestSave { .. } => {
                     OcvParkedSaveState::Idle
                 }
-                OcvParkedSaveState::PendingInitialSave => OcvParkedSaveState::PendingRestSave,
+                OcvParkedSaveState::PendingInitialSave { .. } => {
+                    OcvParkedSaveState::PendingRestSave { retries: 0 }
+                }
+            },
+            Ok(vescpkg_rs::TerminalProbeOutcome::NoReply) | Err(vescpkg_rs::CommandError::Busy) => {
+                match self.ocv_parked_save {
+                    OcvParkedSaveState::PendingInitialSave { retries }
+                        if retries < MAX_OCV_SAVE_RETRIES =>
+                    {
+                        OcvParkedSaveState::PendingInitialSave {
+                            retries: retries.saturating_add(1),
+                        }
+                    }
+                    OcvParkedSaveState::PendingRestSave { retries }
+                        if retries < MAX_OCV_SAVE_RETRIES =>
+                    {
+                        OcvParkedSaveState::PendingRestSave {
+                            retries: retries.saturating_add(1),
+                        }
+                    }
+                    OcvParkedSaveState::Unsupported => OcvParkedSaveState::Unsupported,
+                    _ => OcvParkedSaveState::Idle,
+                }
             }
-        } else {
-            OcvParkedSaveState::Idle
+            Err(_) => OcvParkedSaveState::Idle,
         };
     }
 

@@ -190,6 +190,8 @@ pub(crate) mod ffi {
         printf_data, set_pad, set_pad_mode, store_backup_data, timeout_has_timeout, timeout_reset,
         timeout_secs_since_update,
     };
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    pub use selected_ffi::store_eeprom_vars;
     #[allow(unused_imports)]
     pub use selected_ffi::{
         ahrs_get_pitch, ahrs_get_roll, ahrs_get_yaw, ahrs_init_attitude_info,
@@ -232,7 +234,7 @@ pub(crate) mod ffi {
         read_eeprom_var, read_nvm, request_terminate, sem_create, sem_reset, sem_signal, sem_wait,
         sem_wait_to, send_app_data, set_app_data_handler, set_cfg_float, set_cfg_int,
         should_terminate, shutdown_disable, sleep_us, spawn, store_cfg, store_eeprom_var,
-        store_eeprom_vars, system_time, system_time_ticks, terminal_register_command_callback,
+        system_time, system_time_ticks, terminal_register_command_callback,
         terminal_unregister_callback, thread_set_priority, timer_seconds_elapsed_since,
         timer_time_now, ts_to_age_s, uart_read, uart_read_available, uart_start, uart_write,
         uart_write_available, wipe_nvm, write_nvm,
@@ -388,7 +390,9 @@ mod motor;
 mod thread;
 
 pub use advanced_foc::{AdvancedFoc, AdvancedFocError};
-pub use commands::{CommandError, CommandReplyHandler, CommandReplyLease, Commands};
+pub use commands::{
+    CommandError, CommandReplyHandler, CommandReplyLease, Commands, TerminalProbeOutcome,
+};
 pub use gpio::{
     AnalogGpioLease, AnalogPin, DigitalGpioLease, DigitalOutputLevel, DigitalPin, Gpio, GpioError,
     GpioMode, Input, Output, Unconfigured,

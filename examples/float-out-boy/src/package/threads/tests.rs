@@ -797,13 +797,23 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
     state.refresh_running_epochs(t0);
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_001)));
 
-    // Only an explicit "OCV learn enabled" probe reply enables parked OCV saves.
+    // Empty reply (NoReply) and non-matching firmware output keep parked saves disabled.
+    assert!(!super::probe_and_enable_ocv(
+        firmware.commands(),
+        firmware.threads()
+    ));
     firmware.set_terminal_reply(b"Invalid command: batt_soc\n");
-    assert!(!super::probe_and_enable_ocv(firmware.commands()));
+    assert!(!super::probe_and_enable_ocv(
+        firmware.commands(),
+        firmware.threads()
+    ));
     firmware.set_terminal_reply(b"Usage: batt_soc ...\n");
-    assert!(!super::probe_and_enable_ocv(firmware.commands()));
+    assert!(!super::probe_and_enable_ocv(
+        firmware.commands(),
+        firmware.threads()
+    ));
     firmware.set_terminal_reply(b"OCV learn enabled (saved)\n");
-    let supported = super::probe_and_enable_ocv(firmware.commands());
+    let supported = super::probe_and_enable_ocv(firmware.commands(), firmware.threads());
     assert!(supported);
     state.set_ocv_persistence_supported(supported);
 
@@ -812,30 +822,46 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
 
     let t_park_1s = TimestampTicks::from_ticks(20_001);
     assert!(state.parked_ocv_save_ready(t_park_1s));
-    assert!(
-        firmware
-            .commands()
-            .send_terminal_command(b"batt_soc ocv save")
-            .is_ok()
+    firmware.set_terminal_reply(b"OCV EEPROM: RAM only - dirty\n");
+    let initial_outcome = firmware.commands().probe_terminal_prefix(
+        firmware.threads(),
+        b"batt_soc ocv save",
+        b"OCV EEPROM: saved",
+        5,
     );
-    state.complete_parked_ocv_save(true, false);
+    assert_eq!(
+        initial_outcome,
+        Ok(vescpkg_rs::TerminalProbeOutcome::Unmatched)
+    );
+    state.complete_parked_ocv_save(initial_outcome);
 
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(360_000)));
     let t_park_35s = TimestampTicks::from_ticks(360_001);
     assert!(state.parked_ocv_save_ready(t_park_35s));
 
-    // Busy keeps the save pending; subsequent dispatch moves cleanly to Idle.
-    state.complete_parked_ocv_save(false, true);
+    // Busy / NoReply retry up to bounded cap, then Matched moves cleanly to Idle.
+    state.complete_parked_ocv_save(Err(CommandError::Busy));
     assert!(state.parked_ocv_save_ready(t_park_35s));
-    assert!(
-        firmware
-            .commands()
-            .send_terminal_command(b"batt_soc ocv save")
-            .is_ok()
+    state.complete_parked_ocv_save(Ok(vescpkg_rs::TerminalProbeOutcome::NoReply));
+    assert!(state.parked_ocv_save_ready(t_park_35s));
+    firmware.set_terminal_reply(b"OCV EEPROM: saved\n");
+    let rest_outcome = firmware.commands().probe_terminal_prefix(
+        firmware.threads(),
+        b"batt_soc ocv save",
+        b"OCV EEPROM: saved",
+        5,
     );
-    state.complete_parked_ocv_save(true, false);
+    assert_eq!(rest_outcome, Ok(vescpkg_rs::TerminalProbeOutcome::Matched));
+    state.complete_parked_ocv_save(rest_outcome);
     assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(500_000)));
-    assert_eq!(firmware.command_packet_count(), 5);
+
+    // Exhausting retries clears pending save rather than spinning forever.
+    state.mark_ocv_parked_save_needed();
+    for _ in 0..3 {
+        state.complete_parked_ocv_save(Ok(vescpkg_rs::TerminalProbeOutcome::NoReply));
+    }
+    assert!(!state.parked_ocv_save_ready(t_park_1s));
+    assert_eq!(firmware.command_packet_count(), 7);
 }
 
 #[test]
@@ -843,12 +869,17 @@ fn store_persisted_config_uses_bulk_eeprom_and_falls_back_cleanly() {
     let firmware = FirmwareTest::new();
     let config = default_float_out_boy_config_bytes();
     let image = crate::config::FloatOutBoyConfigImage::from_serialized(&config).expect("valid cfg");
+    let expected_bulk = if cfg!(feature = "provisional-bulk-eeprom") {
+        3
+    } else {
+        0
+    };
 
     assert!(
         firmware
             .with_effects(|effects| crate::package::state::store_persisted_config(effects, &image))
     );
-    assert_eq!(firmware.eeprom_bulk_call_count(), 3);
+    assert_eq!(firmware.eeprom_bulk_call_count(), expected_bulk);
 
     firmware.set_bulk_eeprom_available(false);
     let bulk_before = firmware.eeprom_bulk_call_count();

@@ -74,25 +74,33 @@ impl CallbackRegistrations {
 }
 
 pub(crate) struct RuntimeProbeState {
+    #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) fw_version_reply_state: AtomicU8,
+    #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) fw_version_reply_major: AtomicU8,
+    #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) fw_version_reply_minor: AtomicU8,
+    #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) provisional_bulk_eeprom_state: AtomicU8,
-    pub(crate) terminal_probe_state: AtomicU8,
-    pub(crate) terminal_probe_prefix_len: AtomicU8,
-    pub(crate) terminal_probe_hash: AtomicU32,
+    pub(crate) terminal_state: AtomicU8,
+    pub(crate) prefix_len: AtomicU8,
+    pub(crate) prefix_hash: AtomicU32,
 }
 
 impl RuntimeProbeState {
     pub(crate) const fn new() -> Self {
         Self {
+            #[cfg(feature = "provisional-bulk-eeprom")]
             fw_version_reply_state: AtomicU8::new(0),
+            #[cfg(feature = "provisional-bulk-eeprom")]
             fw_version_reply_major: AtomicU8::new(0),
+            #[cfg(feature = "provisional-bulk-eeprom")]
             fw_version_reply_minor: AtomicU8::new(0),
+            #[cfg(feature = "provisional-bulk-eeprom")]
             provisional_bulk_eeprom_state: AtomicU8::new(0),
-            terminal_probe_state: AtomicU8::new(0),
-            terminal_probe_prefix_len: AtomicU8::new(0),
-            terminal_probe_hash: AtomicU32::new(0),
+            terminal_state: AtomicU8::new(0),
+            prefix_len: AtomicU8::new(0),
+            prefix_hash: AtomicU32::new(0),
         }
     }
 

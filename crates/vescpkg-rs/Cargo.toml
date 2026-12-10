@@ -28,6 +28,7 @@ global-allocator = ["alloc"]
 in-place-init = ["dep:pin-init"]
 math = ["dep:libm"]
 panic-halt = []
+provisional-bulk-eeprom = []
 test-support = []
 
 [dev-dependencies]

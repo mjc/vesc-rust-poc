@@ -668,6 +668,7 @@ pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: i32) -> bool {
     true
 }
 
+#[cfg(feature = "provisional-bulk-eeprom")]
 pub unsafe fn store_eeprom_vars(
     values: *const EepromVar,
     start_address: i32,
@@ -1483,6 +1484,7 @@ pub(crate) fn set_bulk_eeprom_available(available: bool) {
     BULK_EEPROM_AVAILABLE.store(available, Ordering::Relaxed);
 }
 
+#[cfg(feature = "provisional-bulk-eeprom")]
 pub(crate) fn bulk_eeprom_slot_present() -> bool {
     BULK_EEPROM_AVAILABLE.load(Ordering::Relaxed)
 }

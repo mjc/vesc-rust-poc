@@ -326,10 +326,28 @@ fn prepare_main_thread_state_tick(
     }
 }
 
-fn probe_and_enable_ocv(commands: vescpkg_rs::Commands) -> bool {
-    commands
-        .probe_terminal_prefix(b"batt_soc ocv enable", b"OCV learn enabled")
-        .unwrap_or(false)
+fn probe_and_enable_ocv(
+    commands: vescpkg_rs::Commands,
+    threads: vescpkg_rs::FirmwareThreadControl,
+) -> bool {
+    const OCV_ENABLE_POLL_STEPS_10MS: u16 = 25;
+    for attempt in 0..2 {
+        match commands.probe_terminal_prefix(
+            threads,
+            b"batt_soc ocv enable",
+            b"OCV learn enabled",
+            OCV_ENABLE_POLL_STEPS_10MS,
+        ) {
+            Ok(vescpkg_rs::TerminalProbeOutcome::Matched) => return true,
+            Ok(vescpkg_rs::TerminalProbeOutcome::NoReply) | Err(vescpkg_rs::CommandError::Busy)
+                if attempt == 0 && !threads.should_terminate() =>
+            {
+                threads.sleep_for(Duration::from_millis(10));
+            }
+            Ok(_) | Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -382,16 +400,13 @@ fn finish_pending_main_thread_tick(
         .with_state_mut(|state| state.parked_ocv_save_ready(system_time_ticks))
         .unwrap_or(false)
     {
-        let result = ctx
-            .firmware()
-            .commands()
-            .send_terminal_command(b"batt_soc ocv save");
-        let _ = ctx.with_state_mut(|state| {
-            state.complete_parked_ocv_save(
-                result.is_ok(),
-                result == Err(vescpkg_rs::CommandError::Busy),
-            );
-        });
+        let outcome = ctx.firmware().commands().probe_terminal_prefix(
+            ctx.firmware().threads(),
+            b"batt_soc ocv save",
+            b"OCV EEPROM: saved",
+            50,
+        );
+        let _ = ctx.with_state_mut(|state| state.complete_parked_ocv_save(outcome));
     }
 
     ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
@@ -437,7 +452,7 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
     let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
     let imu_frequency = ctx.firmware().settings().imu_sample_rate();
     let frequency_epoch = ctx.firmware().clock().now();
-    let ocv_supported = probe_and_enable_ocv(ctx.firmware().commands());
+    let ocv_supported = probe_and_enable_ocv(ctx.firmware().commands(), ctx.firmware().threads());
     let _ = ctx.with_state_mut(|state| {
         state.finish_startup_configure(migration);
         state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
