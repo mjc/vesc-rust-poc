@@ -2667,7 +2667,7 @@ mod tests {
             assert!(FLOAT_OUT_BOY_QML.contains(label), "missing preset {label}");
         }
         assert!(FLOAT_OUT_BOY_QML.contains(
-            "mainItem.commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData));"
+            "onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData));}"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending"
@@ -2689,7 +2689,7 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("function onTrailConfigSynced()"));
         assert!(
             FLOAT_OUT_BOY_QML
-                .contains("mainItem.commands.sendSetTrailConfig(trailPresets.draftConfig());")
+                .contains("onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig());}")
         );
     }
 

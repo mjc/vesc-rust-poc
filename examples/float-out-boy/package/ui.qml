@@ -2177,7 +2177,7 @@ rightInset:0
 topInset:0
 bottomInset:0
 enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending
-onClicked:{mainItem.commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData));}
+onClicked:{commands.sendSetTrailConfig(trailPresets.applyPresetToObject(trailPresets.stateConfig(),modelData));}
 contentItem:Item{implicitWidth:presetCol.implicitWidth+0.2*mainItem.unit
 implicitHeight:presetCol.implicitHeight+0.16*mainItem.unit
 z:2
@@ -2687,10 +2687,10 @@ onMoved:{trailPage.draftFfHitGain=value;if(trailPage.draftFfLoadGain+trailPage.d
 RowLayout{width:parent.width-0.4*unit
 Button{text:"Read"
 enabled:mainItem.state.commsState===mainItem.state.comms_Initialized&&!mainItem.state.trailConfigWritePending
-onClicked:{if(mainItem.state.trailConfigWritePending){return;}mainItem.state.trailExpectedWriteCrc=-1;mainItem.commands.sendGetTrailConfig();}}
+onClicked:{if(mainItem.state.trailConfigWritePending){return;}mainItem.state.trailExpectedWriteCrc=-1;commands.sendGetTrailConfig();}}
 Button{text:"Apply"
 enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending
-onClicked:{mainItem.commands.sendSetTrailConfig(trailPresets.draftConfig());}}}
+onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig());}}}
 LText{font.pixelSize:fontSizeBig
 text:"CSV & Telemetry"}
 DText{font.pixelSize:fontSizeSmall
