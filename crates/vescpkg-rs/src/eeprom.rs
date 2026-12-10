@@ -252,14 +252,14 @@ impl<T> DeferredPersistence<T> {
 }
 
 /// Firmware-backed package custom-EEPROM capability.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CustomEeprom;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomEeprom {
+    _private: (),
+}
 
 impl CustomEeprom {
-    /// Construct the zero-sized firmware capability.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
     }
 
     /// Bind this custom-EEPROM capability to an active firmware-effect phase.

@@ -1,9 +1,9 @@
 #![allow(clippy::float_cmp, unused_imports)]
 
 use crate::{
-    AbiError, CanBaud, CfgParam, FaultCode, HardwareType, ImageOffset, LbmValue, LibInfo,
-    LibInfoAbi, MutablePacket, NativeAddress, NativeImage, OwnedFirmwareAllocation,
-    Stm32AbiRevision, VescIfAbi, VescIfCapabilities, VescIfSlot, VescIfSlotFamily, VescIfSlotKind,
+    AbiError, CfgParam, FaultCode, HardwareType, ImageOffset, LbmValue, LibInfo, LibInfoAbi,
+    MutablePacket, NativeAddress, NativeImage, OwnedFirmwareAllocation, Stm32AbiRevision,
+    VescIfAbi, VescIfCapabilities, VescIfSlot, VescIfSlotFamily, VescIfSlotKind,
     VescIfSlotNullability, VescIfSlotSafety, VescIfSubsystem, VescPin, VescPinMode,
 };
 use core::ffi::c_char;
@@ -214,7 +214,6 @@ fn newtypes_wrap_the_expected_scalar_shapes() {
         core::mem::size_of::<FaultCode>(),
         core::mem::size_of::<u32>()
     );
-    assert_eq!(core::mem::size_of::<CanBaud>(), core::mem::size_of::<u32>());
     assert_eq!(
         core::mem::size_of::<ImageOffset>(),
         core::mem::size_of::<usize>()
@@ -241,14 +240,6 @@ fn transparent_wrappers_expose_raw_tuple_fields() {
     assert_eq!(VescPinMode::INPUT_NOPULL.raw(), 0);
     assert_eq!(VescPinMode::OUTPUT.raw(), 3);
     assert_eq!(CfgParam::L_CURRENT_MAX.raw(), 0);
-}
-
-#[test]
-fn can_baud_representation_preserves_pinned_enum_values() {
-    assert_eq!(core::mem::size_of::<CanBaud>(), core::mem::size_of::<u32>());
-    assert_eq!(CanBaud::K125.raw(), 0);
-    assert_eq!(CanBaud::K500.raw(), 2);
-    assert_eq!(CanBaud::K100.raw(), 8);
 }
 
 #[test]

@@ -137,6 +137,7 @@ impl<'a> LoopbackPacket<'a> {
     ///
     /// Returns [`LoopbackError::BufferTooShort`] when `out` cannot hold the packet, or
     /// [`LoopbackError::PayloadTooLong`] if the payload exceeds the wire length field.
+    #[must_use = "encoding returns the written length or error without mutating frame state"]
     pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, LoopbackError> {
         let payload = self.frame.payload();
         let required = MIN_WIRE_FRAME_BYTES.saturating_add(payload.len());

@@ -75,7 +75,7 @@ impl_error!(NvmError {
 });
 
 /// Firmware-backed byte-addressed NVM capability.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Nvm {
     capacity: Option<NvmCapacity>,
 }
@@ -96,7 +96,7 @@ impl<'effects> NvmEffects<'effects> {
     #[must_use]
     pub const fn with_capacity(self, capacity: NvmCapacity) -> Self {
         Self {
-            nvm: Nvm::with_capacity(capacity),
+            nvm: self.nvm.with_capacity(capacity),
             effects: self.effects,
         }
     }
@@ -136,15 +136,13 @@ impl<'effects> NvmEffects<'effects> {
 }
 
 impl Nvm {
-    /// Construct the zero-sized firmware capability.
-    #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { capacity: None }
     }
 
-    /// Construct a handle with a discovered or explicitly configured capacity.
+    /// Attach a discovered or explicitly configured byte capacity.
     #[must_use]
-    pub const fn with_capacity(capacity: NvmCapacity) -> Self {
+    pub const fn with_capacity(self, capacity: NvmCapacity) -> Self {
         Self {
             capacity: Some(capacity),
         }

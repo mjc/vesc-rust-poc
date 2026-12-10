@@ -120,8 +120,20 @@ Custom EEPROM access requires an SDK-issued firmware-effect phase:
 ```compile_fail
 use vescpkg_rs::{CustomEeprom, EepromWordOffset};
 
-let offset = EepromWordOffset::from_index(0);
-let _ = CustomEeprom::new().read(offset);
+fn read_without_effects(eeprom: CustomEeprom) {
+    let offset = EepromWordOffset::from_index(0);
+    let _ = eeprom.with_effects().read(offset);
+}
+```
+
+Unchecked capability handles cannot be forged directly outside SDK entrypoints:
+
+```compile_fail
+let _ = vescpkg_rs::CustomEeprom::new();
+```
+
+```compile_fail
+let _ = vescpkg_rs::Nvm::new();
 ```
 
 Firmware-setting mutation requires an SDK-issued firmware-effect phase:
