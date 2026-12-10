@@ -1700,7 +1700,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
     );
     assert_eq!(during_darkride.board(), Angle::ZERO);
 
-    // Return upright: nose angling resumes cleanly from frozen state (`seeded_board + 1 step`).
+    // Return upright while wheelslip is still active: nose angling remains held at `seeded_board`.
     telemetry.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
     state.all_data_payloads =
         state
@@ -1711,13 +1711,26 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
                 FloatOutBoyFootpadState::Both,
             ));
     tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(22));
-    let resumed = state.all_data_payloads().setpoints();
+    let resumed_with_slip = state.all_data_payloads().setpoints();
     assert_eq!(
         state.all_data_payloads().ride_state().darkride(),
         crate::protocol::FloatOutBoyDarkRideState::Upright
     );
-    assert!(resumed.board() > seeded_board);
-    assert!(resumed.board() < seeded_board + Angle::from_degrees(0.1));
+    assert_eq!(
+        state.all_data_payloads().ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::Detected
+    );
+    assert_eq!(resumed_with_slip.board(), seeded_board);
+
+    // Clear wheelslip past CLEAR_DELAY: nose angling resumes cleanly from `seeded_board`.
+    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_022));
+    let resumed_after_slip = state.all_data_payloads().setpoints();
+    assert_eq!(
+        state.all_data_payloads().ride_state().wheelslip(),
+        FloatOutBoyWheelSlipState::None
+    );
+    assert!(resumed_after_slip.board() > seeded_board);
+    assert!(resumed_after_slip.board() < seeded_board + Angle::from_degrees(0.1));
 }
 
 #[test]

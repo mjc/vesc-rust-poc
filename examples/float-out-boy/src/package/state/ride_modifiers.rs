@@ -1,5 +1,5 @@
 use crate::config::FloatOutBoyConfigImage;
-use crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints;
+use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
 use vescpkg_rs::prelude::{Angle, Rpm, VescSeconds};
 
 fn clamp<T: PartialOrd>(value: T, min: T, max: T) -> T {
@@ -43,17 +43,20 @@ pub(super) struct RideModifierInput {
     pub(super) base_setpoint: Angle,
     pub(super) remote_setpoint: Angle,
     pub(super) motor_erpm: Rpm,
+    pub(super) wheelslip: FloatOutBoyWheelSlipState,
 }
 
 impl RideModifierState {
-    /// Advance nose angling over `elapsed` and return the combined setpoint channels.
+    /// Advance nose angling over `elapsed` when traction holds and return the combined setpoint channels.
     pub(super) fn advance_elapsed(
         &mut self,
         config: &FloatOutBoyConfigImage,
         input: RideModifierInput,
         elapsed: VescSeconds,
     ) -> FloatOutBoyRealtimeRuntimeSetpoints {
-        self.update_nose(config, input.motor_erpm, elapsed);
+        if input.wheelslip != FloatOutBoyWheelSlipState::Detected {
+            self.update_nose(config, input.motor_erpm, elapsed);
+        }
         self.applied_setpoints(input.base_setpoint, input.remote_setpoint)
     }
 

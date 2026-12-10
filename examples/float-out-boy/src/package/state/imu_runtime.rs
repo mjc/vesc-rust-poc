@@ -1478,6 +1478,7 @@ fn advance_running_control(
                 base_setpoint: board_setpoint,
                 remote_setpoint,
                 motor_erpm: phase.motor_erpm,
+                wheelslip: phase.ride_state.wheelslip(),
             },
             elapsed,
         )
