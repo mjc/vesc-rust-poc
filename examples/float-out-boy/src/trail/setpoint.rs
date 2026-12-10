@@ -133,7 +133,7 @@ impl TrailLoadSetpointState {
         let max_up = config.theta_load_max_up_deg.max(0.0);
         let max_down = config.theta_load_max_down_deg.max(0.0);
 
-        let releasing = input.protection_active || !input.observer.valid;
+        let releasing = input.protection_active || !input.observer.is_primed();
         let target = if releasing {
             if input.protection_active {
                 limit_flags |= TRAIL_LIMIT_PROTECTION_RELEASE;
@@ -329,7 +329,7 @@ mod tests {
 
     fn make_obs(v_board: f32, a_load: f32, r_transient: f32, held_dir: f32) -> ObserverOutput {
         ObserverOutput {
-            valid: true,
+            prime_state: crate::trail::ObserverPrimeState::Primed,
             v_board: BoardSpeed::from_meters_per_second(v_board),
             a_load: Acceleration::from_meters_per_second_squared(a_load),
             r_transient: Acceleration::from_meters_per_second_squared(r_transient),
@@ -597,7 +597,7 @@ mod tests {
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
-                            valid: true,
+                            prime_state: crate::trail::ObserverPrimeState::Primed,
                             v_board: BoardSpeed::from_meters_per_second(v_board),
                             a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
                             a_free_board: Acceleration::from_meters_per_second_squared(a_free),
@@ -634,7 +634,7 @@ mod tests {
             let mut sp = TrailLoadSetpointState::new();
             let mut baseline_sp = TrailLoadSetpointState::new();
             let obs = ObserverOutput {
-                valid: true,
+                prime_state: crate::trail::ObserverPrimeState::Primed,
                 v_board: BoardSpeed::from_meters_per_second(v_board),
                 a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
                 a_free_board: Acceleration::from_meters_per_second_squared(a_free),
@@ -694,7 +694,7 @@ mod tests {
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
-                            valid: true,
+                            prime_state: crate::trail::ObserverPrimeState::Primed,
                             v_board: BoardSpeed::from_meters_per_second(v_board),
                             a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
                             a_free_board: Acceleration::from_meters_per_second_squared(a_free),
@@ -725,7 +725,7 @@ mod tests {
                         active_permitted: true,
                         protection_active: false,
                         observer: ObserverOutput {
-                            valid: true,
+                            prime_state: crate::trail::ObserverPrimeState::Primed,
                             v_board: BoardSpeed::from_meters_per_second(v_board),
                             a_meas_board: Acceleration::from_meters_per_second_squared(a_meas),
                             a_free_board: Acceleration::from_meters_per_second_squared(a_free),

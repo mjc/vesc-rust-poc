@@ -435,7 +435,7 @@ impl TrailCurrentAllocator {
                 darkride: input.darkride,
                 ff_permitted: input.ff_permitted,
                 i_fb_req: input.i_fb_req,
-                observer_valid: input.observer.valid,
+                observer_valid: input.observer.is_primed(),
                 v_board: input.observer.v_board,
                 r_slow: input.observer.r_slow,
                 r_transient: input.observer.r_transient,
@@ -1019,7 +1019,7 @@ mod tests {
 
     fn running_observer(v_m_s: f32, r_slow: f32, r_transient: f32) -> ObserverOutput {
         ObserverOutput {
-            valid: true,
+            prime_state: crate::trail::ObserverPrimeState::Primed,
             v_board: BoardSpeed::from_meters_per_second(v_m_s),
             r_raw_vesc: VehicleSpeed::new(Speed::from_meters_per_second(v_m_s)),
             gyro_axle: AngularVelocity::ZERO,
@@ -1672,7 +1672,7 @@ mod tests {
                 ff_permitted: FeedforwardPermission::Allowed,
                 i_fb_req: RideCurrent::from_amps(-5.0),
                 observer: ObserverOutput {
-                    valid: true,
+                    prime_state: crate::trail::ObserverPrimeState::Primed,
                     v_board: BoardSpeed::from_meters_per_second(-0.35),
                     r_slow: Acceleration::from_meters_per_second_squared(-2.0),
                     s_v: 1.0,

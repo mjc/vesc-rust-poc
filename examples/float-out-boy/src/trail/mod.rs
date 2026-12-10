@@ -53,13 +53,14 @@ pub use float_out_boy_protocol::trail::{
 };
 pub use float_out_boy_protocol::trail_telemetry::{
     DataRecorderProfileError, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
-    TrailSessionInfoV1, TrailTelemetryError, TrailTelemetryV1, TrailTuningHeaderError,
+    TrailObserverStatus, TrailSessionInfoV1, TrailTelemetryError, TrailTelemetryV1,
+    TrailTuningHeaderError,
 };
 pub use landing::{
     LandingInput, LandingOutput, LandingPhase, LandingSample, TrailLandingDetector,
     compose_rate_multiplier,
 };
-pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput};
+pub use observer::{LongitudinalLoadObserver, ObserverInput, ObserverOutput, ObserverPrimeState};
 pub use physics::{
     BoardSpeed, BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, BodyLeverArmM, GRAVITY_M_S2,
     RadPerSec, RideCurrent, TravelDirection, Unitless, Vec3, WorldAccelMps2, WorldFrame,

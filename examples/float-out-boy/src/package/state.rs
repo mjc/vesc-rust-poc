@@ -984,7 +984,7 @@ impl FloatOutBoyPackageState {
         if ride_state.run_state() != FloatOutBoyRunState::Running
             || !crate::trail::trail_control_eligibility(ride_state).is_eligible()
             || ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
-            || !self.trail_observer_output.valid
+            || !self.trail_observer_output.is_primed()
             || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
             || self.trail_unloaded_guard_output.slip_tc_active
         {
@@ -1159,7 +1159,7 @@ impl FloatOutBoyPackageState {
             ff_permitted_gate,
             trail_config: &self.trail_active_config,
             gains: self.trail_gains_output,
-            observer_valid: self.trail_observer_output.valid,
+            observer_valid: self.trail_observer_output.is_primed(),
             v_board: self.trail_observer_output.v_board,
             r_slow: self.trail_observer_output.r_slow,
             r_transient: self.trail_observer_output.r_transient,

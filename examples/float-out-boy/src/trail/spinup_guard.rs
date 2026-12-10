@@ -1224,7 +1224,7 @@ mod tests {
             let out = locked_guard.step(
                 &cfg,
                 SpinupGuardInput {
-                    observer_valid: obs_out.valid,
+                    observer_valid: obs_out.is_primed(),
                     slip_imu: LongitudinalSlip::try_new(if step < 25 { 0.0 } else { 2.5 }),
                     v_board: obs_out.v_board,
                     held_dir: obs_out.held_dir,

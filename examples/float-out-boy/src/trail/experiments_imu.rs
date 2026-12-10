@@ -579,7 +579,7 @@ mod tests {
                 gyro: BodyGyroRadS::ZERO,
                 v_board: obs.v_board,
                 a_meas_board: obs.a_meas_board,
-                observer_valid: obs.valid,
+                observer_valid: obs.is_primed(),
                 wheelslip: false,
                 observer_tau_s: cfg.observer_tau_s,
                 min_speed_m_s: cfg.min_speed_m_s,
@@ -619,7 +619,7 @@ mod tests {
                 gyro: BodyGyroRadS::ZERO,
                 v_board: obs_s.v_board,
                 a_meas_board: obs_s.a_meas_board,
-                observer_valid: obs_s.valid,
+                observer_valid: obs_s.is_primed(),
                 wheelslip: false,
                 observer_tau_s: cfg.observer_tau_s,
                 min_speed_m_s: cfg.min_speed_m_s,
@@ -665,7 +665,7 @@ mod tests {
                 gyro: BodyGyroRadS::ZERO,
                 v_board: obs_s.v_board,
                 a_meas_board: obs_s.a_meas_board,
-                observer_valid: obs_s.valid,
+                observer_valid: obs_s.is_primed(),
                 wheelslip: false,
                 observer_tau_s: cfg.observer_tau_s,
                 min_speed_m_s: cfg.min_speed_m_s,
@@ -714,7 +714,7 @@ mod tests {
                 wheel_radius,
             },
         );
-        assert!(!obs1.valid);
+        assert!(!obs1.is_primed());
         let _ = tracker.step(ImuExperimentsInput {
             dt: VescSeconds::from_seconds(dt_s),
             eligible: true,
@@ -725,7 +725,7 @@ mod tests {
             gyro: BodyGyroRadS::ZERO,
             v_board: obs1.v_board,
             a_meas_board: obs1.a_meas_board,
-            observer_valid: obs1.valid,
+            observer_valid: obs1.is_primed(),
             wheelslip: false,
             observer_tau_s: cfg.observer_tau_s,
             min_speed_m_s: cfg.min_speed_m_s,
@@ -747,7 +747,7 @@ mod tests {
                 wheel_radius,
             },
         );
-        assert!(obs2.valid);
+        assert!(obs2.is_primed());
         let out2 = tracker.step(ImuExperimentsInput {
             dt: VescSeconds::from_seconds(dt_s),
             eligible: true,
@@ -758,7 +758,7 @@ mod tests {
             gyro: BodyGyroRadS::ZERO,
             v_board: obs2.v_board,
             a_meas_board: obs2.a_meas_board,
-            observer_valid: obs2.valid,
+            observer_valid: obs2.is_primed(),
             wheelslip: false,
             observer_tau_s: cfg.observer_tau_s,
             min_speed_m_s: cfg.min_speed_m_s,

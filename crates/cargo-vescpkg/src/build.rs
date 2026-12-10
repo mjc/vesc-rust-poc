@@ -2562,6 +2562,9 @@ mod tests {
             "DebugField{label:\"Trail load\"",
             "DebugField{label:\"Aided pitch\"",
             "DebugField{label:\"RLS k_a\"",
+            "state.trailObserverStatusText()",
+            "dv.getUint8(80)",
+            "dv.getFloat32(88,true)",
             "CloseToolButton",
             "trailUploadUrl",
             "trailCsvRecording",
@@ -2571,6 +2574,55 @@ mod tests {
         ] {
             assert!(FLOAT_OUT_BOY_QML.contains(kept));
         }
+
+        let expected_statuses = float_out_boy_protocol::trail_telemetry::TrailObserverStatus::ALL
+            .iter()
+            .map(|status| format!("\"{}\"", status.label()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailObserverStatusLabels:[{expected_statuses}]"
+            )),
+            "QML observer status labels drifted from TrailObserverStatus::ALL"
+        );
+
+        let expected_gates = float_out_boy_protocol::trail_telemetry::TrailGateMask::FLAG_LABELS
+            .iter()
+            .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailGateFlagLabels:[{expected_gates}]"
+            )),
+            "QML gate flag labels drifted from TrailGateMask::FLAG_LABELS"
+        );
+
+        let expected_limits = float_out_boy_protocol::trail_telemetry::TrailLimitMask::FLAG_LABELS
+            .iter()
+            .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailLimitFlagLabels:[{expected_limits}]"
+            )),
+            "QML limit flag labels drifted from TrailLimitMask::FLAG_LABELS"
+        );
+
+        let expected_exps =
+            float_out_boy_protocol::trail_telemetry::TrailExperimentsMask::FLAG_LABELS
+                .iter()
+                .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+                .collect::<Vec<_>>()
+                .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailExpFlagLabels:[{expected_exps}]"
+            )),
+            "QML experiment flag labels drifted from TrailExperimentsMask::FLAG_LABELS"
+        );
     }
 
     #[test]
@@ -2659,8 +2711,13 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
-        assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var learnedMass=dv.getFloat32(88,true);"));
+        assert!(!FLOAT_OUT_BOY_QML.contains(
+            "trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst)"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32!==state.trailConfigCrc32")
+        );
     }
 
     #[test]

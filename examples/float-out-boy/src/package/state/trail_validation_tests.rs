@@ -152,13 +152,13 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
                     wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
                 },
             );
-            if elapsed > 0.45 && out.valid {
+            if elapsed > 0.45 && out.is_primed() {
                 valid_post_step_samples += 1;
                 peak_transient_post_pll = peak_transient_post_pll
                     .max(out.r_transient.abs().as_meters_per_second_squared());
             }
             settled_last = out.r_slow.as_meters_per_second_squared();
-            settled_valid = out.valid;
+            settled_valid = out.is_primed();
         }
         assert!(
             valid_post_step_samples > 0 && settled_valid,
@@ -351,7 +351,7 @@ fn o5_o6_unload_and_zero_crossing() {
             ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(6.0),
             observer: ObserverOutput {
-                valid: true,
+                prime_state: crate::trail::ObserverPrimeState::Primed,
                 v_board: BoardSpeed::from_meters_per_second(4.0),
                 r_slow: Acceleration::ZERO,
                 r_transient: Acceleration::from_meters_per_second_squared(-3.2),
@@ -394,7 +394,7 @@ fn o5_o6_unload_and_zero_crossing() {
                 wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
             },
         );
-        if out.valid {
+        if out.is_primed() {
             peak_load_err = peak_load_err.max(out.a_load.abs().as_meters_per_second_squared());
         }
     }
@@ -452,7 +452,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
             wheel_radius: crate::trail::WheelRadius::try_new(PLANT_WHEEL_R_M).unwrap(),
         },
     );
-    assert!(!slipped.valid);
+    assert!(!slipped.is_primed());
     assert_f32_eq!(slipped.confidence, 0.0);
     for _ in 0..400 {
         sp_val = sp
@@ -517,7 +517,7 @@ fn assert_protection_clears_optional_terms(
         2.0
     };
     let obs_warm = ObserverOutput {
-        valid: true,
+        prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: BoardSpeed::from_meters_per_second(4.0),
         a_load: Acceleration::from_meters_per_second_squared(r_warm),
         r_slow: Acceleration::from_meters_per_second_squared(r_warm),
@@ -1021,7 +1021,7 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
 fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32) {
     state.trail_i_fb_filtered = RideCurrent::from_amps(-30.0);
     state.trail_observer_output = ObserverOutput {
-        valid: true,
+        prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: BoardSpeed::from_meters_per_second(4.0),
         held_dir: 1.0,
         s_v: 1.0,
@@ -1833,7 +1833,7 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
     };
     brk_state.balance_loop.pid.kp_brake_scale = PidScale::new(2.0);
     brk_state.trail_observer_output = crate::trail::ObserverOutput {
-        valid: true,
+        prime_state: crate::trail::ObserverPrimeState::Primed,
         held_dir: 1.0,
         s_v: 1.0,
         confidence: 1.0,
@@ -3712,7 +3712,7 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
         st.trail_config = cfg;
         st.trail_active_config = cfg;
         st.all_data_payloads.set_ride_state(running_state);
-        st.trail_observer_output.valid = true;
+        st.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
         st.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
         st.trail_observer_output.a_meas_board =
             Acceleration::from_meters_per_second_squared(0.3 * 9.806_65);
@@ -3801,7 +3801,7 @@ fn prime_running_trail_state(
             TimestampTicks::from_ticks(*tick_ms),
         );
     }
-    assert!(state.trail_observer_output.valid);
+    assert!(state.trail_observer_output.is_primed());
 }
 
 #[test]
@@ -3996,7 +3996,7 @@ fn drive_online_id_to_true_ka(
             OnlineIdInput {
                 dt: VescSeconds::from_seconds(dt_s),
                 eligible: true,
-                observer_valid: obs.valid,
+                observer_valid: obs.is_primed(),
                 wheelslip: false,
                 v_board: obs.v_board,
                 a_meas_board: obs.a_meas_board,

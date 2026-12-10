@@ -84,7 +84,7 @@ fn write_fob_trail_log_csv(
             t.motor_sample_age_ms,
             t.interval_sample_count,
             u8::from(t.mode),
-            u8::from(t.observer_valid),
+            u8::from(t.observer_valid()),
             t.ride_state_raw,
             t.gate_mask,
             t.limit_mask,

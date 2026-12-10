@@ -142,6 +142,31 @@ pub struct OnlineIdOutput {
     pub foc_duty_pred: f32,
 }
 
+impl OnlineIdOutput {
+    /// Compute estimated rider+board mass in kg from converged RLS `k_a`, or `0.0` if uncalibrated.
+    #[must_use]
+    pub fn learned_mass_kg(
+        &self,
+        torque_constant: TorqueConstant,
+        wheel_radius: WheelRadius,
+    ) -> f32 {
+        if !self.rls_valid || !self.rls_k_a_est.is_finite() || self.rls_k_a_est <= 0.01 {
+            return 0.0;
+        }
+        let kt = torque_constant.as_nm_per_a();
+        let rw = wheel_radius.as_meters();
+        if !kt.is_finite() || kt <= 0.0 || !rw.is_finite() || rw <= 0.0 {
+            return 0.0;
+        }
+        let mass = kt / (rw * self.rls_k_a_est);
+        if mass.is_finite() {
+            mass.clamp(20.0, 250.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 const STATUS_CONFIG_INIT: u8 = 1 << 0;
 const STATUS_RLS_VALID: u8 = 1 << 1;
 const STATUS_RPACK_PRIMED: u8 = 1 << 2;
@@ -1016,7 +1041,7 @@ mod tests {
                 OnlineIdInput {
                     dt: VescSeconds::from_seconds(dt_s),
                     eligible: true,
-                    observer_valid: obs.valid,
+                    observer_valid: obs.is_primed(),
                     wheelslip: false,
                     v_board: obs.v_board,
                     a_meas_board: obs.a_meas_board,
@@ -1074,7 +1099,7 @@ mod tests {
                 OnlineIdInput {
                     dt: VescSeconds::from_seconds(0.002),
                     eligible: true,
-                    observer_valid: obs.valid,
+                    observer_valid: obs.is_primed(),
                     wheelslip: false,
                     v_board: obs.v_board,
                     a_meas_board: obs.a_meas_board,
@@ -1136,7 +1161,7 @@ mod tests {
                 OnlineIdInput {
                     dt: VescSeconds::from_seconds(0.002),
                     eligible: true,
-                    observer_valid: obs.valid,
+                    observer_valid: obs.is_primed(),
                     wheelslip: false,
                     v_board: obs.v_board,
                     a_meas_board: obs.a_meas_board,
@@ -1229,7 +1254,7 @@ mod tests {
                 &cfg,
                 make_online_id_test_input(
                     dt_s,
-                    obs.valid,
+                    obs.is_primed(),
                     (obs.v_board, obs.a_meas_board, obs.held_dir),
                     i_q_cmd,
                     0.0,
@@ -1277,7 +1302,7 @@ mod tests {
                     &cfg,
                     make_online_id_test_input(
                         dt_s,
-                        obs.valid,
+                        obs.is_primed(),
                         (obs.v_board, a_meas, obs.held_dir),
                         i_q_cmd,
                         0.0,
@@ -1318,7 +1343,7 @@ mod tests {
                 &cfg,
                 make_online_id_test_input(
                     dt_s,
-                    obs.valid,
+                    obs.is_primed(),
                     (obs.v_board, obs.a_meas_board, obs.held_dir),
                     i_q_cmd,
                     0.0,
@@ -1402,7 +1427,7 @@ mod tests {
                     &cfg,
                     make_online_id_test_input(
                         dt_s,
-                        obs.valid,
+                        obs.is_primed(),
                         (obs.v_board, obs.a_meas_board, obs.held_dir),
                         i_q_cmd,
                         0.0,
@@ -1501,7 +1526,7 @@ mod tests {
                         OnlineIdInput {
                             dt: VescSeconds::from_seconds(dt_s),
                             eligible: true,
-                            observer_valid: obs.valid,
+                            observer_valid: obs.is_primed(),
                             wheelslip: false,
                             v_board: obs.v_board,
                             a_meas_board: obs.a_meas_board,
@@ -1562,7 +1587,7 @@ mod tests {
                 OnlineIdInput {
                     dt: VescSeconds::from_seconds(dt_s),
                     eligible: true,
-                    observer_valid: obs.valid,
+                    observer_valid: obs.is_primed(),
                     wheelslip: false,
                     v_board: obs.v_board,
                     a_meas_board: obs.a_meas_board,
@@ -1605,7 +1630,7 @@ mod tests {
                 OnlineIdInput {
                     dt: VescSeconds::from_seconds(dt_s),
                     eligible: true,
-                    observer_valid: obs.valid,
+                    observer_valid: obs.is_primed(),
                     wheelslip: false,
                     v_board: obs.v_board,
                     a_meas_board: obs.a_meas_board,
@@ -1654,7 +1679,7 @@ mod tests {
                     OnlineIdInput {
                         dt: VescSeconds::from_seconds(dt_s),
                         eligible: true,
-                        observer_valid: obs.valid,
+                        observer_valid: obs.is_primed(),
                         wheelslip: false,
                         v_board: obs.v_board,
                         a_meas_board: obs.a_meas_board,
