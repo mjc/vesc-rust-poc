@@ -960,7 +960,10 @@ impl TrailTuningHeaderV1 {
 
 const FLAG_OBSERVER_VALID: u8 = 1 << 2;
 const FLAG_RUNNING: u8 = 1 << 3;
-const VALID_SAMPLE_FLAGS_MASK: u8 = 0x03 | FLAG_OBSERVER_VALID | FLAG_RUNNING;
+/// Legacy v1 recordings emitted `0x10` when shadow evaluation was active; decode accepts it cleanly.
+const FLAG_LEGACY_SHADOW_ENABLED: u8 = 1 << 4;
+const VALID_SAMPLE_FLAGS_MASK: u8 =
+    0x03 | FLAG_OBSERVER_VALID | FLAG_RUNNING | FLAG_LEGACY_SHADOW_ENABLED;
 
 const SCALE_VEL_CENTI_MPS: f32 = 100.0;
 const SCALE_CURRENT_TWENTIETH_A: f32 = 50.0;
@@ -1473,6 +1476,17 @@ mod tests {
             TrailTuningSampleV1::decode(&mismatched_flags),
             Err(TrailTelemetryError::InvalidFlags(mismatched_flags[4]))
         );
+
+        // Legacy v1 recordings with retired shadow bit (0x10) still decode cleanly,
+        // while newly encoded samples keep 0x10 clear.
+        assert_eq!(bytes[4] & FLAG_LEGACY_SHADOW_ENABLED, 0);
+        let mut legacy_shadow_flags = bytes;
+        legacy_shadow_flags[4] |= FLAG_LEGACY_SHADOW_ENABLED;
+        let decoded_legacy =
+            TrailTuningSampleV1::decode(&legacy_shadow_flags).expect("legacy 0x10 flag decodes");
+        assert_eq!(decoded_legacy.mode, TrailMode::TrailFeel);
+        assert!(decoded_legacy.observer_valid);
+        assert!(decoded_legacy.running());
 
         // Reserved flag bits are rejected.
         let mut reserved_flags = bytes;
