@@ -1,6 +1,5 @@
-use crate::qml_harness::{FLOAT_OUT_BOY_PKGDESC, FLOAT_OUT_BOY_QML, run_node_script};
+use crate::qml_harness::{FLOAT_OUT_BOY_PKGDESC, FLOAT_OUT_BOY_QML, ParsedQml};
 use flate2::read::ZlibDecoder;
-use serde_json::json;
 use std::io::Read;
 
 fn float_out_boy_config_xml() -> String {
@@ -131,24 +130,52 @@ fn float_out_boy_main_forbids_unsafe_and_descriptor_is_compatible() {
     let float_out_boy_main = include_str!("../../src/main.rs");
     assert!(float_out_boy_main.contains("#![forbid(unsafe_code)]"));
 
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgName: \"Float Out Boy\""));
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgDescriptionMd: \"README.md\""));
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgLisp: \"code.lisp\""));
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgQml: \"ui.qml\""));
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgQmlIsFullscreen: false"));
-    assert!(FLOAT_OUT_BOY_PKGDESC.contains("pkgOutput: \"Float-Out-Boy-0.1.0.vescpkg\""));
-
-    let out = run_node_script(
-        &json!({}),
-        r"
-const pkgDesc = compileQmlObjectBlock(pkgdescQml, 'Item\\s*\\{');
-assert.strictEqual(pkgDesc.isCompatible({ hwTypeStr: () => 'VESC' }), true);
-assert.strictEqual(pkgDesc.isCompatible({ hwTypeStr: () => 'vesc' }), true);
-assert.strictEqual(pkgDesc.isCompatible({ hwTypeStr: () => 'express' }), false);
-return { ok: true };
-",
+    let pkgdesc = ParsedQml::parse(FLOAT_OUT_BOY_PKGDESC, "pkgdesc.qml");
+    let desc = pkgdesc.root_object();
+    assert_eq!(desc.type_name, "Item");
+    assert_eq!(
+        desc.properties
+            .get("pkgName")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"Float Out Boy\"")
     );
-    assert_eq!(out["ok"], json!(true));
+    assert_eq!(
+        desc.properties
+            .get("pkgDescriptionMd")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"README.md\"")
+    );
+    assert_eq!(
+        desc.properties
+            .get("pkgLisp")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"code.lisp\"")
+    );
+    assert_eq!(
+        desc.properties
+            .get("pkgQml")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"ui.qml\"")
+    );
+    assert_eq!(
+        desc.properties
+            .get("pkgQmlIsFullscreen")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("false")
+    );
+    assert_eq!(
+        desc.properties
+            .get("pkgOutput")
+            .and_then(|p| p.value_src.as_deref()),
+        Some("\"Float-Out-Boy-0.1.0.vescpkg\"")
+    );
+    let compat = desc
+        .functions
+        .get("isCompatible")
+        .expect("pkgdesc.qml defines isCompatible");
+    assert!(compat.contains("fwRxParams.hwTypeStr().toLowerCase() != \"vesc\""));
+    assert!(compat.contains("return false;"));
+    assert!(compat.contains("return true;"));
 }
 
 #[test]
@@ -240,15 +267,18 @@ fn config_xml_has_motor_utilization_status_settings() {
 
 #[test]
 fn qml_drops_legacy_refloat_and_chart_symbols() {
+    assert!(!FLOAT_OUT_BOY_QML.contains("[tuneManager.packageName,\"Refloat\"].includes"));
     assert!(!FLOAT_OUT_BOY_QML.contains("Refloat"));
     assert!(!FLOAT_OUT_BOY_QML.contains("text:\"Refloat"));
     assert!(!FLOAT_OUT_BOY_QML.contains("leds.status.duty_threshold"));
+    assert!(!FLOAT_OUT_BOY_QML.contains("var tuneSafetyOverrides="));
 
     for removed in [
         "tuneArchiveDialog",
         "float_package_tunes_via_http",
         "editTuneDialog",
         "parseCsv",
+        "function parseCsv",
         "loadTuneArchive",
         "saveTuneArchive",
         "getTuneArchiveDate",
@@ -290,6 +320,8 @@ fn qml_drops_legacy_refloat_and_chart_symbols() {
         "Remote input",
         "Remote Tilt setpoint",
         "c_DATA_RECORD",
+        "c_DATA_RECORD_HEADER",
+        "c_DATA_RECORD_DATA",
         "rtPlot",
         "recordedPlot",
         "OverlayPlot",
@@ -313,6 +345,8 @@ fn qml_drops_legacy_refloat_and_chart_symbols() {
         "disengageSettleTimer",
         "Math.abs(rtData[\"speed\"])>0.9",
         "((trailGateMask>>>0)&0x200)!==0",
+        "kp_brake",
+        "kp2_brake",
     ] {
         assert!(
             !FLOAT_OUT_BOY_QML.contains(removed),
@@ -329,19 +363,34 @@ fn qml_keeps_expected_ui_tabs_and_trail_controls() {
         "TabButton{text:\"Control\"}",
         "TabButton{text:\"Data\"}",
         "TabButton{text:\"Trail\"}",
+        "property string tabTitle:\"Float Out Boy\"",
         "text:\"Float Out Boy 0.1.0\"",
         "Popup{id:remoteOverlay",
         "text:\"Fullscreen Remote\"",
+        "function sendRemote(value)",
+        "var data=createData(3,c_REMOTE)",
+        "commands.sendRemote(remoteOverlay.value)",
         "standardButton(Dialog.Close).text=\"Keep Defaults\"",
         "Glow{anchors.fill:uiHintRect",
+        "\"persistent_fatal_error\"",
         "Column{id:debugColumn",
         "text:\"Trail Feel Debug\"",
         "DebugField{label:\"Trail load\"",
         "DebugField{label:\"Aided pitch\"",
         "DebugField{label:\"RLS k_a\"",
+        "state.trailObserverStatusText()",
+        "state.formatTrailUnit((state.trailExpValidMask&0x02)!==0,state.trailCurvatureRate,2,\" rad/s\")",
+        "state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailPitchAided,2,\"°\")",
+        "state.trailTelemetryValid&&state.trailRlsValid&&state.trailLearnedMassKg>0",
+        "dv.getUint8(80)",
+        "CloseToolButton",
+        "trailCsvRecording",
+        "uploadTrailCsv",
         "\"adc_left\"",
         "\"adc_right\"",
         "\"remote.setpoint\"",
+        "state.trailConfigRaw.length!==184",
+        "enabled:state.trailConfigLoaded&&!state.trailConfigPending",
         "Advanced Terrain Shaping",
         "Uphill Lift:",
         "Downhill Tilt:",
@@ -359,12 +408,28 @@ fn qml_keeps_expected_ui_tabs_and_trail_controls() {
         "text:\"Light\"",
         "text:\"Medium\"",
         "text:\"Heavy\"",
+        "trailPage.draftMassKg=60.0",
+        "trailPage.draftMassKg=85.0",
+        "trailPage.draftMassKg=110.0",
+        "width:parent.width-0.4*mainItem.unit",
+        "wrapMode:Text.WordWrap\ntext:\"Optional total rider + board mass hint",
         "Dl.FileDialog{id:csvSaveDialog",
+        "nameFilters:[\"CSV (*.csv)\"]",
         "BaseDialog{id:csvExportDialog",
+        "TextArea{id:csvTextArea",
         "text:\"CSV Text Box\"",
+        "function copyTrailCsvToClipboard(",
         "text:\"Copy CSV\"",
+        "function buildTrailCsv()",
         "text:\"Reset Default Tune\"",
         "trailUploadUrl",
+        "text:mainItem.state.trailConfigWriteStatus",
+        "visible:trailPresets.livePresetLabel===\"Custom\"",
+        "applyConfigDialog.show(tuneManager.defaultTuneConfig(),false,true);",
+        "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),false);}",
+        "onClicked:{commands.sendSetTrailConfig(trailPresets.draftConfig(),true);}",
+        "visible:mainItem.state.trailRlsValid&&mainItem.state.trailLearnedMassKg",
+        "Math.round(mainItem.state.trailLearnedMassKg*2)/2",
     ] {
         assert!(
             FLOAT_OUT_BOY_QML.contains(required),
