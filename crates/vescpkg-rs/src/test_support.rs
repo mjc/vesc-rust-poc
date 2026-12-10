@@ -615,6 +615,11 @@ impl FirmwareTest {
         crate::test_ffi::set_can_status_ppm(ppm);
     }
 
+    /// Override the fake FOC ISR active motor context (`None` clears ISR context).
+    pub fn set_isr_active_motor(&self, motor: Option<crate::ActiveMotor>) {
+        crate::test_ffi::set_isr_active_motor(motor);
+    }
+
     /// Make the fake firmware reject every NVM operation.
     pub fn fail_nvm_operations(&self) {
         crate::test_ffi::fail_nvm_operations(true);

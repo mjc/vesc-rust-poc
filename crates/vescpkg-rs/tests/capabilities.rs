@@ -77,6 +77,14 @@ fn package_motor_construction_reports_a_missing_required_slot() {
     );
 
     words[VescIfAbi::MC_SELECT_MOTOR_THREAD.slot_index()] = 1;
+    words[VescIfAbi::MC_MOTOR_NOW.slot_index()] = 0;
+    let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
+    assert_eq!(
+        capabilities.motor().err().map(|error| error.slot()),
+        Some(VescIfAbi::MC_MOTOR_NOW)
+    );
+
+    words[VescIfAbi::MC_MOTOR_NOW.slot_index()] = 1;
     words[VescIfAbi::MC_SET_PWM_CALLBACK.slot_index()] = 0;
     let capabilities = firmware_capabilities(VescIfPresence::from_words(&words));
     assert!(capabilities.motor().is_ok());

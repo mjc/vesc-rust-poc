@@ -1593,7 +1593,7 @@ pub unsafe fn mc_get_fault() -> crate::FaultCode {
     crate::FaultCode(call_required!(resolve_mc_get_fault))
 }
 
-/// Return the active motor-control thread index.
+/// Return the calling thread's stored motor-selection index (`0` last-used, `1` motor 1, `2` motor 2).
 ///
 /// # Safety
 ///
@@ -1603,7 +1603,10 @@ pub unsafe fn mc_get_motor_thread() -> c_int {
     call_required!(resolve_mc_get_motor_thread)
 }
 
-/// Return the currently selected motor-control thread.
+/// Return the resolved active motor index (`1` motor 1, `2` motor 2).
+///
+/// Resolves FOC ISR context first, then the thread selection, falling back from
+/// `0` (last-used) to motor 1.
 ///
 /// # Safety
 ///

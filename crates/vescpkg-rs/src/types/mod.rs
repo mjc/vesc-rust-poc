@@ -91,11 +91,11 @@ pub use motion::{
     PidPositionOffsetPersistence, SignedTripDistance, TachometerReset, TripDistance, VehicleSpeed,
 };
 pub use motor::{
-    AudioChannel, AudioChannelError, AverageMotorCurrent, BrakeCurrent, DCurrent, DVoltage,
-    DirectionalMotorCurrent, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode,
-    HandbrakeCurrent, InputCurrentLimit, MotorCurrent, MotorCurrentLimit, MotorSelection,
-    MotorSelectionError, MotorTorque, MotorTorqueConstant, MotorTorqueLimit, OpenLoopCurrent,
-    PeakMotorCurrent, PhaseCurrent, QCurrent, QVoltage, TotalMotorCurrent,
+    ActiveMotor, ActiveMotorError, AudioChannel, AudioChannelError, AverageMotorCurrent,
+    BrakeCurrent, DCurrent, DVoltage, DirectionalMotorCurrent, FirmwareFault, FirmwareFaultId,
+    FirmwareFaultWireCode, HandbrakeCurrent, InputCurrentLimit, MotorCurrent, MotorCurrentLimit,
+    MotorSelection, MotorSelectionError, MotorTorque, MotorTorqueConstant, MotorTorqueLimit,
+    OpenLoopCurrent, PeakMotorCurrent, PhaseCurrent, QCurrent, QVoltage, TotalMotorCurrent,
 };
 pub use power::{AveragePower, PeakPower};
 pub use ratio::{

@@ -3,15 +3,16 @@
 //! Integration coverage for typed motor handbrake commands.
 
 use vescpkg_rs::{
-    AmpHoursCharged, AmpHoursDischarged, Angle, AverageMosfetTemperature, AverageMotorTemperature,
-    BatteryCellCount, BatteryLevel, BrakeCurrent, BrakeCurrentRelative, Charge, Current,
-    CurrentOffDelay, CurrentRelative, DCurrent, DirectionalMotorCurrent, Distance, DutyCycle,
-    DutyCycleLimit, ElectricalSpeed, Energy, EnergyCounterReset, FirmwareFault, FirmwareFaultId,
-    FirmwareFaultWireCode, HandbrakeCurrent, HandbrakeRelative, InputCurrent, MosfetTemperature,
-    MotorCurrent, MotorCurrentLimit, MotorReleaseOutcome, MotorSelection, MotorTemperature,
-    OdometerMeters, OpenLoopCurrent, OpenLoopPhase, PeakMosfetTemperature, PeakMotorTemperature,
-    PidPosition, PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio,
-    SignedTripDistance, Speed, TachometerReset, TachometerSteps, Temperature, TemperatureLimitEnd,
+    ActiveMotor, ActiveMotorError, AmpHoursCharged, AmpHoursDischarged, Angle,
+    AverageMosfetTemperature, AverageMotorTemperature, BatteryCellCount, BatteryLevel,
+    BrakeCurrent, BrakeCurrentRelative, Charge, Current, CurrentOffDelay, CurrentRelative,
+    DCurrent, DirectionalMotorCurrent, Distance, DutyCycle, DutyCycleLimit, ElectricalSpeed,
+    Energy, EnergyCounterReset, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode,
+    HandbrakeCurrent, HandbrakeRelative, InputCurrent, MosfetTemperature, MotorCurrent,
+    MotorCurrentLimit, MotorReleaseOutcome, MotorSelection, MotorTemperature, OdometerMeters,
+    OpenLoopCurrent, OpenLoopPhase, PeakMosfetTemperature, PeakMotorTemperature, PidPosition,
+    PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio, SignedTripDistance,
+    Speed, TachometerReset, TachometerSteps, Temperature, TemperatureLimitEnd,
     TemperatureLimitStart, TotalMotorCurrent, TripDistance, VehicleSpeed, VescSeconds,
     WattHoursRemaining,
 };
@@ -352,9 +353,45 @@ fn motor_exposes_typed_handbrake_commands() {
         .motor()
         .set_pid_position(PidPosition::new(Angle::from_degrees(90.0)))
         .unwrap();
+    firmware.motor().select_motor(MotorSelection::LastUsed);
+    assert_eq!(
+        firmware.motor().selected_motor().unwrap(),
+        MotorSelection::LastUsed
+    );
+    assert_eq!(
+        firmware.motor().active_motor().unwrap(),
+        ActiveMotor::Motor1
+    );
+
     firmware.motor().select_motor(MotorSelection::Motor2);
     assert_eq!(
         firmware.motor().selected_motor().unwrap(),
+        MotorSelection::Motor2
+    );
+    assert_eq!(
+        firmware.motor().active_motor().unwrap(),
+        ActiveMotor::Motor2
+    );
+
+    firmware.set_isr_active_motor(Some(ActiveMotor::Motor1));
+    assert_eq!(
+        firmware.motor().selected_motor().unwrap(),
+        MotorSelection::Motor2
+    );
+    assert_eq!(
+        firmware.motor().active_motor().unwrap(),
+        ActiveMotor::Motor1
+    );
+    firmware.set_isr_active_motor(None);
+    assert_eq!(
+        firmware.motor().active_motor().unwrap(),
+        ActiveMotor::Motor2
+    );
+
+    assert_eq!(ActiveMotor::try_from(0), Err(ActiveMotorError(0)));
+    assert_eq!(ActiveMotor::try_from(3), Err(ActiveMotorError(3)));
+    assert_eq!(
+        MotorSelection::from(ActiveMotor::Motor2),
         MotorSelection::Motor2
     );
     firmware

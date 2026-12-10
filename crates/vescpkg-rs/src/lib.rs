@@ -218,7 +218,7 @@ pub(crate) mod ffi {
         mc_get_speed, mc_get_tachometer_abs_value, mc_get_tachometer_value, mc_get_tot_current,
         mc_get_tot_current_directional, mc_get_tot_current_directional_filtered,
         mc_get_tot_current_filtered, mc_get_tot_current_in, mc_get_tot_current_in_filtered,
-        mc_get_watt_hours, mc_get_watt_hours_charged, mc_gnss, mc_release_motor,
+        mc_get_watt_hours, mc_get_watt_hours_charged, mc_gnss, mc_motor_now, mc_release_motor,
         mc_select_motor_thread, mc_set_brake_current, mc_set_brake_current_rel, mc_set_current,
         mc_set_current_off_delay, mc_set_current_rel, mc_set_duty, mc_set_duty_noramp,
         mc_set_handbrake, mc_set_handbrake_rel, mc_set_odometer, mc_set_pid_pos, mc_set_pid_speed,
