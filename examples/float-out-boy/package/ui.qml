@@ -371,7 +371,7 @@ readonly property int comms_Initialized:3
 property int commsState:comms_Info
 signal trailConfigSynced
 onCommsStateChanged:{if(commsState==comms_Initialized){resetTrailConfigState();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
-function resetTrailConfigState(){disengageSettleTimer.stop();disengageSettled=true;trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
+function resetTrailConfigState(){disengageSettleTimer.stop();disengageSettled=true;trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailRlsValid=false;trailRlsKaEst=0;trailRlsArrEst=0;trailRPackOhm=0;trailRSEstOhm=0;trailFocDutyPred=0;trailLearnedMassKg=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
@@ -478,6 +478,7 @@ property real trailRSEstOhm:0
 property real trailFocDutyPred:0
 property real trailLearnedMassKg:0
 function formatTrailNum(val,dec){return trailTelemetryValid&&Number.isFinite(val)?val.toFixed(dec):"--";}
+function formatTrailUnit(cond,val,dec,suffix){return cond&&trailTelemetryValid&&Number.isFinite(val)?val.toFixed(dec)+suffix:"--";}
 function trailObserverStatusText(){if(!trailTelemetryValid){return"Waiting telemetry";}var label=trailObserverStatusLabels[trailObserverStatus]??("Status %1".arg(trailObserverStatus));return"%1 (%2 ms)".arg(label).arg(trailTelemetryAgeMs);}
 function formatTrailFlags(mask,table,emptyText){var u=mask>>>0;var out=[];for(var i=0;i<table.length;i++){if((u&(table[i][0]>>>0))!==0){out.push(table[i][1]);}}return out.length>0?"%1 (0x%2)".arg(out.join(", ")).arg(u.toString(16)):emptyText;}
 property var trailSessionInfo:null
@@ -2302,10 +2303,10 @@ DebugField{label:"Board speed";value:state.formatTrailNum(state.trailVBoard,2)+"
 DebugField{label:"VESC speed";value:state.formatTrailNum(state.trailVVesc,2)+" m/s"}
 DebugField{label:"Meas accel";value:state.formatTrailNum(state.trailAMeasBoard,2)+" m/s²"}
 DebugField{label:"Free accel";value:state.formatTrailNum(state.trailAFreeBoard,2)+" m/s²"}
-DebugField{label:"IMU slip";value:state.formatTrailNum(state.trailSlipImu,2)+" m/s²"}
-DebugField{label:"Accel |f|";value:state.formatTrailNum(state.trailAccelNormG,2)+" g"}
-DebugField{label:"World Fz";value:state.formatTrailNum(state.trailFzWorld,2)+" m/s²"}
-DebugField{label:"Curvature";value:state.formatTrailNum(state.trailCurvatureRate,2)+" rad/s"}}
+DebugField{label:"IMU slip";value:state.formatTrailUnit((state.trailExpValidMask&0x01)!==0,state.trailSlipImu,2," m/s²")}
+DebugField{label:"Accel |f|";value:state.formatTrailUnit((state.trailExpValidMask&0x01)!==0,state.trailAccelNormG,2," g")}
+DebugField{label:"World Fz";value:state.formatTrailUnit((state.trailExpValidMask&0x01)!==0,state.trailFzWorld,2," m/s²")}
+DebugField{label:"Curvature";value:state.formatTrailUnit((state.trailExpValidMask&0x02)!==0,state.trailCurvatureRate,2," rad/s")}}
 GridLayout{width:parent.width-0.30*unit
 columns:1
 rowSpacing:0.06*unit
@@ -2319,15 +2320,15 @@ GridLayout{width:parent.width-0.30*unit
 columns:2
 columnSpacing:0.18*unit
 rowSpacing:0.06*unit
-DebugField{label:"Aided pitch";value:state.formatTrailNum(state.trailPitchAided,2)+"°"}
-DebugField{label:"Aided roll";value:state.formatTrailNum(state.trailRollAided,2)+"°"}
-DebugField{label:"Unaided pitch";value:state.formatTrailNum(state.trailPitchUnaided,2)+"°"}
-DebugField{label:"Unaided roll";value:state.formatTrailNum(state.trailRollUnaided,2)+"°"}
-DebugField{label:"Learned mass";value:state.trailRlsValid&&state.trailLearnedMassKg>0?"%1 kg".arg(Math.round(state.trailLearnedMassKg*2)/2):"--"}
-DebugField{label:"RLS k_a";value:state.trailRlsValid&&Number.isFinite(state.trailRlsKaEst)?state.trailRlsKaEst.toFixed(4):"--"}
-DebugField{label:"RLS a_rr";value:state.trailRlsValid&&Number.isFinite(state.trailRlsArrEst)?state.trailRlsArrEst.toFixed(3)+" m/s²":"--"}
-DebugField{label:"Est R_pack";value:state.trailTelemetryValid&&(state.trailExpValidMask&0x20)!==0&&Number.isFinite(state.trailRPackOhm)?state.trailRPackOhm.toFixed(3)+" Ω":"--"}
-DebugField{label:"Est R_s";value:state.trailTelemetryValid&&(state.trailExpValidMask&0x40)!==0&&Number.isFinite(state.trailRSEstOhm)?state.trailRSEstOhm.toFixed(3)+" Ω":"--"}}
+DebugField{label:"Aided pitch";value:state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailPitchAided,2,"°")}
+DebugField{label:"Aided roll";value:state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailRollAided,2,"°")}
+DebugField{label:"Unaided pitch";value:state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailPitchUnaided,2,"°")}
+DebugField{label:"Unaided roll";value:state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailRollUnaided,2,"°")}
+DebugField{label:"Learned mass";value:state.trailTelemetryValid&&state.trailRlsValid&&state.trailLearnedMassKg>0?"%1 kg".arg(Math.round(state.trailLearnedMassKg*2)/2):"--"}
+DebugField{label:"RLS k_a";value:state.formatTrailUnit(state.trailRlsValid,state.trailRlsKaEst,4,"")}
+DebugField{label:"RLS a_rr";value:state.formatTrailUnit(state.trailRlsValid,state.trailRlsArrEst,3," m/s²")}
+DebugField{label:"Est R_pack";value:state.formatTrailUnit((state.trailExpValidMask&0x20)!==0,state.trailRPackOhm,3," Ω")}
+DebugField{label:"Est R_s";value:state.formatTrailUnit((state.trailExpValidMask&0x40)!==0,state.trailRSEstOhm,3," Ω")}}
 GridLayout{width:parent.width-0.30*unit
 columns:1
 rowSpacing:0.06*unit
