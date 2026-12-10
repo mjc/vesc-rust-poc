@@ -31,7 +31,7 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         motor_sample_age_ms: 1,
         interval_sample_count: 10,
         mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
-        observer_valid: true,
+        observer_status: float_out_boy_protocol::trail_telemetry::TrailObserverStatus::PrimedActive,
         ride_state_raw: 0x0201,
         gate_mask: float_out_boy_protocol::trail_telemetry::TrailGateMask::from_bits(0x8000_009F),
         limit_mask: float_out_boy_protocol::trail_telemetry::TrailLimitMask::from_bits(0x8000_0001),
@@ -75,6 +75,7 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         r_pack_ohm: 0.21,
         r_s_est_ohm: 0.045,
         foc_duty_pred: 0.22,
+        learned_mass_kg: 82.0,
     };
     let report = super::deploy::FobTrailLogReport::new(
         crate::package_transport::FirmwareVersion::new(6, 5),

@@ -35,11 +35,44 @@ pub struct ObserverInput {
 /// Slow low-pass time constant splitting sustained terrain `r_slow` from bump `r_transient` (`s`).
 const OBSERVER_TAU_SLOW_S: f32 = 0.35;
 
+/// Authoritative priming and eligibility state of [`ObserverOutput`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ObserverPrimeState {
+    /// Observer has not stepped yet or was reset while idle.
+    #[default]
+    Inactive,
+    /// Input sample or config parameters failed finiteness/positivity validation.
+    InvalidInputs,
+    /// Ride state is ineligible for Trail Feel control (`Flywheel`, `DarkRide`, or `ReverseStop`).
+    Ineligible,
+    /// Derivative history reset while wheelslip protection is active.
+    WheelslipReset,
+    /// First eligible tick: `v_prev_m_s` seeded; derivative acceleration becomes valid next tick.
+    PrimingFirstTick,
+    /// Longitudinal observer is primed and emitting valid `a_load`.
+    Primed,
+}
+
+impl ObserverPrimeState {
+    /// True only when the longitudinal observer is primed and emitting valid `a_load`.
+    #[must_use]
+    pub const fn is_primed(self) -> bool {
+        match self {
+            Self::Primed => true,
+            Self::Inactive
+            | Self::InvalidInputs
+            | Self::Ineligible
+            | Self::WheelslipReset
+            | Self::PrimingFirstTick => false,
+        }
+    }
+}
+
 /// Output snapshot produced by [`LongitudinalLoadObserver::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ObserverOutput {
-    /// True when `a_load` is primed, within valid kinematics, and unmasked.
-    pub valid: bool,
+    /// Authoritative priming/eligibility lifecycle state (`is_primed() == (prime_state == Primed)`).
+    pub prime_state: ObserverPrimeState,
     /// Gyro-compensated longitudinal board speed `v_vesc - r_wheel * gyro_axle`.
     pub v_board: BoardSpeed,
     /// Uncompensated VESC wheel speed retained for telemetry rock-test comparison.
@@ -68,6 +101,14 @@ pub struct ObserverOutput {
     /// Exact validated propulsion gain `k_a` (`m/(s^2*A)`) used to compute `a_free_board`
     /// on this tick, carried directly to the feedforward allocator so both stay lock-stepped.
     pub propulsion_gain: Option<PropulsionGain>,
+}
+
+impl ObserverOutput {
+    /// True when `a_load` is primed, within valid kinematics, and unmasked.
+    #[must_use]
+    pub const fn is_primed(&self) -> bool {
+        self.prime_state.is_primed()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -142,6 +183,11 @@ impl LongitudinalLoadObserver {
         if !valid_inputs || !input.eligible {
             self.reset();
             return ObserverOutput {
+                prime_state: if valid_inputs {
+                    ObserverPrimeState::Ineligible
+                } else {
+                    ObserverPrimeState::InvalidInputs
+                },
                 r_raw_vesc: if v_vesc_mps.is_finite() {
                     input.v_vesc
                 } else {
@@ -164,6 +210,7 @@ impl LongitudinalLoadObserver {
             // recovery re-primes `v_prev_m_s` cleanly without a derivative spike.
             self.filter = ObserverFilterState::Unprimed;
             return ObserverOutput {
+                prime_state: ObserverPrimeState::WheelslipReset,
                 v_board: BoardSpeed::from_meters_per_second(v_board),
                 r_raw_vesc: input.v_vesc,
                 gyro_axle: input.gyro_axle,
@@ -196,6 +243,7 @@ impl LongitudinalLoadObserver {
                     confidence: 0.0,
                 };
                 ObserverOutput {
+                    prime_state: ObserverPrimeState::PrimingFirstTick,
                     v_board: BoardSpeed::from_meters_per_second(v_board),
                     r_raw_vesc: input.v_vesc,
                     gyro_axle: input.gyro_axle,
@@ -280,7 +328,7 @@ fn advance_primed_filter(
     crate::trail::lpf_step(confidence, s_v, dt_s, 0.10);
 
     ObserverOutput {
-        valid: true,
+        prime_state: ObserverPrimeState::Primed,
         v_board: BoardSpeed::from_meters_per_second(v_board),
         r_raw_vesc: input.v_vesc,
         gyro_axle: input.gyro_axle,
@@ -368,7 +416,8 @@ mod tests {
                 ..test_observer_input(&cfg, 0.002, 5.0, 0.2, 25.0)
             },
         );
-        assert!(!out.valid);
+        assert_eq!(out.prime_state, ObserverPrimeState::Ineligible);
+        assert!(!out.is_primed());
         assert_f32_eq!(out.a_load.as_meters_per_second_squared(), 0.0);
         assert_f32_eq!(out.s_v, 0.0);
     }
@@ -383,12 +432,13 @@ mod tests {
 
         // First active tick at 6.0 m/s primes v_prev cleanly without computing an enormous (6-0)/0.002 spike.
         let prime_out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_q));
-        assert!(!prime_out.valid);
+        assert_eq!(prime_out.prime_state, ObserverPrimeState::PrimingFirstTick);
+        assert!(!prime_out.is_primed());
         assert_f32_eq!(prime_out.a_load.as_meters_per_second_squared(), 0.0);
 
         // Second tick has valid output and zero residual load.
         let next_out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_q));
-        assert!(next_out.valid);
+        assert!(next_out.is_primed());
         assert!(next_out.a_load.abs().as_meters_per_second_squared() < 1.0e-5);
     }
 
@@ -413,18 +463,23 @@ mod tests {
                 ..test_observer_input(&cfg, dt, 12.0, 0.0, 40.0)
             },
         );
-        assert!(!slip_out.valid);
+        assert_eq!(slip_out.prime_state, ObserverPrimeState::WheelslipReset);
+        assert!(!slip_out.is_primed());
         assert_f32_eq!(slip_out.a_load.as_meters_per_second_squared(), 0.0);
         assert_f32_eq!(slip_out.s_v, 1.0);
 
         // First post-slip tick re-primes v_prev at real ground speed v = 3.0 without spike from 12.0!
         v = 3.0;
         let recover_prime = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_cruise));
-        assert!(!recover_prime.valid);
+        assert_eq!(
+            recover_prime.prime_state,
+            ObserverPrimeState::PrimingFirstTick
+        );
+        assert!(!recover_prime.is_primed());
         assert_f32_eq!(recover_prime.a_load.as_meters_per_second_squared(), 0.0);
 
         let recover_next = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_cruise));
-        assert!(recover_next.valid);
+        assert!(recover_next.is_primed());
         assert!(recover_next.a_load.abs().as_meters_per_second_squared() < 1.0e-5);
     }
 
@@ -447,7 +502,7 @@ mod tests {
         for _ in 0..250 {
             v += accel * dt;
             let out = obs.step(&cfg, test_observer_input(&cfg, dt, v, 0.0, i_step));
-            assert!(out.valid);
+            assert!(out.is_primed());
             assert!(
                 out.a_load.abs().as_meters_per_second_squared() < 1.0e-4,
                 "expected zero flat-ground transient load, got {}",
@@ -551,15 +606,15 @@ mod tests {
         cfg.wheel_radius_m = 0.13;
         let mut obs = LongitudinalLoadObserver::new();
         let mut inp = test_observer_input(&cfg, 0.002, 4.0, 2.0, 0.0);
-        assert!(!obs.step(&cfg, inp).valid);
-        assert!(obs.step(&cfg, inp).valid);
+        assert!(!obs.step(&cfg, inp).is_primed());
+        assert!(obs.step(&cfg, inp).is_primed());
 
         cfg.wheel_radius_m = 0.20;
         inp.wheel_radius = WheelRadius::try_new(0.20).unwrap();
         let reprime_tick = obs.step(&cfg, inp);
-        assert!(!reprime_tick.valid);
+        assert!(!reprime_tick.is_primed());
         let resumed = obs.step(&cfg, inp);
-        assert!(resumed.valid);
+        assert!(resumed.is_primed());
         assert!(resumed.a_meas_board.abs().as_meters_per_second_squared() < 1.0e-4);
     }
 }

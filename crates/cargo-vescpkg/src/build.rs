@@ -2512,15 +2512,19 @@ mod tests {
             assert!(FLOAT_OUT_BOY_QML.contains(declaration));
         }
 
-        for name in [
-            "\"adc_left\"",
-            "\"adc_right\"",
-            "\"balance_current\"",
-            "\"filt_current\"",
-            "\"remote.input\"",
-            "\"remote.setpoint\"",
-        ] {
+        for name in ["\"adc_left\"", "\"adc_right\"", "\"remote.setpoint\""] {
             assert!(FLOAT_OUT_BOY_QML.contains(name));
+        }
+        for removed in [
+            "Requested current",
+            "Filtered current",
+            "Remote input",
+            "Remote Tilt setpoint",
+        ] {
+            assert!(
+                !FLOAT_OUT_BOY_QML.contains(removed),
+                "legacy debug tab field {removed} still present"
+            );
         }
 
         assert!(!FLOAT_OUT_BOY_QML.contains("c_RC_MOVE"));
@@ -2554,6 +2558,16 @@ mod tests {
 
         for kept in [
             "Column{id:debugColumn",
+            "text:\"Trail Feel Debug\"",
+            "DebugField{label:\"Trail load\"",
+            "DebugField{label:\"Aided pitch\"",
+            "DebugField{label:\"RLS k_a\"",
+            "state.trailObserverStatusText()",
+            "state.formatTrailUnit((state.trailExpValidMask&0x02)!==0,state.trailCurvatureRate,2,\" rad/s\")",
+            "state.formatTrailUnit((state.trailExpValidMask&0x04)!==0,state.trailPitchAided,2,\"°\")",
+            "state.trailTelemetryValid&&state.trailRlsValid&&state.trailLearnedMassKg>0",
+            "dv.getUint8(80)",
+            "dv.getFloat32(88,true)",
             "CloseToolButton",
             "trailUploadUrl",
             "trailCsvRecording",
@@ -2563,6 +2577,55 @@ mod tests {
         ] {
             assert!(FLOAT_OUT_BOY_QML.contains(kept));
         }
+
+        let expected_statuses = float_out_boy_protocol::trail_telemetry::TrailObserverStatus::ALL
+            .iter()
+            .map(|status| format!("\"{}\"", status.label()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailObserverStatusLabels:[{expected_statuses}]"
+            )),
+            "QML observer status labels drifted from TrailObserverStatus::ALL"
+        );
+
+        let expected_gates = float_out_boy_protocol::trail_telemetry::TrailGateMask::FLAG_LABELS
+            .iter()
+            .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailGateFlagLabels:[{expected_gates}]"
+            )),
+            "QML gate flag labels drifted from TrailGateMask::FLAG_LABELS"
+        );
+
+        let expected_limits = float_out_boy_protocol::trail_telemetry::TrailLimitMask::FLAG_LABELS
+            .iter()
+            .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailLimitFlagLabels:[{expected_limits}]"
+            )),
+            "QML limit flag labels drifted from TrailLimitMask::FLAG_LABELS"
+        );
+
+        let expected_exps =
+            float_out_boy_protocol::trail_telemetry::TrailExperimentsMask::FLAG_LABELS
+                .iter()
+                .map(|(flag, label)| format!("[0x{:02x},\"{label}\"]", flag.bits()))
+                .collect::<Vec<_>>()
+                .join(",");
+        assert!(
+            FLOAT_OUT_BOY_QML.contains(&format!(
+                "readonly property var trailExpFlagLabels:[{expected_exps}]"
+            )),
+            "QML experiment flag labels drifted from TrailExperimentsMask::FLAG_LABELS"
+        );
     }
 
     #[test]
@@ -2651,8 +2714,13 @@ mod tests {
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailSessionReqMs:0"));
         assert!(FLOAT_OUT_BOY_QML.contains("function invalidateTrailSessionInfo()"));
         assert!(FLOAT_OUT_BOY_QML.contains("property real trailConfigCrc32:0"));
-        assert!(FLOAT_OUT_BOY_QML.contains("Number.isFinite(trailRlsKaEst)"));
-        assert!(FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32===trailConfigCrc32"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var learnedMass=dv.getFloat32(88,true);"));
+        assert!(!FLOAT_OUT_BOY_QML.contains(
+            "trailSessionInfo.torqueConstant/(trailSessionInfo.wheelRadiusM*trailRlsKaEst)"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML.contains("trailSessionInfo.configCrc32!==state.trailConfigCrc32")
+        );
     }
 
     #[test]
@@ -2858,7 +2926,7 @@ mod tests {
             )
         );
         assert!(FLOAT_OUT_BOY_QML.contains("Math.round(mainItem.state.trailLearnedMassKg*2)/2"));
-        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording"));
+        assert!(FLOAT_OUT_BOY_QML.contains("bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===2||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording"));
         assert!(
             FLOAT_OUT_BOY_QML.contains("state.resetTrailConfigState();state.trailConfigCrc32=0")
         );

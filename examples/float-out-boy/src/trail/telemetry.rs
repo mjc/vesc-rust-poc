@@ -6,8 +6,8 @@ use crate::protocol::{
 };
 use crate::trail::{
     Acceleration, AccelerationG, AllocatorOutput, Angle, DirectionalMotorCurrent,
-    ImuExperimentsOutput, MotorCurrent, ObserverOutput, OnlineIdOutput, ShadowAhrsOutput,
-    TrailConfigV1, trail_control_eligibility,
+    ImuExperimentsOutput, MotorCurrent, ObserverOutput, ObserverPrimeState, OnlineIdOutput,
+    ShadowAhrsOutput, TrailConfigV1, TrailControlEligibility, trail_control_eligibility,
 };
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CONTACT_VALID, TRAIL_EXP_CURVATURE_VALID,
@@ -18,7 +18,7 @@ use float_out_boy_protocol::trail_telemetry::{
     TRAIL_LIMIT_PUSHBACK_DUTY, TRAIL_LIMIT_PUSHBACK_ERROR, TRAIL_LIMIT_PUSHBACK_SPEED,
     TRAIL_LIMIT_PUSHBACK_TEMP, TRAIL_LIMIT_PUSHBACK_VOLTAGE, TRAIL_LIMIT_WHEELSLIP,
     TRAIL_TELEMETRY_SCHEMA_VERSION, TrailExperimentsMask, TrailGateMask, TrailLimitMask,
-    TrailTelemetryV1,
+    TrailObserverStatus, TrailTelemetryV1,
 };
 
 /// Compensation-stage diagnostic status reported alongside the observer output.
@@ -89,6 +89,8 @@ pub struct TrailExperimentsSnapshot {
     pub ahrs: ShadowAhrsOutput,
     /// Online RLS / `R_pack` / `R_s` shadow estimator outputs.
     pub online_id: OnlineIdOutput,
+    /// Online-estimated rider+board mass in kg (`0.0` when `RLS` is unconverged).
+    pub learned_mass_kg: f32,
     /// Whether the unified 3-channel contact observer produced a valid output this tick.
     pub contact_valid: bool,
 }
@@ -208,6 +210,37 @@ pub const fn build_gate_mask(
         mask.insert(TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT);
     }
     mask
+}
+
+/// Derive the authoritative human-diagnosable [`TrailObserverStatus`] from ride state and observer state.
+#[must_use]
+pub const fn classify_observer_status(
+    ride_state: FloatOutBoyRideState,
+    observer: &ObserverOutput,
+) -> TrailObserverStatus {
+    match ride_state.run_state() {
+        FloatOutBoyRunState::Disabled => TrailObserverStatus::StandbyDisabled,
+        FloatOutBoyRunState::Startup => TrailObserverStatus::StandbyStartup,
+        FloatOutBoyRunState::Ready => TrailObserverStatus::StandbyReady,
+        FloatOutBoyRunState::Running => match trail_control_eligibility(ride_state) {
+            TrailControlEligibility::IneligibleMode(
+                FloatOutBoyMode::Flywheel | FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest,
+            ) => TrailObserverStatus::PausedFlywheel,
+            TrailControlEligibility::IneligibleDarkRide => TrailObserverStatus::PausedDarkRide,
+            TrailControlEligibility::IneligibleReverseStop => {
+                TrailObserverStatus::PausedReverseStop
+            }
+            TrailControlEligibility::Eligible => match observer.prime_state {
+                ObserverPrimeState::Primed => TrailObserverStatus::PrimedActive,
+                ObserverPrimeState::WheelslipReset => TrailObserverStatus::PausedWheelslip,
+                ObserverPrimeState::InvalidInputs => TrailObserverStatus::InvalidInputs,
+                ObserverPrimeState::Ineligible => TrailObserverStatus::PausedFlywheel,
+                ObserverPrimeState::PrimingFirstTick | ObserverPrimeState::Inactive => {
+                    TrailObserverStatus::PrimingFirstTick
+                }
+            },
+        },
+    }
 }
 
 /// Build the typed limiter and protective event mask for one control tick.
@@ -346,7 +379,9 @@ impl TrailTelemetryAccumulator {
 
     /// Record one control tick and fold interval peaks/latches.
     pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot<'_>) {
-        let mut gate_mask = build_gate_mask(tick.config, tick.ride_state, tick.observer.valid);
+        let observer_status = classify_observer_status(tick.ride_state, tick.observer);
+        let mut gate_mask =
+            build_gate_mask(tick.config, tick.ride_state, observer_status.is_primed());
         if tick.compensation.config_persist_failed {
             gate_mask.insert(TRAIL_GATE_CONFIG_PERSIST_FAILED);
         }
@@ -368,7 +403,7 @@ impl TrailTelemetryAccumulator {
             motor_sample_age_ms: self.latest.motor_sample_age_ms,
             interval_sample_count: metrics.sample_count,
             mode: tick.config.mode,
-            observer_valid: tick.observer.valid,
+            observer_status,
             ride_state_raw,
             gate_mask,
             limit_mask,
@@ -411,6 +446,7 @@ impl TrailTelemetryAccumulator {
             r_pack_ohm: tick.experiments.online_id.r_pack_ohm,
             r_s_est_ohm: tick.experiments.online_id.r_s_est_ohm,
             foc_duty_pred: tick.experiments.online_id.foc_duty_pred,
+            learned_mass_kg: tick.experiments.learned_mass_kg,
         };
     }
 
@@ -420,6 +456,7 @@ impl TrailTelemetryAccumulator {
             self.latest.experiments_valid_mask.bits() & !ONLINE_ID_VALID_BITS,
         );
         self.latest.rls_k_a_est = 0.0;
+        self.latest.learned_mass_kg = 0.0;
         if let IntervalExtrema::Active(metrics) = &mut self.interval {
             metrics.latched_experiments_mask = TrailExperimentsMask::from_bits(
                 metrics.latched_experiments_mask.bits() & !ONLINE_ID_VALID_BITS,
@@ -528,6 +565,7 @@ mod tests {
                 r_s_est_ohm: 0.05,
                 foc_duty_pred: 0.25,
             },
+            learned_mass_kg: if is_spike { 0.0 } else { 85.0 },
         }
     }
 
@@ -550,7 +588,11 @@ mod tests {
                 ride_state: if is_spike { slip_ride } else { clean_ride },
                 i_q_meas: DirectionalMotorCurrent::from_amps(if is_spike { 42.0 } else { 10.0 }),
                 observer: &ObserverOutput {
-                    valid: !is_spike,
+                    prime_state: if is_spike {
+                        ObserverPrimeState::WheelslipReset
+                    } else {
+                        ObserverPrimeState::Primed
+                    },
                     a_load: Acceleration::from_meters_per_second_squared(if is_spike {
                         3.5
                     } else {
@@ -736,6 +778,102 @@ mod tests {
         let cleared = acc.take_snapshot(30_000, 3, 2, 0);
         assert!(!cleared.experiments_valid_mask.contains(TRAIL_EXP_RLS_VALID));
         assert_f32_eq!(cleared.rls_k_a_est, 0.0);
+        assert_f32_eq!(cleared.learned_mass_kg, 0.0);
+    }
+
+    #[test]
+    fn classify_observer_status_reports_exact_standby_pause_and_primed_reasons() {
+        let ready = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Ready,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        let running = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        assert_eq!(
+            classify_observer_status(ready, &ObserverOutput::default()),
+            TrailObserverStatus::StandbyReady
+        );
+        assert_eq!(
+            classify_observer_status(
+                ready.with_run_state(FloatOutBoyRunState::Startup),
+                &ObserverOutput::default()
+            ),
+            TrailObserverStatus::StandbyStartup
+        );
+        assert_eq!(
+            classify_observer_status(
+                ready.with_run_state(FloatOutBoyRunState::Disabled),
+                &ObserverOutput::default()
+            ),
+            TrailObserverStatus::StandbyDisabled
+        );
+        assert_eq!(
+            classify_observer_status(
+                running.with_mode(FloatOutBoyMode::Flywheel),
+                &ObserverOutput::default()
+            ),
+            TrailObserverStatus::PausedFlywheel
+        );
+        assert_eq!(
+            classify_observer_status(
+                running.with_darkride(FloatOutBoyDarkRideState::Active),
+                &ObserverOutput::default()
+            ),
+            TrailObserverStatus::PausedDarkRide
+        );
+        assert_eq!(
+            classify_observer_status(
+                running.with_setpoint_adjustment(FloatOutBoySetpointAdjustment::ReverseStop),
+                &ObserverOutput::default()
+            ),
+            TrailObserverStatus::PausedReverseStop
+        );
+        assert_eq!(
+            classify_observer_status(
+                running,
+                &ObserverOutput {
+                    prime_state: ObserverPrimeState::WheelslipReset,
+                    ..ObserverOutput::default()
+                }
+            ),
+            TrailObserverStatus::PausedWheelslip
+        );
+        assert_eq!(
+            classify_observer_status(
+                running,
+                &ObserverOutput {
+                    prime_state: ObserverPrimeState::PrimingFirstTick,
+                    ..ObserverOutput::default()
+                }
+            ),
+            TrailObserverStatus::PrimingFirstTick
+        );
+        assert_eq!(
+            classify_observer_status(
+                running,
+                &ObserverOutput {
+                    prime_state: ObserverPrimeState::Primed,
+                    ..ObserverOutput::default()
+                }
+            ),
+            TrailObserverStatus::PrimedActive
+        );
+        assert_eq!(
+            classify_observer_status(
+                running,
+                &ObserverOutput {
+                    prime_state: ObserverPrimeState::InvalidInputs,
+                    ..ObserverOutput::default()
+                }
+            ),
+            TrailObserverStatus::InvalidInputs
+        );
     }
 
     #[test]

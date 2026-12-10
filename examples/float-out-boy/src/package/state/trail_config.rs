@@ -98,11 +98,16 @@ impl FloatOutBoyPackageState {
         compensation: &TrailControlCompensationSnapshot,
     ) {
         let imu_latched = self.trail_imu_fast_latch.take();
+        let plant = self.trail_plant_params(&self.trail_config);
+        let learned_mass_kg = self
+            .trail_online_id_output
+            .learned_mass_kg(plant.torque_constant, plant.wheel_radius);
         let experiments = TrailExperimentsSnapshot {
             imu: self.trail_imu_exp_output,
             imu_latched,
             ahrs: self.trail_shadow_ahrs_output,
             online_id: self.trail_online_id_output,
+            learned_mass_kg,
             contact_valid: self.trail_contact_output.valid,
         };
         let tick = TrailControlTickSnapshot {
@@ -767,12 +772,12 @@ mod tests {
         };
 
         let (obs_out, obs_sp) = run_ticks(false);
-        assert!(obs_out.valid);
+        assert!(obs_out.is_primed());
         assert!(obs_out.a_load.as_meters_per_second_squared() > 0.5);
         assert!(obs_sp.as_degrees() > 0.5);
 
         let (inverted_out, _) = run_ticks(true);
-        assert!(!inverted_out.valid);
+        assert!(!inverted_out.is_primed());
         assert_f32_eq!(inverted_out.a_load.as_meters_per_second_squared(), 0.0);
     }
 
@@ -858,7 +863,11 @@ mod tests {
         assert_eq!(first.main_seq, 12);
         assert_eq!(first.motor_sample_age_ms, 1);
         assert!(first.device_time_us > 0);
-        assert!(first.observer_valid);
+        assert!(first.observer_valid());
+        assert_eq!(
+            first.observer_status,
+            float_out_boy_protocol::trail_telemetry::TrailObserverStatus::PrimedActive
+        );
         assert!(first.a_load_m_s2 > 0.0);
 
         replies.clear();
@@ -1022,7 +1031,7 @@ mod tests {
         }
 
         let obs = state.trail_observer_output();
-        assert!(obs.valid);
+        assert!(obs.is_primed());
         assert!(
             (obs.v_board.as_meters_per_second() - (4.0 - expected_radius_m * 2.0)).abs() < 1.0e-4,
             "v_board={}",
@@ -1044,7 +1053,7 @@ mod tests {
         assert_f32_eq!(session.wheel_radius_m, expected_radius_m);
         assert_f32_eq!(session.torque_constant_nm_per_a, 0.4);
 
-        state.trail_observer_output.valid = true;
+        state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
         state.trail_observer_output.r_slow =
             crate::trail::Acceleration::from_meters_per_second_squared(0.40);
         state.trail_observer_output.r_transient = crate::trail::Acceleration::ZERO;

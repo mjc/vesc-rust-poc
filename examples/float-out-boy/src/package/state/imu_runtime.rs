@@ -1783,7 +1783,7 @@ fn update_trail_contact_observer(
     let contact_in = crate::trail::ContactInput {
         dt: elapsed,
         eligible,
-        observer_valid: observer.valid,
+        observer_valid: observer.is_primed(),
         wheelslip_stock: wheelslip,
         orientation,
         accel: crate::trail::BodyAccelG::from_imu(imu.acceleration),
@@ -1872,7 +1872,7 @@ fn sample_trail_contact_from_runtime(
     if eligible && running {
         flags.insert(TrailContactSampleFlags::ELIGIBLE);
     }
-    if running && observer.valid {
+    if running && observer.is_primed() {
         flags.insert(TrailContactSampleFlags::OBSERVER_VALID);
     }
     if wheelslip {
@@ -2119,7 +2119,7 @@ fn step_trail_landing_guard_and_bounds(
             motor_accel: phase.motor_acceleration,
             landing_phase: landing_out.phase,
             motor_current_max,
-            observer_valid: state.trail_observer_output.valid,
+            observer_valid: state.trail_observer_output.is_primed(),
             slip_imu: state.trail_imu_exp_output.slip_imu,
             accel_norm_min,
             f_z_world_max,
@@ -2216,7 +2216,7 @@ fn update_trail_ahrs_and_imu_experiments(
         gains: state.balance_filter.configured_gains(),
         accel_smoothing: state.balance_filter_accel_smoothing,
         sample: ahrs_sample,
-        observer_valid: observer.valid,
+        observer_valid: observer.is_primed(),
         wheelslip: wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
         v_board: observer.v_board,
         a_meas_board: observer.a_meas_board,
@@ -2247,7 +2247,7 @@ fn update_trail_ahrs_and_imu_experiments(
         gyro: gyro_body,
         v_board: observer.v_board,
         a_meas_board: observer.a_meas_board,
-        observer_valid: observer.valid,
+        observer_valid: observer.is_primed(),
         wheelslip,
         observer_tau_s: state.trail_config.observer_tau_s,
         min_speed_m_s: state.trail_config.min_speed_m_s,
@@ -2285,7 +2285,7 @@ fn update_trail_online_id_experiment(
         crate::trail::OnlineIdInput {
             dt: elapsed,
             eligible: online_id_active,
-            observer_valid: observer.valid,
+            observer_valid: observer.is_primed(),
             wheelslip,
             v_board: observer.v_board,
             a_meas_board: observer.a_meas_board,
