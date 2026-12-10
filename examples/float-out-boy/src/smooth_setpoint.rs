@@ -105,7 +105,7 @@ impl SetpointPhase {
 pub(crate) struct SmoothSetpoint {
     filter: FilteredSlew,
     on_speed_up: AngularVelocity,
-    pub(crate) off_speed_up: AngularVelocity,
+    off_speed_up: AngularVelocity,
     on_speed_down: AngularVelocity,
     off_speed_down: AngularVelocity,
 }

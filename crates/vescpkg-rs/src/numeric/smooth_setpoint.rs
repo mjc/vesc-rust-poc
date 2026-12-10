@@ -171,7 +171,8 @@ impl FilteredSlew {
     /// Exponentially decay the current value using the scaled wind-down coefficient.
     pub fn wind_down(&mut self, multiplier: FilteredSlewMultiplier) {
         self.motion = SetpointMotion::WindDown;
-        self.value *= 1.0 - self.winddown_alpha.factor(multiplier);
+        let retention = (1.0 - self.winddown_alpha.factor(multiplier)).max(0.0);
+        self.value *= retention;
     }
 
     /// Return the current rate-limited value.
@@ -474,5 +475,31 @@ mod tests {
             );
             assert_eq!(setpoint, snapshot);
         }
+    }
+
+    #[test]
+    fn filtered_slew_wind_down_clamps_retention_factor_for_large_multipliers() {
+        let mut setpoint = FilteredSlew::default();
+        setpoint.configure(
+            FilteredSlewConfig {
+                time_constant: VescSeconds::from_seconds(0.004),
+                engaging_time_constant: VescSeconds::from_seconds(0.004),
+                disengaging_time_constant: VescSeconds::from_seconds(0.004),
+                winddown_time_constant: VescSeconds::from_seconds(0.004),
+            },
+            SampleRate::from_hertz(500.0),
+        );
+        setpoint.set_value_for_test(Angle::from_degrees(6.0));
+
+        // Product = 2.0 -> omega = 0.5 -> alpha = 0.375; with factor 4.0, un-clamped (1 - 1.5)
+        // would flip sign and diverge. Clamping clamps retention cleanly to 0.0.
+        let large = FilteredSlewMultiplier::from_factor(4.0).expect("finite factor");
+        setpoint.wind_down(large);
+        assert_eq!(setpoint.value(), Angle::ZERO);
+
+        setpoint.set_value_for_test(Angle::from_degrees(-3.5));
+        let moderate = FilteredSlewMultiplier::from_factor(3.0).expect("finite factor");
+        setpoint.wind_down(moderate);
+        assert_eq!(setpoint.value(), Angle::ZERO);
     }
 }

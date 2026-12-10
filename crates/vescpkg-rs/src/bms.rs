@@ -162,6 +162,13 @@ impl BmsStartupGrace {
     }
 }
 
+fn is_age_stale(message_age: VescSeconds, stale_timeout: VescSeconds) -> bool {
+    matches!(
+        message_age.partial_cmp(&stale_timeout),
+        None | Some(core::cmp::Ordering::Greater)
+    )
+}
+
 impl BmsFaults {
     /// Evaluate BMS faults using the supplied thresholds, startup grace, and policy.
     #[must_use]
@@ -175,7 +182,7 @@ impl BmsFaults {
         if !enabled {
             return Self::empty();
         }
-        if sample.message_age() > policy.stale_timeout() {
+        if is_age_stale(sample.message_age(), policy.stale_timeout()) {
             return match startup_grace {
                 BmsStartupGrace::Active => Self::empty(),
                 BmsStartupGrace::Elapsed => Self::CONNECTION,
@@ -267,7 +274,8 @@ impl BmsMonitor {
             + TimestampTicks::from_ticks(now.wrapping_duration_since(last_push_ticks).as_ticks())
                 .as_vesc_seconds();
         let sample = self.sample.with_message_age(message_age);
-        self.sample_stale = enabled && sample.message_age() > self.policy.stale_timeout();
+        self.sample_stale =
+            enabled && is_age_stale(sample.message_age(), self.policy.stale_timeout());
         let start_ticks = *self.start_ticks.get_or_insert(now);
         let startup_timeout_elapsed =
             timer_older(now, start_ticks, self.policy.startup_grace_window());
@@ -432,5 +440,61 @@ mod tests {
         assert_eq!(monitor.sample(), sample);
         assert!(!monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::empty());
+    }
+
+    #[test]
+    fn evaluate_and_refresh_fail_closed_on_nan_timeout_or_startup_age() {
+        let thresholds = BmsThresholds::new(
+            Voltage::from_volts(3.0),
+            Voltage::from_volts(4.2),
+            Voltage::from_volts(0.2),
+            BmsTemperature::default(),
+            BmsTemperature::default(),
+            BmsTemperature::default(),
+        );
+        let sample =
+            BmsSample::try_from_telemetry(2.9, 4.0, 20, 25, 30, 0.0).expect("finite sample");
+
+        let nan_timeout = BmsPolicy::new(
+            VescSeconds::from_seconds(0.0),
+            VescSeconds::from_seconds(f32::NAN),
+            VescSeconds::from_seconds(5.0),
+            BmsTemperaturePolicy::AlwaysCheck,
+        );
+        assert_eq!(
+            BmsFaults::evaluate(
+                true,
+                sample,
+                thresholds,
+                BmsStartupGrace::Active,
+                nan_timeout
+            ),
+            BmsFaults::empty()
+        );
+        assert_eq!(
+            BmsFaults::evaluate(
+                true,
+                sample,
+                thresholds,
+                BmsStartupGrace::Elapsed,
+                nan_timeout
+            ),
+            BmsFaults::CONNECTION
+        );
+
+        let nan_startup = BmsPolicy::new(
+            VescSeconds::from_seconds(f32::NAN),
+            VescSeconds::from_seconds(5.0),
+            VescSeconds::from_seconds(5.0),
+            BmsTemperaturePolicy::AlwaysCheck,
+        );
+        let mut monitor = BmsMonitor::new(nan_startup);
+        monitor.initialize_start_epoch(TimestampTicks::from_ticks(100));
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(100));
+        assert!(monitor.is_sample_stale());
+        assert_eq!(monitor.faults(), BmsFaults::empty());
+        monitor.refresh(true, thresholds, TimestampTicks::from_ticks(50_101));
+        assert!(monitor.is_sample_stale());
+        assert_eq!(monitor.faults(), BmsFaults::CONNECTION);
     }
 }

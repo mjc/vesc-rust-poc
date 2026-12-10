@@ -37,15 +37,16 @@ pub enum OutputPin {
 
 /// GPIO port for an STM32F405 AF2 output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum GpioPort {
     /// GPIOA.
-    A,
+    A = 0,
     /// GPIOB.
-    B,
+    B = 1,
     /// GPIOC.
-    C,
+    C = 2,
     /// GPIOD.
-    D,
+    D = 3,
 }
 
 /// Timer channel requested for an STM32F405 AF2 output.
@@ -74,7 +75,9 @@ pub struct CustomOutputPin(CompactPinHardware);
 impl CustomOutputPin {
     /// Resolve a supported AF2 output, returning `None` for unsupported routes.
     ///
-    /// Select a pad wired and available for LED output on the target board.
+    /// Assumes the target board and `ChibiOS` startup (`palInit`) enabled the
+    /// selected GPIO port's clock in `RCC_AHB1ENR` and that the pad is wired for
+    /// LED output on the package's physical MCU package.
     /// TIM3 and TIM4 channel 3 both use DMA1 stream 7 and are unsupported.
     #[must_use]
     pub const fn for_stm32f4_af2(port: GpioPort, pin: u8, timer: TimerChannel) -> Option<Self> {
@@ -509,8 +512,9 @@ enum StripState {
 ///
 /// `Ws2812Strip` encapsulates:
 /// - Exclusive leasing of the STM32 output pin and its shared timer/DMA tuple
-///   (`TIM4` for `B6`/`B7`, `TIM3` for `C6`/`C7`/`C9`), stored in the live
-///   package runtime on ARM (zero `.bss` statics) and a process atomic on host.
+///   (`TIM4` for `B6`/`B7` and `Custom` TIM4 routes, `TIM3` for `C6`/`C7` and
+///   `Custom` TIM3 routes), stored in the live package runtime on ARM (zero `.bss`
+///   statics) and a process atomic on host.
 /// - Pinned DMA half-word buffer storage (`DmaHalfWordBuffer` on ARM so moving
 ///   `Ws2812Strip` never relocates the DMA source address; inline storage with
 ///   host test observability on non-ARM targets).
@@ -1169,20 +1173,198 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn custom_af2_extension_keeps_its_timer_dma_tuple_and_validates_routes() {
-        let c9 = PinHardware::for_pin(OutputPin::Custom(
-            CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch4)
-                .expect("PC9 TIM3 CH4 route"),
-        ));
-        assert_eq!(
-            (c9.gpio, c9.gpio_pin, c9.timer, c9.timer_ccr, c9.dma_stream),
-            (0x4002_0800, 9, 0x4000_0400, TIM_CCR4, DMA1_BASE + 0x40)
-        );
-        assert_eq!(c9.timer_dma_source, 0x1000);
-        assert_eq!(c9.dma_channel, 0x0a00_0000);
-        assert_eq!(c9.dma_flag_shift, 16);
+        const GPIOA: usize = 0x4002_0000;
+        const GPIOB: usize = 0x4002_0400;
+        const GPIOC: usize = 0x4002_0800;
+        const GPIOD: usize = 0x4002_0c00;
+        const TIM3: usize = 0x4000_0400;
+        const TIM4: usize = 0x4000_0800;
+        const DMA1_TIM3_CH: u32 = 0x0a00_0000;
+        const DMA1_TIM4_CH: u32 = 0x0400_0000;
+
+        let valid_routes = [
+            (
+                GpioPort::A,
+                6_u8,
+                TimerChannel::Tim3Ch1,
+                GPIOA,
+                TIM3,
+                TIM_CCR1,
+                0x0200_u32,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0_u32,
+            ),
+            (
+                GpioPort::C,
+                6,
+                TimerChannel::Tim3Ch1,
+                GPIOC,
+                TIM3,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0,
+            ),
+            (
+                GpioPort::B,
+                4,
+                TimerChannel::Tim3Ch1,
+                GPIOB,
+                TIM3,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x70,
+                DMA1_TIM3_CH,
+                0,
+            ),
+            (
+                GpioPort::A,
+                7,
+                TimerChannel::Tim3Ch2,
+                GPIOA,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::C,
+                7,
+                TimerChannel::Tim3Ch2,
+                GPIOC,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::B,
+                5,
+                TimerChannel::Tim3Ch2,
+                GPIOB,
+                TIM3,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x88,
+                DMA1_TIM3_CH,
+                6,
+            ),
+            (
+                GpioPort::B,
+                1,
+                TimerChannel::Tim3Ch4,
+                GPIOB,
+                TIM3,
+                TIM_CCR4,
+                0x1000,
+                DMA1_BASE + 0x40,
+                DMA1_TIM3_CH,
+                16,
+            ),
+            (
+                GpioPort::C,
+                9,
+                TimerChannel::Tim3Ch4,
+                GPIOC,
+                TIM3,
+                TIM_CCR4,
+                0x1000,
+                DMA1_BASE + 0x40,
+                DMA1_TIM3_CH,
+                16,
+            ),
+            (
+                GpioPort::B,
+                6,
+                TimerChannel::Tim4Ch1,
+                GPIOB,
+                TIM4,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x10,
+                DMA1_TIM4_CH,
+                0,
+            ),
+            (
+                GpioPort::D,
+                12,
+                TimerChannel::Tim4Ch1,
+                GPIOD,
+                TIM4,
+                TIM_CCR1,
+                0x0200,
+                DMA1_BASE + 0x10,
+                DMA1_TIM4_CH,
+                0,
+            ),
+            (
+                GpioPort::B,
+                7,
+                TimerChannel::Tim4Ch2,
+                GPIOB,
+                TIM4,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x58,
+                DMA1_TIM4_CH,
+                22,
+            ),
+            (
+                GpioPort::D,
+                13,
+                TimerChannel::Tim4Ch2,
+                GPIOD,
+                TIM4,
+                TIM_CCR2,
+                0x0400,
+                DMA1_BASE + 0x58,
+                DMA1_TIM4_CH,
+                22,
+            ),
+        ];
+
+        for (port, pin, channel, gpio, timer, ccr, dma_src, stream, dma_ch, flag_shift) in
+            valid_routes
+        {
+            let custom = CustomOutputPin::for_stm32f4_af2(port, pin, channel)
+                .expect("valid STM32F405 AF2 route");
+            let hw = PinHardware::for_pin(OutputPin::Custom(custom));
+            assert_eq!(
+                (
+                    hw.gpio,
+                    hw.gpio_pin,
+                    hw.timer,
+                    hw.timer_ccr,
+                    hw.timer_dma_source,
+                    hw.dma_stream,
+                    hw.dma_channel,
+                    hw.dma_flag_shift,
+                ),
+                (
+                    gpio,
+                    u32::from(pin),
+                    timer,
+                    ccr,
+                    dma_src,
+                    stream,
+                    dma_ch,
+                    flag_shift,
+                ),
+                "unexpected hardware route for {port:?}{pin} / {channel:?}"
+            );
+        }
+
         assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::C, 9, TimerChannel::Tim3Ch1).is_none());
         assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::C, 8, TimerChannel::Tim3Ch3).is_none());
+        assert!(CustomOutputPin::for_stm32f4_af2(GpioPort::B, 8, TimerChannel::Tim4Ch3).is_none());
     }
 
     #[test]
