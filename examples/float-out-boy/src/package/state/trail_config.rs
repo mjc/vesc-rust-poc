@@ -24,7 +24,9 @@ pub(in crate::package) enum TrailPersistRetry {
         timer: vescpkg_rs::WrappingTimer,
     },
     TerminalFailure,
-    Superseded,
+    /// Active write was superseded by a non-persisting request or is a synchronous
+    /// `SaveWhenParked` attempt whose failure is reported inline without retrying.
+    NoRetry,
 }
 
 impl FloatOutBoyPackageState {
@@ -208,7 +210,7 @@ impl FloatOutBoyPackageState {
         match write_mode {
             TrailConfigWriteMode::ApplyInMemoryOnly => {
                 if self.trail_config_persistence.is_writing() {
-                    self.trail_config_persist_retry = TrailPersistRetry::Superseded;
+                    self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
                 }
                 self.trail_config_persistence.drop_pending();
                 (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
@@ -218,20 +220,18 @@ impl FloatOutBoyPackageState {
                     && self.is_wheel_stationary()
                     && !self.trail_config_persistence.is_writing();
                 if can_save_now {
+                    self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
                     let _ = self.trail_config_persistence.request(next, true);
                     (next, true, TrailConfigAckStatus::AppliedAndPersisted)
                 } else {
                     if self.trail_config_persistence.is_writing() {
-                        self.trail_config_persist_retry = TrailPersistRetry::Superseded;
+                        self.trail_config_persist_retry = TrailPersistRetry::NoRetry;
                     }
                     self.trail_config_persistence.drop_pending();
                     (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
                 }
             }
             TrailConfigWriteMode::ApplyAndDeferPersist => {
-                if self.trail_config_persist_retry == TrailPersistRetry::Superseded {
-                    self.trail_config_persist_retry = TrailPersistRetry::Idle;
-                }
                 match self.trail_config_persistence.request(next, can_persist) {
                     Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
                     None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
@@ -246,9 +246,9 @@ impl FloatOutBoyPackageState {
         stored: bool,
         now: TimestampTicks,
     ) {
-        let superseded = self.trail_config_persist_retry == TrailPersistRetry::Superseded;
+        let no_retry = self.trail_config_persist_retry == TrailPersistRetry::NoRetry;
         self.trail_config_persistence.finish(*config, stored);
-        if superseded {
+        if no_retry {
             self.trail_config_persist_retry = TrailPersistRetry::Idle;
             match self.trail_config_persistence {
                 DeferredPersistence::Failed(_) => {
@@ -267,7 +267,7 @@ impl FloatOutBoyPackageState {
             }
             DeferredPersistence::Failed(_) => {
                 let next_retries = match self.trail_config_persist_retry {
-                    TrailPersistRetry::Idle | TrailPersistRetry::Superseded => 0,
+                    TrailPersistRetry::Idle | TrailPersistRetry::NoRetry => 0,
                     TrailPersistRetry::Backoff { retries, .. } => retries,
                     TrailPersistRetry::TerminalFailure => MAX_TRAIL_DEFERRED_PERSIST_RETRIES,
                 };
@@ -328,11 +328,7 @@ impl FloatOutBoyPackageState {
             };
             self.trail_config_persistence.retry_failed();
         }
-        let pending = self.trail_config_persistence.begin_pending(can_begin);
-        if pending.is_some() && self.trail_config_persist_retry == TrailPersistRetry::Superseded {
-            self.trail_config_persist_retry = TrailPersistRetry::Idle;
-        }
-        pending
+        self.trail_config_persistence.begin_pending(can_begin)
     }
 }
 
@@ -637,6 +633,34 @@ mod tests {
         assert!(
             state
                 .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(80_000))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn failed_save_when_parked_does_not_arm_background_retry() {
+        use float_out_boy_protocol::trail::{
+            TrailConfigWriteMode, encode_set_trail_config_with_mode_request,
+        };
+
+        let mut state = FloatOutBoyPackageState::default();
+        let cfg = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.5,
+            ..TrailConfigV1::DEFAULT
+        };
+        let save_pkt =
+            encode_set_trail_config_with_mode_request(&cfg, TrailConfigWriteMode::SaveWhenParked);
+        let (_, should_store, ack) =
+            state.prepare_trail_config_update(&save_pkt[2..], TimestampTicks::from_ticks(1_000));
+        assert!(should_store);
+        assert_eq!(ack, TrailConfigAckStatus::AppliedAndPersisted);
+
+        state.finish_trail_config_persistence(&cfg, false, TimestampTicks::from_ticks(1_100));
+        assert!(!state.is_trail_config_persist_failed());
+        assert!(!state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(40_000)));
+        assert!(
+            state
+                .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(40_000))
                 .is_none()
         );
     }

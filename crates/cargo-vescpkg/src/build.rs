@@ -2693,6 +2693,7 @@ mod tests {
                 .contains("property real currentMin:mcConfig.getParamDouble(\"l_current_min\")")
         );
         assert!(FLOAT_OUT_BOY_QML.contains("property bool disengageSettled:true"));
+        assert!(FLOAT_OUT_BOY_QML.contains("!(Math.abs(rtData[\"speed\"])>0.9)"));
         assert!(FLOAT_OUT_BOY_QML.contains("var keepUnsaved=ackStatus===0&&trailConfigLoaded&&trailConfigUnsaved&&recvdCrc===trailConfigCrc32;"));
         assert!(FLOAT_OUT_BOY_QML.contains(
             "height:Math.max(presetsColumn.implicitHeight+0.30*mainItem.unit,presetsPage.height)"

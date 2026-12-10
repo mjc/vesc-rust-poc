@@ -382,7 +382,7 @@ property Timer disengageSettleTimer:Timer{interval:1100
 repeat:false
 onTriggered:{state.disengageSettled=true;}}
 onPkgStateChanged:{if(prevPkgState===s_Running&&pkgState===s_Ready){disengageSettled=false;disengageSettleTimer.restart();}else if(pkgState===s_Running||pkgState===s_Disconnected||pkgState===s_Connecting){disengageSettleTimer.stop();disengageSettled=true;}prevPkgState=pkgState;}
-property bool isParked:commsState===comms_Initialized&&pkgState!==s_Running&&pkgState!==s_Disconnected&&pkgState!==s_Connecting&&disengageSettled&&!(Math.abs(rtData["speed"])>0.25)
+property bool isParked:commsState===comms_Initialized&&pkgState!==s_Running&&pkgState!==s_Disconnected&&pkgState!==s_Connecting&&disengageSettled&&!(Math.abs(rtData["speed"])>0.9)
 property real trailConfigWriteSentMs:0
 property real trailExpectedWriteCrc:-1
 property int trailPendingWriteCount:0
