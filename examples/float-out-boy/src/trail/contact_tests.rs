@@ -9,7 +9,7 @@ use crate::trail::{
     Speed, VehicleSpeed, VescSeconds, WheelRadius,
 };
 use float_out_boy_protocol::trail_contact::{ContactFlags, ContactRegime};
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuOrientation,
     ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
 };

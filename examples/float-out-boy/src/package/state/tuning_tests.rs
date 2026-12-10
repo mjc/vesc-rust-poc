@@ -11,14 +11,16 @@ use crate::protocol::{
     FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
 use crate::trail::{TrailConfigV1, TrailMode};
-use vescpkg_rs::CustomConfigScaledValue;
 use vescpkg_rs::prelude::{
-    AdcVoltage, Angle, AngleCurrentGain, AngularVelocity, BatteryCellCount, Current,
-    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage,
-    MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio, Rpm, RpmPerSecond, SampleRate,
-    SignedRatio, Speed, TimestampTicks, TotalMotorCurrent, VehicleSpeed, VescSeconds, Voltage,
+    Angle, AngularVelocity, Current, Ratio, Rpm, SampleRate, SignedRatio, Speed, TimestampTicks,
+    VescSeconds, Voltage,
 };
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{
+    AdcVoltage, AngleCurrentGain, BatteryCellCount, CustomConfigScaledValue,
+    DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage,
+    MahonyPitchGain, MahonyRollGain, MotorCurrent, RpmPerSecond, TotalMotorCurrent, VehicleSpeed,
+};
 
 const TUNE_DEFAULTS_PACKET: &[u8] = &[
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,

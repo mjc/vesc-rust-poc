@@ -11,9 +11,10 @@ use crate::trail::{
     Acceleration, Angle, DirectionalMotorCurrent, PropulsionGain, TorqueConstant, TrailConfigV1,
     VescSeconds, WheelRadius,
 };
-use vescpkg_rs::prelude::{
+use vescpkg_rs::prelude::Resistance;
+use vescpkg_rs::{
     DCurrent, DVoltage, ElectricalSpeed, FluxLinkage, Inductance, InputCurrent, InputVoltage,
-    QCurrent, QVoltage, Resistance,
+    QCurrent, QVoltage,
 };
 
 const DELTA_KA_TAU_HP_S: f32 = 1.2;

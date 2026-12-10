@@ -20,7 +20,7 @@ use crate::trail::{
     TrailLoadSetpointState, TrailMode, TrailTurnState, TurnInput, VehicleSpeed, WorldYawRate,
     clamp_post_ema_motor_current, load_persisted_trail_config, store_persisted_trail_config,
 };
-use vescpkg_rs::prelude::*;
+use vescpkg_rs::*;
 
 fn quat_wxyz(w: f32, x: f32, y: f32, z: f32) -> ImuQuaternion {
     ImuQuaternion::from_components(
@@ -642,23 +642,21 @@ struct TwoRateSnapshot {
 
 fn run_two_rate_scenario(mode: TrailMode, shadow_eval: bool) -> TwoRateSnapshot {
     let elapsed_imu = VescSeconds::from_seconds(1.0 / 620.0);
-    let sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
-        vescpkg_rs::prelude::ImuAcceleration::from_axes(
-            vescpkg_rs::prelude::ImuAccelerationX::new(AccelerationG::ZERO),
-            vescpkg_rs::prelude::ImuAccelerationY::new(AccelerationG::ZERO),
-            vescpkg_rs::prelude::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+    let sample = vescpkg_rs::ImuReadSample::from_parts(
+        vescpkg_rs::ImuAcceleration::from_axes(
+            vescpkg_rs::ImuAccelerationX::new(AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationY::new(AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
         ),
-        vescpkg_rs::prelude::ImuAngularRate::from_axes(
-            vescpkg_rs::prelude::ImuAngularRateRoll::new(AngularVelocity::ZERO),
-            vescpkg_rs::prelude::ImuAngularRatePitch::new(AngularVelocity::ZERO),
-            vescpkg_rs::prelude::ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(
-                90.0,
-            )),
+        vescpkg_rs::ImuAngularRate::from_axes(
+            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(90.0)),
         ),
-        vescpkg_rs::prelude::ImuMagneticField::from_axes(
-            vescpkg_rs::prelude::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-            vescpkg_rs::prelude::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-            vescpkg_rs::prelude::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        vescpkg_rs::ImuMagneticField::from_axes(
+            vescpkg_rs::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
         ),
         elapsed_imu,
     );
@@ -925,9 +923,8 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
         InputCurrent::new(Current::from_amps(45.0)),
         InputCurrent::new(Current::from_amps(35.0)),
     );
-    state.motor_config.foc_motor_r = vescpkg_rs::prelude::Resistance::from_ohms(0.075);
-    state.motor_config.foc_motor_flux_linkage =
-        vescpkg_rs::prelude::FluxLinkage::from_webers(0.025);
+    state.motor_config.foc_motor_r = vescpkg_rs::Resistance::from_ohms(0.075);
+    state.motor_config.foc_motor_flux_linkage = vescpkg_rs::FluxLinkage::from_webers(0.025);
     state
         .all_data_payloads
         .set_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(84.0)));
@@ -1428,8 +1425,8 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
             DutyCycle::new(SignedRatio::from_ratio_const(-0.2)),
         )
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(-15.0)))
-        .with_signed_trip_distance(vescpkg_rs::prelude::SignedTripDistance::new(
-            vescpkg_rs::prelude::Distance::from_meters(-0.03),
+        .with_signed_trip_distance(vescpkg_rs::SignedTripDistance::new(
+            vescpkg_rs::Distance::from_meters(-0.03),
         ))
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s"));
@@ -1756,7 +1753,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     use crate::protocol::{
         FloatOutBoyMode, FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
     };
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
 
     let mut bms_state = FloatOutBoyPackageState::default();
     let mut bms_cfg = *crate::config::FloatOutBoyConfigImage::defaults().as_bytes();
@@ -1852,7 +1849,7 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
     };
     use crate::package::test_support::{sample_all_data_payloads_with_ride_state, strip_of};
     use crate::protocol::FloatOutBoyMode;
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
 
     let mut fw_state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
@@ -3016,7 +3013,7 @@ fn phase3_post_vibration_drive_cap_clamps_motor_tone_during_airborne_cap() {
     state.motor_control.play_tone(
         vescpkg_rs::Frequency::from_hertz(250.0),
         MotorCurrent::new(Current::from_amps(15.0)),
-        vescpkg_rs::prelude::SampleRate::from_hertz(1_000.0),
+        vescpkg_rs::SampleRate::from_hertz(1_000.0),
     );
     state.motor_control.set_tone_phase_for_test(2, 1);
     state.request_motor_current(MotorCurrent::new(Current::from_amps(cap_a - 2.0)));
@@ -3719,7 +3716,7 @@ fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_mot
 
     let mut resistance_only = unchanged;
     resistance_only.foc_motor_r =
-        vescpkg_rs::prelude::Resistance::from_ohms(resistance_only.foc_motor_r.as_ohms() + 0.01);
+        vescpkg_rs::Resistance::from_ohms(resistance_only.foc_motor_r.as_ohms() + 0.01);
     state.finish_aux_motor_config_refresh(resistance_only, TimestampTicks::from_ticks(7_000));
     assert_eq!(
         state.recorded_regen_cut_thresholds(),
@@ -3752,7 +3749,7 @@ fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_suppo
 
 fn run_observer_shadow_phase(
     states: [&mut FloatOutBoyPackageState; 2],
-    imu_sample: vescpkg_rs::prelude::ImuReadSample,
+    imu_sample: vescpkg_rs::ImuReadSample,
     clock: (&mut u32, &mut u64),
     steps: u32,
     motor_current_a: f32,
@@ -3800,11 +3797,11 @@ fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
     crate::package::test_support::edit_config(&mut s, |cfg| {
         assert!(cfg.set(
             crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
-            vescpkg_rs::prelude::AngleCurrentGain::new(10.0)
+            vescpkg_rs::AngleCurrentGain::new(10.0)
         ));
         assert!(cfg.set(
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
-            vescpkg_rs::prelude::IntegralCurrentGain::new(0.05)
+            vescpkg_rs::IntegralCurrentGain::new(0.05)
         ));
         assert!(cfg.set(
             crate::config::FloatOutBoyBalanceConfig::KI_LIMIT_FIELD,
@@ -3830,21 +3827,21 @@ fn make_observer_shadow_state(shadow_eval: bool) -> FloatOutBoyPackageState {
 #[test]
 fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_drift() {
     let elapsed_imu = VescSeconds::from_seconds(1.0 / 620.0);
-    let imu_sample = vescpkg_rs::prelude::ImuReadSample::from_parts(
-        vescpkg_rs::prelude::ImuAcceleration::from_axes(
-            vescpkg_rs::prelude::ImuAccelerationX::new(AccelerationG::ZERO),
-            vescpkg_rs::prelude::ImuAccelerationY::new(AccelerationG::ZERO),
-            vescpkg_rs::prelude::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+    let imu_sample = vescpkg_rs::ImuReadSample::from_parts(
+        vescpkg_rs::ImuAcceleration::from_axes(
+            vescpkg_rs::ImuAccelerationX::new(AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationY::new(AccelerationG::ZERO),
+            vescpkg_rs::ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
         ),
-        vescpkg_rs::prelude::ImuAngularRate::from_axes(
-            vescpkg_rs::prelude::ImuAngularRateRoll::new(AngularVelocity::ZERO),
-            vescpkg_rs::prelude::ImuAngularRatePitch::new(AngularVelocity::ZERO),
-            vescpkg_rs::prelude::ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        vescpkg_rs::ImuAngularRate::from_axes(
+            vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            vescpkg_rs::ImuAngularRateYaw::new(AngularVelocity::ZERO),
         ),
-        vescpkg_rs::prelude::ImuMagneticField::from_axes(
-            vescpkg_rs::prelude::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-            vescpkg_rs::prelude::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-            vescpkg_rs::prelude::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
+        vescpkg_rs::ImuMagneticField::from_axes(
+            vescpkg_rs::ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
+            vescpkg_rs::ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
         ),
         elapsed_imu,
     );
@@ -3937,7 +3934,7 @@ fn observer_only_shadow_two_rate_survives_load_pulses_with_nonzero_ki_without_dr
 
 #[test]
 fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
-    use vescpkg_rs::prelude::{
+    use vescpkg_rs::{
         AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
         ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
         ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
@@ -3952,9 +3949,9 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
                 ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
             ),
             ImuAngularRate::from_axes(
-                ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-                ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-                ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+                ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
+                ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+                ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
             ),
             ImuMagneticField::from_axes(
                 ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
@@ -4021,8 +4018,8 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     );
 }
 
-fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::prelude::ImuReadSample {
-    use vescpkg_rs::prelude::{
+fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::ImuReadSample {
+    use vescpkg_rs::{
         AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
         ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
         ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadSample,
@@ -4035,9 +4032,9 @@ fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::prelude::ImuR
             ImuAccelerationZ::new(AccelerationG::from_g(vert_g)),
         ),
         ImuAngularRate::from_axes(
-            ImuAngularRateRoll::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
-            ImuAngularRateYaw::new(vescpkg_rs::prelude::AngularVelocity::ZERO),
+            ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
         ),
         ImuMagneticField::from_axes(
             ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),

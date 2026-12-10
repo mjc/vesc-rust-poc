@@ -6,7 +6,7 @@
 
 use crate::trail::physics::RideCurrent;
 use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
-use vescpkg_rs::prelude::AngleCurrentGain;
+use vescpkg_rs::AngleCurrentGain;
 
 const BRAKE_ENTER_THRESH: f32 = 0.20;
 const BRAKE_EXIT_THRESH: f32 = 0.08;

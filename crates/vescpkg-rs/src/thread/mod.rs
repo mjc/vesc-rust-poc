@@ -754,6 +754,21 @@ impl<B: ThreadBindings> FirmwareThreads for ThreadApi<B> {
     }
 }
 
+#[cfg(feature = "embedded-hal")]
+impl<B: ThreadBindings> embedded_hal::delay::DelayNs for ThreadApi<B> {
+    fn delay_ns(&mut self, ns: u32) {
+        self.sleep_for_micros(u64::from(ns.div_ceil(1_000)));
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        self.sleep_for_micros(u64::from(us));
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        self.sleep_for_micros(u64::from(ms) * 1_000);
+    }
+}
+
 impl<B: ThreadBindings> ThreadApi<B> {
     /// Construct a new firmware thread API wrapper.
     pub fn new(bindings: B) -> Self {

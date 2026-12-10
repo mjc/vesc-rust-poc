@@ -1,23 +1,19 @@
-//! Shared VESC package motor-output request, tone, and idle-brake state.
+//! Float Out Boy package motor-output request, tone, and idle-brake state.
 //!
 //! This models the package-level mechanism in `vedderb/vesc_pkg` root
-//! `src/motor_control.c`; packages retain ownership of their run-state mapping
+//! `src/motor_control.c`; the package retains ownership of its run-state mapping
 //! and configured parking-brake/current values.
 
-// TODO(vescpkg-rs): Move the root balance package's 50/200/2000 ERPM brake
-// thresholds, one-second timer, 50 ms current-off delay, and 350 Hz
-// four-transition click into package-supplied policy.
-
-use crate::prelude::{
-    BrakeCurrent, Current, CurrentOffDelay, DutyCycle, Frequency, MotorCurrent, Rpm,
-    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, TimestampTicks, VescSeconds,
+use vescpkg_rs::prelude::{
+    Current, Frequency, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, TimestampTicks,
+    VescSeconds,
 };
-use crate::{MotorOutput, WireByte};
+use vescpkg_rs::{BrakeCurrent, CurrentOffDelay, DutyCycle, MotorCurrent, MotorOutput, WireByte};
 
 const CURRENT_OFF_DELAY: CurrentOffDelay = CurrentOffDelay::new(VescSeconds::from_seconds(0.05));
 const ERPM_MOVING_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(10.0);
 
-/// Package run-state distinctions consumed by shared motor-output policy.
+/// Package run-state distinctions consumed by motor-output policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotorControlRunState {
     /// Apply zero current once, then leave disabled motor output untouched.
@@ -28,7 +24,7 @@ pub enum MotorControlRunState {
     Running,
 }
 
-/// Open byte value for VESC package parking-brake policy.
+/// Open byte value for package parking-brake policy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct ParkingBrakeMode(u8);
@@ -74,18 +70,6 @@ impl MotorCurrentBounds {
         }
     }
 
-    /// Return the validated lower current bound.
-    #[must_use]
-    pub const fn min(self) -> MotorCurrent {
-        MotorCurrent::new(Current::from_amps(self.min_amps))
-    }
-
-    /// Return the validated upper current bound.
-    #[must_use]
-    pub const fn max(self) -> MotorCurrent {
-        MotorCurrent::new(Current::from_amps(self.max_amps))
-    }
-
     /// Clamp a motor current request into `[min, max]`, mapping non-finite inputs to `0 A` clamped into bounds.
     #[must_use]
     pub fn clamp(self, current: MotorCurrent) -> MotorCurrent {
@@ -97,7 +81,7 @@ impl MotorCurrentBounds {
     }
 }
 
-/// Shared allocation-free VESC package motor-control state.
+/// Allocation-free Float Out Boy motor-control state.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct MotorControl {
     disabled: bool,
@@ -112,8 +96,8 @@ pub struct MotorControl {
 }
 
 impl MotorControl {
-    /// Build cleared motor-control state for tests and host fixtures.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Build cleared motor-control state for tests.
+    #[cfg(test)]
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -143,13 +127,13 @@ impl MotorControl {
             self.stop_tone();
             return;
         }
-        let half_period = sample_rate / (frequency * 2.0);
+        let half_period = rate / (hz * 2.0);
         if !half_period.is_finite() {
             self.stop_tone();
             return;
         }
         // Refloat's integer divider clamps a sub-tick half-period to one tick.
-        let ticks = u16::try_from(crate::protocol_buffer::saturating_trunc_f32_to_u32(
+        let ticks = u16::try_from(vescpkg_rs::protocol_buffer::saturating_trunc_f32_to_u32(
             half_period,
         ))
         .unwrap_or(u16::MAX)
@@ -195,7 +179,8 @@ impl MotorControl {
         })
     }
 
-    /// Apply one shared package motor-control pass.
+    /// Apply one motor-control pass.
+    #[cfg(test)]
     #[must_use]
     #[inline]
     pub fn apply(
@@ -218,7 +203,7 @@ impl MotorControl {
         )
     }
 
-    /// Apply one shared package motor-control pass, optionally clamping the final
+    /// Apply one motor-control pass, optionally clamping the final
     /// post-tone current request to `[min, max]` before calling `set_current`.
     #[expect(
         clippy::too_many_arguments,
@@ -295,7 +280,7 @@ impl MotorControl {
         if system_time_ticks
             .wrapping_duration_since(self.brake_timer_ticks)
             .as_ticks()
-            > crate::protocol_buffer::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ)
+            > vescpkg_rs::protocol_buffer::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ)
         {
             return motor.set_current(MotorCurrent::new(Current::ZERO)).is_ok();
         } else if self.parking_brake_active && abs_erpm < Rpm::from_revolutions_per_minute(2000.0) {
@@ -309,16 +294,19 @@ impl MotorControl {
     }
 
     /// Override tone timing for saturation characterizations.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     pub fn set_tone_phase_for_test(&mut self, ticks: u16, counter: u16) {
         self.tone_ticks = ticks;
         self.tone_counter = counter;
     }
 
     /// Return the tone counter for characterizations.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     #[must_use]
     pub const fn tone_counter_for_test(self) -> u16 {
         self.tone_counter
     }
 }
+
+#[cfg(test)]
+mod tests;

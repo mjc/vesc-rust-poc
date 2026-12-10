@@ -13,8 +13,9 @@ use super::{
     FloatOutBoyRideState, degrees, saturating_trunc_f32_to_i16, saturating_trunc_f32_to_u8,
     truncating_u64_to_u32,
 };
-use vescpkg_rs::prelude::{
-    AmpHoursCharged, AmpHoursDischarged, Angle, BatteryCurrent, BatteryLevel, BatteryVoltage,
+use vescpkg_rs::prelude::Angle;
+use vescpkg_rs::{
+    AmpHoursCharged, AmpHoursDischarged, BatteryCurrent, BatteryLevel, BatteryVoltage,
     DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, MotorCurrent,
     MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
     WattHoursDischarged,

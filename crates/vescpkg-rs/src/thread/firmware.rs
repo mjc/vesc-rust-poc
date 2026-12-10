@@ -43,6 +43,21 @@ impl FirmwareThreads for FirmwareThreadControl {
     }
 }
 
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::delay::DelayNs for FirmwareThreadControl {
+    fn delay_ns(&mut self, ns: u32) {
+        self.sleep_for_micros(u64::from(ns.div_ceil(1_000)));
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        self.sleep_for_micros(u64::from(us));
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        self.sleep_for_micros(u64::from(ms) * 1_000);
+    }
+}
+
 /// Typed access to the firmware capabilities available to package threads.
 #[derive(Clone, Copy)]
 pub struct Firmware {

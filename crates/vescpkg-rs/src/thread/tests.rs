@@ -495,3 +495,76 @@ fn thread_name_exposes_rust_text_without_abi_terminator() {
     assert!(super::ThreadName::__from_terminated("Float Out Boy Main").is_none());
     assert!(super::ThreadName::__from_terminated("Float Out Boy\0 Main\0").is_none());
 }
+
+#[cfg(feature = "embedded-hal")]
+#[test]
+fn thread_control_implements_embedded_hal_delay_ns() {
+    use embedded_hal::delay::DelayNs;
+
+    fn run_delays<D: DelayNs>(delay: &mut D) {
+        delay.delay_ns(0);
+        delay.delay_ns(1);
+        delay.delay_ns(1_001);
+        delay.delay_us(2_500);
+        delay.delay_ms(3);
+    }
+
+    fn delay_large_nanos<D: DelayNs>(delay: &mut D) {
+        delay.delay_ns(u32::MAX);
+    }
+
+    fn delay_large_millis<D: DelayNs>(delay: &mut D) {
+        delay.delay_ms(4_500_000);
+    }
+
+    // Verify `FirmwareThreadControl` satisfies the generic `DelayNs` bound and
+    // handles zero-length delays without touching firmware FFI.
+    let mut control = super::FirmwareThreadControl::new();
+    let control_ref: &mut dyn DelayNs = &mut control;
+    control_ref.delay_ns(0);
+    control_ref.delay_us(0);
+    control_ref.delay_ms(0);
+
+    let bindings = FakeThreadBindings::new();
+    let mut threads = ThreadApi::new(&bindings);
+    run_delays(&mut threads);
+    assert_eq!(bindings.sleep_calls.get(), 4);
+    assert_eq!(
+        bindings.sleep_micros.get(),
+        [1, 2, 2_500, 3_000, 0, 0, 0, 0]
+    );
+
+    let max_ns_bindings = FakeThreadBindings::new();
+    let mut max_ns_threads = ThreadApi::new(&max_ns_bindings);
+    delay_large_nanos(&mut max_ns_threads);
+    let total_max_ns_us = u64::from(u32::MAX.div_ceil(1_000));
+    let chunk_us = u64::from(VESC_MAX_SAFE_SLEEP_MICROS);
+    let expected_max_ns_calls =
+        usize::try_from(total_max_ns_us.div_ceil(chunk_us)).expect("chunk count fits usize");
+    let expected_max_ns_remainder =
+        u32::try_from(total_max_ns_us % chunk_us).expect("remainder fits u32");
+    assert_eq!(max_ns_bindings.sleep_calls.get(), expected_max_ns_calls);
+    assert_eq!(
+        max_ns_bindings.sleep_micros.get(),
+        [
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            expected_max_ns_remainder,
+        ]
+    );
+
+    // 4_500_000 ms exceeds u32::MAX microseconds (4_500_000_000 us) and splits
+    // cleanly into safe firmware chunks without overflowing.
+    let large_ms_bindings = FakeThreadBindings::new();
+    let mut large_ms_threads = ThreadApi::new(&large_ms_bindings);
+    delay_large_millis(&mut large_ms_threads);
+    let expected_large_ms_calls =
+        usize::try_from((4_500_000_u64 * 1_000).div_ceil(u64::from(VESC_MAX_SAFE_SLEEP_MICROS)))
+            .expect("chunk count fits usize");
+    assert_eq!(large_ms_bindings.sleep_calls.get(), expected_large_ms_calls);
+}

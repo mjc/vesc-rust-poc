@@ -3,7 +3,8 @@ use super::{
     FloatOutBoyBalanceConfig as B, FloatOutBoyConfigImage as C, FloatOutBoyFaultConfig as F,
     FloatOutBoyMotorControlConfig as M, FloatOutBoyStartupConfig as S,
 };
-use vescpkg_rs::prelude::{Angle, AngleCurrentGain, AngularVelocity, RateCurrentGain, Ratio};
+use vescpkg_rs::prelude::{Angle, AngularVelocity, Ratio};
+use vescpkg_rs::{AngleCurrentGain, RateCurrentGain};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyFlywheelConfig {

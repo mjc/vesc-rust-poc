@@ -1,7 +1,8 @@
 use super::loop_io::LoopInput;
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
-use vescpkg_rs::prelude::{Current, MotorCurrent, MotorCurrentLimit, VescSeconds};
+use vescpkg_rs::prelude::{Current, VescSeconds};
+use vescpkg_rs::{MotorCurrent, MotorCurrentLimit};
 
 // C map: upstream chooses these scalar current limits and ramp values inside
 // `third_party/float-out-boy/src/main.c:924-954`.

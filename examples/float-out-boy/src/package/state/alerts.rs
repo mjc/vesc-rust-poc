@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
-use vescpkg_rs::prelude::{FirmwareFaultWireCode, TimestampTicks};
-use vescpkg_rs::{MotorTelemetry, PacketWriter};
+use vescpkg_rs::prelude::TimestampTicks;
+use vescpkg_rs::{FirmwareFaultWireCode, MotorTelemetry, PacketWriter};
 
 #[cfg(test)]
 pub(in crate::package) const ALERTS_RESPONSE_CAPACITY: usize = 511;

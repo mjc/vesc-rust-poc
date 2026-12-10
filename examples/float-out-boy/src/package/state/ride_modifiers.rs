@@ -2,13 +2,12 @@ use crate::balance::REFLOAT_COMPAT_LOOP_RATE;
 use crate::config::{AtrAmpsRatio, AtrTransitionBoost, FloatOutBoyConfigImage, TurnTiltStrength};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
-use vescpkg_rs::WrappedAngleMotion;
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, Current, Frequency, MotorCurrent, Rpm, RpmPerSecond, SampleRate,
-    VescSeconds,
+    Angle, AngularVelocity, Current, Frequency, Rpm, SampleRate, VescSeconds,
 };
 use vescpkg_rs::{
-    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+    MotorCurrent, RpmPerSecond, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    SmoothSetpointMultiplier, WrappedAngleMotion,
 };
 
 const TURN_TILT_YAW_CUTOFF: Frequency = Frequency::from_hertz(25.0);

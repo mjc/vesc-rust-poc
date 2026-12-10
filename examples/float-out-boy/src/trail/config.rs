@@ -113,9 +113,9 @@ pub fn store_persisted_trail_config(effects: &FirmwareEffects, config: &TrailCon
 #[must_use]
 pub fn derive_ka_prior_from_params(
     wheel_diameter: vescpkg_rs::prelude::Distance,
-    motor_poles: vescpkg_rs::prelude::MotorPoleCount,
-    gear_ratio: vescpkg_rs::prelude::GearRatio,
-    flux_linkage: vescpkg_rs::prelude::FluxLinkage,
+    motor_poles: vescpkg_rs::MotorPoleCount,
+    gear_ratio: vescpkg_rs::GearRatio,
+    flux_linkage: vescpkg_rs::FluxLinkage,
     total_mass_kg: f32,
 ) -> Option<PropulsionGain> {
     let k_t =
@@ -143,7 +143,7 @@ pub fn derive_ka_prior_from_firmware(
     let poles = settings.motor_pole_count().ok()?;
     let gear = settings
         .gear_ratio()
-        .unwrap_or(vescpkg_rs::prelude::GearRatio::UNITY);
+        .unwrap_or(vescpkg_rs::GearRatio::UNITY);
     derive_ka_prior_from_params(
         settings.wheel_diameter(),
         poles,
@@ -195,12 +195,7 @@ mod tests {
 
         // Populate legacy words 0..80 with a recognizable sentinel pattern.
         let legacy_sentinel = [0xA5_u8; LEGACY_EEPROM_LEN];
-        assert!(
-            firmware
-                .eeprom()
-                .write_bytes(effects, &legacy_sentinel)
-                .is_ok()
-        );
+        assert!(effects.eeprom().write_bytes(&legacy_sentinel).is_ok());
 
         let expected = TrailConfigV1 {
             mode: TrailMode::ObserverOnly,
@@ -214,12 +209,7 @@ mod tests {
 
         // Legacy region must remain byte-for-byte untouched.
         let mut legacy_after = [0_u8; LEGACY_EEPROM_LEN];
-        assert!(
-            firmware
-                .eeprom()
-                .read_bytes(effects, &mut legacy_after)
-                .is_ok()
-        );
+        assert!(effects.eeprom().read_bytes(&mut legacy_after).is_ok());
         assert_eq!(legacy_after, legacy_sentinel);
 
         let loaded = load_persisted_trail_config(effects);
@@ -251,9 +241,9 @@ mod tests {
         // Corrupt payload word 85 -> must fail closed.
         let corrupt_addr = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD + 5);
         assert!(
-            firmware
+            effects
                 .eeprom()
-                .write(effects, corrupt_addr, EepromWord::from_u32(0xDEAD_BEEF))
+                .write(corrupt_addr, EepromWord::from_u32(0xDEAD_BEEF))
                 .is_ok()
         );
         let corrupt = load_persisted_trail_config(effects);
@@ -291,10 +281,9 @@ mod tests {
         let old_effects = old_fw.effects();
         let old_160 = [0xAA_u8; 160];
         assert!(
-            old_fw
+            old_effects
                 .eeprom()
                 .write_bytes_at(
-                    old_effects,
                     EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD),
                     &old_160,
                 )
@@ -359,7 +348,8 @@ mod tests {
 
     #[test]
     fn derive_ka_prior_from_params_matches_physics_for_hub_motor() {
-        use vescpkg_rs::prelude::{Distance, FluxLinkage, GearRatio, MotorPoleCount};
+        use vescpkg_rs::prelude::Distance;
+        use vescpkg_rs::{FluxLinkage, GearRatio, MotorPoleCount};
 
         let wheel = Distance::from_meters(0.2921);
         let poles = MotorPoleCount::try_new(30).expect("valid poles");

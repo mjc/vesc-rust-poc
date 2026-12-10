@@ -12,16 +12,16 @@ use crate::protocol::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::BmsSample;
-use vescpkg_rs::prelude::AdcVoltage;
-use vescpkg_rs::prelude::OdometerMeters;
 #[cfg(test)]
 use vescpkg_rs::prelude::SignedRatio;
 use vescpkg_rs::prelude::{
-    Angle, BatteryVoltage, Current, DCurrent, Distance, InputVoltage, MosfetTemperature,
-    MotorCurrent, MotorTemperature, Ratio, Resistance, Rpm, TimestampTicks, VescSeconds, Voltage,
+    Angle, Current, Distance, Ratio, Resistance, Rpm, TimestampTicks, VescSeconds, Voltage,
 };
-use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
+use vescpkg_rs::{
+    AdcVoltage, BatteryVoltage, BmsSample, DCurrent, Imu, ImuReadSample, InputVoltage,
+    MosfetTemperature, MotorCurrent, MotorOutput, MotorTelemetry, MotorTemperature, OdometerMeters,
+    WrappingTimer,
+};
 
 mod alerts;
 #[cfg(test)]
@@ -468,7 +468,7 @@ pub struct FloatOutBoyPackageState {
     bms: bms_runtime::BmsRuntimeState,
     flywheel: FloatOutBoyFlywheelRuntime,
     traction_control: bool,
-    motor_control: vescpkg_rs::MotorControl,
+    motor_control: crate::package::motor_control::MotorControl,
     balance_filter: BalanceFilter,
     balance_filter_accel_smoothing: Ratio,
     imu_timeout: ImuTimeoutTracker,
@@ -600,7 +600,7 @@ impl FloatOutBoyPackageState {
             bms: bms_runtime::BmsRuntimeState::default(),
             flywheel: FloatOutBoyFlywheelRuntime::default(),
             traction_control: false,
-            motor_control: vescpkg_rs::MotorControl::default(),
+            motor_control: crate::package::motor_control::MotorControl::default(),
             balance_filter: BalanceFilter::default(),
             balance_filter_accel_smoothing:
                 frequency_tracker::default_balance_filter_accel_smoothing(),
@@ -967,7 +967,7 @@ impl FloatOutBoyPackageState {
                 .is_eligible()
             && self.trail_unloaded_guard_output.drive_cap_limit.is_some())
         .then(|| {
-            vescpkg_rs::MotorCurrentBounds::try_new(
+            crate::package::motor_control::MotorCurrentBounds::try_new(
                 self.trail_bounds.i_min_motor,
                 self.trail_bounds.i_max_motor,
             )
@@ -984,7 +984,7 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
+    pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::ImuReadSample) {
         self.frequency_trackers.imu.update(sample.period());
         let prepared = self.maybe_aid_balance_filter_sample(sample);
         self.trail_active_ahrs_orientation = prepared.apply_to(
@@ -996,7 +996,7 @@ impl FloatOutBoyPackageState {
 
     fn maybe_aid_balance_filter_sample(
         &self,
-        sample: vescpkg_rs::prelude::ImuReadSample,
+        sample: vescpkg_rs::ImuReadSample,
     ) -> crate::trail::experiments_ahrs::AidedBalanceSample {
         use crate::trail::experiments_ahrs::AidedBalanceSample;
         let cfg = self.trail_active_config;
@@ -1999,7 +1999,7 @@ impl FloatOutBoyPackageState {
     }
 }
 
-impl From<FloatOutBoyRunState> for vescpkg_rs::MotorControlRunState {
+impl From<FloatOutBoyRunState> for crate::package::motor_control::MotorControlRunState {
     fn from(state: FloatOutBoyRunState) -> Self {
         match state {
             FloatOutBoyRunState::Disabled => Self::Disabled,

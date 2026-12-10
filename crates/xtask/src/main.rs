@@ -94,6 +94,7 @@ Tasks:
   arm-math-check               check vescpkg-rs --features math on thumbv7em
   arm-alloc-check              check vescpkg-rs --features alloc on thumbv7em
   arm-alloc-math-check         check vescpkg-rs --features 'alloc math' on thumbv7em
+  arm-embedded-hal-check       check vescpkg-rs --features embedded-hal on thumbv7em
   safe-example-check           verify safe examples deny/forbid unsafe and avoid -sys
   fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
   fob-contact-replay [ARGS...] replay Profile 2 54 B CCM dumps or lossless JSON/bin fixtures
@@ -101,6 +102,7 @@ Tasks:
   release-eeprom-test          release EEPROM lock regression test
   math-test                    vescpkg-rs math feature test suite
   alloc-math-test              vescpkg-rs alloc+math feature test suite
+  embedded-hal-test            vescpkg-rs embedded-hal feature test suite
   doc-test                     cargo test --doc --workspace
   doc-all                      cargo doc --workspace --all-features --no-deps
   package                      check + build and audit Float Out Boy .vescpkg
@@ -165,6 +167,19 @@ const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "arm-embedded-hal-check",
+        &[
+            "check",
+            "-p",
+            "vescpkg-rs",
+            "--target",
+            ARM_TARGET,
+            "--no-default-features",
+            "--features",
+            "embedded-hal",
+        ],
+    ),
+    (
         "test",
         &[
             "nextest",
@@ -208,6 +223,17 @@ const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
             "vescpkg-rs",
             "--features",
             "test-support alloc math",
+        ],
+    ),
+    (
+        "embedded-hal-test",
+        &[
+            "nextest",
+            "run",
+            "-p",
+            "vescpkg-rs",
+            "--features",
+            "test-support embedded-hal",
         ],
     ),
     ("doc-test", &["test", "--doc", "--workspace"]),
@@ -329,6 +355,7 @@ fn run_check_full(root: &Path) -> Result<(), String> {
     run_task("release-eeprom-test", &[])?;
     run_task("math-test", &[])?;
     run_task("alloc-math-test", &[])?;
+    run_task("embedded-hal-test", &[])?;
     run_task("doc-all", &[])
 }
 
@@ -446,6 +473,7 @@ fn run_arm_gates(root: &Path) -> Result<(), String> {
     run_task("arm-math-check", &[])?;
     run_task("arm-alloc-check", &[])?;
     run_task("arm-alloc-math-check", &[])?;
+    run_task("arm-embedded-hal-check", &[])?;
     run_package_examples(root)
 }
 

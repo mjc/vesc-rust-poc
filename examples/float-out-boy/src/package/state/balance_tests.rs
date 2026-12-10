@@ -11,8 +11,8 @@ use crate::protocol::{
     FloatOutBoyRealtimeMotorCurrents, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 fn integral_current_amps(state: &FloatOutBoyPackageState) -> f32 {
     REFLOAT_COMPAT_TORQUE_CONSTANT

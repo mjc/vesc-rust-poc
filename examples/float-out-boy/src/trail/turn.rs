@@ -6,7 +6,7 @@
 
 use crate::trail::physics::{BoardSpeed, BodyGyroRadS, GRAVITY_M_S2, WorldYawRate, world_yaw_rate};
 use crate::trail::{Acceleration, AccelerationG, Angle, TrailConfigV1, VescSeconds};
-use vescpkg_rs::prelude::ImuQuaternion;
+use vescpkg_rs::ImuQuaternion;
 const TAU_YAW_S: f32 = 0.12;
 const TAU_TURN_CONF_S: f32 = 0.08;
 const V_TURN_MIN_M_S: f32 = 0.5;
@@ -195,7 +195,7 @@ impl TrailTurnState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vescpkg_rs::prelude::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
+    use vescpkg_rs::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
 
     fn quat_wxyz(w: f32, x: f32, y: f32, z: f32) -> ImuQuaternion {
         ImuQuaternion::from_components(

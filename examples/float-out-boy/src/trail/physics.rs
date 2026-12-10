@@ -10,11 +10,12 @@
 
 use crate::protocol::FloatOutBoyDarkRideState;
 pub use crate::trail::math::{BoardSpeed, BodyLeverArmM, GRAVITY_M_S2, TravelDirection};
-use vescpkg_rs::prelude::{Acceleration, Current, ImuQuaternion, MotorCurrent, Speed};
-pub use vescpkg_rs::prelude::{
+use vescpkg_rs::prelude::{Acceleration, Current, Speed};
+pub use vescpkg_rs::{
     BodyAccelG, BodyAccelMps2, BodyFrame, BodyGyroRadS, RadPerSec, Unitless, Vec3, WorldAccelMps2,
     WorldFrame, WorldGyroRadS, WorldYawRate, accel_norm_and_fz_world, world_yaw_rate,
 };
+use vescpkg_rs::{ImuQuaternion, MotorCurrent};
 
 /// Unit direction vector in world coordinates (`+z` up).
 #[repr(transparent)]
@@ -181,7 +182,7 @@ pub(crate) const fn forward_tangent_accel(accel: BodyAccelMps2) -> Acceleration 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vescpkg_rs::prelude::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
+    use vescpkg_rs::{ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ};
 
     fn pitch_quat(pitch_rad: f32) -> ImuQuaternion {
         let half = 0.5 * pitch_rad;

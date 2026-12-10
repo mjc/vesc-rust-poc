@@ -1,4 +1,5 @@
-use vescpkg_rs::prelude::{Angle, Rpm, RpmPerSecond, SignedRatio, VescSeconds};
+use vescpkg_rs::RpmPerSecond;
+use vescpkg_rs::prelude::{Angle, Rpm, SignedRatio, VescSeconds};
 
 // These are named modules rather than one-instance structs: each value remains
 // domain typed, while the namespace preserves which FOB behavior owns it.

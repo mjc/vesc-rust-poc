@@ -2,8 +2,8 @@ use super::*;
 use crate::package::test_support::{sample_all_data_payloads, send_app_data_reply};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
-use vescpkg_rs::prelude::{FirmwareFault, FirmwareFaultId};
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{FirmwareFault, FirmwareFaultId};
 
 fn selected_packet(flags: u8, mask1: u32, mask2: &[u8]) -> Vec<u8> {
     let mut packet = vec![

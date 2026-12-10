@@ -1,7 +1,7 @@
 use super::loop_io::{LoopConfig, LoopInput};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
-use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{Angle, ElectricalSpeed, MotorCurrent};
+use vescpkg_rs::prelude::{Angle, Rpm};
+use vescpkg_rs::{ElectricalSpeed, MotorCurrent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Branch {

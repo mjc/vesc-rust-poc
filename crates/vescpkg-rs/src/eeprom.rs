@@ -267,14 +267,23 @@ impl CustomEeprom {
     pub const fn with_effects(self, effects: &crate::FirmwareEffects) -> Eeprom<'_> {
         Eeprom::new(effects)
     }
+}
+
+/// Lifetime-bound package custom-EEPROM handle scoped to an active [`crate::FirmwareEffects`] phase.
+#[derive(Clone, Copy)]
+pub struct Eeprom<'effects> {
+    effects: &'effects crate::FirmwareEffects,
+}
+
+impl<'effects> Eeprom<'effects> {
+    pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
+        Self { effects }
+    }
 
     /// Read one word at a typed word offset, returning `None` when absent or out of range.
     #[must_use]
-    pub fn read(
-        self,
-        _effects: &crate::FirmwareEffects,
-        offset: EepromWordOffset,
-    ) -> Option<EepromWord> {
+    pub fn read(self, offset: EepromWordOffset) -> Option<EepromWord> {
+        let _ = self.effects;
         let address = offset.checked_address().ok()?;
         let mut raw = crate::ffi::EepromVar { as_u32: 0 };
         // SAFETY: `&raw mut raw` points to a valid, aligned writable `EepromVar` for
@@ -284,13 +293,10 @@ impl CustomEeprom {
             .then(|| EepromWord::from_u32(unsafe { raw.as_u32 }))
     }
 
-    fn read_checked(
-        effects: &crate::FirmwareEffects,
-        offset: EepromWordOffset,
-    ) -> Result<EepromWord, EepromError> {
+    fn read_checked(self, offset: EepromWordOffset) -> Result<EepromWord, EepromError> {
+        let _ = self.effects;
         let address = offset.checked_address()?;
         let mut raw = crate::ffi::EepromVar { as_u32: 0 };
-        let _ = effects;
         // SAFETY: `&raw mut raw` points to a valid, aligned writable `EepromVar` for
         // the duration of the firmware EEPROM read call.
         if unsafe { crate::ffi::read_eeprom_var(&raw mut raw, address) } {
@@ -302,12 +308,8 @@ impl CustomEeprom {
     }
 
     /// Store one word at a typed word offset, reporting address or firmware errors explicitly.
-    pub fn write(
-        self,
-        _effects: &crate::FirmwareEffects,
-        offset: EepromWordOffset,
-        word: EepromWord,
-    ) -> Result<(), EepromError> {
+    pub fn write(self, offset: EepromWordOffset, word: EepromWord) -> Result<(), EepromError> {
+        let _ = self.effects;
         let address = offset.checked_address()?;
         let mut raw = crate::ffi::EepromVar {
             as_u32: word.to_u32(),
@@ -323,12 +325,8 @@ impl CustomEeprom {
     ///
     /// Returns a typed error when any required word is absent or its address
     /// cannot be represented. Bytes read before a failure remain in `bytes`.
-    pub fn read_bytes(
-        self,
-        effects: &crate::FirmwareEffects,
-        bytes: &mut [u8],
-    ) -> Result<(), EepromError> {
-        self.read_bytes_at(effects, EepromWordOffset::from_index(0), bytes)
+    pub fn read_bytes(self, bytes: &mut [u8]) -> Result<(), EepromError> {
+        self.read_bytes_at(EepromWordOffset::from_index(0), bytes)
     }
 
     /// Read a serialized byte image at a typed word offset.
@@ -336,7 +334,6 @@ impl CustomEeprom {
     /// Bytes read before a missing word or address failure remain in `bytes`.
     pub fn read_bytes_at(
         self,
-        effects: &crate::FirmwareEffects,
         start: EepromWordOffset,
         bytes: &mut [u8],
     ) -> Result<(), EepromError> {
@@ -345,7 +342,7 @@ impl CustomEeprom {
             .enumerate()
             .try_for_each(|(index, bytes)| {
                 let offset = start.checked_add(index)?;
-                let word = Self::read_checked(effects, offset)?;
+                let word = self.read_checked(offset)?;
                 let word_bytes = word.to_le_bytes();
                 let source = word_bytes
                     .get(..bytes.len())
@@ -356,21 +353,17 @@ impl CustomEeprom {
     }
 
     /// Read an owned fixed-size byte image from offset zero.
-    pub fn read_image<const N: usize>(
-        self,
-        effects: &crate::FirmwareEffects,
-    ) -> Result<[u8; N], EepromError> {
-        self.read_image_at(effects, EepromWordOffset::from_index(0))
+    pub fn read_image<const N: usize>(self) -> Result<[u8; N], EepromError> {
+        self.read_image_at(EepromWordOffset::from_index(0))
     }
 
     /// Read an owned fixed-size byte image at a typed word offset.
     pub fn read_image_at<const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         start: EepromWordOffset,
     ) -> Result<[u8; N], EepromError> {
         let mut image = [0; N];
-        self.read_bytes_at(effects, start, &mut image)?;
+        self.read_bytes_at(start, &mut image)?;
         Ok(image)
     }
 
@@ -378,22 +371,20 @@ impl CustomEeprom {
     #[must_use]
     pub fn read_validated_or_default<T: Default, const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         decode: impl FnOnce(&[u8; N]) -> Option<T>,
     ) -> PersistedValue<T> {
-        self.read_validated_at_or_default(effects, EepromWordOffset::from_index(0), decode)
+        self.read_validated_at_or_default(EepromWordOffset::from_index(0), decode)
     }
 
     /// Read and validate a fixed-size image at `start`, selecting `T::default()` on either failure class.
     #[must_use]
     pub fn read_validated_at_or_default<T: Default, const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         start: EepromWordOffset,
         decode: impl FnOnce(&[u8; N]) -> Option<T>,
     ) -> PersistedValue<T> {
         let mut image = [0; N];
-        match self.read_bytes_at(effects, start, &mut image) {
+        match self.read_bytes_at(start, &mut image) {
             Ok(()) => decode(&image).map_or_else(
                 || PersistedValue {
                     value: T::default(),
@@ -415,24 +406,15 @@ impl CustomEeprom {
     ///
     /// A final partial word is padded with zeroes. Returns a typed error after
     /// the first address or firmware write failure.
-    pub fn write_bytes(
-        self,
-        effects: &crate::FirmwareEffects,
-        bytes: &[u8],
-    ) -> Result<(), EepromError> {
-        self.write_bytes_at(effects, EepromWordOffset::from_index(0), bytes)
+    pub fn write_bytes(self, bytes: &[u8]) -> Result<(), EepromError> {
+        self.write_bytes_at(EepromWordOffset::from_index(0), bytes)
     }
 
     /// Store a serialized byte image at a typed word offset.
     ///
     /// A final partial word is padded with zeroes. Returns a typed error after
     /// the first address or firmware write failure.
-    pub fn write_bytes_at(
-        self,
-        effects: &crate::FirmwareEffects,
-        start: EepromWordOffset,
-        bytes: &[u8],
-    ) -> Result<(), EepromError> {
+    pub fn write_bytes_at(self, start: EepromWordOffset, bytes: &[u8]) -> Result<(), EepromError> {
         bytes
             .chunks(EepromWord::BYTE_LEN)
             .enumerate()
@@ -443,17 +425,13 @@ impl CustomEeprom {
                     .get_mut(..bytes.len())
                     .ok_or(EepromError::AddressOverflow)?;
                 word_bytes.copy_from_slice(bytes);
-                self.write(effects, offset, EepromWord::from_le_bytes(word))
+                self.write(offset, EepromWord::from_le_bytes(word))
             })
     }
 
     /// Store an owned fixed-size byte image at offset zero.
-    pub fn write_image<const N: usize>(
-        self,
-        effects: &crate::FirmwareEffects,
-        image: &[u8; N],
-    ) -> Result<(), EepromError> {
-        self.write_image_at(effects, EepromWordOffset::from_index(0), image)
+    pub fn write_image<const N: usize>(self, image: &[u8; N]) -> Result<(), EepromError> {
+        self.write_image_at(EepromWordOffset::from_index(0), image)
     }
 
     /// Store an image at offset zero whose first word is its validity signature.
@@ -462,10 +440,9 @@ impl CustomEeprom {
     /// after every payload word succeeds, so interrupted writes remain invalid.
     pub fn write_signature_committed_image<const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         image: &[u8; N],
     ) -> Result<(), EepromError> {
-        self.write_signature_committed_image_at(effects, EepromWordOffset::from_index(0), image)
+        self.write_signature_committed_image_at(EepromWordOffset::from_index(0), image)
     }
 
     /// Store an image at `start` whose first word is its validity signature.
@@ -474,7 +451,6 @@ impl CustomEeprom {
     /// after every payload word succeeds, so interrupted writes remain invalid.
     pub fn write_signature_committed_image_at<const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         start: EepromWordOffset,
         image: &[u8; N],
     ) -> Result<(), EepromError> {
@@ -488,15 +464,14 @@ impl CustomEeprom {
             .get(EepromWord::BYTE_LEN..)
             .ok_or(EepromError::ImageTooShort)?;
         let payload_start = start.checked_add(1)?;
-        self.write(effects, start, EepromWord::from_u32(0))?;
-        self.write_bytes_at(effects, payload_start, payload)?;
-        self.write(effects, start, EepromWord::from_le_bytes(signature))
+        self.write(start, EepromWord::from_u32(0))?;
+        self.write_bytes_at(payload_start, payload)?;
+        self.write(start, EepromWord::from_le_bytes(signature))
     }
 
     /// Zero-pad a byte prefix and store it as one signature-committed fixed-size image.
     pub fn write_signature_committed_prefix<const N: usize>(
         self,
-        effects: &crate::FirmwareEffects,
         prefix: &[u8],
     ) -> Result<(), EepromError> {
         let mut image = [0; N];
@@ -504,126 +479,7 @@ impl CustomEeprom {
             .get_mut(..prefix.len())
             .ok_or(EepromError::ImageTooLong)?
             .copy_from_slice(prefix);
-        self.write_signature_committed_image(effects, &image)
-    }
-
-    /// Store an owned fixed-size byte image at a typed word offset.
-    pub fn write_image_at<const N: usize>(
-        self,
-        effects: &crate::FirmwareEffects,
-        start: EepromWordOffset,
-        image: &[u8; N],
-    ) -> Result<(), EepromError> {
-        self.write_bytes_at(effects, start, image)
-    }
-}
-
-/// Lifetime-bound package custom-EEPROM handle scoped to an active [`crate::FirmwareEffects`] phase.
-#[derive(Clone, Copy)]
-pub struct Eeprom<'effects> {
-    effects: &'effects crate::FirmwareEffects,
-}
-
-impl<'effects> Eeprom<'effects> {
-    pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
-        Self { effects }
-    }
-
-    /// Read one word at a typed word offset, returning `None` when absent or out of range.
-    #[must_use]
-    pub fn read(self, offset: EepromWordOffset) -> Option<EepromWord> {
-        CustomEeprom::new().read(self.effects, offset)
-    }
-
-    /// Store one word at a typed word offset, reporting address or firmware errors explicitly.
-    pub fn write(self, offset: EepromWordOffset, word: EepromWord) -> Result<(), EepromError> {
-        CustomEeprom::new().write(self.effects, offset, word)
-    }
-
-    /// Read a serialized byte image from consecutive custom-EEPROM words at offset zero.
-    pub fn read_bytes(self, bytes: &mut [u8]) -> Result<(), EepromError> {
-        CustomEeprom::new().read_bytes(self.effects, bytes)
-    }
-
-    /// Read a serialized byte image at a typed word offset.
-    pub fn read_bytes_at(
-        self,
-        start: EepromWordOffset,
-        bytes: &mut [u8],
-    ) -> Result<(), EepromError> {
-        CustomEeprom::new().read_bytes_at(self.effects, start, bytes)
-    }
-
-    /// Read an owned fixed-size byte image from offset zero.
-    pub fn read_image<const N: usize>(self) -> Result<[u8; N], EepromError> {
-        CustomEeprom::new().read_image(self.effects)
-    }
-
-    /// Read an owned fixed-size byte image at a typed word offset.
-    pub fn read_image_at<const N: usize>(
-        self,
-        start: EepromWordOffset,
-    ) -> Result<[u8; N], EepromError> {
-        CustomEeprom::new().read_image_at(self.effects, start)
-    }
-
-    /// Read and validate a fixed-size image at offset zero, selecting `T::default()` on either failure class.
-    #[must_use]
-    pub fn read_validated_or_default<T: Default, const N: usize>(
-        self,
-        decode: impl FnOnce(&[u8; N]) -> Option<T>,
-    ) -> PersistedValue<T> {
-        CustomEeprom::new().read_validated_or_default(self.effects, decode)
-    }
-
-    /// Read and validate a fixed-size image at `start`, selecting `T::default()` on either failure class.
-    #[must_use]
-    pub fn read_validated_at_or_default<T: Default, const N: usize>(
-        self,
-        start: EepromWordOffset,
-        decode: impl FnOnce(&[u8; N]) -> Option<T>,
-    ) -> PersistedValue<T> {
-        CustomEeprom::new().read_validated_at_or_default(self.effects, start, decode)
-    }
-
-    /// Store a serialized byte image in consecutive custom-EEPROM words at offset zero.
-    pub fn write_bytes(self, bytes: &[u8]) -> Result<(), EepromError> {
-        CustomEeprom::new().write_bytes(self.effects, bytes)
-    }
-
-    /// Store a serialized byte image at a typed word offset.
-    pub fn write_bytes_at(self, start: EepromWordOffset, bytes: &[u8]) -> Result<(), EepromError> {
-        CustomEeprom::new().write_bytes_at(self.effects, start, bytes)
-    }
-
-    /// Store an owned fixed-size byte image at offset zero.
-    pub fn write_image<const N: usize>(self, image: &[u8; N]) -> Result<(), EepromError> {
-        CustomEeprom::new().write_image(self.effects, image)
-    }
-
-    /// Store an image at offset zero whose first word is its validity signature.
-    pub fn write_signature_committed_image<const N: usize>(
-        self,
-        image: &[u8; N],
-    ) -> Result<(), EepromError> {
-        CustomEeprom::new().write_signature_committed_image(self.effects, image)
-    }
-
-    /// Store an image at `start` whose first word is its validity signature.
-    pub fn write_signature_committed_image_at<const N: usize>(
-        self,
-        start: EepromWordOffset,
-        image: &[u8; N],
-    ) -> Result<(), EepromError> {
-        CustomEeprom::new().write_signature_committed_image_at(self.effects, start, image)
-    }
-
-    /// Zero-pad a byte prefix and store it as one signature-committed fixed-size image.
-    pub fn write_signature_committed_prefix<const N: usize>(
-        self,
-        prefix: &[u8],
-    ) -> Result<(), EepromError> {
-        CustomEeprom::new().write_signature_committed_prefix::<N>(self.effects, prefix)
+        self.write_signature_committed_image(&image)
     }
 
     /// Store an owned fixed-size byte image at a typed word offset.
@@ -632,6 +488,6 @@ impl<'effects> Eeprom<'effects> {
         start: EepromWordOffset,
         image: &[u8; N],
     ) -> Result<(), EepromError> {
-        CustomEeprom::new().write_image_at(self.effects, start, image)
+        self.write_bytes_at(start, image)
     }
 }

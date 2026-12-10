@@ -4,8 +4,8 @@ use crate::package::test_support::{
     balance_filter_with_pitch, edit_config, sample_all_data_payloads_with_ride_state,
 };
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::{FirmwareTest, TestCallbackContext};
+use vescpkg_rs::*;
 
 fn pitch_rate_imu_sample() -> ImuReadSample {
     ImuReadSample::from_parts(

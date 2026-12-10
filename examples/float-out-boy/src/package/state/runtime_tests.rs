@@ -13,8 +13,8 @@ use crate::protocol::{
     FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 use vescpkg_rs::{BmsSample, BmsTemperature};
 
 use std::cell::Cell;

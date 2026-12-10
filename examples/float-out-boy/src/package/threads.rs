@@ -6,13 +6,11 @@
 use super::state::FloatOutBoyPackageState;
 use super::state::snapshot_motor_config;
 use core::time::Duration;
-use vescpkg_rs::FixedRateLoopTiming;
-use vescpkg_rs::Imu;
-use vescpkg_rs::prelude::{
-    AdcVoltage, OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds,
+use vescpkg_rs::prelude::{TimestampTicks, VescSeconds};
+use vescpkg_rs::{
+    AdcVoltage, AnalogPin, DigitalPin, FirmwareThreads, FixedRateLoopTiming, Imu, MotorOutput,
+    MotorTelemetry, OdometerMeters, ThreadPriority,
 };
-use vescpkg_rs::{AnalogPin, DigitalPin};
-use vescpkg_rs::{FirmwareThreads, MotorOutput, MotorTelemetry};
 
 // C map: `LEDS_REFRESH_RATE` is `30` at `third_party/float-out-boy/src/leds.h:26`;
 // `aux_thd` sleeps `1e6 / LEDS_REFRESH_RATE` at `third_party/float-out-boy/src/main.c:1155`.

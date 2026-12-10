@@ -8,8 +8,8 @@ use crate::protocol::{
     FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoyStopCondition,
     FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 fn running_payloads(mode: FloatOutBoyMode) -> FloatOutBoyAllDataPayloads {
     sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode)

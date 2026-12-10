@@ -13,10 +13,8 @@ use super::{
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
-use vescpkg_rs::BmsFaults;
-use vescpkg_rs::prelude::{
-    BatteryCellCount, Resistance, RpmPerSecond, SignedRatio, Temperature, VescSeconds, Voltage,
-};
+use vescpkg_rs::prelude::{Resistance, SignedRatio, VescSeconds, Voltage};
+use vescpkg_rs::{BatteryCellCount, BmsFaults, RpmPerSecond, Temperature};
 
 pub(super) fn pack_voltage_threshold(
     configured: Voltage,
@@ -1334,7 +1332,7 @@ fn refresh_voc_and_hv_hysteresis(
         .trail_voc_estimator
         .update(
             elapsed,
-            vescpkg_rs::prelude::InputVoltage::new(v_bus),
+            vescpkg_rs::InputVoltage::new(v_bus),
             state.trail_motor_id_sample.i_batt_unfiltered,
             vescpkg_rs::prelude::Resistance::from_ohms(state.trail_config.r_pack_default_ohm),
         )
@@ -2077,7 +2075,7 @@ fn apply_trail_active_setpoints(
 fn compute_brake_kp_eff(
     state: &FloatOutBoyPackageState,
     held_dir: f32,
-) -> vescpkg_rs::prelude::AngleCurrentGain {
+) -> vescpkg_rs::AngleCurrentGain {
     let torque_k = state
         .motor_torque_constant()
         .as_newton_meters_per_amp()
@@ -2099,7 +2097,7 @@ fn compute_brake_kp_eff(
         .balance()
         .kp()
         .scaled_by(brake_pid_scale)
-        .scaled_by(vescpkg_rs::prelude::PidScale::new(torque_ratio * m_p))
+        .scaled_by(vescpkg_rs::PidScale::new(torque_ratio * m_p))
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -2286,12 +2284,11 @@ fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
     state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
 }
 
-const ZERO_MAG: vescpkg_rs::prelude::ImuMagneticField =
-    vescpkg_rs::prelude::ImuMagneticField::from_axes(
-        vescpkg_rs::prelude::ImuMagneticFieldX::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-        vescpkg_rs::prelude::ImuMagneticFieldY::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-        vescpkg_rs::prelude::ImuMagneticFieldZ::new(vescpkg_rs::prelude::MagneticFluxDensity::ZERO),
-    );
+const ZERO_MAG: vescpkg_rs::ImuMagneticField = vescpkg_rs::ImuMagneticField::from_axes(
+    vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+    vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+    vescpkg_rs::ImuMagneticFieldZ::new(vescpkg_rs::MagneticFluxDensity::ZERO),
+);
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn update_trail_ahrs_and_imu_experiments(
@@ -2338,7 +2335,7 @@ fn update_trail_ahrs_and_imu_experiments(
     let balance_orientation = state.balance_filter.orientation();
 
     let ahrs_sample =
-        vescpkg_rs::prelude::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
+        vescpkg_rs::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
         eligible: shadow_ahrs_active,
         active_orientation: balance_orientation,
@@ -2436,7 +2433,7 @@ fn update_trail_online_id_experiment(
             foc_i_q: motor.foc_i_q,
             foc_v_d: motor.foc_v_d,
             foc_v_q: motor.foc_v_q,
-            electrical_speed: vescpkg_rs::prelude::ElectricalSpeed::new(phase.motor_erpm),
+            electrical_speed: vescpkg_rs::ElectricalSpeed::new(phase.motor_erpm),
             foc_motor_l: state.motor_config.foc_motor_l,
             foc_motor_flux_linkage: state.motor_config.foc_motor_flux_linkage,
             foc_motor_r: state.motor_config.foc_motor_r,
@@ -2481,11 +2478,11 @@ mod tests {
         FloatOutBoyPackageState, ImuRuntimeSnapshot, exceeds_low_voltage_sag_ratio,
         online_id_roll_and_world_yaw_rate,
     };
-    use vescpkg_rs::prelude::{
-        AccelerationG, Angle, AngularVelocity, Current, ImuAcceleration, ImuAccelerationX,
-        ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch,
-        ImuAngularRateRoll, ImuAngularRateYaw, ImuOrientation, ImuQuaternion, ImuQuaternionW,
-        ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, Voltage,
+    use vescpkg_rs::prelude::{AccelerationG, Angle, AngularVelocity, Current, Voltage};
+    use vescpkg_rs::{
+        ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
+        ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuOrientation, ImuQuaternion,
+        ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
     };
 
     #[test]

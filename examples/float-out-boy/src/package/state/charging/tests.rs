@@ -6,7 +6,8 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
     FloatOutBoyRunState,
 };
-use vescpkg_rs::prelude::{AdcVoltage, Angle, TimestampTicks};
+use vescpkg_rs::AdcVoltage;
+use vescpkg_rs::prelude::{Angle, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
 
 fn handle_packet(

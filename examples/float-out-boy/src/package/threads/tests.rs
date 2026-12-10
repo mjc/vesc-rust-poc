@@ -11,8 +11,8 @@ use crate::protocol::{
     FloatOutBoyStopCondition,
 };
 use core::time::Duration;
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 #[test]
 fn float_out_boy_runtime_threads_reserve_their_measured_rust_working_areas() {

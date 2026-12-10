@@ -6,7 +6,8 @@ use crate::trail::{
     GainScheduleOutput, PrecomputedMotorBounds, PropulsionGain, RideCurrent, TrailConfigV1,
     TrailCurrentAllocator, clamp_post_ema_motor_current,
 };
-use vescpkg_rs::prelude::{MotorCurrent, VescSeconds};
+use vescpkg_rs::MotorCurrent;
+use vescpkg_rs::prelude::VescSeconds;
 
 impl LoopState {
     #[inline]
@@ -217,9 +218,10 @@ mod trail_anti_windup_tests {
     use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
     use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
-    use vescpkg_rs::prelude::{
-        Angle, AngleCurrentGain, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
-        MotorCurrentLimit, PidScale, RateCurrentGain, Rpm,
+    use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm};
+    use vescpkg_rs::{
+        AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrentLimit, PidScale,
+        RateCurrentGain,
     };
 
     fn test_loop_config(ki_val: f32) -> LoopConfig {
@@ -268,7 +270,7 @@ mod trail_anti_windup_tests {
     }
 
     fn symmetric_motor_limits(amps: f32) -> HardwareHeadroomInput {
-        let limit = vescpkg_rs::prelude::MotorCurrentLimit::from_amps(amps);
+        let limit = vescpkg_rs::MotorCurrentLimit::from_amps(amps);
         HardwareHeadroomInput {
             motor_current_limits: DirectionalCurrentLimits::new(limit, limit),
             ..HardwareHeadroomInput::default()

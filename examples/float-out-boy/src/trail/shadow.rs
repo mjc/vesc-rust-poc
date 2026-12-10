@@ -4,10 +4,9 @@ use crate::balance::{LoopConfig, LoopInput, LoopState};
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
 use crate::trail::setpoint::SetpointInput;
 use crate::trail::{ObserverOutput, TrailConfigV1, TrailLoadSetpointState, TrailMode};
-use vescpkg_rs::DirectionalCurrentLimits;
-use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, Current, ElectricalSpeed, MotorCurrent, MotorCurrentLimit,
-    MotorTorqueConstant, VescSeconds,
+use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, VescSeconds};
+use vescpkg_rs::{
+    DirectionalCurrentLimits, ElectricalSpeed, MotorCurrent, MotorCurrentLimit, MotorTorqueConstant,
 };
 
 /// Active + shadow telemetry quantities emitted into CSV side-by-side columns.
@@ -219,7 +218,7 @@ mod tests {
     use crate::trail::Acceleration;
     use crate::trail::physics::BoardSpeed;
     use vescpkg_rs::DirectionalCurrentLimits;
-    use vescpkg_rs::prelude::{
+    use vescpkg_rs::{
         AngleCurrentGain, IntegralCurrentGain, MotorCurrentLimit, PidScale, RateCurrentGain,
     };
 

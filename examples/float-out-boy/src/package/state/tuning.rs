@@ -8,8 +8,10 @@ use crate::config::{
 };
 use vesc_protocol::buffer::BeReader;
 #[cfg(test)]
-use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, WireByte};
+use vescpkg_rs::prelude::{Angle, Current};
 use vescpkg_rs::{CustomConfigRawField, TimestampTicks};
+#[cfg(test)]
+use vescpkg_rs::{MotorCurrent, PidScale, WireByte};
 
 #[cfg(test)]
 fn tune_angle_from(value: WireByte, base: Angle) -> Angle {

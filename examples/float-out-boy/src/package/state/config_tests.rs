@@ -87,11 +87,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     ));
 
     let persisted = firmware
-        .with_effects(|effects| {
-            firmware
-                .eeprom()
-                .read_image::<FLOAT_OUT_BOY_EEPROM_LEN>(effects)
-        })
+        .with_effects(|effects| effects.eeprom().read_image::<FLOAT_OUT_BOY_EEPROM_LEN>())
         .expect("the safely stopped flush must persist the pending image");
     assert_eq!(&persisted[..second.as_bytes().len()], second.as_bytes());
     assert_eq!(state.active_config_image(), volatile);
@@ -271,11 +267,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     ));
 
     let persisted = firmware
-        .with_effects(|effects| {
-            firmware
-                .eeprom()
-                .read_image::<FLOAT_OUT_BOY_EEPROM_LEN>(effects)
-        })
+        .with_effects(|effects| effects.eeprom().read_image::<FLOAT_OUT_BOY_EEPROM_LEN>())
         .expect("the next safe stop must retry the failed deferred snapshot");
     assert_eq!(&persisted[..pending.as_bytes().len()], pending.as_bytes());
 }
@@ -374,23 +366,18 @@ fn set_firmware_imu_settings(
     integral_gain: f32,
     acceleration_confidence_decay: f32,
 ) {
-    let settings = firmware.settings();
     firmware.with_effects(|effects| {
+        let settings = effects.settings();
         settings
             .set_imu_mahony_proportional_gain(
-                effects,
                 ImuMahonyProportionalGain::try_new(proportional_gain).unwrap(),
             )
             .unwrap();
         settings
-            .set_imu_mahony_integral_gain(
-                effects,
-                ImuMahonyIntegralGain::try_new(integral_gain).unwrap(),
-            )
+            .set_imu_mahony_integral_gain(ImuMahonyIntegralGain::try_new(integral_gain).unwrap())
             .unwrap();
         settings
             .set_imu_acceleration_confidence_decay(
-                effects,
                 Ratio::from_ratio(acceleration_confidence_decay).unwrap(),
             )
             .unwrap();

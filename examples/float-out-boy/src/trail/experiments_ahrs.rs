@@ -8,8 +8,8 @@ use crate::trail::physics::{
     BoardSpeed, BodyAccelG, BodyGyroRadS, GRAVITY_M_S2, forward_tangent_world,
 };
 use crate::trail::{Acceleration, Angle};
-use vescpkg_rs::AxisMahony;
-use vescpkg_rs::prelude::{ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio};
+use vescpkg_rs::prelude::{AxisMahony, Ratio};
+use vescpkg_rs::{ImuOrientation, ImuReadSample, MahonyPitchGain, MahonyRollGain};
 
 /// Minimum specific force magnitude (`g`) for kinematic subtraction (avoids inventing tilt in air).
 const AID_ACCEL_NORM_MIN_G: f32 = 0.55;
@@ -407,12 +407,12 @@ pub(crate) fn prepare_kinematics_aided_sample(
 mod tests {
     use super::*;
     use crate::trail::physics::WorldGyroRadS;
-    use vescpkg_rs::prelude::{
-        AccelerationG, AngularVelocity, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
-        ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
-        ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
-        ImuMagneticFieldZ, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY,
-        ImuQuaternionZ, MagneticFluxDensity, VescSeconds,
+    use vescpkg_rs::prelude::{AccelerationG, AngularVelocity, VescSeconds};
+    use vescpkg_rs::{
+        ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
+        ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField,
+        ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuQuaternion, ImuQuaternionW,
+        ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, MagneticFluxDensity,
     };
 
     fn make_sample(accel_g: [f32; 3], gyro_rad_s: [f32; 3], dt_s: f32) -> ImuReadSample {

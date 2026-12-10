@@ -40,10 +40,11 @@ nextest profile.
 ## Package-Author API Surface
 
 Package code running inside the controller should import the common surface with
-`use vescpkg_rs::prelude::*;`. That prelude exposes lifecycle controllers,
-binding traits, extension descriptors, protocol names, domain-specific VESC
-types (exposed at the crate root and through `vescpkg_rs::prelude`), and
-non-conflicting physical units. It does not re-export the raw `ffi` module.
+`use vescpkg_rs::prelude::*;`. That prelude exposes the curated core package-authoring
+surface (lifecycle controllers, thread/sync primitives, callback and effect handles,
+LispBM extension types, and core physical units), while specialized and domain-specific
+VESC types remain explicitly importable from `vescpkg_rs::*`. It does not re-export the
+raw `ffi` module.
 
 Raw ABI bools can remain in `vescpkg-rs-sys` and low-level binding traits.
 Package-author APIs should translate firmware success/failure into named

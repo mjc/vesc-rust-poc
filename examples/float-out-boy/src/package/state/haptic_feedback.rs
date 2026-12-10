@@ -2,11 +2,9 @@ use core::num::NonZeroU32;
 
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
-use vescpkg_rs::prelude::{
-    AudioChannel, Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
-};
+use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage};
 use vescpkg_rs::{
-    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
+    AudioChannel, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
     haptic_strength_scale,
 };
 
@@ -84,7 +82,7 @@ pub(super) fn update_haptic_feedback(
     state: &mut HapticFeedbackState,
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
-    motor_control: &mut vescpkg_rs::MotorControl,
+    motor_control: &mut crate::package::motor_control::MotorControl,
     now: TimestampTicks,
     sample_rate: SampleRate,
 ) -> Option<HapticAudioCommand> {

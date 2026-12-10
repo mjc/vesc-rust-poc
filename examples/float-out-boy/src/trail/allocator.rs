@@ -9,11 +9,11 @@ use crate::trail::physics::{BoardSpeed, RideCurrent};
 use crate::trail::{
     Acceleration, MotorCurrent, ObserverOutput, PropulsionGain, TrailConfigV1, VescSeconds,
 };
-use vescpkg_rs::DirectionalCurrentLimits;
-use vescpkg_rs::prelude::{
-    DCurrent, ElectricalSpeed, FluxLinkage, InputCurrent, InputVoltage, MosfetTemperature,
-    MotorCurrentLimit, MotorTemperature, Ratio, Resistance, TemperatureLimitEnd,
-    TemperatureLimitStart, Voltage,
+use vescpkg_rs::prelude::{Ratio, Resistance, Voltage};
+use vescpkg_rs::{
+    DCurrent, DirectionalCurrentLimits, ElectricalSpeed, FluxLinkage, InputCurrent, InputVoltage,
+    MosfetTemperature, MotorCurrentLimit, MotorTemperature, TemperatureLimitEnd,
+    TemperatureLimitStart,
 };
 
 const HANDTEST_CAP_A: f32 = 7.0;

@@ -1,10 +1,9 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks,
-    VescSeconds,
+    Angle, AngularVelocity, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::{
-    FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    FirmwareInputs, MotorCurrent, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
     SmoothSetpointMultiplier, TimerInstant,
 };
 

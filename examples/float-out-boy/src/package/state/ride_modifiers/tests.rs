@@ -3,7 +3,7 @@ use crate::config::{
     AtrAmpsRatio, AtrSpeedBoost, AtrStrength, AtrTransitionBoost, BrakeTiltLingering,
     BrakeTiltStrength, TiltbackVariableRate, TorqueTiltStrength, TurnTiltStrength,
 };
-use vescpkg_rs::prelude::ElectricalSpeed;
+use vescpkg_rs::ElectricalSpeed;
 
 fn input() -> RideModifierInput {
     RideModifierInput {
@@ -596,8 +596,8 @@ fn torque_tilt_uses_firmware_derived_torque_instead_of_raw_current() {
     ));
     let current = Current::from_amps(30.0);
     let low_torque_constant = crate::motor_torque::motor_torque_constant_from_firmware_config(
-        vescpkg_rs::prelude::FluxLinkage::from_webers(0.004),
-        vescpkg_rs::prelude::MotorPoleCount::try_new(14).ok(),
+        vescpkg_rs::FluxLinkage::from_webers(0.004),
+        vescpkg_rs::MotorPoleCount::try_new(14).ok(),
     );
 
     let compatibility_target = torque_target(

@@ -1,6 +1,7 @@
 use super::FloatOutBoyPackageState;
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyFootpadState};
-use vescpkg_rs::prelude::{AdcVoltage, Voltage};
+use vescpkg_rs::AdcVoltage;
+use vescpkg_rs::prelude::Voltage;
 
 fn sample(
     state: &mut FloatOutBoyPackageState,
