@@ -1443,7 +1443,9 @@ name = "vesc-example-float-out-boy"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "flate2",
  "float-out-boy-protocol",
+ "serde_json",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",
