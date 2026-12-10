@@ -7,25 +7,21 @@ use super::firmware::{CallbackFlags, FirmwareRuntimeHeader, RUNTIME_MAGIC};
 use super::mutex::RuntimeMutex;
 use super::{LifecyclePhase, MAX_RETAINED_TOMBSTONE_GENERATIONS, RuntimeLifecycle};
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 struct HostSlotRecord {
     generations: usize,
     active_header: Option<NonNull<FirmwareRuntimeHeader>>,
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 struct HostHeaderRecord {
     header: NonNull<FirmwareRuntimeHeader>,
     slot_addr: usize,
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 struct HostSlotRegistry {
     slots: crate::rust_alloc::collections::BTreeMap<usize, HostSlotRecord>,
     headers: crate::rust_alloc::collections::BTreeMap<usize, HostHeaderRecord>,
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 impl HostSlotRegistry {
     const fn new() -> Self {
         Self {
@@ -35,30 +31,25 @@ impl HostSlotRegistry {
     }
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 struct HostSlotRegistryCell {
     lock: RuntimeMutex,
     registry: UnsafeCell<HostSlotRegistry>,
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 // SAFETY: every access to `registry` holds `self.lock`.
 unsafe impl Sync for HostSlotRegistryCell {}
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 static HOST_SLOTS: HostSlotRegistryCell = HostSlotRegistryCell {
     lock: RuntimeMutex::new_const(),
     registry: UnsafeCell::new(HostSlotRegistry::new()),
 };
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 fn with_host_slot_registry<R>(f: impl FnOnce(&mut HostSlotRegistry) -> R) -> R {
     let _guard = HOST_SLOTS.lock.lock();
     // SAFETY: `_guard` provides exclusive access to `HOST_SLOTS.registry`.
     f(unsafe { &mut *HOST_SLOTS.registry.get() })
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 /// Verify a host loader slot is eligible for a new runtime installation without
 /// dereferencing untrusted `LibInfo.arg` pointers.
 pub(crate) fn prepare_host_slot_install(
@@ -86,7 +77,6 @@ pub(crate) fn prepare_host_slot_install(
     })
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 pub(crate) fn alloc_and_register_host_runtime_header<T: 'static>(
     info: &crate::ffi::LibInfo,
     state: NonNull<T>,
@@ -120,7 +110,6 @@ pub(crate) fn alloc_and_register_host_runtime_header<T: 'static>(
     header
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 pub(crate) fn host_header_and_state_for_stop<T: 'static>(
     arg: NonNull<core::ffi::c_void>,
 ) -> Option<(&'static FirmwareRuntimeHeader, NonNull<T>)> {
@@ -137,7 +126,6 @@ pub(crate) fn host_header_and_state_for_stop<T: 'static>(
     Some((header, state))
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 pub(crate) fn finish_stop_host_header<T: 'static>(
     header: &'static FirmwareRuntimeHeader,
 ) -> Option<NonNull<T>> {
@@ -154,7 +142,6 @@ pub(crate) fn finish_stop_host_header<T: 'static>(
     state
 }
 
-#[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
 pub(crate) fn unregister_host_loader_slot(info: &crate::ffi::LibInfo) {
     let slot_addr = core::ptr::from_ref(info).addr();
     let arg_addr = NonNull::new(info.arg).map(|ptr| ptr.as_ptr().addr());
@@ -169,7 +156,7 @@ pub(crate) fn unregister_host_loader_slot(info: &crate::ffi::LibInfo) {
     });
 }
 
-#[cfg(all(not(target_arch = "arm"), test))]
+#[cfg(test)]
 pub(crate) fn probe_live_host_header_for_tests<T: 'static>(
     arg: *mut core::ffi::c_void,
 ) -> Option<()> {

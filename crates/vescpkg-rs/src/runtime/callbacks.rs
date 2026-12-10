@@ -72,7 +72,7 @@ impl CallbackRegistrations {
 }
 
 /// Shared mutex-protected runtime metadata (threads and callback registrations)
-/// embedded in both host [`RuntimeSlot`] and ARM [`FirmwareRuntimePayload`].
+/// embedded in both host [`super::RuntimeSlot`] and ARM `FirmwareRuntimePayload`.
 pub(super) struct RuntimePayloadMeta {
     pub(super) state_lock: RuntimeMutex,
     pub(super) threads: UnsafeCell<Option<crate::thread::ThreadGroup>>,
@@ -159,8 +159,7 @@ impl RuntimePayloadMeta {
 /// Disable every typed callback trampoline owned by the SDK before package
 /// state is torn down. Raw callback registration remains an explicit unsafe
 /// escape hatch and is not touched by this fail-closed gate.
-#[cfg(not(target_arch = "arm"))]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(all(not(target_arch = "arm"), feature = "test-support", not(test)))]
 pub(crate) fn disable_callback_dispatch() {
     crate::can_bus::disable_callback_dispatch();
     crate::commands::disable_callback_dispatch();

@@ -96,7 +96,7 @@ impl CallbackFlags {
 /// touching any payload or mutex.
 ///
 /// All large runtime state (`T`, 511-byte `AppDataReplyBuffer`, `ThreadGroup`,
-/// and `ChibiOS` mutex handles) lives in [`FirmwareRuntimePayload<T>`], which is
+/// and `ChibiOS` mutex handles) lives in `FirmwareRuntimePayload<T>`, which is
 /// dropped and freed back to the VESC heap once active guards drain.
 ///
 /// # VESC / provider synchronization boundary
@@ -363,7 +363,7 @@ pub(crate) unsafe fn drop_and_free_firmware_payload_with<T>(
 ///
 /// # Safety
 ///
-/// `payload` must come from [`PackageStateStore::finish_stop_and_take_payload`]
+/// `payload` must come from [`super::PackageStateStore::finish_stop_and_take_payload`]
 /// after draining all active guards.
 pub(crate) unsafe fn drop_and_free_firmware_payload<T>(
     payload: NonNull<FirmwareRuntimePayload<T>>,
@@ -422,7 +422,7 @@ impl FirmwareRuntimeHeader {
         state
     }
 
-    /// Borrow the typed payload while the caller holds a live [`LifecycleEntry`]
+    /// Borrow the typed payload while the caller holds a live [`super::LifecycleEntry`]
     /// or exclusive stop ownership before `payload` is cleared.
     ///
     /// # Safety

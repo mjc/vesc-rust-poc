@@ -78,8 +78,7 @@ mod tests;
 pub(crate) use callbacks::CallbackRegistrations;
 #[cfg(not(target_arch = "arm"))]
 use callbacks::RuntimePayloadMeta;
-#[cfg(not(target_arch = "arm"))]
-#[cfg_attr(any(test, not(feature = "test-support")), allow(unused_imports))]
+#[cfg(all(not(target_arch = "arm"), feature = "test-support", not(test)))]
 pub(crate) use callbacks::disable_callback_dispatch;
 #[cfg(target_arch = "arm")]
 pub(crate) use callbacks::release_callback_registrations;
@@ -440,8 +439,9 @@ pub struct PackageStateAccess<'a, T: Send + 'static> {
 /// One admitted callback session with scoped package-state phases.
 ///
 /// The lifecycle entry keeps package state alive for the whole callback while
-/// each [`Self::with_state`] or [`Self::with_state_mut`] call independently
-/// acquires and releases the state lock.
+/// each [`PackageStateSession::with_state`] or
+/// [`PackageStateSession::with_state_mut`] call independently acquires and
+/// releases the state lock.
 #[cfg(not(target_arch = "arm"))]
 enum PackageStateSessionInner<'a, T: Send + 'static> {
     Installed {

@@ -122,7 +122,7 @@ use vescpkg_rs::{CustomEeprom, EepromWordOffset};
 
 fn read_without_effects(eeprom: CustomEeprom) {
     let offset = EepromWordOffset::from_index(0);
-    let _ = eeprom.read(offset);
+    let _ = eeprom.with_effects().read(offset);
 }
 ```
 

@@ -17,7 +17,7 @@ use super::yield_wait;
 /// `StatefulLbmExtension` on the `LispBM` evaluator thread) and release locks in
 /// strict closure-scoped LIFO order. ISR-context callbacks such as
 /// `PwmCallbackHandler` are stateless and only read lock-free atomics in
-/// [`CallbackFlags`].
+/// `CallbackFlags`.
 ///
 /// On ARM firmware this acquires a priority-inheriting `ChibiOS` mutex via
 /// `VESC_IF->mutex_create` / `mutex_lock` / `mutex_unlock` (preventing priority
