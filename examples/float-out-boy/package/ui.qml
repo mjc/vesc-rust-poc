@@ -844,7 +844,7 @@ TextEdit{id:csvClipboard
 visible:false
 readOnly:true
 wrapMode:TextEdit.NoWrap}
-function copyTrailCsvToClipboard(csv,count){csvClipboard.text=csv;csvClipboard.selectAll();csvClipboard.copy();csvClipboard.text="";VescIf.emitStatusMessage("Shadow CSV copied (%1 samples)".arg(count),true);}
+function copyTrailCsvToClipboard(csv,count){csvClipboard.text=csv;csvClipboard.selectAll();csvClipboard.copy();csvClipboard.text="";VescIf.emitStatusMessage("Trail CSV copied (%1 samples)".arg(count),true);}
 property var activeTrailUploadXhr:null
 property int activeTrailUploadSeq:0
 Timer{id:trailCsvUploadTimeout
@@ -904,15 +904,15 @@ function show(data){if(!Utility.requestFilePermission()){VescIf.emitMessageDialo
 jsonData=JSON.stringify(data,null,4);open();}
 onAccepted:{writeDialogTextFile(fileUrl.toString(),".json",jsonData,"File saved");}}
 Dl.FileDialog{id:csvSaveDialog
-title:"Save shadow telemetry CSV"
+title:"Save trail telemetry CSV"
 nameFilters:["CSV (*.csv)"]
 selectExisting:false
 property string csvData
 function show(data){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
 csvData=data;open();}
-onAccepted:{writeDialogTextFile(fileUrl.toString(),".csv",csvData,"Shadow CSV saved");}}
+onAccepted:{writeDialogTextFile(fileUrl.toString(),".csv",csvData,"Trail CSV saved");}}
 BaseDialog{id:csvExportDialog
-title:"Shadow Telemetry CSV"
+title:"Trail Telemetry CSV"
 implicitHeight:fullHeight
 standardButtons:Dialog.Close
 property string csvData:""
@@ -928,7 +928,7 @@ RowLayout{Layout.fillWidth:true
 Button{text:"Copy All"
 Layout.fillWidth:true
 enabled:csvExportDialog.csvData.length>0
-onClicked:{csvTextArea.selectAll();csvTextArea.copy();VescIf.emitStatusMessage("Shadow CSV copied (%1 samples)".arg(csvExportDialog.sampleCount),true);}}
+onClicked:{csvTextArea.selectAll();csvTextArea.copy();VescIf.emitStatusMessage("Trail CSV copied (%1 samples)".arg(csvExportDialog.sampleCount),true);}}
 Button{text:"Select All"
 Layout.fillWidth:true
 enabled:csvExportDialog.csvData.length>0

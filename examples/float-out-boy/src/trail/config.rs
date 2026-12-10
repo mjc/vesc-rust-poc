@@ -66,15 +66,17 @@ pub const fn trail_control_eligibility(
 ///
 /// Initializes fresh unwritten companion EEPROM (`DefaultAfterReadFailure`) to
 /// [`TrailConfigV1::DEFAULT`] (`TrailMode::TrailFeel`, `gains_enable = true`),
-/// and fails closed to [`TrailConfigV1::FAIL_CLOSED`] (`TrailMode::TrailFeel`,
-/// `gains_enable = false`, neutral zeroed terrain gains) on any corrupt, legacy, or torn image (`DefaultAfterInvalidImage`).
+/// migrates pre-removal v3 EEPROM images carrying retired modes or the retired
+/// shadow flag via [`TrailConfigV1::decode_persisted`], and fails closed to
+/// [`TrailConfigV1::FAIL_CLOSED`] (`TrailMode::TrailFeel`,
+/// `gains_enable = false`, neutral zeroed terrain gains) on any corrupt or torn image (`DefaultAfterInvalidImage`).
 #[must_use]
 pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<TrailConfigV1> {
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
     let mut loaded = effects
         .eeprom()
         .read_validated_at_or_default::<TrailConfigV1, { TrailConfigV1::BYTES }>(start, |image| {
-            TrailConfigV1::decode(image).ok()
+            TrailConfigV1::decode_persisted(image).ok()
         });
     if loaded.outcome() == vescpkg_rs::PersistedLoadOutcome::Persisted {
         return loaded;
@@ -254,6 +256,30 @@ mod tests {
         assert_eq!(corrupt.value().mode, TrailMode::TrailFeel);
         assert!(!corrupt.value().gains_enable);
         assert_f32_eq!(corrupt.value().load_gain_up_deg_per_m_s2, 0.0);
+
+        // Pre-PR #109 v3 images with shadow bit 0x01 or retired mode 0/1 migrate cleanly.
+        let calibrated = TrailConfigV1 {
+            mass_kg: 95.0,
+            calibration_id: 99,
+            ..TrailConfigV1::DEFAULT
+        };
+        let mut legacy_shadow = calibrated.encode();
+        legacy_shadow[7] |= 0x01;
+        let shadow_crc =
+            float_out_boy_protocol::trail::crc32_ieee(&legacy_shadow[..TrailConfigV1::BYTES - 4]);
+        legacy_shadow[TrailConfigV1::BYTES - 4..].copy_from_slice(&shadow_crc.to_le_bytes());
+        assert!(
+            effects
+                .eeprom()
+                .write_signature_committed_image_at(
+                    EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD),
+                    &legacy_shadow,
+                )
+                .is_ok()
+        );
+        let migrated_shadow = load_persisted_trail_config(effects);
+        assert_eq!(migrated_shadow.outcome(), PersistedLoadOutcome::Persisted);
+        assert_eq!(*migrated_shadow.value(), calibrated);
     }
 
     #[test]
