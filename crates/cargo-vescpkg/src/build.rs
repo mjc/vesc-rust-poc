@@ -2686,6 +2686,18 @@ mod tests {
             )
         );
         assert!(FLOAT_OUT_BOY_QML.contains(
+            "property real tempMotorStart:mcConfig.getParamDouble(\"l_temp_motor_start\")"
+        ));
+        assert!(
+            FLOAT_OUT_BOY_QML
+                .contains("property real currentMin:mcConfig.getParamDouble(\"l_current_min\")")
+        );
+        assert!(FLOAT_OUT_BOY_QML.contains("property bool disengageSettled:true"));
+        assert!(FLOAT_OUT_BOY_QML.contains("var keepUnsaved=ackStatus===0&&trailConfigLoaded&&trailConfigUnsaved&&recvdCrc===trailConfigCrc32;"));
+        assert!(FLOAT_OUT_BOY_QML.contains(
+            "height:Math.max(presetsColumn.implicitHeight+0.30*mainItem.unit,presetsPage.height)"
+        ));
+        assert!(FLOAT_OUT_BOY_QML.contains(
             "enabled:mainItem.state.trailConfigLoaded&&!mainItem.state.trailConfigPending&&!mainItem.state.trailConfigWritePending&&mainItem.state.isParked"
         ));
         assert!(FLOAT_OUT_BOY_QML.contains("text:mainItem.state.trailConfigWriteStatus"));

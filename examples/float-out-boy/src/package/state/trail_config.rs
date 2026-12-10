@@ -24,6 +24,7 @@ pub(in crate::package) enum TrailPersistRetry {
         timer: vescpkg_rs::WrappingTimer,
     },
     TerminalFailure,
+    Superseded,
 }
 
 impl FloatOutBoyPackageState {
@@ -204,18 +205,38 @@ impl FloatOutBoyPackageState {
             }
         }
         let can_persist = self.can_persist_config_immediately(now);
-        let use_persistence = match write_mode {
-            TrailConfigWriteMode::ApplyInMemoryOnly => false,
-            TrailConfigWriteMode::SaveWhenParked => can_persist,
-            TrailConfigWriteMode::ApplyAndDeferPersist => true,
-        };
-        if !use_persistence {
-            self.trail_config_persistence.supersede(next);
-            return (next, false, TrailConfigAckStatus::AppliedInMemoryOnly);
-        }
-        match self.trail_config_persistence.request(next, can_persist) {
-            Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
-            None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
+        match write_mode {
+            TrailConfigWriteMode::ApplyInMemoryOnly => {
+                if self.trail_config_persistence.is_writing() {
+                    self.trail_config_persist_retry = TrailPersistRetry::Superseded;
+                }
+                self.trail_config_persistence.drop_pending();
+                (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
+            }
+            TrailConfigWriteMode::SaveWhenParked => {
+                let can_save_now = can_persist
+                    && self.is_wheel_stationary()
+                    && !self.trail_config_persistence.is_writing();
+                if can_save_now {
+                    let _ = self.trail_config_persistence.request(next, true);
+                    (next, true, TrailConfigAckStatus::AppliedAndPersisted)
+                } else {
+                    if self.trail_config_persistence.is_writing() {
+                        self.trail_config_persist_retry = TrailPersistRetry::Superseded;
+                    }
+                    self.trail_config_persistence.drop_pending();
+                    (next, false, TrailConfigAckStatus::AppliedInMemoryOnly)
+                }
+            }
+            TrailConfigWriteMode::ApplyAndDeferPersist => {
+                if self.trail_config_persist_retry == TrailPersistRetry::Superseded {
+                    self.trail_config_persist_retry = TrailPersistRetry::Idle;
+                }
+                match self.trail_config_persistence.request(next, can_persist) {
+                    Some(_) => (next, true, TrailConfigAckStatus::AppliedAndPersisted),
+                    None => (next, false, TrailConfigAckStatus::AppliedInMemoryOnly),
+                }
+            }
         }
     }
 
@@ -225,7 +246,19 @@ impl FloatOutBoyPackageState {
         stored: bool,
         now: TimestampTicks,
     ) {
+        let superseded = self.trail_config_persist_retry == TrailPersistRetry::Superseded;
         self.trail_config_persistence.finish(*config, stored);
+        if superseded {
+            self.trail_config_persist_retry = TrailPersistRetry::Idle;
+            match self.trail_config_persistence {
+                DeferredPersistence::Failed(_) => {
+                    self.trail_config_persistence = DeferredPersistence::Clean;
+                }
+                DeferredPersistence::Clean
+                | DeferredPersistence::Pending(_)
+                | DeferredPersistence::Writing(_) => {}
+            }
+        }
         match self.trail_config_persistence {
             DeferredPersistence::Clean
             | DeferredPersistence::Pending(_)
@@ -234,7 +267,7 @@ impl FloatOutBoyPackageState {
             }
             DeferredPersistence::Failed(_) => {
                 let next_retries = match self.trail_config_persist_retry {
-                    TrailPersistRetry::Idle => 0,
+                    TrailPersistRetry::Idle | TrailPersistRetry::Superseded => 0,
                     TrailPersistRetry::Backoff { retries, .. } => retries,
                     TrailPersistRetry::TerminalFailure => MAX_TRAIL_DEFERRED_PERSIST_RETRIES,
                 };
@@ -295,7 +328,11 @@ impl FloatOutBoyPackageState {
             };
             self.trail_config_persistence.retry_failed();
         }
-        self.trail_config_persistence.begin_pending(can_begin)
+        let pending = self.trail_config_persistence.begin_pending(can_begin);
+        if pending.is_some() && self.trail_config_persist_retry == TrailPersistRetry::Superseded {
+            self.trail_config_persist_retry = TrailPersistRetry::Idle;
+        }
+        pending
     }
 }
 
@@ -529,6 +566,79 @@ mod tests {
             vescpkg_rs::PersistedLoadOutcome::Persisted
         );
         assert_eq!(*persisted.value(), ram_cfg);
+    }
+
+    #[test]
+    fn in_flight_write_does_not_persist_ram_only_follow_up_and_save_when_parked_checks_speed() {
+        use float_out_boy_protocol::trail::{
+            TrailConfigWriteMode, encode_set_trail_config_with_mode_request,
+        };
+
+        let mut state = FloatOutBoyPackageState::default();
+        let initial = TrailConfigV1::DEFAULT;
+        let deferred = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.25,
+            ..TrailConfigV1::DEFAULT
+        };
+        let ram_only = TrailConfigV1 {
+            load_gain_up_deg_per_m_s2: 1.75,
+            ..TrailConfigV1::DEFAULT
+        };
+
+        // Start a synchronous SaveWhenParked write without calling finish_trail_config_persistence yet.
+        let save_pkt = encode_set_trail_config_with_mode_request(
+            &initial,
+            TrailConfigWriteMode::SaveWhenParked,
+        );
+        let (_, should_store, ack) =
+            state.prepare_trail_config_update(&save_pkt[2..], TimestampTicks::from_ticks(1_000));
+        assert!(should_store);
+        assert_eq!(ack, TrailConfigAckStatus::AppliedAndPersisted);
+
+        // ApplyInMemoryOnly arriving while Writing must not enqueue `Pending(ram_only)`.
+        let ram_pkt = encode_set_trail_config_with_mode_request(
+            &ram_only,
+            TrailConfigWriteMode::ApplyInMemoryOnly,
+        );
+        let (applied, should_store_ram, ack_ram) =
+            state.prepare_trail_config_update(&ram_pkt[2..], TimestampTicks::from_ticks(1_100));
+        assert_eq!(applied, ram_only);
+        assert!(!should_store_ram);
+        assert_eq!(ack_ram, TrailConfigAckStatus::AppliedInMemoryOnly);
+        state.finish_trail_config_persistence(&initial, false, TimestampTicks::from_ticks(1_200));
+        assert!(!state.deferred_trail_config_persistence_ready(TimestampTicks::from_ticks(50_000)));
+        assert!(
+            state
+                .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(50_000))
+                .is_none()
+        );
+
+        // Rolling wheel in Ready (> 1s after disengage) must block SaveWhenParked.
+        state.all_data_payloads.set_ride_state(
+            state
+                .all_data_payloads
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Ready),
+        );
+        state.all_data_payloads =
+            state
+                .all_data_payloads
+                .with_vehicle_speed(vescpkg_rs::VehicleSpeed::new(
+                    vescpkg_rs::Speed::from_meters_per_second(0.5),
+                ));
+        let rolling_pkt = encode_set_trail_config_with_mode_request(
+            &deferred,
+            TrailConfigWriteMode::SaveWhenParked,
+        );
+        let (_, should_store_roll, ack_roll) = state
+            .prepare_trail_config_update(&rolling_pkt[2..], TimestampTicks::from_ticks(60_000));
+        assert!(!should_store_roll);
+        assert_eq!(ack_roll, TrailConfigAckStatus::AppliedInMemoryOnly);
+        assert!(
+            state
+                .begin_deferred_trail_config_persistence(TimestampTicks::from_ticks(80_000))
+                .is_none()
+        );
     }
 
     #[test]

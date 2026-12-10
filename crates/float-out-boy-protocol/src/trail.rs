@@ -846,11 +846,8 @@ impl TrailConfigV1 {
         if payload.len() == Self::BYTES + 1
             && let Some((mode_byte, config_bytes)) = payload.split_last()
         {
-            let write_mode = match *mode_byte {
-                0 => TrailConfigWriteMode::ApplyInMemoryOnly,
-                1 => TrailConfigWriteMode::SaveWhenParked,
-                other => return Err(TrailConfigError::InvalidWriteMode(other)),
-            };
+            let write_mode = TrailConfigWriteMode::from_wire_id(*mode_byte)
+                .ok_or(TrailConfigError::InvalidWriteMode(*mode_byte))?;
             return Ok((config_bytes, write_mode));
         }
         Err(TrailConfigError::InvalidLength {
@@ -1783,11 +1780,20 @@ mod tests {
             Ok((cfg, TrailConfigWriteMode::SaveWhenParked))
         );
 
+        let defer_pkt = encode_set_trail_config_with_mode_request(
+            &cfg,
+            TrailConfigWriteMode::ApplyAndDeferPersist,
+        );
+        assert_eq!(
+            TrailConfigV1::decode_set_payload(&defer_pkt[2..]),
+            Ok((cfg, TrailConfigWriteMode::ApplyAndDeferPersist))
+        );
+
         let mut bad_mode = save_pkt;
-        bad_mode[TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES - 1] = 2;
+        bad_mode[TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES - 1] = 3;
         assert_eq!(
             TrailConfigV1::decode_set_payload(&bad_mode[2..]),
-            Err(TrailConfigError::InvalidWriteMode(2))
+            Err(TrailConfigError::InvalidWriteMode(3))
         );
     }
 }

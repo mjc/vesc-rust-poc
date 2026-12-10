@@ -40,6 +40,22 @@ fn deferred_persistence_keeps_newer_pending_value_when_write_fails() {
 }
 
 #[test]
+fn drop_pending_clears_queued_follow_up_without_clearing_active_write() {
+    let mut state = DeferredPersistence::default();
+
+    assert_eq!(state.request(1, false), None);
+    state.drop_pending();
+    assert_eq!(state.begin_pending(true), None);
+
+    assert_eq!(state.request(2, true), Some(2));
+    assert_eq!(state.request(3, true), None);
+    state.drop_pending();
+    assert!(state.is_writing());
+    state.finish(2, true);
+    assert_eq!(state.begin_pending(true), None);
+}
+
+#[test]
 fn validated_image_reads_distinguish_persisted_invalid_and_missing_data() {
     let firmware = FirmwareTest::new();
     let eeprom = firmware.effects().eeprom();

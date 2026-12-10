@@ -199,6 +199,18 @@ impl FloatOutBoyPackageState {
         }
     }
 
+    pub(super) fn is_wheel_stationary(&self) -> bool {
+        self.all_data_payloads.electrical_speed().rpm().abs()
+            < super::limits::quick_stop::STOPPED_ERPM
+            && self
+                .all_data_payloads
+                .vehicle_speed()
+                .speed()
+                .as_meters_per_second()
+                .abs()
+                <= 0.25
+    }
+
     pub(super) fn can_persist_config_immediately(&self, now: TimestampTicks) -> bool {
         let read_idle = match self.config_eeprom_read_state {
             ConfigEepromReadState::Idle => true,
