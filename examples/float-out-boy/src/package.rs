@@ -12,6 +12,7 @@
 mod callbacks;
 mod custom_config;
 mod imu_callback;
+pub(crate) mod motor_control;
 mod startup;
 mod state;
 mod threads;

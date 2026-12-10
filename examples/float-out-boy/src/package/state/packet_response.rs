@@ -12,12 +12,12 @@ use crate::protocol::{
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response,
 };
-use vescpkg_rs::prelude::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, FirmwareFault,
-    FirmwareFaultWireCode, OdometerMeters, SignedRatio, TimestampTicks, TripDistance,
+use vescpkg_rs::prelude::{SignedRatio, TimestampTicks};
+use vescpkg_rs::{
+    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, DataRecorderFlags,
+    FirmwareFault, FirmwareFaultWireCode, MotorTelemetry, OdometerMeters, TripDistance,
     WattHoursCharged, WattHoursDischarged,
 };
-use vescpkg_rs::{DataRecorderFlags, MotorTelemetry};
 
 #[derive(Clone, Copy)]
 pub(in crate::package) struct InfoSnapshot {

@@ -4,7 +4,9 @@
 //! [`c_libs/examples/ssd1306`](https://github.com/vedderb/vesc_pkg/blob/ddf1e162d5b7d01d848263af317cc7f8f14c0d14/c_libs/examples/ssd1306/code.c)
 //! example; the leased GPIO bus demonstrates the safe package-side ownership shape.
 
-use vescpkg_rs::prelude::*;
+use vescpkg_rs::{
+    DigitalGpioLease, DigitalOutputLevel, DigitalPin, Gpio, GpioError, GpioMode, Output,
+};
 
 /// Width of the SSD1306-compatible framebuffer used by the official example.
 pub const SSD1306_WIDTH: usize = 128;

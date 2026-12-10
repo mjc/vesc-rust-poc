@@ -2,15 +2,14 @@ use super::FloatOutBoyPackageState;
 use super::limits::traction_loss;
 use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
 use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
-use vescpkg_rs::prelude::{
-    BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DVoltage,
+use vescpkg_rs::prelude::{Current, Frequency, Ratio, Resistance, SampleRate, SignedRatio};
+use vescpkg_rs::{
+    BatteryCellCount, BatteryCurrent, BatteryVoltage, DCurrent, DVoltage, DirectionalCurrentLimits,
     DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault,
-    FluxLinkage, Frequency, Inductance, InputCurrent, InputVoltage, MosfetTemperature,
-    MotorCurrent, MotorCurrentLimit, MotorTemperature, QCurrent, QVoltage, Ratio, Resistance,
-    SampleRate, SignedRatio, SignedTripDistance, TemperatureLimitStart, TotalMotorCurrent,
-    VehicleSpeed,
+    FluxLinkage, Inductance, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent,
+    MotorCurrentLimit, MotorTelemetry, MotorTemperature, QCurrent, QVoltage, SignedTripDistance,
+    TemperatureLimitStart, TotalMotorCurrent, VehicleSpeed,
 };
-use vescpkg_rs::{DirectionalCurrentLimits, MotorTelemetry};
 
 const CURRENT_FILTER_Q: f32 = 0.707;
 const DEFAULT_CURRENT_FILTER_FREQUENCY: Frequency = Frequency::from_hertz(20.0);
@@ -32,9 +31,9 @@ pub(in crate::package) struct MotorConfigSnapshot {
     pub(super) motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
     pub(super) battery_current_limits: DirectionalCurrentLimits<InputCurrent>,
     pub(super) mosfet_temperature_limit_start: TemperatureLimitStart,
-    pub(super) mosfet_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
+    pub(super) mosfet_temperature_limit_end: vescpkg_rs::TemperatureLimitEnd,
     pub(super) motor_temperature_limit_start: TemperatureLimitStart,
-    pub(super) motor_temperature_limit_end: vescpkg_rs::prelude::TemperatureLimitEnd,
+    pub(super) motor_temperature_limit_end: vescpkg_rs::TemperatureLimitEnd,
     pub(super) temp_accel_dec: Ratio,
     pub(super) battery_cell_count: Option<BatteryCellCount>,
     pub(super) motor_torque_constant: Option<crate::motor_torque::MotorTorqueConstant>,

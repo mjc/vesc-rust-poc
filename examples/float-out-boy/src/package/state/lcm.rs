@@ -10,8 +10,8 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState, degrees,
 };
-use vescpkg_rs::MotorTelemetry;
-use vescpkg_rs::prelude::{Angle, FirmwareFaultWireCode};
+use vescpkg_rs::prelude::Angle;
+use vescpkg_rs::{FirmwareFaultWireCode, MotorTelemetry};
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
 const MAX_LCM_PAYLOAD_LENGTH: usize = 64;

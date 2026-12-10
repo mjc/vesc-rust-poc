@@ -1,9 +1,9 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
 use crate::trail::RideCurrent;
-use vescpkg_rs::DirectionalCurrentLimits;
-use vescpkg_rs::prelude::{
-    Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
+use vescpkg_rs::prelude::{Angle, AngularVelocity};
+use vescpkg_rs::{
+    AngleCurrentGain, DirectionalCurrentLimits, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
     MotorCurrentLimit, PidScale, RateCurrentGain,
 };
 

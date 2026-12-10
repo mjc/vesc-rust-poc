@@ -9,12 +9,12 @@ use crate::protocol::{
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 #[test]
 fn float_out_boy_run_states_map_to_shared_motor_control_states() {
-    use vescpkg_rs::MotorControlRunState;
+    use crate::package::motor_control::MotorControlRunState;
 
     assert_eq!(
         MotorControlRunState::from(FloatOutBoyRunState::Disabled),

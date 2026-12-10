@@ -1,5 +1,4 @@
-use crate::RingCursor;
-use crate::prelude::{FirmwareFault, FirmwareFaultWireCode, TimestampTicks};
+use crate::{FirmwareFault, FirmwareFaultWireCode, RingCursor, TimestampTicks};
 
 /// Primary alert identifier used for firmware faults in [`FirmwareFaultHistory`].
 pub const FIRMWARE_FAULT_ALERT_ID: u8 = 1;
@@ -180,7 +179,7 @@ impl<const N: usize> FirmwareFaultHistory<N> {
 #[cfg(test)]
 mod tests {
     use super::{FirmwareFaultHistory, FirmwareFaultRecord};
-    use crate::prelude::{FirmwareFault, FirmwareFaultId, TimestampTicks};
+    use crate::{FirmwareFault, FirmwareFaultId, TimestampTicks};
     use std::vec::Vec;
 
     fn records<const N: usize>(history: &FirmwareFaultHistory<N>) -> Vec<FirmwareFaultRecord> {

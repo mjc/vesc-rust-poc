@@ -7,8 +7,8 @@ use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
     FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 fn ready_payloads(mode: FloatOutBoyMode, balance_pitch: Angle) -> FloatOutBoyAllDataPayloads {
     // C map: these READY fixtures build the same startup attitude and base payload

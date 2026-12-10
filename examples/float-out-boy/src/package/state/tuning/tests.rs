@@ -7,8 +7,8 @@ use crate::config::{
     FloatOutBoyBalanceConfig as B, FloatOutBoyConfigEditor, FloatOutBoyConfigImage,
     FloatOutBoyFilterConfig as H, TorqueTiltStrength,
 };
-use vescpkg_rs::CustomConfigScaledValue;
-use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte};
+use vescpkg_rs::prelude::{Angle, Current};
+use vescpkg_rs::{CustomConfigScaledValue, MotorCurrent, PidScale, RateCurrentGain, WireByte};
 
 #[test]
 fn tune_nibble_keeps_exact_endpoints_without_primitive_conversions() {

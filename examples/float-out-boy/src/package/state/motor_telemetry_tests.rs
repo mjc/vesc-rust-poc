@@ -10,8 +10,8 @@ use crate::protocol::{
     FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
 use std::vec::Vec;
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 #[test]
 fn zero_current_filter_frequency_uses_refloat_twenty_hertz_fallback() {
@@ -239,13 +239,13 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
         )
         .with_duty_cycle_limit(DutyCycleLimit::new(Ratio::from_ratio_const(0.93)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
-    let settings = firmware.settings();
     firmware.with_effects(|effects| {
+        let settings = effects.settings();
         settings
-            .set_input_current_max(effects, InputCurrent::new(Current::from_amps(31.0)))
+            .set_input_current_max(InputCurrent::new(Current::from_amps(31.0)))
             .unwrap();
         settings
-            .set_input_current_min(effects, InputCurrent::new(Current::from_amps(13.0)))
+            .set_input_current_min(InputCurrent::new(Current::from_amps(13.0)))
             .unwrap();
     });
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());

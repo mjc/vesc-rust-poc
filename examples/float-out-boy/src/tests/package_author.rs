@@ -15,7 +15,7 @@ use crate::protocol::{
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
     encode_float_out_boy_all_data_fault_response,
 };
-use vescpkg_rs::prelude::*;
+use vescpkg_rs::*;
 
 #[test]
 fn test_package_start_installs_state_and_runs_startup() {

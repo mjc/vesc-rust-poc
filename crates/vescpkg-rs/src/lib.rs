@@ -120,7 +120,6 @@ mod logging;
 /// Float math entrypoints backed by Rust `libm` on package and host builds.
 #[cfg(feature = "math")]
 mod math;
-mod motor_control;
 mod numeric;
 mod nvm;
 mod packet;
@@ -299,7 +298,6 @@ pub use inputs::{
     TimeoutSnapshot,
 };
 pub use logging::{FirmwareLog, LogError};
-pub use motor_control::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 #[cfg(feature = "math")]
 pub use numeric::BiquadLowPass;
 #[cfg(feature = "math")]
@@ -401,66 +399,27 @@ pub use types::*;
 
 /// Curated imports for native VESC package code.
 pub mod prelude {
-    pub use crate::types::*;
     pub use crate::units::{
-        Acceleration, AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current,
-        DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage,
-        Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power,
-        PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
-        STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
-        TachometerSteps, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
-    };
-    pub use crate::{
-        AdvancedFoc, AdvancedFocError, AnalogGpioLease, AnalogPin, AppDataHandler, AppDataPacket,
-        AppDataReply, AppDataReplyError, AppDataReplyOutcome, BmsFaults, BmsMonitor, BmsSample,
-        BmsStartupGrace, BmsTemperature, BmsThresholds, CanBus, CanError, CanHardwareType,
-        CanReceiverGuard, CanReceiverHandler, CanReceiverId, CanRemoteMotor, CanStatus, CanStatus2,
-        CanStatus3, CanStatus4, CanStatus5, CanStatus6, CanStatusStore, CommandError,
-        CommandReplyHandler, CommandReplyLease, Commands, ConfigBytes, ConfigXml, CustomEeprom,
-        DataRecorder, DataRecorderFlags, DataRecorderProtocol, DataRecorderReply,
-        DecimatedRecordRing, DeferredPersistence, DigitalGpioLease, DigitalOutputLevel, DigitalPin,
-        DirectionalCurrentLimits, Eeprom, EepromError, EepromWord, EepromWordOffset, Encoder,
-        EncoderError, EncoderHandler, EncoderRegistration, ExtensionDescriptor, ExtensionName,
-        ExtensionRegistration, FIRMWARE_FAULT_ALERT_ID, Firmware, FirmwareAhrs, FirmwareAhrsError,
-        FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareCapabilities, FirmwareClock,
-        FirmwareEffects, FirmwareFaultHistory, FirmwareFaultRecord, FirmwareFloatSetting,
-        FirmwareImu, FirmwareInputs, FirmwareIntSetting, FirmwareLog, FirmwareMotorOutput,
-        FirmwareMotorTelemetry, FirmwareMutex, FirmwareSemaphore, FirmwareSettings, FirmwareStr,
-        FirmwareThread, FirmwareThreadControl, FirmwareThreads, FixedRateLoopTiming,
-        FixedRecordRing, FixedRecordStorage, FixedRingIndex, FocAudio, FocAudioError,
-        FocAudioSampleTable, FocAudioStopMode, FromLispArgs, FromLispValue, Gnss, GnssError,
-        GnssSnapshot, Gpio, GpioError, GpioMode, HapticBeatDuration, HapticPlayback,
-        HapticPulsePattern, HapticPulsePlayer, Imu, ImuCalibration, ImuCalibrationError,
-        ImuReadCallback, ImuReadCallbackError, ImuReadCallbackLease, ImuReadHandler, Input,
-        InputError, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispContextId, LispCtx,
-        LispFlatValue, LispFlatValueBuilder, LispFlatValueError, LispIntegerError, LispList,
-        LispListError, LispMessageError, LispProcess, LispSymbol, LispValue, LogError,
-        MAX_APP_DATA_PAYLOAD_LEN, MAX_RETAINED_TOMBSTONE_GENERATIONS, MotorCommandError,
-        MotorControl, MotorControlRunState, MotorCurrentBounds, MotorKinematics, MotorOutput,
-        MotorReleaseOutcome, MotorTelemetry, Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset,
-        Output, PackageRuntimeState, PackageStart, PackageStartError, PackageStateAccess,
-        PackageStateStore, PackageStopDisposition, PacketCodec, PacketError, PacketHandler,
-        PacketRegistration, PacketWriter, ParkingBrakeMode, PersistedLoadOutcome, PersistedValue,
-        Plot, PlotError, PpmSnapshot, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease,
-        RemoteInputSnapshot, RingCursor, SampleRateTracker, SampleRateTrackingPolicy,
-        SemaphoreWaitOutcome, SettingsError, SettingsMut, ShutdownInhibit, SmoothSetpoint,
-        SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier, SmoothedAngleSlew,
-        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
-        StatelessThread, StatelessThreadContext, Terminal, TerminalArgs, TerminalError,
-        TerminalHandler, TerminalRegistration, ThreadContext, ThreadError, ThreadName, ThreadSpec,
-        ThreadSpecGroup, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, TimeoutSnapshot,
-        TimerInstant, TypedPwmCallbackLease, TypedThreadSpec, Uart, UartDuplexMode, UartError,
-        UartSession, Unconfigured, VescPackage, WrappedAngleMotion, WrappingTimer, angle_step,
-        current_limit_saturation, ema_alpha, expire_timer_whole_seconds, haptic_strength_scale,
-        register_imu_read_callback, slew_toward, timer_older, timer_older_whole_seconds,
+        Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, Frequency, Percent,
+        PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ,
+        SampleRate, SignedRatio, Speed, SystemTicks, TimestampTicks, Torque, VescSeconds, Voltage,
     };
     #[cfg(feature = "math")]
+    pub use crate::{Ahrs, AxisMahony, BiquadLowPass};
     pub use crate::{
-        Ahrs, AhrsParameterError, AxisMahony, BiquadLowPass, Madgwick, MotorKinematicsConfig,
+        AppDataHandler, AppDataPacket, AppDataReply, Eeprom, ExtensionDescriptor, ExtensionName,
+        ExtensionRegistration, Firmware, FirmwareClock, FirmwareEffects, FirmwareImu,
+        FirmwareMutex, FirmwareSemaphore, FirmwareThread, FirmwareThreadControl, FirmwareThreads,
+        FromLispArgs, FromLispValue, Imu, InputsEffects, IntoLispValue, LbmExtension, LispArgs,
+        LispCtx, LispValue, MotorOutput, MotorTelemetry, NvmEffects, PackageStart,
+        PackageStartError, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome, SettingsMut,
+        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
+        StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
+        ThreadWorkingAreaSize, TypedThreadSpec, VescPackage,
     };
     #[cfg(feature = "alloc")]
-    pub use crate::{FallibleBox, OwnedPacketRegistration, VescAllocator};
+    pub use crate::{FallibleBox, VescAllocator};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.
@@ -523,6 +482,17 @@ mod tests {
     #[test]
     fn package_author_prelude_exports_runtime_surface() {
         use crate::prelude::*;
+        use crate::{
+            BrakeSwitch, ConfigBytes, ConfigXml, CustomConfigScaledField, CustomEeprom,
+            DataRecorder, DirectionalCurrentLimits, EepromWord, EepromWordOffset,
+            FirmwareFaultHistory, FirmwareInputs, FirmwareLog, FirmwareMotorOutput,
+            FirmwareMotorTelemetry, FixedRateLoopTiming, FocAudio, FocAudioError,
+            FocAudioSampleTable, GpioError, GpioMode, InputError, LispContextId, LispFlatValue,
+            LispMessageError, LispProcess, LispSymbol, MotorCommandError, MotorCurrentLimit,
+            PackageRuntimeState, PackageStateStore, PacketHandler, PacketRegistration, PpmSnapshot,
+            RemoteInputSnapshot, SampleRateTracker, ShutdownInhibit, TimeoutSnapshot,
+            UartDuplexMode, WrappingTimer,
+        };
 
         struct DummyState;
         static DUMMY_STATE: PackageStateStore<DummyState> = PackageStateStore::new();
@@ -556,9 +526,9 @@ mod tests {
         let _: Option<RemoteInputSnapshot> = None;
         let _: Option<ShutdownInhibit> = None;
         let _: Option<TimeoutSnapshot> = None;
-        let _: Option<FirmwareStr<'_>> = None;
+        let _: Option<crate::FirmwareStr<'_>> = None;
         let _: Option<UartDuplexMode> = None;
-        let _: Option<FirmwareCapabilities> = None;
+        let _: Option<crate::FirmwareCapabilities> = None;
         let _: Option<FirmwareEffects> = None;
         let _: Option<AppDataPacket<'_>> = None;
         let _: Option<AppDataReply<'_>> = None;
@@ -574,8 +544,6 @@ mod tests {
         let _: Option<FirmwareMotorOutput> = None;
         let _: Option<FirmwareThreadControl> = None;
         let _: Option<PackageStopDisposition> = None;
-        let _: Option<MotorControl> = None;
-        let _: Option<ParkingBrakeMode> = None;
         let _: Option<WrappingTimer> = None;
         let _: Option<FixedRateLoopTiming> = None;
         let _: Option<GpioError> = None;
@@ -585,17 +553,19 @@ mod tests {
         let _: Option<DirectionalCurrentLimits<MotorCurrentLimit>> = None;
         let _: Option<MotorCommandError> = None;
         let _: Option<FirmwareFaultHistory<8>> = None;
-        let _: Option<BmsMonitor> = None;
+        let _: Option<crate::BmsMonitor> = None;
         let _: Option<DataRecorder<(), 8>> = None;
         let _: Option<SampleRateTracker> = None;
         let _: Option<CustomConfigScaledField<Angle>> = None;
+        let _: Option<ConfigBytes<'_, 1>> = None;
+        let _: Option<ConfigXml<'_>> = None;
 
         assert_eq!(switch, BrakeSwitch::Released);
     }
 
     #[test]
     fn config_bytes_are_a_regular_borrowed_value() {
-        use crate::prelude::*;
+        use crate::{ConfigBytes, ConfigXml};
 
         let config: ConfigBytes<'_, 6> = ConfigBytes::new(b"config");
         let xml = ConfigXml::new(b"<config/>");

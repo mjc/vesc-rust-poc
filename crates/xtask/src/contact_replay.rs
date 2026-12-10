@@ -10,10 +10,12 @@ use float_out_boy_protocol::trail_contact::{
 };
 use serde::{Deserialize, Serialize};
 use vescpkg_rs::prelude::{
-    Acceleration, AccelerationG, BodyAccelG, BodyGyroRadS, Current, DirectionalMotorCurrent,
-    ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuOrientation,
-    ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, PropulsionGain,
-    Speed, VehicleSpeed, VescSeconds, accel_norm_and_fz_world,
+    Acceleration, AccelerationG, Current, PropulsionGain, Speed, VescSeconds,
+};
+use vescpkg_rs::{
+    BodyAccelG, BodyGyroRadS, DirectionalMotorCurrent, ImuAcceleration, ImuAccelerationX,
+    ImuAccelerationY, ImuAccelerationZ, ImuOrientation, ImuQuaternion, ImuQuaternionW,
+    ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, VehicleSpeed, accel_norm_and_fz_world,
 };
 
 use crate::trail::contact::{

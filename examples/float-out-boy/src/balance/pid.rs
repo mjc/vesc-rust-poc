@@ -1,10 +1,8 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::trail::{GainScheduleOutput, RideCurrent};
-use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, ElectricalSpeed, MotorCurrentLimit, PidScale, SampleRate, VescSeconds,
-};
+use vescpkg_rs::prelude::{Angle, AngularVelocity, Rpm, SampleRate, VescSeconds};
+use vescpkg_rs::{ElectricalSpeed, MotorCurrentLimit, PidScale};
 
 const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
 
@@ -259,7 +257,7 @@ impl LoopState {
     pub(super) fn commit_trail_anti_windup(
         mut self,
         config: &LoopConfig,
-        motor_torque_constant: vescpkg_rs::prelude::MotorTorqueConstant,
+        motor_torque_constant: vescpkg_rs::MotorTorqueConstant,
         eval: TrailPidEval,
         i_fb_clip_pid: RideCurrent,
         (anti_windup_gain, traction_control): (f32, bool),

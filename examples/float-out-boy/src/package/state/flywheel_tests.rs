@@ -7,13 +7,12 @@ use crate::package::test_support::{
     tick_float_out_boy_state_and_handle_packet,
 };
 use crate::protocol::{FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyRideState};
-use vescpkg_rs::WireByte;
-use vescpkg_rs::prelude::{
-    Angle, AngleCurrentGain, AngularVelocity, Current, DutyCycle, ImuAngularRate,
-    ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, MotorCurrent, RateCurrentGain,
-    Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
-};
+use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Ratio, SignedRatio, Voltage};
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{
+    AngleCurrentGain, DutyCycle, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
+    ImuAngularRateYaw, MotorCurrent, RateCurrentGain, Temperature, TemperatureLimitStart, WireByte,
+};
 
 fn send_flywheel(
     state: &mut FloatOutBoyPackageState,

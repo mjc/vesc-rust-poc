@@ -443,7 +443,7 @@ mod tests {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
@@ -529,7 +529,7 @@ mod tests {
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
         use float_out_boy_protocol::trail_telemetry::{TrailSessionInfoV1, TrailTelemetryV1};
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
@@ -633,7 +633,7 @@ mod tests {
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
         use float_out_boy_protocol::trail_telemetry::TrailTelemetryV1;
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
@@ -743,7 +743,7 @@ mod tests {
     fn make_wheel_radius_test_firmware(
         firmware_diameter_m: f32,
     ) -> vescpkg_rs::test_support::FirmwareTest {
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
         let firmware = vescpkg_rs::test_support::FirmwareTest::new()
             .with_motor_current_limits(
                 MotorCurrentLimit::new(Current::from_amps(60.0)),
@@ -785,7 +785,7 @@ mod tests {
             FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoySetpointAdjustment,
             FloatOutBoyStopCondition,
         };
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
 
         let base_payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,

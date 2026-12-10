@@ -1,12 +1,9 @@
-#![cfg(feature = "test-support")]
-#![allow(clippy::float_cmp)]
-//! Integration coverage for shared package motor-control state.
+//! Coverage for Float Out Boy package motor-control state.
 
-use vescpkg_rs::prelude::{
-    Current, Frequency, MotorCurrent, Rpm, SampleRate, TimestampTicks, VescSeconds,
-};
+use super::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
+use vescpkg_rs::MotorCurrent;
+use vescpkg_rs::prelude::{Current, Frequency, Rpm, SampleRate, TimestampTicks, VescSeconds};
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 
 #[test]
 fn parking_brake_mode_preserves_unknown_firmware_values() {
@@ -26,7 +23,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
         firmware.commanded_current_off_delay().duration(),
         VescSeconds::from_seconds(0.05)
     );
-    assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 5.0);
 
     assert!(control.apply(
         &firmware.motor(),
@@ -53,7 +50,7 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
     assert_eq!(firmware.current_command_count(), 1);
-    assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
     assert!(!control.apply(
         &firmware.motor(),
         MotorControlRunState::Disabled,
@@ -82,7 +79,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
     assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.duty_command_count(), 0);
-    assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
 
     // Moving at 15 ERPM (> 10 ERPM threshold) refreshes the brake timer and engages duty-0 hold.
     assert!(control.apply(
@@ -116,7 +113,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
             ParkingBrakeMode::IDLE,
             MotorCurrent::new(Current::from_amps(50.0)),
         ));
-        assert_eq!(firmware.commanded_current().current().as_amps(), 3.0);
+        assert_f32_eq!(firmware.commanded_current().current().as_amps(), 3.0);
     }
 
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
@@ -128,7 +125,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), 7.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 7.0);
 
     control.stop_tone();
     control.request_current(MotorCurrent::new(Current::from_amps(5.0)));
@@ -140,7 +137,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 5.0);
 }
 
 #[test]
@@ -179,7 +176,7 @@ fn shared_motor_control_keeps_high_frequency_tones_alive() {
         ParkingBrakeMode::NEVER,
         MotorCurrent::new(Current::ZERO),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), 2.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 2.0);
 }
 
 #[test]
@@ -193,6 +190,7 @@ fn shared_motor_control_preserves_long_tone_half_periods_above_255_ticks() {
 
     assert_eq!(control.tone_counter_for_test(), 500);
 }
+
 #[test]
 fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
     let firmware = FirmwareTest::new();
@@ -228,7 +226,7 @@ fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
             ParkingBrakeMode::NEVER,
             MotorCurrent::new(Current::ZERO),
         ));
-        assert_eq!(firmware.commanded_current().current().as_amps(), 5.0);
+        assert_f32_eq!(firmware.commanded_current().current().as_amps(), 5.0);
     }
 }
 
@@ -258,7 +256,7 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), 15.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 15.0);
 
     // Braking direction (-35 A - 10 A = -45 A) stays within [-60 A, 15 A].
     control.set_tone_phase_for_test(2, 1);
@@ -272,7 +270,7 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), -45.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), -45.0);
 }
 
 #[test]
@@ -316,6 +314,6 @@ fn motor_current_bounds_reject_invalid_intervals_and_clamp_non_finite_requests()
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),
     ));
-    assert_eq!(firmware.commanded_current().current().as_amps(), 0.0);
+    assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
     assert_eq!(firmware.brake_current_command_count(), 0);
 }

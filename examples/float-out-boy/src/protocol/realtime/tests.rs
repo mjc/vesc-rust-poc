@@ -9,10 +9,8 @@ use crate::protocol::{
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response, realtime_value,
 };
-use vescpkg_rs::prelude::{
-    Angle, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed, TimestampTicks, VehicleSpeed,
-    VescSeconds,
-};
+use vescpkg_rs::prelude::{Angle, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds};
+use vescpkg_rs::{FirmwareFaultWireCode, VehicleSpeed};
 
 fn live_values(
     remote: SignedRatio,

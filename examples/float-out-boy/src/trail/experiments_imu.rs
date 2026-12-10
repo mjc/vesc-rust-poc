@@ -772,10 +772,11 @@ mod tests {
     }
 
     fn make_zero_gyro_sample(accel: BodyAccelG, dt_s: f32) -> ImuReadSample {
-        use vescpkg_rs::prelude::{
-            AngularVelocity, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
-            ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
-            ImuMagneticFieldZ, MagneticFluxDensity, VescSeconds,
+        use vescpkg_rs::prelude::{AngularVelocity, VescSeconds};
+        use vescpkg_rs::{
+            ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+            ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ,
+            MagneticFluxDensity,
         };
         ImuReadSample::from_parts(
             accel.to_imu(),
@@ -796,8 +797,8 @@ mod tests {
     #[test]
     fn aided_orientation_eliminates_pitch_washout_phantom_slip_during_forward_accel() {
         use crate::trail::{ShadowAhrsInput, TrailShadowAhrs};
-        use vescpkg_rs::AxisMahony;
-        use vescpkg_rs::prelude::{MahonyPitchGain, MahonyRollGain, Ratio};
+        use vescpkg_rs::prelude::Ratio;
+        use vescpkg_rs::{AxisMahony, MahonyPitchGain, MahonyRollGain};
 
         let cfg = TrailConfigV1::DEFAULT;
         let dt_s = 0.002_f32;
@@ -950,7 +951,7 @@ mod tests {
         use crate::trail::{
             LandingInput, LandingPhase, LandingSample, TrailImuFastLatch, TrailLandingDetector,
         };
-        use vescpkg_rs::prelude::*;
+        use vescpkg_rs::*;
 
         let make_sample = |az_g: f32, dt_s: f32| {
             ImuReadSample::from_parts(

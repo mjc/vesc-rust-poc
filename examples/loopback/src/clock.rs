@@ -1,5 +1,6 @@
 //! Usage-shaped access to the distinct firmware clock domains.
 
+use vescpkg_rs::TimerInstant;
 use vescpkg_rs::prelude::*;
 
 /// Read system ticks, firmware float uptime, and the high-resolution timer together.
@@ -11,6 +12,7 @@ pub fn read_probe(clock: FirmwareClock) -> (TimestampTicks, VescSeconds, TimerIn
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::read_probe;
+    use vescpkg_rs::TimerInstant;
     use vescpkg_rs::prelude::*;
     use vescpkg_rs::test_support::FirmwareTest;
 

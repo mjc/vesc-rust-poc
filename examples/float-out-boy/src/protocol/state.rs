@@ -167,7 +167,7 @@ impl DarkRideSigned for vescpkg_rs::prelude::AngularVelocity {
     }
 }
 
-impl DarkRideSigned for vescpkg_rs::prelude::MotorCurrent {
+impl DarkRideSigned for vescpkg_rs::MotorCurrent {
     #[inline]
     fn negate(self) -> Self {
         -self

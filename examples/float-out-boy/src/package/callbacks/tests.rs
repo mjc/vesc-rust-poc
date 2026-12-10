@@ -430,10 +430,9 @@ fn tune_application_uses_one_state_phase() {
 
 #[test]
 fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
-    let firmware =
-        FirmwareTest::new().with_firmware_fault(vescpkg_rs::prelude::FirmwareFault::Active(
-            vescpkg_rs::prelude::FirmwareFaultId::OverTemperatureFet,
-        ));
+    let firmware = FirmwareTest::new().with_firmware_fault(vescpkg_rs::FirmwareFault::Active(
+        vescpkg_rs::FirmwareFaultId::OverTemperatureFet,
+    ));
     let build_state = || {
         let mut s = FloatOutBoyPackageState::new(sample_all_data_payloads());
         s.refresh_runtime_state(
@@ -494,16 +493,12 @@ fn assert_query_callback_cases(
 fn phased_query_test_firmware() -> FirmwareTest {
     FirmwareTest::new()
         .with_input_voltage_and_temperatures(
-            vescpkg_rs::prelude::InputVoltage::new(vescpkg_rs::prelude::Voltage::from_volts(74.5)),
-            vescpkg_rs::prelude::MosfetTemperature::new(
-                vescpkg_rs::prelude::Temperature::from_degrees_celsius(43.2),
-            ),
-            vescpkg_rs::prelude::MotorTemperature::new(
-                vescpkg_rs::prelude::Temperature::from_degrees_celsius(54.1),
-            ),
+            vescpkg_rs::InputVoltage::new(vescpkg_rs::prelude::Voltage::from_volts(74.5)),
+            vescpkg_rs::MosfetTemperature::new(vescpkg_rs::Temperature::from_degrees_celsius(43.2)),
+            vescpkg_rs::MotorTemperature::new(vescpkg_rs::Temperature::from_degrees_celsius(54.1)),
         )
-        .with_battery_level_remaining(vescpkg_rs::prelude::WattHoursRemaining::new(
-            vescpkg_rs::prelude::Energy::from_watt_hours(180.0),
+        .with_battery_level_remaining(vescpkg_rs::WattHoursRemaining::new(
+            vescpkg_rs::Energy::from_watt_hours(180.0),
         ))
 }
 
@@ -638,10 +633,9 @@ fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
 
 #[test]
 fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
-    let firmware =
-        FirmwareTest::new().with_firmware_fault(vescpkg_rs::prelude::FirmwareFault::Active(
-            vescpkg_rs::prelude::FirmwareFaultId::AbsoluteOverCurrent,
-        ));
+    let firmware = FirmwareTest::new().with_firmware_fault(vescpkg_rs::FirmwareFault::Active(
+        vescpkg_rs::FirmwareFaultId::AbsoluteOverCurrent,
+    ));
     firmware.set_gnss_available(false);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut context = TestCallbackContext::new(&mut state);
@@ -674,7 +668,7 @@ fn query_app_data_early_rejections_and_fault_fast_path_skip_state_lock() {
     assert_eq!(outcome.reply(), None);
 
     let expected_fault = crate::protocol::encode_float_out_boy_all_data_fault_response(
-        vescpkg_rs::prelude::FirmwareFaultId::AbsoluteOverCurrent.wire_code(),
+        vescpkg_rs::FirmwareFaultId::AbsoluteOverCurrent.wire_code(),
     );
     let outcome = context.app_data::<FloatOutBoyAppData>(&[
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,

@@ -7,6 +7,7 @@
 //! example without carrying its generated application-specific schema into the SDK.
 
 use vescpkg_rs::prelude::*;
+use vescpkg_rs::{CustomConfigImage, EepromWordOffset};
 
 const LOOPBACK_CONFIG_LEN: usize = 8;
 const LOOPBACK_CONFIG_SIGNATURE: [u8; 4] = *b"VSC!";
@@ -84,7 +85,7 @@ pub fn write_probe(effects: &FirmwareEffects, value: u32) -> bool {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::{LOOPBACK_CONFIG_EEPROM_WORD, LoopbackConfig, read_probe, write_probe};
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::EepromWordOffset;
     use vescpkg_rs::test_support::FirmwareTest;
 
     #[test]

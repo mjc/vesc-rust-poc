@@ -1,4 +1,6 @@
 use super::firmware::VESC_MAX_SAFE_SLEEP_MICROS;
+#[cfg(feature = "embedded-hal")]
+use super::firmware::{VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS, VESC_SLEEP_TICK_MICROS};
 use super::{
     FirmwareThread, StatelessFirmwareThread, StatelessThreadContext, ThreadApi, ThreadContext,
     ThreadSpec, ThreadWorkingAreaSize, ThreadWorkingAreaSizeError, firmware_thread_entry,
@@ -494,4 +496,172 @@ fn thread_name_exposes_rust_text_without_abi_terminator() {
     );
     assert!(super::ThreadName::__from_terminated("Float Out Boy Main").is_none());
     assert!(super::ThreadName::__from_terminated("Float Out Boy\0 Main\0").is_none());
+}
+
+#[cfg(feature = "embedded-hal")]
+#[test]
+fn thread_control_implements_embedded_hal_delay_ns() {
+    use embedded_hal::delay::DelayNs;
+
+    fn run_delays<D: DelayNs>(delay: &mut D) {
+        delay.delay_ns(0);
+        delay.delay_ns(1);
+        delay.delay_ns(1_001);
+        delay.delay_us(100);
+        delay.delay_us(2_500);
+        delay.delay_ms(1);
+        delay.delay_ms(3);
+    }
+
+    fn delay_large_nanos<D: DelayNs>(delay: &mut D) {
+        delay.delay_ns(u32::MAX);
+    }
+
+    fn delay_large_millis<D: DelayNs>(delay: &mut D) {
+        delay.delay_ms(4_500_000);
+    }
+
+    // Verify `FirmwareThreadControl` satisfies the generic `DelayNs` bound and
+    // handles zero-length delays without touching firmware FFI.
+    let mut control = super::FirmwareThreadControl::new();
+    let control_ref: &mut dyn DelayNs = &mut control;
+    control_ref.delay_ns(0);
+    control_ref.delay_us(0);
+    control_ref.delay_ms(0);
+
+    let bindings = FakeThreadBindings::new();
+    let mut threads = ThreadApi::new(&bindings);
+    run_delays(&mut threads);
+    assert_eq!(bindings.sleep_calls.get(), 6);
+    assert_eq!(
+        bindings.sleep_micros.get(),
+        [
+            1 + VESC_SLEEP_TICK_MICROS,
+            2 + VESC_SLEEP_TICK_MICROS,
+            100 + VESC_SLEEP_TICK_MICROS,
+            2_500 + VESC_SLEEP_TICK_MICROS,
+            1_000 + VESC_SLEEP_TICK_MICROS,
+            3_000 + VESC_SLEEP_TICK_MICROS,
+            0,
+            0,
+        ]
+    );
+
+    let max_ns_bindings = FakeThreadBindings::new();
+    let mut max_ns_threads = ThreadApi::new(&max_ns_bindings);
+    delay_large_nanos(&mut max_ns_threads);
+    let total_max_ns_us = u64::from(u32::MAX.div_ceil(1_000));
+    let chunk_us = u64::from(VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS);
+    let expected_max_ns_calls =
+        usize::try_from(total_max_ns_us.div_ceil(chunk_us)).expect("chunk count fits usize");
+    let expected_max_ns_last = u32::try_from(total_max_ns_us % chunk_us)
+        .expect("remainder fits u32")
+        + VESC_SLEEP_TICK_MICROS;
+    assert_eq!(max_ns_bindings.sleep_calls.get(), expected_max_ns_calls);
+    assert_eq!(
+        max_ns_bindings.sleep_micros.get(),
+        [
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            VESC_MAX_SAFE_SLEEP_MICROS,
+            expected_max_ns_last,
+        ]
+    );
+
+    // 4_500_000 ms exceeds u32::MAX microseconds (4_500_000_000 us) and splits
+    // cleanly into overflow-safe chunks while preserving the partial-tick margin.
+    let large_ms_bindings = FakeThreadBindings::new();
+    let mut large_ms_threads = ThreadApi::new(&large_ms_bindings);
+    delay_large_millis(&mut large_ms_threads);
+    let expected_large_ms_calls = usize::try_from((4_500_000_u64 * 1_000).div_ceil(chunk_us))
+        .expect("chunk count fits usize");
+    assert_eq!(large_ms_bindings.sleep_calls.get(), expected_large_ms_calls);
+}
+
+#[cfg(feature = "embedded-hal")]
+#[test]
+fn embedded_hal_delay_satisfies_chibios_worst_case_tick_boundary() {
+    use core::cell::Cell;
+    use embedded_hal::delay::DelayNs;
+
+    struct ChibiosWorstCaseBindings {
+        calls: Cell<usize>,
+        min_elapsed_us: Cell<u64>,
+    }
+
+    impl super::ThreadBindings for ChibiosWorstCaseBindings {
+        unsafe fn spawn(
+            &self,
+            _entry: super::ThreadEntry,
+            _stack_bytes: usize,
+            _name: *const core::ffi::c_char,
+            _arg: *mut c_void,
+        ) -> *mut c_void {
+            core::ptr::null_mut()
+        }
+
+        fn request_terminate(&self, _thread: super::ThreadHandle) {}
+
+        fn should_terminate(&self) -> bool {
+            false
+        }
+
+        fn sleep_us(&self, micros: u32) {
+            assert!(micros <= VESC_MAX_SAFE_SLEEP_MICROS);
+            let scaled = u64::from(micros) * 10_000 + 999_999;
+            assert!(u32::try_from(scaled).is_ok());
+            let ticks = scaled / 1_000_000;
+            // Calling immediately before a periodic 100 us tick edge wakes after
+            // `(ticks - 1)` full ticks plus a negligible fraction of the first.
+            let min_call_elapsed_us = ticks.saturating_sub(1) * u64::from(VESC_SLEEP_TICK_MICROS);
+            self.calls.set(self.calls.get() + 1);
+            self.min_elapsed_us
+                .set(self.min_elapsed_us.get() + min_call_elapsed_us);
+        }
+
+        fn set_priority(&self, _priority: ThreadPriority) -> bool {
+            true
+        }
+    }
+
+    let check = |expected_min_us: u64, run: fn(&mut ThreadApi<&ChibiosWorstCaseBindings>)| {
+        let bindings = ChibiosWorstCaseBindings {
+            calls: Cell::new(0),
+            min_elapsed_us: Cell::new(0),
+        };
+        let mut threads = ThreadApi::new(&bindings);
+        run(&mut threads);
+        if expected_min_us == 0 {
+            assert_eq!(bindings.calls.get(), 0);
+        } else {
+            assert!(bindings.calls.get() > 0);
+        }
+        assert!(
+            bindings.min_elapsed_us.get() >= expected_min_us,
+            "worst-case sleep {} us fell short of {} us",
+            bindings.min_elapsed_us.get(),
+            expected_min_us
+        );
+    };
+
+    check(0, |d| {
+        d.delay_ns(0);
+        d.delay_us(0);
+        d.delay_ms(0);
+    });
+    check(1, |d| d.delay_ns(1));
+    check(100, |d| d.delay_ns(100_000));
+    check(101, |d| d.delay_ns(100_001));
+    check(100, |d| d.delay_us(100));
+    check(101, |d| d.delay_us(101));
+    check(1_000, |d| d.delay_ms(1));
+    check(500_000, |d| d.delay_ms(500));
+    check(1_000_000, |d| d.delay_ms(1_000));
+    check(u64::from(u32::MAX.div_ceil(1_000)), |d| {
+        d.delay_ns(u32::MAX);
+    });
 }

@@ -100,6 +100,13 @@ impl_error!(GpioError {
     Unavailable => "GPIO lease storage is unavailable",
 });
 
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::Error for GpioError {
+    fn kind(&self) -> embedded_hal::digital::ErrorKind {
+        embedded_hal::digital::ErrorKind::Other
+    }
+}
+
 /// A firmware analog-input pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
@@ -432,6 +439,38 @@ impl DigitalGpioLease<'_, Output> {
     }
 }
 
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::ErrorType for DigitalGpioLease<'_, Input> {
+    type Error = core::convert::Infallible;
+}
+
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::ErrorType for DigitalGpioLease<'_, Output> {
+    type Error = GpioError;
+}
+
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::InputPin for DigitalGpioLease<'_, Input> {
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.read())
+    }
+
+    fn is_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(!self.read())
+    }
+}
+
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::OutputPin for DigitalGpioLease<'_, Output> {
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        self.write(DigitalOutputLevel::Low)
+    }
+
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        self.write(DigitalOutputLevel::High)
+    }
+}
+
 impl<Mode> Drop for DigitalGpioLease<'_, Mode> {
     fn drop(&mut self) {
         if self.token != 0 {
@@ -651,5 +690,43 @@ mod tests {
             .into_output(super::GpioMode::Output)
             .unwrap();
         ppm.write(DigitalOutputLevel::High).unwrap();
+    }
+
+    #[cfg(feature = "embedded-hal")]
+    #[test]
+    fn digital_gpio_implements_embedded_hal_1_0_traits() {
+        use embedded_hal::digital::{Error as _, ErrorKind, InputPin, OutputPin, PinState};
+
+        fn drive_output<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
+            pin.set_high()?;
+            pin.set_low()?;
+            pin.set_state(PinState::High)
+        }
+
+        fn sample_input<P: InputPin>(pin: &mut P) -> Result<(bool, bool), P::Error> {
+            Ok((pin.is_high()?, pin.is_low()?))
+        }
+
+        let _lock = GPIO_LEASE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(super::GpioError::Busy.kind(), ErrorKind::Other);
+        let gpio = Gpio::test((0.0, 0.0));
+
+        let mut output = gpio
+            .acquire_digital(DigitalPin::PPM)
+            .unwrap()
+            .into_output(super::GpioMode::Output)
+            .unwrap();
+        drive_output(&mut output).unwrap();
+        drop(output);
+
+        let mut input = gpio
+            .acquire_digital(DigitalPin::PPM)
+            .unwrap()
+            .into_input(super::GpioMode::InputPullUp)
+            .unwrap();
+        let _: Result<bool, core::convert::Infallible> = input.is_high();
+        assert_eq!(sample_input(&mut input).unwrap(), (false, true));
     }
 }

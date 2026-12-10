@@ -908,7 +908,7 @@ fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
     use float_out_boy_protocol::trail_telemetry::{
         DataRecorderProfile, decode_data_recorder_profile_ack,
     };
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
 
     let mut state = make_contact_recorder_test_state(10);
     let (_, ack2) = handle(
@@ -1006,7 +1006,7 @@ fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
 #[cfg(test)]
 fn step_profile2_freefall_ticks(state: &mut FloatOutBoyPackageState, tick: &mut u32, count: u16) {
     use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
     let elapsed = VescSeconds::from_seconds(0.002);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let freefall = vescpkg_rs::ImuReadSample::from_parts(
@@ -1057,7 +1057,7 @@ fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_rese
     use float_out_boy_protocol::trail_contact::{
         ContactFlags, encode_trail_contact_trigger_payload,
     };
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
 
     let mut state = make_contact_recorder_test_state(64);
     let _ = handle(
@@ -1156,7 +1156,7 @@ fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
         DataRecorderProfile, decode_data_recorder_profile_ack, encode_trail_contact_trigger_payload,
     };
     use vescpkg_rs::FirmwareDataRecorderBuffer;
-    use vescpkg_rs::prelude::*;
+    use vescpkg_rs::*;
 
     let mut state = make_contact_recorder_test_state(8);
     let cfg_pos = crate::trail::TrailConfigV1 {
