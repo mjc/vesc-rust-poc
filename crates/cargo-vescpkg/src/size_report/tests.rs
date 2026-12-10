@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use crate::elf_audit::{ElfLoadedSymbol, ElfSectionSize, ElfSizeInspection, inspect_elf_sizes};
 use crate::package_format::{PackageCompression, VescPackageInput, build_vesc_package};
 
+use super::archive::parse_lisp_data_imports;
+use super::symbols::classify_symbol;
 use super::{
     CalleeSize, DisassemblyStatus, SizeReportParts, SizeReportRequest, SymbolCategory,
-    VescpkgInput, build_size_report_from_parts, classify_symbol, format_text_report,
-    generate_size_report, inspect_vescpkg_bytes, parse_lisp_data_imports, report_to_json,
-    sha256_hex,
+    VescpkgInput, build_size_report_from_parts, format_text_report, generate_size_report,
+    inspect_vescpkg_bytes, report_to_json, sha256_hex,
 };
 
 #[test]

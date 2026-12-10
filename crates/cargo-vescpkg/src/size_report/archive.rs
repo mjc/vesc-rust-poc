@@ -64,7 +64,7 @@ pub struct PackageSizeSummary {
 /// Lisp source, `u16` import count (`< 500`), then per-import NUL-terminated tag,
 /// `i32` offset (relative to `lisp_data[2..]`), and `i32` stored length.
 #[must_use]
-pub fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>) {
+pub(super) fn parse_lisp_data_imports(lisp_data: &[u8]) -> (usize, Vec<LispImportSize>) {
     const MAX_VESC_LISP_IMPORTS: usize = 500;
     const MIN_IMPORT_ENTRY_BYTES: usize = 1 + 8;
 
@@ -249,7 +249,7 @@ pub fn inspect_vescpkg_bytes(
 /// # Errors
 ///
 /// Returns an error if the archive cannot be parsed as a valid `.vescpkg` or if QML compression fails.
-pub fn inspect_vescpkg_bytes_with_compression(
+fn inspect_vescpkg_bytes_with_compression(
     bytes: &[u8],
     path: Option<PathBuf>,
     compression: PackageCompression,

@@ -170,7 +170,7 @@ fn is_protocol_or_static_blob(symbol: &ElfLoadedSymbol) -> bool {
 
 /// Classify one loaded ELF symbol into its mutually exclusive [`SymbolCategory`].
 #[must_use]
-pub(crate) fn classify_symbol(symbol: &ElfLoadedSymbol) -> SymbolCategory {
+pub(super) fn classify_symbol(symbol: &ElfLoadedSymbol) -> SymbolCategory {
     let raw = symbol.raw_name.as_str();
     let demangled = symbol.demangled_name.as_str();
     if is_config_xml_symbol(symbol) || is_default_config_symbol(symbol) {

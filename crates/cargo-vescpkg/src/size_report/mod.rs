@@ -17,23 +17,16 @@ mod tests;
 
 #[cfg(test)]
 pub use archive::inspect_vescpkg_bytes;
-#[allow(
-    unused_imports,
-    reason = "preserve the size_report API for crate callers"
-)]
-pub use archive::{
-    LispImportSize, inspect_vescpkg_bytes_with_compression, parse_lisp_data_imports,
-};
 pub use archive::{PackageSizeSummary, inspect_vescpkg_path};
 pub use digest::sha256_hex;
 pub use render::{format_text_report, report_to_json};
-pub(crate) use symbols::{classify_symbol, is_double_soft_float_symbol};
+pub(crate) use symbols::is_double_soft_float_symbol;
 
 use call_graph::{
     collect_thread_entry_breakdowns, parse_disassembly_call_graph, run_arm_objdump,
     trace_double_float_call_paths,
 };
-use symbols::is_config_xml_symbol;
+use symbols::{classify_symbol, is_config_xml_symbol};
 
 /// Mutually exclusive attribution bucket for loaded ELF symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
