@@ -46,15 +46,16 @@ impl FirmwareThreads for FirmwareThreadControl {
 #[cfg(feature = "embedded-hal")]
 impl embedded_hal::delay::DelayNs for FirmwareThreadControl {
     fn delay_ns(&mut self, ns: u32) {
-        self.sleep_for_micros(u64::from(ns.div_ceil(1_000)));
+        self.api
+            .delay_micros_at_least(u64::from(ns.div_ceil(1_000)));
     }
 
     fn delay_us(&mut self, us: u32) {
-        self.sleep_for_micros(u64::from(us));
+        self.api.delay_micros_at_least(u64::from(us));
     }
 
     fn delay_ms(&mut self, ms: u32) {
-        self.sleep_for_micros(u64::from(ms) * 1_000);
+        self.api.delay_micros_at_least(u64::from(ms) * 1_000);
     }
 }
 
@@ -347,7 +348,13 @@ pub trait StatelessFirmwareThread: Default {
 
 const RETURNED_THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 // `US2ST` in VESC's ChibiOS uses 32-bit arithmetic at 10 kHz.
-pub(super) const VESC_MAX_SAFE_SLEEP_MICROS: u32 = (u32::MAX - 999_999) / 10_000;
+const VESC_CHIBIOS_TICK_HZ: u32 = 10_000;
+#[cfg(feature = "embedded-hal")]
+pub(super) const VESC_SLEEP_TICK_MICROS: u32 = 1_000_000 / VESC_CHIBIOS_TICK_HZ;
+pub(super) const VESC_MAX_SAFE_SLEEP_MICROS: u32 = (u32::MAX - 999_999) / VESC_CHIBIOS_TICK_HZ;
+#[cfg(feature = "embedded-hal")]
+pub(super) const VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS: u32 =
+    VESC_MAX_SAFE_SLEEP_MICROS - VESC_SLEEP_TICK_MICROS;
 
 fn wait_for_firmware_termination(threads: &impl FirmwareThreads) {
     while !threads.should_terminate() {

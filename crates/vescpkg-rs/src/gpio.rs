@@ -440,7 +440,12 @@ impl DigitalGpioLease<'_, Output> {
 }
 
 #[cfg(feature = "embedded-hal")]
-impl<Mode> embedded_hal::digital::ErrorType for DigitalGpioLease<'_, Mode> {
+impl embedded_hal::digital::ErrorType for DigitalGpioLease<'_, Input> {
+    type Error = core::convert::Infallible;
+}
+
+#[cfg(feature = "embedded-hal")]
+impl embedded_hal::digital::ErrorType for DigitalGpioLease<'_, Output> {
     type Error = GpioError;
 }
 
@@ -721,6 +726,7 @@ mod tests {
             .unwrap()
             .into_input(super::GpioMode::InputPullUp)
             .unwrap();
+        let _: Result<bool, core::convert::Infallible> = input.is_high();
         assert_eq!(sample_input(&mut input).unwrap(), (false, true));
     }
 }

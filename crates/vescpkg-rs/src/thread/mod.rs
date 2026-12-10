@@ -24,6 +24,8 @@ pub use firmware::{
     Firmware, FirmwareThread, FirmwareThreadControl, StatelessFirmwareThread,
     StatelessThreadContext, ThreadContext,
 };
+#[cfg(feature = "embedded-hal")]
+use firmware::{VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS, VESC_SLEEP_TICK_MICROS};
 pub(crate) use firmware::{firmware_thread_entry, stateless_firmware_thread_entry};
 
 mod private {
@@ -757,15 +759,15 @@ impl<B: ThreadBindings> FirmwareThreads for ThreadApi<B> {
 #[cfg(feature = "embedded-hal")]
 impl<B: ThreadBindings> embedded_hal::delay::DelayNs for ThreadApi<B> {
     fn delay_ns(&mut self, ns: u32) {
-        self.sleep_for_micros(u64::from(ns.div_ceil(1_000)));
+        self.delay_micros_at_least(u64::from(ns.div_ceil(1_000)));
     }
 
     fn delay_us(&mut self, us: u32) {
-        self.sleep_for_micros(u64::from(us));
+        self.delay_micros_at_least(u64::from(us));
     }
 
     fn delay_ms(&mut self, ms: u32) {
-        self.sleep_for_micros(u64::from(ms) * 1_000);
+        self.delay_micros_at_least(u64::from(ms) * 1_000);
     }
 }
 
@@ -882,6 +884,22 @@ impl<B: ThreadBindings> ThreadApi<B> {
         while micros != 0 {
             let chunk = u32::try_from(micros.min(max)).unwrap_or(VESC_MAX_SAFE_SLEEP_MICROS);
             self.bindings.sleep_us(chunk);
+            micros = micros.saturating_sub(u64::from(chunk));
+        }
+    }
+
+    /// Sleep at least `micros` microseconds under VESC's 10 kHz `ChibiOS` tick.
+    ///
+    /// Adding one tick (`VESC_SLEEP_TICK_MICROS`) per safe chunk accounts for a
+    /// call landing immediately before a tick boundary, so `US2ST` cannot
+    /// expire early while still staying within 32-bit `US2ST` bounds.
+    #[cfg(feature = "embedded-hal")]
+    pub(super) fn delay_micros_at_least(&self, mut micros: u64) {
+        let max_chunk = u64::from(VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS);
+        while micros != 0 {
+            let chunk = u32::try_from(micros.min(max_chunk))
+                .unwrap_or(VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS);
+            self.bindings.sleep_us(chunk + VESC_SLEEP_TICK_MICROS);
             micros = micros.saturating_sub(u64::from(chunk));
         }
     }

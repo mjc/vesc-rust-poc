@@ -162,7 +162,6 @@ pub(crate) fn set_host_buffer_len(len: Option<usize>) {
     HOST_DATA_RECORDER_LEN.store(len.unwrap_or(0), Ordering::Release);
 }
 
-#[cfg(any(test, target_arch = "arm"))]
 #[cfg(test)]
 static DATA_RECORDER_BUFFER_CLAIMED: AtomicBool = AtomicBool::new(false);
 
