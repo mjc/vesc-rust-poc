@@ -1,0 +1,221 @@
+use std::process::ExitCode;
+
+use super::{CustomAppDataArgs, DeviceArgs, FirmwareImuArgs};
+use crate::{deploy, loopback, package_transport};
+
+impl DeviceArgs {
+    pub(super) fn into_target(self) -> loopback::LoopbackTarget {
+        if let Some(port) = self.port {
+            return loopback::LoopbackTarget::serial_port(port);
+        }
+        if self.usb {
+            return loopback::LoopbackTarget::usb();
+        }
+        loopback_target(self.address, self.device_name)
+    }
+}
+
+fn loopback_target(
+    address: Option<String>,
+    device_name: Option<String>,
+) -> loopback::LoopbackTarget {
+    match (address, device_name) {
+        (Some(address), _) => loopback::LoopbackTarget::addressed(address),
+        (None, Some(device_name)) => loopback::LoopbackTarget::named(device_name),
+        (None, None) => loopback::LoopbackTarget::default(),
+    }
+}
+
+pub(super) fn run_custom_config(command: DeviceArgs) -> ExitCode {
+    match deploy::run_custom_config_probe(command.into_target()) {
+        Ok(config) => {
+            println!("custom config: {config:02x?}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("custom config failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {
+    match deploy::run_lisp_stats_probe(command.into_target()) {
+        Ok(stats) => {
+            println!(
+                "lisp stats: cpu={:.2}% heap={:.2}% memory={:.2}% stack={:.2}% result={}",
+                stats.cpu_usage(),
+                stats.heap_usage(),
+                stats.memory_usage(),
+                stats.stack_usage(),
+                stats.result(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("lisp stats failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_firmware_values(command: DeviceArgs) -> ExitCode {
+    match deploy::run_firmware_values_probe(command.into_target()) {
+        Ok(report) => {
+            let version = report.firmware_version();
+            let values = report.values();
+            println!(
+                "firmware {}.{} values: odometer={}m uptime={}ms",
+                version.major(),
+                version.minor(),
+                values.odometer_meters(),
+                values.uptime_ms(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("firmware values failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
+    let settings = command
+        .set_live
+        .map(|values| package_transport::FirmwareImuSettings::new(values[0], values[1], values[2]));
+    match deploy::run_firmware_imu_probe(command.device.into_target(), settings, command.store) {
+        Ok(settings) => {
+            println!(
+                "firmware IMU: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
+                settings.mahony_kp(),
+                settings.mahony_ki(),
+                settings.acceleration_confidence_decay(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("firmware IMU read failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_custom_app_data(command: CustomAppDataArgs) -> ExitCode {
+    let target = command.device.into_target();
+    match deploy::run_custom_app_data_probe(target, &command.payload) {
+        Ok(report) => {
+            let version = report.firmware_version();
+            let response = report.response();
+            println!(
+                "custom app-data firmware={}.{} response: {response:02x?}",
+                version.major(),
+                version.minor()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("custom app-data failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_audio_beep(command: DeviceArgs) -> ExitCode {
+    use vesc_protocol::audio_smoke::{BeepResponse, BeepStatus, encode_beep_command};
+
+    let target = command.into_target();
+    match deploy::run_custom_app_data_probe(target, &encode_beep_command()) {
+        Ok(report) => match BeepResponse::decode(report.response()).map(BeepResponse::status) {
+            Ok(BeepStatus::Played) => {
+                let version = report.firmware_version();
+                println!(
+                    "audio beep accepted on firmware={}.{}",
+                    version.major(),
+                    version.minor()
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(status) => {
+                eprintln!("audio beep was not played: {status:?}");
+                ExitCode::from(1)
+            }
+            Err(error) => {
+                eprintln!("audio beep returned an invalid response: {error:?}");
+                ExitCode::from(1)
+            }
+        },
+        Err(error) => {
+            eprintln!("audio beep failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn format_target_summary(target: &loopback::LoopbackTarget) -> String {
+    if let Some(port) = target.serial_port_path() {
+        format!("port={port}")
+    } else if target.is_usb_auto() {
+        "transport=usb".to_owned()
+    } else {
+        format!(
+            "device={} service={}",
+            target.device_name_hint(),
+            target.service_name_hint()
+        )
+    }
+}
+
+fn print_loopback_report(report: &loopback::LoopbackReport) {
+    println!(
+        "loopback ok on {}: {:?}",
+        format_target_summary(report.target()),
+        report.commands()
+    );
+}
+
+pub(super) fn run_probe(command: DeviceArgs) -> ExitCode {
+    let target = command.into_target();
+    match deploy::run_loopback_probe(target, |event| println!("loopback: {event}")) {
+        Ok(report) => {
+            print_loopback_report(&report);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("loopback failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_control_loop_probe(command: DeviceArgs) -> ExitCode {
+    let target = command.into_target();
+    match deploy::run_control_loop_probe(target, |event| println!("control-loop: {event}")) {
+        Ok(report) => {
+            let first = report
+                .statuses()
+                .first()
+                .map_or(0, |status| status.tick_count());
+            let last = report
+                .statuses()
+                .last()
+                .map_or(0, |status| status.tick_count());
+            println!(
+                "control-loop ok on {}: ticks={first}->{last} elapsed={:?} tick-period={:?}..{:?} jitter={:?}",
+                format_target_summary(report.target()),
+                report.elapsed(),
+                report.timing().min_tick_period(),
+                report.timing().max_tick_period(),
+                report.timing().jitter(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("control-loop failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
