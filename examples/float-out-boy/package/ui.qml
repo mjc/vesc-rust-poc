@@ -21,6 +21,8 @@ function toFixed1Zero(num){if(num!=num){return"-.-";}
 return num.toFixed(1).replace("-0.0","0.0");}
 function toFixed2Zero(num){if(num!=num){return"-.--";}
 return num.toFixed(2).replace("-0.00","0.00");}
+function fmtFix(val,dec,valid){if(valid===false||typeof val!=="number"||!Number.isFinite(val)){return"--";}
+return val.toFixed(dec).replace(/^-0(\.0+)?$/,"0$1");}
 function clamp(val,min,max){if(val>max){return max;}
 if(val<min){return min;}
 return val;}
@@ -50,11 +52,12 @@ interval:250
 triggeredOnStart:true
 onTriggered:{commands.sendLightsControl();}}
 Timer{id:trailPollTimer
-running:state.commsState===state.comms_Initialized&&(bottomStackTabs.currentIndex===0||bottomStackTabs.currentIndex===2||bottomStackTabs.currentIndex===3||applyConfigDialog.visible||state.trailCsvRecording)
+property int contactTick:0
+running:state.commsState===state.comms_Initialized
 repeat:true
 interval:100
 triggeredOnStart:true
-onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}else if((!state.trailSessionInfo||state.trailSessionInfo.configCrc32!==state.trailConfigCrc32)&&(Date.now()-state.trailSessionReqMs)>=1000){state.trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}}
+onTriggered:{state.refreshTrailSampleAge();state.expirePendingTrailWrite();commands.sendTrailTelemetry();if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}else{contactTick=(contactTick+1)%2;if(contactTick===0){commands.sendTrailContactTelemetry();}}if(!state.trailConfigLoaded){commands.sendGetTrailConfig();}else if((!state.trailSessionInfo||state.trailSessionInfo.configCrc32!==state.trailConfigCrc32)&&(Date.now()-state.trailSessionReqMs)>=1000){state.trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}}
 QtObject{id:board
 function getId(){return VescIf.getLastBleAddr();}
 function getName(){var name=VescIf.getBleName(VescIf.getLastBleAddr());if(!name){return null;}
@@ -155,6 +158,7 @@ readonly property int c_GET_TRAIL_CONFIG:44
 readonly property int c_SET_TRAIL_CONFIG:45
 readonly property int c_TRAIL_SESSION_INFO:46
 readonly property int c_TRAIL_TELEMETRY:47
+readonly property int c_TRAIL_CONTACT_TELEMETRY:48
 function getFloat16(dataView,ind){var x=dataView.getUint16(ind);var e=(x&0x7C00)>>10;var m16=x&0x03FF;var m=m16<<13;var v=m16>0?140+Math.floor(Math.log2(m16)):0;var r=(x&0x8000)<<16|(e!=0)*((e+112)<<23|m)|((e==0)&(m!=0))*((v-37)<<23|((m<<(150-v))&0x007FE000));return new Float32Array(new Uint32Array([r]).buffer)[0];}
 function getString(dataView,ind){var str="";var size=dataView.getUint8(ind++);for(var j=0;j<size;j++){str+=String.fromCharCode(dataView.getUint8(ind++));}
 return[str,ind];}
@@ -179,6 +183,7 @@ return(~crc)>>>0;}
 function sendGetTrailConfig(){vescCommands.sendCustomAppData(createData(2,c_GET_TRAIL_CONFIG).buffer);}
 function sendGetTrailSessionInfo(){vescCommands.sendCustomAppData(createData(2,c_TRAIL_SESSION_INFO).buffer);}
 function sendTrailTelemetry(){vescCommands.sendCustomAppData(createData(2,c_TRAIL_TELEMETRY).buffer);}
+function sendTrailContactTelemetry(){vescCommands.sendCustomAppData(createData(2,c_TRAIL_CONTACT_TELEMETRY).buffer);}
 function sendSetTrailConfig(cfg,persistToEeprom){if(!state.trailConfigLoaded||!state.trailConfigRaw||state.trailConfigRaw.length!==184){state.trailConfigWriteStatus="Loading config first";sendGetTrailConfig();return;}
 if(state.trailConfigWritePending){state.trailConfigWriteStatus="Write already pending";return;}
 var persist=!!persistToEeprom;
@@ -194,7 +199,8 @@ if(hasAlerts){ind+=9;}}else if(msgtype===c_REALTIME_DATA_INTERNAL_IDS){if(state.
 state.receiveTrailConfig(dv,ind,0);}else if(msgtype===c_SET_TRAIL_CONFIG){if(dv.byteLength<187){return;}
 var ack=dv.getUint8(ind++);state.receiveTrailConfig(dv,ind,ack);}else if(msgtype===c_TRAIL_SESSION_INFO){if(dv.byteLength<38){return;}
 state.receiveTrailSessionInfo(dv);}else if(msgtype===c_TRAIL_TELEMETRY){if(dv.byteLength<188){return;}
-state.receiveTrailTelemetry(dv,ind);}
+state.receiveTrailTelemetry(dv,ind);}else if(msgtype===c_TRAIL_CONTACT_TELEMETRY){if(dv.byteLength<72){return;}
+state.receiveTrailContactTelemetry(dv);}
 packageConnectionWatchdog.restart();}}
 Settings{id:preferences
 category:"fob_preferences"
@@ -204,7 +210,9 @@ property alias showBattVoltagePerCell:prefShowBattVoltagePerCell.checked
 property alias battCurrentLog:prefBattCurrentLog.checked
 property int tempWarningOffset:10
 property alias showWelcomeDialog:prefShowWelcomeDialog.checked
-property alias checkForNewVersions:prefCheckForNewVersions.checked}
+property alias checkForNewVersions:prefCheckForNewVersions.checked
+property int speedSubMode:0
+property bool hudShowLoadBar:false}
 Settings{id:persistentData
 category:"fob_persistentData"
 property var lastPackageUpdateCheck
@@ -370,7 +378,7 @@ readonly property int comms_Initialized:3
 property int commsState:comms_Info
 signal trailConfigSynced
 onCommsStateChanged:{if(commsState==comms_Initialized){resetTrailConfigState();trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;commands.sendGetTrailConfig();}}
-function resetTrailConfigState(){trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailPersistStatus=0;trailSaveReadiness=0;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailRlsValid=false;trailRlsKaEst=0;trailRlsArrEst=0;trailRPackOhm=0;trailRSEstOhm=0;trailFocDutyPred=0;trailLearnedMassKg=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;}
+function resetTrailConfigState(){trailConfigLoaded=false;trailConfigPending=false;trailConfigRaw=null;trailConfigUnsaved=false;trailPersistStatus=0;trailSaveReadiness=0;trailTelemetryValid=false;trailTelemetryIntervalValid=false;trailObserverValid=false;trailObserverStatus=0;trailGateMask=0;trailLimitMask=0;trailLatchedGateMask=0;trailLatchedLimitMask=0;trailExpValidMask=0;trailMotorSampleAgeMs=0;trailIntervalSamples=0;trailLastTelemetryMs=0;trailTelemetryAgeMs=0;trailRlsValid=false;trailRlsKaEst=0;trailRlsArrEst=0;trailRPackOhm=0;trailRSEstOhm=0;trailFocDutyPred=0;trailLearnedMassKg=0;trailExpectedWriteCrc=-1;trailPendingWriteCount=0;trailContactReceived=false;trailContactValid=false;trailContactSamples=0;trailContactFlags=0;trailContactLatchedFlags=0;trailContactLastMs=0;trailContactAgeMs=0;}
 property bool trailConfigLoaded:false
 property bool trailConfigPending:false
 property bool trailConfigWritePending:false
@@ -445,6 +453,8 @@ property real trailLatchedGateMask:0
 property real trailLatchedLimitMask:0
 property real trailExpValidMask:0
 property int trailMotorSampleAgeMs:0
+property real trailImuSeq:0
+property real trailMainSeq:0
 property int trailIntervalSamples:0
 property real trailLastTelemetryMs:0
 property int trailTelemetryAgeMs:0
@@ -452,15 +462,22 @@ property real trailVVesc:0
 property real trailGyroAxle:0
 property real trailVBoard:0
 property real trailIqMeas:0
+property real trailIqMeasMin:0
+property real trailIqMeasMax:0
 property real trailAMeasBoard:0
 property real trailAFreeBoard:0
 property real trailALoad:0
+property real trailALoadMin:0
+property real trailALoadMax:0
 property real trailSv:0
 property real trailThetaLoadActive:0
+property real trailThetaLoadPeakAbs:0
 property real trailSetpointActive:0
 property real trailICmdActive:0
 property real trailAccelNormG:0
+property real trailAccelNormMinG:0
 property real trailFzWorld:0
+property real trailFzWorldMax:0
 property real trailSlipImu:0
 property real trailCurvatureRate:0
 property real trailPitchAided:0
@@ -470,6 +487,7 @@ property real trailRollUnaided:0
 property bool trailRlsValid:false
 property real trailRlsKaEst:0
 property real trailRlsArrEst:0
+property real trailRlsKvEst:0
 property real trailRPackOhm:0
 property real trailRSEstOhm:0
 property real trailFocDutyPred:0
@@ -478,6 +496,36 @@ function formatTrailNum(val,dec){return trailTelemetryValid&&Number.isFinite(val
 function formatTrailUnit(cond,val,dec,suffix){return cond&&trailTelemetryValid&&Number.isFinite(val)?val.toFixed(dec)+suffix:"--";}
 function trailObserverStatusText(){if(!trailTelemetryValid){return"Waiting telemetry";}var label=trailObserverStatusLabels[trailObserverStatus]??("Status %1".arg(trailObserverStatus));return trailTelemetryAgeMs>500?"%1 (stale)".arg(label):label;}
 function formatTrailFlags(mask,table,emptyText){var u=mask>>>0;var out=[];for(var i=0;i<table.length;i++){if((u&(table[i][0]>>>0))!==0){out.push(table[i][1]);}}return out.length>0?"%1 (0x%2)".arg(out.join(", ")).arg(u.toString(16)):emptyText;}
+property bool trailContactReceived:false
+property bool trailContactValid:false
+property int trailContactSamples:0
+property int trailContactResetGen:0
+property int trailContactRegime:0
+property int trailContactFlags:0
+property int trailContactLatchedFlags:0
+property real trailContactLastMs:0
+property int trailContactAgeMs:0
+property real trailContactNormalLoadG:NaN
+property real trailContactObstacleMem:NaN
+property real trailContactTractionMin:NaN
+property real trailContactRunawaySpinMax:NaN
+property real trailContactObstacleMax:NaN
+property real trailContactAdmitExcessMax:NaN
+property real trailContactSlipMedMax:NaN
+property real trailContactAidTrust:NaN
+property real trailContactMassRatio:NaN
+property int trailContactSpinEpisodes:0
+property int trailContactAirEpisodes:0
+property int trailContactObsEpisodes:0
+property int trailContactObsGe80Episodes:0
+property int trailContactObsMaxMs:0
+property int trailContactSpinMaxMs:0
+property bool trailHudLive:trailTelemetryValid&&trailTelemetryAgeMs<=1500
+property bool trailContactHudLive:trailContactReceived&&trailContactAgeMs<=1500
+property string hudContactAlertText:{if(trailContactHudLive){if(trailContactRegime===2){return"AIRBORNE";}if(trailContactRegime===5){return"SPINUP";}if(trailContactRegime===4){return"WHEELSLIP";}if(trailContactRegime===6){return"OBSTACLE";}if(trailContactRegime===3){return"TOUCHDOWN";}if(trailContactRegime===1){return"DEWEIGHTED";}}return wheelslip?"WHEELSLIP":"";}
+property string hudContactAlertColor:hudContactAlertText==="OBSTACLE"||hudContactAlertText==="TOUCHDOWN"||hudContactAlertText==="DEWEIGHTED"?Utility.getAppHexColor("orange"):Utility.getAppHexColor("red")
+property string hudLimiterText:{if(setpointAdjustmentTypeString!==""){return setpointAdjustmentTypeString;}if(trailHudLive){var m=trailLimitMask>>>0;if((m&0x1000)!==0){return"airborne cap";}if((m&0x800)!==0){return"spinup cap";}if((m&0x2000)!==0){return"early hv";}if((m&0x4000)!==0){return"slip tc";}if((m&0x400)!==0){return"prot release";}if((m&0x80)!==0){return"theta clamp";}}return"";}
+property int hudLimiterClass:{if(setpointAdjustmentTypeString!==""){return setpointAdjustmentClass;}if(trailHudLive){var m=trailLimitMask>>>0;if((m&0x3800)!==0){return sac_Error;}if((m&0x4480)!==0){return sac_Warning;}}return sac_Normal;}
 property var trailSessionInfo:null
 property real trailSessionReqMs:0
 property bool trailCsvRecording:false
@@ -492,6 +540,10 @@ function startTrailCsvRecording(){trailCsvGeneration++;trailCsvRows=[];trailCsvS
 function stopTrailCsvRecording(){trailCsvRecording=false;}
 function clearTrailCsvRecording(){trailCsvGeneration++;trailCsvRecording=false;trailCsvRows=[];trailCsvSampleCount=0;}
 function formatHexMask(val){return"0x"+("00000000"+(val>>>0).toString(16)).slice(-8);}
+function formatHexMask16(val){return"0x"+("0000"+((val>>>0)&0xFFFF).toString(16)).slice(-4);}
+function decodeBitmask(mask,defs){var u=mask>>>0;var out=[];for(var i=0;i<defs.length;i++){if((u&defs[i][0])!==0){out.push(defs[i][1]);}}return out.length>0?out.join(", "):"None";}
+function contactRegimeLabel(r){return["Grounded","Deweighted","Airborne","Touchdown","WheelSlip","UnloadedSpin","Obstacle"][r]||("Regime "+r);}
+function contactFlagLabels(mask){return decodeBitmask(mask,[[0x1,"Airborne"],[0x2,"ImpactV"],[0x4,"ImpactH"],[0x8,"RunawaySpin"],[0x10,"ObsBlocked"],[0x20,"AidedOri"],[0x40,"LowSpd"],[0x80,"ResAmbig"],[0x100,"MassValid"],[0x200,"KaUncal"],[0x400,"AhrsHold"],[0x800,"ReacqReady"]]);}
 function formatCsvFloat(val){return Number.isFinite(val)?val.toFixed(6):"0.000000";}
 function invalidateTrailSessionInfo(){trailSessionInfo=null;trailLearnedMassKg=0;trailSessionReqMs=0;if(commsState===comms_Initialized){trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}}
 function receiveTrailSessionInfo(dv){if(dv.byteLength<38){return;}
@@ -503,7 +555,7 @@ return cols.join(",");}
 function buildTrailCsv(){var lines=[];var fw=board.getFwVersion();if(trailSessionInfo){lines.push("# schema_version="+trailSessionInfo.schemaVersion+" firmware="+fw[0]+"."+fw[1]+" mode=TrailFeel calibration_id="+trailSessionInfo.calibrationId+" config_crc32="+formatHexMask(trailSessionInfo.configCrc32)+" wheel_radius_m="+trailSessionInfo.wheelRadiusM+" mass_kg="+trailSessionInfo.massKg+" torque_constant_nm_per_a="+trailSessionInfo.torqueConstant+" observer_tau_s="+trailSessionInfo.observerTauS+" k_a="+trailSessionInfo.loadGain+" theta_max_deg="+trailSessionInfo.thetaMaxDeg);}
 lines.push("host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,i_cmd_active_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg,experiments_valid_mask,accel_norm_g,accel_norm_min_g,f_z_world_mps2,f_z_world_max_mps2,slip_imu_mps2,curvature_grad_rate,pitch_aided_deg,roll_aided_deg,pitch_unaided_deg,roll_unaided_deg,rls_k_a_est,rls_a_rr_est,rls_k_v_est,r_pack_ohm,r_s_est_ohm,foc_duty_pred");for(var i=0;i<trailCsvRows.length;i++){lines.push(trailCsvRows[i]);}
 return lines.join("\n")+"\n";}
-function refreshTrailSampleAge(){if(trailLastTelemetryMs>0){trailTelemetryAgeMs=Math.max(0,Math.round(Date.now()-trailLastTelemetryMs));}}
+function refreshTrailSampleAge(){var now=Date.now();if(trailLastTelemetryMs>0){trailTelemetryAgeMs=Math.max(0,Math.round(now-trailLastTelemetryMs));}if(trailContactLastMs>0){trailContactAgeMs=Math.max(0,Math.round(now-trailContactLastMs));}}
 function expirePendingTrailWrite(){if(trailConfigWritePending&&trailConfigWriteSentMs>0&&(Date.now()-trailConfigWriteSentMs)>=3000){trailConfigPending=false;trailConfigWritePending=false;trailConfigWriteSentMs=0;trailExpectedWriteCrc=-1;trailConfigWriteStatus="Write timed out";}}
 function receiveTrailConfig(dv,offset,ackStatus){if(dv.byteLength<offset+184){return;}
 if((trailConfigWritePending||trailExpectedWriteCrc>=0)&&ackStatus===0){return;}
@@ -517,9 +569,12 @@ var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,184);var copy=new Uint8A
 trailConfigSynced();trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
-trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailPersistStatus=dv.getUint8(81);trailSaveReadiness=dv.getUint8(82);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailFzWorld=dv.getFloat32(132,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
+trailImuSeq=dv.getUint32(12,true)>>>0;trailMainSeq=dv.getUint32(16,true)>>>0;trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailPersistStatus=dv.getUint8(81);trailSaveReadiness=dv.getUint8(82);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);trailALoadMin=dv.getFloat32(100,true);trailALoadMax=dv.getFloat32(104,true);trailIqMeasMin=dv.getFloat32(108,true);trailIqMeasMax=dv.getFloat32(112,true);trailThetaLoadPeakAbs=dv.getFloat32(116,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailAccelNormMinG=dv.getFloat32(128,true);trailFzWorld=dv.getFloat32(132,true);trailFzWorldMax=dv.getFloat32(136,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRlsKvEst=dv.getFloat32(172,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
 trailCsvRows.push(formatTrailCsvRow(dv,Math.max(0,Math.round(trailLastTelemetryMs-trailCsvStartMs))));trailCsvSampleCount=trailCsvRows.length;}
 if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending){var persistLabel=trailPersistStatusLabels[trailPersistStatus]??"Synced";trailConfigUnsaved=(trailPersistStatus===1||trailPersistStatus===3);if(trailPersistStatus===0){if(trailConfigWriteStatus!=="Saved to EEPROM"){trailConfigWriteStatus=persistLabel;}}else{trailConfigWriteStatus=persistLabel;}}}
+function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}
+var schema=dv.getUint16(2,true);if(schema!==1){return;}
+trailContactSamples=dv.getUint16(12,true);trailContactResetGen=dv.getUint16(14,true);trailContactRegime=dv.getUint8(16);trailContactValid=dv.getUint8(17)!==0;trailContactFlags=dv.getUint16(18,true);trailContactLatchedFlags=dv.getUint16(20,true);trailContactNormalLoadG=dv.getFloat32(24,true);trailContactObstacleMem=dv.getFloat32(28,true);trailContactTractionMin=dv.getFloat32(32,true);trailContactRunawaySpinMax=dv.getFloat32(36,true);trailContactObstacleMax=dv.getFloat32(40,true);trailContactAdmitExcessMax=dv.getFloat32(44,true);trailContactSlipMedMax=dv.getFloat32(48,true);trailContactAidTrust=dv.getFloat32(52,true);trailContactMassRatio=dv.getFloat32(56,true);trailContactSpinEpisodes=dv.getUint16(60,true);trailContactAirEpisodes=dv.getUint16(62,true);trailContactObsEpisodes=dv.getUint16(64,true);trailContactObsGe80Episodes=dv.getUint16(66,true);trailContactObsMaxMs=dv.getUint16(68,true);trailContactSpinMaxMs=dv.getUint16(70,true);trailContactReceived=true;trailContactLastMs=Date.now();trailContactAgeMs=0;}
 property int ticksPerSecond
 readonly property int cap_Lights:1
 readonly property int cap_LightsExternal:2
@@ -686,19 +741,24 @@ property real maxValue
 property real minValue
 property real value
 property real topValue
+property real secondaryValue:NaN
+property string secondaryColor:""
 property real warnThresholdAbs:0
 property bool allowNegative:false
 property string valueUnit:""
 property real valueFontSize:fontSizeNormal
 property real valueAngle:value>0?Math.min(360*value/maxValue,360):Math.max(360*value/-minValue,-360)
 property real topAngle:Math.min(360*topValue/maxValue,360)
+property real secondaryAngle:(!allowNegative&&Number.isFinite(secondaryValue)&&Number.isFinite(value)&&secondaryValue>value+3&&maxValue>0)?Math.min(Math.max(360*secondaryValue/maxValue,0),360):0
 property real topAngleRads:topAngle*Math.PI/180
 property real dialRadius:width*0.3
 Behavior on value{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 Behavior on topValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
-onValueAngleChanged:canvas.requestPaint();onTopAngleChanged:canvas.requestPaint();Canvas{id:canvas
+Behavior on secondaryAngle{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+onValueAngleChanged:canvas.requestPaint();onTopAngleChanged:canvas.requestPaint();onSecondaryAngleChanged:canvas.requestPaint();Canvas{id:canvas
 anchors.fill:parent
 contextType:"2d"
 Path{id:dialBackground
@@ -715,6 +775,13 @@ radiusX:dialRadius+lineWidth*0.5
 radiusY:radiusX
 startAngle:-270
 sweepAngle:topAngle}}
+Path{id:secondaryFill
+PathAngleArc{centerX:width*0.5
+centerY:centerX
+radiusX:dialRadius+lineWidth*0.5
+radiusY:radiusX
+startAngle:-270
+sweepAngle:secondaryAngle}}
 Path{id:valueFill
 PathAngleArc{centerX:width*0.5
 centerY:centerX
@@ -723,8 +790,20 @@ radiusY:radiusX
 startAngle:-270
 sweepAngle:valueAngle}}
 onPaint:{var context=getContext("2d");context.reset();context.lineWidth=lineWidth;context.strokeStyle=Utility.getAppHexColor("lightBackground");context.path=dialBackground;context.stroke();if(!allowNegative){context.strokeStyle=Utility.getAppHexColor("lightestBackground");context.path=topFill;context.stroke();}
+if(!allowNegative&&secondaryAngle>valueAngle&&secondaryAngle>0){context.save();context.lineWidth=lineWidth*0.45;context.globalAlpha=0.75;context.strokeStyle=secondaryColor.length>0?secondaryColor:Utility.getAppHexColor("orange");context.path=secondaryFill;context.stroke();context.restore();}
 if(warnThresholdAbs>0&&Math.abs(value)>warnThresholdAbs){context.strokeStyle=Utility.getAppHexColor("orange");}else{if(valueAngle>0){context.strokeStyle=Utility.getAppHexColor("lightAccent");}else{context.strokeStyle=Utility.getAppHexColor("green");}}
 context.path=valueFill;context.stroke();}}
+Rectangle{id:secondaryMarker
+width:2
+height:1.3*lineWidth
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.top:parent.verticalCenter
+anchors.topMargin:dialRadius
+visible:!allowNegative&&secondaryAngle>valueAngle+4
+z:3
+color:secondaryColor.length>0?secondaryColor:Utility.getAppHexColor("orange")
+transform:Rotation{origin.x:1;origin.y:-dialRadius;angle:secondaryAngle}
+antialiasing:true}
 Rectangle{id:zeroMarker
 width:1
 height:1.3*lineWidth
@@ -782,6 +861,7 @@ when:statusTextMode.visible||statusTextAlert.visible
 AnchorChanges{target:statusTextState;anchors.top:parent.top;anchors.verticalCenter:undefined;}}]
 LText{id:statusTextState
 anchors.verticalCenter:parent.verticalCenter
+anchors.verticalCenterOffset:statusTextTrail.visible?-0.1*unit:0
 width:parent.width
 font.pixelSize:(statusTextMode.visible&&statusTextAlert.visible?0.3:globState.pkgStateString.length>=10?0.42:0.55)*unit
 font.family:"Exan"
@@ -834,7 +914,20 @@ samples:radius*2+1
 opacity:0.3
 color:statusTextAlert.color
 visible:statusTextAlert.visible
-source:statusTextAlert}}
+source:statusTextAlert}
+Text{id:statusTextTrail
+property bool trailPersistErr:globState.trailConfigLoaded&&globState.trailHudLive&&(((globState.trailGateMask>>>0)&0x200)!==0)
+anchors.top:statusTextState.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+color:trailPersistErr?Utility.getAppHexColor("red"):Utility.getAppHexColor("disabledText")
+font.pixelSize:fontSizeSuperSmall
+horizontalAlignment:Text.AlignHCenter
+visible:!statusTextMode.visible&&!statusTextAlert.visible&&globState.pkgState!==globState.s_Disconnected&&globState.pkgState!==globState.s_Connecting
+text:trailPersistErr?"EEPROM ERR":"Trail Feel"
+MouseArea{z:2
+anchors.fill:parent
+anchors.margins:-0.08*unit
+onClicked:{bottomStackTabs.currentIndex=3;}}}}
 function locateButton(comp,name){for(var i=0;i<comp.children.length;i++){var child=comp.children[i];if(child.toString().startsWith("Button_QMLTYPE")&&child.text===name){return child;}
 var res=locateButton(child,name);if(res){return res;}}
 return null;}
@@ -1683,6 +1776,7 @@ valueFontSize:width*0.18
 lineWidth:0.25*unit
 value:Math.abs(state.rtData["speed"])*vescConfig.imperialFactor
 property int erpm:Math.abs(state.rtData["erpm"])
+property int activeSubMode:preferences.speedSubMode
 Behavior on erpm{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 NText{id:speedDialValueErpm
@@ -1690,23 +1784,31 @@ anchors.top:parent.verticalCenter
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.topMargin:font.pixelSize*1.25
 font.pixelSize:fontSizeNormal
-text:parent.erpm}
+text:{if(parent.activeSubMode===1){if(!state.trailHudLive||!state.trailObserverValid||!Number.isFinite(state.trailALoad)){return"--";}var g=state.trailALoad/9.80665*100;return(g>=0.5?"+":"")+fmtFix(g,0)+"%";}if(parent.activeSubMode===2){return state.trailContactHudLive&&state.trailContactValid&&Number.isFinite(state.trailContactNormalLoadG)?fmtFix(state.trailContactNormalLoadG,2)+"g":"--";}return String(parent.erpm);}}
 DText{id:speedDialValueErpmLabel
 anchors.top:speedDialValueErpm.bottom
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.topMargin:-font.pixelSize*0.25
 font.pixelSize:fontSizeSmall
-text:"erpm"}
+text:parent.activeSubMode===1?"grade":(parent.activeSubMode===2?"load n_z":"erpm")}
+MouseArea{id:speedSubModeTap
+anchors.top:parent.verticalCenter
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+width:parent.width*0.7
+onClicked:{preferences.speedSubMode=(preferences.speedSubMode+1)%3;}}
 Text{id:speedDialWheelslip
 anchors.bottom:parent.verticalCenter
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.bottomMargin:0.5*unit
+property string alertText:state.hudContactAlertText
+onAlertTextChanged:{if(alertText!==""){text=alertText;color=state.hudContactAlertColor;}}
 color:Utility.getAppHexColor("red")
 font.family:"Exan"
 font.pixelSize:fontSizeSmall
 opacity:0
 text:"WHEELSLIP"
-states:State{name:"shown";when:state.wheelslip
+states:State{name:"shown";when:speedDialWheelslip.alertText!==""
 PropertyChanges{target:speedDialWheelslip;opacity:1;}}
 transitions:[Transition{to:"shown"
 PropertyAnimation{target:speedDialWheelslip;property:"opacity";duration:200;easing.type:Easing.OutExpo;}},Transition{from:"shown"
@@ -1715,8 +1817,8 @@ Glow{anchors.fill:speedDialWheelslip
 radius:Math.round(0.09*unit)
 samples:2*radius+1
 opacity:0.6*speedDialWheelslip.opacity
-color:Utility.getAppHexColor("red")
-visible:state.wheelslip
+color:speedDialWheelslip.color
+visible:speedDialWheelslip.opacity>0.01
 source:speedDialWheelslip}}}
 Item{anchors.top:speedDialFrame.bottom
 anchors.topMargin:-speedDialFrame.width*0.125
@@ -1748,6 +1850,8 @@ anchors.right:parent.right
 width:parent.height
 height:width
 value:state.rtData["duty_cycle"]*100
+secondaryValue:state.trailHudLive&&Number.isFinite(state.trailFocDutyPred)?state.trailFocDutyPred*100:NaN
+secondaryColor:Utility.getAppHexColor("orange")
 maxValue:100
 warnThresholdAbs:80
 valueUnit:"%"}
@@ -1766,12 +1870,18 @@ horizontalAlignment:Text.AlignHCenter
 text:"Wh/%1".arg(vescConfig.distanceUnit)}
 function add(v){value=(1.0-alpha)*value+alpha*v;}}}
 Item{id:batteryCurrent
+property bool showLoadMode:preferences.hudShowLoadBar
 property var value:state.rtData["batt_current"]
+property real loadValue:state.trailHudLive&&state.trailObserverValid&&Number.isFinite(state.trailALoad)?state.trailALoad:0
+property real loadMax:4.0
+property real loadConfOpacity:state.trailHudLive&&state.trailObserverValid?0.35+0.65*clamp(state.trailSv,0,1):0.25
 property var minValue:preferences.battCurrentLog?-Math.log(-motorConfig.inCurrentMin+1):motorConfig.inCurrentMin
 property var maxValue:preferences.battCurrentLog?Math.log(motorConfig.inCurrentMax+1):motorConfig.inCurrentMax
-property var positiveWidth:value>0?(preferences.battCurrentLog?Math.log(value+1):value)/maxValue:0
-property var negativeWidth:value<0?(preferences.battCurrentLog?-Math.log(-value+1):value)/minValue:0
+property var positiveWidth:showLoadMode?(loadValue>0?clamp(loadValue/loadMax,0,1):0):(value>0?(preferences.battCurrentLog?Math.log(value+1):value)/maxValue:0)
+property var negativeWidth:showLoadMode?(loadValue<0?clamp(-loadValue/loadMax,0,1):0):(value<0?(preferences.battCurrentLog?-Math.log(-value+1):value)/minValue:0)
 Behavior on value{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+Behavior on loadValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 anchors.bottom:parent.bottom
 width:parent.width
@@ -1779,7 +1889,7 @@ NText{id:batteryCurrentLabel
 anchors.bottom:parent.bottom
 anchors.horizontalCenter:parent.horizontalCenter
 font.pixelSize:fontSizeSmall
-text:"battery current"}
+text:parent.showLoadMode?"terrain load":"battery current"}
 Rectangle{id:batteryCurrentBar
 anchors.bottom:batteryCurrentLabel.top
 anchors.bottomMargin:0.06*unit
@@ -1794,28 +1904,56 @@ width:1
 height:hudLeft.barThicknessSmall*1.2
 z:2
 color:Utility.getAppHexColor("lightText")}
+Rectangle{id:loadDeadbandPosTick
+visible:batteryCurrent.showLoadMode&&state.trailLoadDeadband>0
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.horizontalCenterOffset:clamp(state.trailLoadDeadband/batteryCurrent.loadMax,0,1)*parent.sideWidth
+width:1
+height:hudLeft.barThicknessSmall*1.15
+z:2
+opacity:0.75
+color:Utility.getAppHexColor("disabledText")}
+Rectangle{id:loadDeadbandNegTick
+visible:batteryCurrent.showLoadMode&&state.trailLoadDeadband>0
+anchors.bottom:parent.bottom
+anchors.horizontalCenter:parent.horizontalCenter
+anchors.horizontalCenterOffset:-clamp(state.trailLoadDeadband/batteryCurrent.loadMax,0,1)*parent.sideWidth
+width:1
+height:hudLeft.barThicknessSmall*1.15
+z:2
+opacity:0.75
+color:Utility.getAppHexColor("disabledText")}
 Rectangle{anchors.left:parent.horizontalCenter
 width:batteryCurrent.positiveWidth*parent.sideWidth
 height:hudLeft.barThicknessSmall
 z:1
-color:Utility.getAppHexColor("lightAccent")}
+opacity:batteryCurrent.showLoadMode?batteryCurrent.loadConfOpacity:1.0
+color:batteryCurrent.showLoadMode?(Math.abs(batteryCurrent.loadValue)>state.trailLoadDeadband?Utility.getAppHexColor("orange"):Utility.getAppHexColor("lightAccent")):Utility.getAppHexColor("lightAccent")}
 Rectangle{anchors.right:parent.horizontalCenter
 width:batteryCurrent.negativeWidth*parent.sideWidth
 height:hudLeft.barThicknessSmall
 z:1
+opacity:batteryCurrent.showLoadMode?batteryCurrent.loadConfOpacity:1.0
 color:Utility.getAppHexColor("green")}}
 LText{id:batteryCurrentValue
 anchors.bottom:batteryCurrentBar.top
 anchors.bottomMargin:0.06*unit
 anchors.horizontalCenter:parent.horizontalCenter
 font.pixelSize:hudLeft.fontSizeBars
-text:toFixed1Zero(parent.value)}
+text:parent.showLoadMode?fmtFix(state.trailALoad,2,state.trailHudLive&&state.trailObserverValid):toFixed1Zero(parent.value)}
 DText{id:batteryCurrentValueUnit
 anchors.left:batteryCurrentValue.right
 anchors.baseline:batteryCurrentValue.baseline
 anchors.leftMargin:font.pixelSize*0.1
 font.pixelSize:fontSizeSmall
-text:"A"}}}
+text:parent.showLoadMode?(batteryCurrentValue.text==="--"?"":"m/s²"):"A"}
+MouseArea{id:hudLoadBarTap
+anchors.top:batteryCurrentValue.top
+anchors.bottom:batteryCurrentLabel.bottom
+anchors.left:parent.left
+anchors.right:parent.right
+onClicked:{preferences.hudShowLoadBar=!preferences.hudShowLoadBar;}}}}
 Item{id:hudRight
 anchors.right:parent.right
 width:parent.width/2
@@ -1934,6 +2072,9 @@ property real textWidth:1.4*unit
 property real pitchValue:state.rtData["pitch"]
 property real balancePitchValue:state.rtData["balance_pitch"]
 property real setpointValue:state.rtData["setpoint"]
+property real trailGradeDeg:state.trailHudLive&&state.trailObserverValid&&Number.isFinite(state.trailALoad)?clamp(Math.atan2(state.trailALoad,9.80665)*180.0/Math.PI,-25.0,25.0):0
+property real trailGroundOpacity:state.trailHudLive&&state.trailObserverValid?(state.trailContactHudLive&&state.trailContactRegime===2?0.25:0.15+0.55*clamp(state.trailSv,0,1)):0
+property real trailAirDrop:state.trailContactHudLive?(state.trailContactRegime===2?10:(state.trailContactRegime===1?5:0)):0
 property real runtimeOpacity:0
 states:State{name:"running";when:state.pkgState===state.s_Running
 PropertyChanges{target:pitch;runtimeOpacity:1;}}
@@ -1946,9 +2087,18 @@ Behavior on balancePitchValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
 Behavior on setpointValue{NumberAnimation{easing.type:Easing.OutCirc
 duration:100}}
+Behavior on trailGradeDeg{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
+Behavior on trailGroundOpacity{NumberAnimation{easing.type:Easing.OutCirc
+duration:150}}
+Behavior on trailAirDrop{NumberAnimation{easing.type:Easing.OutCirc
+duration:100}}
 onPitchValueChanged:pitchCanvas.requestPaint()
 onBalancePitchValueChanged:pitchCanvas.requestPaint()
 onSetpointValueChanged:pitchCanvas.requestPaint()
+onTrailGradeDegChanged:pitchCanvas.requestPaint()
+onTrailGroundOpacityChanged:pitchCanvas.requestPaint()
+onTrailAirDropChanged:pitchCanvas.requestPaint()
 Canvas{id:pitchCanvas
 anchors.centerIn:parent
 width:height
@@ -1969,13 +2119,14 @@ PathSvg{path:"M -86 0 L -43 0 M 43 0 L 86 0"}}
 function paintPath(context,paths,rotation,color){context.save();context.translate(width/2,height/2);context.rotate(Math.PI/180*rotation);context.lineWidth=2;context.strokeStyle=Utility.getAppHexColor(color);for(let path of paths){context.path=path;context.stroke();}
 context.restore();}
 onPaint:{var context=getContext("2d");context.reset()
+if(parent.trailGroundOpacity>0.01){context.save();context.translate(width/2,height/2);context.rotate(Math.PI/180*parent.trailGradeDeg);context.globalAlpha=parent.trailGroundOpacity;context.lineWidth=1.5;context.strokeStyle=Utility.getAppHexColor("lightText");var gy=(39+parent.trailAirDrop)*scale;var gx=82*scale;context.beginPath();context.moveTo(-gx,gy);context.lineTo(gx,gy);context.stroke();context.restore();}
 paintPath(context,[pitchBoardPath],parent.balancePitchValue,"lightAccent");paintPath(context,[pitchBoardPath,pitchWheelPath],parent.pitchValue,"lightText");context.globalAlpha=parent.runtimeOpacity;paintPath(context,[pitchSetpointPath],parent.setpointValue,"orange");}}
 Text{id:pitchPushbackText
 anchors.top:parent.top
 anchors.left:parent.left
 anchors.leftMargin:0.17*unit
-property string satText:state.setpointAdjustmentTypeString
-onSatTextChanged:{if(satText){text=satText;if(state.setpointAdjustmentClass==state.sac_Error){color=Utility.getAppHexColor("red");}else if(state.setpointAdjustmentClass==state.sac_Warning){color=Utility.getAppHexColor("orange");}else{color=Utility.getAppHexColor("normalText");}}}
+property string satText:state.hudLimiterText
+onSatTextChanged:{if(satText){text=satText;if(state.hudLimiterClass==state.sac_Error){color=Utility.getAppHexColor("red");}else if(state.hudLimiterClass==state.sac_Warning){color=Utility.getAppHexColor("orange");}else{color=Utility.getAppHexColor("normalText");}}}
 font.pixelSize:fontSizeSmall
 opacity:0
 states:State{name:"shown";when:pitchPushbackText.satText!=""&&state.pkgState===state.s_Running
@@ -2249,7 +2400,8 @@ text:state.pkgMode===state.m_Flywheel?"Off":"On"
 onClicked:{commands.sendFlywheel(state.pkgMode===state.m_Normal);}}
 Item{width:parent.width
 height:0.1*unit}}}
-Item{Layout.fillWidth:true
+Item{id:dataPage
+Layout.fillWidth:true
 Layout.fillHeight:true
 ScrollView{anchors.fill:parent
 contentWidth:availableWidth
@@ -2258,6 +2410,7 @@ Column{id:debugColumn
 width:parent.width
 padding:0.15*unit
 spacing:0.10*unit
+property bool contactLive:state.trailContactReceived&&state.trailContactAgeMs<=1500
 component DebugField:RowLayout{Layout.fillWidth:true
 Layout.preferredWidth:1
 spacing:0.06*unit
@@ -2317,6 +2470,37 @@ DebugField{label:"Gates";value:state.trailTelemetryValid?state.formatTrailFlags(
 DebugField{label:"Limits";value:state.trailTelemetryValid?state.formatTrailFlags(state.trailLimitMask,state.trailLimitFlagLabels,"None"):"--"}
 DebugField{label:"Latched gates";value:state.trailTelemetryValid?state.formatTrailFlags(state.trailLatchedGateMask,state.trailGateFlagLabels,"None (0x0)"):"--"}
 DebugField{label:"Latched limits";value:state.trailTelemetryValid?state.formatTrailFlags(state.trailLatchedLimitMask,state.trailLimitFlagLabels,"None"):"--"}}
+RowLayout{width:parent.width-0.30*unit
+LText{font.pixelSize:fontSizeSmall
+text:"Contact Observer"}
+DText{Layout.fillWidth:true
+horizontalAlignment:Text.AlignRight
+elide:Text.ElideRight
+font.pixelSize:fontSizeSmall
+text:debugColumn.contactLive?"Live · %1 ticks · rst %2".arg(state.trailContactSamples).arg(state.trailContactResetGen):state.trailContactReceived?"Stale":"Waiting"}}
+GridLayout{width:parent.width-0.30*unit
+columns:2
+columnSpacing:0.18*unit
+rowSpacing:0.06*unit
+DebugField{label:"Regime";value:debugColumn.contactLive?state.contactRegimeLabel(state.trailContactRegime):"--"}
+DebugField{label:"Contact valid";value:debugColumn.contactLive?(state.trailContactValid?"Yes":"No"):"--"}
+DebugField{label:"Normal n_z";value:fmtFix(state.trailContactNormalLoadG,2,debugColumn.contactLive&&state.trailContactValid)+(debugColumn.contactLive&&state.trailContactValid&&Number.isFinite(state.trailContactNormalLoadG)?" g":"")}
+DebugField{label:"Traction min";value:fmtFix(state.trailContactTractionMin,2,debugColumn.contactLive)}
+DebugField{label:"Runaway max";value:fmtFix(state.trailContactRunawaySpinMax,2,debugColumn.contactLive)}
+DebugField{label:"Obstacle max";value:fmtFix(state.trailContactObstacleMax,2,debugColumn.contactLive)}
+DebugField{label:"Obs memory";value:fmtFix(state.trailContactObstacleMem,2,debugColumn.contactLive&&state.trailContactValid)}
+DebugField{label:"Admit excess";value:fmtFix(state.trailContactAdmitExcessMax,2,debugColumn.contactLive)+(debugColumn.contactLive&&Number.isFinite(state.trailContactAdmitExcessMax)?" m/s²":"")}
+DebugField{label:"Slip med max";value:fmtFix(state.trailContactSlipMedMax,2,debugColumn.contactLive)+(debugColumn.contactLive&&Number.isFinite(state.trailContactSlipMedMax)?" m/s²":"")}
+DebugField{label:"Aid trust";value:fmtFix(state.trailContactAidTrust,2,debugColumn.contactLive&&state.trailContactValid)}
+DebugField{label:"Mass ratio";value:fmtFix(state.trailContactMassRatio,2,debugColumn.contactLive&&state.trailContactValid)}
+DebugField{label:"Ep S/A/O(>=80)";value:debugColumn.contactLive?"%1/%2/%3(%4)".arg(state.trailContactSpinEpisodes).arg(state.trailContactAirEpisodes).arg(state.trailContactObsEpisodes).arg(state.trailContactObsGe80Episodes):"--"}
+DebugField{label:"Obs max ms";value:debugColumn.contactLive?"%1 ms".arg(state.trailContactObsMaxMs):"--"}
+DebugField{label:"Spin max ms";value:debugColumn.contactLive?"%1 ms".arg(state.trailContactSpinMaxMs):"--"}}
+GridLayout{width:parent.width-0.30*unit
+columns:1
+rowSpacing:0.06*unit
+DebugField{label:"Contact flags";value:debugColumn.contactLive?"%1 (%2)".arg(state.contactFlagLabels(state.trailContactFlags)).arg(state.formatHexMask16(state.trailContactFlags)):"--"}
+DebugField{label:"Contact latched";value:debugColumn.contactLive?"%1 (%2)".arg(state.contactFlagLabels(state.trailContactLatchedFlags)).arg(state.formatHexMask16(state.trailContactLatchedFlags)):"--"}}
 LText{font.pixelSize:fontSizeSmall
 text:"AHRS & Plant ID"}
 GridLayout{width:parent.width-0.30*unit

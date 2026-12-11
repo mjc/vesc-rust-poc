@@ -360,6 +360,67 @@ impl IntervalExtrema {
     }
 }
 
+fn apply_latest_imu_and_ahrs(
+    next: &mut TrailTelemetryV1,
+    prev: &TrailTelemetryV1,
+    exp: &TrailExperimentsSnapshot,
+    metrics: &IntervalMetrics,
+) {
+    let keep_imu = !exp.imu.valid
+        && metrics
+            .latched_experiments_mask
+            .contains(TRAIL_EXP_IMU_VALID);
+    let keep_curv = !exp.imu.curvature_valid
+        && metrics
+            .latched_experiments_mask
+            .contains(TRAIL_EXP_CURVATURE_VALID);
+    let keep_ahrs = !exp.ahrs.valid
+        && metrics
+            .latched_experiments_mask
+            .contains(TRAIL_EXP_AHRS_VALID);
+
+    next.accel_norm_g = if keep_imu {
+        prev.accel_norm_g
+    } else {
+        exp.imu.accel_norm.as_g()
+    };
+    next.f_z_world_mps2 = if keep_imu {
+        prev.f_z_world_mps2
+    } else {
+        exp.imu.f_z_world.as_meters_per_second_squared()
+    };
+    next.slip_imu_mps2 = if keep_imu {
+        prev.slip_imu_mps2
+    } else {
+        exp.imu.slip_imu_mps2
+    };
+    next.curvature_grad_rate = if keep_curv {
+        prev.curvature_grad_rate
+    } else {
+        exp.imu.curvature_grad_rate
+    };
+    next.pitch_aided_deg = if keep_ahrs {
+        prev.pitch_aided_deg
+    } else {
+        exp.ahrs.pitch_aided.as_degrees()
+    };
+    next.roll_aided_deg = if keep_ahrs {
+        prev.roll_aided_deg
+    } else {
+        exp.ahrs.roll_aided.as_degrees()
+    };
+    next.pitch_unaided_deg = if keep_ahrs {
+        prev.pitch_unaided_deg
+    } else {
+        exp.ahrs.pitch_unaided.as_degrees()
+    };
+    next.roll_unaided_deg = if keep_ahrs {
+        prev.roll_unaided_deg
+    } else {
+        exp.ahrs.roll_unaided.as_degrees()
+    };
+}
+
 /// Latest-tick state plus interval min/max/OR latches cleared whenever telemetry is read.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailTelemetryAccumulator {
@@ -394,8 +455,7 @@ impl TrailTelemetryAccumulator {
             tick.experiments.imu.accel_norm,
             tick.experiments.imu.f_z_world,
         ));
-
-        self.latest = TrailTelemetryV1 {
+        let mut next = TrailTelemetryV1 {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
             device_time_us: self.latest.device_time_us,
             imu_seq: self.latest.imu_seq,
@@ -428,28 +488,19 @@ impl TrailTelemetryAccumulator {
             i_q_meas_max_a: metrics.i_q_meas_max_a,
             theta_load_peak_abs_deg: metrics.theta_load_peak_abs_deg,
             experiments_valid_mask: metrics.latched_experiments_mask,
-            accel_norm_g: tick.experiments.imu.accel_norm.as_g(),
             accel_norm_min_g: accel_norm_min.as_g(),
-            f_z_world_mps2: tick
-                .experiments
-                .imu
-                .f_z_world
-                .as_meters_per_second_squared(),
             f_z_world_max_mps2: f_z_world_max.as_meters_per_second_squared(),
-            slip_imu_mps2: tick.experiments.imu.slip_imu_mps2,
-            curvature_grad_rate: tick.experiments.imu.curvature_grad_rate,
-            pitch_aided_deg: tick.experiments.ahrs.pitch_aided.as_degrees(),
-            roll_aided_deg: tick.experiments.ahrs.roll_aided.as_degrees(),
-            pitch_unaided_deg: tick.experiments.ahrs.pitch_unaided.as_degrees(),
-            roll_unaided_deg: tick.experiments.ahrs.roll_unaided.as_degrees(),
             rls_k_a_est: tick.experiments.online_id.rls_k_a_est,
             rls_a_rr_est: tick.experiments.online_id.rls_a_rr_est,
             rls_k_v_est: tick.experiments.online_id.rls_k_v_est,
             r_pack_ohm: tick.experiments.online_id.r_pack_ohm,
             r_s_est_ohm: tick.experiments.online_id.r_s_est_ohm,
-            foc_duty_pred: tick.experiments.online_id.foc_duty_pred,
+            foc_duty_pred: tick.experiments.online_id.foc_duty_pred.unwrap_or(f32::NAN),
             learned_mass_kg: tick.experiments.learned_mass_kg,
+            ..self.latest
         };
+        apply_latest_imu_and_ahrs(&mut next, &self.latest, tick.experiments, &metrics);
+        self.latest = next;
     }
 
     /// Clear cached online-ID validity bits and `rls_k_a_est` immediately on plant/config reset.
@@ -565,7 +616,7 @@ mod tests {
                 rls_k_v_est: 0.004,
                 r_pack_ohm: 0.22,
                 r_s_est_ohm: 0.05,
-                foc_duty_pred: 0.25,
+                foc_duty_pred: Some(0.25),
             },
             learned_mass_kg: if is_spike { 0.0 } else { 85.0 },
         }
@@ -942,5 +993,68 @@ mod tests {
                 .experiments_valid_mask
                 .contains(TRAIL_EXP_CONTACT_VALID)
         );
+    }
+
+    #[test]
+    fn mid_interval_disengage_preserves_valid_imu_and_ahrs_samples_while_latched() {
+        let mut acc = TrailTelemetryAccumulator::new();
+        let cfg = TrailConfigV1::DEFAULT;
+        let running = FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            FloatOutBoyStopCondition::None,
+        );
+        let ready = running.with_run_state(FloatOutBoyRunState::Ready);
+
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: running,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot {
+                imu: ImuExperimentsOutput {
+                    valid: true,
+                    curvature_valid: true,
+                    accel_norm: AccelerationG::from_g(1.05),
+                    f_z_world: Acceleration::from_meters_per_second_squared(10.2),
+                    slip_imu_mps2: 0.42,
+                    curvature_grad_rate: 0.18,
+                    ..ImuExperimentsOutput::default()
+                },
+                ahrs: ShadowAhrsOutput {
+                    valid: true,
+                    pitch_aided: Angle::from_degrees(2.5),
+                    roll_aided: Angle::from_degrees(-1.5),
+                    pitch_unaided: Angle::from_degrees(3.5),
+                    roll_unaided: Angle::from_degrees(-0.5),
+                    ..ShadowAhrsOutput::default()
+                },
+                ..TrailExperimentsSnapshot::default()
+            },
+        });
+        acc.record_tick(&TrailControlTickSnapshot {
+            config: &cfg,
+            ride_state: ready,
+            i_q_meas: DirectionalMotorCurrent::ZERO,
+            observer: &ObserverOutput::default(),
+            compensation: &TrailControlCompensationSnapshot::default(),
+            experiments: &TrailExperimentsSnapshot::default(),
+        });
+
+        let snap = acc.take_snapshot(20_000, 2, 1, 0);
+        assert!(snap.experiments_valid_mask.contains(TRAIL_EXP_IMU_VALID));
+        assert!(
+            snap.experiments_valid_mask
+                .contains(TRAIL_EXP_CURVATURE_VALID)
+        );
+        assert!(snap.experiments_valid_mask.contains(TRAIL_EXP_AHRS_VALID));
+        assert_f32_eq!(snap.accel_norm_g, 1.05);
+        assert_f32_eq!(snap.f_z_world_mps2, 10.2);
+        assert_f32_eq!(snap.slip_imu_mps2, 0.42);
+        assert_f32_eq!(snap.curvature_grad_rate, 0.18);
+        assert_f32_eq!(snap.pitch_aided_deg, 2.5);
+        assert!(snap.foc_duty_pred.is_nan());
     }
 }

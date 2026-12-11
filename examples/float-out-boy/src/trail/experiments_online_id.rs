@@ -138,8 +138,9 @@ pub struct OnlineIdOutput {
     pub r_pack_ohm: f32,
     /// Online estimated stator copper resistance in `Ohm`.
     pub r_s_est_ohm: f32,
-    /// Predicted FOC SVPWM modulation duty magnitude from `V_d, V_q, V_bus` in `[0.0, 1.0]`.
-    pub foc_duty_pred: f32,
+    /// Predicted FOC SVPWM modulation duty magnitude from `V_d, V_q, V_bus` in `[0.0, 1.0]`,
+    /// or `None` when FOC inputs / `v_bus` were unavailable.
+    pub foc_duty_pred: Option<f32>,
 }
 
 impl OnlineIdOutput {
@@ -612,7 +613,7 @@ impl TrailOnlineIdTracker {
     pub fn step(&mut self, config: &TrailConfigV1, input: OnlineIdInput) -> OnlineIdOutput {
         let dt_s = input.dt.as_seconds();
         if !dt_s.is_finite() || dt_s <= 0.0 {
-            return self.current_output(config, 0.0);
+            return self.current_output(config, None);
         }
         if !self.has_flag(STATUS_CONFIG_INIT) {
             self.seed_from_config(config, &input);
@@ -659,7 +660,7 @@ impl TrailOnlineIdTracker {
         }
     }
 
-    fn current_output(&self, config: &TrailConfigV1, foc_duty_pred: f32) -> OnlineIdOutput {
+    fn current_output(&self, config: &TrailConfigV1, foc_duty_pred: Option<f32>) -> OnlineIdOutput {
         let (rls_valid, rls_k_a_est) = match self.active_plant_estimate(config) {
             PlantIdEstimate::DeltaKa { valid, k_a } | PlantIdEstimate::Rls3Param { valid, k_a } => {
                 (valid, k_a)
@@ -871,7 +872,7 @@ impl TrailOnlineIdTracker {
         }
     }
 
-    fn update_foc(&mut self, input: &OnlineIdInput) -> f32 {
+    fn update_foc(&mut self, input: &OnlineIdInput) -> Option<f32> {
         let (Some(i_d), Some(i_q), Some(v_d), Some(v_q)) = (
             input.foc_i_d.map(DCurrent::as_amps),
             input.foc_i_q.map(QCurrent::as_amps),
@@ -879,12 +880,12 @@ impl TrailOnlineIdTracker {
             input.foc_v_q.map(QVoltage::as_volts),
         ) else {
             self.prev_foc_i_q_a = None;
-            return 0.0;
+            return None;
         };
 
         if !crate::trail::all_finite(&[i_d, i_q, v_d, v_q]) {
             self.prev_foc_i_q_a = None;
-            return 0.0;
+            return None;
         }
 
         let v_bus_v = input.v_bus.as_volts();
@@ -892,7 +893,7 @@ impl TrailOnlineIdTracker {
             let v_mag = vescpkg_rs::sqrt(v_d * v_d + v_q * v_q);
             (SQRT_3 * v_mag / v_bus_v).clamp(0.0, 1.0)
         } else {
-            0.0
+            return None;
         };
 
         let dt_s = input.dt.as_seconds();
@@ -910,7 +911,7 @@ impl TrailOnlineIdTracker {
             || !crate::trail::all_finite(&[omega_e, flux_wb, l_h])
             || omega_e.abs() > RS_MAX_OMEGA_E_RAD_S
         {
-            return duty_pred;
+            return Some(duty_pred);
         }
 
         let back_emf_v = omega_e * (flux_wb + l_h * i_d);
@@ -918,7 +919,7 @@ impl TrailOnlineIdTracker {
         if r_s_inst.is_finite() {
             self.update_flagged_estimate(false, STATUS_RS_VALID, r_s_inst, dt_s, 0.25);
         }
-        duty_pred
+        Some(duty_pred)
     }
 
     fn update_flagged_estimate(
