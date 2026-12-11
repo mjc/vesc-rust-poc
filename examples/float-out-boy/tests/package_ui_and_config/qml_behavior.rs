@@ -524,10 +524,7 @@ fn qml_timers_wire_real_handlers() {
         Some("true")
     );
     assert_eq!(
-        trail_poll_timer
-            .bindings
-            .get("running")
-            .map(String::as_str),
+        trail_poll_timer.bindings.get("running").map(String::as_str),
         Some("state.commsState===state.comms_Initialized")
     );
     assert!(
@@ -743,16 +740,19 @@ fn qml_dashboard_motor_config_and_preset_bindings_resolve_declared_ids() {
 fn qml_data_tab_shows_trail_feel_and_contact_debug_telemetry() {
     assert!(FLOAT_OUT_BOY_QML.contains("readonly property int c_TRAIL_CONTACT_TELEMETRY:48"));
     assert!(FLOAT_OUT_BOY_QML.contains("function sendTrailContactTelemetry()"));
-    assert!(FLOAT_OUT_BOY_QML.contains(
-        "else if(msgtype===c_TRAIL_CONTACT_TELEMETRY){if(dv.byteLength<72){return;}"
-    ));
-    assert!(FLOAT_OUT_BOY_QML.contains(
-        "function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}"
-    ));
-    assert!(FLOAT_OUT_BOY_QML.contains("running:state.commsState===state.comms_Initialized"));
-    assert!(FLOAT_OUT_BOY_QML.contains(
-        "if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}"
-    ));
+    assert!(
+        FLOAT_OUT_BOY_QML
+            .contains("else if(msgtype===c_TRAIL_CONTACT_TELEMETRY){if(dv.byteLength<72){return;}")
+    );
+    assert!(
+        FLOAT_OUT_BOY_QML
+            .contains("function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}")
+    );
+    assert!(
+        FLOAT_OUT_BOY_QML.contains(
+            "if(bottomStackTabs.currentIndex===2){commands.sendTrailContactTelemetry();}"
+        )
+    );
     assert!(FLOAT_OUT_BOY_QML.contains("function contactRegimeLabel(r)"));
     assert!(FLOAT_OUT_BOY_QML.contains("function contactFlagLabels(mask)"));
     assert!(FLOAT_OUT_BOY_QML.contains("text:\"Control & Load\""));
@@ -766,7 +766,6 @@ fn qml_data_tab_shows_trail_feel_and_contact_debug_telemetry() {
 
 #[test]
 fn qml_upper_hud_integrates_trail_feel_visuals_and_toggles() {
-    assert!(FLOAT_OUT_BOY_QML.contains("running:state.commsState===state.comms_Initialized"));
     assert!(FLOAT_OUT_BOY_QML.contains(
         "else{contactTick=(contactTick+1)%2;if(contactTick===0){commands.sendTrailContactTelemetry();}}"
     ));

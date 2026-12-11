@@ -1784,7 +1784,7 @@ anchors.top:parent.verticalCenter
 anchors.horizontalCenter:parent.horizontalCenter
 anchors.topMargin:font.pixelSize*1.25
 font.pixelSize:fontSizeNormal
-text:{if(parent.activeSubMode===1){if(!state.trailHudLive||!Number.isFinite(state.trailALoad)){return"--";}var g=state.trailALoad/9.80665*100;return(g>=0.5?"+":"")+fmtFix(g,0)+"%";}if(parent.activeSubMode===2){return state.trailContactHudLive&&state.trailContactValid&&Number.isFinite(state.trailContactNormalLoadG)?fmtFix(state.trailContactNormalLoadG,2)+"g":"--";}return String(parent.erpm);}}
+text:{if(parent.activeSubMode===1){if(!state.trailHudLive||!state.trailObserverValid||!Number.isFinite(state.trailALoad)){return"--";}var g=state.trailALoad/9.80665*100;return(g>=0.5?"+":"")+fmtFix(g,0)+"%";}if(parent.activeSubMode===2){return state.trailContactHudLive&&state.trailContactValid&&Number.isFinite(state.trailContactNormalLoadG)?fmtFix(state.trailContactNormalLoadG,2)+"g":"--";}return String(parent.erpm);}}
 DText{id:speedDialValueErpmLabel
 anchors.top:speedDialValueErpm.bottom
 anchors.horizontalCenter:parent.horizontalCenter
@@ -1872,9 +1872,9 @@ function add(v){value=(1.0-alpha)*value+alpha*v;}}}
 Item{id:batteryCurrent
 property bool showLoadMode:preferences.hudShowLoadBar
 property var value:state.rtData["batt_current"]
-property real loadValue:state.trailHudLive&&Number.isFinite(state.trailALoad)?state.trailALoad:0
+property real loadValue:state.trailHudLive&&state.trailObserverValid&&Number.isFinite(state.trailALoad)?state.trailALoad:0
 property real loadMax:4.0
-property real loadConfOpacity:state.trailHudLive?0.35+0.65*clamp(state.trailSv,0,1):0.25
+property real loadConfOpacity:state.trailHudLive&&state.trailObserverValid?0.35+0.65*clamp(state.trailSv,0,1):0.25
 property var minValue:preferences.battCurrentLog?-Math.log(-motorConfig.inCurrentMin+1):motorConfig.inCurrentMin
 property var maxValue:preferences.battCurrentLog?Math.log(motorConfig.inCurrentMax+1):motorConfig.inCurrentMax
 property var positiveWidth:showLoadMode?(loadValue>0?clamp(loadValue/loadMax,0,1):0):(value>0?(preferences.battCurrentLog?Math.log(value+1):value)/maxValue:0)
@@ -1941,7 +1941,7 @@ anchors.bottom:batteryCurrentBar.top
 anchors.bottomMargin:0.06*unit
 anchors.horizontalCenter:parent.horizontalCenter
 font.pixelSize:hudLeft.fontSizeBars
-text:parent.showLoadMode?fmtFix(state.trailALoad,2,state.trailHudLive):toFixed1Zero(parent.value)}
+text:parent.showLoadMode?fmtFix(state.trailALoad,2,state.trailHudLive&&state.trailObserverValid):toFixed1Zero(parent.value)}
 DText{id:batteryCurrentValueUnit
 anchors.left:batteryCurrentValue.right
 anchors.baseline:batteryCurrentValue.baseline
@@ -2072,8 +2072,8 @@ property real textWidth:1.4*unit
 property real pitchValue:state.rtData["pitch"]
 property real balancePitchValue:state.rtData["balance_pitch"]
 property real setpointValue:state.rtData["setpoint"]
-property real trailGradeDeg:state.trailHudLive&&Number.isFinite(state.trailALoad)?clamp(Math.atan2(state.trailALoad,9.80665)*180.0/Math.PI,-25.0,25.0):0
-property real trailGroundOpacity:state.trailHudLive?(state.trailContactHudLive&&state.trailContactRegime===2?0.25:0.15+0.55*clamp(state.trailSv,0,1)):0
+property real trailGradeDeg:state.trailHudLive&&state.trailObserverValid&&Number.isFinite(state.trailALoad)?clamp(Math.atan2(state.trailALoad,9.80665)*180.0/Math.PI,-25.0,25.0):0
+property real trailGroundOpacity:state.trailHudLive&&state.trailObserverValid?(state.trailContactHudLive&&state.trailContactRegime===2?0.25:0.15+0.55*clamp(state.trailSv,0,1)):0
 property real trailAirDrop:state.trailContactHudLive?(state.trailContactRegime===2?10:(state.trailContactRegime===1?5:0)):0
 property real runtimeOpacity:0
 states:State{name:"running";when:state.pkgState===state.s_Running

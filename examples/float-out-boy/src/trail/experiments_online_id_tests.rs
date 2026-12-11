@@ -104,7 +104,7 @@ fn online_id_converges_on_perturbed_ka_r_pack_and_elevated_r_s() {
     assert!((out.r_pack_ohm - 0.25).abs() < 0.03);
     assert!(out.r_s_valid);
     assert!((out.r_s_est_ohm - 0.085).abs() < 0.01);
-    assert!(out.foc_duty_pred > 0.0);
+    assert!(out.foc_duty_pred.is_some_and(|duty| duty > 0.0));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn reset_clears_r_pack_and_r_s_validity_flags() {
     let mut tracker = TrailOnlineIdTracker::new();
     tracker.set_flag(STATUS_RLS_VALID | STATUS_RPACK_VALID | STATUS_RS_VALID);
     tracker.reset();
-    let after = tracker.current_output(&TrailConfigV1::DEFAULT, 0.0);
+    let after = tracker.current_output(&TrailConfigV1::DEFAULT, None);
     assert!(!after.rls_valid);
     assert!(!after.r_pack_valid);
     assert!(!after.r_s_valid);
@@ -484,6 +484,7 @@ fn assert_parked_and_disable_resets_slew(
 ) {
     let parked = tracker.persisted_output(cfg);
     assert!(parked.rls_valid);
+    assert!(parked.foc_duty_pred.is_none());
     assert_f32_eq!(parked.rls_k_a_est, expected_est);
 
     let manual_cfg = TrailConfigV1 {
