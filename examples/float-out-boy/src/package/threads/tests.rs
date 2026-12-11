@@ -765,7 +765,7 @@ fn terminal_command_helper_formats_batt_soc_ocv_and_handles_unavailable_slot() {
     assert!(
         firmware
             .commands()
-            .send_terminal_command(b"batt_soc ocv enable")
+            .try_submit_terminal_command(b"batt_soc ocv enable")
             .is_ok()
     );
     assert_eq!(firmware.command_packet_count(), 1);
@@ -780,7 +780,7 @@ fn terminal_command_helper_formats_batt_soc_ocv_and_handles_unavailable_slot() {
     assert_eq!(
         firmware
             .commands()
-            .send_terminal_command(b"batt_soc ocv save"),
+            .try_submit_terminal_command(b"batt_soc ocv save"),
         Err(CommandError::Unavailable)
     );
 }
@@ -793,35 +793,42 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
         FloatOutBoyMode::Normal,
     ));
     let t0 = TimestampTicks::from_ticks(10_000);
-    // Without confirmed OCV support on firmware, parked saves never arm.
+    // Without confirmed OCV support on firmware, parked saves never arm, and transient
+    // startup NoReply/Busy keeps probing retryable on cooldown instead of locking Unsupported.
     state.refresh_running_epochs(t0);
-    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_001)));
+    assert_eq!(
+        state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_001)),
+        None
+    );
 
-    // Empty reply (NoReply) and non-matching firmware output keep parked saves disabled.
-    assert!(!super::probe_and_enable_ocv(
-        firmware.commands(),
-        firmware.threads()
-    ));
+    assert_eq!(
+        super::probe_ocv_support(firmware.commands(), firmware.threads()),
+        crate::package::state::OcvProbeOutcome::TransientFailure
+    );
+    state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::TransientFailure, t0);
+    assert!(!state.ocv_startup_probe_due(TimestampTicks::from_ticks(20_000)));
+    assert!(state.ocv_startup_probe_due(TimestampTicks::from_ticks(60_001)));
+
     firmware.set_terminal_reply(b"Invalid command: batt_soc\n");
-    assert!(!super::probe_and_enable_ocv(
-        firmware.commands(),
-        firmware.threads()
-    ));
+    assert_eq!(
+        super::probe_ocv_support(firmware.commands(), firmware.threads()),
+        crate::package::state::OcvProbeOutcome::Unsupported
+    );
     firmware.set_terminal_reply(b"Usage: batt_soc ...\n");
-    assert!(!super::probe_and_enable_ocv(
-        firmware.commands(),
-        firmware.threads()
-    ));
+    assert_eq!(
+        super::probe_ocv_support(firmware.commands(), firmware.threads()),
+        crate::package::state::OcvProbeOutcome::Unsupported
+    );
     firmware.set_terminal_reply(b"OCV learn enabled (saved)\n");
-    let supported = super::probe_and_enable_ocv(firmware.commands(), firmware.threads());
-    assert!(supported);
-    state.set_ocv_persistence_supported(supported);
+    let supported = super::probe_ocv_support(firmware.commands(), firmware.threads());
+    assert_eq!(supported, crate::package::state::OcvProbeOutcome::Supported);
+    state.apply_ocv_probe_outcome(supported, TimestampTicks::from_ticks(60_001));
 
-    state.refresh_running_epochs(t0);
-    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_000)));
-
+    // Ride happened while Unprobed (`ride_pending`), so confirming support arms InitialSave!
     let t_park_1s = TimestampTicks::from_ticks(20_001);
-    assert!(state.parked_ocv_save_ready(t_park_1s));
+    let initial_gen = state
+        .parked_ocv_save_ready(t_park_1s)
+        .expect("ride_pending promotes to PendingInitialSave");
     firmware.set_terminal_reply(b"OCV EEPROM: RAM only - dirty\n");
     let initial_outcome = firmware.commands().probe_terminal_prefix(
         firmware.threads(),
@@ -833,17 +840,29 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
         initial_outcome,
         Ok(vescpkg_rs::TerminalProbeOutcome::Unmatched)
     );
-    state.complete_parked_ocv_save(initial_outcome);
+    state.complete_parked_ocv_save(initial_gen, t_park_1s, initial_outcome);
 
-    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(360_000)));
+    assert_eq!(
+        state.parked_ocv_save_ready(TimestampTicks::from_ticks(360_000)),
+        None
+    );
     let t_park_35s = TimestampTicks::from_ticks(360_001);
-    assert!(state.parked_ocv_save_ready(t_park_35s));
+    let rest_gen = state
+        .parked_ocv_save_ready(t_park_35s)
+        .expect("rest save ready after 35s");
 
-    // Busy / NoReply retry up to bounded cap, then Matched moves cleanly to Idle.
-    state.complete_parked_ocv_save(Err(CommandError::Busy));
-    assert!(state.parked_ocv_save_ready(t_park_35s));
-    state.complete_parked_ocv_save(Ok(vescpkg_rs::TerminalProbeOutcome::NoReply));
-    assert!(state.parked_ocv_save_ready(t_park_35s));
+    // Busy / NoReply respect cooldown and retry up to bounded cap, then Matched moves to Idle.
+    state.complete_parked_ocv_save(rest_gen, t_park_35s, Err(CommandError::Busy));
+    assert_eq!(state.parked_ocv_save_ready(t_park_35s), None);
+    let t_retry_1 = TimestampTicks::from_ticks(370_002);
+    assert_eq!(state.parked_ocv_save_ready(t_retry_1), Some(rest_gen));
+    state.complete_parked_ocv_save(
+        rest_gen,
+        t_retry_1,
+        Ok(vescpkg_rs::TerminalProbeOutcome::NoReply),
+    );
+    let t_retry_2 = TimestampTicks::from_ticks(380_003);
+    assert_eq!(state.parked_ocv_save_ready(t_retry_2), Some(rest_gen));
     firmware.set_terminal_reply(b"OCV EEPROM: saved\n");
     let rest_outcome = firmware.commands().probe_terminal_prefix(
         firmware.threads(),
@@ -852,16 +871,55 @@ fn parked_ocv_save_arms_after_ride_dispatches_initial_and_rest_saves_and_handles
         5,
     );
     assert_eq!(rest_outcome, Ok(vescpkg_rs::TerminalProbeOutcome::Matched));
-    state.complete_parked_ocv_save(rest_outcome);
-    assert!(!state.parked_ocv_save_ready(TimestampTicks::from_ticks(500_000)));
+    state.complete_parked_ocv_save(rest_gen, t_retry_2, rest_outcome);
+    assert_eq!(
+        state.parked_ocv_save_ready(TimestampTicks::from_ticks(500_000)),
+        None
+    );
+    assert_eq!(firmware.command_packet_count(), 7);
+}
+
+#[test]
+fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    ));
+    let t0 = TimestampTicks::from_ticks(10_000);
+    state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::Supported, t0);
+    state.mark_ocv_parked_save_needed();
+    let old_gen = state
+        .parked_ocv_save_ready(TimestampTicks::from_ticks(20_001))
+        .expect("initial save armed");
+
+    // Re-engaging before completion advances generation so stale completions are ignored.
+    state.mark_ocv_parked_save_needed();
+    let new_gen = state
+        .parked_ocv_save_ready(TimestampTicks::from_ticks(20_002))
+        .expect("re-armed save");
+    assert_ne!(new_gen, old_gen);
+    state.complete_parked_ocv_save(
+        old_gen,
+        TimestampTicks::from_ticks(20_003),
+        Ok(vescpkg_rs::TerminalProbeOutcome::Matched),
+    );
+    assert_eq!(
+        state.parked_ocv_save_ready(TimestampTicks::from_ticks(20_004)),
+        Some(new_gen)
+    );
 
     // Exhausting retries clears pending save rather than spinning forever.
-    state.mark_ocv_parked_save_needed();
-    for _ in 0..3 {
-        state.complete_parked_ocv_save(Ok(vescpkg_rs::TerminalProbeOutcome::NoReply));
+    for i in 0..3 {
+        state.complete_parked_ocv_save(
+            new_gen,
+            TimestampTicks::from_ticks(30_000 + i * 20_000),
+            Ok(vescpkg_rs::TerminalProbeOutcome::NoReply),
+        );
     }
-    assert!(!state.parked_ocv_save_ready(t_park_1s));
-    assert_eq!(firmware.command_packet_count(), 7);
+    assert_eq!(
+        state.parked_ocv_save_ready(TimestampTicks::from_ticks(120_000)),
+        None
+    );
 }
 
 #[test]

@@ -67,6 +67,7 @@ mod transition_tests;
 #[cfg(test)]
 use alerts::ALERTS_RESPONSE_CAPACITY;
 pub(in crate::package) use alerts::encode_alerts_list;
+pub(in crate::package) use config_storage::OcvProbeOutcome;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 pub(in crate::package) use config_storage::{
     FLOAT_OUT_BOY_EEPROM_TAG, FLOAT_OUT_BOY_EEPROM_TAG_OFFSET, FloatOutBoyPersistedConfig,

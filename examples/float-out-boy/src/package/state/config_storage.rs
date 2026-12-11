@@ -8,19 +8,51 @@ pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 const PARKED_MAX_SPEED: vescpkg_rs::Speed = vescpkg_rs::Speed::from_meters_per_second(0.25);
 const PARKED_OCV_REST_SAVE_DELAY_SECONDS: u32 = 35;
+const OCV_PROBE_RETRY_COOLDOWN_SECONDS: u32 = 5;
+const OCV_SAVE_RETRY_COOLDOWN_SECONDS: u32 = 1;
 const MAX_OCV_SAVE_RETRIES: u8 = 2;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OcvParkedSaveState {
-    #[default]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::package) enum OcvProbeOutcome {
+    Supported,
+    Unsupported,
+    TransientFailure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OcvParkedSavePhase {
+    Unprobed {
+        retry_timer: Option<vescpkg_rs::WrappingTimer>,
+        ride_pending: bool,
+    },
     Unsupported,
     Idle,
     PendingInitialSave {
         retries: u8,
+        retry_timer: Option<vescpkg_rs::WrappingTimer>,
     },
     PendingRestSave {
         retries: u8,
+        retry_timer: Option<vescpkg_rs::WrappingTimer>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct OcvParkedSaveState {
+    phase: OcvParkedSavePhase,
+    generation: u32,
+}
+
+impl Default for OcvParkedSaveState {
+    fn default() -> Self {
+        Self {
+            phase: OcvParkedSavePhase::Unprobed {
+                retry_timer: None,
+                ride_pending: false,
+            },
+            generation: 0,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -271,77 +303,146 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(in crate::package) fn set_ocv_persistence_supported(&mut self, supported: bool) {
-        self.ocv_parked_save = if supported {
-            match self.ocv_parked_save {
-                OcvParkedSaveState::Unsupported => OcvParkedSaveState::Idle,
-                other => other,
-            }
-        } else {
-            OcvParkedSaveState::Unsupported
+    pub(in crate::package) fn ocv_startup_probe_due(&self, now: TimestampTicks) -> bool {
+        if self.is_running() || self.config_eeprom_operation_in_progress() {
+            return false;
+        }
+        match self.ocv_parked_save.phase {
+            OcvParkedSavePhase::Unprobed { retry_timer, .. } => retry_timer
+                .is_none_or(|timer| timer.older_than_secs(now, OCV_PROBE_RETRY_COOLDOWN_SECONDS)),
+            OcvParkedSavePhase::Unsupported
+            | OcvParkedSavePhase::Idle
+            | OcvParkedSavePhase::PendingInitialSave { .. }
+            | OcvParkedSavePhase::PendingRestSave { .. } => false,
+        }
+    }
+
+    pub(in crate::package) fn apply_ocv_probe_outcome(
+        &mut self,
+        outcome: OcvProbeOutcome,
+        now: TimestampTicks,
+    ) {
+        let OcvParkedSavePhase::Unprobed { ride_pending, .. } = self.ocv_parked_save.phase else {
+            return;
         };
+        match outcome {
+            OcvProbeOutcome::Supported => {
+                self.ocv_parked_save.generation = self.ocv_parked_save.generation.wrapping_add(1);
+                self.ocv_parked_save.phase = if ride_pending {
+                    OcvParkedSavePhase::PendingInitialSave {
+                        retries: 0,
+                        retry_timer: None,
+                    }
+                } else {
+                    OcvParkedSavePhase::Idle
+                };
+            }
+            OcvProbeOutcome::Unsupported => {
+                self.ocv_parked_save.generation = self.ocv_parked_save.generation.wrapping_add(1);
+                self.ocv_parked_save.phase = OcvParkedSavePhase::Unsupported;
+            }
+            OcvProbeOutcome::TransientFailure => {
+                self.ocv_parked_save.phase = OcvParkedSavePhase::Unprobed {
+                    retry_timer: Some(vescpkg_rs::WrappingTimer::started_at(now)),
+                    ride_pending,
+                };
+            }
+        }
     }
 
     pub(in crate::package) fn mark_ocv_parked_save_needed(&mut self) {
-        if self.ocv_parked_save != OcvParkedSaveState::Unsupported {
-            self.ocv_parked_save = OcvParkedSaveState::PendingInitialSave { retries: 0 };
-        }
+        self.ocv_parked_save.generation = self.ocv_parked_save.generation.wrapping_add(1);
+        self.ocv_parked_save.phase = match self.ocv_parked_save.phase {
+            OcvParkedSavePhase::Unsupported => OcvParkedSavePhase::Unsupported,
+            OcvParkedSavePhase::Unprobed { retry_timer, .. } => OcvParkedSavePhase::Unprobed {
+                retry_timer,
+                ride_pending: true,
+            },
+            OcvParkedSavePhase::Idle
+            | OcvParkedSavePhase::PendingInitialSave { .. }
+            | OcvParkedSavePhase::PendingRestSave { .. } => {
+                OcvParkedSavePhase::PendingInitialSave {
+                    retries: 0,
+                    retry_timer: None,
+                }
+            }
+        };
     }
 
-    pub(in crate::package) fn parked_ocv_save_ready(&self, now: TimestampTicks) -> bool {
+    pub(in crate::package) fn parked_ocv_save_ready(&self, now: TimestampTicks) -> Option<u32> {
         if self.config_eeprom_operation_in_progress() || !self.can_persist_config_immediately(now) {
-            return false;
+            return None;
         }
-        match self.ocv_parked_save {
-            OcvParkedSaveState::Unsupported | OcvParkedSaveState::Idle => false,
-            OcvParkedSaveState::PendingInitialSave { .. } => true,
-            OcvParkedSaveState::PendingRestSave { .. } => self
-                .disengage_ticks
-                .older_than_secs(now, PARKED_OCV_REST_SAVE_DELAY_SECONDS),
-        }
+        let ready = match self.ocv_parked_save.phase {
+            OcvParkedSavePhase::Unprobed { .. }
+            | OcvParkedSavePhase::Unsupported
+            | OcvParkedSavePhase::Idle => false,
+            OcvParkedSavePhase::PendingInitialSave { retry_timer, .. } => retry_timer
+                .is_none_or(|timer| timer.older_than_secs(now, OCV_SAVE_RETRY_COOLDOWN_SECONDS)),
+            OcvParkedSavePhase::PendingRestSave { retry_timer, .. } => {
+                self.disengage_ticks
+                    .older_than_secs(now, PARKED_OCV_REST_SAVE_DELAY_SECONDS)
+                    && retry_timer.is_none_or(|timer| {
+                        timer.older_than_secs(now, OCV_SAVE_RETRY_COOLDOWN_SECONDS)
+                    })
+            }
+        };
+        ready.then_some(self.ocv_parked_save.generation)
     }
 
     pub(in crate::package) fn complete_parked_ocv_save(
         &mut self,
+        dispatch_generation: u32,
+        now: TimestampTicks,
         outcome: Result<vescpkg_rs::TerminalProbeOutcome, vescpkg_rs::CommandError>,
     ) {
-        if self.ocv_parked_save == OcvParkedSaveState::Unsupported {
+        if self.ocv_parked_save.generation != dispatch_generation {
             return;
         }
-        self.ocv_parked_save = match outcome {
+        self.ocv_parked_save.phase = match outcome {
             Ok(
                 vescpkg_rs::TerminalProbeOutcome::Matched
                 | vescpkg_rs::TerminalProbeOutcome::Unmatched,
-            ) => match self.ocv_parked_save {
-                OcvParkedSaveState::Unsupported => OcvParkedSaveState::Unsupported,
-                OcvParkedSaveState::Idle | OcvParkedSaveState::PendingRestSave { .. } => {
-                    OcvParkedSaveState::Idle
+            ) => match self.ocv_parked_save.phase {
+                OcvParkedSavePhase::Unprobed { .. } | OcvParkedSavePhase::Unsupported => {
+                    self.ocv_parked_save.phase
                 }
-                OcvParkedSaveState::PendingInitialSave { .. } => {
-                    OcvParkedSaveState::PendingRestSave { retries: 0 }
+                OcvParkedSavePhase::Idle | OcvParkedSavePhase::PendingRestSave { .. } => {
+                    OcvParkedSavePhase::Idle
+                }
+                OcvParkedSavePhase::PendingInitialSave { .. } => {
+                    OcvParkedSavePhase::PendingRestSave {
+                        retries: 0,
+                        retry_timer: None,
+                    }
                 }
             },
             Ok(vescpkg_rs::TerminalProbeOutcome::NoReply) | Err(vescpkg_rs::CommandError::Busy) => {
-                match self.ocv_parked_save {
-                    OcvParkedSaveState::PendingInitialSave { retries }
+                let retry_timer = Some(vescpkg_rs::WrappingTimer::started_at(now));
+                match self.ocv_parked_save.phase {
+                    OcvParkedSavePhase::PendingInitialSave { retries, .. }
                         if retries < MAX_OCV_SAVE_RETRIES =>
                     {
-                        OcvParkedSaveState::PendingInitialSave {
+                        OcvParkedSavePhase::PendingInitialSave {
                             retries: retries.saturating_add(1),
+                            retry_timer,
                         }
                     }
-                    OcvParkedSaveState::PendingRestSave { retries }
+                    OcvParkedSavePhase::PendingRestSave { retries, .. }
                         if retries < MAX_OCV_SAVE_RETRIES =>
                     {
-                        OcvParkedSaveState::PendingRestSave {
+                        OcvParkedSavePhase::PendingRestSave {
                             retries: retries.saturating_add(1),
+                            retry_timer,
                         }
                     }
-                    OcvParkedSaveState::Unsupported => OcvParkedSaveState::Unsupported,
-                    _ => OcvParkedSaveState::Idle,
+                    OcvParkedSavePhase::Unprobed { .. } | OcvParkedSavePhase::Unsupported => {
+                        self.ocv_parked_save.phase
+                    }
+                    _ => OcvParkedSavePhase::Idle,
                 }
             }
-            Err(_) => OcvParkedSaveState::Idle,
+            Err(_) => OcvParkedSavePhase::Idle,
         };
     }
 

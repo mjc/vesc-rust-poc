@@ -5,7 +5,7 @@ use core::cell::UnsafeCell;
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use core::ptr::NonNull;
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 use super::RuntimeLifecycle;
@@ -35,8 +35,7 @@ pub(crate) struct CallbackFlags {
     pub(crate) can_eid_registered: AtomicBool,
     pub(crate) can_sid_active: AtomicBool,
     pub(crate) can_eid_active: AtomicBool,
-    pub(crate) command_reply_owned: AtomicBool,
-    pub(crate) command_reply_active: AtomicBool,
+    pub(crate) command_reply_state: AtomicU16,
     pub(crate) encoder_owned: AtomicBool,
     pub(crate) encoder_active: AtomicBool,
     pub(crate) imu_lease_registered: AtomicBool,
@@ -57,8 +56,7 @@ impl CallbackFlags {
             can_eid_registered: AtomicBool::new(false),
             can_sid_active: AtomicBool::new(false),
             can_eid_active: AtomicBool::new(false),
-            command_reply_owned: AtomicBool::new(false),
-            command_reply_active: AtomicBool::new(false),
+            command_reply_state: AtomicU16::new(0),
             encoder_owned: AtomicBool::new(false),
             encoder_active: AtomicBool::new(false),
             imu_lease_registered: AtomicBool::new(false),
@@ -76,7 +74,7 @@ impl CallbackFlags {
     pub(crate) fn disable_all(&self) {
         self.can_sid_active.store(false, Ordering::Release);
         self.can_eid_active.store(false, Ordering::Release);
-        self.command_reply_active.store(false, Ordering::Release);
+        self.command_reply_state.fetch_and(!1, Ordering::Release);
         self.encoder_active.store(false, Ordering::Release);
         self.imu_lease_active.store(false, Ordering::Release);
         self.packet_codec_active.store(false, Ordering::Release);

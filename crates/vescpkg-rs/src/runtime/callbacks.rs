@@ -73,34 +73,28 @@ impl CallbackRegistrations {
     }
 }
 
+pub(crate) const MAX_TERMINAL_PROBE_PREFIX: usize = 63;
+
 pub(crate) struct RuntimeProbeState {
     #[cfg(feature = "provisional-bulk-eeprom")]
-    pub(crate) fw_version_reply_state: AtomicU8,
-    #[cfg(feature = "provisional-bulk-eeprom")]
-    pub(crate) fw_version_reply_major: AtomicU8,
-    #[cfg(feature = "provisional-bulk-eeprom")]
-    pub(crate) fw_version_reply_minor: AtomicU8,
+    pub(crate) fw_version_reply: AtomicU32,
     #[cfg(feature = "provisional-bulk-eeprom")]
     pub(crate) provisional_bulk_eeprom_state: AtomicU8,
-    pub(crate) terminal_state: AtomicU8,
+    pub(crate) terminal_state: AtomicU32,
     pub(crate) prefix_len: AtomicU8,
-    pub(crate) prefix_hash: AtomicU32,
+    pub(crate) expected_prefix: [AtomicU8; MAX_TERMINAL_PROBE_PREFIX],
 }
 
 impl RuntimeProbeState {
     pub(crate) const fn new() -> Self {
         Self {
             #[cfg(feature = "provisional-bulk-eeprom")]
-            fw_version_reply_state: AtomicU8::new(0),
-            #[cfg(feature = "provisional-bulk-eeprom")]
-            fw_version_reply_major: AtomicU8::new(0),
-            #[cfg(feature = "provisional-bulk-eeprom")]
-            fw_version_reply_minor: AtomicU8::new(0),
+            fw_version_reply: AtomicU32::new(0),
             #[cfg(feature = "provisional-bulk-eeprom")]
             provisional_bulk_eeprom_state: AtomicU8::new(0),
-            terminal_state: AtomicU8::new(0),
+            terminal_state: AtomicU32::new(0),
             prefix_len: AtomicU8::new(0),
-            prefix_hash: AtomicU32::new(0),
+            expected_prefix: [const { AtomicU8::new(0) }; MAX_TERMINAL_PROBE_PREFIX],
         }
     }
 
