@@ -881,4 +881,17 @@ mod tests {
         buffer.release();
         assert_eq!(heap.live_count(), 0);
     }
+
+    #[test]
+    fn dma_half_word_buffer_retains_pointer_provenance() {
+        let dma_source = include_str!("circular_dma_pwm.rs");
+        let dma_buffer_owner = dma_source
+            .split("pub struct Stm32F4CircularDmaPwmConfig")
+            .next()
+            .expect("DMA buffer owner source");
+
+        assert!(dma_buffer_owner.contains("pub struct DmaHalfWordBuffer"));
+        assert!(!dma_buffer_owner.contains("address: usize"));
+        assert!(!dma_buffer_owner.contains("without_provenance"));
+    }
 }
