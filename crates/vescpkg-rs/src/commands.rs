@@ -157,9 +157,69 @@ pub struct CommandReplyLease<H: CommandReplyHandler> {
     _handler: PhantomData<H>,
 }
 
-struct RawCommandReplyLease {
+struct CommandReplyOwner {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
+}
+
+impl CommandReplyOwner {
+    #[cfg_attr(
+        not(target_arch = "arm"),
+        allow(
+            clippy::unused_self,
+            reason = "ARM leases read CallbackFlags from self"
+        )
+    )]
+    fn flags(
+        &self,
+    ) -> (
+        &'static core::sync::atomic::AtomicBool,
+        &'static core::sync::atomic::AtomicBool,
+    ) {
+        #[cfg(target_arch = "arm")]
+        {
+            (
+                &self.flags.command_reply_owned,
+                &self.flags.command_reply_active,
+            )
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE)
+        }
+    }
+
+    fn claim() -> Result<Self, CommandError> {
+        #[cfg(target_arch = "arm")]
+        let flags = crate::runtime::current_callback_flags().ok_or(CommandError::Unavailable)?;
+        #[cfg(target_arch = "arm")]
+        let owned = &flags.command_reply_owned;
+        #[cfg(not(target_arch = "arm"))]
+        let owned = &COMMAND_REPLY_OWNED;
+
+        if owned
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(CommandError::Busy);
+        }
+        Ok(Self {
+            #[cfg(target_arch = "arm")]
+            flags,
+        })
+    }
+}
+
+impl Drop for CommandReplyOwner {
+    fn drop(&mut self) {
+        let (owned, active) = self.flags();
+        active.store(false, Ordering::Release);
+        owned.store(false, Ordering::Release);
+    }
+}
+
+struct RawCommandReplyLease {
+    owner: core::mem::ManuallyDrop<CommandReplyOwner>,
 }
 
 impl Commands {
@@ -265,7 +325,21 @@ impl Commands {
             command,
             expected_prefix,
             poll_steps_10ms,
-            |packet| self.process::<ProbeCommandReply>(packet),
+            |owner, packet| {
+                Self::process_claimed_raw_with(
+                    owner,
+                    packet,
+                    resolved_reply::<ProbeCommandReply>(),
+                    |data, len, cb| {
+                        // SAFETY: `data` points to `len` writable bytes and `cb` is relocated.
+                        unsafe { crate::ffi::commands_process_packet(data, len, cb) }.is_some()
+                    },
+                )
+                .map(|inner| CommandReplyLease {
+                    inner,
+                    _handler: PhantomData::<ProbeCommandReply>,
+                })
+            },
             || {
                 let stop = threads.should_terminate();
                 if !stop {
@@ -273,7 +347,15 @@ impl Commands {
                 }
                 !stop
             },
-            drop,
+            |lease, after_disarm| {
+                lease.release_with(
+                    |reply_fn| {
+                        // SAFETY: `reply_fn` matches the callback pointer registered above.
+                        unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some()
+                    },
+                    after_disarm,
+                );
+            },
         )
     }
 
@@ -282,9 +364,9 @@ impl Commands {
         command: &[u8],
         expected_prefix: &[u8],
         poll_steps_10ms: u16,
-        send: impl FnOnce(&mut [u8]) -> Result<L, CommandError>,
+        send: impl FnOnce(CommandReplyOwner, &mut [u8]) -> Result<L, (CommandError, CommandReplyOwner)>,
         mut sleep_once: impl FnMut() -> bool,
-        release_lease: impl FnOnce(L),
+        release_lease: impl FnOnce(L, &mut dyn FnMut()),
     ) -> Result<TerminalProbeOutcome, CommandError> {
         if expected_prefix.is_empty() {
             return Err(CommandError::EmptyPacket);
@@ -296,6 +378,9 @@ impl Commands {
             .get_mut(..packet_len)
             .ok_or(CommandError::PacketTooLong)?;
 
+        // Claim exclusive reply ownership before initializing shared probe state so
+        // concurrent Busy callers never overwrite or clear an active probe's fields.
+        let owner = CommandReplyOwner::claim()?;
         probe
             .prefix_hash
             .store(prefix_digest(expected_prefix), Ordering::Release);
@@ -304,12 +389,14 @@ impl Commands {
             .terminal_state
             .store(TERMINAL_PROBE_PENDING, Ordering::Release);
 
-        let lease = match send(packet_slice) {
+        let lease = match send(owner, packet_slice) {
             Ok(lease) => lease,
-            Err(err) => {
+            Err((err, owner)) => {
+                // Reset `terminal_state` while still holding `owner`, then drop `owner`.
                 probe
                     .terminal_state
                     .store(TERMINAL_PROBE_IDLE, Ordering::Release);
+                drop(owner);
                 return Err(err);
             }
         };
@@ -333,11 +420,13 @@ impl Commands {
             step = step.saturating_add(1);
         }
 
-        release_lease(lease);
-        let outcome = match probe
-            .terminal_state
-            .swap(TERMINAL_PROBE_IDLE, Ordering::AcqRel)
-        {
+        let mut raw_state = TERMINAL_PROBE_IDLE;
+        release_lease(lease, &mut || {
+            raw_state = probe
+                .terminal_state
+                .swap(TERMINAL_PROBE_IDLE, Ordering::AcqRel);
+        });
+        let outcome = match raw_state {
             TERMINAL_PROBE_MATCHED => TerminalProbeOutcome::Matched,
             TERMINAL_PROBE_UNMATCHED => TerminalProbeOutcome::Unmatched,
             _ => TerminalProbeOutcome::NoReply,
@@ -350,39 +439,38 @@ impl Commands {
         reply_fn: unsafe extern "C" fn(*mut u8, u32),
         process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
     ) -> Result<RawCommandReplyLease, CommandError> {
+        let owner = CommandReplyOwner::claim()?;
+        Self::process_claimed_raw_with(owner, packet, reply_fn, process_packet)
+            .map_err(|(err, _)| err)
+    }
+
+    fn process_claimed_raw_with(
+        owner: CommandReplyOwner,
+        packet: &mut [u8],
+        reply_fn: unsafe extern "C" fn(*mut u8, u32),
+        process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
+    ) -> Result<RawCommandReplyLease, (CommandError, CommandReplyOwner)> {
         if packet.is_empty() {
-            return Err(CommandError::EmptyPacket);
+            return Err((CommandError::EmptyPacket, owner));
         }
         if packet.len() > MAX_COMMAND_PACKET {
-            return Err(CommandError::PacketTooLong);
+            return Err((CommandError::PacketTooLong, owner));
         }
-        let length = u32::try_from(packet.len()).map_err(|_| CommandError::PacketTooLong)?;
+        let Ok(length) = u32::try_from(packet.len()) else {
+            return Err((CommandError::PacketTooLong, owner));
+        };
 
-        #[cfg(target_arch = "arm")]
-        let flags = crate::runtime::current_callback_flags().ok_or(CommandError::Unavailable)?;
-        #[cfg(target_arch = "arm")]
-        let (owned, active) = (&flags.command_reply_owned, &flags.command_reply_active);
-        #[cfg(not(target_arch = "arm"))]
-        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
-
-        if owned
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(CommandError::Busy);
-        }
+        let (_, active) = owner.flags();
         // Arm before invoking firmware because `commands_process_packet` may
         // call the reply callback synchronously before returning.
         active.store(true, Ordering::Release);
         let registered = process_packet(packet.as_mut_ptr(), length, reply_fn);
         if !registered {
             active.store(false, Ordering::Release);
-            owned.store(false, Ordering::Release);
-            return Err(CommandError::Unavailable);
+            return Err((CommandError::Unavailable, owner));
         }
         Ok(RawCommandReplyLease {
-            #[cfg(target_arch = "arm")]
-            flags,
+            owner: core::mem::ManuallyDrop::new(owner),
         })
     }
 
@@ -401,58 +489,51 @@ impl Commands {
 }
 
 impl RawCommandReplyLease {
-    #[cfg_attr(
-        not(target_arch = "arm"),
-        allow(
-            clippy::unused_self,
-            reason = "ARM leases read CallbackFlags from self"
-        )
-    )]
-    fn release_firmware(&self, reply_fn: unsafe extern "C" fn(*mut u8, u32)) {
-        #[cfg(target_arch = "arm")]
-        let (owned, active) = (
-            &self.flags.command_reply_owned,
-            &self.flags.command_reply_active,
-        );
-        #[cfg(not(target_arch = "arm"))]
-        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
-
-        active.store(false, Ordering::Release);
-        // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
-        if unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some() {
-            owned.store(false, Ordering::Release);
-        }
-    }
-
-    #[cfg(test)]
-    #[allow(
-        clippy::unused_self,
-        reason = "host test helper mirrors ARM RawCommandReplyLease::release_firmware"
-    )]
-    fn release_raw(
-        &self,
+    fn release_with(
+        &mut self,
         reply_fn: unsafe extern "C" fn(*mut u8, u32),
         unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool,
+        after_disarm: &mut dyn FnMut(),
     ) {
-        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
+        let (_, active) = self.owner.flags();
         active.store(false, Ordering::Release);
-        if unregister(reply_fn) {
-            owned.store(false, Ordering::Release);
+        let unregistered = unregister(reply_fn);
+        after_disarm();
+        if unregistered {
+            // SAFETY: `release_with` runs once from either `CommandReplyLease::release_with`
+            // (which immediately forgets `self`) or `Drop`.
+            unsafe { core::mem::ManuallyDrop::drop(&mut self.owner) };
         }
     }
 }
 
 impl<H: CommandReplyHandler> CommandReplyLease<H> {
+    fn release_with(
+        mut self,
+        unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool,
+        after_disarm: &mut dyn FnMut(),
+    ) {
+        self.inner
+            .release_with(resolved_reply::<H>(), unregister, after_disarm);
+        core::mem::forget(self);
+    }
+
     #[cfg(test)]
     fn drop_with(self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
-        self.inner.release_raw(resolved_reply::<H>(), unregister);
-        core::mem::forget(self);
+        self.release_with(unregister, &mut || {});
     }
 }
 
 impl<H: CommandReplyHandler> Drop for CommandReplyLease<H> {
     fn drop(&mut self) {
-        self.inner.release_firmware(resolved_reply::<H>());
+        self.inner.release_with(
+            resolved_reply::<H>(),
+            |reply_fn| {
+                // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
+                unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some()
+            },
+            &mut || {},
+        );
     }
 }
 
@@ -481,9 +562,10 @@ impl crate::Firmware {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMAND_REPLY_ACTIVE, COMMAND_REPLY_OWNED, CommandError, CommandReplyHandler, Commands,
-        ProbeCommandReply, TerminalProbeOutcome, reply,
+        COMMAND_REPLY_ACTIVE, COMMAND_REPLY_OWNED, CommandError, CommandReplyHandler,
+        CommandReplyLease, Commands, ProbeCommandReply, TerminalProbeOutcome, reply,
     };
+    use core::marker::PhantomData;
     use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -581,22 +663,56 @@ mod tests {
         lease.drop_with(|_| true);
     }
 
+    fn mock_probe_send(
+        owner: super::CommandReplyOwner,
+        packet: &mut [u8],
+        process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
+    ) -> Result<CommandReplyLease<ProbeCommandReply>, (CommandError, super::CommandReplyOwner)>
+    {
+        Commands::process_claimed_raw_with(
+            owner,
+            packet,
+            super::resolved_reply::<ProbeCommandReply>(),
+            process_packet,
+        )
+        .map(|inner| CommandReplyLease {
+            inner,
+            _handler: PhantomData::<ProbeCommandReply>,
+        })
+    }
+
     #[test]
-    fn terminal_probe_holds_lease_for_delayed_reply_and_distinguishes_unmatched_and_timeout() {
+    fn terminal_probe_holds_lease_for_delayed_reply_and_rejects_concurrent_busy() {
         let (_lock, _reset) = lock_command_tests();
         let probe = crate::runtime::enter_runtime_probe().expect("runtime probe");
 
-        // Delayed match arriving while polling keeps lease armed across sleeps.
         let mut sleeps = 0_usize;
         let delayed = Commands::probe_terminal_prefix_with(
             probe,
             b"batt_soc ocv enable",
             b"OCV learn enabled",
             10,
-            |packet| Commands::process_with::<ProbeCommandReply>(packet, |_, _, _| true),
+            |owner, packet| mock_probe_send(owner, packet, |_, _, _| true),
             || {
                 sleeps += 1;
                 if sleeps == 2 {
+                    // Concurrent probe during sleep fails Busy without clobbering active probe state.
+                    let busy_sleeps = core::cell::Cell::new(0);
+                    let concurrent = Commands::probe_terminal_prefix_with(
+                        probe,
+                        b"other cmd",
+                        b"DIFFERENT PREFIX",
+                        2,
+                        |owner, packet| mock_probe_send(owner, packet, |_, _, _| true),
+                        || {
+                            busy_sleeps.set(busy_sleeps.get() + 1);
+                            true
+                        },
+                        |lease, after_disarm| lease.release_with(|_| true, after_disarm),
+                    );
+                    assert_eq!(concurrent, Err(CommandError::Busy));
+                    assert_eq!(busy_sleeps.get(), 0);
+
                     let mut reply_pkt = *b"\x15OCV learn enabled\n";
                     // SAFETY: `reply_pkt` is valid for its length and active while lease is held.
                     unsafe {
@@ -605,11 +721,17 @@ mod tests {
                 }
                 true
             },
-            |lease| lease.drop_with(|_| true),
+            |lease, after_disarm| lease.release_with(|_| true, after_disarm),
         );
         assert_eq!(delayed, Ok(TerminalProbeOutcome::Matched));
         assert_eq!(sleeps, 2);
         assert!(!COMMAND_REPLY_ACTIVE.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn terminal_probe_distinguishes_unmatched_and_timeout() {
+        let (_lock, _reset) = lock_command_tests();
+        let probe = crate::runtime::enter_runtime_probe().expect("runtime probe");
 
         // Silent drop / timeout reports NoReply after full poll budget and drops lease.
         let mut timeout_sleeps = 0_usize;
@@ -618,12 +740,12 @@ mod tests {
             b"batt_soc ocv save",
             b"OCV EEPROM: saved",
             3,
-            |packet| Commands::process_with::<ProbeCommandReply>(packet, |_, _, _| true),
+            |owner, packet| mock_probe_send(owner, packet, |_, _, _| true),
             || {
                 timeout_sleeps += 1;
                 true
             },
-            |lease| lease.drop_with(|_| true),
+            |lease, after_disarm| lease.release_with(|_| true, after_disarm),
         );
         assert_eq!(no_reply, Ok(TerminalProbeOutcome::NoReply));
         assert_eq!(timeout_sleeps, 3);
@@ -636,8 +758,8 @@ mod tests {
             b"batt_soc ocv save",
             b"OCV EEPROM: saved",
             10,
-            |packet| {
-                Commands::process_with::<ProbeCommandReply>(packet, |_, _, reply_fn| {
+            |owner, packet| {
+                mock_probe_send(owner, packet, |_, _, reply_fn| {
                     let mut pkt = *b"\x15OCV EEPROM: RAM only - spinning\n";
                     // SAFETY: `pkt` stays valid for synchronous reply call.
                     unsafe { reply_fn(pkt.as_mut_ptr(), pkt.len() as u32) };
@@ -648,7 +770,7 @@ mod tests {
                 unmatched_sleeps += 1;
                 true
             },
-            |lease| lease.drop_with(|_| true),
+            |lease, after_disarm| lease.release_with(|_| true, after_disarm),
         );
         assert_eq!(unmatched, Ok(TerminalProbeOutcome::Unmatched));
         assert_eq!(unmatched_sleeps, 1);
