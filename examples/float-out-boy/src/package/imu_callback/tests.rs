@@ -30,6 +30,7 @@ fn pitch_rate_imu_sample() -> ImuReadSample {
 
 #[test]
 fn imu_read_handler_updates_float_out_boy_balance_filter() {
+    let _runtime_state_lock = super::super::custom_config::lock_test_float_out_boy_config_state();
     let telemetry = FirmwareTest::new().with_motor_current_limits(
         MotorCurrentLimit::new(Current::from_amps(40.0)),
         MotorCurrentLimit::new(Current::from_amps(40.0)),
