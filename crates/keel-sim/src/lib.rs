@@ -312,3 +312,6 @@ impl Model {
         next.valid().then_some(next)
     }
 }
+
+/// Delayed observations and bounded actuator response.
+pub mod timing;

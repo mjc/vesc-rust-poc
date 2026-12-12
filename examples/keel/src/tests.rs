@@ -81,3 +81,34 @@ fn unknown_firmware_fault_hides_measurements() {
     assert!(package.stop());
     assert_passive(&firmware);
 }
+
+#[test]
+fn every_word_in_each_calibration_slot_is_accepted_or_rejected_atomically() {
+    let initial = Calibration::new(150, 10, 300, -15).unwrap();
+    let mut bytes = SET.to_vec();
+    for (slot, allowed) in [(0, 30..=500), (1, 1..=128), (2, 1..=5000), (3, -300..=300)] {
+        let offset = 6 + slot * 2;
+        for word in u16::MIN..=u16::MAX {
+            bytes.copy_from_slice(SET);
+            bytes[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
+            let value = if slot == 3 {
+                i32::from(word.cast_signed())
+            } else {
+                i32::from(word)
+            };
+            let mut session = Session {
+                calibration: Some(initial),
+            };
+            let (code, settings) = session.handle(Request::parse(&bytes).unwrap());
+            if allowed.contains(&value) {
+                assert_eq!(code, APPLIED);
+                let reply = Sample::default().encode(code, settings, 0).unwrap();
+                assert_eq!(&reply[8..16], &bytes[6..]);
+            } else {
+                assert_eq!(code, REJECTED);
+                assert_eq!(settings, Some(initial));
+            }
+            assert_eq!(settings, session.calibration);
+        }
+    }
+}
