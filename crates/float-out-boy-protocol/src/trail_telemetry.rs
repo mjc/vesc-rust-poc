@@ -654,7 +654,7 @@ impl TrailSessionInfoV1 {
     ) -> Self {
         Self {
             schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
-            mode: config.mode,
+            mode: TrailMode::TrailFeel,
             calibration_id: config.calibration_id,
             config_crc32: config.crc32(),
             wheel_radius_m: wheel_radius.as_meters(),

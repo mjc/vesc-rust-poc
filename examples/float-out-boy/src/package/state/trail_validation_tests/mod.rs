@@ -5,8 +5,8 @@
 //! The lightweight 1-DOF board plant in this module models longitudinal translation,
 //! calibrated gravity grade, viscous/aero/rolling losses, motor torque->current dynamics,
 //! and rigid pitch response. It does not model rider center-of-mass pendulum lag
-//! (3–6x transient hub inertia mismatch) or sustained centrifugal AHRS tilt washout;
-//! companion Phase 1 shadow CSV rides remain necessary before enabling `TrailMode::TrailFeel` by default.
+//! (3–6x transient hub inertia mismatch) or sustained centrifugal AHRS tilt washout.
+//! Use ride captures to validate those effects on hardware.
 
 mod caps_and_experiments;
 mod config_and_regressions;
@@ -16,7 +16,7 @@ mod observer_and_rates;
 use super::*;
 use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::protocol::FloatOutBoyFootpadSample;
-use crate::trail::{DirectionalMotorCurrent, TrailConfigV1, TrailMode, VehicleSpeed};
+use crate::trail::{DirectionalMotorCurrent, TrailConfigV1, VehicleSpeed};
 use vescpkg_rs::*;
 
 fn quat_wxyz(w: f32, x: f32, y: f32, z: f32) -> ImuQuaternion {
@@ -36,9 +36,8 @@ const PLANT_AERO_C: f32 = 0.28;
 const PLANT_RR_A: f32 = 0.18;
 const PLANT_K_A: f32 = PLANT_KT_NM_PER_A / (PLANT_WHEEL_R_M * PLANT_MASS_KG);
 
-fn calibrated_trail_config(mode: TrailMode) -> TrailConfigV1 {
+fn calibrated_trail_config() -> TrailConfigV1 {
     TrailConfigV1 {
-        mode,
         gains_enable: true,
         wheel_radius_m: PLANT_WHEEL_R_M,
         mass_kg: PLANT_MASS_KG,

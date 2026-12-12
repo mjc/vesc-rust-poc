@@ -7,7 +7,7 @@ use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
 use crate::trail::{
     BoardSpeed, DirectionalMotorCurrent, LongitudinalLoadObserver, ObserverInput, OnlineIdInput,
-    TorqueConstant, TrailConfigV1, TrailMode, VehicleSpeed, WorldYawRate,
+    TorqueConstant, TrailConfigV1, VehicleSpeed, WorldYawRate,
 };
 use vescpkg_rs::*;
 
@@ -45,7 +45,7 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
     let mut firmware = phase3_test_firmware(2_500.0, 3.0, 15.0, 8.0, 0.20, 72.0);
     let cfg = TrailConfigV1 {
         unloaded_spinup_cap_enable: true,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let mut state = phase3_running_state(&firmware, 0.20, cfg);
     let drive_sample =
@@ -145,7 +145,7 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
     let cfg = TrailConfigV1 {
         gains_enable: false,
         airborne_iq_cap_enable: true,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let mut state = phase3_running_state(&firmware, 0.25, cfg);
     let mut tick_ms = 1_000_u32;
@@ -274,7 +274,6 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
 
     for (st, enable) in [(&mut aided, true), (&mut unaided, false)] {
         let cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             aided_ahrs_enable: enable,
             aided_ahrs_strength: 1.0,
             ..TrailConfigV1::DEFAULT
@@ -427,7 +426,6 @@ fn slip_tc_runs_imu_experiment_and_reacquires_after_traction_returns() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         slip_tc_enable: true,
         slip_tc_threshold_m_s2: 0.9,
         slip_tc_derate_max: 0.5,
@@ -584,7 +582,6 @@ fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         gains_enable: false,
         airborne_iq_cap_enable: false,
         early_hv_pushback_enable: false,
@@ -700,7 +697,6 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
     let wheel_radius_m = 0.1325_f32;
     let k_t = 0.62775_f32;
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         slip_tc_enable: false,
         aided_ahrs_enable: false,
         auto_calibrate_ka_enable: true,
@@ -813,7 +809,7 @@ fn c14_trail_feel_airborne_pushback_immunity_from_contact_observer() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    let tf_cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let tf_cfg = calibrated_trail_config();
     tf_ref.trail_config = tf_cfg;
     tf_ref.trail_active_config = tf_cfg;
     tf_pert.trail_config = tf_cfg;
@@ -861,7 +857,7 @@ fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     state.trail_config = cfg;
     state.trail_active_config = cfg;
 

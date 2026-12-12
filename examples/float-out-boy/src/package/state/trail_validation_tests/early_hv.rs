@@ -4,7 +4,7 @@ use super::{
     phase3_test_firmware, phase3_with_motor_state, step_phase3_ticks, step_phase3_ticks_dt,
 };
 use crate::package::threads::tick_float_out_boy_main_thread_with;
-use crate::trail::{TrailConfigV1, TrailMode, VehicleSpeed};
+use crate::trail::{TrailConfigV1, VehicleSpeed};
 use vescpkg_rs::*;
 
 #[track_caller]
@@ -29,7 +29,7 @@ fn phase3_early_hv_pushback_engages_before_hard_hv_and_recovers_cleanly() {
             early_hv_pushback_enable: false,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -112,7 +112,7 @@ fn phase3_early_hv_does_not_mask_cell_under_voltage_during_tight_regen() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
@@ -157,7 +157,7 @@ fn phase3_early_hv_timer_isolated_from_duty_gate_preemption_and_hard_hv() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -243,7 +243,7 @@ fn phase3_hard_hv_exit_holds_early_hv_without_debounce_unwind() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -313,7 +313,7 @@ fn phase3_early_hv_triggers_before_esc_regen_cutoff_and_derates_margin() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -358,7 +358,7 @@ fn phase3_early_hv_debounce_does_not_suppress_active_speed_pushback() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     crate::package::test_support::edit_config(&mut state, |config| {
@@ -421,7 +421,7 @@ fn phase3_early_hv_detects_unexposed_esc_regen_cutoff_on_stock_fw() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -506,7 +506,7 @@ fn phase3_early_hv_regen_cutoff_handles_reverse_travel() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -565,7 +565,7 @@ fn phase3_early_hv_regen_cutoff_excluded_in_freefall_when_enabled_alone() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -684,7 +684,7 @@ fn phase3_post_vibration_drive_cap_clamps_motor_tone_during_airborne_cap() {
         0.30,
         TrailConfigV1 {
             airborne_iq_cap_enable: true,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let freefall_sample = phase3_freefall_imu_sample();
@@ -726,7 +726,6 @@ fn phase3_post_vibration_drive_cap_clamps_motor_tone_during_airborne_cap() {
 fn phase3_startup_trail_config_load_does_not_clobber_runtime_update() {
     let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let stale_cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         hv_margin_v: 1.5,
         ..TrailConfigV1::DEFAULT
     };
@@ -739,7 +738,6 @@ fn phase3_startup_trail_config_load_does_not_clobber_runtime_update() {
 
     let mut state = FloatOutBoyPackageState::default();
     let runtime_cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         early_hv_pushback_enable: true,
         hv_margin_v: 3.0,
         ..TrailConfigV1::DEFAULT
@@ -766,7 +764,7 @@ fn phase3_low_regen_limit_alone_debounces_and_negative_duty_engages_early_hv() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
@@ -809,7 +807,7 @@ fn phase3_low_regen_limit_alone_debounces_and_negative_duty_engages_early_hv() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let mut neg_tick_ms = 1_000_u32;
@@ -861,7 +859,7 @@ fn phase3_hard_hv_window_yields_to_cell_low_voltage_and_retains_early_hv_angle()
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
@@ -938,7 +936,7 @@ fn phase3_immediate_early_hv_tiltback_promotes_over_speed_pushback() {
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     crate::package::test_support::edit_config(&mut state, |config| {
@@ -979,7 +977,7 @@ fn phase3_regen_starvation_disabled_when_cutoff_thresholds_known_and_resets_on_g
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
@@ -1033,7 +1031,6 @@ fn phase3_voltage_jump_above_hard_hv_engages_immediate_early_hv_and_zero_angle_k
         &firmware,
         0.25,
         TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             ..TrailConfigV1::DEFAULT
@@ -1093,7 +1090,7 @@ fn phase3_hard_hv_window_honors_elapsed_early_hv_debounce() {
             early_hv_pushback_enable: true,
             hv_margin_v: 0.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
@@ -1153,7 +1150,7 @@ fn phase3_hv_margin_zero_preserves_esc_regen_cutoff_ramp_and_nan_voltage_clears_
             early_hv_pushback_enable: true,
             hv_margin_v: 0.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = super::super::imu_runtime::pack_voltage_threshold(
@@ -1190,7 +1187,7 @@ fn phase3_hard_hv_debounce_preserves_hv_alert_over_speed_pushback() {
             early_hv_pushback_enable: true,
             hv_margin_v: 0.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
@@ -1236,7 +1233,7 @@ fn phase3_first_running_tick_and_hard_hv_handoff_preserve_debounce_and_retained_
             early_hv_pushback_enable: true,
             hv_margin_v: 0.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
@@ -1283,7 +1280,7 @@ fn phase3_first_running_tick_and_hard_hv_handoff_preserve_debounce_and_retained_
             early_hv_pushback_enable: true,
             hv_margin_v: 2.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let full_hv_deg = handoff_state
@@ -1343,7 +1340,7 @@ fn phase3_regen_cutoff_dwell_starts_on_first_qualifying_sample_and_resets_on_mot
             early_hv_pushback_enable: true,
             hv_margin_v: 0.0,
             r_pack_default_ohm: 0.0,
-            ..calibrated_trail_config(TrailMode::TrailFeel)
+            ..calibrated_trail_config()
         },
     );
     let hard_hv_v = super::super::imu_runtime::pack_voltage_threshold(

@@ -40,18 +40,15 @@ fn f1_feedback_first_allocation_preserves_8a_feedback_and_gives_leftover_2a_to_f
         ),
         ..HardwareHeadroomInput::default()
     };
-    let out = alloc.step(
+    let observer_sample = running_observer(4.0, 1.0, 1.0);
+    let bounds =
+        precompute_motor_bounds(&cfg, &hw, observer_sample.v_board, FloatOutBoyMode::Normal);
+    let out = alloc.step_with_bounds(
         &cfg,
-        AllocatorInput {
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(0.02),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(8.0),
-            observer: running_observer(4.0, 1.0, 1.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw,
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(out.i_fb_granted_motor.as_amps(), 8.0);
@@ -80,18 +77,14 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
         ),
         ..HardwareHeadroomInput::default()
     };
-    let out = alloc.step(
+    let observer_sample = running_observer(5.0, -2.0, 0.0);
+    let bounds =
+        precompute_motor_bounds(&cfg, &hw, observer_sample.v_board, FloatOutBoyMode::Normal);
+    let out = alloc.step_with_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-30.0),
-            observer: running_observer(5.0, -2.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw,
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(out.h_regen, 0.0);
@@ -101,22 +94,22 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
     assert_f32_eq!(out.i_fb_clip_motor.as_amps(), 0.0);
 
     // BMS CELL_OVER_VOLTAGE alert sheds regen FF without cutting core braking authority.
-    let bms_out = alloc.step(
+    let observer_sample = running_observer(5.0, -2.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(72.0),
+            bms_hv_alert: true,
+            ..hw
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let bms_out = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-30.0),
-            observer: running_observer(5.0, -2.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                v_bus: InputVoltage::from_volts(72.0),
-                bms_hv_alert: true,
-                ..hw
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(bms_out.h_regen, 0.0);
@@ -124,18 +117,15 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
     assert_f32_eq!(bms_out.i_fb_granted_motor.as_amps(), -30.0);
 
     // Drive-direction FF stays active even while regen HV margin is exhausted.
-    let drive_out = alloc.step(
+    let observer_sample = running_observer(5.0, 1.0, 0.0);
+    let bounds =
+        precompute_motor_bounds(&cfg, &hw, observer_sample.v_board, FloatOutBoyMode::Normal);
+    let drive_out = alloc.step_with_bounds(
         &cfg,
-        AllocatorInput {
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(0.02),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(10.0),
-            observer: running_observer(5.0, 1.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw,
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert!(drive_out.i_ff_granted.as_amps() > 0.5);
@@ -159,18 +149,14 @@ fn f2b_enforceable_zero_battery_regen_clamps_both_directions_even_near_standstil
         ..HardwareHeadroomInput::default()
     };
     for speed in [5.0_f32, 0.25, 0.1] {
-        let fwd = alloc.step(
+        let observer_sample = running_observer(speed, -1.0, 0.0);
+        let bounds =
+            precompute_motor_bounds(&cfg, &hw, observer_sample.v_board, FloatOutBoyMode::Normal);
+        let fwd = alloc.step_with_bounds(
             &cfg,
-            AllocatorInput {
-                dt: VescSeconds::from_seconds(0.002),
-                mode: FloatOutBoyMode::Normal,
-                darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: FeedforwardPermission::Allowed,
+            &BoundedAllocatorInput {
                 i_fb_req: RideCurrent::from_amps(-30.0),
-                observer: running_observer(speed, -1.0, 0.0),
-                propulsion_gain: PropulsionGain::try_new(0.1),
-                ff_derate: 0.0,
-                hw,
+                ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
             },
         );
         assert_f32_eq!(fwd.h_regen, 0.0);
@@ -184,21 +170,21 @@ fn f2b_enforceable_zero_battery_regen_clamps_both_directions_even_near_standstil
     }
 
     // Reverse speed puts braking in the positive motor direction (`i_max_motor == 0.0`).
-    let rev = alloc.step(
+    let observer_sample = running_observer(-5.0, 1.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput {
+            electrical_speed: erpm_from_rad_s(-400.0),
+            ..hw
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let rev = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(25.0),
-            observer: running_observer(-5.0, 1.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                electrical_speed: erpm_from_rad_s(-400.0),
-                ..hw
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(rev.i_max_motor.as_amps(), 0.0);
@@ -210,18 +196,18 @@ fn f2b_enforceable_zero_battery_regen_clamps_both_directions_even_near_standstil
         foc_i_d: DCurrent::from_amps(40.0),
         ..hw
     };
-    let with_id_out = alloc.step(
+    let observer_sample = running_observer(5.0, -1.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &with_id,
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let with_id_out = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-15.0),
-            observer: running_observer(5.0, -1.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: with_id,
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(with_id_out.i_min_motor.as_amps(), 0.0);
@@ -417,60 +403,61 @@ fn o5_unload_darkride_and_standstill_suppress_optional_ff_cleanly() {
         ..TrailConfigV1::DEFAULT
     };
     // Negative transient bump (unload / air): zero negative kick!
-    let unload = alloc.step(
+    let observer_sample = running_observer(4.0, 0.0, -3.5);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let unload = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(5.0),
-            observer: running_observer(4.0, 0.0, -3.5),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
     assert_f32_eq!(unload.i_ff_granted.as_amps(), 0.0);
 
     // Darkride keeps feedback sign flipped properly and forces I_ff == 0.
-    let dark = alloc.step(
+    let observer_sample = running_observer(4.0, 2.0, 1.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let dark = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             darkride: FloatOutBoyDarkRideState::Active,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(12.0),
-            observer: running_observer(4.0, 2.0, 1.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(dark.i_fb_granted_motor.as_amps(), -12.0);
     assert_f32_eq!(dark.i_ff_granted.as_amps(), 0.0);
 
     // Standstill symmetric limits preserve full feedback pushback in both directions.
-    let zero_speed = alloc.step(
+    let observer_sample = running_observer(0.0, 0.0, 2.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput {
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(60.0),
+                MotorCurrentLimit::from_amps(25.0),
+            ),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let zero_speed = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-45.0),
-            observer: running_observer(0.0, 0.0, 2.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                motor_current_limits: DirectionalCurrentLimits::new(
-                    MotorCurrentLimit::from_amps(60.0),
-                    MotorCurrentLimit::from_amps(25.0),
-                ),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(zero_speed.i_min_motor.as_amps(), -60.0);
@@ -490,38 +477,38 @@ fn o5_reverse_bump_and_unload_preserve_directional_ff() {
     let mut rev_alloc = TrailCurrentAllocator::new();
     let mut rev_observer = running_observer(-4.0, 0.0, -3.0);
     rev_observer.held_dir = -1.0;
-    let rev_hit = rev_alloc.step(
+    let observer_sample = rev_observer;
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let rev_hit = rev_alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-10.0),
-            observer: rev_observer,
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert!(rev_hit.i_hit_ff_req.as_amps() < -5.0);
     assert!(rev_hit.i_ff_granted.as_amps() < 0.0);
 
-    let rev_unload = rev_alloc.step(
+    let observer_sample = ObserverOutput {
+        r_transient: Acceleration::from_meters_per_second_squared(3.0),
+        ..rev_observer
+    };
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let rev_unload = rev_alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(-10.0),
-            observer: ObserverOutput {
-                r_transient: Acceleration::from_meters_per_second_squared(3.0),
-                ..rev_observer
-            },
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(rev_unload.i_hit_ff_req.as_amps(), 0.0);
@@ -651,39 +638,40 @@ fn f2b_electrical_polarity_drives_both_bounds_and_ff_headroom() {
         ff_slew_a_per_s: 2_000.0,
         ..TrailConfigV1::DEFAULT
     };
-    let ff_cross = ff_alloc.step(
+    let observer_sample = ObserverOutput {
+        prime_state: crate::trail::ObserverPrimeState::Primed,
+        v_board: BoardSpeed::from_meters_per_second(-0.35),
+        r_slow: Acceleration::from_meters_per_second_squared(-2.0),
+        s_v: 1.0,
+        confidence: 1.0,
+        ..ObserverOutput::default()
+    };
+    let bounds = precompute_motor_bounds(
         &ff_cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(72.0),
+            v_hv_start: Voltage::ZERO,
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(40.0),
+                InputCurrent::from_amps(5.0),
+            ),
+            i_batt_unfiltered: InputCurrent::from_amps(-5.0),
+            electrical_speed: erpm_from_rad_s(120.0),
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(60.0),
+                MotorCurrentLimit::from_amps(60.0),
+            ),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let ff_cross = ff_alloc.step_with_bounds(
+        &ff_cfg,
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(0.02),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(-5.0),
-            observer: ObserverOutput {
-                prime_state: crate::trail::ObserverPrimeState::Primed,
-                v_board: BoardSpeed::from_meters_per_second(-0.35),
-                r_slow: Acceleration::from_meters_per_second_squared(-2.0),
-                s_v: 1.0,
-                confidence: 1.0,
-                ..ObserverOutput::default()
-            },
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                v_bus: InputVoltage::from_volts(72.0),
-                v_hv_start: Voltage::ZERO,
-                battery_current_limits: DirectionalCurrentLimits::new(
-                    InputCurrent::from_amps(40.0),
-                    InputCurrent::from_amps(5.0),
-                ),
-                i_batt_unfiltered: InputCurrent::from_amps(-5.0),
-                electrical_speed: erpm_from_rad_s(120.0),
-                motor_current_limits: DirectionalCurrentLimits::new(
-                    MotorCurrentLimit::from_amps(60.0),
-                    MotorCurrentLimit::from_amps(60.0),
-                ),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(ff_cross.i_ff_granted.as_amps(), 0.0);
@@ -700,64 +688,67 @@ fn allocator_voc_override_and_drive_headroom() {
     };
 
     let mut alloc = TrailCurrentAllocator::new();
-    let out1 = alloc.step(
+    let observer_sample = running_observer(4.0, -2.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(72.0),
+            v_oc_est: None,
+            v_hv_start: Voltage::from_volts(84.0),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let out1 = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(0.02),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(-10.0),
-            observer: running_observer(4.0, -2.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                v_bus: InputVoltage::from_volts(72.0),
-                v_oc_est: None,
-                v_hv_start: Voltage::from_volts(84.0),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert!(out1.h_regen > 0.0);
     for _ in 0..50 {
-        let _ = alloc.step(
+        let observer_sample = running_observer(4.0, -2.0, 0.0);
+        let bounds = precompute_motor_bounds(
             &cfg,
-            AllocatorInput {
-                dt: VescSeconds::from_seconds(0.02),
-                mode: FloatOutBoyMode::Normal,
-                darkride: FloatOutBoyDarkRideState::Upright,
-                ff_permitted: FeedforwardPermission::Allowed,
-                i_fb_req: RideCurrent::from_amps(-10.0),
-                observer: running_observer(4.0, -2.0, 0.0),
-                propulsion_gain: PropulsionGain::try_new(0.1),
-                ff_derate: 0.0,
-                hw: HardwareHeadroomInput {
-                    v_bus: InputVoltage::from_volts(85.0),
-                    v_oc_est: Some(Voltage::from_volts(72.0)),
-                    v_hv_start: Voltage::from_volts(84.0),
-                    ..HardwareHeadroomInput::default()
-                },
-            },
-        );
-    }
-    let fallback = alloc.step(
-        &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.02),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
-            i_fb_req: RideCurrent::from_amps(-10.0),
-            observer: running_observer(4.0, -2.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
+            &HardwareHeadroomInput {
                 v_bus: InputVoltage::from_volts(85.0),
-                v_oc_est: None,
+                v_oc_est: Some(Voltage::from_volts(72.0)),
                 v_hv_start: Voltage::from_volts(84.0),
                 ..HardwareHeadroomInput::default()
             },
+            observer_sample.v_board,
+            FloatOutBoyMode::Normal,
+        );
+        let _ = alloc.step_with_bounds(
+            &cfg,
+            &BoundedAllocatorInput {
+                dt: VescSeconds::from_seconds(0.02),
+                i_fb_req: RideCurrent::from_amps(-10.0),
+                ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
+            },
+        );
+    }
+    let observer_sample = running_observer(4.0, -2.0, 0.0);
+    let bounds = precompute_motor_bounds(
+        &cfg,
+        &HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(85.0),
+            v_oc_est: None,
+            v_hv_start: Voltage::from_volts(84.0),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let fallback = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
+            dt: VescSeconds::from_seconds(0.02),
+            i_fb_req: RideCurrent::from_amps(-10.0),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(fallback.h_regen, 0.0);
@@ -773,49 +764,50 @@ fn allocator_clears_drive_ff_on_zero_headroom() {
     };
 
     let mut drive_alloc = TrailCurrentAllocator::new();
-    let granted = drive_alloc.step(
+    let observer_sample = running_observer(4.0, 1.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput {
+            i_batt_unfiltered: InputCurrent::from_amps(5.0),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(45.0),
+                InputCurrent::from_amps(35.0),
+            ),
+            electrical_speed: erpm_from_rad_s(60.0),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let granted = drive_alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(0.1),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(5.0),
-            observer: running_observer(4.0, 1.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                i_batt_unfiltered: InputCurrent::from_amps(5.0),
-                battery_current_limits: DirectionalCurrentLimits::new(
-                    InputCurrent::from_amps(45.0),
-                    InputCurrent::from_amps(35.0),
-                ),
-                electrical_speed: erpm_from_rad_s(60.0),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert!(granted.i_ff_granted.as_amps() > 0.0);
-    let depleted = drive_alloc.step(
+    let observer_sample = running_observer(4.0, 1.0, 0.0);
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
-            dt: VescSeconds::from_seconds(0.002),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
+        &HardwareHeadroomInput {
+            i_batt_unfiltered: InputCurrent::from_amps(45.0),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(45.0),
+                InputCurrent::from_amps(35.0),
+            ),
+            electrical_speed: erpm_from_rad_s(60.0),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let depleted = drive_alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             i_fb_req: RideCurrent::from_amps(5.0),
-            observer: running_observer(4.0, 1.0, 0.0),
-            propulsion_gain: PropulsionGain::try_new(0.1),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                i_batt_unfiltered: InputCurrent::from_amps(45.0),
-                battery_current_limits: DirectionalCurrentLimits::new(
-                    InputCurrent::from_amps(45.0),
-                    InputCurrent::from_amps(35.0),
-                ),
-                electrical_speed: erpm_from_rad_s(60.0),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(depleted.i_ff_granted.as_amps(), 0.0);

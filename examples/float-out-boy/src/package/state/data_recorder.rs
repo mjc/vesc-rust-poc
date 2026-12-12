@@ -227,7 +227,7 @@ impl FloatOutBoyPackageState {
             config_crc32,
             wheel_radius: plant.wheel_radius,
             rho_body: self.trail_rho_body,
-            trail_mode: self.trail_active_config.mode,
+            trail_mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
         }
     }
 
@@ -315,7 +315,7 @@ impl FloatOutBoyPackageState {
     fn sample_trail_tuning_data_recorder(&mut self, timestamp: TimestampTicks) {
         let ride_state = self.all_data_payloads.ride_state();
         let fast = TrailTuningFastFields {
-            mode: self.trail_active_config.mode,
+            mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
             running: ride_state.run_state() == FloatOutBoyRunState::Running,
             i_q_meas_a: self
                 .all_data_payloads

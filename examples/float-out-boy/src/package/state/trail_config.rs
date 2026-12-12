@@ -522,7 +522,6 @@ mod tests {
         // Valid update while Running applies in memory only.
         replies.clear();
         let updated = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             calibration_id: 303,
             load_gain_up_deg_per_m_s2: 1.4,
             ..TrailConfigV1::DEFAULT
@@ -845,7 +844,6 @@ mod tests {
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
             let mut state = FloatOutBoyPackageState::new(base_payloads);
             state.trail_config = TrailConfigV1 {
-                mode: TrailMode::TrailFeel,
                 torque_constant_nm_per_a: 0.4,
                 ..TrailConfigV1::DEFAULT
             };
@@ -1020,7 +1018,6 @@ mod tests {
         let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
         state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
         state.trail_config = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             torque_constant_nm_per_a: 0.4,
             load_gain_up_deg_per_m_s2: 1.5,
             theta_load_max_up_deg: 4.0,
@@ -1107,7 +1104,6 @@ mod tests {
         let mut state = FloatOutBoyPackageState::new(base_payloads);
         state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
         state.trail_config = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             auto_calibrate_ka_enable: true,
             calibration_id: 1,
             wheel_radius_m: configured_radius_m,

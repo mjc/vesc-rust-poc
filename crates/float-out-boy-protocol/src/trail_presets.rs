@@ -202,7 +202,6 @@ impl TrailRidePreset {
     pub const fn apply_to(&self, base: TrailConfigV1) -> TrailConfigV1 {
         let ride = self.ride_template();
         TrailConfigV1 {
-            mode: base.mode,
             early_hv_pushback_enable: base.early_hv_pushback_enable,
             aided_ahrs_enable: base.aided_ahrs_enable,
             auto_calibrate_ka_enable: base.auto_calibrate_ka_enable,
@@ -241,12 +240,10 @@ impl TrailRidePreset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trail::TrailMode;
 
     #[test]
     fn all_presets_validate_round_trip_and_detect_cleanly() {
         let base = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             early_hv_pushback_enable: true,
             aided_ahrs_enable: true,
             auto_calibrate_ka_enable: true,
@@ -276,7 +273,6 @@ mod tests {
             assert_eq!(TrailRidePreset::detect(&decoded), Some(preset));
 
             // Calibration & session fields must be preserved verbatim.
-            assert_eq!(applied.mode, base.mode);
             assert_eq!(applied.calibration_id, base.calibration_id);
             assert_eq!(
                 applied.wheel_radius_m.to_bits(),
@@ -308,7 +304,6 @@ mod tests {
         let base = TrailConfigV1::DEFAULT;
         for preset in TrailRidePreset::ALL {
             let mut calibrated = preset.apply_to(base);
-            calibrated.mode = TrailMode::TrailFeel;
             calibrated.mass_kg = 110.0;
             calibrated.wheel_radius_m = 0.14;
             calibrated.torque_constant_nm_per_a = 0.52;

@@ -19,8 +19,6 @@ pub mod spinup_guard;
 pub mod telemetry;
 pub mod turn;
 
-#[cfg(test)]
-pub use allocator::AllocatorInput;
 pub use allocator::{
     AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, HardwareHeadroomInput,
     OpenCircuitVoltageEstimator, PrecomputedMotorBounds, TrailCurrentAllocator,
@@ -31,8 +29,9 @@ pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
 pub use turn::{TrailTurnState, TurnInput, TurnOutput};
 
 pub use config::{
-    TrailControlEligibility, derive_ka_prior_from_firmware, derive_ka_prior_from_params,
-    load_persisted_trail_config, store_persisted_trail_config, trail_control_eligibility,
+    TrailControlEligibility, TrailControlGatePredicates, derive_ka_prior_from_firmware,
+    derive_ka_prior_from_params, load_persisted_trail_config, store_persisted_trail_config,
+    trail_control_eligibility, trail_control_gate_predicates,
 };
 pub use contact::{
     ContactInput, ContactOutput, TrailContactObserver, TrailContactTelemetryAccumulator,

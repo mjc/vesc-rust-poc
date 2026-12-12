@@ -463,7 +463,7 @@ impl DeltaKaCalibrator {
     }
 }
 
-/// Shadow-only 3-parameter RLS + hill-immune delta `k_a` calibrator + pack/stator resistance tracker.
+/// Observational 3-parameter RLS, validated delta `k_a` calibrator and pack/stator resistance tracker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailOnlineIdTracker {
     status_flags: u8,

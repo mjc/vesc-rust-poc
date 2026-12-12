@@ -1,13 +1,14 @@
 //! Lock-free Trail Feel telemetry snapshot and interval peak/min event latch.
 
 use crate::protocol::{
-    FloatOutBoyDarkRideState, FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyMode, FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use crate::trail::{
     Acceleration, AccelerationG, AllocatorOutput, Angle, DirectionalMotorCurrent,
     ImuExperimentsOutput, MotorCurrent, ObserverOutput, ObserverPrimeState, OnlineIdOutput,
     ShadowAhrsOutput, TrailConfigV1, TrailControlEligibility, trail_control_eligibility,
+    trail_control_gate_predicates,
 };
 use float_out_boy_protocol::trail_telemetry::{
     TRAIL_EXP_AHRS_AIDED, TRAIL_EXP_AHRS_VALID, TRAIL_EXP_CONTACT_VALID, TRAIL_EXP_CURVATURE_VALID,
@@ -161,29 +162,14 @@ pub const fn build_gate_mask(
     if is_running {
         mask.insert(TRAIL_GATE_RUNNING);
     }
-    if match ride_state.mode() {
-        FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest => true,
-        FloatOutBoyMode::Flywheel => false,
-    } {
+    let gates = trail_control_gate_predicates(ride_state);
+    if gates.mode_eligible {
         mask.insert(TRAIL_GATE_MODE_ELIGIBLE);
     }
-    if match ride_state.darkride() {
-        FloatOutBoyDarkRideState::Upright => true,
-        FloatOutBoyDarkRideState::Active => false,
-    } {
+    if gates.upright {
         mask.insert(TRAIL_GATE_UPRIGHT);
     }
-    if match ride_state.setpoint_adjustment() {
-        FloatOutBoySetpointAdjustment::ReverseStop => false,
-        FloatOutBoySetpointAdjustment::None
-        | FloatOutBoySetpointAdjustment::Centering
-        | FloatOutBoySetpointAdjustment::PushbackSpeed
-        | FloatOutBoySetpointAdjustment::PushbackDuty
-        | FloatOutBoySetpointAdjustment::PushbackError
-        | FloatOutBoySetpointAdjustment::PushbackHighVoltage
-        | FloatOutBoySetpointAdjustment::PushbackLowVoltage
-        | FloatOutBoySetpointAdjustment::PushbackTemperature => true,
-    } {
+    if gates.reverse_stop_clear {
         mask.insert(TRAIL_GATE_NOT_REVERSE_STOP);
     }
     if observer_valid {
@@ -462,7 +448,7 @@ impl TrailTelemetryAccumulator {
             main_seq: self.latest.main_seq,
             motor_sample_age_ms: self.latest.motor_sample_age_ms,
             interval_sample_count: metrics.sample_count,
-            mode: tick.config.mode,
+            mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
             observer_status,
             config_persist_status: self.latest.config_persist_status,
             config_save_readiness: self.latest.config_save_readiness,
@@ -575,6 +561,7 @@ impl TrailTelemetryAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::FloatOutBoyDarkRideState;
 
     fn spike_experiments(is_spike: bool) -> TrailExperimentsSnapshot {
         TrailExperimentsSnapshot {

@@ -11,12 +11,41 @@ use vescpkg_rs::{EepromWordOffset, FirmwareEffects, PersistedValue, PropulsionGa
 pub enum TrailControlEligibility {
     /// Ride mode is `Normal` or `HandTest`, orientation is `Upright`, and `ReverseStop` is inactive.
     Eligible,
-    /// Excluded ride mode (`Flywheel`).
+    /// Excluded ride mode.
     IneligibleMode(FloatOutBoyMode),
     /// Excluded because the board is inverted (`DarkRide::Active`).
     IneligibleDarkRide,
     /// Excluded while `ReverseStop` setpoint ramp is active.
     IneligibleReverseStop,
+}
+
+/// Independent mode, orientation, and reverse-stop predicates shared with telemetry gates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrailControlGatePredicates {
+    /// Mode allows Trail Feel control.
+    pub mode_eligible: bool,
+    /// Board orientation is upright.
+    pub upright: bool,
+    /// Reverse stop is not active.
+    pub reverse_stop_clear: bool,
+}
+
+/// Return the independent runtime predicates used by both control and telemetry.
+#[must_use]
+pub const fn trail_control_gate_predicates(
+    ride_state: FloatOutBoyRideState,
+) -> TrailControlGatePredicates {
+    TrailControlGatePredicates {
+        mode_eligible: matches!(
+            ride_state.mode(),
+            FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest
+        ),
+        upright: matches!(ride_state.darkride(), FloatOutBoyDarkRideState::Upright),
+        reverse_stop_clear: !matches!(
+            ride_state.setpoint_adjustment(),
+            FloatOutBoySetpointAdjustment::ReverseStop
+        ),
+    }
 }
 
 impl TrailControlEligibility {
@@ -39,37 +68,26 @@ impl TrailControlEligibility {
 pub const fn trail_control_eligibility(
     ride_state: FloatOutBoyRideState,
 ) -> TrailControlEligibility {
-    match ride_state.mode() {
-        FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest => {}
-        other @ FloatOutBoyMode::Flywheel => return TrailControlEligibility::IneligibleMode(other),
+    let gates = trail_control_gate_predicates(ride_state);
+    if !gates.mode_eligible {
+        return TrailControlEligibility::IneligibleMode(ride_state.mode());
     }
-    match ride_state.darkride() {
-        FloatOutBoyDarkRideState::Upright => {}
-        FloatOutBoyDarkRideState::Active => return TrailControlEligibility::IneligibleDarkRide,
+    if !gates.upright {
+        return TrailControlEligibility::IneligibleDarkRide;
     }
-    match ride_state.setpoint_adjustment() {
-        FloatOutBoySetpointAdjustment::ReverseStop => {
-            TrailControlEligibility::IneligibleReverseStop
-        }
-        FloatOutBoySetpointAdjustment::None
-        | FloatOutBoySetpointAdjustment::Centering
-        | FloatOutBoySetpointAdjustment::PushbackSpeed
-        | FloatOutBoySetpointAdjustment::PushbackDuty
-        | FloatOutBoySetpointAdjustment::PushbackError
-        | FloatOutBoySetpointAdjustment::PushbackHighVoltage
-        | FloatOutBoySetpointAdjustment::PushbackLowVoltage
-        | FloatOutBoySetpointAdjustment::PushbackTemperature => TrailControlEligibility::Eligible,
+    if !gates.reverse_stop_clear {
+        return TrailControlEligibility::IneligibleReverseStop;
     }
+    TrailControlEligibility::Eligible
 }
 
 /// Read and validate `TrailConfigV1` from companion EEPROM words `80..`.
 ///
 /// Initializes fresh unwritten companion EEPROM (`DefaultAfterReadFailure`) to
-/// [`TrailConfigV1::DEFAULT`] (`TrailMode::TrailFeel`, `gains_enable = true`),
+/// [`TrailConfigV1::DEFAULT`] (`gains_enable = true`),
 /// migrates pre-removal v3 EEPROM images carrying retired modes or the retired
 /// shadow flag via [`TrailConfigV1::decode_persisted`], and fails closed to
-/// [`TrailConfigV1::FAIL_CLOSED`] (`TrailMode::TrailFeel`,
-/// `gains_enable = false`, neutral zeroed terrain gains) on any corrupt or torn image (`DefaultAfterInvalidImage`).
+/// [`TrailConfigV1::FAIL_CLOSED`] (`gains_enable = false`, neutral zeroed terrain gains) on any corrupt or torn image (`DefaultAfterInvalidImage`).
 #[must_use]
 pub fn load_persisted_trail_config(effects: &FirmwareEffects) -> PersistedValue<TrailConfigV1> {
     let start = EepromWordOffset::from_index(TRAIL_EEPROM_START_WORD);
@@ -185,7 +203,6 @@ pub fn derive_ka_prior(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use float_out_boy_protocol::trail::TrailMode;
     use vescpkg_rs::{EepromWord, EepromWordOffset, PersistedLoadOutcome};
 
     const LEGACY_EEPROM_LEN: usize = 320;
@@ -200,7 +217,6 @@ mod tests {
         assert!(effects.eeprom().write_bytes(&legacy_sentinel).is_ok());
 
         let expected = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             calibration_id: 19,
             load_gain_up_deg_per_m_s2: 1.25,
             load_bump_gain_deg_per_m_s2: 0.5,
@@ -229,11 +245,9 @@ mod tests {
             PersistedLoadOutcome::DefaultAfterReadFailure
         );
         assert_eq!(*empty.value(), TrailConfigV1::DEFAULT);
-        assert_eq!(empty.value().mode, TrailMode::TrailFeel);
         assert!(empty.value().gains_enable);
 
         let non_default = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             gains_enable: false,
             ..TrailConfigV1::DEFAULT
         };
@@ -253,7 +267,6 @@ mod tests {
             PersistedLoadOutcome::DefaultAfterInvalidImage
         );
         assert_eq!(*corrupt.value(), TrailConfigV1::FAIL_CLOSED);
-        assert_eq!(corrupt.value().mode, TrailMode::TrailFeel);
         assert!(!corrupt.value().gains_enable);
         assert_f32_eq!(corrupt.value().load_gain_up_deg_per_m_s2, 0.0);
 
@@ -287,7 +300,6 @@ mod tests {
         let firmware = vescpkg_rs::test_support::FirmwareTest::new();
         let effects = firmware.effects();
         let non_default = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             gains_enable: false,
             ..TrailConfigV1::DEFAULT
         };

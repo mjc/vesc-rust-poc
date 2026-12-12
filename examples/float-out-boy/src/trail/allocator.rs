@@ -231,31 +231,6 @@ impl OpenCircuitVoltageEstimator {
     }
 }
 
-/// Complete single-tick input to [`TrailCurrentAllocator::step`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg(test)]
-pub struct AllocatorInput {
-    /// Step period (`> 0.0 s`).
-    pub dt: VescSeconds,
-    /// Active ride mode (`Normal`, `HandTest`, `Flywheel`).
-    pub mode: FloatOutBoyMode,
-    /// Active darkride orientation state.
-    pub darkride: FloatOutBoyDarkRideState,
-    /// Whether `TrailMode::TrailFeel` optional feedforward is permitted
-    /// (not ramping soft-start, no Pushback/Centering/`ReverseStop`/Duty protection, no wheelslip).
-    pub ff_permitted: FeedforwardPermission,
-    /// Core PID stabilization current request (`i_fb_req`, directional ride frame).
-    pub i_fb_req: RideCurrent,
-    /// Latest observer snapshot.
-    pub observer: ObserverOutput,
-    /// Effective validated `k_a = K_t / (r_w * m)` in `m / (s^2 * A)`. `None` suppresses feedforward.
-    pub propulsion_gain: Option<PropulsionGain>,
-    /// Turn/carve optional feedforward derate fraction in `[0.0, 1.0]`.
-    pub ff_derate: f32,
-    /// Instantaneous hardware limits & electrical measurements.
-    pub hw: HardwareHeadroomInput,
-}
-
 /// Compact hardware bounds & headroom snapshot precomputed at 500 Hz for the 620 Hz IMU loop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PrecomputedMotorBounds {
@@ -307,7 +282,7 @@ pub struct BoundedAllocatorInput<'a> {
     pub mode: FloatOutBoyMode,
     /// Active darkride orientation state.
     pub darkride: FloatOutBoyDarkRideState,
-    /// Whether `TrailMode::TrailFeel` optional feedforward is permitted.
+    /// Whether optional feedforward is permitted.
     pub ff_permitted: FeedforwardPermission,
     /// Core PID stabilization current request (`i_fb_req`, directional ride frame).
     pub i_fb_req: RideCurrent,
@@ -329,6 +304,30 @@ pub struct BoundedAllocatorInput<'a> {
     pub ff_derate: f32,
     /// Precomputed directional limits and normalized hardware headrooms.
     pub bounds: &'a PrecomputedMotorBounds,
+}
+#[cfg(test)]
+impl<'a> BoundedAllocatorInput<'a> {
+    pub(crate) fn normal_test_input(
+        bounds: &'a PrecomputedMotorBounds,
+        observer: ObserverOutput,
+    ) -> Self {
+        Self {
+            dt: VescSeconds::from_seconds(0.002),
+            mode: FloatOutBoyMode::Normal,
+            darkride: FloatOutBoyDarkRideState::Upright,
+            ff_permitted: FeedforwardPermission::Allowed,
+            i_fb_req: RideCurrent::ZERO,
+            observer_valid: observer.is_primed(),
+            v_board: observer.v_board,
+            r_slow: observer.r_slow,
+            r_transient: observer.r_transient,
+            s_v: observer.s_v,
+            confidence: observer.confidence,
+            propulsion_gain: PropulsionGain::try_new(0.1),
+            ff_derate: 0.0,
+            bounds,
+        }
+    }
 }
 
 /// Precompute signed motor bounds and directional headrooms on the 500 Hz thread.
@@ -446,32 +445,6 @@ impl TrailCurrentAllocator {
     #[cfg(test)]
     pub(crate) fn seed_fb_ema_for_test(&mut self, amps: f32) {
         self.fb_ema_motor_a = amps;
-    }
-
-    /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
-    #[must_use]
-    #[cfg(test)]
-    pub fn step(&mut self, config: &TrailConfigV1, input: AllocatorInput) -> AllocatorOutput {
-        let bounds = precompute_motor_bounds(config, &input.hw, input.observer.v_board, input.mode);
-        self.step_with_bounds(
-            config,
-            &BoundedAllocatorInput {
-                dt: input.dt,
-                mode: input.mode,
-                darkride: input.darkride,
-                ff_permitted: input.ff_permitted,
-                i_fb_req: input.i_fb_req,
-                observer_valid: input.observer.is_primed(),
-                v_board: input.observer.v_board,
-                r_slow: input.observer.r_slow,
-                r_transient: input.observer.r_transient,
-                s_v: input.observer.s_v,
-                confidence: input.observer.confidence,
-                propulsion_gain: input.propulsion_gain,
-                ff_derate: input.ff_derate,
-                bounds: &bounds,
-            },
-        )
     }
 
     /// Lightweight 620 Hz feedback-first allocation against precomputed bounds.

@@ -5,13 +5,12 @@ use super::{
 };
 use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
-use crate::protocol::FloatOutBoyDarkRideState;
 use crate::trail::{
-    AllocatorInput, BoardSpeed, BodyGyroRadS, BrakeInput, DirectionalMotorCurrent,
+    BoardSpeed, BodyGyroRadS, BoundedAllocatorInput, BrakeInput, DirectionalMotorCurrent,
     FeedforwardPermission, GainScheduleInput, HardwareHeadroomInput, LongitudinalLoadObserver,
     ObserverInput, ObserverOutput, RideCurrent, SetpointInput, TorqueConstant, TrailBrakeState,
-    TrailConfigV1, TrailCurrentAllocator, TrailGainScheduler, TrailLoadSetpointState, TrailMode,
-    TrailTurnState, TurnInput, VehicleSpeed, clamp_post_ema_motor_current,
+    TrailConfigV1, TrailCurrentAllocator, TrailGainScheduler, TrailLoadSetpointState,
+    TrailTurnState, TurnInput, VehicleSpeed, clamp_post_ema_motor_current, precompute_motor_bounds,
 };
 use vescpkg_rs::*;
 
@@ -19,7 +18,7 @@ use vescpkg_rs::*;
 fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
     let cfg = TrailConfigV1 {
         observer_tau_s: 0.12,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let schedules: &[&[f32]] = &[&[0.005], &[0.002], &[0.0016, 0.0024, 0.0019, 0.0021]];
 
@@ -76,7 +75,7 @@ fn o1_flat_accel_step_is_invariant_across_rates_jitter_and_pll_lag() {
 
 #[test]
 fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let grade_6 = 6.0_f32.to_radians();
     let expected_g_sin = GRAVITY_M_S2 * vescpkg_rs::sin(grade_6);
     let dt = 0.002_f32;
@@ -167,7 +166,7 @@ fn o2_o3_climb_descent_reverse_slope_and_slow_rise_time_match_physics() {
 
 #[test]
 fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let mut obs = LongitudinalLoadObserver::new();
     let dt = 0.002_f32;
 
@@ -240,31 +239,33 @@ fn o4_bump_impulse_and_bidirectional_nose_rock_decoupling() {
 
 #[test]
 fn o5_o6_unload_and_zero_crossing() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let dt = 0.002_f32;
 
     let mut alloc = TrailCurrentAllocator::new();
-    let unload = alloc.step(
+    let observer_sample = ObserverOutput {
+        prime_state: crate::trail::ObserverPrimeState::Primed,
+        v_board: BoardSpeed::from_meters_per_second(4.0),
+        r_slow: Acceleration::ZERO,
+        r_transient: Acceleration::from_meters_per_second_squared(-3.2),
+        s_v: 1.0,
+        confidence: 1.0,
+        held_dir: 1.0,
+        ..ObserverOutput::default()
+    };
+    let bounds = precompute_motor_bounds(
         &cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let unload = alloc.step_with_bounds(
+        &cfg,
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(dt),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
-            ff_permitted: FeedforwardPermission::Allowed,
             i_fb_req: RideCurrent::from_amps(6.0),
-            observer: ObserverOutput {
-                prime_state: crate::trail::ObserverPrimeState::Primed,
-                v_board: BoardSpeed::from_meters_per_second(4.0),
-                r_slow: Acceleration::ZERO,
-                r_transient: Acceleration::from_meters_per_second_squared(-3.2),
-                s_v: 1.0,
-                confidence: 1.0,
-                held_dir: 1.0,
-                ..ObserverOutput::default()
-            },
             propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
@@ -305,7 +306,7 @@ fn o5_o6_unload_and_zero_crossing() {
 
 #[test]
 fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let dt = 0.002_f32;
     let mut obs = LongitudinalLoadObserver::new();
     let mut sp = TrailLoadSetpointState::new();
@@ -392,7 +393,7 @@ fn o7_wheelslip_masks_observer_and_decays_optional_outputs() {
 
 #[test]
 fn s1_safety_precedence_clears_optional_trail_terms_under_protections_and_reverse_stop() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     for adj in [
         FloatOutBoySetpointAdjustment::PushbackDuty,
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
@@ -433,18 +434,21 @@ fn assert_protection_clears_optional_terms(
         let _ = step_optional_setpoints(cfg, &mut sp, &mut brake, &mut turn, obs_warm, true, false);
     }
 
-    let alloc_prot = alloc.step(
+    let observer_sample = obs_warm;
+    let bounds = precompute_motor_bounds(
         cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput::default(),
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let alloc_prot = alloc.step_with_bounds(
+        cfg,
+        &BoundedAllocatorInput {
             dt: VescSeconds::from_seconds(dt),
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
             ff_permitted: FeedforwardPermission::Suppressed,
             i_fb_req: RideCurrent::from_amps(15.0),
-            observer: obs_warm,
             propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput::default(),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     assert_f32_eq!(alloc_prot.i_ff_granted.as_amps(), 0.0);
@@ -541,7 +545,7 @@ struct TwoRateSnapshot {
     gains: crate::trail::GainScheduleOutput,
 }
 
-fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
+fn run_two_rate_scenario() -> TwoRateSnapshot {
     let elapsed_imu = VescSeconds::from_seconds(1.0 / 620.0);
     let sample = vescpkg_rs::ImuReadSample::from_parts(
         vescpkg_rs::ImuAcceleration::from_axes(
@@ -582,9 +586,8 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(60.0));
     state.trail_config = TrailConfigV1 {
-        mode,
         gains_enable: true,
-        ..calibrated_trail_config(mode)
+        ..calibrated_trail_config()
     };
     let start_ticks = 20_000_u32;
     let mut main_count = 0_u32;
@@ -630,7 +633,7 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
 
 #[test]
 fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
-    let tf = run_two_rate_scenario(TrailMode::TrailFeel);
+    let tf = run_two_rate_scenario();
     assert_f32_eq!(tf.setpoints.atr().as_degrees(), 0.0);
     assert_f32_eq!(tf.setpoints.torque_tilt().as_degrees(), 0.0);
     assert_f32_eq!(tf.setpoints.brake_tilt().as_degrees(), tf.theta_brake);
@@ -728,36 +731,39 @@ fn step_hv_collapse_tick(
     let setpoint_deg = (sp_out.theta_load + br_out.theta_brake).as_degrees();
     let i_fb_req = 8.0 * g_out.m_p * (setpoint_deg - plant.pitch_deg)
         - 0.8 * g_out.m_r * plant.pitch_rate_deg_s;
-    let alloc_out = stack.alloc.step(
+    let observer_sample = obs_out;
+    let bounds = precompute_motor_bounds(
         cfg,
-        AllocatorInput {
+        &HardwareHeadroomInput {
+            v_bus: InputVoltage::from_volts(if tick >= 600 {
+                80.0
+            } else if tick >= 400 {
+                84.5
+            } else {
+                72.0
+            }),
+            v_hv_start: Voltage::from_volts(86.0),
+            bms_hv_alert: tick >= 600,
+            electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
+                ((plant.v_true_m_s / PLANT_WHEEL_R_M) * 15.0) * (60.0 / core::f32::consts::TAU),
+            ),
+            ..HardwareHeadroomInput::default()
+        },
+        observer_sample.v_board,
+        FloatOutBoyMode::Normal,
+    );
+    let alloc_out = stack.alloc.step_with_bounds(
+        cfg,
+        &BoundedAllocatorInput {
             dt: dt_s,
-            mode: FloatOutBoyMode::Normal,
-            darkride: FloatOutBoyDarkRideState::Upright,
             ff_permitted: if tick < 400 {
                 FeedforwardPermission::Allowed
             } else {
                 FeedforwardPermission::Suppressed
             },
             i_fb_req: RideCurrent::from_amps(i_fb_req),
-            observer: obs_out,
             propulsion_gain: PropulsionGain::try_new(PLANT_K_A),
-            ff_derate: 0.0,
-            hw: HardwareHeadroomInput {
-                v_bus: InputVoltage::from_volts(if tick >= 600 {
-                    80.0
-                } else if tick >= 400 {
-                    84.5
-                } else {
-                    72.0
-                }),
-                v_hv_start: Voltage::from_volts(86.0),
-                bms_hv_alert: tick >= 600,
-                electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
-                    ((plant.v_true_m_s / PLANT_WHEEL_R_M) * 15.0) * (60.0 / core::f32::consts::TAU),
-                ),
-                ..HardwareHeadroomInput::default()
-            },
+            ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
     let next_ema = clamp_post_ema_motor_current(alloc_out.emitted_motor, &alloc_out).as_amps();
@@ -766,7 +772,7 @@ fn step_hv_collapse_tick(
 
 #[test]
 fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let dt = 0.002_f32;
     let mut plant = Plant1Dof::new(3.5);
     let mut stack = ClosedLoopStack::default();
@@ -799,7 +805,6 @@ fn trail_feel_preserves_braking_on_full_20s_pack_and_stale_bms_cell_hv() {
     let mut state = FloatOutBoyPackageState {
         serialized_config: decoded,
         trail_config: TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             ..TrailConfigV1::DEFAULT
         },
         ..Default::default()

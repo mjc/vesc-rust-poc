@@ -632,8 +632,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
             .ride_state()
             .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
     );
-    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
-    cfg.mode = crate::trail::TrailMode::TrailFeel;
+    let cfg = crate::trail::TrailConfigV1::DEFAULT;
     state.trail_config = cfg;
     state.set_trail_active_config(cfg);
     state.trail_observer_output = crate::trail::ObserverOutput {
@@ -775,8 +774,7 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
     );
-    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
-    cfg.mode = crate::trail::TrailMode::TrailFeel;
+    let cfg = crate::trail::TrailConfigV1::DEFAULT;
     state.trail_config = cfg;
     state.set_trail_active_config(cfg);
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
@@ -884,7 +882,6 @@ fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPacka
         capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
     )));
     state.trail_config = crate::trail::TrailConfigV1 {
-        mode: crate::trail::TrailMode::TrailFeel,
         wheel_radius_m: 0.133,
         ..crate::trail::TrailConfigV1::DEFAULT
     };
