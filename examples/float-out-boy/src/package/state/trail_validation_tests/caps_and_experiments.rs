@@ -385,6 +385,14 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
 }
 
 fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::ImuReadSample {
+    sample_with_pitch_rate(lon_g, vert_g, AngularVelocity::ZERO)
+}
+
+fn sample_with_pitch_rate(
+    lon_g: f32,
+    vert_g: f32,
+    rate: AngularVelocity,
+) -> vescpkg_rs::ImuReadSample {
     use vescpkg_rs::{
         AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
         ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
@@ -399,7 +407,7 @@ fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::ImuReadSample
         ),
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(rate),
             ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
         ),
         ImuMagneticField::from_axes(
@@ -1162,6 +1170,128 @@ fn touchdown_damping_survives_airborne_release_and_motor_expiry() {
         for _ in 0..10 {
             advance(&mut state, 1.0, 1);
             assert!(state.trail_allocator_output.applied_gains.m_r < 1.01);
+        }
+    }
+}
+
+#[test]
+fn braking_reversal_during_motor_starvation_holds_last_bounds() {
+    for sign in [-1.0, 1.0] {
+        let mut state =
+            FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+        let fw = make_observer_shadow_firmware(15.0);
+        let mut tick = 1000;
+        prime_running_trail_state(&mut state, &fw, &mut tick);
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        state.trail_bounds.i_max_motor = MotorCurrent::from_amps(4.0);
+        state.trail_bounds.i_min_motor = MotorCurrent::from_amps(-2.0);
+        let held = state.trail_bounds;
+        // Only IMU callbacks for 30 ms. Reverse demand at 16 ms as the
+        // last motor sample exceeds the freshness limit.
+        for k in 1..=15 {
+            let rate = if k <= 7 { -sign * 120.0 } else { sign * 120.0 };
+            state.handle_imu_control_sample_with_inputs(
+                sample_with_pitch_rate(0.0, 1.0, AngularVelocity::from_degrees_per_second(rate)),
+                Angle::ZERO,
+                Angle::ZERO,
+                &fw.motor(),
+                TimestampTicks::from_ticks(tick + 20 * k),
+            );
+            assert_eq!(state.trail_bounds, held);
+            assert_eq!(state.trail_inputs_fresh(), k <= 7);
+            let out = state.trail_allocator_output;
+            let command = fw.commanded_current().current().as_amps();
+            assert!((-2.0..=4.0).contains(&command));
+            if k > 7 {
+                assert!(!state.trail_observer_output.is_primed());
+                assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+            }
+            if k == 7 || k == 15 {
+                assert!(
+                    command * rate < 0.0 && command.abs() > 1.0,
+                    "{k} {command} {out:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_impact_needs_a_new_freefall_to_restart_damping() {
+    let fw = phase3_test_firmware(2000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    let mut state = phase3_running_state(&fw, 0.25, calibrated_trail_config());
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+    let mut tick = 1000;
+    let mut advance = |state: &mut FloatOutBoyPackageState, g, count| {
+        step_phase3_ticks(
+            state,
+            &fw,
+            super::phase3_vertical_sample(g),
+            Angle::ZERO,
+            &mut tick,
+            count,
+        );
+    };
+    advance(&mut state, 1.0, 50);
+    advance(&mut state, 0.1, 30);
+    advance(&mut state, 2.5, 1);
+    let pulse = state.trail_landing_boost;
+    assert!(pulse > 1.3);
+    advance(&mut state, 1.0, 6);
+    advance(&mut state, 2.5, 2);
+    assert!(state.trail_landing_boost < pulse && state.trail_landing_boost > 1.2);
+    advance(&mut state, 0.1, 30);
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    advance(&mut state, 2.5, 1);
+    assert_f32_eq!(state.trail_landing_boost, pulse);
+}
+
+#[test]
+fn rolling_reversal_keeps_controller_state_and_tracks_electrical_polarity() {
+    for sign in [-1.0, 1.0] {
+        let mut fw = phase3_test_firmware(sign * 1000.0, sign, 0.0, 0.0, 0.1, 72.0);
+        let mut state = phase3_running_state(&fw, 0.1, calibrated_trail_config());
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        // Match the 15 pole-pair fixture to the configured observer plant.
+        state.motor_config.motor_torque_constant =
+            MotorTorqueConstant::try_from_newton_meters_per_amp(super::PLANT_KT_NM_PER_A);
+        state.motor_config.foc_motor_flux_linkage = FluxLinkage::from_webers(0.020);
+        let mut tick = 1000;
+        let sample = sample_with_pitch_rate(
+            0.0,
+            1.0,
+            AngularVelocity::from_degrees_per_second(sign * 4.0),
+        );
+        let mut prev = 0.0;
+        for k in -100_i16..=100 {
+            let speed = -sign * f32::from(k) * 0.01;
+            fw = phase3_with_motor_state(
+                fw,
+                15.0 * 60.0 * speed / (core::f32::consts::TAU * super::PLANT_WHEEL_R_M),
+                speed,
+                -sign * 3.0,
+                -3.0 * sign * speed * 0.1,
+                0.1 * speed.abs(),
+            );
+            step_phase3_ticks(&mut state, &fw, sample, Angle::ZERO, &mut tick, 1);
+            if k != 0 {
+                assert_eq!(state.trail_bounds.forward_electrical_polarity, speed > 0.0);
+            }
+            let out = state.trail_allocator_output;
+            assert!((out.i_min_motor..=out.i_max_motor).contains(&out.emitted_motor));
+            if (-5..=5).contains(&k) {
+                assert!(state.trail_observer_output.is_primed());
+                // Filter state must continue through reversal. Its sign can
+                // lag the request while damping crosses through zero.
+                let expected = prev
+                    + (1.0 - (-0.002 * core::f32::consts::TAU * 25.0).exp())
+                        * (out.i_fb_granted_motor.as_amps() - prev);
+                assert!((out.feedback_ema_motor.as_amps() - expected).abs() < 0.0001);
+            }
+            prev = out.feedback_ema_motor.as_amps();
         }
     }
 }

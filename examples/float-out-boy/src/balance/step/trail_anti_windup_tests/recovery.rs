@@ -18,6 +18,7 @@ struct Response {
     assisted: bool,
     left_model: Option<u16>,
     exit_torque_nm: Option<f32>,
+    limited_ticks: u16,
     min_drive: f32,
     max_drive: f32,
     min_brake: f32,
@@ -30,16 +31,15 @@ struct Response {
 struct Drive {
     limit: f32,
     lagged: bool,
-    electrical: bool,
-    // Perturbed runs pair skewed measurements with a signed mass/radius bias.
-    model_bias: Option<f32>,
+    supply: Supply,
+    errors: Option<SensorErrors>,
 }
 
 const NOMINAL: Drive = Drive {
     limit: 40.0,
     lagged: false,
-    electrical: false,
-    model_bias: None,
+    supply: Supply::Fixed,
+    errors: None,
 };
 
 impl Drive {
@@ -77,16 +77,72 @@ struct Measurement {
 // Synthetic 60 V pack and surface-PM motor. These tests exercise the
 // production limits under changing inputs, not firmware modulation dynamics.
 const RADIUS: f32 = 0.1325;
+const OPEN_CIRCUIT_V: f32 = 60.0;
+const PACK_OHMS: f32 = 0.1;
+const DISCHARGE_A: f32 = 22.0;
+const REGEN_A: f32 = 20.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Supply {
+    Fixed,
+    Command,
+    Actuator,
+}
+
+impl Drive {
+    // Ideal inner current limit after delay and lag. Use instantaneous plant
+    // speed and the pack power envelope, independent of the allocator and its
+    // delayed measurements. This does not simulate VESC switching dynamics.
+    fn limit_current(self, lagged: f32, wheel: f32) -> f32 {
+        if !matches!(self.supply, Supply::Actuator) {
+            return lagged;
+        }
+        let emf = wheel / RADIUS * 15.0 * 0.027 * lagged.signum();
+        let power = |amps: f32| 1.5 * (emf + 0.04 * amps) * amps;
+        let feasible = |amps: f32| {
+            // The convex power curve can reach peak regeneration inside
+            // the interval. Require every current from zero to be feasible.
+            let minimum = (-emf / 0.08).clamp(0.0, amps);
+            power(minimum) >= -REGEN_A * (OPEN_CIRCUIT_V + PACK_OHMS * REGEN_A)
+                && power(amps) <= DISCHARGE_A * (OPEN_CIRCUIT_V - PACK_OHMS * DISCHARGE_A)
+        };
+        let mut hi = lagged.abs().min(self.limit);
+        if feasible(hi) {
+            return hi.copysign(lagged);
+        }
+        let mut lo = 0.0;
+        for _ in 0..20 {
+            let mid = 0.5 * (hi + lo);
+            if feasible(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo.copysign(lagged)
+    }
+}
+
+fn pack_point(power: f32) -> Option<(f32, f32)> {
+    // Low-current root of P = (Voc - R I) I, rationalized near zero.
+    let discriminant = OPEN_CIRCUIT_V * OPEN_CIRCUIT_V - 4.0 * PACK_OHMS * power;
+    if !discriminant.is_finite() || discriminant < 0.0 {
+        return None;
+    }
+    let amps = 2.0 * power / (OPEN_CIRCUIT_V + discriminant.sqrt());
+    Some((amps, OPEN_CIRCUIT_V - PACK_OHMS * amps))
+}
+
 const ELECTRICAL: Drive = Drive {
-    electrical: true,
-    model_bias: Some(0.0),
+    supply: Supply::Command,
+    errors: Some(SensorErrors::paired(0.0)),
     lagged: true,
     ..NOMINAL
 };
 
 impl Drive {
     fn bounds(self, cfg: &TrailConfigV1, sample: Measurement) -> PrecomputedMotorBounds {
-        if !self.electrical {
+        if matches!(self.supply, Supply::Fixed) {
             // Isolate mechanical recovery with a fixed symmetric phase limit.
             let limit = MotorCurrent::from_amps(self.limit);
             return PrecomputedMotorBounds {
@@ -101,8 +157,7 @@ impl Drive {
         let omega = 15.0 * sample.wheel / RADIUS;
         let emf = 0.027 * omega;
         let voltage = emf + 0.04 * sample.iq;
-        let pack_amps = 1.5 * voltage * sample.iq / 60.0;
-        let bus = 60.0 - 0.1 * pack_amps;
+        let (pack_amps, bus) = pack_point(1.5 * voltage * sample.iq).expect("feasible pack power");
         let hw = HardwareHeadroomInput {
             electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
                 omega * 60.0 / core::f32::consts::TAU,
@@ -110,12 +165,12 @@ impl Drive {
             foc_motor_r: Resistance::from_ohms(0.04),
             foc_flux_linkage: FluxLinkage::from_webers(0.027),
             battery_current_limits: DirectionalCurrentLimits::new(
-                InputCurrent::from_amps(22.0),
-                InputCurrent::from_amps(20.0),
+                InputCurrent::from_amps(DISCHARGE_A),
+                InputCurrent::from_amps(REGEN_A),
             ),
             i_batt_unfiltered: InputCurrent::from_amps(pack_amps),
             v_bus: InputVoltage::from_volts(bus),
-            r_pack: Resistance::from_ohms(0.1),
+            r_pack: Resistance::from_ohms(PACK_OHMS),
             motor_duty_abs: Ratio::from_ratio_const(
                 (3.0_f32.sqrt() * voltage.abs() / bus).min(1.0),
             ),
@@ -131,6 +186,23 @@ impl Drive {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SensorErrors {
+    mass_fraction: f32,
+    radius_fraction: f32,
+    current_delay: usize,
+}
+
+impl SensorErrors {
+    const fn paired(sign: f32) -> Self {
+        Self {
+            mass_fraction: sign * 0.10,
+            radius_fraction: sign * 0.03,
+            current_delay: 2,
+        }
+    }
+}
+
 struct Sensors {
     history: [Measurement; 4],
     previous_iq: f32,
@@ -139,30 +211,49 @@ struct Sensors {
 }
 
 impl Sensors {
+    fn new(pitch: f32, speed: f32, delay: usize, travel: f32) -> Self {
+        Self {
+            history: [Measurement {
+                pitch,
+                rate: 0.0,
+                wheel: speed,
+                iq: 0.0,
+            }; 4],
+            imu_delay: delay,
+            travel,
+            previous_iq: 0.0,
+        }
+    }
+
     fn read(
         &mut self,
         k: u16,
         plant: &Response,
         speed: f32,
         applied: f32,
-        skew: bool,
+        errors: Option<SensorErrors>,
     ) -> Measurement {
         // Use distinct periods for the noise sources. Delay actual encoder
         // rotation separately so gyro correction cannot cancel its error.
         let i = usize::from(k) % 4;
         let past = |ticks: usize| self.history[(i + 4 - ticks) % 4];
         let mut sample = past(self.imu_delay);
-        if skew {
+        if let Some(errors) = errors {
             sample.wheel = past(5 - self.imu_delay).wheel;
-            sample.iq = past(2).iq;
+            sample.iq = past(errors.current_delay).iq;
         }
         let noise = |period: u16| {
             self.travel * (2.0 * f32::from((k * 3) % period) / f32::from(period - 1) - 1.0)
         };
-        let iq = applied + 0.2 * noise(if skew { 11 } else { 7 });
+        let iq = applied + 0.2 * noise(if errors.is_some() { 11 } else { 7 });
         self.history[i] = Measurement {
             pitch: plant.pitch,
-            rate: plant.rate + if skew { 0.08 * noise(13) } else { 0.0 },
+            rate: plant.rate
+                + if errors.is_some() {
+                    0.08 * noise(13)
+                } else {
+                    0.0
+                },
             wheel: speed + 0.005 * noise(7) + RADIUS * plant.rate.to_radians(),
             iq: 0.5 * (self.previous_iq + iq),
         };
@@ -225,10 +316,9 @@ fn response(
     pulse_ticks: u16,
     motor: Drive,
 ) -> Response {
-    let skew = motor.model_bias.is_some();
-    let bias = motor.model_bias.unwrap_or_default();
-    let cfg = control.config(mass * (1.0 + bias * 0.1));
-    let radius = RADIUS * (1.0 + bias * 0.03);
+    let errors = motor.errors.unwrap_or(SensorErrors::paired(0.0));
+    let cfg = control.config(mass * (1.0 + errors.mass_fraction));
+    let radius = RADIUS * (1.0 + errors.radius_fraction);
     let mut observer = LongitudinalLoadObserver::default();
     let pid = LoopConfig {
         kp: AngleCurrentGain::new(20.0),
@@ -249,24 +339,14 @@ fn response(
         min_duty_margin: 1.0,
         ..Response::default()
     };
-    let mut sensors = Sensors {
-        history: [Measurement {
-            pitch: r.pitch,
-            rate: r.rate,
-            wheel: speed,
-            iq: 0.0,
-        }; 4],
-        imu_delay: delay,
-        travel,
-        previous_iq: 0.0,
-    };
+    let mut sensors = Sensors::new(r.pitch, speed, delay, travel);
     let mut currents = [0.0_f32; 3];
     let nm_per_amp = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
     let drive = nm_per_amp / (mass * RADIUS);
 
     for k in 0_u16..13000 {
         let dt = motor.dt(k);
-        let delayed = sensors.read(k, &r, speed, applied, skew);
+        let delayed = sensors.read(k, &r, speed, applied, motor.errors);
         let bounds = motor.bounds(&cfg, delayed);
         let mut step = authority_step(&bounds, &cfg);
         step.elapsed = dt;
@@ -309,7 +389,9 @@ fn response(
         r.saturated |= out.i_fb_clip_motor.as_amps().abs() > 0.1;
         r.assisted |= out.optional_granted.as_amps().abs() > 0.01;
         let slot = usize::from(k) % currents.len();
-        applied = motor.apply(applied, currents[slot], dt);
+        let lagged = motor.apply(applied, currents[slot], dt);
+        applied = motor.limit_current(lagged, speed + RADIUS * r.rate.to_radians());
+        r.limited_ticks += u16::from((lagged - applied).abs() > 0.001);
         currents[slot] = command.as_amps();
         let acceleration = drive * applied - resistance;
         speed += acceleration * dt.as_seconds();
@@ -321,7 +403,11 @@ fn response(
             } else {
                 bounds.i_max_motor
             };
-            r.exit_torque_nm = Some(nm_per_amp * recovery_limit.as_amps());
+            let limit = motor.limit_current(
+                recovery_limit.as_amps(),
+                speed + RADIUS * r.rate.to_radians(),
+            );
+            r.exit_torque_nm = Some(nm_per_amp * limit);
 
             break;
         }
@@ -582,18 +668,31 @@ fn measured_recovery_with_changing_electrical_limits_and_skewed_sensors() {
         for delay in [1, 4] {
             for mass in [55.0, 115.0] {
                 for pulse in [25, 50, 75] {
-                    check_electrical_recovery(sign, delay, mass, pulse);
+                    for supply in [Supply::Command, Supply::Actuator] {
+                        check_electrical_recovery(sign, delay, mass, pulse, supply);
+                    }
                 }
             }
         }
     }
 }
 
-fn check_electrical_recovery(sign: f32, delay: usize, mass: f32, pulse: u16) {
-    let base = response(Control::Gyro, mass, sign, sign, delay, pulse, ELECTRICAL);
+fn check_electrical_recovery(sign: f32, delay: usize, mass: f32, pulse: u16, supply: Supply) {
+    let base = response(
+        Control::Gyro,
+        mass,
+        sign,
+        sign,
+        delay,
+        pulse,
+        Drive {
+            supply,
+            ..ELECTRICAL
+        },
+    );
     for bias in [-1.0, 1.0] {
         for preset in TrailRidePreset::ALL {
-            let run = |electrical| {
+            let run = |supply| {
                 response(
                     Control::Measured(preset, 1.0),
                     mass,
@@ -602,16 +701,21 @@ fn check_electrical_recovery(sign: f32, delay: usize, mass: f32, pulse: u16) {
                     delay,
                     pulse,
                     Drive {
-                        electrical,
-                        model_bias: Some(bias),
+                        supply,
+                        errors: Some(SensorErrors::paired(bias)),
                         ..ELECTRICAL
                     },
                 )
             };
-            let r = run(true);
+            let r = run(supply);
+            assert_eq!(
+                r.limited_ticks > 0,
+                matches!(supply, Supply::Actuator),
+                "{r:?}"
+            );
             assert!(r.saturated && r.assisted, "{r:?}");
             if mass > 100.0 && pulse == 75 {
-                let fixed = run(false);
+                let fixed = run(Supply::Fixed);
                 assert!(
                     fixed.recovered() && fixed.peak < 8.0 && fixed.last_unsettled < 11_000,
                     "{fixed:?}"
@@ -675,6 +779,89 @@ fn electrical_plant_mirrors_direction_through_standstill() {
             assert_f32_eq!(fwd.i_max_motor.as_amps(), -rev.i_min_motor.as_amps());
             assert_f32_eq!(fwd.i_min_motor.as_amps(), -rev.i_max_motor.as_amps());
             assert_f32_eq!(fwd.h_duty, rev.h_duty);
+        }
+    }
+}
+
+#[test]
+fn pack_balances_terminal_power_in_both_directions() {
+    for watts in -3000_i16..=9000 {
+        let power = f32::from(watts);
+        let (amps, volts) = pack_point(power).unwrap();
+        assert!(
+            (amps * volts - power).abs() < 0.003,
+            "{power} W -> {amps} A at {volts} V"
+        );
+        assert!((volts + 0.1 * amps - 60.0).abs() < 1.0e-5 && volts >= 30.0);
+    }
+    assert!(pack_point(9001.0).is_none());
+}
+
+#[test]
+fn delayed_torque_respects_present_pack_limits() {
+    let motor = Drive {
+        supply: Supply::Actuator,
+        ..ELECTRICAL
+    };
+    for sign in [-1.0, 1.0] {
+        for direction in [-1.0, 1.0] {
+            let queued = 40.0 * sign * direction;
+            let mut actual = queued;
+            for i in 0..=100_u16 {
+                let wheel = sign * f32::from(i) * 0.10;
+                let lagged = motor.apply(actual, queued, motor.dt(i));
+                actual = motor.limit_current(lagged, wheel);
+                let power = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp() * wheel
+                    / RADIUS
+                    * actual
+                    + 0.06 * actual * actual;
+                let (amps, _) = pack_point(power).unwrap();
+                assert!(
+                    (-20.001..=22.001).contains(&amps),
+                    "{wheel} {actual} {amps}"
+                );
+                assert!(actual * queued > 0.0 && actual.abs() <= lagged.abs());
+                if i < 50 {
+                    assert_f32_eq!(actual, queued);
+                }
+            }
+            assert!(actual.abs() < 32.0);
+        }
+    }
+}
+
+#[test]
+fn recovery_with_opposing_geometry_errors_and_lean_against_travel() {
+    for travel in [-1.0, 1.0] {
+        for (bias, delay, current_delay) in [(-1.0, 1, 3), (1.0, 4, 1)] {
+            let errors = SensorErrors {
+                mass_fraction: 0.1 * bias,
+                radius_fraction: -0.03 * bias,
+                current_delay,
+            };
+            let motor = Drive {
+                supply: Supply::Actuator,
+                errors: Some(errors),
+                ..ELECTRICAL
+            };
+            for preset in TrailRidePreset::ALL {
+                let r = response(
+                    Control::Measured(preset, 1.0),
+                    115.0,
+                    -travel,
+                    travel,
+                    delay,
+                    50,
+                    motor,
+                );
+                assert!(
+                    r.recovered()
+                        && r.peak < 6.0
+                        && r.last_unsettled < 11000
+                        && r.limited_ticks > 0,
+                    "{preset:?} {motor:?} {r:?}"
+                );
+            }
         }
     }
 }

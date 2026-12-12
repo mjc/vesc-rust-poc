@@ -1262,3 +1262,46 @@ fn generated_optional_sequences_preserve_authority_and_weight_only_feedforward()
     }
     assert!(grants > 1000);
 }
+
+#[test]
+fn partial_headroom_slews_existing_current_but_exhaustion_vetoes_it() {
+    let cfg = TrailConfigV1 {
+        ff_slew_a_per_s: 100.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    for travel in [-1.0, 1.0] {
+        for sign in [-1.0, 1.0] {
+            let mut allocator = TrailCurrentAllocator::new();
+            allocator.seed_fb_ema_for_test(sign * 24.0);
+            let mut grant = |headroom: f32| {
+                let drive = travel * sign > 0.0;
+                let bounds = PrecomputedMotorBounds {
+                    forward_electrical_polarity: travel > 0.0,
+                    h_batt_drive: if drive { headroom } else { 1.0 },
+                    h_batt_regen: if drive { 1.0 } else { headroom },
+                    ..PrecomputedMotorBounds::default()
+                };
+                let input = BoundedAllocatorInput {
+                    i_fb_req: RideCurrent::from_amps(sign * 24.0),
+                    ..BoundedAllocatorInput::normal_test_input(
+                        &bounds,
+                        running_observer(travel * 4.0, 0.0, 0.0),
+                    )
+                };
+                sign * allocator
+                    .step_with_shaping(&cfg, &input, MotorCurrent::from_amps(sign * 10.0))
+                    .optional_granted
+                    .as_amps()
+            };
+            for _ in 0..55 {
+                grant(1.0);
+            }
+            assert_f32_eq!(grant(1.0), 10.0);
+            for n in 1..=45_u16 {
+                let expected = (10.0 - 0.2 * f32::from(n)).max(1.04);
+                assert!((grant(0.05) - expected).abs() < 1.0e-5);
+            }
+            assert_f32_eq!(grant(0.0), 0.0);
+        }
+    }
+}
