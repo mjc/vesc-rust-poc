@@ -1,6 +1,6 @@
-//! Smooth gain scheduling for proportional (`kp`), rate damping (`kp2`), and integral (`ki`) gains.
+//! Smooth gain scheduling for proportional (`kp`) and rate damping (`kp2`) gains.
 //!
-//! Computes smooth, bounded multipliers `[m_p, m_r, m_i]` using observer speed and
+//! Computes smooth, bounded multipliers `[m_p, m_r]` using observer speed and
 //! sustained uphill load acceleration without mid-ramp clamp corners, returning cleanly
 //! to `1.0` when observer confidence drops, and never softening feedback on headroom loss.
 
@@ -42,7 +42,7 @@ pub struct GainScheduleOutput {
     pub m_p: f32,
     /// Smooth multiplier applied to pitch-rate damping `kp2` (`>= 1.0`).
     pub m_r: f32,
-    /// Smooth multiplier applied to integral gain `ki` (`>= 1.0`).
+    /// Reserved telemetry value. Integral gain is never scheduled.
     pub m_i: f32,
 }
 
@@ -56,12 +56,11 @@ impl Default for GainScheduleOutput {
     }
 }
 
-/// Stateful smooth gain scheduler emitting `[m_p, m_r, m_i]` over `tau_gain`.
+/// Stateful smooth gain scheduler emitting `[m_p, m_r]` over `tau_gain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailGainScheduler {
     proportional: f32,
     rate: f32,
-    integral: f32,
 }
 
 impl Default for TrailGainScheduler {
@@ -77,7 +76,6 @@ impl TrailGainScheduler {
         Self {
             proportional: 1.0,
             rate: 1.0,
-            integral: 1.0,
         }
     }
 
@@ -85,7 +83,6 @@ impl TrailGainScheduler {
     pub fn reset(&mut self) {
         self.proportional = 1.0;
         self.rate = 1.0;
-        self.integral = 1.0;
     }
 
     /// Return the latest smoothed multipliers.
@@ -94,19 +91,19 @@ impl TrailGainScheduler {
         GainScheduleOutput {
             m_p: self.proportional,
             m_r: self.rate,
-            m_i: self.integral,
+            m_i: 1.0,
         }
     }
 
     /// Advance gain multipliers smoothly toward their saturated targets.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: GainScheduleInput) -> GainScheduleOutput {
-        let dt_s = input.dt.as_seconds();
-        if !dt_s.is_finite() || dt_s <= 0.0 {
-            return self.current_output();
-        }
+        self.follow(config, input.dt, Self::target(config, input))
+    }
 
-        let (target_p, target_r, target_i) = if input.active
+    // Compute the wheel-dependent target only on new observer measurements.
+    pub(crate) fn target(config: &TrailConfigV1, input: GainScheduleInput) -> GainScheduleOutput {
+        let (target_p, target_r) = if input.active
             && config.gains_enable
             && crate::trail::all_finite(&[
                 input.v_board.as_meters_per_second(),
@@ -129,17 +126,34 @@ impl TrailGainScheduler {
             (
                 saturated_multiplier(config.gain_sched_delta_p, raw),
                 saturated_multiplier(config.gain_sched_delta_r, raw),
-                saturated_multiplier(config.gain_sched_delta_i, raw),
             )
         } else {
-            (1.0, 1.0, 1.0)
+            (1.0, 1.0)
         };
+
+        GainScheduleOutput {
+            m_p: target_p,
+            m_r: target_r,
+            m_i: 1.0,
+        }
+    }
+
+    // Run once per balance tick, even when motor acquisition has stalled.
+    pub(crate) fn follow(
+        &mut self,
+        config: &TrailConfigV1,
+        dt: VescSeconds,
+        target: GainScheduleOutput,
+    ) -> GainScheduleOutput {
+        let dt_s = dt.as_seconds();
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return self.current_output();
+        }
 
         let tau = config.gain_sched_tau_s.max(MIN_TAU_GAIN_S);
         let alpha = crate::trail::lpf_alpha(dt_s, tau);
-        self.proportional += alpha * (target_p - self.proportional);
-        self.rate += alpha * (target_r - self.rate);
-        self.integral += alpha * (target_i - self.integral);
+        self.proportional += alpha * (target.m_p - self.proportional);
+        self.rate += alpha * (target.m_r - self.rate);
 
         self.current_output()
     }
@@ -201,7 +215,7 @@ mod tests {
             }
             assert!(out.m_p >= 1.0 && out.m_p <= 1.0 + cfg.gain_sched_delta_p);
             assert!(out.m_r >= 1.0 && out.m_r <= 1.0 + cfg.gain_sched_delta_r);
-            assert!(out.m_i >= 1.0 && out.m_i <= 1.0 + cfg.gain_sched_delta_i);
+            assert_f32_eq!(out.m_i, 1.0);
             if step_idx >= 1 {
                 assert!(out.m_p >= prev_p - 1.0e-5);
                 assert!(out.m_r >= prev_r - 1.0e-5);

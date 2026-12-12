@@ -118,7 +118,7 @@ fn phase3_early_hv_does_not_mask_cell_under_voltage_during_tight_regen() {
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[190] = 1;
     assert!(crate::package::set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
     state.motor_config.battery_current_limits = DirectionalCurrentLimits::new(
         InputCurrent::new(Current::from_amps(30.0)),
@@ -865,7 +865,7 @@ fn phase3_hard_hv_window_yields_to_cell_low_voltage_and_retains_early_hv_angle()
     let mut config = crate::config::FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[190] = 1;
     assert!(crate::package::set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
     let hard_hv_v = crate::package::state::imu_runtime::pack_voltage_threshold(
         state.serialized_config.high_voltage_threshold(),

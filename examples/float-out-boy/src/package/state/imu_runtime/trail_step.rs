@@ -10,6 +10,7 @@ const TRAIL_OPTIONAL_REFERENCE_RATE_DEG_S: f32 = 60.0;
 
 pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.reset_trail_estimates();
+    state.trail_gains.reset();
     state.trail_setpoint.reset();
     state.trail_setpoint_output = crate::trail::SetpointOutput::default();
     state.trail_applied_optional_angle = Angle::ZERO;
@@ -18,6 +19,7 @@ pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_turn.reset();
     state.trail_turn_output = crate::trail::TurnOutput::default();
     state.trail_landing.reset();
+    state.trail_landing_boost = 1.0;
     state.trail_landing_output = crate::trail::LandingOutput::default();
     state.trail_allocator.reset();
     state.trail_allocator_output = crate::trail::AllocatorOutput::default();
@@ -61,9 +63,9 @@ pub(super) fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
         turn_conf: state.trail_turn_output.turn_conf,
         ff_derate: state.trail_turn_output.ff_derate,
         theta_turn: state.trail_turn_output.theta_turn,
-        m_p: state.trail_gains_output.m_p,
-        m_r: state.trail_gains_output.m_r,
-        m_i: state.trail_gains_output.m_i,
+        m_p: state.trail_allocator_output.applied_gains.m_p,
+        m_r: state.trail_allocator_output.applied_gains.m_r,
+        m_i: state.trail_allocator_output.applied_gains.m_i,
         allocator: state.trail_allocator_output,
         config_persist_failed: state.is_trail_config_persist_failed(),
     });
@@ -407,25 +409,14 @@ fn apply_trail_active_setpoints(
     let base_setpoints = state.all_data_payloads.setpoints();
     let (brake_out, turn_out) = step_trail_modifiers(state, tick, gates, base_setpoints.board());
     // Slew from zero on re-entry even when the individual filters were still decaying.
-    let apply = |previous, target| {
-        next_applied_optional_reference(
-            previous,
-            target,
-            gates.setpoint_permitted(),
-            gates.protection_active,
-            tick.elapsed,
-        )
-    };
-    let theta_total = apply(
+    let theta_total = next_applied_optional_reference(
         state.trail_applied_optional_angle,
         theta_load + brake_out.theta_brake + turn_out.theta_turn,
+        gates.setpoint_permitted(),
+        gates.protection_active,
+        tick.elapsed,
     );
     state.trail_applied_optional_angle = theta_total;
-    // Subtracting the raw brake target would misattribute opposing or slew-limited contributions.
-    state.trail_brake_free_angle = apply(
-        state.trail_brake_free_angle,
-        theta_load + turn_out.theta_turn,
-    );
     let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
         base_setpoints.board() + theta_total,
         brake_out.theta_brake,
@@ -461,7 +452,7 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState) -> vescpkg_rs::AngleCur
         .as_newton_meters_per_amp()
         .max(1.0e-3);
     let m_p = if state.trail_config.gains_enable {
-        state.trail_gains_output.m_p
+        state.trail_allocator_output.applied_gains.m_p
     } else {
         1.0
     };
@@ -483,16 +474,8 @@ fn step_trail_modifiers(
 ) -> (crate::trail::BrakeOutput, crate::trail::TurnOutput) {
     let wheelslip = tick.phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let observer = state.trail_observer_output;
-    // Use the last admitted reference, excluding its brake share.
-    let allocation = state.trail_allocator_output;
-    let request = allocation.shaping_request.as_amps();
-    let fraction = if request.abs() > 1.0e-6 {
-        allocation.shaping_granted.as_amps() / request
-    } else {
-        0.0
-    };
-    let setpoint_brake_free =
-        stock + Angle::from_degrees(state.trail_brake_free_angle.as_degrees() * fraction);
+    // Measure lean against the same base reference as feedback-only current.
+    // Optional load, braking and turn angles cannot establish rider intent.
     let kp_eff = compute_brake_kp_eff(state);
 
     let brake_out = state.trail_brake.step(
@@ -506,7 +489,7 @@ fn step_trail_modifiers(
             confidence: observer.confidence,
             r_slow: observer.r_slow,
             balance_pitch: tick.phase.balance_pitch,
-            setpoint_brake_free,
+            setpoint_brake_free: stock,
             i_fb_filtered: if state.traction_control {
                 crate::trail::RideCurrent::ZERO
             } else {
@@ -540,7 +523,7 @@ fn step_trail_modifiers(
     );
     state.trail_turn_output = turn_out;
 
-    let gains_out = state.trail_gains.step(
+    state.trail_gain_target = crate::trail::TrailGainScheduler::target(
         &state.trail_config,
         crate::trail::GainScheduleInput {
             dt: tick.elapsed,
@@ -551,7 +534,7 @@ fn step_trail_modifiers(
             confidence: observer.confidence,
         },
     );
-    step_trail_landing_guard_and_bounds(state, tick, gates, wheelslip, gains_out);
+    step_trail_landing_guard_and_bounds(state, tick, gates, wheelslip);
 
     (brake_out, turn_out)
 }
@@ -562,17 +545,25 @@ fn step_trail_landing_guard_and_bounds(
     tick: &TrailTick<'_>,
     gates: TrailControlGates,
     wheelslip: bool,
-    mut gains_out: crate::trail::GainScheduleOutput,
 ) {
     let centering =
         tick.phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
     let landing_boost_allowed = !gates.landing_protection_active;
     let landing_active = gates.is_active() && !centering;
     let landing_out = step_trail_landing(state, tick.imu, tick.elapsed, landing_active);
-    if state.trail_config.gains_enable && landing_boost_allowed && gates.setpoint_permitted() {
-        gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
+    // Only a new, eligible impact starts a pulse. Reacquiring a motor
+    // sample must never replay the detector's last touchdown.
+    if !state.trail_config.gains_enable
+        || !landing_boost_allowed
+        || landing_out.phase != crate::trail::LandingPhase::TouchdownBoost
+    {
+        state.trail_landing_boost = 1.0;
+    } else if gates.setpoint_permitted()
+        && landing_out.m_land_r > state.trail_landing_output.m_land_r
+    {
+        state.trail_landing_boost = landing_out.m_land_r;
     }
-    state.trail_gains_output = gains_out;
+    state.trail_landing_output = landing_out;
     let motor_current_max = state
         .motor_config
         .motor_current_limits
@@ -631,16 +622,14 @@ fn step_trail_landing(
             crate::trail::accel_norm_and_fz_world(imu_accel, state.balance_filter.orientation())
                 .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
         });
-    let landing_out = state.trail_landing.step_with_interval(
+    state.trail_landing.step_with_interval(
         crate::trail::LandingInput {
             dt: elapsed,
             active,
             sample,
         },
         interval,
-    );
-    state.trail_landing_output = landing_out;
-    landing_out
+    )
 }
 
 const ZERO_MAG: vescpkg_rs::ImuMagneticField = vescpkg_rs::ImuMagneticField::from_axes(
@@ -674,18 +663,11 @@ fn update_trail_ahrs_and_imu_experiments(
 
     // Only the unaided tracker supplies the gravity term for this cross-check.
     // The wheel-corrected attitude must not certify its own traction evidence.
-    state.trail_unaided_slip = state
-        .trail_shadow_ahrs
-        .unaided_orientation()
-        .filter(|_| shadow_ahrs_active && observer.is_primed() && !wheelslip)
-        .and_then(|ori| {
-            let gravity =
-                crate::trail::physics::WorldAccelMps2::GRAVITY.rotate_to_body(ori.quaternion());
-            let raw =
-                crate::trail::physics::forward_tangent_accel(accel_body.to_mps2().sub(gravity));
-            let residual = (raw - observer.a_meas_board).as_meters_per_second_squared();
-            residual.is_finite().then_some(residual)
-        });
+    state.trail_unaided_slip = if shadow_ahrs_active && observer.is_primed() && !wheelslip {
+        state.unaided_slip_residual(accel_body)
+    } else {
+        None
+    };
     let ahrs_sample =
         vescpkg_rs::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
@@ -809,6 +791,50 @@ pub(super) fn online_id_roll_and_world_yaw_rate(
 #[cfg(test)]
 mod applied_reference_tests {
     use super::*;
+
+    #[test]
+    fn braking_requires_lean_past_the_feedback_reference_in_both_directions() {
+        use super::super::{TimestampTicks, evaluate_transition_phase};
+        let fw = vescpkg_rs::test_support::FirmwareTest::new();
+        let imu = ImuRuntimeSnapshot::sample(&fw.imu());
+        let dt = VescSeconds::from_seconds(0.002);
+        let gates = TrailControlGates {
+            control_phase: TrailControlPhase::Applied,
+            protection_active: false,
+            landing_protection_active: false,
+        };
+        for dir in [-1.0, 1.0] {
+            let mut state = FloatOutBoyPackageState::default();
+            let mut phase =
+                evaluate_transition_phase(&mut state, &imu, TimestampTicks::from_ticks(1), dt);
+            state.trail_observer_output.held_dir = dir;
+            state.trail_observer_output.confidence = 1.0;
+            state.trail_observer_output.s_v = 1.0;
+            state.trail_allocator_output.feedback_ema_motor =
+                vescpkg_rs::MotorCurrent::from_amps(-dir * 35.0);
+            // Net -1 degree from -3 degrees of load and +2 degrees of brake.
+            // Neither optional angle is evidence of a rider leaning back.
+            state.trail_applied_optional_angle = Angle::from_degrees(-dir);
+            state.trail_allocator_output.shaping_request =
+                vescpkg_rs::MotorCurrent::from_amps(-dir * 5.0);
+            state.trail_allocator_output.optional_granted =
+                state.trail_allocator_output.shaping_request;
+            let stock = Angle::from_degrees(dir * 1.5);
+            for lean in [0.0, 2.5] {
+                phase.balance_pitch = stock + Angle::from_degrees(dir * lean);
+                let tick = TrailTick::new(&state, &imu, &phase, dt, true);
+                for _ in 0..100 {
+                    step_trail_modifiers(&mut state, &tick, gates, stock);
+                }
+                let demand = state.trail_brake_output.brake_demand;
+                if lean > 0.0 {
+                    assert!(demand > 0.1, "{dir} {demand}");
+                } else {
+                    assert_f32_eq!(demand, 0.0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn optional_reference_masks_immediately_and_slews_from_zero_on_reentry() {

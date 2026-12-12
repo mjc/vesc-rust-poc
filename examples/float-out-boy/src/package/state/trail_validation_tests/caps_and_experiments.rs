@@ -260,6 +260,69 @@ fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_suppo
 }
 
 #[test]
+fn primary_attitude_requires_independent_evidence_on_every_imu_tick() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    state.seed_trail_config(TrailConfigV1 {
+        aided_ahrs_enable: true,
+        ..TrailConfigV1::DEFAULT
+    });
+    state
+        .all_data_payloads
+        .set_ride_state(crate::protocol::FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            crate::protocol::FloatOutBoyStopCondition::None,
+        ));
+    let now = TimestampTicks::from_ticks(1);
+    state.record_motor_acquisition(now, now);
+    state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+    state.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
+    let level = make_level_accel_sample(0.0, 1.0);
+    // A stale zero residual from the slower loop must not certify the next wheel sample.
+    state.trail_unaided_slip = Some(0.0);
+    state.trail_shadow_ahrs.seed_from(
+        state.balance_filter.orientation(),
+        state.balance_filter.configured_gains(),
+    );
+    for accel in [2.0, -2.0, 6.0, -6.0] {
+        state.trail_observer_output.a_meas_board =
+            Acceleration::from_meters_per_second_squared(accel);
+        for _ in 0..5 {
+            state.update_balance_filter(level);
+            assert!(state.trail_active_ahrs_orientation.is_none());
+        }
+        assert!(state.balance_filter.pitch().as_degrees().abs() < 0.0001);
+    }
+    state.trail_observer_output.a_meas_board = Acceleration::ZERO;
+    for vertical in [0.1, 2.0] {
+        state.update_balance_filter(make_level_accel_sample(0.0, vertical));
+        assert!(state.trail_active_ahrs_orientation.is_none());
+    }
+    for phase in [
+        crate::trail::LandingPhase::InAir,
+        crate::trail::LandingPhase::TouchdownBoost,
+    ] {
+        state.trail_landing_output.phase = phase;
+        state.update_balance_filter(level);
+        assert!(state.trail_active_ahrs_orientation.is_none());
+    }
+    state.trail_landing_output.phase = crate::trail::LandingPhase::Grounded;
+    for i in 0..50 {
+        state.trail_observer_output.a_meas_board =
+            Acceleration::from_meters_per_second_squared(if i % 2 == 0 { 0.0 } else { 2.0 });
+        state.update_balance_filter(level);
+        assert_eq!(state.trail_active_ahrs_orientation.is_some(), i % 2 == 0);
+    }
+    assert!(state.balance_filter.pitch().as_degrees().abs() < 0.0001);
+    state.trail_observer_output.a_meas_board = Acceleration::ZERO;
+    state.trail_shadow_ahrs.reset();
+    state.update_balance_filter(level);
+    assert!(state.trail_active_ahrs_orientation.is_none());
+}
+
+#[test]
 fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
     let mut aided =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
@@ -283,6 +346,10 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
         let now = TimestampTicks::from_ticks(1);
         st.record_motor_acquisition(now, now);
         st.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+        st.trail_shadow_ahrs.seed_from(
+            st.balance_filter.orientation(),
+            st.balance_filter.configured_gains(),
+        );
         st.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
         st.trail_observer_output.a_meas_board =
             Acceleration::from_meters_per_second_squared(0.3 * 9.806_65);
@@ -318,6 +385,14 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
 }
 
 fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::ImuReadSample {
+    sample_with_pitch_rate(lon_g, vert_g, AngularVelocity::ZERO)
+}
+
+fn sample_with_pitch_rate(
+    lon_g: f32,
+    vert_g: f32,
+    rate: AngularVelocity,
+) -> vescpkg_rs::ImuReadSample {
     use vescpkg_rs::{
         AccelerationG, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
         ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
@@ -332,7 +407,7 @@ fn make_level_accel_sample(lon_g: f32, vert_g: f32) -> vescpkg_rs::ImuReadSample
         ),
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(vescpkg_rs::AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(vescpkg_rs::AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(rate),
             ImuAngularRateYaw::new(vescpkg_rs::AngularVelocity::ZERO),
         ),
         ImuMagneticField::from_axes(
@@ -383,6 +458,9 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
     prime_running_trail_state(&mut state, &fw, &mut tick);
     let sample = make_level_accel_sample(0.0, 1.0);
     state.trail_applied_optional_angle = Angle::from_degrees(3.0);
+    // Stale motor evidence may never relax the most recent hardware envelope.
+    state.trail_bounds.i_max_motor = MotorCurrent::from_amps(0.75);
+    state.trail_bounds.i_min_motor = MotorCurrent::from_amps(-0.5);
     for delta in [16, 33, 48, 65, 81, 98, 114, 130, 146, 150, 151] {
         state.handle_imu_control_sample_with_inputs(
             sample,
@@ -392,6 +470,13 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
             TimestampTicks::from_ticks(tick + delta),
         );
         assert_eq!(state.trail_inputs_fresh(), delta <= 150);
+        assert!((-0.5..=0.75).contains(&fw.commanded_current().current().as_amps()));
+        if delta > 150 {
+            assert_eq!(
+                state.trail_allocator_output.optional_granted,
+                MotorCurrent::ZERO
+            );
+        }
     }
     assert!(!state.trail_observer_output.is_primed());
     assert!(state.trail_imu_exp_output.slip_imu.is_none());
@@ -913,4 +998,300 @@ fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
     );
     step_phase3_ticks(&mut state, &fw, grounded, Angle::ZERO, &mut tick, 5);
     assert_eq!(state.trail_contact_telemetry.reset_generation(), 1);
+}
+
+#[test]
+fn duty_threshold_sheds_optional_current_but_keeps_scheduled_feedback() {
+    let fw = phase3_test_firmware(2500.0, 4.0, 15.0, 8.0, 0.2, 72.0);
+    let mut state = phase3_running_state(&fw, 0.2, TrailConfigV1::DEFAULT);
+    let now = TimestampTicks::from_ticks(1);
+    state.record_motor_acquisition(now, now);
+    state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+    state.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(4.0);
+    state.trail_gain_target.m_p = 1.25;
+    state.trail_gain_target.m_r = 1.2;
+    state.trail_applied_optional_angle = Angle::from_degrees(0.25);
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(500.0);
+    let threshold = state.serialized_config.duty_pushback_threshold();
+    for duty in [Ratio::from_ratio_const(0.2), threshold] {
+        state.motor_duty_raw = duty;
+        state.run_trail_feel_imu_control_step(
+            state.all_data_payloads.ride_state(),
+            Angle::from_degrees(-1.0),
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        );
+        let alloc = state.trail_allocator_output;
+        assert_eq!(alloc.applied_gains, state.trail_gains.current_output());
+        assert!(alloc.applied_gains.m_p > 1.0 && alloc.applied_gains.m_r > 1.0);
+        if duty == threshold {
+            assert_eq!(alloc.shaping_request, MotorCurrent::ZERO);
+            assert_eq!(alloc.optional_granted, MotorCurrent::ZERO);
+        } else {
+            assert!(alloc.shaping_request.as_amps() > 0.0);
+        }
+    }
+}
+
+#[test]
+fn wheel_gain_dropout_decays_during_motor_stall_and_recovers_without_a_step() {
+    let fw = phase3_test_firmware(2500.0, 4.0, 15.0, 8.0, 0.2, 72.0);
+    let mut state = phase3_running_state(&fw, 0.2, TrailConfigV1::DEFAULT);
+    let now = TimestampTicks::from_ticks(1);
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(500.0);
+    let prime = |s: &mut FloatOutBoyPackageState| {
+        s.record_motor_acquisition(now, now);
+        s.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+        s.trail_gain_target.m_p = 1.25;
+        s.trail_gain_target.m_r = 1.4;
+    };
+    let tick = |s: &mut FloatOutBoyPackageState| {
+        s.run_trail_feel_imu_control_step(
+            s.all_data_payloads.ride_state(),
+            s.all_data_payloads.setpoints().board() - Angle::from_degrees(0.05),
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        );
+        s.trail_allocator_output
+    };
+    prime(&mut state);
+    for _ in 0..1000 {
+        tick(&mut state);
+    }
+    let before = tick(&mut state);
+    assert!(before.applied_gains.m_p > 1.2);
+    assert!(
+        before.i_fb_req_motor.as_amps() > 1.0 && before.i_fb_req_motor.as_amps() < 60.0,
+        "{before:?}"
+    );
+    state.reject_stale_trail_imu();
+    let first = tick(&mut state);
+    assert!(first.applied_gains.m_p > 1.2 && first.applied_gains.m_p < before.applied_gains.m_p);
+    assert!(first.applied_gains.m_r > 1.35 && first.applied_gains.m_r < before.applied_gains.m_r);
+    assert!(
+        (first.i_fb_req_motor - before.i_fb_req_motor)
+            .as_amps()
+            .abs()
+            < 0.5,
+        "{before:?} {first:?}"
+    );
+    for _ in 0..1000 {
+        state.reject_stale_trail_imu();
+        assert_eq!(tick(&mut state).shaping_request, MotorCurrent::ZERO);
+    }
+    assert!(tick(&mut state).applied_gains.m_r < 1.001);
+    prime(&mut state);
+    let after = tick(&mut state).applied_gains;
+    assert!(after.m_p > 1.0 && after.m_p < 1.05 && after.m_r > 1.0 && after.m_r < 1.05);
+}
+
+#[test]
+fn touchdown_damping_survives_airborne_release_and_motor_expiry() {
+    for capped in [true, false] {
+        let fw = phase3_test_firmware(2000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+        let cfg = TrailConfigV1 {
+            airborne_iq_cap_enable: capped,
+            gain_sched_delta_p: 0.0,
+            gain_sched_delta_r: 0.0,
+            ..calibrated_trail_config()
+        };
+        let mut state = phase3_running_state(&fw, 0.25, cfg);
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        let mut tick = 1000;
+        let mut advance = |state: &mut FloatOutBoyPackageState, g, count| {
+            step_phase3_ticks(
+                state,
+                &fw,
+                super::phase3_vertical_sample(g),
+                Angle::ZERO,
+                &mut tick,
+                count,
+            );
+        };
+        advance(&mut state, 1.0, 50);
+        advance(&mut state, 0.1, 35);
+        assert_eq!(
+            state.trail_landing_output.phase,
+            crate::trail::LandingPhase::InAir
+        );
+        advance(&mut state, 2.5, 1);
+        advance(&mut state, 1.0, 2);
+        assert_eq!(
+            state.trail_unloaded_guard_output.airborne_cap_active,
+            capped
+        );
+        assert!(
+            state.trail_landing_output.m_land_r > 1.25,
+            "{:?}",
+            state.trail_landing_output
+        );
+        let applied = state.trail_allocator_output.applied_gains.m_r;
+        assert!(applied > 1.25, "capped={capped} applied={applied}");
+        let mut previous = applied;
+        if capped {
+            for _ in 0..75 {
+                advance(&mut state, 1.0, 1);
+                let out = state.trail_allocator_output;
+                if state.trail_unloaded_guard_output.airborne_cap_active {
+                    assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+                    assert!(out.emitted_motor <= state.trail_bounds.i_max_motor);
+                }
+                let next = out.applied_gains.m_r;
+                assert!(
+                    next <= previous && previous - next < 0.02,
+                    "{previous} -> {next}"
+                );
+                previous = next;
+            }
+            assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
+            assert!(previous > 1.05);
+        }
+        state.reject_stale_trail_imu();
+        for _ in 0..300 {
+            state.run_trail_feel_imu_control_step(
+                state.all_data_payloads.ride_state(),
+                Angle::ZERO,
+                Angle::ZERO,
+                AngularVelocity::ZERO,
+                VescSeconds::from_seconds(0.002),
+            );
+            let out = state.trail_allocator_output;
+            assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+            let next = out.applied_gains.m_r;
+            assert!(
+                next <= previous && previous - next < 0.02,
+                "{previous} -> {next}"
+            );
+            previous = next;
+        }
+        assert!(previous < 1.01);
+        for _ in 0..10 {
+            advance(&mut state, 1.0, 1);
+            assert!(state.trail_allocator_output.applied_gains.m_r < 1.01);
+        }
+    }
+}
+
+#[test]
+fn braking_reversal_during_motor_starvation_holds_last_bounds() {
+    for sign in [-1.0, 1.0] {
+        let mut state =
+            FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+        let fw = make_observer_shadow_firmware(15.0);
+        let mut tick = 1000;
+        prime_running_trail_state(&mut state, &fw, &mut tick);
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        state.trail_bounds.i_max_motor = MotorCurrent::from_amps(4.0);
+        state.trail_bounds.i_min_motor = MotorCurrent::from_amps(-2.0);
+        let held = state.trail_bounds;
+        // Only IMU callbacks for 30 ms. Reverse demand at 16 ms as the
+        // last motor sample exceeds the freshness limit.
+        for k in 1..=15 {
+            let rate = if k <= 7 { -sign * 120.0 } else { sign * 120.0 };
+            state.handle_imu_control_sample_with_inputs(
+                sample_with_pitch_rate(0.0, 1.0, AngularVelocity::from_degrees_per_second(rate)),
+                Angle::ZERO,
+                Angle::ZERO,
+                &fw.motor(),
+                TimestampTicks::from_ticks(tick + 20 * k),
+            );
+            assert_eq!(state.trail_bounds, held);
+            assert_eq!(state.trail_inputs_fresh(), k <= 7);
+            let out = state.trail_allocator_output;
+            let command = fw.commanded_current().current().as_amps();
+            assert!((-2.0..=4.0).contains(&command));
+            if k > 7 {
+                assert!(!state.trail_observer_output.is_primed());
+                assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+            }
+            if k == 7 || k == 15 {
+                assert!(
+                    command * rate < 0.0 && command.abs() > 1.0,
+                    "{k} {command} {out:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_impact_needs_a_new_freefall_to_restart_damping() {
+    let fw = phase3_test_firmware(2000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+    let mut state = phase3_running_state(&fw, 0.25, calibrated_trail_config());
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+    let mut tick = 1000;
+    let mut advance = |state: &mut FloatOutBoyPackageState, g, count| {
+        step_phase3_ticks(
+            state,
+            &fw,
+            super::phase3_vertical_sample(g),
+            Angle::ZERO,
+            &mut tick,
+            count,
+        );
+    };
+    advance(&mut state, 1.0, 50);
+    advance(&mut state, 0.1, 30);
+    advance(&mut state, 2.5, 1);
+    let pulse = state.trail_landing_boost;
+    assert!(pulse > 1.3);
+    advance(&mut state, 1.0, 6);
+    advance(&mut state, 2.5, 2);
+    assert!(state.trail_landing_boost < pulse && state.trail_landing_boost > 1.2);
+    advance(&mut state, 0.1, 30);
+    assert_eq!(
+        state.trail_landing_output.phase,
+        crate::trail::LandingPhase::InAir
+    );
+    advance(&mut state, 2.5, 1);
+    assert_f32_eq!(state.trail_landing_boost, pulse);
+}
+
+#[test]
+fn rolling_reversal_keeps_controller_state_and_tracks_electrical_polarity() {
+    for sign in [-1.0, 1.0] {
+        let mut fw = phase3_test_firmware(sign * 1000.0, sign, 0.0, 0.0, 0.1, 72.0);
+        let mut state = phase3_running_state(&fw, 0.1, calibrated_trail_config());
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        // Match the 15 pole-pair fixture to the configured observer plant.
+        state.motor_config.motor_torque_constant =
+            MotorTorqueConstant::try_from_newton_meters_per_amp(super::PLANT_KT_NM_PER_A);
+        state.motor_config.foc_motor_flux_linkage = FluxLinkage::from_webers(0.020);
+        let mut tick = 1000;
+        let sample = sample_with_pitch_rate(
+            0.0,
+            1.0,
+            AngularVelocity::from_degrees_per_second(sign * 4.0),
+        );
+        let mut prev = 0.0;
+        for k in -100_i16..=100 {
+            let speed = -sign * f32::from(k) * 0.01;
+            fw = phase3_with_motor_state(
+                fw,
+                15.0 * 60.0 * speed / (core::f32::consts::TAU * super::PLANT_WHEEL_R_M),
+                speed,
+                -sign * 3.0,
+                -3.0 * sign * speed * 0.1,
+                0.1 * speed.abs(),
+            );
+            step_phase3_ticks(&mut state, &fw, sample, Angle::ZERO, &mut tick, 1);
+            if k != 0 {
+                assert_eq!(state.trail_bounds.forward_electrical_polarity, speed > 0.0);
+            }
+            let out = state.trail_allocator_output;
+            assert!((out.i_min_motor..=out.i_max_motor).contains(&out.emitted_motor));
+            if (-5..=5).contains(&k) {
+                assert!(state.trail_observer_output.is_primed());
+                // Filter state must continue through reversal. Its sign can
+                // lag the request while damping crosses through zero.
+                let expected = prev
+                    + (1.0 - (-0.002 * core::f32::consts::TAU * 25.0).exp())
+                        * (out.i_fb_granted_motor.as_amps() - prev);
+                assert!((out.feedback_ema_motor.as_amps() - expected).abs() < 0.0001);
+            }
+            prev = out.feedback_ema_motor.as_amps();
+        }
+    }
 }

@@ -210,13 +210,8 @@ impl FloatOutBoyPackageState {
         snapshot.source_quality = age
             | (u8::from(load) << 5)
             | (u8::from(fresh && supported && slip.is_some()) << 6)
-            | (u8::from(
-                fresh
-                    && self
-                        .trail_online_id
-                        .active_propulsion_gain(&self.trail_config)
-                        .is_some(),
-            ) << 7);
+            | (u8::from(fresh && self.trail_online_id.calibration_trusted(&self.trail_config))
+                << 7);
         snapshot.config_persist_status = self.trail_config_persist_status();
         snapshot.config_save_readiness = self.trail_config_save_readiness(now);
         snapshot

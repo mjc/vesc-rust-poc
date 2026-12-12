@@ -269,7 +269,7 @@ fn o5_o6_unload_and_zero_crossing() {
         },
     );
     assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
-    assert_f32_eq!(unload.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(unload.optional_granted.as_amps(), 0.0);
 
     let grade_5 = 5.0_f32.to_radians();
     let g_sin_5 = GRAVITY_M_S2 * vescpkg_rs::sin(grade_5);
@@ -451,7 +451,7 @@ fn assert_protection_clears_optional_terms(
             ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
-    assert_f32_eq!(alloc_prot.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(alloc_prot.optional_granted.as_amps(), 0.0);
 
     let mut ends = (1.0_f32, 1.0_f32, 1.0_f32);
     for _ in 0..400 {
@@ -624,7 +624,7 @@ fn run_two_rate_scenario() -> TwoRateSnapshot {
         theta_brake: state.trail_brake_output.theta_brake.as_degrees(),
         theta_turn: state.trail_turn_output.theta_turn.as_degrees(),
         allocator: state.trail_allocator_output,
-        gains: state.trail_gains_output,
+        gains: state.trail_allocator_output.applied_gains,
     }
 }
 
@@ -635,9 +635,7 @@ fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
     assert_f32_eq!(tf.setpoints.turn_tilt().as_degrees(), tf.theta_turn);
     let expected_sp_deg = tf.theta_load + tf.theta_brake + tf.theta_turn;
     assert!((tf.setpoints.board().as_degrees() - expected_sp_deg).abs() < 0.5);
-    let expected_pre_ema = (tf.allocator.i_fb_granted_motor
-        + tf.allocator.i_ff_granted
-        + tf.allocator.shaping_granted)
+    let expected_pre_ema = (tf.allocator.i_fb_granted_motor + tf.allocator.optional_granted)
         .as_amps()
         .clamp(
             tf.allocator.i_min_motor.as_amps(),
@@ -648,7 +646,8 @@ fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
         tf.commanded_current.as_amps() >= tf.allocator.i_min_motor.as_amps() - 1.0e-4
             && tf.commanded_current.as_amps() <= tf.allocator.i_max_motor.as_amps() + 1.0e-4
     );
-    assert!(tf.gains.m_p > 1.05 && tf.gains.m_r > 1.04 && tf.gains.m_i > 1.04);
+    assert!(tf.gains.m_p > 1.05 && tf.gains.m_r > 1.04);
+    assert_f32_eq!(tf.gains.m_i, 1.0);
 }
 
 #[derive(Default)]
@@ -781,7 +780,7 @@ fn closed_loop_1dof_plant_stabilizes_and_clamps_on_hv_collapse() {
             assert!(alloc_out.h_regen.abs() < 1.0e-6);
         }
         if tick >= 400 {
-            assert!(alloc_out.i_ff_granted.as_amps().abs() < 1.0e-6);
+            assert!(alloc_out.optional_granted.as_amps().abs() < 1.0e-6);
             assert!(alloc_out.i_min_motor.as_amps() < -20.0);
             assert!(
                 ema_a >= alloc_out.i_min_motor.as_amps() - 1.0e-5

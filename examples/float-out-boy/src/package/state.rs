@@ -418,14 +418,14 @@ pub struct FloatOutBoyPackageState {
     trail_observer_output: crate::trail::ObserverOutput,
     trail_setpoint: crate::trail::TrailLoadSetpointState,
     trail_applied_optional_angle: Angle,
-    trail_brake_free_angle: Angle,
     trail_setpoint_output: crate::trail::SetpointOutput,
     trail_brake: crate::trail::TrailBrakeState,
     trail_brake_output: crate::trail::BrakeOutput,
     trail_turn: crate::trail::TrailTurnState,
     trail_turn_output: crate::trail::TurnOutput,
     trail_gains: crate::trail::TrailGainScheduler,
-    trail_gains_output: crate::trail::GainScheduleOutput,
+    trail_gain_target: crate::trail::GainScheduleOutput,
+    trail_landing_boost: f32,
     trail_landing: crate::trail::TrailLandingDetector,
     trail_landing_output: crate::trail::LandingOutput,
     trail_allocator: crate::trail::TrailCurrentAllocator,
@@ -555,14 +555,14 @@ impl FloatOutBoyPackageState {
             trail_observer_output: crate::trail::ObserverOutput::default(),
             trail_setpoint: crate::trail::TrailLoadSetpointState::new(),
             trail_applied_optional_angle: Angle::ZERO,
-            trail_brake_free_angle: Angle::ZERO,
             trail_setpoint_output: crate::trail::SetpointOutput::default(),
             trail_brake: crate::trail::TrailBrakeState::new(),
             trail_brake_output: crate::trail::BrakeOutput::default(),
             trail_turn: crate::trail::TrailTurnState::new(),
             trail_turn_output: crate::trail::TurnOutput::default(),
             trail_gains: crate::trail::TrailGainScheduler::new(),
-            trail_gains_output: crate::trail::GainScheduleOutput::default(),
+            trail_gain_target: crate::trail::GainScheduleOutput::default(),
+            trail_landing_boost: 1.0,
             trail_landing: crate::trail::TrailLandingDetector::new(),
             trail_landing_output: crate::trail::LandingOutput::default(),
             trail_allocator: crate::trail::TrailCurrentAllocator::new(),
@@ -1029,9 +1029,7 @@ impl FloatOutBoyPackageState {
         self.trail_online_id.reset_ride_filters();
         self.trail_contact.reset();
         self.trail_contact_output = crate::trail::ContactOutput::default();
-        self.trail_gains.reset();
-        self.trail_gains_output = crate::trail::GainScheduleOutput::default();
-        self.trail_brake_free_angle = Angle::ZERO;
+        self.trail_gain_target = crate::trail::GainScheduleOutput::default();
     }
 
     pub(in crate::package) fn reject_stale_trail_imu(&mut self) {
@@ -1062,6 +1060,39 @@ impl FloatOutBoyPackageState {
         );
     }
 
+    fn unaided_slip_residual(&self, accel: crate::trail::BodyAccelG) -> Option<f32> {
+        let orientation = self.trail_shadow_ahrs.unaided_orientation()?;
+        let gravity =
+            crate::trail::physics::WorldAccelMps2::GRAVITY.rotate_to_body(orientation.quaternion());
+        let raw = crate::trail::physics::forward_tangent_accel(accel.to_mps2().sub(gravity));
+        let residual =
+            (raw - self.trail_observer_output.a_meas_board).as_meters_per_second_squared();
+        residual.is_finite().then_some(residual)
+    }
+
+    // Wheel acceleration can diverge between motor ticks. Require current,
+    // independently gravity-compensated IMU evidence even before slip is latched.
+    fn corroborates_wheel_accel(&self, sample: vescpkg_rs::ImuReadSample) -> bool {
+        use crate::trail::landing::{DEFAULT_AIR_ACCEL_NORM_THRESH_G, DEFAULT_LANDING_EXCESS_G};
+        let Some(orientation) = self.trail_shadow_ahrs.unaided_orientation() else {
+            return false;
+        };
+        let accel = crate::trail::BodyAccelG::from_imu(sample.acceleration());
+        let Some((norm, vertical)) = crate::trail::accel_norm_and_fz_world(accel, orientation)
+        else {
+            return false;
+        };
+        let limit = self
+            .trail_active_config
+            .slip_tc_threshold_m_s2
+            .min(crate::trail::TrailConfigV1::DEFAULT.slip_tc_threshold_m_s2);
+        norm.as_g() >= DEFAULT_AIR_ACCEL_NORM_THRESH_G
+            && vertical.excess_over_gravity_g() <= DEFAULT_LANDING_EXCESS_G
+            && self
+                .unaided_slip_residual(accel)
+                .is_some_and(|s| s.abs() <= limit)
+    }
+
     fn maybe_aid_balance_filter_sample(
         &self,
         sample: vescpkg_rs::ImuReadSample,
@@ -1078,8 +1109,9 @@ impl FloatOutBoyPackageState {
             || ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
             || !self.trail_observer_output.is_primed()
             || !self.trail_inputs_fresh()
-            || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
+            || self.trail_landing_output.phase != crate::trail::LandingPhase::Grounded
             || self.trail_unloaded_guard_output.slip_tc_active
+            || !self.corroborates_wheel_accel(sample)
             || self
                 .trail_unaided_slip
                 .is_some_and(|s| s.abs() > cfg.slip_tc_threshold_m_s2)
@@ -1228,6 +1260,34 @@ impl FloatOutBoyPackageState {
         )
     }
 
+    // Losing wheel evidence cancels optional current immediately. Only the
+    // target snaps to unity. The applied schedule keeps the same time constant
+    // during a stall, reseeding and reacquisition. Landing is a separate pulse.
+    fn stabilization_schedule(
+        &mut self,
+        valid: bool,
+        dt: VescSeconds,
+    ) -> crate::trail::GainScheduleOutput {
+        let target = if valid {
+            self.trail_gain_target
+        } else {
+            crate::trail::GainScheduleOutput::default()
+        };
+        let mut applied = self
+            .trail_gains
+            .follow(&self.trail_active_config, dt, target);
+        // An accepted impact decays on IMU time even during a motor stall.
+        applied.m_r = crate::trail::compose_rate_multiplier(applied.m_r, self.trail_landing_boost);
+        if self.trail_landing_boost > 1.0 {
+            self.trail_landing_boost = 1.0
+                + crate::trail::landing::decay_boost_excess(
+                    self.trail_landing_boost - 1.0,
+                    dt.as_seconds(),
+                );
+        }
+        applied
+    }
+
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn run_trail_feel_imu_control_step_with_config(
         &mut self,
@@ -1250,16 +1310,27 @@ impl FloatOutBoyPackageState {
         let wheelslip = ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
         let centering =
             ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
-        let protection_active = wheelslip
-            || ride_state.setpoint_adjustment().is_pushback()
-            || centering
-            || ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
-            || self.motor_duty_raw >= self.serialized_config.duty_pushback_threshold();
-        let ff_permitted_gate = if crate::trail::trail_control_eligibility(ride_state).is_eligible()
-            && ride_state.mode() == FloatOutBoyMode::Normal
-            && self.trail_inputs_fresh()
-            && !protection_active
-            && !self.trail_unloaded_guard_output.suppress_ff()
+        // Duty and pushback shed optional current without changing the
+        // stabilization law. Slip blocks both. Stale wheel data removes
+        // wheel-based terms while the gyro can still damp rotation.
+        let guard = self.trail_unloaded_guard_output;
+        let guarded = guard.slip_tc_active
+            || guard.spinup_cap_active
+            || (guard.airborne_cap_active
+                && self.trail_landing_output.phase == crate::trail::LandingPhase::InAir);
+        let stabilization_permitted = crate::trail::trail_control_eligibility(ride_state)
+            .is_eligible()
+            && !centering
+            && !wheelslip
+            && !guarded;
+        // Unloaded caps still bound the final command. Suppress wheel targets
+        // and optional current while retaining IMU damping during release.
+        let unloaded = guard.suppress_ff();
+        let observer_valid = self.trail_observer_output.is_primed() && self.trail_inputs_fresh();
+        let ff_permitted_gate = if observer_valid
+            && !unloaded
+            && !ride_state.setpoint_adjustment().is_pushback()
+            && self.motor_duty_raw < self.serialized_config.duty_pushback_threshold()
         {
             crate::trail::FeedforwardPermission::Allowed
         } else {
@@ -1270,15 +1341,17 @@ impl FloatOutBoyPackageState {
             .trail_observer_output
             .propulsion_gain
             .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant));
+        let gains = self.stabilization_schedule(observer_valid && !unloaded, elapsed);
         let step_in = crate::balance::TrailBalanceStepInput {
             optional_angle: self.trail_applied_optional_angle,
             elapsed,
             darkride: ride_state.darkride(),
             traction_control: self.traction_control,
+            stabilization_permitted,
             ff_permitted_gate,
             trail_config: &self.trail_active_config,
-            gains: self.trail_gains_output,
-            observer_valid: self.trail_observer_output.is_primed(),
+            gains,
+            observer_valid,
             v_board: self.trail_observer_output.v_board,
             r_slow: self.trail_observer_output.r_slow,
             r_transient: self.trail_observer_output.r_transient,

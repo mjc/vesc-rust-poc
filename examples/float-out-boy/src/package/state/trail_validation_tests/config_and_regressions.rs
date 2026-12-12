@@ -225,7 +225,7 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_terrain_and_ff() {
         assert_f32_eq!(state.trail_setpoint_output.theta_load.as_degrees(), 0.0);
         assert_f32_eq!(state.trail_brake_output.theta_brake.as_degrees(), 0.0);
         assert_f32_eq!(state.trail_turn_output.theta_turn.as_degrees(), 0.0);
-        assert_f32_eq!(state.trail_allocator_output.i_ff_granted.as_amps(), 0.0);
+        assert_f32_eq!(state.trail_allocator_output.optional_granted.as_amps(), 0.0);
     }
 }
 
@@ -392,7 +392,10 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
             TimestampTicks::from_ticks(1_002 + step * 2),
         );
     }
-    assert_f32_eq!(rev_state.trail_allocator_output.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(
+        rev_state.trail_allocator_output.optional_granted.as_amps(),
+        0.0
+    );
     assert_f32_eq!(rev_state.trail_setpoint_output.theta_load.as_degrees(), 0.0);
     let rev_cmd = reverse_fw.commanded_current().current().as_amps();
     assert!(rev_cmd.abs() > 5.0);
@@ -638,6 +641,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     };
     use vescpkg_rs::*;
 
+    let slip_fw = vescpkg_rs::test_support::FirmwareTest::new();
     let mut bms_state = FloatOutBoyPackageState::default();
     let mut bms_cfg = *crate::config::FloatOutBoyConfigImage::defaults().as_bytes();
     bms_cfg[190] = 1;
@@ -662,7 +666,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
         crate::config::FloatOutBoyConfigImage::from_serialized(bad_lv_speed.as_bytes()).is_none()
     );
 
-    let slip_fw = vescpkg_rs::test_support::FirmwareTest::new()
+    let slip_fw = slip_fw
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
             VehicleSpeed::new(Speed::from_meters_per_second(3.5)),

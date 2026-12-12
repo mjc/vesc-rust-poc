@@ -125,6 +125,7 @@ fn advance_loop_with_alloc(
             elapsed,
             darkride: FloatOutBoyDarkRideState::Upright,
             traction_control: false,
+            stabilization_permitted: true,
             ff_permitted_gate: FeedforwardPermission::Suppressed,
             trail_config: &trail_config,
             gains: GainScheduleOutput::default(),

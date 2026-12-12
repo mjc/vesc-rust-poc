@@ -344,6 +344,7 @@ pub fn precompute_motor_bounds(
 /// Signed motor bounds, directional headrooms, and feedback/FF grants emitted by [`TrailCurrentAllocator`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AllocatorOutput {
+    pub(crate) applied_gains: crate::trail::GainScheduleOutput,
     /// Enforceable minimum allowed motor-frame current (`<= 0 A`).
     pub i_min_motor: MotorCurrent,
     /// Enforceable maximum allowed motor-frame current (`>= 0 A`).
@@ -360,15 +361,13 @@ pub struct AllocatorOutput {
     pub i_load_ff_req: MotorCurrent,
     /// Optional bump feedforward requested (motor frame, upright-gated).
     pub i_hit_ff_req: MotorCurrent,
-    /// Total optional feedforward granted (motor frame).
-    pub i_ff_granted: MotorCurrent,
-    /// Incremental gain and reference request, independent of base feedback.
+    /// Proportional reference request before allocation.
     pub shaping_request: MotorCurrent,
-    /// Admitted after both base feedback and feedforward.
-    pub shaping_granted: MotorCurrent,
-    /// Total pre-EMA target current (`i_fb_granted_motor + i_ff_granted`, motor frame).
+    /// Net motor current admitted after combining feedforward and reference.
+    pub optional_granted: MotorCurrent,
+    /// Total pre-EMA target including optional current.
     pub target_motor: MotorCurrent,
-    /// Final split-filtered command (`clamp(ema_fb + i_ff_granted, i_min_motor, i_max_motor)`).
+    /// Final filtered feedback plus optional current, within motor limits.
     pub emitted_motor: MotorCurrent,
     /// Duty cycle headroom in `[0.0, 1.0]`.
     pub h_duty: f32,
@@ -382,48 +381,21 @@ pub struct AllocatorOutput {
     pub h_regen: f32,
 }
 
-/// Stateful feedback-first allocator with split core/FF filtering and slew limiting.
+/// Feedback EMA and one slew state for the optional motor command.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailCurrentAllocator {
-    prev_ff_motor_a: f32,
+    previous_optional: MotorCurrent,
     fb_ema_motor_a: f32,
 }
 
-impl AllocatorOutput {
-    pub(crate) fn admit_shaping(&mut self, request: f32, bounds: &PrecomputedMotorBounds) {
-        if !request.is_finite() {
-            return;
-        }
-        self.shaping_request = MotorCurrent::from_amps(request);
-        let base = self.i_fb_req_motor.as_amps();
-        let filtered = self.emitted_motor.as_amps() - self.i_ff_granted.as_amps();
-        if bounds.h_temp <= 0.0
-            || bounds.h_duty <= 0.0
-            || request * base < 0.0
-            || request * filtered < 0.0
-            || ff_direction_blocked(
-                bounds,
-                request,
-                if bounds.forward_electrical_polarity {
-                    1.0
-                } else {
-                    -1.0
-                },
-            )
-        {
-            return;
-        }
-        let (lo, hi) = remaining_ff_window(
-            bounds.i_min_ff.as_amps().max(self.i_min_motor.as_amps()),
-            bounds.i_max_ff.as_amps().min(self.i_max_motor.as_amps()),
-            self.target_motor.as_amps(),
-            self.emitted_motor.as_amps(),
-        );
-        let granted = clamp_finite(request, lo, hi);
-        self.shaping_granted = MotorCurrent::from_amps(granted);
-        self.target_motor += self.shaping_granted;
-        self.emitted_motor += self.shaping_granted;
-    }
+// Optional demand shares a single signed budget. Taper to zero at either
+// feedback crossing, including while the EMA lags the instantaneous request.
+fn optional_window(lo: f32, hi: f32, granted: f32, filtered: f32) -> (f32, f32) {
+    let (neg, pos) = remaining_ff_window(lo, hi, granted, filtered);
+    (
+        neg.max(0.5 * granted.max(filtered).min(0.0)),
+        pos.min(0.5 * granted.min(filtered).max(0.0)),
+    )
 }
 
 impl TrailCurrentAllocator {
@@ -431,14 +403,14 @@ impl TrailCurrentAllocator {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            prev_ff_motor_a: 0.0,
+            previous_optional: MotorCurrent::ZERO,
             fb_ema_motor_a: 0.0,
         }
     }
 
     /// Clear slew and filtered core EMA on engage or fault exit.
     pub fn reset(&mut self) {
-        self.prev_ff_motor_a = 0.0;
+        self.previous_optional = MotorCurrent::ZERO;
         self.fb_ema_motor_a = 0.0;
     }
 
@@ -453,6 +425,15 @@ impl TrailCurrentAllocator {
         &mut self,
         config: &TrailConfigV1,
         input: &BoundedAllocatorInput<'_>,
+    ) -> AllocatorOutput {
+        self.step_with_shaping(config, input, MotorCurrent::ZERO)
+    }
+
+    pub(crate) fn step_with_shaping(
+        &mut self,
+        config: &TrailConfigV1,
+        input: &BoundedAllocatorInput<'_>,
+        shaping: MotorCurrent,
     ) -> AllocatorOutput {
         let dt_s = input.dt.as_seconds();
         let i_min_fb = input.bounds.i_min_motor.as_amps();
@@ -509,19 +490,19 @@ impl TrailCurrentAllocator {
             i_hit_ff_req = (hit_accel / k_a).as_amps();
         }
 
-        let (ff_granted, h_motor, h_batt) = self.allocate_feedforward(
+        let (optional, h_motor, h_batt) = self.allocate_optional(
             config,
             input,
             ff_clear,
-            (i_fb_req_motor, i_fb_granted_motor, ema_fb),
-            i_load_ff_req,
-            i_hit_ff_req,
+            i_fb_granted_motor,
+            i_load_ff_req + i_hit_ff_req,
+            shaping,
         );
-
-        let target_motor = clamp_finite(i_fb_granted_motor + ff_granted, i_min_fb, i_max_fb);
-        let emitted_motor = clamp_finite(ema_fb + ff_granted, i_min_fb, i_max_fb);
+        let target_motor = clamp_finite(i_fb_granted_motor + optional, i_min_fb, i_max_fb);
+        let emitted_motor = clamp_finite(ema_fb + optional, i_min_fb, i_max_fb);
 
         AllocatorOutput {
+            applied_gains: crate::trail::GainScheduleOutput::default(),
             i_min_motor: MotorCurrent::from_amps(i_min_fb),
             i_max_motor: MotorCurrent::from_amps(i_max_fb),
             i_fb_req_motor: MotorCurrent::from_amps(i_fb_req_motor),
@@ -530,9 +511,8 @@ impl TrailCurrentAllocator {
             feedback_ema_motor: MotorCurrent::from_amps(ema_fb),
             i_load_ff_req: MotorCurrent::from_amps(i_load_ff_req),
             i_hit_ff_req: MotorCurrent::from_amps(i_hit_ff_req),
-            i_ff_granted: MotorCurrent::from_amps(ff_granted),
-            shaping_request: MotorCurrent::ZERO,
-            shaping_granted: MotorCurrent::ZERO,
+            shaping_request: shaping,
+            optional_granted: MotorCurrent::from_amps(optional),
             target_motor: MotorCurrent::from_amps(target_motor),
             emitted_motor: MotorCurrent::from_amps(emitted_motor),
             h_duty,
@@ -543,15 +523,16 @@ impl TrailCurrentAllocator {
         }
     }
 
-    fn allocate_feedforward(
+    fn allocate_optional(
         &mut self,
         config: &TrailConfigV1,
         input: &BoundedAllocatorInput<'_>,
         ff_clear: bool,
-        (i_fb_req_motor, i_fb_granted_motor, ema_fb): (f32, f32, f32),
-        i_load_ff_req: f32,
-        i_hit_ff_req: f32,
+        i_fb_granted_motor: f32,
+        ff_raw: f32,
+        shaping: MotorCurrent,
     ) -> (f32, f32, f32) {
+        let ema_fb = self.fb_ema_motor_a;
         let i_min_ff = input
             .bounds
             .i_min_ff
@@ -562,8 +543,17 @@ impl TrailCurrentAllocator {
             .i_max_ff
             .as_amps()
             .min(input.bounds.i_max_motor.as_amps());
-        let ff_raw = i_load_ff_req + i_hit_ff_req;
-        let h_motor = if ff_raw >= 0.0 {
+        // Angle generators already weight their own evidence. Only the net
+        // current draws on directional motor and battery headroom.
+        let ff_scale = if ff_clear {
+            let derate = (1.0 - input.ff_derate.clamp(0.0, 1.0)).max(0.0);
+            (input.s_v * input.confidence * derate).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let net = ff_raw * ff_scale + shaping.as_amps();
+        let h_motor = if net >= 0.0 {
             directional_headroom(i_fb_granted_motor, i_max_ff)
                 .min(directional_headroom(ema_fb, i_max_ff))
         } else {
@@ -575,7 +565,7 @@ impl TrailCurrentAllocator {
         } else {
             -1.0
         };
-        let power_flow = if ff_raw * elec_dir_sign >= 0.0 {
+        let power_flow = if net * elec_dir_sign >= 0.0 {
             BatteryPowerFlow::Drive
         } else {
             BatteryPowerFlow::Regen
@@ -595,63 +585,44 @@ impl TrailCurrentAllocator {
         }
         let h_fade = smooth_alpha_window(h_dir, 0.0, 0.25);
 
-        let gate_scale = if ff_clear {
-            let derate = (1.0 - input.ff_derate.clamp(0.0, 1.0)).max(0.0);
-            (input.s_v * input.confidence * h_fade * derate).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-
-        // Never allow optional FF to oppose active stabilization request OR filtered core output.
-        let agrees_req = i_fb_req_motor == 0.0 || ff_raw == 0.0 || (i_fb_req_motor * ff_raw > 0.0);
-        let agrees_ema = ema_fb == 0.0 || ff_raw == 0.0 || (ema_fb * ff_raw > 0.0);
-        let allow_ff_req = ff_clear && agrees_req && agrees_ema && h_dir > 0.0;
-        let (load_scaled, hit_scaled) = if allow_ff_req {
-            (i_load_ff_req * gate_scale, i_hit_ff_req * gate_scale)
-        } else {
-            (0.0, 0.0)
-        };
-
-        let ff_fit = fit_feedforward_budget(
-            (load_scaled, hit_scaled),
-            i_fb_granted_motor,
-            ema_fb,
-            i_min_ff,
-            i_max_ff,
-        );
+        // Cancel opposing requests before consuming slew or headroom. The
+        // signed window admits only the direction shared by both feedback
+        // signals, and collapses to zero when their signs disagree.
         let dt_s = input.dt.as_seconds();
-        let ff_invalidated = !ff_clear
-            || !dt_s.is_finite()
-            || dt_s <= 0.0
-            || input.bounds.h_duty <= 0.0
-            || input.bounds.h_temp <= 0.0;
-        let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
-            || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
-        let stale_dir_blocked =
-            ff_direction_blocked(input.bounds, self.prev_ff_motor_a, elec_dir_sign);
-
-        let ff_granted = if ff_invalidated || stale_opposes || stale_dir_blocked {
-            self.prev_ff_motor_a = 0.0;
-            0.0
-        } else {
+        let permitted = input.ff_permitted.is_allowed()
+            && input.observer_valid
+            && input.mode == FloatOutBoyMode::Normal
+            && input.darkride == FloatOutBoyDarkRideState::Upright
+            && input.bounds.h_temp > 0.0
+            && input.bounds.h_duty > 0.0
+            && dt_s.is_finite()
+            && dt_s > 0.0;
+        let requested = net * h_fade;
+        let optional = if permitted && requested.is_finite() {
+            let (mut lo, mut hi) = optional_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
+            if !ff_clear {
+                // After loss of the plant model or at standstill, no residual
+                // feedforward may survive beyond the current angle request.
+                lo = lo.max(shaping.as_amps().min(0.0));
+                hi = hi.min(shaping.as_amps().max(0.0));
+            }
             let slewed = crate::trail::slew_towards_rate(
-                self.prev_ff_motor_a,
-                ff_fit,
+                self.previous_optional.as_amps(),
+                requested,
                 config.ff_slew_a_per_s,
                 dt_s,
             );
-            let (rem_neg, rem_pos) =
-                remaining_ff_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
-            let clamped = clamp_finite(slewed, rem_neg, rem_pos);
-            let emitted_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * clamped < 0.0)
-                || (ema_fb != 0.0 && ema_fb * clamped < 0.0)
-                || ff_direction_blocked(input.bounds, clamped, elec_dir_sign);
-            let emitted = if emitted_opposes { 0.0 } else { clamped };
-            self.prev_ff_motor_a = emitted;
-            emitted
+            let limited = clamp_finite(slewed, lo, hi);
+            if ff_direction_blocked(input.bounds, limited, elec_dir_sign) {
+                0.0
+            } else {
+                limited
+            }
+        } else {
+            0.0
         };
-
-        (ff_granted, h_motor, h_batt)
+        self.previous_optional = MotorCurrent::from_amps(optional);
+        (optional, h_motor, h_batt)
     }
 }
 
@@ -659,25 +630,6 @@ fn remaining_ff_window(i_min_ff: f32, i_max_ff: f32, i_fb_a: f32, ema_fb_a: f32)
     let rem_pos = (i_max_ff - i_fb_a).min(i_max_ff - ema_fb_a).max(0.0);
     let rem_neg = (i_min_ff - i_fb_a).max(i_min_ff - ema_fb_a).min(0.0);
     (rem_neg, rem_pos)
-}
-
-fn fit_feedforward_budget(
-    (load_scaled, hit_scaled): (f32, f32),
-    i_fb_granted_motor: f32,
-    ema_fb: f32,
-    i_min_ff: f32,
-    i_max_ff: f32,
-) -> f32 {
-    let (rem_neg, rem_pos) = remaining_ff_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
-    let load_fit = clamp_finite(load_scaled, rem_neg, rem_pos);
-    let (rem_neg_after_load, rem_pos_after_load) = remaining_ff_window(
-        i_min_ff,
-        i_max_ff,
-        i_fb_granted_motor + load_fit,
-        ema_fb + load_fit,
-    );
-    let hit_fit = clamp_finite(hit_scaled, rem_neg_after_load, rem_pos_after_load);
-    load_fit + hit_fit
 }
 
 fn ff_direction_blocked(bounds: &PrecomputedMotorBounds, ff_a: f32, elec_dir_sign: f32) -> bool {
@@ -726,17 +678,17 @@ fn directional_headroom(used_pos: f32, limit_pos: f32) -> f32 {
     ((limit_pos - used_pos.max(0.0)) / limit_pos).clamp(0.0, 1.0)
 }
 
-fn thermal_scale(temp_c: f32, start_c: f32, end_c: f32) -> f32 {
+fn thermal_scale(temp_c: f32, start_c: f32, end_c: f32) -> Option<f32> {
     if !temp_c.is_finite() || !start_c.is_finite() || !end_c.is_finite() || end_c <= start_c {
-        return 1.0;
+        return None;
     }
-    if temp_c <= start_c {
+    Some(if temp_c <= start_c {
         1.0
     } else if temp_c >= end_c {
         0.0
     } else {
         ((end_c - temp_c) / (end_c - start_c)).clamp(0.0, 1.0)
-    }
+    })
 }
 
 fn compute_battery_headroom(hw: &HardwareHeadroomInput, power_flow: BatteryPowerFlow) -> f32 {
@@ -814,7 +766,11 @@ fn thermal_motor_current_caps(hw: &HardwareHeadroomInput) -> (f32, f32, f32) {
 
     let t_fet = thermal_scale(mosfet_temp_c, mosfet_start_c, mosfet_end_c);
     let t_mot = thermal_scale(motor_temp_c, motor_start_c, motor_end_c);
-    let h_temp = t_fet.min(t_mot);
+    // Missing evidence forbids optional current. Keep the valid channel's
+    // foldback for stabilization instead of cutting all recovery torque.
+    let h_temp = t_fet.unwrap_or(0.0).min(t_mot.unwrap_or(0.0));
+    let t_fet = t_fet.unwrap_or(1.0);
+    let t_mot = t_mot.unwrap_or(1.0);
 
     let l_max = hw.motor_current_limits.positive().as_amps().abs();
     let l_min = hw.motor_current_limits.negative().as_amps().abs();
@@ -959,11 +915,24 @@ fn compute_batt_to_motor_caps(
     let disc_regen = b_mag * b_mag - 4.0 * a_quad * p_regen_allow;
     let motor_regen_emf = if i_batt_regen_allow <= 1.0e-4 {
         0.0
-    } else if disc_regen <= 0.0 {
-        // Copper loss exceeds back-EMF regen below motor limit; battery regen cap is not binding.
-        f32::INFINITY
     } else {
-        solve_quad_power_cap(b_mag, disc_regen, p_regen_allow)
+        // Bound the whole interval from zero to the command. Near the
+        // double root replace sqrt(D) by its tangent at 1% of 4*a*P.
+        // Concavity makes the denominator no smaller for D >= 0, so the
+        // result stays inside the low-current branch. For D < 0 the
+        // quadratic has no forbidden interval. Continue that same tangent
+        // until the discharge and motor limits take over.
+        let knee = 0.01 * 4.0 * a_quad * p_regen_allow;
+        if disc_regen >= knee {
+            solve_quad_power_cap(b_mag, disc_regen, p_regen_allow)
+        } else {
+            let denom = b_mag + (disc_regen + knee) / (2.0 * vescpkg_rs::sqrt(knee));
+            if denom > 0.0 {
+                2.0 * p_regen_allow / denom
+            } else {
+                f32::INFINITY
+            }
+        }
     };
     // At standstill and micro-creep where back-EMF crossover current `b_mag / a_quad` is tiny,
     // stator copper losses exceed back-EMF generation across balancing torques; fade smoothly to
@@ -1005,7 +974,7 @@ fn accel_thermal_scale(temp_c: f32, start_c: f32, end_c: f32, accel_dec: f32) ->
     if adj_end <= adj_start {
         return if temp_c >= adj_end { 0.0 } else { 1.0 };
     }
-    thermal_scale(temp_c, adj_start, adj_end)
+    thermal_scale(temp_c, adj_start, adj_end).unwrap_or(1.0)
 }
 
 #[cfg(test)]

@@ -92,7 +92,7 @@ pub struct ObserverOutput {
     pub r_slow: Acceleration,
     /// High-pass transient bump/impact channel `a_load - r_slow`.
     pub r_transient: Acceleration,
-    /// Combined observer confidence weight (`s_v` attenuated smoothly to `0.0` on invalid/wheelslip).
+    /// Filtered speed readiness. Resets on invalid inputs or slip. It cannot measure plant accuracy or grade certainty.
     pub confidence: f32,
     /// Held speed confidence weight in `[0.0, 1.0]`.
     pub s_v: f32,

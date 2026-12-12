@@ -195,7 +195,7 @@ pub enum TrailConfigField {
     GainSchedDeltaP,
     /// Pitch-rate damping gain scheduling delta `gain_sched_delta_r`.
     GainSchedDeltaR,
-    /// Integral gain scheduling delta `gain_sched_delta_i`.
+    /// Legacy integral scheduling slot retained for V1 configuration round trips. Control ignores this value.
     GainSchedDeltaI,
     /// Gain scheduling smoothing time constant `gain_sched_tau_s`.
     GainSchedTauS,

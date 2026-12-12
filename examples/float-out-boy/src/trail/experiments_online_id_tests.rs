@@ -749,3 +749,63 @@ fn candidate_needs_independent_prediction_and_rejects_reversed_response() {
     model.check_prediction(0.002, -8.0, 0.56);
     assert!(model.active_propulsion_gain(&cfg).is_none());
 }
+
+#[test]
+fn authority_rejected_prediction_withdraws_trust_but_slews_applied_gain() {
+    let cfg = TrailConfigV1 {
+        auto_calibrate_ka_enable: true,
+        ..TrailConfigV1::DEFAULT
+    };
+    let input = OnlineIdInput {
+        dt: VescSeconds::from_seconds(0.002),
+        eligible: true,
+        observer_valid: true,
+        ..OnlineIdInput::default()
+    };
+    for offset in [-0.01, 0.01] {
+        let mut model = DeltaKaCalibrator::new();
+        let prior = model.sync_prior(&cfg, &input).unwrap();
+        model.validated = true;
+        model.converged = true;
+        model.k_a_est = prior + offset;
+        model.active_k_a = prior + offset;
+        model.check_prediction(0.002, 8.0, -1.0);
+        assert!(!model.validated);
+        let mut last = prior + offset;
+        for _ in 0..1500 {
+            model.step(&cfg, &input);
+            let applied = model
+                .active_propulsion_gain(&cfg)
+                .map_or(prior, PropulsionGain::as_m_s2_per_a);
+            assert!((applied - last).abs() <= DELTA_KA_SLEW_PER_S * 0.002 + 1.0e-7);
+            last = applied;
+        }
+        assert_f32_eq!(last, prior);
+    }
+}
+
+#[test]
+fn speed_readiness_cannot_certify_plant_accuracy() {
+    let cfg = TrailConfigV1 {
+        rolling_resistance_accel_m_s2: 0.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let radius = WheelRadius::try_new(0.1325).unwrap();
+    let kt = 0.62775;
+    let current = 3.0 * radius.as_meters() * cfg.mass_kg / kt;
+    for factor in [0.7, 1.0, 1.25, 1.3] {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut speed = 2.0;
+        let mut output = crate::trail::ObserverOutput::default();
+        for _ in 0..500 {
+            output = observer.step(
+                &cfg,
+                make_observer_test_input(0.002, speed, current, kt * factor, radius),
+            );
+            speed += 0.006;
+        }
+        let residual = output.a_load.as_meters_per_second_squared();
+        assert!((residual - 3.0 * (factor - 1.0)).abs() < 0.001);
+        assert!(output.confidence > 0.999);
+    }
+}

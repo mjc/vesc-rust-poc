@@ -1524,7 +1524,9 @@ fn encode_trail_tuning_record_bytes(
     let _ = writer.write_u8(flags);
     let _ = writer.write_u32(gate_mask.bits());
     let _ = writer.write_u32(limit_mask.bits());
-    for (value, scale) in scaled_fields {
+    // Borrow the pairs so the IMU callback does not need an owned
+    // array iterator and a second copy of the tuning fields on its stack.
+    for &(value, scale) in &scaled_fields {
         let _ = writer.write_i16(quantize_scaled_i16(value, scale));
     }
     out

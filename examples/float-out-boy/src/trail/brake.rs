@@ -1,8 +1,8 @@
 //! Downhill braking feel, continuous descent attenuation, and hysteretic intent detection.
 //!
-//! Computes `theta_brake` from rider braking lean past the brake-free setpoint and
+//! Computes `theta_brake` from rider braking lean past the baseline setpoint and
 //! travel-frame PID braking current, attenuates smoothly on steep descents without
-//! legacy step cutoffs, and bounds closed-loop nose-pumping DC gain below `0.5`.
+//! legacy step cutoffs, and limits the proportional current implied by the angle.
 
 use crate::trail::physics::RideCurrent;
 use crate::trail::{Acceleration, Angle, TrailConfigV1, VescSeconds};
@@ -16,7 +16,7 @@ const BRAKE_TAU_EXIT_S: f32 = 0.16;
 const BRAKE_RATE_ENTER_DEG_PER_S: f32 = 8.0;
 const BRAKE_RATE_EXIT_DEG_PER_S: f32 = 12.0;
 const BRAKE_LEAN_MIN_DEG: f32 = 0.25;
-const BRAKE_LOOP_GAIN_CEIL: f32 = 0.45;
+const BRAKE_AUTHORITY_FRACTION: f32 = 0.45;
 
 /// Single-tick input to [`TrailBrakeState::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,11 +37,11 @@ pub struct BrakeInput {
     pub r_slow: Acceleration,
     /// Filtered board balance pitch (`+` nose up).
     pub balance_pitch: Angle,
-    /// Explicit brake-free setpoint (`setpoint_final - prev_theta_brake`, includes `theta_load`).
+    /// Feedback setpoint before optional load, brake and turn offsets.
     pub setpoint_brake_free: Angle,
     /// Ride-frame filtered PID feedback current.
     pub i_fb_filtered: RideCurrent,
-    /// Effective proportional feedback gain for the closed-loop gain ceiling.
+    /// Effective proportional feedback gain for the brake angle ceiling.
     pub kp_eff: AngleCurrentGain,
 }
 
@@ -175,15 +175,16 @@ impl TrailBrakeState {
         let descent_modifier = (1.0 / (1.0 + config.brake_k_descent.max(0.0) * descent))
             .clamp(config.brake_descent_floor.clamp(0.0, 1.0), 1.0);
 
-        // Enforce dimensionless DC feedback loop gain `kp_eff * 1.5 * theta / i_brake_ref < 0.5`
-        // to eliminate brake nose-pumping oscillations even with stiff proportional gains.
+        // Reserve a factor of 1.5 for proportional gain variation. The brake
+        // detector reads feedback alone, so this bounds the requested angle
+        // without establishing stability through the rider and board.
         let kp_eff = input.kp_eff.effective_amps_per_degree().max(0.0);
-        let loop_cap_deg = if kp_eff > 1.0e-3 {
-            ((BRAKE_LOOP_GAIN_CEIL * i_ref) / (1.5 * kp_eff)).max(0.0)
+        let angle_cap_deg = if kp_eff > 1.0e-3 {
+            ((BRAKE_AUTHORITY_FRACTION * i_ref) / (1.5 * kp_eff)).max(0.0)
         } else {
             config.theta_brake_max_deg.max(0.0)
         };
-        let theta_max = config.theta_brake_max_deg.max(0.0).min(loop_cap_deg);
+        let theta_max = config.theta_brake_max_deg.max(0.0).min(angle_cap_deg);
 
         let raw_target = if input.protection_active {
             0.0
@@ -203,7 +204,7 @@ impl TrailBrakeState {
         };
         self.theta_brake_deg =
             crate::trail::slew_towards_rate(self.theta_brake_deg, raw_target, max_rate, dt_s)
-                .clamp(-loop_cap_deg, loop_cap_deg);
+                .clamp(-angle_cap_deg, angle_cap_deg);
 
         BrakeOutput {
             brake_demand: self.b_filt,
@@ -322,13 +323,13 @@ mod tests {
     }
 
     #[test]
-    fn closed_loop_stiff_kp_settles_without_nose_pumping_and_hv_fades_to_zero() {
+    fn synthetic_direct_brake_feedback_settles_and_hv_fades_to_zero() {
         let mut st = TrailBrakeState::new();
         let cfg = TrailConfigV1 {
             theta_brake_max_deg: 2.0,
             ..TrailConfigV1::DEFAULT
         };
-        // Simulate stiff closed-loop kp = 20 A/deg with rider holding fixed 3 deg lean.
+        // Stress the filter by feeding its own angle back into a synthetic current.
         let mut theta_brake = 0.0_f32;
         let mut min_tail = f32::INFINITY;
         let mut max_tail = f32::NEG_INFINITY;
@@ -348,7 +349,7 @@ mod tests {
                 max_tail = max_tail.max(theta_brake);
             }
         }
-        // Loop-gain bound caps steady oscillation cleanly below 1 mdeg ripple.
+        // Check the last 300 samples for ripple below 0.01 degrees.
         assert!(
             (max_tail - min_tail) < 0.01,
             "ripple={}",
@@ -452,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn tightened_kp_eff_enforces_loop_gain_ceiling_on_same_tick() {
+    fn tightened_kp_eff_enforces_angle_ceiling_on_same_tick() {
         let mut st = TrailBrakeState::new();
         let cfg = TrailConfigV1 {
             theta_brake_max_deg: 2.0,
@@ -469,7 +470,7 @@ mod tests {
         let mut high_kp = low_kp;
         high_kp.kp_eff = AngleCurrentGain::new(20.0);
         let bounded = st.step(&cfg, high_kp).theta_brake.as_degrees();
-        // `loop_cap_deg = (0.5 * 30.0) / (1.5 * 20.0) = 0.5` deg.
-        assert!(bounded <= 0.5 + 1.0e-5, "bounded={bounded}");
+        // `angle_cap_deg = (0.45 * 30.0) / (1.5 * 20.0) = 0.45` deg.
+        assert!(bounded <= 0.45 + 1.0e-5, "bounded={bounded}");
     }
 }
