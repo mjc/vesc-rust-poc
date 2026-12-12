@@ -465,11 +465,7 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
         assert!((-0.5..=0.75).contains(&fw.commanded_current().current().as_amps()));
         if delta > 150 {
             assert_eq!(
-                state.trail_allocator_output.shaping_granted,
-                MotorCurrent::ZERO
-            );
-            assert_eq!(
-                state.trail_allocator_output.i_ff_granted,
+                state.trail_allocator_output.optional_granted,
                 MotorCurrent::ZERO
             );
         }
@@ -1004,8 +1000,8 @@ fn duty_threshold_sheds_optional_current_but_keeps_scheduled_feedback() {
     state.record_motor_acquisition(now, now);
     state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
     state.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(4.0);
-    state.trail_gains_output.m_p = 1.25;
-    state.trail_gains_output.m_r = 1.2;
+    state.trail_gain_target.m_p = 1.25;
+    state.trail_gain_target.m_r = 1.2;
     state.trail_applied_optional_angle = Angle::from_degrees(0.25);
     state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(500.0);
     let threshold = state.serialized_config.duty_pushback_threshold();
@@ -1019,12 +1015,66 @@ fn duty_threshold_sheds_optional_current_but_keeps_scheduled_feedback() {
             VescSeconds::from_seconds(0.002),
         );
         let alloc = state.trail_allocator_output;
-        assert_eq!(alloc.applied_gains, state.trail_gains_output);
+        assert_eq!(alloc.applied_gains, state.trail_gains.current_output());
+        assert!(alloc.applied_gains.m_p > 1.0 && alloc.applied_gains.m_r > 1.0);
         if duty == threshold {
             assert_eq!(alloc.shaping_request, MotorCurrent::ZERO);
-            assert_eq!(alloc.i_ff_granted, MotorCurrent::ZERO);
+            assert_eq!(alloc.optional_granted, MotorCurrent::ZERO);
         } else {
             assert!(alloc.shaping_request.as_amps() > 0.0);
         }
     }
+}
+
+#[test]
+fn wheel_gain_dropout_decays_during_motor_stall_and_recovers_without_a_step() {
+    let fw = phase3_test_firmware(2500.0, 4.0, 15.0, 8.0, 0.2, 72.0);
+    let mut state = phase3_running_state(&fw, 0.2, TrailConfigV1::DEFAULT);
+    let now = TimestampTicks::from_ticks(1);
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(500.0);
+    let prime = |s: &mut FloatOutBoyPackageState| {
+        s.record_motor_acquisition(now, now);
+        s.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+        s.trail_gain_target.m_p = 1.25;
+        s.trail_gain_target.m_r = 1.4;
+    };
+    let tick = |s: &mut FloatOutBoyPackageState| {
+        s.run_trail_feel_imu_control_step(
+            s.all_data_payloads.ride_state(),
+            s.all_data_payloads.setpoints().board() - Angle::from_degrees(0.05),
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        );
+        s.trail_allocator_output
+    };
+    prime(&mut state);
+    for _ in 0..1000 {
+        tick(&mut state);
+    }
+    let before = tick(&mut state);
+    assert!(before.applied_gains.m_p > 1.2);
+    assert!(
+        before.i_fb_req_motor.as_amps() > 1.0 && before.i_fb_req_motor.as_amps() < 60.0,
+        "{before:?}"
+    );
+    state.reject_stale_trail_imu();
+    let first = tick(&mut state);
+    assert!(first.applied_gains.m_p > 1.2 && first.applied_gains.m_p < before.applied_gains.m_p);
+    assert!(first.applied_gains.m_r > 1.35 && first.applied_gains.m_r < before.applied_gains.m_r);
+    assert!(
+        (first.i_fb_req_motor - before.i_fb_req_motor)
+            .as_amps()
+            .abs()
+            < 0.5,
+        "{before:?} {first:?}"
+    );
+    for _ in 0..1000 {
+        state.reject_stale_trail_imu();
+        assert_eq!(tick(&mut state).shaping_request, MotorCurrent::ZERO);
+    }
+    assert!(tick(&mut state).applied_gains.m_r < 1.001);
+    prime(&mut state);
+    let after = tick(&mut state).applied_gains;
+    assert!(after.m_p > 1.0 && after.m_p < 1.05 && after.m_r > 1.0 && after.m_r < 1.05);
 }

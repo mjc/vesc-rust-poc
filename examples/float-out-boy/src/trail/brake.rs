@@ -37,7 +37,7 @@ pub struct BrakeInput {
     pub r_slow: Acceleration,
     /// Filtered board balance pitch (`+` nose up).
     pub balance_pitch: Angle,
-    /// Explicit brake-free setpoint (`setpoint_final - prev_theta_brake`, includes `theta_load`).
+    /// Feedback setpoint before optional load, brake and turn offsets.
     pub setpoint_brake_free: Angle,
     /// Ride-frame filtered PID feedback current.
     pub i_fb_filtered: RideCurrent,

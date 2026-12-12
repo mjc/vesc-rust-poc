@@ -115,14 +115,13 @@ fn stabilization_gains(
 ) -> GainScheduleOutput {
     use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
     use crate::trail::landing::MAX_COMBINED_RATE_MULTIPLIER;
-    let mut gains = if step.observer_valid {
-        step.gains
-    } else {
-        GainScheduleOutput::default()
-    };
+    let mut gains = step.gains;
     let rate = input.pitch_rate * config.kp2;
     let magnitude = rate.as_amps().abs();
-    let rating = if rate.as_amps() > 0.0 {
+    // Rate damping opposes pitch rate. A torque opposing electrical
+    // rotation uses the configured braking rating in either direction.
+    let braking = (rate.as_amps() > 0.0) == step.bounds.forward_electrical_polarity;
+    let rating = if braking {
         input.motor_current_limits.negative()
     } else {
         input.motor_current_limits.positive()
@@ -137,9 +136,9 @@ fn stabilization_gains(
             )
             .as_amps()
             .abs();
-        // At 5–20% of rated current for damping, blend toward a 50 ms damping
-        // time (kp2 / kp). Retain stronger configured damping and cap
-        // the total multiplier including any landing boost.
+        // Blend over 5–20% rated demand. 50 ms is a heuristic for the
+        // configured kp2 / kp ratio. Scheduled P and the combined rate cap
+        // can shorten the effective ratio. Zero kp2 stays disabled.
         let lead = input.pitch_rate * VescSeconds::from_seconds(0.050);
         let target =
             ((lead * config.kp).as_amps().abs() / magnitude).min(MAX_COMBINED_RATE_MULTIPLIER);
@@ -340,8 +339,42 @@ mod trail_anti_windup_tests {
             &mut out,
         );
         assert_f32_eq!(out.i_fb_req_motor.as_amps(), 17.5);
-        assert_eq!(out.i_ff_granted, MotorCurrent::ZERO);
-        assert_eq!(out.shaping_granted, MotorCurrent::ZERO);
+        assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+    }
+
+    #[test]
+    fn rapid_pitch_damping_mirrors_drive_and_braking_in_reverse() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let pid = LoopConfig {
+            kp: AngleCurrentGain::new(20.0),
+            kp2: RateCurrentGain::new(0.6),
+            ..test_loop_config(0.0)
+        };
+        for travel in [-1.0, 1.0] {
+            let hw = HardwareHeadroomInput {
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(100.0),
+                    MotorCurrentLimit::from_amps(40.0),
+                ),
+                electrical_speed: vescpkg_rs::ElectricalSpeed::from_revolutions_per_minute(
+                    travel * 3000.0,
+                ),
+                ..HardwareHeadroomInput::default()
+            };
+            let bounds =
+                precompute_motor_bounds(&cfg, &hw, BoardSpeed::ZERO, FloatOutBoyMode::Normal);
+            let step = authority_step(&bounds, &cfg);
+            let mut input = test_loop_input(travel, 100.0);
+            input.motor_current_limits = hw.motor_current_limits;
+            input.pitch_rate = AngularVelocity::from_degrees_per_second(travel * 15.0);
+            assert_f32_eq!(stabilization_gains(&pid, &input, &step).m_r, 1.6);
+            input.pitch_rate = AngularVelocity::from_degrees_per_second(-travel * 15.0);
+            let drive = stabilization_gains(&pid, &input, &step);
+            assert_f32_eq!(
+                drive.m_r,
+                1.0 + 0.6 * crate::trail::smoothstep_window(9.0, 5.0, 20.0)
+            );
+        }
     }
 
     #[test]
@@ -366,6 +399,13 @@ mod trail_anti_windup_tests {
             let diverging = stabilization_gains(&pid, &input, &step);
             assert_f32_eq!(diverging.m_p, 1.25);
             assert_f32_eq!(diverging.m_r, 1.6);
+            // With scheduled P the capped effective ratio is only 38.4 ms.
+            assert_f32_eq!(0.6 * diverging.m_r / (20.0 * diverging.m_p), 0.0384);
+            let no_rate = LoopConfig {
+                kp2: RateCurrentGain::new(0.0),
+                ..pid
+            };
+            assert_eq!(stabilization_gains(&no_rate, &input, &step), step.gains);
             input.pitch_rate = AngularVelocity::ZERO;
             assert_eq!(stabilization_gains(&pid, &input, &step), step.gains);
         }
@@ -447,7 +487,7 @@ mod trail_anti_windup_tests {
                         &mut alloc,
                         &mut out,
                     );
-                    let extra = (out.i_ff_granted + out.shaping_granted).as_amps();
+                    let extra = out.optional_granted.as_amps();
                     let authority = 0.5
                         * out
                             .i_fb_granted_motor
@@ -552,7 +592,7 @@ mod trail_anti_windup_tests {
             );
             assert_eq!(base.i_fb_granted_motor, out.i_fb_granted_motor);
             assert_eq!(base_state.pid.integral_torque, state.pid.integral_torque);
-            let extra = out.shaping_granted.as_amps();
+            let extra = out.optional_granted.as_amps();
             assert!(extra * base.emitted_motor.as_amps() >= 0.0);
             assert!(out.emitted_motor.as_amps().abs() <= 10.001);
             if missing || base.i_fb_granted_motor.as_amps().abs() >= 9.999 {
@@ -774,7 +814,7 @@ mod trail_anti_windup_tests {
             &mut alloc,
             &mut out_alloc,
         );
-        assert_f32_eq!(out_alloc.i_ff_granted.as_amps(), 0.0);
+        assert_f32_eq!(out_alloc.optional_granted.as_amps(), 0.0);
         let _ = st.advance_balance_loop_in_place_with_trail(
             &cfg,
             &input,
@@ -782,7 +822,7 @@ mod trail_anti_windup_tests {
             &mut alloc,
             &mut out_alloc,
         );
-        assert!(out_alloc.i_ff_granted.as_amps() > 0.0);
+        assert!(out_alloc.optional_granted.as_amps() > 0.0);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use super::*;
 use crate::trail::{
-    GainScheduleInput, ObserverOutput, ObserverPrimeState, SetpointInput, TrailGainScheduler,
-    TrailLoadSetpointState,
+    DirectionalMotorCurrent, GainScheduleInput, LongitudinalLoadObserver, ObserverInput,
+    ObserverOutput, ObserverPrimeState, SetpointInput, Speed, TorqueConstant, TrailGainScheduler,
+    TrailLoadSetpointState, VehicleSpeed, WheelRadius,
 };
 use float_out_boy_protocol::trail_presets::TrailRidePreset;
 
@@ -44,11 +45,65 @@ impl Drive {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Control {
+    Fixed,
+    Gyro,
+    Ideal(TrailRidePreset),
+    Measured(TrailRidePreset, f32),
+}
+
+#[derive(Clone, Copy)]
+struct Measurement {
+    pitch: f32,
+    rate: f32,
+    speed: f32,
+    iq: f32,
+}
+
+impl Measurement {
+    fn observer_input(self, dt: VescSeconds, scale: f32, eligible: bool) -> ObserverInput {
+        let gyro_axle = AngularVelocity::from_degrees_per_second(self.rate);
+        // The wheel encoder measures rotation relative to the pitching board.
+        let wheel = self.speed + 0.1325 * gyro_axle.as_radians_per_second();
+        let kt = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
+        ObserverInput {
+            dt,
+            eligible,
+            wheelslip: false,
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(wheel)),
+            gyro_axle,
+            i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(self.iq)),
+            torque_constant: TorqueConstant::try_new(kt * scale).expect("model torque"),
+            wheel_radius: WheelRadius::try_new(0.1325).expect("plant radius"),
+        }
+    }
+}
+
+impl Control {
+    fn config(self, mass: f32) -> TrailConfigV1 {
+        match self {
+            Control::Fixed => TrailConfigV1 {
+                gains_enable: false,
+                ..TrailConfigV1::DEFAULT
+            },
+            Control::Gyro => TrailConfigV1::DEFAULT,
+            Control::Ideal(preset) => preset.apply_to(TrailConfigV1::DEFAULT),
+            Control::Measured(preset, _) => TrailConfigV1 {
+                mass_kg: mass,
+                rolling_resistance_accel_m_s2: 0.0,
+                aero_drag_coeff_n_per_mps2: 0.0,
+                ..preset.apply_to(TrailConfigV1::DEFAULT)
+            },
+        }
+    }
+}
+
 // Separate plants, including their own PID, feedback EMA and delay lines.
 // Linearized inverted pendulum at 1 m COM height. These are regression
 // envelopes for this model, not physical limits for a rider.
 fn response(
-    config: Option<TrailConfigV1>,
+    control: Control,
     mass: f32,
     lean: f32,
     travel: f32,
@@ -56,8 +111,8 @@ fn response(
     pulse_ticks: u16,
     motor: Drive,
 ) -> Response {
-    let enabled = config.is_some();
-    let cfg = config.unwrap_or(TrailConfigV1::DEFAULT);
+    let cfg = control.config(mass);
+    let mut observer = LongitudinalLoadObserver::default();
     let pid = LoopConfig {
         kp: AngleCurrentGain::new(20.0),
         kp2: RateCurrentGain::new(0.6),
@@ -67,62 +122,74 @@ fn response(
     let mut allocator = TrailCurrentAllocator::new();
     let mut scheduler = TrailGainScheduler::new();
     let mut load = TrailLoadSetpointState::new();
-    let speed = BoardSpeed::from_meters_per_second(8.0 * travel);
+    let mut speed = 8.0 * travel;
     let bounds = precompute_motor_bounds(
         &cfg,
         &symmetric_motor_limits(motor.limit),
-        speed,
+        BoardSpeed::from_meters_per_second(speed),
         FloatOutBoyMode::Normal,
     );
     let mut step = authority_step(&bounds, &cfg);
-    step.v_board = speed;
     let mut applied = 0.0_f32;
     let mut out = AllocatorOutput::default();
     let mut r = Response {
         pitch: lean * 3.0,
         ..Response::default()
     };
-    let mut samples = [(r.pitch, r.rate); 4];
+    let mut samples = [Measurement {
+        pitch: r.pitch,
+        rate: r.rate,
+        speed,
+        iq: 0.0,
+    }; 4];
+    let mut previous_iq = 0.0;
     let mut currents = [0.0_f32; 3];
     let nm_per_amp = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
     let drive = nm_per_amp / (mass * 0.1325);
-    step.propulsion_gain = PropulsionGain::try_new(drive);
+
     for k in 0_u16..13000 {
         let dt = motor.dt(k);
         step.elapsed = dt;
         let i = usize::from(k) % delay;
-        let (pitch, rate) = samples[i];
-        samples[i] = (r.pitch, r.rate);
-        let mut input = test_loop_input(0.0, motor.limit);
-        input.balance_pitch = Angle::from_degrees(pitch);
-        input.pitch_rate = AngularVelocity::from_degrees_per_second(rate);
-        let active = enabled && !(205..220).contains(&k);
-        step.ff_permitted_gate = if active {
-            FeedforwardPermission::Allowed
-        } else {
-            FeedforwardPermission::Suppressed
+        let delayed = samples[i];
+        // Deterministic, bounded encoder and phase-current noise. Pair the
+        // interval mean current with the same delayed speed derivative.
+        let noise = f32::from((k * 3) % 7) / 3.0 - 1.0;
+        let iq = applied + travel * 0.2 * noise;
+        samples[i] = Measurement {
+            pitch: r.pitch,
+            rate: r.rate,
+            speed: speed + travel * 0.005 * noise,
+            iq: 0.5 * (previous_iq + iq),
         };
-        step.observer_valid = active;
-        step.gains = scheduler.step(
-            &cfg,
-            GainScheduleInput {
-                dt,
-                active,
-                v_board: speed,
+        previous_iq = iq;
+        let mut input = test_loop_input(0.0, motor.limit);
+        input.balance_pitch = Angle::from_degrees(delayed.pitch);
+        input.pitch_rate = AngularVelocity::from_degrees_per_second(delayed.rate);
+        let available = !(205..220).contains(&k);
+        let resistance = if (125..125 + pulse_ticks).contains(&k) {
+            travel * 1.5
+        } else {
+            0.0
+        };
+        let estimate = match control {
+            Control::Fixed | Control::Gyro => ObserverOutput::default(),
+            Control::Measured(_, scale) => {
+                observer.step(&cfg, delayed.observer_input(dt, scale, available))
+            }
+            Control::Ideal(_) => ObserverOutput {
+                prime_state: ObserverPrimeState::Primed,
+                v_board: BoardSpeed::from_meters_per_second(travel * 8.0),
                 held_dir: travel,
-                r_slow: Acceleration::ZERO,
+                s_v: 1.0,
                 confidence: 1.0,
+                a_load: Acceleration::from_meters_per_second_squared(resistance),
+                r_transient: Acceleration::from_meters_per_second_squared(resistance),
+                propulsion_gain: PropulsionGain::try_new(drive),
+                ..ObserverOutput::default()
             },
-        );
-        // A short resistance pulse excites both angle and current paths.
-        step.r_transient = Acceleration::from_meters_per_second_squared(
-            if (125..125 + pulse_ticks).contains(&k) {
-                travel * 1.5
-            } else {
-                0.0
-            },
-        );
-        step.optional_angle = load_angle(&step, &mut load, travel, enabled, active);
+        };
+        update_control(&mut step, &mut scheduler, &mut load, estimate, available);
         let (command, _) = controller.advance_balance_loop_in_place_with_trail(
             &pid,
             &input,
@@ -132,12 +199,13 @@ fn response(
         );
         assert!(command.as_amps().abs() <= motor.limit + 0.001);
         r.saturated |= out.i_fb_clip_motor.as_amps().abs() > 0.1;
-        r.assisted |= (out.shaping_granted + out.i_ff_granted).as_amps().abs() > 0.01;
+        r.assisted |= out.optional_granted.as_amps().abs() > 0.01;
         let slot = usize::from(k) % currents.len();
         applied = motor.apply(applied, currents[slot], dt);
         currents[slot] = command.as_amps();
-        let angular_accel = 9.81 * r.pitch
-            + (drive * applied - step.r_transient.as_meters_per_second_squared()).to_degrees();
+        let acceleration = drive * applied - resistance;
+        speed += acceleration * dt.as_seconds();
+        let angular_accel = 9.81 * r.pitch + acceleration.to_degrees();
         r.observe(k, dt.as_seconds(), angular_accel);
         if r.left_model.is_some() {
             break;
@@ -146,33 +214,48 @@ fn response(
     r
 }
 
-fn load_angle(
-    step: &TrailBalanceStepInput<'_>,
+fn update_control(
+    step: &mut TrailBalanceStepInput<'_>,
+    scheduler: &mut TrailGainScheduler,
     load: &mut TrailLoadSetpointState,
-    travel: f32,
-    enabled: bool,
-    active: bool,
-) -> Angle {
-    let observer = ObserverOutput {
-        prime_state: ObserverPrimeState::Primed,
-        v_board: step.v_board,
-        held_dir: travel,
-        s_v: 1.0,
-        confidence: 1.0,
-        a_load: step.r_transient,
-        r_transient: step.r_transient,
-        ..ObserverOutput::default()
+    observer: ObserverOutput,
+    available: bool,
+) {
+    let active = available && observer.is_primed();
+    step.ff_permitted_gate = if active {
+        FeedforwardPermission::Allowed
+    } else {
+        FeedforwardPermission::Suppressed
     };
-    load.step(
+    step.observer_valid = active;
+    step.v_board = observer.v_board;
+    step.s_v = observer.s_v;
+    step.confidence = observer.confidence;
+    step.r_slow = observer.r_slow;
+    step.r_transient = observer.r_transient;
+    step.propulsion_gain = observer.propulsion_gain;
+    step.gains = scheduler.step(
         step.trail_config,
-        SetpointInput {
+        GainScheduleInput {
             dt: step.elapsed,
-            active_permitted: enabled,
-            protection_active: !active,
-            observer,
+            active,
+            v_board: observer.v_board,
+            held_dir: observer.held_dir,
+            r_slow: observer.r_slow,
+            confidence: observer.confidence,
         },
-    )
-    .theta_load
+    );
+    step.optional_angle = load
+        .step(
+            step.trail_config,
+            SetpointInput {
+                dt: step.elapsed,
+                active_permitted: observer.is_primed(),
+                protection_active: !active,
+                observer,
+            },
+        )
+        .theta_load;
 }
 
 impl Response {
@@ -204,7 +287,7 @@ fn independent_delayed_plants_recover_across_ride_presets() {
         for delay in [1, 4] {
             for lean in [-1.0, 1.0] {
                 for travel in [1.0, -1.0] {
-                    let base = response(None, mass, lean, travel, delay, 25, NOMINAL);
+                    let base = response(Control::Gyro, mass, lean, travel, delay, 25, NOMINAL);
                     assert!(
                         base.saturated
                             && base.recovered()
@@ -213,8 +296,15 @@ fn independent_delayed_plants_recover_across_ride_presets() {
                         "{base:?}"
                     );
                     for preset in TrailRidePreset::ALL {
-                        let cfg = preset.apply_to(TrailConfigV1::DEFAULT);
-                        let r = response(Some(cfg), mass, lean, travel, delay, 25, NOMINAL);
+                        let r = response(
+                            Control::Ideal(preset),
+                            mass,
+                            lean,
+                            travel,
+                            delay,
+                            25,
+                            NOMINAL,
+                        );
                         assert!(
                             r.saturated
                                 && r.recovered()
@@ -243,7 +333,7 @@ fn independent_delayed_plants_recover_across_ride_presets() {
 fn sustained_overload_recovers_with_and_without_trail() {
     for delay in [4, 1] {
         for sign in [1.0, -1.0] {
-            let base = response(None, 115.0, sign, sign, delay, 75, NOMINAL);
+            let base = response(Control::Gyro, 115.0, sign, sign, delay, 75, NOMINAL);
             assert!(
                 base.saturated
                     && base.recovered()
@@ -253,7 +343,7 @@ fn sustained_overload_recovers_with_and_without_trail() {
             );
             for preset in TrailRidePreset::ALL {
                 let r = response(
-                    Some(preset.apply_to(TrailConfigV1::DEFAULT)),
+                    Control::Ideal(preset),
                     115.0,
                     sign,
                     sign,
@@ -286,7 +376,7 @@ fn recovery_with_jitter_and_motor_lag() {
                         limit,
                         lagged: true,
                     };
-                    let base = response(None, mass, 1.0, 1.0, delay, ticks, motor);
+                    let base = response(Control::Gyro, mass, 1.0, 1.0, delay, ticks, motor);
                     // At 30 A, 115 kg and 150 ms the baseline can leave
                     // the linear model. Compare the exit times in that case.
                     let overload = limit < 40.0 && mass > 100.0 && ticks == 75;
@@ -296,15 +386,8 @@ fn recovery_with_jitter_and_motor_lag() {
                         "{motor:?} {mass} {delay} {ticks} {base:?}"
                     );
                     for preset in TrailRidePreset::ALL {
-                        let r = response(
-                            Some(preset.apply_to(TrailConfigV1::DEFAULT)),
-                            mass,
-                            1.0,
-                            1.0,
-                            delay,
-                            ticks,
-                            motor,
-                        );
+                        let r =
+                            response(Control::Ideal(preset), mass, 1.0, 1.0, delay, ticks, motor);
                         if let Some(tick) = r.left_model {
                             assert!(
                                 base.left_model.is_some_and(|b| tick >= b),
@@ -321,6 +404,35 @@ fn recovery_with_jitter_and_motor_lag() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_recovery_with_delayed_noisy_wheel_and_current() {
+    for sign in [1.0, -1.0] {
+        let run = |control| response(control, 115.0, sign, sign, 4, 75, NOMINAL);
+        let fixed = run(Control::Fixed);
+        let gyro = run(Control::Gyro);
+        assert!(fixed.left_model.is_some() && !fixed.assisted, "{fixed:?}");
+        assert!(
+            gyro.recovered() && gyro.peak < 8.0 && !gyro.assisted,
+            "{gyro:?}"
+        );
+        for preset in TrailRidePreset::ALL {
+            for scale in [0.7, 1.0, 1.3] {
+                let measured = run(Control::Measured(preset, scale));
+                assert!(
+                    measured.saturated
+                        && measured.assisted
+                        && measured.recovered()
+                        && measured.peak < 7.0
+                        && measured.peak < gyro.peak
+                        && measured.outside_ticks <= gyro.outside_ticks
+                        && measured.last_unsettled < 10_000,
+                    "{sign} {preset:?} {scale} {measured:?} {gyro:?}"
+                );
             }
         }
     }

@@ -98,11 +98,11 @@ impl TrailGainScheduler {
     /// Advance gain multipliers smoothly toward their saturated targets.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: GainScheduleInput) -> GainScheduleOutput {
-        let dt_s = input.dt.as_seconds();
-        if !dt_s.is_finite() || dt_s <= 0.0 {
-            return self.current_output();
-        }
+        self.follow(config, input.dt, Self::target(config, input))
+    }
 
+    // Compute the wheel-dependent target only on new observer measurements.
+    pub(crate) fn target(config: &TrailConfigV1, input: GainScheduleInput) -> GainScheduleOutput {
         let (target_p, target_r) = if input.active
             && config.gains_enable
             && crate::trail::all_finite(&[
@@ -131,10 +131,29 @@ impl TrailGainScheduler {
             (1.0, 1.0)
         };
 
+        GainScheduleOutput {
+            m_p: target_p,
+            m_r: target_r,
+            m_i: 1.0,
+        }
+    }
+
+    // Run once per balance tick, even when motor acquisition has stalled.
+    pub(crate) fn follow(
+        &mut self,
+        config: &TrailConfigV1,
+        dt: VescSeconds,
+        target: GainScheduleOutput,
+    ) -> GainScheduleOutput {
+        let dt_s = dt.as_seconds();
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return self.current_output();
+        }
+
         let tau = config.gain_sched_tau_s.max(MIN_TAU_GAIN_S);
         let alpha = crate::trail::lpf_alpha(dt_s, tau);
-        self.proportional += alpha * (target_p - self.proportional);
-        self.rate += alpha * (target_r - self.rate);
+        self.proportional += alpha * (target.m_p - self.proportional);
+        self.rate += alpha * (target.m_r - self.rate);
 
         self.current_output()
     }

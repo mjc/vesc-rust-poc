@@ -225,7 +225,7 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_terrain_and_ff() {
         assert_f32_eq!(state.trail_setpoint_output.theta_load.as_degrees(), 0.0);
         assert_f32_eq!(state.trail_brake_output.theta_brake.as_degrees(), 0.0);
         assert_f32_eq!(state.trail_turn_output.theta_turn.as_degrees(), 0.0);
-        assert_f32_eq!(state.trail_allocator_output.i_ff_granted.as_amps(), 0.0);
+        assert_f32_eq!(state.trail_allocator_output.optional_granted.as_amps(), 0.0);
     }
 }
 
@@ -392,7 +392,10 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
             TimestampTicks::from_ticks(1_002 + step * 2),
         );
     }
-    assert_f32_eq!(rev_state.trail_allocator_output.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(
+        rev_state.trail_allocator_output.optional_granted.as_amps(),
+        0.0
+    );
     assert_f32_eq!(rev_state.trail_setpoint_output.theta_load.as_degrees(), 0.0);
     let rev_cmd = reverse_fw.commanded_current().current().as_amps();
     assert!(rev_cmd.abs() > 5.0);

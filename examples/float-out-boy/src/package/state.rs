@@ -418,14 +418,14 @@ pub struct FloatOutBoyPackageState {
     trail_observer_output: crate::trail::ObserverOutput,
     trail_setpoint: crate::trail::TrailLoadSetpointState,
     trail_applied_optional_angle: Angle,
-    trail_brake_free_angle: Angle,
     trail_setpoint_output: crate::trail::SetpointOutput,
     trail_brake: crate::trail::TrailBrakeState,
     trail_brake_output: crate::trail::BrakeOutput,
     trail_turn: crate::trail::TrailTurnState,
     trail_turn_output: crate::trail::TurnOutput,
     trail_gains: crate::trail::TrailGainScheduler,
-    trail_gains_output: crate::trail::GainScheduleOutput,
+    trail_gain_target: crate::trail::GainScheduleOutput,
+    trail_landing_boost: f32,
     trail_landing: crate::trail::TrailLandingDetector,
     trail_landing_output: crate::trail::LandingOutput,
     trail_allocator: crate::trail::TrailCurrentAllocator,
@@ -555,14 +555,14 @@ impl FloatOutBoyPackageState {
             trail_observer_output: crate::trail::ObserverOutput::default(),
             trail_setpoint: crate::trail::TrailLoadSetpointState::new(),
             trail_applied_optional_angle: Angle::ZERO,
-            trail_brake_free_angle: Angle::ZERO,
             trail_setpoint_output: crate::trail::SetpointOutput::default(),
             trail_brake: crate::trail::TrailBrakeState::new(),
             trail_brake_output: crate::trail::BrakeOutput::default(),
             trail_turn: crate::trail::TrailTurnState::new(),
             trail_turn_output: crate::trail::TurnOutput::default(),
             trail_gains: crate::trail::TrailGainScheduler::new(),
-            trail_gains_output: crate::trail::GainScheduleOutput::default(),
+            trail_gain_target: crate::trail::GainScheduleOutput::default(),
+            trail_landing_boost: 1.0,
             trail_landing: crate::trail::TrailLandingDetector::new(),
             trail_landing_output: crate::trail::LandingOutput::default(),
             trail_allocator: crate::trail::TrailCurrentAllocator::new(),
@@ -1029,9 +1029,8 @@ impl FloatOutBoyPackageState {
         self.trail_online_id.reset_ride_filters();
         self.trail_contact.reset();
         self.trail_contact_output = crate::trail::ContactOutput::default();
-        self.trail_gains.reset();
-        self.trail_gains_output = crate::trail::GainScheduleOutput::default();
-        self.trail_brake_free_angle = Angle::ZERO;
+        self.trail_gain_target = crate::trail::GainScheduleOutput::default();
+        self.trail_landing_boost = 1.0;
     }
 
     pub(in crate::package) fn reject_stale_trail_imu(&mut self) {
@@ -1262,6 +1261,29 @@ impl FloatOutBoyPackageState {
         )
     }
 
+    // Losing wheel evidence cancels optional current immediately. Only the
+    // target snaps to unity. The applied schedule keeps the same time constant
+    // during a stall, reseeding and reacquisition. Landing is a separate pulse.
+    fn stabilization_schedule(
+        &mut self,
+        valid: bool,
+        dt: VescSeconds,
+    ) -> crate::trail::GainScheduleOutput {
+        let target = if valid {
+            self.trail_gain_target
+        } else {
+            crate::trail::GainScheduleOutput::default()
+        };
+        let mut applied = self
+            .trail_gains
+            .follow(&self.trail_active_config, dt, target);
+        if valid {
+            applied.m_r =
+                crate::trail::compose_rate_multiplier(applied.m_r, self.trail_landing_boost);
+        }
+        applied
+    }
+
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn run_trail_feel_imu_control_step_with_config(
         &mut self,
@@ -1306,6 +1328,7 @@ impl FloatOutBoyPackageState {
             .trail_observer_output
             .propulsion_gain
             .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant));
+        let gains = self.stabilization_schedule(observer_valid, elapsed);
         let step_in = crate::balance::TrailBalanceStepInput {
             optional_angle: self.trail_applied_optional_angle,
             elapsed,
@@ -1314,7 +1337,7 @@ impl FloatOutBoyPackageState {
             stabilization_permitted,
             ff_permitted_gate,
             trail_config: &self.trail_active_config,
-            gains: self.trail_gains_output,
+            gains,
             observer_valid,
             v_board: self.trail_observer_output.v_board,
             r_slow: self.trail_observer_output.r_slow,

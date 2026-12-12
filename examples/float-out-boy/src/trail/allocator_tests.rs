@@ -53,7 +53,7 @@ fn f1_feedback_first_allocation_preserves_8a_feedback_and_gives_leftover_2a_to_f
     );
     assert_f32_eq!(out.i_fb_granted_motor.as_amps(), 8.0);
     assert_f32_eq!(out.i_fb_clip_motor.as_amps(), 0.0);
-    assert_f32_eq!(out.i_ff_granted.as_amps(), 2.0);
+    assert_f32_eq!(out.optional_granted.as_amps(), 2.0);
     assert_f32_eq!(out.target_motor.as_amps(), 10.0);
 }
 
@@ -88,7 +88,7 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
         },
     );
     assert_f32_eq!(out.h_regen, 0.0);
-    assert_f32_eq!(out.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(out.optional_granted.as_amps(), 0.0);
     assert_f32_eq!(out.i_min_motor.as_amps(), -60.0);
     assert_f32_eq!(out.i_fb_granted_motor.as_amps(), -30.0);
     assert_f32_eq!(out.i_fb_clip_motor.as_amps(), 0.0);
@@ -113,7 +113,7 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
         },
     );
     assert_f32_eq!(bms_out.h_regen, 0.0);
-    assert_f32_eq!(bms_out.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(bms_out.optional_granted.as_amps(), 0.0);
     assert_f32_eq!(bms_out.i_fb_granted_motor.as_amps(), -30.0);
 
     // Drive-direction FF stays active even while regen HV margin is exhausted.
@@ -128,7 +128,7 @@ fn f2a_advisory_hv_sheds_ff_while_preserving_core_braking() {
             ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
-    assert!(drive_out.i_ff_granted.as_amps() > 0.5);
+    assert!(drive_out.optional_granted.as_amps() > 0.5);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn split_filter_clamps_partial_advisory_collapse_and_sign_disagreement() {
         );
     }
     assert!(last.emitted_motor.as_amps() > 11.5);
-    assert!(last.i_ff_granted.as_amps() > 3.5);
+    assert!(last.optional_granted.as_amps() > 3.5);
 
     // Partial advisory ceiling reduction (+20 -> +10 A) while enforceable cap stays +20 A:
     // per-tick emitted FF must clamp immediately around core EMA (~+8 A -> max +2 A FF -> <= +10 A).
@@ -323,7 +323,7 @@ fn split_filter_clamps_partial_advisory_collapse_and_sign_disagreement() {
         },
     );
     assert!(collapsed.emitted_motor.as_amps() <= 10.0 + 1.0e-5);
-    assert!(collapsed.i_ff_granted.as_amps() <= 2.0 + 1.0e-5);
+    assert!(collapsed.optional_granted.as_amps() <= 2.0 + 1.0e-5);
 
     // Core reverses request to -2 A while filtered core EMA is still positive: FF must zero immediately.
     let reversed = alloc.step_with_bounds(
@@ -345,7 +345,7 @@ fn split_filter_clamps_partial_advisory_collapse_and_sign_disagreement() {
             bounds: &PrecomputedMotorBounds::default(),
         },
     );
-    assert_f32_eq!(reversed.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(reversed.optional_granted.as_amps(), 0.0);
 }
 
 #[test]
@@ -418,7 +418,7 @@ fn o5_unload_darkride_and_standstill_suppress_optional_ff_cleanly() {
         },
     );
     assert_f32_eq!(unload.i_hit_ff_req.as_amps(), 0.0);
-    assert_f32_eq!(unload.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(unload.optional_granted.as_amps(), 0.0);
 
     // Darkride keeps feedback sign flipped properly and forces I_ff == 0.
     let observer_sample = running_observer(4.0, 2.0, 1.0);
@@ -437,7 +437,7 @@ fn o5_unload_darkride_and_standstill_suppress_optional_ff_cleanly() {
         },
     );
     assert_f32_eq!(dark.i_fb_granted_motor.as_amps(), -12.0);
-    assert_f32_eq!(dark.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(dark.optional_granted.as_amps(), 0.0);
 
     // Standstill symmetric limits preserve full feedback pushback in both directions.
     let observer_sample = running_observer(0.0, 0.0, 2.0);
@@ -462,7 +462,7 @@ fn o5_unload_darkride_and_standstill_suppress_optional_ff_cleanly() {
     );
     assert_f32_eq!(zero_speed.i_min_motor.as_amps(), -60.0);
     assert_f32_eq!(zero_speed.i_fb_granted_motor.as_amps(), -45.0);
-    assert_f32_eq!(zero_speed.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(zero_speed.optional_granted.as_amps(), 0.0);
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn o5_reverse_bump_and_unload_preserve_directional_ff() {
         },
     );
     assert!(rev_hit.i_hit_ff_req.as_amps() < -5.0);
-    assert!(rev_hit.i_ff_granted.as_amps() < 0.0);
+    assert!(rev_hit.optional_granted.as_amps() < 0.0);
 
     let observer_sample = ObserverOutput {
         r_transient: Acceleration::from_meters_per_second_squared(3.0),
@@ -512,7 +512,7 @@ fn o5_reverse_bump_and_unload_preserve_directional_ff() {
         },
     );
     assert_f32_eq!(rev_unload.i_hit_ff_req.as_amps(), 0.0);
-    assert_f32_eq!(rev_unload.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(rev_unload.optional_granted.as_amps(), 0.0);
 }
 
 #[test]
@@ -674,7 +674,7 @@ fn f2b_electrical_polarity_drives_both_bounds_and_ff_headroom() {
             ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
-    assert_f32_eq!(ff_cross.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(ff_cross.optional_granted.as_amps(), 0.0);
     assert_f32_eq!(ff_cross.h_batt, 0.0);
 }
 
@@ -787,7 +787,7 @@ fn allocator_clears_drive_ff_on_zero_headroom() {
             ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
-    assert!(granted.i_ff_granted.as_amps() > 0.0);
+    assert!(granted.optional_granted.as_amps() > 0.0);
     let observer_sample = running_observer(4.0, 1.0, 0.0);
     let bounds = precompute_motor_bounds(
         &cfg,
@@ -810,7 +810,7 @@ fn allocator_clears_drive_ff_on_zero_headroom() {
             ..BoundedAllocatorInput::normal_test_input(&bounds, observer_sample)
         },
     );
-    assert_f32_eq!(depleted.i_ff_granted.as_amps(), 0.0);
+    assert_f32_eq!(depleted.optional_granted.as_amps(), 0.0);
 }
 
 #[test]
@@ -823,7 +823,7 @@ fn allocator_post_slew_core_bound_accel_dec_one_and_rock_spin() {
     };
 
     let mut slew_alloc = TrailCurrentAllocator::new();
-    slew_alloc.prev_ff_motor_a = 5.0;
+    slew_alloc.previous_optional = MotorCurrent::from_amps(5.0);
     let bounded = slew_alloc.step_with_bounds(
         &cfg,
         &BoundedAllocatorInput {
@@ -854,7 +854,7 @@ fn allocator_post_slew_core_bound_accel_dec_one_and_rock_spin() {
             },
         },
     );
-    assert!((bounded.i_fb_granted_motor + bounded.i_ff_granted).as_amps() <= 10.0001);
+    assert!((bounded.i_fb_granted_motor + bounded.optional_granted).as_amps() <= 10.0001);
 
     let dec1 = precompute_motor_bounds(
         &TrailConfigV1::DEFAULT,
@@ -1005,26 +1005,8 @@ fn authority_invalid_thermal_evidence_blocks_optional_current_only() {
             MotorCurrent::from_amps(4.0),
         );
         assert_f32_eq!(out.i_fb_granted_motor.as_amps(), 5.0);
-        assert_eq!(out.i_ff_granted, MotorCurrent::ZERO);
-        assert_eq!(out.shaping_granted, MotorCurrent::ZERO);
+        assert_eq!(out.optional_granted, MotorCurrent::ZERO);
         assert_f32_eq!(bounds.h_temp, 0.0);
-    }
-}
-
-#[test]
-fn brake_reference_never_amplifies_or_inverts_during_shaping_release() {
-    for (request, granted, expected) in [
-        (0.0, 2.0, 0.0),
-        (1.0, 2.0, 1.0),
-        (-1.0, 2.0, 0.0),
-        (-4.0, -2.0, 0.5),
-    ] {
-        let out = AllocatorOutput {
-            shaping_request: MotorCurrent::from_amps(request),
-            shaping_granted: MotorCurrent::from_amps(granted),
-            ..AllocatorOutput::default()
-        };
-        assert_f32_eq!(out.shaping_fraction(), expected);
     }
 }
 
@@ -1064,4 +1046,36 @@ fn zero_regen_reversal_keeps_the_same_creep_envelope_in_both_directions() {
         last = braking;
     }
     assert_f32_eq!(last, 0.0);
+}
+
+#[test]
+fn opposing_optional_requests_cancel_before_slew() {
+    let cfg = TrailConfigV1 {
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ff_slew_a_per_s: 100.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    for sign in [-1.0, 1.0] {
+        let sample = running_observer(sign * 4.0, sign * 2.0, 0.0);
+        let bounds = precompute_motor_bounds(
+            &cfg,
+            &HardwareHeadroomInput::default(),
+            sample.v_board,
+            FloatOutBoyMode::Normal,
+        );
+        let input = BoundedAllocatorInput {
+            i_fb_req: RideCurrent::from_amps(sign * 20.0),
+            ..BoundedAllocatorInput::normal_test_input(&bounds, sample)
+        };
+        let mut alloc = TrailCurrentAllocator::new();
+        alloc.seed_fb_ema_for_test(sign * 20.0);
+        for _ in 0..50 {
+            let out = alloc.step_with_shaping(&cfg, &input, MotorCurrent::from_amps(-sign * 5.0));
+            assert_f32_eq!(out.i_load_ff_req.as_amps(), sign * 5.0);
+            assert_f32_eq!(out.emitted_motor.as_amps(), sign * 20.0);
+        }
+        let released = alloc.step_with_bounds(&cfg, &input);
+        assert_f32_eq!(released.emitted_motor.as_amps(), sign * 20.2);
+    }
 }

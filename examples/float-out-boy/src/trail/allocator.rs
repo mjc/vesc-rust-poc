@@ -361,15 +361,13 @@ pub struct AllocatorOutput {
     pub i_load_ff_req: MotorCurrent,
     /// Optional bump feedforward requested (motor frame, upright-gated).
     pub i_hit_ff_req: MotorCurrent,
-    /// Total optional feedforward granted (motor frame).
-    pub i_ff_granted: MotorCurrent,
-    /// Incremental reference request, independent of base feedback.
+    /// Proportional reference request before allocation.
     pub shaping_request: MotorCurrent,
-    /// Admitted after both base feedback and feedforward.
-    pub shaping_granted: MotorCurrent,
-    /// Total pre-EMA target including both optional grants.
+    /// Net motor current admitted after combining feedforward and reference.
+    pub optional_granted: MotorCurrent,
+    /// Total pre-EMA target including optional current.
     pub target_motor: MotorCurrent,
-    /// Final filtered feedback plus both optional grants, within motor limits.
+    /// Final filtered feedback plus optional current, within motor limits.
     pub emitted_motor: MotorCurrent,
     /// Duty cycle headroom in `[0.0, 1.0]`.
     pub h_duty: f32,
@@ -383,24 +381,10 @@ pub struct AllocatorOutput {
     pub h_regen: f32,
 }
 
-impl AllocatorOutput {
-    pub(crate) fn shaping_fraction(&self) -> f32 {
-        let request = self.shaping_request.as_amps();
-        if request.abs() > 1.0e-6 {
-            // During slew-down some granted current can belong to the previous
-            // reference. Only credit the matching portion of this request.
-            (self.shaping_granted.as_amps() / request).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-}
-
-/// Stateful feedback-first allocator with split core/FF filtering and slew limiting.
+/// Feedback EMA and one slew state for the optional motor command.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailCurrentAllocator {
-    prev_ff_motor_a: f32,
-    previous_shaping: MotorCurrent,
+    previous_optional: MotorCurrent,
     fb_ema_motor_a: f32,
 }
 
@@ -419,16 +403,14 @@ impl TrailCurrentAllocator {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            prev_ff_motor_a: 0.0,
-            previous_shaping: MotorCurrent::ZERO,
+            previous_optional: MotorCurrent::ZERO,
             fb_ema_motor_a: 0.0,
         }
     }
 
     /// Clear slew and filtered core EMA on engage or fault exit.
     pub fn reset(&mut self) {
-        self.prev_ff_motor_a = 0.0;
-        self.previous_shaping = MotorCurrent::ZERO;
+        self.previous_optional = MotorCurrent::ZERO;
         self.fb_ema_motor_a = 0.0;
     }
 
@@ -508,19 +490,14 @@ impl TrailCurrentAllocator {
             i_hit_ff_req = (hit_accel / k_a).as_amps();
         }
 
-        let previous_ff = self.prev_ff_motor_a;
-        let (ff_granted, h_motor, h_batt) = self.allocate_feedforward(
+        let (optional, h_motor, h_batt) = self.allocate_optional(
             config,
             input,
             ff_clear,
-            (i_fb_req_motor, i_fb_granted_motor, ema_fb),
-            i_load_ff_req,
-            i_hit_ff_req,
+            i_fb_granted_motor,
+            i_load_ff_req + i_hit_ff_req,
+            shaping,
         );
-
-        let granted =
-            self.allocate_shaping(config, input, shaping, previous_ff, i_fb_granted_motor);
-        let optional = ff_granted + granted;
         let target_motor = clamp_finite(i_fb_granted_motor + optional, i_min_fb, i_max_fb);
         let emitted_motor = clamp_finite(ema_fb + optional, i_min_fb, i_max_fb);
 
@@ -534,9 +511,8 @@ impl TrailCurrentAllocator {
             feedback_ema_motor: MotorCurrent::from_amps(ema_fb),
             i_load_ff_req: MotorCurrent::from_amps(i_load_ff_req),
             i_hit_ff_req: MotorCurrent::from_amps(i_hit_ff_req),
-            i_ff_granted: MotorCurrent::from_amps(ff_granted),
             shaping_request: shaping,
-            shaping_granted: MotorCurrent::from_amps(granted),
+            optional_granted: MotorCurrent::from_amps(optional),
             target_motor: MotorCurrent::from_amps(target_motor),
             emitted_motor: MotorCurrent::from_amps(emitted_motor),
             h_duty,
@@ -547,73 +523,16 @@ impl TrailCurrentAllocator {
         }
     }
 
-    fn allocate_shaping(
-        &mut self,
-        config: &TrailConfigV1,
-        input: &BoundedAllocatorInput<'_>,
-        shaping: MotorCurrent,
-        previous_ff: f32,
-        i_fb_granted_motor: f32,
-    ) -> f32 {
-        let dt_s = input.dt.as_seconds();
-        let ema_fb = self.fb_ema_motor_a;
-        let ff_granted = self.prev_ff_motor_a;
-        let (lo, hi) = optional_window(
-            input
-                .bounds
-                .i_min_ff
-                .as_amps()
-                .max(input.bounds.i_min_motor.as_amps()),
-            input
-                .bounds
-                .i_max_ff
-                .as_amps()
-                .min(input.bounds.i_max_motor.as_amps()),
-            i_fb_granted_motor,
-            ema_fb,
-        );
-        let dir = if input.bounds.forward_electrical_polarity {
-            1.0
-        } else {
-            -1.0
-        };
-        let permitted = input.ff_permitted.is_allowed()
-            && input.observer_valid
-            && input.mode == FloatOutBoyMode::Normal
-            && input.darkride == FloatOutBoyDarkRideState::Upright
-            && input.bounds.h_temp > 0.0
-            && input.bounds.h_duty > 0.0
-            && dt_s.is_finite()
-            && dt_s > 0.0;
-        // FF consumes part of this tick's slew allowance. Protection and a
-        // shrinking recovery or hardware envelope always take precedence.
-        let available = (config.ff_slew_a_per_s * dt_s - (ff_granted - previous_ff).abs()).max(0.0);
-        let requested = shaping.as_amps();
-        let granted = if permitted && requested.is_finite() {
-            let next = self.previous_shaping.as_amps()
-                + (requested - self.previous_shaping.as_amps()).clamp(-available, available);
-            let limited = clamp_finite(next, lo - ff_granted, hi - ff_granted);
-            if ff_direction_blocked(input.bounds, limited, dir) {
-                0.0
-            } else {
-                limited
-            }
-        } else {
-            0.0
-        };
-        self.previous_shaping = MotorCurrent::from_amps(granted);
-        granted
-    }
-
-    fn allocate_feedforward(
+    fn allocate_optional(
         &mut self,
         config: &TrailConfigV1,
         input: &BoundedAllocatorInput<'_>,
         ff_clear: bool,
-        (i_fb_req_motor, i_fb_granted_motor, ema_fb): (f32, f32, f32),
-        i_load_ff_req: f32,
-        i_hit_ff_req: f32,
+        i_fb_granted_motor: f32,
+        ff_raw: f32,
+        shaping: MotorCurrent,
     ) -> (f32, f32, f32) {
+        let ema_fb = self.fb_ema_motor_a;
         let i_min_ff = input
             .bounds
             .i_min_ff
@@ -624,7 +543,6 @@ impl TrailCurrentAllocator {
             .i_max_ff
             .as_amps()
             .min(input.bounds.i_max_motor.as_amps());
-        let ff_raw = i_load_ff_req + i_hit_ff_req;
         let h_motor = if ff_raw >= 0.0 {
             directional_headroom(i_fb_granted_motor, i_max_ff)
                 .min(directional_headroom(ema_fb, i_max_ff))
@@ -664,56 +582,44 @@ impl TrailCurrentAllocator {
             0.0
         };
 
-        // Never allow optional FF to oppose active stabilization request OR filtered core output.
-        let agrees_req = i_fb_req_motor == 0.0 || ff_raw == 0.0 || (i_fb_req_motor * ff_raw > 0.0);
-        let agrees_ema = ema_fb == 0.0 || ff_raw == 0.0 || (ema_fb * ff_raw > 0.0);
-        let allow_ff_req = ff_clear && agrees_req && agrees_ema && h_dir > 0.0;
-        let (load_scaled, hit_scaled) = if allow_ff_req {
-            (i_load_ff_req * gate_scale, i_hit_ff_req * gate_scale)
-        } else {
-            (0.0, 0.0)
-        };
-
-        let ff_fit = fit_feedforward_budget(
-            (load_scaled, hit_scaled),
-            i_fb_granted_motor,
-            ema_fb,
-            i_min_ff,
-            i_max_ff,
-        );
+        // Cancel opposing requests before consuming slew or headroom. The
+        // signed window admits only the direction shared by both feedback
+        // signals, and collapses to zero when their signs disagree.
         let dt_s = input.dt.as_seconds();
-        let ff_invalidated = !ff_clear
-            || !dt_s.is_finite()
-            || dt_s <= 0.0
-            || input.bounds.h_duty <= 0.0
-            || input.bounds.h_temp <= 0.0;
-        let stale_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * self.prev_ff_motor_a < 0.0)
-            || (ema_fb != 0.0 && ema_fb * self.prev_ff_motor_a < 0.0);
-        let stale_dir_blocked =
-            ff_direction_blocked(input.bounds, self.prev_ff_motor_a, elec_dir_sign);
-
-        let ff_granted = if ff_invalidated || stale_opposes || stale_dir_blocked {
-            self.prev_ff_motor_a = 0.0;
-            0.0
-        } else {
-            let slewed = crate::trail::slew_towards_rate(
-                self.prev_ff_motor_a,
-                ff_fit,
+        let permitted = input.ff_permitted.is_allowed()
+            && input.observer_valid
+            && input.mode == FloatOutBoyMode::Normal
+            && input.darkride == FloatOutBoyDarkRideState::Upright
+            && input.bounds.h_temp > 0.0
+            && input.bounds.h_duty > 0.0
+            && dt_s.is_finite()
+            && dt_s > 0.0;
+        let requested = ff_raw * gate_scale + shaping.as_amps();
+        let optional = if permitted && requested.is_finite() {
+            let (mut lo, mut hi) = optional_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
+            if !ff_clear {
+                // After loss of the plant model or at standstill, no residual
+                // feedforward may survive beyond the current angle request.
+                lo = lo.max(shaping.as_amps().min(0.0));
+                hi = hi.min(shaping.as_amps().max(0.0));
+            }
+            let next = crate::trail::slew_towards_rate(
+                self.previous_optional.as_amps(),
+                requested,
                 config.ff_slew_a_per_s,
                 dt_s,
             );
-            let (rem_neg, rem_pos) =
-                optional_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
-            let clamped = clamp_finite(slewed, rem_neg, rem_pos);
-            let emitted_opposes = (i_fb_req_motor != 0.0 && i_fb_req_motor * clamped < 0.0)
-                || (ema_fb != 0.0 && ema_fb * clamped < 0.0)
-                || ff_direction_blocked(input.bounds, clamped, elec_dir_sign);
-            let emitted = if emitted_opposes { 0.0 } else { clamped };
-            self.prev_ff_motor_a = emitted;
-            emitted
+            let limited = clamp_finite(next, lo, hi);
+            if ff_direction_blocked(input.bounds, limited, elec_dir_sign) {
+                0.0
+            } else {
+                limited
+            }
+        } else {
+            0.0
         };
-
-        (ff_granted, h_motor, h_batt)
+        self.previous_optional = MotorCurrent::from_amps(optional);
+        (optional, h_motor, h_batt)
     }
 }
 
@@ -721,25 +627,6 @@ fn remaining_ff_window(i_min_ff: f32, i_max_ff: f32, i_fb_a: f32, ema_fb_a: f32)
     let rem_pos = (i_max_ff - i_fb_a).min(i_max_ff - ema_fb_a).max(0.0);
     let rem_neg = (i_min_ff - i_fb_a).max(i_min_ff - ema_fb_a).min(0.0);
     (rem_neg, rem_pos)
-}
-
-fn fit_feedforward_budget(
-    (load_scaled, hit_scaled): (f32, f32),
-    i_fb_granted_motor: f32,
-    ema_fb: f32,
-    i_min_ff: f32,
-    i_max_ff: f32,
-) -> f32 {
-    let (rem_neg, rem_pos) = remaining_ff_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
-    let load_fit = clamp_finite(load_scaled, rem_neg, rem_pos);
-    let (rem_neg_after_load, rem_pos_after_load) = remaining_ff_window(
-        i_min_ff,
-        i_max_ff,
-        i_fb_granted_motor + load_fit,
-        ema_fb + load_fit,
-    );
-    let hit_fit = clamp_finite(hit_scaled, rem_neg_after_load, rem_pos_after_load);
-    load_fit + hit_fit
 }
 
 fn ff_direction_blocked(bounds: &PrecomputedMotorBounds, ff_a: f32, elec_dir_sign: f32) -> bool {
