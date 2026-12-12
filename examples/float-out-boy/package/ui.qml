@@ -2,7 +2,6 @@ import Qt.labs.settings 1.0
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import QtQuick.Dialogs 1.3 as Dl
 import QtQuick.Window 2.2
 import QtGraphicalEffects 1.15
 import Vedder.vesc.vescinterface 1.0
@@ -81,32 +80,28 @@ function onParamChangedDouble(src,name,newParam){if(name==="foc_motor_flux_linka
 function onParamChangedInt(src,name,newParam){if(name==="si_battery_cells"){batteryCells=newParam;}else if(name==="si_motor_poles"){motorPoles=newParam;}}}
 Connections{id:packageConfig
 target:VescIf
-property ConfigParams pkgConfig:VescIf.customConfig(0);property bool updateDue:false
+property ConfigParams pkgConfig:VescIf.customConfig(0)
+property bool loadReadPending:false
 signal update
-property Connections pkgConns:Connections{target:packageConfig.pkgConfig
-function onParamChangedDouble(src,name,newParam){packageConfig.pendingUpdate();}
-function onParamChangedInt(src,name,newParam){packageConfig.pendingUpdate();}
-function onParamChangedEnum(src,name,newParam){packageConfig.pendingUpdate();}
-function onParamChangedQString(src,name,newParam){packageConfig.pendingUpdate();}
-function onParamChangedBool(src,name,newParam){packageConfig.pendingUpdate();}}
-property Timer updateTimer:Timer{id:updateTimer
-interval:100
-onTriggered:{packageConfig.fireDueUpdate();}}
-property Timer dueTimer:Timer{id:dueTimer
-interval:2000
-onTriggered:{packageConfig.fireDueUpdate();}}
-function pendingUpdate(){updateTimer.restart();}
-function armDueUpdate(){updateDue=true;dueTimer.restart();}
-function disarmDueUpdate(){updateDue=false;dueTimer.stop();}
-function fireDueUpdate(){if(updateDue){updateDue=false;update();}}
-function onCustomConfigLoadDone(){pkgConfig=VescIf.customConfig(0);if(isDefault()){armDueUpdate();}else{update();}}
-function configWritten(){disarmDueUpdate();unsetDefault();update();}
+property Connections commandsConns:Connections{target:vescCommands
+function onCustomConfigRx(confId,data,isDefault){if(confId!==0){return;}
+var loadRead=packageConfig.loadReadPending;packageConfig.loadReadPending=false;if(isDefault===false||(isDefault===undefined&&loadRead)){Qt.callLater(packageConfig.update);}else if(isDefault===true){Qt.callLater(packageConfig.syncDefaultFlag);}}
+function onCustomConfigAckReceived(confId){if(confId===0){Qt.callLater(packageConfig.configWritten);}}}
+function onCustomConfigLoadDone(){pkgConfig=VescIf.customConfig(0);loadReadPending=true;}
+Component.onCompleted:{if(reference()){Qt.callLater(update);}}
+function reference(){return pkgConfig&&pkgConfig.getReference?pkgConfig.getReference():null;}
+function boardConfig(){return reference()||pkgConfig;}
+function configWritten(){unsetDefault();var ref=reference();if(ref){ref.updateParamBool("meta.is_default",false);}
+update();}
+function syncDefaultFlag(){var ref=reference();if(ref){pkgConfig.updateParamBool("meta.is_default",ref.getParamBool("meta.is_default"));}}
 function checkConfig(){state.configLoadingError=!pkgConfig;return!!pkgConfig;}
-function writeConfig(){if(!checkConfig())return;unsetDefault();vescCommands.customConfigSet(0,pkgConfig);update();}
-function isDefault(){if(!checkConfig())return null;return pkgConfig.getParamBool("meta.is_default");}
+function writeConfig(changes){if(!checkConfig())return;changes=changes||{};var ref=reference();var unwritten=[];if(ref){for(let name of pkgConfig.getChangedParams()){if(name!=="meta.is_default"){unwritten.push([name,pkgConfig.getParamCopy(name)]);pkgConfig.updateParamFromOther(name,ref.getParamCopy(name),null);}}}
+for(let[name,value]of Object.entries(changes)){setParamValue(name,value);}
+unsetDefault();vescCommands.customConfigSet(0,pkgConfig);for(let[name,param]of unwritten){pkgConfig.updateParamFromOther(name,param,null);}}
+function isDefault(){if(!checkConfig())return null;return boardConfig().getParamBool("meta.is_default");}
 function unsetDefault(){if(!checkConfig())return;pkgConfig.updateParamBool("meta.is_default",false);}
-function setDisabled(disabled){if(!checkConfig())return;pkgConfig.updateParamBool("disabled",disabled);writeConfig();}
-function getParamValue(name){if(pkgConfig.isParamDouble(name)){return pkgConfig.getParamDouble(name);}else if(pkgConfig.isParamInt(name)){return pkgConfig.getParamInt(name);}else if(pkgConfig.isParamEnum(name)){return pkgConfig.getParamEnum(name);}else if(pkgConfig.isParamBool(name)){return pkgConfig.getParamBool(name);}else if(pkgConfig.isParamQString(name)){return pkgConfig.getParamQString(name);}else if(pkgConfig.isParamBitfield(name)){return pkgConfig.getParamInt(name);}
+function setDisabled(disabled){writeConfig({"disabled":disabled});}
+function getParamValue(name){var config=boardConfig();if(config.isParamDouble(name)){return config.getParamDouble(name);}else if(config.isParamInt(name)){return config.getParamInt(name);}else if(config.isParamEnum(name)){return config.getParamEnum(name);}else if(config.isParamBool(name)){return config.getParamBool(name);}else if(config.isParamQString(name)){return config.getParamQString(name);}else if(config.isParamBitfield(name)){return config.getParamInt(name);}
 return null;}
 function getParamType(name){if(pkgConfig.isParamDouble(name)){return"Double";}else if(pkgConfig.isParamInt(name)){return"Int";}else if(pkgConfig.isParamEnum(name)){return"Enum";}else if(pkgConfig.isParamBool(name)){return"Bool";}else if(pkgConfig.isParamQString(name)){return"String";}else if(pkgConfig.isParamBitfield(name)){return"Bitfield";}
 return null;}
@@ -122,15 +117,14 @@ var[major,minor]=versionMajorMinor(config.version);if(major!==tuneManager.format
 return true;}
 function clampParam(name,value){if(pkgConfig.isParamDouble(name)){return Math.min(Math.max(value,pkgConfig.getParamMinDouble(name)),pkgConfig.getParamMaxDouble(name));}else if(pkgConfig.isParamInt(name)){return Math.min(Math.max(value,pkgConfig.getParamMinInt(name)),pkgConfig.getParamMaxInt(name));}
 return value;}
-function setParamValue(name,value){if(getParamType(name)===null){return true;}value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}return true;}
+function setParamValue(name,value){if(getParamType(name)===null){return;}
+value=clampParam(name,value);if(pkgConfig.isParamDouble(name)){pkgConfig.updateParamDouble(name,value);}else if(pkgConfig.isParamInt(name)){pkgConfig.updateParamInt(name,value);}else if(pkgConfig.isParamBool(name)){pkgConfig.updateParamBool(name,value);}else if(pkgConfig.isParamEnum(name)){pkgConfig.updateParamEnum(name,value);}else if(pkgConfig.isParamQString(name)){pkgConfig.updateParamString(name,value);}else if(pkgConfig.isParamBitfield(name)){pkgConfig.updateParamInt(name,value);}}
 function applyConfig(config){if(!checkConfig())return;if(!versionCompatible(config)){return;}
-for(let[key,value]of Object.entries(config.settings)){if(!setParamValue(key,value)){return;}}
-writeConfig();}
+writeConfig(config.settings);}
 function diffConfig(other){var differs=[];var otherMissing=[];var otherSettings={};if(other&&other.settings){otherSettings=Object.assign({},other.settings);if(VescIf.customConfigsLoaded()){for(let subGroup of pkgConfig.getParamSubgroups("General")){for(let paramName of pkgConfig.getParamsFromSubgroup("General",subGroup)){var value=getParamValue(paramName);if(value===null){continue;}
 if(otherSettings.hasOwnProperty(paramName)){var otherValue=clampParam(paramName,otherSettings[paramName]);if(value!==otherValue){differs.push({"name":paramName,"value":value,"otherValue":otherValue});}
 delete otherSettings[paramName];}else{otherMissing.push(paramName);}}}}}
-return{"differs":differs,"missing":Object.values(otherSettings),"otherMissing":otherMissing,}}
-function setInputTiltRemoteType(type){if(!checkConfig())return;if(pkgConfig.getParamEnum("inputtilt_remote_type",0)!=1){pkgConfig.updateParamEnum("inputtilt_remote_type",1);writeConfig();}}}
+return{"differs":differs,"missing":Object.values(otherSettings),"otherMissing":otherMissing,}}}
 Connections{id:commands
 target:vescCommands
 readonly property int c_INFO:0
@@ -358,8 +352,7 @@ signal autoBackupFinished(var backup)
 property var tuneStorage:Settings{id:tuneStorage
 category:"configs"
 property var tuneArchive
-property var tuneArchiveDownloadDate
-property var fullBackup}
+property var tuneArchiveDownloadDate}
 property var tunes:{var tunes={}
 for(var slot=1;slot<=maxTunes;slot++){var tune=loadTune(slot);if(tune){tunes[slot]=tune;}}
 return tunes;}
@@ -378,17 +371,13 @@ function torqueConstantRatio(){var[fwMajor,fwMinor]=board.getFwVersion();if(fwMa
 if(motorConfig.fluxLinkage<=0.001||motorConfig.motorPoles<=0){return 0;}
 return motorConfig.motorPoles*motorConfig.fluxLinkage/(30*0.027);}
 function roundParam(name,value){return Number(value.toFixed(packageConfig.getParamDecimals(name)));}
-function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":clampParam(name,roundParam(name,tune.settings[name]*ratio))});}}
-for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":clampParam(name,roundParam(name,tune.settings[name]/ratio))});}}
+function torqueConversionDiff(tune,ratio){var diff=[];for(let name of torqueConversionMultiply){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]*ratio))});}}
+for(let name of torqueConversionDivide){if(tune.settings.hasOwnProperty(name)){diff.push({"name":name,"oldValue":tune.settings[name],"newValue":packageConfig.clampParam(name,roundParam(name,tune.settings[name]/ratio))});}}
 return diff;}
 function applyTorqueConversion(tune,diff){for(let row of diff){tune.settings[row.name]=row.newValue;}
 delete tune.torqueConversionPending;updatePackageDataInTune(tune);tune.date=new Date();}
-function onUpdate(){triggerAutoRestore();tunes=tunes;}
-property alias fullBackup:tuneStorage.fullBackup
-function convertToOldFormat(tune){if(Array.isArray(tune.settings)){return tune;}
-var res=Object.assign({},tune);for(let key in res){if(key.startsWith("_")){delete res[key];}}
-res.settings=[];for(let[name,value]of Object.entries(tune.settings)){res.settings.push({"name":name,"value":value,"type":packageConfig.getParamType(name)});}
-return res;}
+function onUpdate(){triggerAutoRestore();tunes=Object.assign({},tunes);}
+property var fullBackup
 function convertFromOldFormat(tune){if(!Array.isArray(tune.settings)){return tune;}
 var res=Object.assign({},tune);res.settings={};for(let item of tune.settings){res.settings[item.name]=item.value;}
 return res;}
@@ -407,36 +396,36 @@ var[pMajor,pMinor]=versionMajorMinor(packageVersion);while(major<pMajor||(major=
 return tune;}
 function createBackup(){var config=packageConfig.fetchConfig(false);if(!config){return null;}
 return createTune("Full Backup","",config);}
-function loadBackup(name){var backup=tuneStorage.value(name);if(!backup){return null;}
-backup=convertFromOldFormat(backup);if(!backup.package||backup.package.name!==packageName){return null;}
-return migrateTune(backup);}
-function saveBackup(name,backup){tuneStorage.setValue(name,convertToOldFormat(backup));}
+function parseStored(value){if(typeof value==="string"){return JSON.parse(value);}
+return JSON.parse(JSON.stringify(value));}
+function loadConfig(key){var config=tuneStorage.value(key);if(!config){return null;}
+config=parseStored(config);config.date=new Date(config.date);return migrateTune(convertFromOldFormat(config));}
+function saveConfig(key,config){var stored=Object.assign({},config);for(let member in stored){if(member.startsWith("_")){delete stored[member];}}
+tuneStorage.setValue(key,JSON.stringify(stored));}
 function globalBackup(){var backup=createBackup();if(!backup){return;}
-fullBackup=backup;}
-function globalRestore(){var backup=loadBackup("fullBackup");if(!backup){return;}
+saveConfig("fullBackup",backup);fullBackup=backup;}
+function globalRestore(){var backup=loadConfig("fullBackup");if(!backup){return;}
 applyConfigDialog.show(backup,false,false);}
 function idBackup(){var backup=createBackup();if(!backup){return;}
-saveBackup("backup_"+board.getId(),backup);idBackupFinished(backup);}
-function idRestore(){var backup=loadBackup("backup_"+board.getId());if(!backup){return;}
+saveConfig("backup_"+board.getId(),backup);idBackupFinished(backup);}
+function idRestore(){var backup=loadConfig("backup_"+board.getId());if(!backup){return;}
 applyConfigDialog.show(backup,false,false);}
 function autoBackup(){var backup=createBackup();if(!backup){return;}
-saveBackup("auto_backup_"+board.getId(),backup);autoBackupFinished(backup);}
-function autoRestore(){var backup=loadBackup("auto_backup_"+board.getId());if(!backup){return;}
+saveConfig("auto_backup_"+board.getId(),backup);autoBackupFinished(backup);}
+function autoRestore(){var backup=loadConfig("auto_backup_"+board.getId());if(!backup){return;}
 applyConfigDialog.show(backup,false,false);}
 function triggerAutoRestore(){if(!packageConfig.checkConfig()){return;}
-if(packageConfig.isDefault()){var backup=loadBackup("auto_backup_"+board.getId());if(!backup){print("Float Out Boy: No automatic backup to restore.");}else if(packageConfig.diffConfig(backup).differs.length===0){print("Float Out Boy: Automatic backup matches defaults, skipping.");}else{print("Float Out Boy: Automatic backup restore.");applyConfigDialog.show(backup,true,false);}}else{print("Float Out Boy: Automatic config backup.");autoBackup();}}
-function saveTune(slot,tune){var id=tuneId(slot);if(tune._migrated){updatePackageDataInTune(tune);}
-tuneStorage.setValue(id,JSON.stringify(convertToOldFormat(tune)));tunes[slot]=tune;tunes=tunes;}
-function loadTune(slot){var tune=tuneStorage.value(tuneId(slot));if(tune){if(typeof tune==="string"){tune=JSON.parse(tune);}
-return migrateTune(convertFromOldFormat(tune));}
-return null;}
-function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=tunes;}
+if(packageConfig.isDefault()){var backup=loadConfig("auto_backup_"+board.getId());if(!backup){print("Float Out Boy: No automatic backup to restore.");}else if(packageConfig.diffConfig(backup).differs.length===0){print("Float Out Boy: Automatic backup matches defaults, skipping.");}else{print("Float Out Boy: Automatic backup restore.");applyConfigDialog.show(backup,true,false);}}else{print("Float Out Boy: Automatic config backup.");autoBackup();}}
+function saveTune(slot,tune){if(tune._migrated){updatePackageDataInTune(tune);}
+saveConfig(tuneId(slot),tune);tunes[slot]=tune;tunes=Object.assign({},tunes);}
+function loadTune(slot){return loadConfig(tuneId(slot));}
+function eraseTune(slot){tuneStorage.setValue(tuneId(slot),"");tunes[slot]=null;tunes=Object.assign({},tunes);}
 function slotEmpty(slot){return!tuneStorage.value(tuneId(slot),null);}
 function saveTuneArchive(tuneArchive){tuneStorage.tuneArchive=JSON.stringify(tuneArchive);tuneStorage.tuneArchiveDownloadDate=new Date();}
 function normalizeArchiveTune(tune){var normalized=convertFromOldFormat(tune);if(normalized.package&&[packageName,"Refloat"].includes(normalized.package.name)){normalized=migrateTune(normalized);normalized.package={"name":packageName,"version":packageVersion};return normalized;}else if(!normalized.package){normalized.package={"name":packageName,"version":packageVersion};}
 return migrateTune(normalized);}
 function loadTuneArchive(){if(!tuneStorage.tuneArchive){return null;}
-var archive=typeof tuneStorage.tuneArchive==="string"?JSON.parse(tuneStorage.tuneArchive):tuneStorage.tuneArchive;for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
+var archive=parseStored(tuneStorage.tuneArchive);for(let i=0;i<archive.length;i++){archive[i]=normalizeArchiveTune(archive[i]);}
 return archive;}
 function getTuneArchiveDate(){return Qt.formatDateTime(tuneStorage.tuneArchiveDownloadDate);}
 function parseCsv(csv){var lines=csv.split(/\r?\n/);var tuneCount=lines[0].split(",").length-1;var result=[];for(var i=0;i<tuneCount;i++){result.push({"version":formatVersion,"package":{"name":packageName,"version":packageVersion},"settings":{}});}
@@ -444,8 +433,9 @@ for(var i in lines){var currentLine=lines[i].split(",");for(var j=0;j<tuneCount;
 if(Number.isNaN(value)){continue;}
 result[j].settings[name]=value;}}}
 return result;}
-Component.onCompleted:{var idBackup=loadBackup("backup_"+board.getId());if(idBackup){idBackupFinished(idBackup);}
-var autoBackup=loadBackup("auto_backup_"+board.getId());if(autoBackup){autoBackupFinished(autoBackup);}}}
+Component.onCompleted:{var idBackup=loadConfig("backup_"+board.getId());if(idBackup){idBackupFinished(idBackup);}
+var autoBackup=loadConfig("auto_backup_"+board.getId());if(autoBackup){autoBackupFinished(autoBackup);}
+fullBackup=loadConfig("fullBackup");}}
 property var state:QtObject{id:state
 readonly property int comms_Info:1
 readonly property int comms_RTDataIDs:2
@@ -768,7 +758,7 @@ var add=(key)=>{var m=mm[key];if(!m){mm[key]={min:val,max:val};mmChanged=true;}e
 if(val>m.max){m.max=val;mmChanged=true;}}}
 var ser=series[i];if(ser.scalingGroup){add(ser.scalingGroup);}
 add(i);}
-if(mmChanged){minMaxes=mm;}
+if(mmChanged){minMaxes=Object.assign({},mm);}
 sampleNr=data.length;}
 function makeReady(){calculateRanges();dataReady=true;dataUpdate();}
 function calculateRanges(){if(data.length==0){return;}
@@ -866,7 +856,7 @@ property int toolbarOffset:0
 property bool showRecordDownload:false
 property int maxWindowMinutes
 property bool dotsEnabled:true
-function init(ticksPerSec){ticksPerSecond=ticksPerSec;reset();plotData=plotData;}
+function init(ticksPerSec){ticksPerSecond=ticksPerSec;reset();}
 function reset(){plotCanvas.reset();}
 function spawnCursor(cursorPos){plotCanvas.spawnCursor(cursorPos);}
 function hideCursor(){plotCanvas.fadeCursor();}
@@ -1025,7 +1015,7 @@ function onSeriesKeyChanged(){scaleSlider.resetValue();}
 function onIsAutoChanged(){scaleSlider.resetValue();}
 function onMaxBoundChanged(){if(scalingPanel.isAuto)scaleSlider.resetValue();}}
 function resetValue(){var bound=scalingPanel.customBound;if(bound!==undefined){value=Math.log(bound);}else{value=to;}}
-onMoved:{var cs=plot.plotData.customScaling;cs[scalingPanel.seriesKey]=realValue;plot.plotData.customScaling=cs;plot.plotData.calculateRanges();}}
+onMoved:{var cs=Object.assign({},plot.plotData.customScaling);cs[scalingPanel.seriesKey]=realValue;plot.plotData.customScaling=cs;plot.plotData.calculateRanges();}}
 MenuCheckBox{id:autoCheckBox
 size:20
 anchors.horizontalCenter:parent.horizontalCenter
@@ -1033,14 +1023,14 @@ checkable:false
 checked:scalingPanel.isAuto
 enabled:scalingPanel.hasData||!checked
 markerText:"A"
-onClicked:{var cs=plot.plotData.customScaling;if(scalingPanel.isAuto){cs[scalingPanel.seriesKey]=scaleSlider.realValue;}else{delete cs[scalingPanel.seriesKey];}
+onClicked:{var cs=Object.assign({},plot.plotData.customScaling);if(scalingPanel.isAuto){cs[scalingPanel.seriesKey]=scaleSlider.realValue;}else{delete cs[scalingPanel.seriesKey];}
 plot.plotData.customScaling=cs;plot.plotData.calculateRanges();}}}}}
 PinchArea{anchors.fill:parent
 property real initialPlotWindow
 property real initialX
 property real lastScale
-onPinchStarted:{initialPlotWindow=plotCanvas.window;initialX=plotMouse.x(pinch.center);plotMover.grab();}
-onPinchUpdated:{plotMover.move(initialX-plotMouse.x(pinch.center),pinch.scale!=lastScale);plotMover.zoom(initialPlotWindow/pinch.scale,plotMouse.x(pinch.center));lastScale=pinch.scale;}
+onPinchStarted:(pinch)=>{initialPlotWindow=plotCanvas.window;initialX=plotMouse.plotX(pinch.center);plotMover.grab();}
+onPinchUpdated:(pinch)=>{plotMover.move(initialX-plotMouse.plotX(pinch.center),pinch.scale!=lastScale);plotMover.zoom(initialPlotWindow/pinch.scale,plotMouse.plotX(pinch.center));lastScale=pinch.scale;}
 onPinchFinished:{plotMouse.release();}
 MouseArea{id:plotMouse
 anchors.fill:parent
@@ -1052,21 +1042,21 @@ property bool holdCursor:false
 property bool moveCursor:false
 property bool cancelAction:false
 property real snap:20
-function x(obj){return obj.x-plotCanvas.padding;}
-function dist2d(event){var dx=initialX-x(event);var dy=initialY-event.y;return Math.sqrt(dx*dx+dy*dy);}
+function plotX(obj){return obj.x-plotCanvas.padding;}
+function dist2d(event){var dx=initialX-plotX(event);var dy=initialY-event.y;return Math.sqrt(dx*dx+dy*dy);}
 function release(){moving=false;holdCursor=false;moveCursor=false;cancelAction=false;plotCanvas.fadeCursor(1);plotMover.flick();}
-onWheel:{if(!plotMover.grabbed){plotMover.grab();}
-plotMover.zoomAnimated(Math.max(0.75,1+wheel.angleDelta.y/120*0.25),x(wheel));}
-onPressed:{hideMenu();initialX=x(mouse);initialY=mouse.y;var cursorPos=plotCanvas.getCursorPosIfCan();if(plotMover.rolling){moving=true;}else if(cursorPos!==null&&dist(initialX,cursorPos)<snap){holdCursor=true;return;}
+onWheel:(wheel)=>{if(!plotMover.grabbed){plotMover.grab();}
+plotMover.zoomAnimated(Math.max(0.75,1+wheel.angleDelta.y/120*0.25),plotX(wheel));}
+onPressed:(mouse)=>{hideMenu();initialX=plotX(mouse);initialY=mouse.y;var cursorPos=plotCanvas.getCursorPosIfCan();if(plotMover.rolling){moving=true;}else if(cursorPos!==null&&dist(initialX,cursorPos)<snap){holdCursor=true;return;}
 plotMover.grab();}
-onPositionChanged:{if(cancelAction){return;}
-var d=initialX-x(mouse);if(holdCursor){if(moveCursor){plotCanvas.spawnCursorCoord(x(mouse));}else{var yd=initialY-mouse.y;var dist=Math.sqrt(yd*yd+d*d);var angle=Math.acos(yd/dist);if(angle>0.2618&&dist>snap){if(yd>30){cancelAction=true;}else{moveCursor=true;}
+onPositionChanged:(mouse)=>{if(cancelAction){return;}
+var d=initialX-plotX(mouse);if(holdCursor){if(moveCursor){plotCanvas.spawnCursorCoord(plotX(mouse));}else{var yd=initialY-mouse.y;var dist=Math.sqrt(yd*yd+d*d);var angle=Math.acos(yd/dist);if(angle>0.2618&&dist>snap){if(yd>30){cancelAction=true;}else{moveCursor=true;}
 plotCanvas.fadeCursor(1);return;}
 plotCanvas.fadeCursor(clamp(1-(yd-snap)/100,0,1));}}else{if(Math.abs(d)>snap){moving=true;}
 plotMover.move(d);}}
 onReleased:{release();}
-onPressAndHold:{if(cancelAction){return;}
-if(!moving&&(dist2d(mouse)<snap||!holdCursor)){holdCursor=true;moveCursor=true;plotCanvas.spawnCursorCoord(x(mouse));}}}
+onPressAndHold:(mouse)=>{if(cancelAction){return;}
+if(!moving&&(dist2d(mouse)<snap||!holdCursor)){holdCursor=true;moveCursor=true;plotCanvas.spawnCursorCoord(plotX(mouse));}}}
 Canvas{id:plotCanvas
 anchors.centerIn:parent
 width:parent.width
@@ -1296,34 +1286,11 @@ opacity:0.3
 color:statusTextAlert.color
 visible:statusTextAlert.visible
 source:statusTextAlert}}
-function locateButton(comp,name){for(var i=0;i<comp.children.length;i++){var child=comp.children[i];if(child.toString().startsWith("Button_QMLTYPE")&&child.text===name){return child;}
-var res=locateButton(child,name);if(res){return res;}}
-return null;}
 Timer{id:onStartupTimer
 interval:10
 onTriggered:{updateChecker.check();}}
-property var customConfigWriteButton:null
-Component.onCompleted:{if(typeof confCustomLoader!==typeof undefined){print("Float Out Boy: Hooking custom config Write button...");customConfigWriteButton=locateButton(confCustomLoader.item,"Write");if(customConfigWriteButton){customConfigWriteButton.clicked.connect(packageConfig.configWritten);}else{print("Float Out Boy: Failed to locate Write button.");}}
-if(preferences.showWelcomeDialog){welcomeDialog.show();}
+Component.onCompleted:{if(preferences.showWelcomeDialog){welcomeDialog.show();}
 onStartupTimer.start();}
-Component.onDestruction:{if(typeof confCustomLoader!==typeof undefined){print("Float Out Boy: Unhooking custom config Write button...");if(customConfigWriteButton){customConfigWriteButton.clicked.disconnect(packageConfig.configWritten);}else{print("Float Out Boy: Write button was not set.");}}}
-Dl.FileDialog{id:jsonSaveDialog
-title:"Choose a file to save"
-nameFilters:["JSON (*.json)"]
-selectExisting:false
-property string jsonData
-function show(data){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
-jsonData=JSON.stringify(data,null,4);open();}
-onAccepted:{var fUrl=fileUrl.toString();if(!fUrl.toLowerCase().endsWith(".json")){fUrl+=".json";}
-var request=new XMLHttpRequest();request.open("PUT",fUrl,false);request.send(jsonData);if(request.status===0){VescIf.emitStatusMessage("File saved",true);}else{VescIf.emitStatusMessage("Save failed: %1".arg(request.status),false);}}}
-Dl.FileDialog{id:jsonLoadDialog
-title:"Choose a file to load"
-nameFilters:["JSON (*.json)"]
-selectExisting:true
-function show(){if(!Utility.requestFilePermission()){VescIf.emitMessageDialog("File Permissions","Unable to request file system permission.",false,false);return;}
-applyConfigDialog.open();open();}
-onAccepted:{var fUrl=fileUrl.toString();var request=new XMLHttpRequest();request.open("GET",fUrl,false);request.send(null);if(request.status===200){applyConfigDialog.set(tuneManager.migrateTune(tuneManager.convertFromOldFormat(JSON.parse(request.responseText))));}else{VescIf.emitStatusMessage("Opening file failed: %1".arg(request.status),false);}}
-onRejected:{applyConfigDialog.close();}}
 BaseDialog{id:settingsDialog
 implicitHeight:fullHeight
 title:"Settings"
@@ -1502,18 +1469,19 @@ Button{Layout.alignment:Qt.AlignHCenter
 text:"Show Tips && Tricks"
 onClicked:{uiHints.reset();uiHintsRect.fill(true);settingsDialog.close();}}}}}}}
 BaseDialog{id:newPackageVersionDialog
-parent:ApplicationWindow.overlay
+parent:Overlay.overlay
 title:"New Package Version"
 standardButtons:Dialog.Ok|Dialog.Abort
 property string version
 function show(newVersion){version=newVersion;standardButton(Dialog.Abort).text="Snooze for one month"
 open();}
 onRejected:{persistentData.packageUpdateSnooze=Date.now();}
-NText{width:newPackageVersionDialog.availableWidth
+ColumnLayout{width:newPackageVersionDialog.availableWidth
+NText{Layout.fillWidth:true
 font.pointSize:12
 horizontalAlignment:Text.AlignHCenter
 wrapMode:TextEdit.WordWrap
-text:"New Float Out Boy package version available: %1\n\nIt's recommended you update it in the Package Store.\n\nYour package configuration will be migrated automatically, no extra steps needed unless mentioned in package description. Having a manual XML or Start Page \"Backup Configs\" backup is still recommended.".arg(newPackageVersionDialog.version)}}
+text:"New Float Out Boy package version available: %1\n\nIt's recommended you update it in the Package Store.\n\nYour package configuration will be migrated automatically, no extra steps needed unless mentioned in package description. Having a manual XML or Start Page \"Backup Configs\" backup is still recommended.".arg(newPackageVersionDialog.version)}}}
 BaseDialog{id:editBoardNameDialog
 title:"Set Board Name"
 standardButtons:Dialog.Save|Dialog.Cancel
@@ -1537,7 +1505,7 @@ onDiscarded:{tuneManager.eraseTune(tuneSlot);VescIf.emitStatusMessage(tune.name+
 ColumnLayout{width:editTuneDialog.availableWidth
 NText{Layout.fillWidth:true
 visible:editTuneDialog.tune
-text:"Last saved: %1".arg(Qt.formatDateTime(new Date(editTuneDialog.tuneAttr("date"))));}
+text:editTuneDialog.tune?"Last saved: %1".arg(Qt.formatDateTime(editTuneDialog.tune.date)):""}
 RowLayout{Layout.fillWidth:true
 LText{text:"Name:"}
 TextField{id:saveTuneNameInput
@@ -1565,7 +1533,7 @@ checked:true
 visible:editTuneDialog.tune&&!editTuneDiff.isEmpty
 text:"Overwrite with current tune"}}}
 BaseDialog{id:convertTuneDialog
-parent:ApplicationWindow.overlay
+parent:Overlay.overlay
 title:"Convert Tune"
 standardButtons:Dialog.Ok|Dialog.Cancel
 readonly property real valueColumnWidth:65
@@ -1573,7 +1541,7 @@ property var tune:null
 property real ratio:0
 property var acceptAction
 readonly property var conversion:tune&&ratio?tuneManager.torqueConversionDiff(tune,ratio):[]
-function show(tune,ratio,acceptAction){convertTuneDialog.tune=tune;convertTuneDialog.ratio=ratio;convertTuneDialog.acceptAction=acceptAction;open();}
+function show(tune,ratio,acceptAction){convertTuneDialog.tune=tune;convertTuneDialog.tuneChanged();convertTuneDialog.ratio=ratio;convertTuneDialog.acceptAction=acceptAction;open();}
 Component.onCompleted:{standardButton(Dialog.Ok).text="Convert";}
 onAccepted:{tuneManager.applyTorqueConversion(tune,conversion);acceptAction(tune);}
 ColumnLayout{width:convertTuneDialog.availableWidth
@@ -1834,23 +1802,24 @@ visible:isEmpty
 text:"There are no differences to your current config."}
 Item{Layout.fillWidth:true}}
 BaseDialog{id:applyConfigDialog
-parent:ApplicationWindow.overlay
+parent:Overlay.overlay
 title:isTune?"Apply Tune":"Restore Config"
 property var config
 property bool automatic:false
 property bool isTune:false
 property real convertRatio:0
 property var name:config?config.name:"(Unknown)"
-property var date:config&&config.date?Qt.formatDateTime(new Date(config.date)):""
+property var date:config&&config.date?Qt.formatDateTime(config.date):""
 property var pkg:config&&config.package?"%1 %2".arg(config.package.name).arg(config.package.version):""
 property var description:config&&config.description?config.description:""
 property var diff:config?packageConfig.diffConfig(config).differs:[]
 onDiffChanged:{applyConfigDiff.setModel(diff);}
-function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;if(!applyConfigDiff.isEmpty&&!isTune){standardButton(Dialog.Apply).text="Restore";}
-if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}
-open();}
-footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close}
-function set(cfg){convertRatio=tuneManager.torqueConstantRatio();config=cfg?Object.assign({},cfg):cfg;}
+function show(cfg,auto,tune){config=cfg;automatic=!!auto;isTune=!!tune;convertRatio=tuneManager.torqueConstantRatio();applyConfigDiff.reset();applyConfigDiff.isTune=isTune;setButtonTexts();open();}
+function setButtonTexts(){var apply=standardButton(Dialog.Apply);if(apply){apply.text=isTune?"Apply":"Restore";}
+if(automatic){standardButton(Dialog.Close).text="Keep Defaults";standardButton(Dialog.Discard).text="Skip";}}
+footer:DialogButtonBox{standardButtons:(applyConfigDiff.isEmpty?0:Dialog.Apply)|(applyConfigDialog.automatic?Dialog.Discard:0)|Dialog.Close
+onStandardButtonsChanged:applyConfigDialog.setButtonTexts()}
+function set(cfg){config=cfg;configChanged();}
 onApplied:{packageConfig.applyConfig(config);close();tuneArchiveDialog.close();}
 onRejected:{if(automatic){packageConfig.writeConfig();}
 close();}
@@ -2619,7 +2588,6 @@ anchors.bottom:parent.bottom
 anchors.right:parent.right
 font.pixelSize:fontSizeSmall
 visible:preferences.showTuneDiffCount&&tuneDiff>0
-horizontalAlignment:Text.AlignHRight
 text:tuneDiff}}
 background:Rectangle{id:buttonBg
 z:1
