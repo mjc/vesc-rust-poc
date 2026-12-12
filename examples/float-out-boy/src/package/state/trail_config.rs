@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn trail_feel_updates_setpoint_and_suppresses_legacy_modifier_channels() {
+    fn trail_load_advances_the_board_setpoint() {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;
@@ -1051,8 +1051,6 @@ mod tests {
         let active_sp = state.all_data_payloads().setpoints();
         assert!(active_tel.theta_load_active_deg > 0.5);
         assert!(active_sp.board() > Angle::from_degrees(0.5));
-        assert!(active_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
-        assert!(active_sp.atr().as_degrees().abs() < 1.0e-5);
         let _ = TrailTelemetryV1::RESPONSE_BYTES;
     }
 

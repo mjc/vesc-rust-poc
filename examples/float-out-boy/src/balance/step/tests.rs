@@ -37,10 +37,6 @@ fn motor_current_limits(
     )
 }
 
-fn electrical_speed(speed: Rpm) -> ElectricalSpeed {
-    ElectricalSpeed::new(speed)
-}
-
 fn base_config() -> LoopConfig {
     LoopConfig {
         kp: AngleCurrentGain::new(0.0),
@@ -55,8 +51,6 @@ fn base_input() -> LoopInput {
         setpoint: Angle::from_degrees(0.0),
         balance_pitch: Angle::from_degrees(0.0),
         pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
-        motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(0.0)),
-        motor_current: motor_current(Current::from_amps(1.0)),
         motor_current_limits: motor_current_limits(
             Current::from_amps(100.0),
             Current::from_amps(100.0),
@@ -112,11 +106,12 @@ fn advance_loop_with_alloc(
     mut state: LoopState,
     mut allocator: TrailCurrentAllocator,
     elapsed: VescSeconds,
+    erpm: Rpm,
 ) -> SmoothedLoopOutput {
     let trail_config = pure_pid_trail_config();
     let hw = HardwareHeadroomInput {
         motor_current_limits: input.motor_current_limits,
-        electrical_speed: input.motor_erpm,
+        electrical_speed: ElectricalSpeed::new(erpm),
         v_bus: vescpkg_rs::InputVoltage::ZERO,
         ..HardwareHeadroomInput::default()
     };
@@ -155,12 +150,22 @@ fn advance_loop_with_alloc(
 }
 
 fn advance_loop(config: LoopConfig, input: LoopInput, state: LoopState) -> SmoothedLoopOutput {
+    advance_loop_at_speed(config, input, state, Rpm::ZERO)
+}
+
+fn advance_loop_at_speed(
+    config: LoopConfig,
+    input: LoopInput,
+    state: LoopState,
+    erpm: Rpm,
+) -> SmoothedLoopOutput {
     advance_loop_with_alloc(
         config,
         input,
         state,
         TrailCurrentAllocator::new(),
         base_elapsed(),
+        erpm,
     )
 }
 
@@ -185,6 +190,7 @@ fn balance_loop_softstart_uses_measured_elapsed_time() {
         state,
         TrailCurrentAllocator::new(),
         VescSeconds::from_seconds(0.004),
+        Rpm::ZERO,
     );
 
     assert_current(
@@ -226,6 +232,7 @@ fn pid_integral_matches_over_equal_elapsed_time_at_different_cadences() {
             fast,
             fast_alloc,
             VescSeconds::from_seconds(0.01),
+            Rpm::ZERO,
         );
         fast = step.state;
         fast_alloc = step.allocator;
@@ -237,6 +244,7 @@ fn pid_integral_matches_over_equal_elapsed_time_at_different_cadences() {
             slow,
             slow_alloc,
             VescSeconds::from_seconds(0.02),
+            Rpm::ZERO,
         );
         slow = step.state;
         slow_alloc = step.allocator;
@@ -264,8 +272,14 @@ fn balance_loop_unit_persists_pid_integral_across_ticks_like_float_out_boy_pid()
     };
 
     let first = advance_loop(config, input, base_state());
-    let second =
-        advance_loop_with_alloc(config, input, first.state, first.allocator, base_elapsed());
+    let second = advance_loop_with_alloc(
+        config,
+        input,
+        first.state,
+        first.allocator,
+        base_elapsed(),
+        Rpm::ZERO,
+    );
 
     assert_compat_torque(
         second.state.pid.integral_torque,
@@ -383,46 +397,59 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         ki_limit: motor_current_limit(Current::from_amps(50.0)),
     };
     let inputs = [
-        LoopInput {
-            setpoint: Angle::from_degrees(4.25),
-            balance_pitch: Angle::from_degrees(1.5),
-            pitch_rate: pitch_rate(
-                Angle::from_radians(0.3),
-                AngularVelocity::from_degrees_per_second(12.5),
-                AngularVelocity::from_degrees_per_second(-4.0),
-            ),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_200.0)),
-            ..base_input()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(-2.0),
-            balance_pitch: Angle::from_degrees(0.75),
-            pitch_rate: pitch_rate(
-                Angle::from_radians(-0.4),
-                AngularVelocity::from_degrees_per_second(-6.0),
-                AngularVelocity::from_degrees_per_second(8.0),
-            ),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(-1_500.0)),
-            ..base_input()
-        },
-        LoopInput {
-            setpoint: Angle::from_degrees(1.0),
-            balance_pitch: Angle::from_degrees(-0.25),
-            pitch_rate: pitch_rate(
-                Angle::from_radians(0.7),
-                AngularVelocity::from_degrees_per_second(3.0),
-                AngularVelocity::from_degrees_per_second(9.0),
-            ),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(250.0)),
-            ..base_input()
-        },
+        (
+            LoopInput {
+                setpoint: Angle::from_degrees(4.25),
+                balance_pitch: Angle::from_degrees(1.5),
+                pitch_rate: pitch_rate(
+                    Angle::from_radians(0.3),
+                    AngularVelocity::from_degrees_per_second(12.5),
+                    AngularVelocity::from_degrees_per_second(-4.0),
+                ),
+                ..base_input()
+            },
+            1_200.0,
+        ),
+        (
+            LoopInput {
+                setpoint: Angle::from_degrees(-2.0),
+                balance_pitch: Angle::from_degrees(0.75),
+                pitch_rate: pitch_rate(
+                    Angle::from_radians(-0.4),
+                    AngularVelocity::from_degrees_per_second(-6.0),
+                    AngularVelocity::from_degrees_per_second(8.0),
+                ),
+                ..base_input()
+            },
+            -1_500.0,
+        ),
+        (
+            LoopInput {
+                setpoint: Angle::from_degrees(1.0),
+                balance_pitch: Angle::from_degrees(-0.25),
+                pitch_rate: pitch_rate(
+                    Angle::from_radians(0.7),
+                    AngularVelocity::from_degrees_per_second(3.0),
+                    AngularVelocity::from_degrees_per_second(9.0),
+                ),
+                ..base_input()
+            },
+            250.0,
+        ),
     ];
     let mut state = base_state();
     let mut alloc = TrailCurrentAllocator::new();
     let mut ema_a = 0.0_f32;
     let alpha_25hz = trail_alpha(25.0, base_elapsed());
-    let actual = inputs.map(|input| {
-        let output = advance_loop_with_alloc(config, input, state, alloc, base_elapsed());
+    let actual = inputs.map(|(input, erpm)| {
+        let output = advance_loop_with_alloc(
+            config,
+            input,
+            state,
+            alloc,
+            base_elapsed(),
+            Rpm::from_revolutions_per_minute(erpm),
+        );
         state = output.state;
         alloc = output.allocator;
         ema_a += alpha_25hz * (output.i_fb_granted.as_amps() - ema_a);
@@ -461,6 +488,7 @@ fn balance_loop_unit_zero_ki_limit_keeps_integrating_like_float_out_boy_pid() {
         first.state,
         first.allocator,
         base_elapsed(),
+        Rpm::ZERO,
     );
     let reversed = advance_loop_with_alloc(
         config,
@@ -468,6 +496,7 @@ fn balance_loop_unit_zero_ki_limit_keeps_integrating_like_float_out_boy_pid() {
         second.state,
         second.allocator,
         base_elapsed(),
+        Rpm::ZERO,
     );
 
     assert_compat_torque(
@@ -492,31 +521,27 @@ fn balance_loop_unit_limits_normal_current_like_float_out_boy_main_loop() {
     };
     let cases = [
         (
-            motor_current(Current::from_amps(1.0)),
             Angle::from_degrees(10.0),
             motor_current(Current::from_amps(3.0)),
             motor_current(Current::from_amps(3.0 * trail_alpha(25.0, base_elapsed()))),
         ),
         (
-            motor_current(Current::from_amps(-1.0)),
             Angle::from_degrees(-10.0),
             motor_current(Current::from_amps(2.0)),
             motor_current(Current::from_amps(-2.0 * trail_alpha(25.0, base_elapsed()))),
         ),
     ];
 
-    for (measured_current, board_setpoint, current_limit, expected_current) in cases {
+    for (board_setpoint, current_limit, expected_current) in cases {
         let erpm = if board_setpoint.as_degrees() < 0.0 {
             1_000.0
         } else {
             0.0
         };
-        let output = advance_loop(
+        let output = advance_loop_at_speed(
             config,
             LoopInput {
                 setpoint: board_setpoint,
-                motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(erpm)),
-                motor_current: measured_current,
                 motor_current_limits: motor_current_limits(
                     Current::from_amps(3.0),
                     current_limit.current(),
@@ -524,6 +549,7 @@ fn balance_loop_unit_limits_normal_current_like_float_out_boy_main_loop() {
                 ..base_input()
             },
             base_state(),
+            Rpm::from_revolutions_per_minute(erpm),
         );
 
         // Upstream `pid_update` computes P/I at
@@ -536,15 +562,13 @@ fn balance_loop_unit_limits_normal_current_like_float_out_boy_main_loop() {
 
 #[test]
 fn balance_loop_unit_treats_motor_current_min_as_magnitude_like_float_out_boy_main_loop() {
-    let output = advance_loop(
+    let output = advance_loop_at_speed(
         LoopConfig {
             kp: AngleCurrentGain::new(10.0),
             ..base_config()
         },
         LoopInput {
             setpoint: Angle::from_degrees(-10.0),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_000.0)),
-            motor_current: motor_current(Current::from_amps(-1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(100.0),
                 Current::from_amps(-2.0),
@@ -552,6 +576,7 @@ fn balance_loop_unit_treats_motor_current_min_as_magnitude_like_float_out_boy_ma
             ..base_input()
         },
         base_state(),
+        Rpm::from_revolutions_per_minute(1_000.0),
     );
 
     // Upstream treats `current_limit` as a positive scalar before clamping
@@ -638,7 +663,6 @@ fn balance_loop_softstart_clamps_rate_damping_and_ramps_limit() {
         },
         LoopInput {
             pitch_rate: AngularVelocity::from_degrees_per_second(-10.0),
-            motor_current: motor_current(Current::from_amps(1.0)),
             motor_current_limits: motor_current_limits(
                 Current::from_amps(3.0),
                 Current::from_amps(2.0),
@@ -743,14 +767,14 @@ fn pid_uses_symmetric_kp_and_reset_clears_loop_state() {
         kp: AngleCurrentGain::new(2.0),
         ..base_config()
     };
-    let above_500 = advance_loop(
+    let above_500 = advance_loop_at_speed(
         config,
         LoopInput {
             balance_pitch: Angle::from_degrees(1.0),
-            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(1_000.0)),
             ..base_input()
         },
         state,
+        Rpm::from_revolutions_per_minute(1_000.0),
     );
     assert!((above_500.i_fb_granted.as_amps() - (-2.0)).abs() < 1e-5);
 }

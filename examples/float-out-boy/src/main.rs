@@ -80,7 +80,6 @@ pub mod leds;
 mod motor_torque;
 pub mod package;
 pub mod protocol;
-mod smooth_setpoint;
 pub mod trail;
 
 /// VESC package entrypoint for Float Out Boy.

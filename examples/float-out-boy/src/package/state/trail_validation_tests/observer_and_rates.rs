@@ -631,8 +631,6 @@ fn run_two_rate_scenario() -> TwoRateSnapshot {
 #[test]
 fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
     let tf = run_two_rate_scenario();
-    assert_f32_eq!(tf.setpoints.atr().as_degrees(), 0.0);
-    assert_f32_eq!(tf.setpoints.torque_tilt().as_degrees(), 0.0);
     assert_f32_eq!(tf.setpoints.brake_tilt().as_degrees(), tf.theta_brake);
     assert_f32_eq!(tf.setpoints.turn_tilt().as_degrees(), tf.theta_turn);
     let expected_sp_deg = tf.theta_load + tf.theta_brake + tf.theta_turn;

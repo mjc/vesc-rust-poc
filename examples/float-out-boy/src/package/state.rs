@@ -7,7 +7,6 @@ use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyChargingState, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
     FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
@@ -49,12 +48,12 @@ mod motor_kinematics;
 mod motor_runtime;
 #[cfg(test)]
 mod motor_telemetry_tests;
+mod nose_angling;
 mod packet_response;
 mod remote_control;
 mod reverse_stop;
 #[cfg(test)]
 mod reverse_stop_tests;
-mod ride_modifiers;
 #[cfg(test)]
 mod runtime_tests;
 mod trail_config;
@@ -97,6 +96,7 @@ use motor_kinematics::MotorKinematicsTracker;
 pub(in crate::package) use motor_runtime::{
     MotorConfigSnapshot, MotorRuntimeSnapshot, snapshot_motor_config, snapshot_motor_runtime,
 };
+use nose_angling::NoseAngling;
 pub(in crate::package) use packet_response::{
     AllDataQueryPlan, RealtimeTelemetrySnapshot, RuntimeAllDataTelemetrySnapshot,
     prepare_all_data_query, reply_all_data, reply_info_snapshot, reply_legacy_realtime_data,
@@ -107,7 +107,6 @@ pub(in crate::package) use remote_control::ControllerInputSnapshot;
 pub(in crate::package) use remote_control::ControllerInputSource;
 use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
-use ride_modifiers::{RideModifierInput, RideModifierState};
 use trail_config::DeferredTrailConfigPersistence;
 pub(in crate::package) use trail_config::{
     TrailConfigUpdateDisposition, load_companion_trail_config, store_companion_trail_config,
@@ -498,7 +497,7 @@ pub struct FloatOutBoyPackageState {
     motor_config: MotorConfigSnapshot,
     remote_control: RemoteControlState,
     runtime_board_setpoint: vescpkg_rs::prelude::Angle,
-    ride_modifiers: RideModifierState,
+    nose_angling: NoseAngling,
     charging_ticks: WrappingTimer,
     engage_ticks: WrappingTimer,
     disengage_ticks: WrappingTimer,
@@ -636,7 +635,7 @@ impl FloatOutBoyPackageState {
             motor_config: MotorConfigSnapshot::default(),
             remote_control: RemoteControlState::default(),
             runtime_board_setpoint: Angle::default(),
-            ride_modifiers: RideModifierState::default(),
+            nose_angling: NoseAngling::default(),
             charging_ticks: WrappingTimer::default(),
             engage_ticks: WrappingTimer::default(),
             disengage_ticks: WrappingTimer::default(),
@@ -706,9 +705,6 @@ impl FloatOutBoyPackageState {
             self.frequency_trackers.imu.frequency(),
             FloatOutBoyRealtimeControlLatency::from_milliseconds(self.latency_tracker.excess_ms()),
             self.remote_control.input(),
-            FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(0.0),
-            FloatOutBoyRealtimeAtrSpeedBoost::from_units(0.0),
-            crate::protocol::FloatOutBoyRealtimeAtrTransitionBoost::from_factor(1.0),
         )
     }
 
@@ -1207,7 +1203,6 @@ impl FloatOutBoyPackageState {
             balance_pitch,
             roll,
             pitch,
-            crate::motor_torque::MotorTorque::ZERO,
         );
 
         self.apply_motor_control(motor, ride_state.run_state(), now);
@@ -1248,8 +1243,6 @@ impl FloatOutBoyPackageState {
             setpoint: setpoints.board() - self.trail_applied_optional_angle,
             balance_pitch,
             pitch_rate,
-            motor_erpm: self.all_data_payloads.electrical_speed(),
-            motor_current: self.all_data_payloads.motor_current(),
             motor_current_limits: self.motor_config.motor_current_limits,
             mode: ride_state.mode(),
             motor_torque_constant,

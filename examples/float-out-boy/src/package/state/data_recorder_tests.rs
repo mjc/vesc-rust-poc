@@ -649,8 +649,6 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
             vescpkg_rs::Angle::ZERO,
             vescpkg_rs::Angle::ZERO,
             vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
         ),
     );
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
@@ -787,8 +785,6 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
     state.all_data_payloads.set_setpoints(
         crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
             vescpkg_rs::Angle::from_degrees(-1.75),
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
             vescpkg_rs::Angle::ZERO,
             vescpkg_rs::Angle::ZERO,
             vescpkg_rs::Angle::ZERO,

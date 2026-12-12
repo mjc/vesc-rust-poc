@@ -2,7 +2,7 @@ use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::prelude::{Angle, AngularVelocity};
 use vescpkg_rs::{
-    AngleCurrentGain, DirectionalCurrentLimits, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
+    AngleCurrentGain, DirectionalCurrentLimits, IntegralCurrentGain, MotorCurrent,
     MotorCurrentLimit, RateCurrentGain,
 };
 
@@ -21,8 +21,6 @@ pub(crate) struct LoopInput {
     pub(crate) setpoint: Angle,
     pub(crate) balance_pitch: Angle,
     pub(crate) pitch_rate: AngularVelocity,
-    pub(crate) motor_erpm: ElectricalSpeed,
-    pub(crate) motor_current: MotorCurrent,
     pub(crate) motor_current_limits: DirectionalCurrentLimits<MotorCurrentLimit>,
     pub(crate) mode: FloatOutBoyMode,
     pub(crate) motor_torque_constant: MotorTorqueConstant,
@@ -36,7 +34,7 @@ pub(crate) struct PidState {
 
 /// Mutable control-loop state surrounding Float Out Boy's PID state.
 ///
-/// Source map: upstream stores these fields in `Data.pid`, `Data.booster`,
+/// Source map: upstream stores these fields in `Data.pid`,
 /// `Data.softstart_pid_limit`, and `Data.balance_current` while running
 /// `third_party/float-out-boy/src/main.c:924-954`.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]

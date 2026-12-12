@@ -2,46 +2,44 @@ use super::*;
 use crate::config::TiltbackVariableRate;
 use vescpkg_rs::ElectricalSpeed;
 
-fn input() -> RideModifierInput {
-    RideModifierInput {
-        base_setpoint: Angle::ZERO,
-        remote_setpoint: Angle::ZERO,
-        motor_erpm: Rpm::from_revolutions_per_minute(3_000.0),
-        wheelslip: FloatOutBoyWheelSlipState::None,
-    }
-}
-
 #[test]
 fn nose_angling_uses_measured_elapsed_time_after_a_delayed_iteration() {
     let config = FloatOutBoyConfigImage::defaults();
-    let mut input = input();
-    input.motor_erpm = Rpm::from_revolutions_per_minute(6_000.0);
-    let mut nominal = RideModifierState::default();
-    let mut delayed = RideModifierState::default();
+    let erpm = Rpm::from_revolutions_per_minute(6_000.0);
+    let mut nominal = NoseAngling::default();
+    let mut delayed = NoseAngling::default();
 
-    let nominal = nominal
-        .advance_elapsed(&config, input, VescSeconds::from_seconds(0.002))
-        .board();
-    let delayed = delayed
-        .advance_elapsed(&config, input, VescSeconds::from_seconds(0.004))
-        .board();
+    let nominal = nominal.advance(
+        &config,
+        erpm,
+        FloatOutBoyWheelSlipState::None,
+        VescSeconds::from_seconds(0.002),
+    );
+    let delayed = delayed.advance(
+        &config,
+        erpm,
+        FloatOutBoyWheelSlipState::None,
+        VescSeconds::from_seconds(0.004),
+    );
 
     assert_eq!(delayed, nominal * 2.0);
 }
 
 #[test]
-fn frozen_setpoints_preserves_channels_without_applying_nose_offset() {
-    let state = RideModifierState {
+fn engagement_clears_the_offset_even_if_the_wheel_is_slipping() {
+    let mut state = NoseAngling {
         nose: Angle::from_degrees(1.0),
     };
-
-    let frozen =
-        RideModifierState::frozen_setpoints(Angle::from_degrees(4.0), Angle::from_degrees(-1.0));
-    assert_eq!(frozen.board(), Angle::from_degrees(3.0));
-    assert_eq!(frozen.remote(), Angle::from_degrees(-1.0));
-
-    let resumed = state.applied_setpoints(Angle::from_degrees(4.0), Angle::from_degrees(-1.0));
-    assert_eq!(resumed.board(), Angle::from_degrees(4.0));
+    state.reset();
+    assert_eq!(
+        state.advance(
+            &FloatOutBoyConfigImage::defaults(),
+            Rpm::ZERO,
+            FloatOutBoyWheelSlipState::Detected,
+            VescSeconds::from_seconds(0.002)
+        ),
+        Angle::ZERO
+    );
 }
 
 #[test]
@@ -120,14 +118,20 @@ fn nose_angling_covers_source_thresholds_limits_directions_and_winddown() {
         );
     }
 
-    let mut state = RideModifierState::default();
-    state.update_nose(
+    let mut state = NoseAngling::default();
+    state.advance(
         &config,
         Rpm::from_revolutions_per_minute(10_000.0),
+        FloatOutBoyWheelSlipState::None,
         VescSeconds::from_seconds(0.01),
     );
     assert!((state.nose.as_degrees() - 1.0).abs() < 0.000_001);
-    state.update_nose(&config, Rpm::ZERO, VescSeconds::from_seconds(0.01));
+    state.advance(
+        &config,
+        Rpm::ZERO,
+        FloatOutBoyWheelSlipState::None,
+        VescSeconds::from_seconds(0.01),
+    );
     assert_eq!(state.nose, Angle::ZERO);
 }
 
@@ -175,19 +179,14 @@ fn wheelslip_holds_existing_nose_offset_instead_of_tracking_wheel_erpm() {
         vescpkg_rs::AngularVelocity::from_degrees_per_second(100.0),
     ));
 
-    let mut state = RideModifierState {
+    let mut state = NoseAngling {
         nose: Angle::from_degrees(0.5),
     };
-    let mut slip_input = input();
-    slip_input.motor_erpm = Rpm::from_revolutions_per_minute(10_000.0);
-    slip_input.wheelslip = FloatOutBoyWheelSlipState::Detected;
+    let erpm = Rpm::from_revolutions_per_minute(10_000.0);
+    let elapsed = VescSeconds::from_seconds(0.01);
+    let during_slip = state.advance(&config, erpm, FloatOutBoyWheelSlipState::Detected, elapsed);
+    assert_eq!(during_slip, Angle::from_degrees(0.5));
 
-    let during_slip = state.advance_elapsed(&config, slip_input, VescSeconds::from_seconds(0.01));
-    assert_eq!(state.nose, Angle::from_degrees(0.5));
-    assert_eq!(during_slip.board(), Angle::from_degrees(0.5));
-
-    slip_input.wheelslip = FloatOutBoyWheelSlipState::None;
-    let recovered = state.advance_elapsed(&config, slip_input, VescSeconds::from_seconds(0.01));
-    assert!(state.nose > Angle::from_degrees(0.5));
-    assert_eq!(recovered.board(), state.nose);
+    let recovered = state.advance(&config, erpm, FloatOutBoyWheelSlipState::None, elapsed);
+    assert!((recovered.as_degrees() - 1.5).abs() < 0.000_001);
 }

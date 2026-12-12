@@ -17,8 +17,7 @@ use vescpkg_rs::prelude::Angle;
 use vescpkg_rs::{
     AmpHoursCharged, AmpHoursDischarged, BatteryCurrent, BatteryLevel, BatteryVoltage,
     DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, MotorCurrent,
-    MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
-    WattHoursDischarged,
+    OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged, WattHoursDischarged,
 };
 
 /// Maximum-capacity Float Out Boy all-data response bytes.
@@ -51,7 +50,6 @@ vescpkg_rs::typed_field_groups! {
         beep_reason: FloatOutBoyBeepReason => beep_reason => with_beep_reason,
         footpad: FloatOutBoyFootpadSample => footpad => with_footpad,
         setpoints: FloatOutBoyRealtimeRuntimeSetpoints => setpoints => with_setpoints,
-        booster_torque: MotorTorque => booster_torque => with_booster_torque,
         motor_battery_voltage: BatteryVoltage => motor_battery_voltage => with_motor_battery_voltage,
         electrical_speed: ElectricalSpeed => electrical_speed => with_electrical_speed,
         vehicle_speed: VehicleSpeed => vehicle_speed => with_vehicle_speed,
@@ -132,9 +130,9 @@ impl FloatOutBoyAllDataPayloads {
 
         for setpoint in [
             self.setpoints().board(),
-            self.setpoints().atr(),
+            Angle::ZERO, // retired ATR
             self.setpoints().brake_tilt(),
-            self.setpoints().torque_tilt(),
+            Angle::ZERO, // retired torque tilt
             self.setpoints().turn_tilt(),
             self.setpoints().remote(),
         ] {
@@ -142,11 +140,7 @@ impl FloatOutBoyAllDataPayloads {
         }
 
         packet.push_scaled_i16(degrees(self.pitch()), 10.0);
-        packet.push(offset_scaled_u8(
-            self.booster_torque().as_newton_meters(),
-            1.0,
-            128.0,
-        ));
+        packet.push(128); // retired Booster torque, offset binary zero
         self.append_motor_response(packet, duty_raw);
     }
 
@@ -219,13 +213,11 @@ impl FloatOutBoyAllDataPayloads {
         balance_pitch: Angle,
         roll: Angle,
         pitch: Angle,
-        booster_torque: MotorTorque,
     ) {
         self.balance_current = balance_current;
         self.balance_pitch = balance_pitch;
         self.roll = roll;
         self.pitch = pitch;
-        self.booster_torque = booster_torque;
     }
 
     /// Update the ride state in place.
@@ -252,7 +244,6 @@ impl FloatOutBoyAllDataPayloads {
     pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::Angle) {
         self.balance_current = MotorCurrent::default();
         self.setpoints = FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint);
-        self.booster_torque = MotorTorque::default();
         self.duty_cycle = DutyCycle::new(vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.0));
     }
 

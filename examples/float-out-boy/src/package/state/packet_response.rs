@@ -29,7 +29,6 @@ pub(in crate::package) struct InfoSnapshot {
 pub(in crate::package) struct LegacyRealtimeSnapshot {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     remote_input: SignedRatio,
-    atr_accel_diff: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -228,7 +227,6 @@ pub(in crate::package) fn reply_legacy_realtime_data(
         &encode_float_out_boy_get_realtime_data_response_with_remote(
             &snapshot.all_data_payloads,
             snapshot.remote_input,
-            snapshot.atr_accel_diff,
         ),
     )
 }
@@ -323,7 +321,6 @@ impl FloatOutBoyPackageState {
         LegacyRealtimeSnapshot {
             all_data_payloads: self.all_data_payloads,
             remote_input: self.remote_control.input(),
-            atr_accel_diff: 0.0,
         }
     }
 

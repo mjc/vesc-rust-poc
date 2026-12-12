@@ -332,9 +332,7 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         Angle::from_degrees(1.5),
-        Angle::from_degrees(0.25),
         Angle::from_degrees(-0.5),
-        Angle::from_degrees(0.75),
         Angle::from_degrees(-0.125),
         Angle::from_degrees(2.0),
     );
@@ -347,7 +345,6 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
         setpoints,
-        MotorTorque::from_newton_meters(1.25),
         BatteryVoltage::new(Voltage::from_volts(73.5)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2420.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.4)),
@@ -381,7 +378,6 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
     assert_f32_eq!(payload.setpoints().remote().as_degrees(), 2.0);
     assert_f32_eq!(payload.pitch().as_radians(), 0.04);
     assert_f32_eq!(payload.balance_current().current().as_amps(), 9.5);
-    assert_f32_eq!(payload.booster_torque().as_newton_meters(), 1.25);
     assert_f32_eq!(payload.vehicle_speed().speed().as_meters_per_second(), 3.4);
     assert_f32_eq!(
         payload
@@ -418,8 +414,8 @@ fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
     assert_eq!(
         payload.encode_base_response(1),
         [
-            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
-            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
+            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
+            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
         ]
     );
 }
@@ -444,8 +440,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
-            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
+            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
+            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
         ]
     );
     assert_eq!(
@@ -455,8 +451,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 2, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
-            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0,
+            101, 10, 2, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
+            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0,
         ]
     );
     assert_eq!(
@@ -466,8 +462,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 3, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
-            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
+            101, 10, 3, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
+            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
             1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 19, 144,
         ]
     );
@@ -478,8 +474,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 9, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
-            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
+            101, 10, 9, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
+            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
             1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 19, 144, 0, 12, 3, 56,
         ]
     );

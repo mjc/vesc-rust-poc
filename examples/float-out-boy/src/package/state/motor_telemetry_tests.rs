@@ -462,9 +462,8 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
         FloatOutBoyFootpadState::None,
     );
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
@@ -472,7 +471,6 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             .with_ride_state(ride_state)
             .with_footpad(no_footpads)
             .with_setpoints(setpoints)
-            .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0))
             .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.5))),
     );
 

@@ -404,8 +404,8 @@ fn apply_trail_active_setpoints(
     gates: TrailControlGates,
     theta_load: Angle,
 ) {
-    let stock_setpoints = state.all_data_payloads.setpoints();
-    let (brake_out, turn_out) = step_trail_modifiers(state, tick, gates, stock_setpoints.board());
+    let base_setpoints = state.all_data_payloads.setpoints();
+    let (brake_out, turn_out) = step_trail_modifiers(state, tick, gates, base_setpoints.board());
     // Slew from zero on re-entry even when the individual filters were still decaying.
     let apply = |previous, target| {
         next_applied_optional_reference(
@@ -427,12 +427,10 @@ fn apply_trail_active_setpoints(
         theta_load + turn_out.theta_turn,
     );
     let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
-        stock_setpoints.board() + theta_total,
-        stock_setpoints.atr(),
+        base_setpoints.board() + theta_total,
         brake_out.theta_brake,
-        stock_setpoints.torque_tilt(),
         turn_out.theta_turn,
-        stock_setpoints.remote(),
+        base_setpoints.remote(),
     );
     state.all_data_payloads.set_setpoints(adjusted);
 }
