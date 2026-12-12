@@ -1,8 +1,4 @@
-//! Physically normalized world-yaw lateral acceleration turn compensation and carve FF derate.
-//!
-//! Computes `omega_z_world` via the quaternion world-up vector dot product with body gyro
-//! (avoiding Euler yaw differentiation and legacy `72 deg/s` clamping), normalizes
-//! `a_lat / g`, attenuates cleanly on hills/rough chatter, and derates optional FF only.
+//! Carve response from the heading rate of the horizontal forward projection.
 
 use crate::trail::physics::{BoardSpeed, BodyGyroRadS, GRAVITY_M_S2, WorldYawRate, world_yaw_rate};
 use crate::trail::{Acceleration, AccelerationG, Angle, TrailConfigV1, VescSeconds};
@@ -20,6 +16,30 @@ const TURN_RATE_ENTER_DEG_PER_S: f32 = 10.0;
 const TURN_RATE_EXIT_DEG_PER_S: f32 = 15.0;
 const FF_DERATE_MAX: f32 = 0.75;
 const ROUGH_TRANSIENT_REF_M_S2: f32 = 2.5;
+
+// For body forward X and world up u expressed in body axes, heading rate
+// is u dot (X cross (gyro cross X)) divided by the horizontal length squared.
+// Rotation about X alone cannot change heading, even on a slope.
+fn horizontal_heading_rate(quat: ImuQuaternion, gyro: BodyGyroRadS) -> Option<(f32, f32)> {
+    let unit = quat.normalized()?;
+    let (w, x, y, z) = (
+        unit.w().as_f32(),
+        unit.x().as_f32(),
+        unit.y().as_f32(),
+        unit.z().as_f32(),
+    );
+    let uy = 2.0 * (w * x + y * z);
+    let uz = 1.0 - 2.0 * (x * x + y * y);
+    let norm_sq = uy * uy + uz * uz;
+    if !gyro.is_finite() {
+        return None;
+    }
+    if norm_sq < 0.0625 {
+        return world_yaw_rate(unit, gyro).map(|rate| (rate.as_radians_per_second(), 0.25));
+    }
+    let [_, pitch, yaw] = gyro.as_array();
+    Some(((pitch * uy + yaw * uz) / norm_sq, 1.0))
+}
 
 /// Single-tick input to [`TrailTurnState::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,8 +71,8 @@ pub struct TurnInput {
 /// Output from [`TrailTurnState::step`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TurnOutput {
-    /// World-vertical yaw rate (unclamped across Euler wrap).
-    pub omega_z_world: WorldYawRate,
+    /// Filtered horizontal heading rate, in radians per second.
+    pub heading_rate: WorldYawRate,
     /// Physically normalized lateral acceleration `|v * omega_z| / g` capped at `turn_c_max_g`.
     pub a_lat: AccelerationG,
     /// Turn confidence `[0.0, 1.0]` (attenuated by rough chatter or wheelslip).
@@ -63,7 +83,7 @@ pub struct TurnOutput {
     pub theta_turn: Angle,
 }
 
-/// Stateful world-yaw lateral acceleration carve compensator.
+/// Stateful horizontal heading lateral acceleration carve compensator.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailTurnState {
     omega_z_filt_rad_s: f32,
@@ -90,17 +110,18 @@ impl TrailTurnState {
     }
 
     /// Return the currently applied turn nose-up offset.
+    #[cfg(test)]
     #[must_use]
     pub const fn current_theta_turn(&self) -> Angle {
         Angle::from_degrees(self.theta_turn_deg)
     }
 
-    /// Advance world-yaw carve estimation and emit `theta_turn` and `ff_derate`.
+    /// Advance horizontal heading carve estimation and emit `theta_turn` and `ff_derate`.
     #[must_use]
     pub fn step(&mut self, config: &TrailConfigV1, input: TurnInput) -> TurnOutput {
         let dt_s = input.dt.as_seconds();
         let roll_rad = input.roll.as_radians();
-        let Some(omega_z_raw) = world_yaw_rate(input.quat, input.gyro) else {
+        let Some((heading_rate, quality)) = horizontal_heading_rate(input.quat, input.gyro) else {
             self.reset();
             return TurnOutput::default();
         };
@@ -117,12 +138,7 @@ impl TrailTurnState {
             return TurnOutput::default();
         }
 
-        crate::trail::lpf_step(
-            &mut self.omega_z_filt_rad_s,
-            omega_z_raw.as_radians_per_second(),
-            dt_s,
-            TAU_YAW_S,
-        );
+        crate::trail::lpf_step(&mut self.omega_z_filt_rad_s, heading_rate, dt_s, TAU_YAW_S);
 
         let a_lat_m_s2 = (input.v_board.as_meters_per_second() * self.omega_z_filt_rad_s).abs();
         let c_max = config.turn_c_max_g.max(0.1);
@@ -140,7 +156,7 @@ impl TrailTurnState {
             let rough_ratio = (input.r_transient.abs().as_meters_per_second_squared()
                 / ROUGH_TRANSIENT_REF_M_S2)
                 .max(0.0);
-            1.0 / (1.0 + rough_ratio * rough_ratio)
+            quality / (1.0 + rough_ratio * rough_ratio)
         };
         let alpha_conf = crate::trail::lpf_alpha(dt_s, TAU_TURN_CONF_S);
         self.turn_conf =
@@ -183,7 +199,7 @@ impl TrailTurnState {
             .clamp(0.0, FF_DERATE_MAX);
 
         TurnOutput {
-            omega_z_world: WorldYawRate::from_radians_per_second(self.omega_z_filt_rad_s),
+            heading_rate: WorldYawRate::from_radians_per_second(self.omega_z_filt_rad_s),
             a_lat: AccelerationG::from_g(c_yaw),
             turn_conf: self.turn_conf,
             ff_derate,
@@ -204,6 +220,21 @@ mod tests {
             ImuQuaternionY::new(y),
             ImuQuaternionZ::new(z),
         )
+    }
+
+    #[test]
+    fn inclined_heading_rejects_rock_and_degrades_near_vertical() {
+        let q = quat_wxyz(0.866_025_4, 0.0, 0.5, 0.0);
+        let (rate, quality) =
+            horizontal_heading_rate(q, BodyGyroRadS::new([3.0, 0.0, 0.5])).unwrap();
+        assert!((rate - 1.0).abs() < 1e-5 && quality > 0.99);
+        let half = core::f32::consts::FRAC_1_SQRT_2;
+        let (_, quality) = horizontal_heading_rate(
+            quat_wxyz(half, 0.0, half, 0.0),
+            BodyGyroRadS::new([1.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        assert!(quality < 0.5);
     }
 
     fn run_turn_ticks(

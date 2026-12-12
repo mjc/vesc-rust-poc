@@ -482,6 +482,8 @@ impl TrailTelemetryAccumulator {
             theta_load_active_deg: tick.compensation.theta_load_active.as_degrees(),
             setpoint_active_deg: tick.compensation.setpoint_active.as_degrees(),
             i_cmd_active_a: tick.compensation.i_cmd_active.as_amps(),
+            optional_current_a: tick.compensation.allocator.shaping_granted.as_amps()
+                + tick.compensation.allocator.i_ff_granted.as_amps(),
             a_load_min_m_s2: metrics.a_load_min_m_s2,
             a_load_max_m_s2: metrics.a_load_max_m_s2,
             i_q_meas_min_a: metrics.i_q_meas_min_a,

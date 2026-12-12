@@ -570,9 +570,13 @@ fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
             InputCurrent::new(Current::from_amps(4.5)),
             DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
         );
-        state
-            .trail_imu_fast_latch
-            .record_sample(air_sample, state.balance_filter.orientation());
+        state.handle_imu_control_sample_with_inputs(
+            air_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
         let _ = tick_float_out_boy_main_thread_with(
             &mut state,
             &fw.telemetry(),

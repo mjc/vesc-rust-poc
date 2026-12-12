@@ -9,11 +9,13 @@ use vescpkg_rs::prelude::VescSeconds;
 const TRAIL_OPTIONAL_REFERENCE_RATE_DEG_S: f32 = 60.0;
 
 pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
+    state.trail_previous_iq = None;
     state.trail_observer.reset();
     state.trail_observer_output = crate::trail::ObserverOutput::default();
     state.trail_setpoint.reset();
     state.trail_setpoint_output = crate::trail::SetpointOutput::default();
     state.trail_applied_optional_angle = Angle::ZERO;
+    state.trail_brake_free_angle = Angle::ZERO;
     state.trail_brake.reset();
     state.trail_brake_output = crate::trail::BrakeOutput::default();
     state.trail_turn.reset();
@@ -80,11 +82,23 @@ pub(super) fn update_trail_control(
     elapsed: VescSeconds,
     above_duty_limit: bool,
 ) {
-    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible()
+        && imu.is_ready
+        && state.trail_inputs_fresh();
+    let elapsed = state.trail_interval.unwrap_or(elapsed);
+    let iq = state
+        .all_data_payloads
+        .directional_motor_current()
+        .current();
+    let previous = state.trail_previous_iq.replace(iq).unwrap_or(iq);
+    // The wheel derivative spans the previous and current acquisitions.
+    let mean_iq = vescpkg_rs::DirectionalMotorCurrent::new(
+        vescpkg_rs::prelude::Current::from_amps(0.5 * (previous.as_amps() + iq.as_amps())),
+    );
     let plant = state.trail_plant_params(&state.trail_config);
     let angular_rate = imu.angular_rate;
-    let gyro_axle =
-        crate::balance::pitch_rate(phase.imu_roll, angular_rate.pitch(), angular_rate.yaw());
+    // Wheel speed is relative to the physical body Y axle, even on a bank.
+    let gyro_axle = angular_rate.pitch();
     let propulsion_gain_override = state
         .trail_online_id
         .active_propulsion_gain(&state.trail_config);
@@ -96,7 +110,7 @@ pub(super) fn update_trail_control(
             wheelslip: phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
             v_vesc: state.all_data_payloads.vehicle_speed(),
             gyro_axle,
-            i_q_meas: state.all_data_payloads.directional_motor_current(),
+            i_q_meas: mean_iq,
             torque_constant: plant.torque_constant,
             wheel_radius: plant.wheel_radius,
         },
@@ -146,7 +160,7 @@ pub(super) fn update_trail_control(
             } else if trail_setpoint_permitted {
                 TrailControlPhase::Applied
             } else {
-                TrailControlPhase::Shadow
+                TrailControlPhase::Monitoring
             },
             protection_active,
             landing_protection_active: non_wheelslip_protection,
@@ -179,7 +193,9 @@ fn resolve_contact_tick_context(
     Option<crate::trail::LandingSample>,
     bool,
 ) {
-    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let eligible = imu.is_ready
+        && state.trail_inputs_fresh()
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let active_aided =
         state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
     let orientation = if let Some(active_aided_ori) = active_aided
@@ -389,7 +405,7 @@ pub(super) fn sample_trail_contact_from_runtime(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrailControlPhase {
     Inactive,
-    Shadow,
+    Monitoring,
     Applied,
 }
 
@@ -420,20 +436,18 @@ fn apply_trail_active_setpoints(
     theta_load: Angle,
     stock_setpoints: crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
 ) {
-    let (brake_out, turn_out, _gains_out) = step_trail_phase2_modules(
-        state,
-        imu,
-        phase,
-        elapsed,
-        gates,
-        stock_setpoints.board() + theta_load,
-    );
+    let (brake_out, turn_out, _gains_out) =
+        step_trail_phase2_modules(state, imu, phase, elapsed, gates, stock_setpoints.board());
     {
         // Internal filters can continue to decay while masked. Independently slew
         // the combined reference from zero on re-entry so retained filter state
         // cannot create a one-tick step.
         let theta_target = if gates.setpoint_permitted() && !gates.protection_active {
-            theta_load + brake_out.theta_brake + turn_out.theta_turn
+            Angle::from_degrees(
+                (theta_load + brake_out.theta_brake + turn_out.theta_turn)
+                    .as_degrees()
+                    .clamp(-15.0, 15.0),
+            )
         } else {
             Angle::ZERO
         };
@@ -445,6 +459,14 @@ fn apply_trail_active_setpoints(
             elapsed,
         );
         state.trail_applied_optional_angle = theta_total;
+        let brake = brake_out.theta_brake.as_degrees();
+        let total = theta_total.as_degrees();
+        let share = if brake * total > 0.0 {
+            brake.abs().min(total.abs()).copysign(total)
+        } else {
+            0.0
+        };
+        state.trail_brake_free_angle = Angle::from_degrees(total - share);
         let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
             stock_setpoints.board() + theta_total,
             stock_setpoints.atr(),
@@ -503,7 +525,7 @@ fn step_trail_phase2_modules(
     phase: &TransitionPhase,
     elapsed: VescSeconds,
     gates: TrailPhase2Gates,
-    load_plus_stock: Angle,
+    stock: Angle,
 ) -> (
     crate::trail::BrakeOutput,
     crate::trail::TurnOutput,
@@ -515,7 +537,16 @@ fn step_trail_phase2_modules(
     // are telemetry/shadow state until the application gate admits them.
     let phase2_angle_active = phase2_active;
     let observer = state.trail_observer_output;
-    let setpoint_brake_free = load_plus_stock + state.trail_turn.current_theta_turn();
+    // Use the last admitted reference, excluding its brake share.
+    let allocation = state.trail_allocator_output;
+    let request = allocation.shaping_request.as_amps();
+    let fraction = if request.abs() > 1.0e-6 {
+        allocation.shaping_granted.as_amps() / request
+    } else {
+        0.0
+    };
+    let setpoint_brake_free =
+        stock + Angle::from_degrees(state.trail_brake_free_angle.as_degrees() * fraction);
     let kp_eff = compute_brake_kp_eff(state);
 
     let brake_out = state.trail_brake.step(
@@ -588,12 +619,7 @@ fn step_trail_landing_guard_and_bounds(
     let centering =
         phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
     let landing_boost_allowed = !gates.landing_protection_active;
-    let landing_active = phase2_active
-        && !centering
-        && ((state.trail_config.gains_enable && landing_boost_allowed)
-            || state.trail_config.airborne_iq_cap_enable
-            || state.trail_config.early_hv_pushback_enable
-            || state.trail_config.slip_tc_enable);
+    let landing_active = phase2_active && !centering;
     let landing_out = step_trail_landing(state, imu, elapsed, landing_active);
     if state.trail_config.gains_enable && landing_boost_allowed && gates.setpoint_permitted() {
         gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
@@ -696,7 +722,9 @@ fn update_trail_ahrs_and_imu_experiments(
     wheelslip: bool,
     observer: crate::trail::ObserverOutput,
 ) {
-    let ride_eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let ride_eligible = imu.is_ready
+        && state.trail_inputs_fresh()
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let active_aided =
         state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
     let slip_consumers_active =
@@ -770,7 +798,9 @@ fn update_trail_online_id_experiment(
     observer: crate::trail::ObserverOutput,
     plant: super::super::TrailPlantParams,
 ) {
-    let ride_eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
+    let ride_eligible = imu.is_ready
+        && state.trail_inputs_fresh()
+        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
     let online_id_active = state.trail_config.auto_calibrate_ka_enable && ride_eligible;
 
     if !online_id_active {

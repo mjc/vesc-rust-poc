@@ -77,7 +77,7 @@ pub struct ObserverOutput {
     pub v_board: BoardSpeed,
     /// Uncompensated VESC wheel speed retained for telemetry rock-test comparison.
     pub r_raw_vesc: VehicleSpeed,
-    /// Projected axle pitch rate.
+    /// Physical body Y angular rate about the wheel axle.
     pub gyro_axle: AngularVelocity,
     /// Filtered measured longitudinal acceleration.
     pub a_meas_board: Acceleration,
@@ -86,7 +86,7 @@ pub struct ObserverOutput {
     pub a_free_raw: Acceleration,
     /// Filtered flat-ground predicted free-rolling acceleration.
     pub a_free_board: Acceleration,
-    /// Estimated longitudinal load acceleration `a_free - a_meas` (`+` = uphill when moving forward).
+    /// Estimated longitudinal load acceleration `a_free - a_meas` (positive opposes forward motion). Grade and drag are individually unknown.
     pub a_load: Acceleration,
     /// Sustained terrain load channel (`tau_slow = 0.35 s`) separating hills from brief bumps.
     pub r_slow: Acceleration,

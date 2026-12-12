@@ -56,6 +56,7 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         theta_load_active_deg: 0.0,
         setpoint_active_deg: 0.5,
         i_cmd_active_a: 12.0,
+        optional_current_a: 0.0,
         a_load_min_m_s2: -0.2,
         a_load_max_m_s2: 2.0,
         i_q_meas_min_a: 2.0,

@@ -792,6 +792,8 @@ pub struct TrailTelemetryV1 {
     pub setpoint_active_deg: f32,
     /// Active commanded PID current in Amps.
     pub i_cmd_active_a: f32,
+    /// Optional shaping and feedforward actually granted (formerly reserved).
+    pub optional_current_a: f32,
     /// Interval minimum observed `a_load` in m/s^2.
     pub a_load_min_m_s2: f32,
     /// Interval maximum observed `a_load` in m/s^2.
@@ -878,6 +880,7 @@ impl TrailTelemetryV1 {
         theta_load_active_deg: 0.0,
         setpoint_active_deg: 0.0,
         i_cmd_active_a: 0.0,
+        optional_current_a: 0.0,
         a_load_min_m_s2: 0.0,
         a_load_max_m_s2: 0.0,
         i_q_meas_min_a: 0.0,
@@ -949,7 +952,7 @@ impl TrailTelemetryV1 {
         writer.write_f32(self.setpoint_active_deg).ok()?;
         writer.write_f32(self.learned_mass_kg).ok()?;
         writer.write_f32(self.i_cmd_active_a).ok()?;
-        writer.write_f32(0.0).ok()?;
+        writer.write_f32(self.optional_current_a).ok()?;
         for value in [
             self.a_load_min_m_s2,
             self.a_load_max_m_s2,
@@ -1040,7 +1043,7 @@ impl TrailTelemetryV1 {
         let setpoint_active_deg = reader.read_f32().map_err(err)?;
         let learned_mass_kg = reader.read_f32().map_err(err)?;
         let i_cmd_active_a = reader.read_f32().map_err(err)?;
-        let _reserved_icmd_shadow = reader.read_f32().map_err(err)?;
+        let optional_current_a = reader.read_f32().map_err(err)?;
         let a_load_min_m_s2 = reader.read_f32().map_err(err)?;
         let a_load_max_m_s2 = reader.read_f32().map_err(err)?;
         let i_q_meas_min_a = reader.read_f32().map_err(err)?;
@@ -1077,6 +1080,7 @@ impl TrailTelemetryV1 {
                 theta_load_active_deg,
                 setpoint_active_deg,
                 i_cmd_active_a,
+                optional_current_a,
                 a_load_min_m_s2,
                 a_load_max_m_s2,
                 i_q_meas_min_a,

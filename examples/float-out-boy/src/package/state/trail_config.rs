@@ -176,13 +176,13 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) -> TrailTelemetryV1 {
         let device_time_us = self.record_trail_clock_tick(now);
-        let motor_age_ms = self.trail_motor_sample_ticks.map_or(0, |sample_at| {
+        let motor_age_ms = self.trail_motor_sample_ticks.map_or(u16::MAX, |sample_at| {
             let age_ms = now.wrapping_duration_since(sample_at).as_millis();
             u16::try_from(age_ms).unwrap_or(u16::MAX)
         });
         let mut snapshot = self.trail_telemetry.take_snapshot(
             device_time_us,
-            self.trail_imu_seq,
+            self.trail_paired_imu_seq,
             self.trail_main_seq,
             motor_age_ms,
         );

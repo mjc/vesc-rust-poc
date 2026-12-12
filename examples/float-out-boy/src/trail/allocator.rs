@@ -361,6 +361,10 @@ pub struct AllocatorOutput {
     pub i_hit_ff_req: MotorCurrent,
     /// Total optional feedforward granted (motor frame).
     pub i_ff_granted: MotorCurrent,
+    /// Incremental gain and reference request, independent of base feedback.
+    pub shaping_request: MotorCurrent,
+    /// Admitted after both base feedback and feedforward.
+    pub shaping_granted: MotorCurrent,
     /// Total pre-EMA target current (`i_fb_granted_motor + i_ff_granted`, motor frame).
     pub target_motor: MotorCurrent,
     /// Final split-filtered command (`clamp(ema_fb + i_ff_granted, i_min_motor, i_max_motor)`).
@@ -383,6 +387,43 @@ pub struct TrailCurrentAllocator {
     prev_ff_motor_a: f32,
     fb_ema_motor_a: f32,
     voc_estimator: OpenCircuitVoltageEstimator,
+}
+
+impl AllocatorOutput {
+    pub(crate) fn admit_shaping(&mut self, request: f32, bounds: &PrecomputedMotorBounds) {
+        if !request.is_finite() {
+            return;
+        }
+        self.shaping_request = MotorCurrent::from_amps(request);
+        let base = self.i_fb_req_motor.as_amps();
+        let filtered = self.emitted_motor.as_amps() - self.i_ff_granted.as_amps();
+        if bounds.h_temp <= 0.0
+            || bounds.h_duty <= 0.0
+            || request * base < 0.0
+            || request * filtered < 0.0
+            || ff_direction_blocked(
+                bounds,
+                request,
+                if bounds.forward_electrical_polarity {
+                    1.0
+                } else {
+                    -1.0
+                },
+            )
+        {
+            return;
+        }
+        let (lo, hi) = remaining_ff_window(
+            bounds.i_min_ff.as_amps().max(self.i_min_motor.as_amps()),
+            bounds.i_max_ff.as_amps().min(self.i_max_motor.as_amps()),
+            self.target_motor.as_amps(),
+            self.emitted_motor.as_amps(),
+        );
+        let granted = clamp_finite(request, lo, hi);
+        self.shaping_granted = MotorCurrent::from_amps(granted);
+        self.target_motor += self.shaping_granted;
+        self.emitted_motor += self.shaping_granted;
+    }
 }
 
 impl TrailCurrentAllocator {
@@ -531,6 +572,8 @@ impl TrailCurrentAllocator {
             i_load_ff_req: MotorCurrent::from_amps(i_load_ff_req),
             i_hit_ff_req: MotorCurrent::from_amps(i_hit_ff_req),
             i_ff_granted: MotorCurrent::from_amps(ff_granted),
+            shaping_request: MotorCurrent::ZERO,
+            shaping_granted: MotorCurrent::ZERO,
             target_motor: MotorCurrent::from_amps(target_motor),
             emitted_motor: MotorCurrent::from_amps(emitted_motor),
             h_duty,

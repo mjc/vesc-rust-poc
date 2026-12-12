@@ -784,7 +784,7 @@ fn qml_upper_hud_integrates_trail_feel_visuals_and_toggles() {
     assert!(FLOAT_OUT_BOY_QML.contains("MouseArea{id:hudLoadBarTap"));
     assert!(FLOAT_OUT_BOY_QML.contains("Rectangle{id:loadDeadbandPosTick"));
     assert!(FLOAT_OUT_BOY_QML.contains("Rectangle{id:loadDeadbandNegTick"));
-    assert!(FLOAT_OUT_BOY_QML.contains("property real trailGradeDeg:"));
+    assert!(FLOAT_OUT_BOY_QML.contains("property bool trailLoadKnown:"));
     assert!(FLOAT_OUT_BOY_QML.contains("property real trailGroundOpacity:"));
     assert!(FLOAT_OUT_BOY_QML.contains("property real trailAirDrop:"));
     assert!(FLOAT_OUT_BOY_QML.contains("property string satText:state.hudLimiterText"));

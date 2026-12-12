@@ -451,7 +451,9 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                 let source = ctx.with_state_mut(|state| state.controller_input_source());
                 if let Some(source) = source {
                     let telemetry = firmware.telemetry();
-                    let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
+                    let sampled_at = firmware.clock().now();
+                    let mut telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
+                    telemetry_snapshot.sampled_at = Some(sampled_at);
                     let firmware_inputs = firmware.inputs();
                     let input = super::state::ControllerInputSnapshot::sample(
                         source,

@@ -98,6 +98,7 @@ pub(in crate::package) fn snapshot_motor_config(
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct MotorRuntimeSnapshot {
+    pub(in crate::package) sampled_at: Option<vescpkg_rs::prelude::TimestampTicks>,
     pub(super) battery_current: InputCurrent,
     pub(super) battery_current_unfiltered: InputCurrent,
     pub(super) duty_cycle: DutyCycle,
@@ -120,6 +121,7 @@ pub(in crate::package) fn snapshot_motor_runtime(
     telemetry: &impl MotorTelemetry,
 ) -> MotorRuntimeSnapshot {
     MotorRuntimeSnapshot {
+        sampled_at: None,
         battery_current: telemetry.battery_current(),
         battery_current_unfiltered: telemetry.battery_current_unfiltered(),
         duty_cycle: telemetry.duty_cycle(),

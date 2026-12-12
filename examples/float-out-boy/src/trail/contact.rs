@@ -41,7 +41,7 @@ const MAX_CONTIGUOUS_DT_S: f32 = 0.015;
 const DIR_HYST_FAST_SPEED_M_S: f32 = 0.15;
 const DIR_HYST_SLOW_SPEED_M_S: f32 = 0.02;
 const DIR_HYST_DWELL_S: f32 = 0.020;
-const MAX_R_GRADE_HELD_G: f32 = 0.35;
+const MAX_HELD_LOAD_G: f32 = 0.35;
 const MAX_R_BASE_AGE_S: f32 = 2.0;
 const EPISODE_GAP_MERGE_S: f32 = 0.200;
 const EPISODE_GE_80MS_S: f32 = 0.080;
@@ -237,7 +237,7 @@ pub struct TrailContactObserver {
     a_imu_roll_m: Acceleration,
     a_motor_m: Acceleration,
     a_imu_roll_f_prev: Acceleration,
-    r_grade_held: Acceleration,
+    external_load_held: Acceleration,
     dir_hyst: TravelDirection,
     dir_flip_dwell_s: f32,
     drive_align: DriveAlignState,
@@ -279,7 +279,7 @@ impl TrailContactObserver {
             a_imu_roll_m: Acceleration::ZERO,
             a_motor_m: Acceleration::ZERO,
             a_imu_roll_f_prev: Acceleration::ZERO,
-            r_grade_held: Acceleration::ZERO,
+            external_load_held: Acceleration::ZERO,
             dir_hyst: TravelDirection::Forward,
             dir_flip_dwell_s: 0.0,
             drive_align: DriveAlignState::Coast,
@@ -380,9 +380,8 @@ impl TrailContactObserver {
         v_abs: Speed,
     ) -> Acceleration {
         self.a_f_w = a_raw_w;
-        let dfz_init = self.a_f_w.z();
-        let a_horiz_init = h_w.dot_accel(self.a_f_w);
-        let a_roll_init = self.project_imu_roll(a_horiz_init, dfz_init);
+        // Residual load cannot supply the missing geometric grade.
+        let a_roll_init = h_w.dot_accel(self.a_f_w);
         self.prime_state = PrimeState::Primed;
         self.prev_wheel_radius = Some(input.wheel_radius);
         self.prev_v_board = v_board;
@@ -393,7 +392,7 @@ impl TrailContactObserver {
         self.a_motor_f = input.a_free_raw;
         self.a_motor_m = input.a_free_raw;
         self.n_z_filt = AccelerationG::from_g(
-            (dfz_init.as_meters_per_second_squared() + GRAVITY_M_S2) / GRAVITY_M_S2,
+            (self.a_f_w.z().as_meters_per_second_squared() + GRAVITY_M_S2) / GRAVITY_M_S2,
         );
         self.v_pre_env = v_abs;
         self.dir_hyst = if v_board.as_meters_per_second() < 0.0
@@ -429,9 +428,7 @@ impl TrailContactObserver {
                     *slot += alpha_f * (raw - *slot);
                 }
                 self.a_f_w = WorldAccelMps2::new(filtered);
-                let dfz_f = self.a_f_w.z();
-                let a_horiz_f = h_w.dot_accel(self.a_f_w);
-                self.project_imu_roll(a_horiz_f, dfz_f)
+                h_w.dot_accel(self.a_f_w)
             }
             PrimeState::Unprimed => self.prime_kinematics(input, a_raw_w, h_w, v_board, v_abs),
         };
@@ -566,7 +563,7 @@ impl TrailContactObserver {
     ) -> ChannelBStep {
         let a_motor_f_mps2 = self.a_motor_f.as_meters_per_second_squared();
         let a_wheel_f_mps2 = self.a_wheel_f.as_meters_per_second_squared();
-        let r_grade_mps2 = self.r_grade_held.as_meters_per_second_squared();
+        let external_load_mps2 = self.external_load_held.as_meters_per_second_squared();
         let v_board_mps = kin.v_board.as_meters_per_second();
         let v_abs_mps = kin.v_abs.as_meters_per_second();
         let s_q = kin.s_q.sign();
@@ -574,7 +571,7 @@ impl TrailContactObserver {
         let ka_uncertainty = if input.ka_converged {
             0.0
         } else {
-            (0.25 * (a_motor_f_mps2 - r_grade_mps2).abs()).min(0.75)
+            (0.25 * (a_motor_f_mps2 - external_load_mps2).abs()).min(0.75)
         };
         let sigma_f = 0.70
             + 1.80 / (1.0 + v_abs_mps + 0.5 * v_board_mps * v_board_mps)
@@ -588,7 +585,7 @@ impl TrailContactObserver {
         };
         let s_admit_f = if kin.motoring_aligned {
             if input.propulsion_gain.is_some() {
-                s_q * (a_wheel_f_mps2 - (a_motor_f_mps2 - r_grade_mps2))
+                s_q * (a_wheel_f_mps2 - (a_motor_f_mps2 - external_load_mps2))
             } else {
                 s_drive_f
             }
@@ -861,12 +858,12 @@ impl TrailContactObserver {
             && self.e_imp.as_ratio() < 0.15
             && !ch_a.air_confirmed;
         if cleanly_grounded {
-            let max_grade = MAX_R_GRADE_HELD_G * GRAVITY_M_S2;
-            self.r_grade_held = Acceleration::from_meters_per_second_squared(
+            let max_load = MAX_HELD_LOAD_G * GRAVITY_M_S2;
+            self.external_load_held = Acceleration::from_meters_per_second_squared(
                 input
                     .r_slow
                     .as_meters_per_second_squared()
-                    .clamp(-max_grade, max_grade),
+                    .clamp(-max_load, max_load),
             );
         }
 
@@ -1008,16 +1005,6 @@ impl TrailContactObserver {
         } else {
             ContactRegime::Grounded
         }
-    }
-
-    fn project_imu_roll(&self, a_horiz_f: Acceleration, dfz_f: Acceleration) -> Acceleration {
-        let s_gamma =
-            (self.r_grade_held.as_meters_per_second_squared() / GRAVITY_M_S2).clamp(-1.0, 1.0);
-        let c_gamma = vescpkg_rs::sqrt((1.0 - s_gamma * s_gamma).max(0.0));
-        Acceleration::from_meters_per_second_squared(
-            c_gamma * a_horiz_f.as_meters_per_second_squared()
-                + s_gamma * dfz_f.as_meters_per_second_squared(),
-        )
     }
 
     fn update_sticky_dir(&mut self, v_board: f32, v_abs: f32, i_q: f32, dt_s: f32) -> bool {

@@ -166,6 +166,7 @@ fn telemetry_packet_round_trips_and_preserves_bit_31_u32_masks() {
         theta_load_active_deg: 1.45,
         setpoint_active_deg: 1.45,
         i_cmd_active_a: 29.0,
+        optional_current_a: 0.0,
         a_load_min_m_s2: -0.4,
         a_load_max_m_s2: 2.3,
         i_q_meas_min_a: -5.0,
