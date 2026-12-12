@@ -1,6 +1,6 @@
 use crate::protocol::FloatOutBoyStopCondition;
 use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{AngleDegrees, Distance, Frequency, Rpm, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Distance, Frequency, Rpm, TimestampTicks, VescSeconds};
 
 const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
 const TARGET_STOP_ANGLE_DEGREES: f32 = 13.0;
@@ -11,8 +11,8 @@ const ENTRY_ERPM: f32 = -150.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ReverseStop {
-    start_setpoint: AngleDegrees,
-    target_setpoint: AngleDegrees,
+    start_setpoint: Angle,
+    target_setpoint: Angle,
     start_distance_meters: f32,
     target_distance_meters: f32,
     current_distance_meters: f32,
@@ -23,8 +23,8 @@ pub(super) struct ReverseStop {
 impl ReverseStop {
     pub(super) const fn new() -> Self {
         Self {
-            start_setpoint: AngleDegrees::ZERO,
-            target_setpoint: AngleDegrees::ZERO,
+            start_setpoint: Angle::ZERO,
+            target_setpoint: Angle::ZERO,
             start_distance_meters: 0.0,
             target_distance_meters: 0.0,
             current_distance_meters: 0.0,
@@ -34,8 +34,8 @@ impl ReverseStop {
     }
 
     pub(super) fn reset(&mut self, distance: Distance) {
-        self.start_setpoint = AngleDegrees::ZERO;
-        self.target_setpoint = AngleDegrees::ZERO;
+        self.start_setpoint = Angle::ZERO;
+        self.target_setpoint = Angle::ZERO;
         self.start_distance_meters = distance.as_meters();
         self.target_distance_meters = 0.0;
         self.current_distance_meters = 0.0;
@@ -46,7 +46,7 @@ impl ReverseStop {
         &mut self,
         distance: Distance,
         erpm: Rpm,
-        setpoint: AngleDegrees,
+        setpoint: Angle,
         now: TimestampTicks,
         enabled: bool,
         elapsed: VescSeconds,
@@ -63,9 +63,9 @@ impl ReverseStop {
 
         if distance_diff < -2.0 * MOTOR_STEP_DISTANCE_METERS {
             self.target_setpoint = if self.target_setpoint.is_positive() {
-                AngleDegrees::ZERO
+                Angle::ZERO
             } else {
-                AngleDegrees::from_degrees(TARGET_STOP_ANGLE_DEGREES)
+                Angle::from_degrees(TARGET_STOP_ANGLE_DEGREES)
             };
             self.start_setpoint = setpoint;
             self.start_distance_meters = distance_meters;
@@ -111,7 +111,7 @@ impl ReverseStop {
         }
     }
 
-    pub(super) fn setpoint(self) -> AngleDegrees {
+    pub(super) fn setpoint(self) -> Angle {
         self.start_setpoint
             .lerp(self.target_setpoint, self.progress.clamp(0.0, 1.0))
     }

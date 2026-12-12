@@ -11,7 +11,7 @@ use crate::protocol::{
     FloatOutBoyMode, FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState, degrees,
 };
 use vescpkg_rs::MotorTelemetry;
-use vescpkg_rs::prelude::{AngleRadians, FirmwareFaultWireCode};
+use vescpkg_rs::prelude::{Angle, FirmwareFaultWireCode};
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
 const MAX_LCM_PAYLOAD_LENGTH: usize = 64;
@@ -187,7 +187,7 @@ pub(in crate::package) struct LcmPollSnapshot {
     payload_size: usize,
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
-    pitch: AngleRadians,
+    pitch: Angle,
 }
 
 #[derive(Clone, Copy)]

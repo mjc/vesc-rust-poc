@@ -5,12 +5,12 @@ use crate::config::{
     FloatOutBoyMotorControlConfig as M, FloatOutBoyStartupConfig as S, reset_tune_defaults,
 };
 #[cfg(test)]
-use vescpkg_rs::prelude::{AngleDegrees, Current, MotorCurrent, PidScale, WireByte};
+use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, WireByte};
 use vescpkg_rs::{CustomConfigRawField, TimestampTicks};
 
 #[cfg(test)]
-fn tune_angle_from(value: WireByte, base: AngleDegrees) -> AngleDegrees {
-    base + AngleDegrees::from_degrees(f32::from(value.as_u8()))
+fn tune_angle_from(value: WireByte, base: Angle) -> Angle {
+    base + Angle::from_degrees(f32::from(value.as_u8()))
 }
 
 #[cfg(test)]

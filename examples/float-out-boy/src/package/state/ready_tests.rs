@@ -10,20 +10,17 @@ use crate::protocol::{
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
 
-fn ready_payloads(
-    mode: FloatOutBoyMode,
-    balance_pitch: AngleDegrees,
-) -> FloatOutBoyAllDataPayloads {
+fn ready_payloads(mode: FloatOutBoyMode, balance_pitch: Angle) -> FloatOutBoyAllDataPayloads {
     // C map: these READY fixtures build the same startup attitude and base payload
     // shape that Float Out Boy feeds into `can_engage(d)` before the READY branch in
     // `third_party/float-out-boy/src/main.c:1033-1067`.
     sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Ready, mode)
-        .with_balance_pitch(AngleRadians::from(balance_pitch))
+        .with_balance_pitch(Angle::from(balance_pitch))
 }
 
 fn ready_payloads_with_footpads(
     mode: FloatOutBoyMode,
-    balance_pitch: AngleDegrees,
+    balance_pitch: Angle,
     footpad: FloatOutBoyFootpadSample,
 ) -> FloatOutBoyAllDataPayloads {
     // C map: this variant keeps the same READY base shape while substituting the
@@ -31,36 +28,32 @@ fn ready_payloads_with_footpads(
     ready_payloads(mode, balance_pitch).with_footpad(footpad)
 }
 
-fn configure_ready_imu(firmware: &FirmwareTest, roll: AngleRadians) {
+fn configure_ready_imu(firmware: &FirmwareTest, roll: Angle) {
     // C map: Float Out Boy's READY tests drive the IMU attitude gate with a single
     // pitch/roll sample while leaving yaw at zero.
     firmware.set_imu_ready(true);
-    firmware.set_imu_attitude(
-        roll,
-        AngleRadians::from_radians(0.0),
-        AngleRadians::from_radians(0.0),
-    );
+    firmware.set_imu_attitude(roll, Angle::from_radians(0.0), Angle::from_radians(0.0));
 }
 
 #[test]
 fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::ZERO);
+    configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(20.0),
+        Angle::from_degrees(20.0),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(20.0)));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-            AngleDegrees::from_degrees(4.0)
+            Angle::from_degrees(4.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::ROLL_TOLERANCE_FIELD,
-            AngleDegrees::from_degrees(45.0)
+            Angle::from_degrees(45.0)
         ));
     });
 
@@ -87,13 +80,13 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
 fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new().with_motor_erpm(1200.0);
-    configure_ready_imu(&telemetry, AngleRadians::ZERO);
+    configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(20.0),
+        Angle::from_degrees(20.0),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(20.0)));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::PUSHSTART_FIELD,
@@ -127,13 +120,13 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
 fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new().with_motor_erpm(-1200.0);
-    configure_ready_imu(&telemetry, AngleRadians::ZERO);
+    configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(20.0),
+        Angle::from_degrees(20.0),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_degrees(20.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(20.0)));
     edit_config(&mut state, |config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::PUSHSTART_FIELD,
@@ -166,13 +159,13 @@ fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy
 fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditions() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(0.05),
+        Angle::from_degrees(0.05),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.05)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.05)));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -201,13 +194,13 @@ fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditio
 fn config_persistence_in_progress_blocks_ready_engagement() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(0.05),
+        Angle::from_degrees(0.05),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.05)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.05)));
     state.initialize_time_epochs(lifecycle);
     assert!(state.begin_active_config_persistence(lifecycle).is_some());
 
@@ -232,13 +225,13 @@ fn config_persistence_in_progress_blocks_ready_engagement() {
 fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(ready_payloads(
         FloatOutBoyMode::Normal,
-        AngleDegrees::from_degrees(0.05),
+        Angle::from_degrees(0.05),
     ));
-    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.05)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.05)));
     state.initialize_frequency_tracking(
         SampleRate::from_hertz(832.0),
         TimestampTicks::from_ticks(0),
@@ -274,7 +267,7 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
 fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engage() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
     let no_footpads = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.0),
@@ -283,7 +276,7 @@ fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engag
     );
     let mut state = FloatOutBoyPackageState::new(ready_payloads_with_footpads(
         FloatOutBoyMode::Flywheel,
-        AngleDegrees::from_degrees(0.05),
+        Angle::from_degrees(0.05),
         no_footpads,
     ));
 
@@ -312,7 +305,7 @@ fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engag
 fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::ZERO);
+    configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
@@ -325,7 +318,7 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
-            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_balance_pitch(Angle::from_radians(0.05))
             .with_footpad(pressed_footpad),
     );
 
@@ -352,9 +345,9 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
 fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
-    let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
+    let payloads = ready_payloads(FloatOutBoyMode::Normal, Angle::from_degrees(0.05));
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
@@ -362,7 +355,7 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
-            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_balance_pitch(Angle::from_radians(0.05))
             .with_footpad(single_footpad),
     );
     edit_config(&mut state, |config| {
@@ -397,9 +390,9 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
 fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_boy_can_engage() {
     let lifecycle = TimestampTicks::from_ticks(0);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
-    let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
+    let payloads = ready_payloads(FloatOutBoyMode::Normal, Angle::from_degrees(0.05));
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
@@ -407,7 +400,7 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
-            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_balance_pitch(Angle::from_radians(0.05))
             .with_footpad(single_footpad),
     );
 
@@ -436,9 +429,9 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
 fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like_float_out_boy() {
     let lifecycle = TimestampTicks::from_ticks(20_001);
     let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, AngleRadians::from_radians(0.1));
+    configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
-    let payloads = ready_payloads(FloatOutBoyMode::Normal, AngleDegrees::from_degrees(0.05));
+    let payloads = ready_payloads(FloatOutBoyMode::Normal, Angle::from_degrees(0.05));
     let single_footpad = FloatOutBoyFootpadSample::new(
         Voltage::from_volts(0.8),
         Voltage::from_volts(0.0),
@@ -446,7 +439,7 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
     );
     let mut state = FloatOutBoyPackageState::new(
         payloads
-            .with_balance_pitch(AngleRadians::from_radians(0.05))
+            .with_balance_pitch(Angle::from_radians(0.05))
             .with_footpad(single_footpad),
     );
     edit_config(&mut state, |config| {

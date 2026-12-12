@@ -5,7 +5,7 @@ pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 pub(super) const TRACKING_POLICY: vescpkg_rs::SampleRateTrackingPolicy =
     vescpkg_rs::SampleRateTrackingPolicy::new(
         Frequency::from_hertz(1.0),
-        1,
+        core::num::NonZeroU32::MIN,
         Ratio::from_ratio_const(0.03),
     );
 

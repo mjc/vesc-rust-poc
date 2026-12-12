@@ -168,23 +168,23 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             );
         telemetry.set_imu_ready(true);
         telemetry.set_imu_attitude(
-            AngleRadians::from_radians(0.0),
-            AngleRadians::from_radians(0.0),
-            AngleRadians::from_radians(0.0),
+            Angle::from_radians(0.0),
+            Angle::from_radians(0.0),
+            Angle::from_radians(0.0),
         );
         let imu = telemetry.imu();
         let payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         );
-        let setpoint = AngleDegrees::from_degrees(10.0 * motor_current.signum());
+        let setpoint = Angle::from_degrees(10.0 * motor_current.signum());
         let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
             setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
         );
         let mut state = FloatOutBoyPackageState::new(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-                .with_balance_pitch(AngleRadians::from_radians(0.0))
+                .with_balance_pitch(Angle::from_radians(0.0))
                 .with_ride_state(FloatOutBoyRideState::new(
                     FloatOutBoyRunState::Running,
                     FloatOutBoyMode::Normal,
@@ -224,7 +224,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
-        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
+        run_stationary_imu_tick(&mut state, Angle::ZERO);
 
         // Upstream `motor_data_update` caches `l_current_max` and
         // `fabsf(l_current_min)` at `third_party/float-out-boy/src/motor_data.c:90-91`; RUNNING uses

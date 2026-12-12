@@ -12,6 +12,7 @@
 mod callbacks;
 mod custom_config;
 mod imu_callback;
+pub(crate) mod motor_control;
 mod startup;
 mod state;
 mod threads;
@@ -39,8 +40,11 @@ fn stop_with(
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn start(
-    start: &mut vescpkg_rs::PackageStart,
-) -> Result<(), vescpkg_rs::PackageStartError> {
+    start: vescpkg_rs::PackageStart<'_>,
+) -> Result<
+    vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
+    vescpkg_rs::PackageStartError,
+> {
     // C map: package init allocates Data, refreshes motor config, installs stop
     // state, spawns main/aux threads, registers callbacks, and adds loader
     // extensions at `third_party/float-out-boy/src/main.c:2419-2461`.
@@ -49,12 +53,13 @@ pub(crate) fn start(
     // a function-pointer table would contain image-relative addresses.
     // Best-effort tail: upstream registers IMU, config/app-data, and extensions
     // at `third_party/float-out-boy/src/main.c:2454-2459` without failing init.
-    startup::install_float_out_boy_package_state(start)?;
-    threads::start_float_out_boy_runtime_threads(start)?;
-    let _ = imu_callback::register_float_out_boy_imu_callback(start);
-    let _ = custom_config::register_float_out_boy_callbacks(start);
-    let _ = crate::extensions::register_float_out_boy_loader_extensions(start);
-    Ok(())
+    let mut started = startup::install_float_out_boy_package_state(start)?;
+    startup::seed_startup_config_from_eeprom(&mut started);
+    threads::start_float_out_boy_runtime_threads(&mut started)?;
+    let _ = imu_callback::register_float_out_boy_imu_callback(&mut started);
+    let _ = custom_config::register_float_out_boy_callbacks(&mut started);
+    let _ = crate::extensions::register_float_out_boy_loader_extensions(&mut started);
+    Ok(started)
 }
 
 #[cfg(test)]

@@ -4,6 +4,10 @@ use crate::{Angle, AngularVelocity, Frequency, Ratio, Rpm, RpmPerSecond, SampleR
 
 mod smooth_setpoint;
 pub use smooth_setpoint::{FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier};
+mod smooth_setpoint_compat;
+pub use smooth_setpoint_compat::{
+    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
+};
 
 /// Cursor for replacing the oldest value in a small fixed-size ring.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

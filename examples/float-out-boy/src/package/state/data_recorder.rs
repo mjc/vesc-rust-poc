@@ -12,6 +12,11 @@ const HEADER_RESPONSE_LEN: usize = 6 + counted_item_ids_len(&FLOAT_OUT_BOY_REALT
 pub(in crate::package) const DATA_RESPONSE_CAPACITY: usize = 511;
 pub(in crate::package) const DATA_RESPONSE_HEADER_LEN: usize = 6;
 const DEFAULT_SAMPLE_RATE_HZ: u16 = 620;
+const DEFAULT_SAMPLE_RATE: core::num::NonZeroU16 =
+    match core::num::NonZeroU16::new(DEFAULT_SAMPLE_RATE_HZ) {
+        Some(rate) => rate,
+        None => core::num::NonZeroU16::MIN,
+    };
 const TARGET_RECORDING_SECONDS: u16 = 10;
 #[cfg(test)]
 const TEST_SAMPLE_CAPACITY: usize = 24;
@@ -90,7 +95,7 @@ pub(super) const fn default_data_recorder() -> FloatOutBoyDataRecorder {
         Some([0; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]),
         #[cfg(not(test))]
         None,
-        DEFAULT_SAMPLE_RATE_HZ,
+        DEFAULT_SAMPLE_RATE,
     )
 }
 
@@ -180,7 +185,7 @@ impl FloatOutBoyPackageState {
                 DataRecorderReplySnapshot::Status {
                     capability: u8::from(self.data_recorder.has_capability()),
                     flags: self.data_recorder.flags().bits(),
-                    decimation: self.data_recorder.records().decimation(),
+                    decimation: self.data_recorder.records().decimation().get(),
                     duration,
                 }
             }

@@ -126,7 +126,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
+pub use math::{asin, atan2, cos, exp, floor, fmod, pow, remainder, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 mod settings;
@@ -304,6 +304,7 @@ pub use numeric::BiquadLowPass;
 pub use numeric::MotorKinematicsConfig;
 pub use numeric::{
     FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier, FixedRingIndex, MotorKinematics,
+    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
     SmoothedAngleSlew, WrappedAngleMotion, angle_step, ema_alpha, ema_alpha_elapsed, slew_toward,
 };
 
@@ -401,10 +402,12 @@ pub use types::*;
 
 /// Curated imports for native VESC package code.
 pub mod prelude {
+    pub use crate::types::*;
     pub use crate::units::{
-        Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, Frequency, Percent,
-        PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ,
-        SampleRate, SignedRatio, Speed, SystemTicks, TimestampTicks, Torque, VescSeconds, Voltage,
+        Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
+        Frequency, Percent, PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2,
+        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
+        TimestampTicks, Torque, VescSeconds, Voltage,
     };
     #[cfg(feature = "math")]
     pub use crate::{Ahrs, AxisMahony, BiquadLowPass};

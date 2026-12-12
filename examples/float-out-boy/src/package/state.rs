@@ -16,8 +16,8 @@ use vescpkg_rs::BmsSample;
 use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngleRadians, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent,
-    MotorTemperature, Ratio, Rpm, TimestampTicks, VescSeconds,
+    Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
+    Ratio, Rpm, TimestampTicks, VescSeconds,
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
@@ -67,6 +67,9 @@ mod tuning_tests;
 
 pub(in crate::package) use alerts::{ALERTS_RESPONSE_CAPACITY, encode_alerts_list};
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
+pub(in crate::package) use config_storage::{
+    FLOAT_OUT_BOY_EEPROM_TAG, FLOAT_OUT_BOY_EEPROM_TAG_OFFSET,
+};
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
 pub(in crate::package) use config_storage::{
@@ -270,7 +273,7 @@ pub struct FloatOutBoyPackageState {
     bms: bms_runtime::BmsRuntimeState,
     flywheel: FloatOutBoyFlywheelRuntime,
     traction_control: bool,
-    motor_control: vescpkg_rs::MotorControl,
+    motor_control: super::motor_control::MotorControl,
     balance_filter: BalanceFilter,
     balance_filter_accel_smoothing: Ratio,
     imu_timeout: ImuTimeoutTracker,
@@ -284,7 +287,7 @@ pub struct FloatOutBoyPackageState {
     motor_current_filter: vescpkg_rs::BiquadLowPass,
     motor_config: MotorConfigSnapshot,
     remote_control: RemoteControlState,
-    runtime_board_setpoint: vescpkg_rs::prelude::AngleDegrees,
+    runtime_board_setpoint: vescpkg_rs::prelude::Angle,
     ride_modifiers: RideModifierState,
     charging_ticks: WrappingTimer,
     engage_ticks: WrappingTimer,
@@ -311,6 +314,22 @@ pub struct FloatOutBoyPackageState {
 }
 
 impl FloatOutBoyPackageState {
+    pub(in crate::package) fn write_startup_config_payload(
+        &mut self,
+        offset: usize,
+        bytes: &[u8],
+    ) -> bool {
+        self.serialized_config.write_payload_bytes(offset, bytes)
+    }
+
+    pub(in crate::package) fn has_valid_startup_config(&self) -> bool {
+        self.serialized_config
+            .has_valid_startup_signature_and_semantics()
+    }
+
+    pub(in crate::package) fn reset_startup_config(&mut self) {
+        self.serialized_config.reset_to_defaults_in_place();
+    }
     #[cfg(test)]
     fn default_test_value() -> Self {
         use pin_init::PtrPinWith;
@@ -334,7 +353,7 @@ impl FloatOutBoyPackageState {
             bms: bms_runtime::BmsRuntimeState::default(),
             flywheel: FloatOutBoyFlywheelRuntime::default(),
             traction_control: false,
-            motor_control: vescpkg_rs::MotorControl::default(),
+            motor_control: super::motor_control::MotorControl::default(),
             balance_filter: BalanceFilter::default(),
             balance_filter_accel_smoothing:
                 frequency_tracker::default_balance_filter_accel_smoothing(),
@@ -348,7 +367,7 @@ impl FloatOutBoyPackageState {
             motor_current_filter: vescpkg_rs::BiquadLowPass::default(),
             motor_config: MotorConfigSnapshot::default(),
             remote_control: RemoteControlState::default(),
-            runtime_board_setpoint: AngleDegrees::default(),
+            runtime_board_setpoint: Angle::default(),
             ride_modifiers: RideModifierState::default(),
             charging_ticks: WrappingTimer::default(),
             engage_ticks: WrappingTimer::default(),
@@ -627,20 +646,19 @@ impl FloatOutBoyPackageState {
         // Upstream `motor_control_configure` copies brake and parking config at
         // `third_party/float-out-boy/src/motor_control.c:36-40`; this Rust state keeps
         // the serialized config as source of truth until full `Data` parity.
-        self.motor_control.apply(
+        self.motor_control.apply_with_current_bounds(
             motor,
             run_state.into(),
             self.motor_kinematics.0.smoothed_abs_erpm(),
             system_time_ticks,
             self.serialized_config.motor_control().parking_brake_mode(),
             self.serialized_config.motor_control().brake_current(),
+            None,
         )
     }
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
-        self.frequency_trackers
-            .imu
-            .update(sample.period().duration());
+        self.frequency_trackers.imu.update(sample.period());
         self.balance_filter
             .update(sample, self.balance_filter_accel_smoothing, 0.02);
     }
@@ -675,8 +693,8 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn handle_imu_control_sample_with_inputs(
         &mut self,
         sample: ImuReadSample,
-        imu_pitch: AngleRadians,
-        imu_roll: AngleRadians,
+        imu_pitch: Angle,
+        imu_roll: Angle,
         motor: &impl MotorOutput,
         now: TimestampTicks,
     ) {
@@ -686,11 +704,11 @@ impl FloatOutBoyPackageState {
         let ride_state = self.all_data_payloads.ride_state();
         let (pitch, roll) = self.flywheel_attitude(
             ride_state.mode(),
-            AngleDegrees::from(imu_pitch),
-            AngleDegrees::from(imu_roll),
+            Angle::from(imu_pitch),
+            Angle::from(imu_roll),
         );
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-            AngleRadians::from(pitch)
+            Angle::from(pitch)
         } else {
             self.balance_filter.pitch()
         };
@@ -699,13 +717,13 @@ impl FloatOutBoyPackageState {
             let angular_rate = sample.angular_rate();
             let setpoints = self.all_data_payloads.setpoints();
             let darkride = ride_state.darkride();
-            let elapsed = sample.period().duration();
+            let elapsed = sample.period();
             let output = self.balance_loop.advance_balance_loop_elapsed(
                 self.runtime_balance_loop_config(),
                 LoopInput {
                     setpoint: setpoints.board(),
                     brake_tilt_setpoint: setpoints.brake_tilt(),
-                    balance_pitch: AngleDegrees::from(balance_pitch),
+                    balance_pitch: Angle::from(balance_pitch),
                     raw_pitch: pitch,
                     pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
                         imu_roll,
@@ -734,8 +752,8 @@ impl FloatOutBoyPackageState {
         self.all_data_payloads.update_imu_fields(
             self.balance_loop.balance_current,
             balance_pitch,
-            AngleRadians::from(roll),
-            AngleRadians::from(pitch),
+            Angle::from(roll),
+            Angle::from(pitch),
             self.balance_loop.booster_torque,
         );
 
@@ -1082,7 +1100,7 @@ impl FloatOutBoyPackageState {
 
     fn refresh_konami_runtime_state(
         &mut self,
-        current_pitch: AngleRadians,
+        current_pitch: Angle,
         system_time_ticks: TimestampTicks,
     ) -> bool {
         let ride_state = self.all_data_payloads.ride_state();
@@ -1409,8 +1427,12 @@ impl FloatOutBoyPackageState {
         motor_runtime::refresh(self, telemetry, elapsed);
     }
 
-    pub(crate) fn refresh_motor_config_runtime_state(&mut self, telemetry: &impl MotorTelemetry) {
-        motor_runtime::refresh_config(self, telemetry);
+    pub(crate) fn refresh_motor_config_runtime_state(
+        &mut self,
+        telemetry: &impl MotorTelemetry,
+        settings: vescpkg_rs::FirmwareSettings,
+    ) {
+        motor_runtime::refresh_config(self, telemetry, settings);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
@@ -1465,7 +1487,7 @@ impl FloatOutBoyPackageState {
     }
 }
 
-impl From<FloatOutBoyRunState> for vescpkg_rs::MotorControlRunState {
+impl From<FloatOutBoyRunState> for super::motor_control::MotorControlRunState {
     fn from(state: FloatOutBoyRunState) -> Self {
         match state {
             FloatOutBoyRunState::Disabled => Self::Disabled,

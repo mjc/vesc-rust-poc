@@ -1,7 +1,7 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{AngleRadians, AngularVelocity, ElectricalSpeed, PidScale};
+use vescpkg_rs::prelude::{Angle, AngularVelocity, ElectricalSpeed, PidScale};
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
 /// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
@@ -47,7 +47,7 @@ fn bounded_sin_cos(angle: f32) -> (f32, f32) {
 /// Project pitch and yaw gyro rates onto the board pitch axis using roll.
 #[inline]
 pub(crate) fn pitch_rate(
-    roll: AngleRadians,
+    roll: Angle,
     gyro_pitch: AngularVelocity,
     gyro_yaw: AngularVelocity,
 ) -> AngularVelocity {

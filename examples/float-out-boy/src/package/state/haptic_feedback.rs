@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
 use vescpkg_rs::prelude::{
-    AudioChannel, AudioFrequency, AudioVoltage, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
+    AudioChannel, Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
 };
 use vescpkg_rs::{
     HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
@@ -60,8 +60,8 @@ pub(super) type HapticFeedbackState = HapticPulsePlayer<HapticFeedbackType>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct HapticAudioCommand {
-    frequency: AudioFrequency,
-    voltage: AudioVoltage,
+    frequency: Frequency,
+    voltage: Voltage,
 }
 
 impl HapticAudioCommand {
@@ -74,7 +74,7 @@ pub(super) fn update_haptic_feedback(
     state: &mut HapticFeedbackState,
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
-    motor_control: &mut vescpkg_rs::MotorControl,
+    motor_control: &mut super::super::motor_control::MotorControl,
     now: TimestampTicks,
     sample_rate: SampleRate,
 ) -> Option<HapticAudioCommand> {
@@ -87,8 +87,8 @@ pub(super) fn update_haptic_feedback(
         HapticPlayback::Stop => {
             motor_control.stop_tone();
             Some(HapticAudioCommand {
-                frequency: AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(1.0)),
-                voltage: AudioVoltage::new(Voltage::ZERO),
+                frequency: Frequency::from_hertz(1.0),
+                voltage: Voltage::ZERO,
             })
         }
         HapticPlayback::Play(kind) => {
@@ -109,11 +109,9 @@ pub(super) fn update_haptic_feedback(
                     (config.error_frequency(), config.error_strength())
                 }
             };
-            let foc_audio = voltage.voltage().is_positive().then(|| HapticAudioCommand {
+            let foc_audio = voltage.is_positive().then(|| HapticAudioCommand {
                 frequency,
-                voltage: AudioVoltage::new(Voltage::from_volts(
-                    voltage.voltage().as_volts() * strength,
-                )),
+                voltage: Voltage::from_volts(voltage.as_volts() * strength),
             });
             let vibrate_strength = config.vibrate_strength();
             if vibrate_strength.is_positive() {

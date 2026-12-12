@@ -349,7 +349,7 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     prepared_at: TimestampTicks,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
-    pitch: vescpkg_rs::prelude::AngleRadians,
+    pitch: vescpkg_rs::prelude::Angle,
     duty_cycle: f32,
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
@@ -359,16 +359,19 @@ pub(crate) struct FloatOutBoyInternalLedTick {
 }
 
 impl FloatOutBoyInternalLedTick {
+    #[cfg(test)]
     pub(crate) fn retain_dma_owner(self) {
         let _retained = core::mem::ManuallyDrop::new(self);
     }
 
+    #[cfg(test)]
     pub(crate) fn teardown_or_retain_dma_owner(self) {
         let _retained = self.teardown_or_retain_dma_owner_with(|runtime| {
             runtime.driver.destroy(hardware::teardown)
         });
     }
 
+    #[cfg(test)]
     fn teardown_or_retain_dma_owner_with(
         mut self,
         teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,

@@ -4,10 +4,24 @@ use crate::protocol::FloatOutBoyBeepReason;
 use vescpkg_rs::BmsFaults;
 use vescpkg_rs::{BmsMonitor, TimestampTicks, WrappingTimer};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct BmsRuntimeState {
     monitor: BmsMonitor,
     alert_ticks: WrappingTimer,
+}
+
+impl Default for BmsRuntimeState {
+    fn default() -> Self {
+        Self {
+            monitor: BmsMonitor::new(vescpkg_rs::BmsPolicy::new(
+                vescpkg_rs::VescSeconds::ZERO,
+                vescpkg_rs::VescSeconds::ZERO,
+                vescpkg_rs::VescSeconds::ZERO,
+                vescpkg_rs::BmsTemperaturePolicy::AlwaysCheck,
+            )),
+            alert_ticks: WrappingTimer::default(),
+        }
+    }
 }
 
 impl Deref for BmsRuntimeState {

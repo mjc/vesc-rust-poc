@@ -3,9 +3,7 @@ use super::{
     FloatOutBoyBalanceConfig as B, FloatOutBoyConfigImage as C, FloatOutBoyFaultConfig as F,
     FloatOutBoyMotorControlConfig as M, FloatOutBoyStartupConfig as S,
 };
-use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, RateCurrentGain, Ratio,
-};
+use vescpkg_rs::prelude::{Angle, AngleCurrentGain, AngularVelocity, RateCurrentGain, Ratio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyFlywheelConfig {
@@ -38,8 +36,8 @@ impl FloatOutBoyFlywheelConfig {
         RateCurrentGain::new(wire_or(self.kp2_raw, 0.01, 0.3))
     }
 
-    pub(crate) fn duty_angle(self) -> AngleDegrees {
-        AngleDegrees::from_degrees(wire_or(self.duty_angle_raw, 0.1, 2.0))
+    pub(crate) fn duty_angle(self) -> Angle {
+        Angle::from_degrees(wire_or(self.duty_angle_raw, 0.1, 2.0))
     }
 
     pub(crate) fn duty_threshold(self) -> Ratio {

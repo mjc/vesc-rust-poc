@@ -75,6 +75,12 @@ pub fn fmod(x: f32, modulus: f32) -> f32 {
     f32::from_bits(sx + bits)
 }
 
+/// Computes the IEEE 754 floating-point remainder using a nearest-integer quotient.
+#[must_use]
+pub fn remainder(x: f32, modulus: f32) -> f32 {
+    libm::remainderf(x, modulus)
+}
+
 fn significand_exponent(bits: u32) -> (u32, u32) {
     let adjusted = bits.saturating_sub(0x0080_0000);
     (bits - (adjusted & 0x7f80_0000), adjusted >> 23)

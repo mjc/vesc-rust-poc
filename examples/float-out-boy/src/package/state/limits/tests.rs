@@ -6,19 +6,16 @@ fn float_out_boy_limits_keep_source_backed_typed_values() {
         quick_stop::STOPPED_ERPM,
         Rpm::from_revolutions_per_minute(200.0)
     );
-    assert_eq!(quick_stop::PITCH, AngleDegrees::from_degrees(14.0));
+    assert_eq!(quick_stop::PITCH, Angle::from_degrees(14.0));
 
-    assert_eq!(
-        REMOTE_SETPOINT_FAULT_ANGLE,
-        AngleDegrees::from_degrees(30.0)
-    );
-    assert_eq!(MOVING_FAULT_ROLL, AngleDegrees::from_degrees(40.0));
+    assert_eq!(REMOTE_SETPOINT_FAULT_ANGLE, Angle::from_degrees(30.0));
+    assert_eq!(MOVING_FAULT_ROLL, Angle::from_degrees(40.0));
 
     assert_eq!(
         push_start::ERPM_MIN,
         Rpm::from_revolutions_per_minute(1000.0)
     );
-    assert_eq!(push_start::ANGLE, AngleDegrees::from_degrees(45.0));
+    assert_eq!(push_start::ANGLE, Angle::from_degrees(45.0));
 
     assert_eq!(
         traction_loss::ACCELERATION_DETECT,

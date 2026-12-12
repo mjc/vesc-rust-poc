@@ -6,21 +6,18 @@
 use super::state::FloatOutBoyPackageState;
 use super::state::snapshot_motor_config;
 use core::time::Duration;
-use vescpkg_rs::FixedRateLoopTiming;
-use vescpkg_rs::Imu;
-use vescpkg_rs::ThreadWorkingAreaSize;
-use vescpkg_rs::prelude::{
-    AdcVoltage, OdometerMeters, ThreadPriority, TimestampTicks, VescSeconds,
+use vescpkg_rs::prelude::{TimestampTicks, VescSeconds};
+use vescpkg_rs::{
+    AdcVoltage, AnalogPin, DigitalPin, FirmwareThreads, FixedRateLoopTiming, Imu, MotorOutput,
+    MotorTelemetry, OdometerMeters, ThreadPriority,
 };
-use vescpkg_rs::{AnalogPin, DigitalPin};
-use vescpkg_rs::{FirmwareThreads, MotorOutput, MotorTelemetry};
 
 // C map: `LEDS_REFRESH_RATE` is `30` at `third_party/float-out-boy/src/leds.h:26`;
 // `aux_thd` sleeps `1e6 / LEDS_REFRESH_RATE` at `third_party/float-out-boy/src/main.c:1155`.
 const FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ: u32 = 30;
 const FLOAT_OUT_BOY_AUX_LOOP_TIME_US: u32 = 1_000_000 / FLOAT_OUT_BOY_LEDS_REFRESH_RATE_HZ;
 
-const FLOAT_OUT_BOY_WORKING_AREA: ThreadWorkingAreaSize = ThreadWorkingAreaSize::new_const(3_072);
+const FLOAT_OUT_BOY_WORKING_AREA_BYTES: usize = 3_072;
 
 /// Describe the Float Out Boy runtime threads.
 ///
@@ -35,17 +32,15 @@ const FLOAT_OUT_BOY_WORKING_AREA: ThreadWorkingAreaSize = ThreadWorkingAreaSize:
 /// and retains 2656 usable bytes after VESC/ChibiOS working-area overhead. VESC
 /// forwards these byte counts directly to chThdCreateStatic at
 /// third_party/vesc/lispBM/lispif_c_lib.c:98-125.
-fn float_out_boy_runtime_threads() -> [vescpkg_rs::ThreadSpec<FloatOutBoyPackageState>; 2] {
-    [
-        vescpkg_rs::ThreadSpec::<FloatOutBoyPackageState>::new::<FloatOutBoyMainThread>(
-            FLOAT_OUT_BOY_WORKING_AREA,
+fn float_out_boy_runtime_threads() -> impl vescpkg_rs::ThreadSpecGroup<FloatOutBoyPackageState> {
+    (
+        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyMainThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB main"),
         ),
-        vescpkg_rs::ThreadSpec::<FloatOutBoyPackageState>::new::<FloatOutBoyAuxThread>(
-            FLOAT_OUT_BOY_WORKING_AREA,
+        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyAuxThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB aux"),
         ),
-    ]
+    )
 }
 
 /// Run Float Out Boy's source-backed main thread tick loop.
@@ -144,8 +139,36 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
             u16::try_from(FloatOutBoyPackageState::configured_loop_time_us()).unwrap_or(u16::MAX),
         ) / 1_000_000.0,
     );
+    tick_float_out_boy_main_thread_with_elapsed(
+        state,
+        telemetry,
+        imu,
+        motor,
+        footpad_adc1,
+        footpad_adc2,
+        system_time_ticks,
+        elapsed,
+    )
+}
+
+#[cfg(test)]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick_float_out_boy_main_thread_with_elapsed(
+    state: &mut FloatOutBoyPackageState,
+    telemetry: &impl MotorTelemetry,
+    imu: &impl Imu,
+    motor: &impl MotorOutput,
+    footpad_adc1: AdcVoltage,
+    footpad_adc2: AdcVoltage,
+    system_time_ticks: TimestampTicks,
+    elapsed: VescSeconds,
+) -> FloatOutBoyMainThreadTick {
     if !state.motor_config_initialized_for_test() {
-        state.refresh_motor_config_runtime_state(telemetry);
+        let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+            effects.firmware().settings()
+        });
+        state.refresh_motor_config_runtime_state(telemetry, settings);
     }
     let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
     let prepared = prepare_float_out_boy_main_thread_tick(
@@ -158,7 +181,9 @@ pub(crate) fn tick_float_out_boy_main_thread_with(
         elapsed,
     );
     if let Some(command) = prepared.foc_audio {
-        command.apply(vescpkg_rs::FocAudio);
+        let audio =
+            vescpkg_rs::test_support::with_firmware_effects(|effects| effects.firmware().audio());
+        command.apply(audio);
     }
     if prepared.restore_flywheel_config {
         let loaded =
@@ -215,10 +240,11 @@ pub(crate) fn prepare_float_out_boy_aux_thread_tick(
 fn initialize_float_out_boy_runtime_state(
     state: &mut FloatOutBoyPackageState,
     telemetry: &impl MotorTelemetry,
+    settings: vescpkg_rs::FirmwareSettings,
     orientation: vescpkg_rs::ImuOrientation,
     odometer: OdometerMeters,
 ) {
-    state.refresh_motor_config_runtime_state(telemetry);
+    state.refresh_motor_config_runtime_state(telemetry, settings);
     state.initialize_balance_filter(orientation);
     state.initialize_aux_odometer(odometer);
 }
@@ -229,21 +255,18 @@ fn read_float_out_boy_footpads(gpio: vescpkg_rs::Gpio) -> (AdcVoltage, AdcVoltag
     (sample(AnalogPin::ADC1), sample(AnalogPin::ADC2))
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn start_float_out_boy_runtime_threads(
-    start: &mut vescpkg_rs::PackageStart<'_>,
+    start: &mut vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {
     let firmware = start.firmware();
-    let odometer = firmware.telemetry().odometer();
-    start
-        .with_runtime_state::<FloatOutBoyPackageState, _>(|state| {
-            initialize_float_out_boy_runtime_state(
-                state,
-                firmware.telemetry(),
-                firmware.imu().orientation(),
-                odometer,
-            );
-        })
-        .ok_or(vescpkg_rs::PackageStartError::StateTypeMismatch)?;
+    let telemetry = firmware.telemetry();
+    let odometer = telemetry.odometer();
+    let settings = firmware.settings();
+    let orientation = firmware.imu().orientation();
+    start.with_runtime_state_mut(|state| {
+        initialize_float_out_boy_runtime_state(state, &telemetry, settings, orientation, odometer);
+    });
     start.spawn_threads(float_out_boy_runtime_threads())
 }
 
@@ -338,36 +361,49 @@ fn finish_pending_main_thread_tick(
     ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_main_thread_startup_config(
+    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
+    startup_time: TimestampTicks,
+) -> bool {
+    let loaded = ctx.with_effects(super::state::load_persisted_config);
+    ctx.with_state_mut(|state| {
+        state.begin_startup_configure(&loaded, startup_time);
+        state.initialize_imu_timeout(startup_time);
+        state.take_beeper_configuration_request()
+    })
+    .unwrap_or(false)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>) {
+    let startup_time = ctx.firmware().clock().now();
+    let configure_beeper = run_main_thread_startup_config(ctx, startup_time);
+    if configure_beeper {
+        let _ = ctx
+            .firmware()
+            .gpio()
+            .write_digital(DigitalPin::PPM, crate::beeper::FloatOutBoyBeeperLevel::Low);
+    }
+    let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
+    let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
+    let imu_frequency = ctx.firmware().settings().imu_sample_rate();
+    let frequency_epoch = ctx.firmware().clock().now();
+    let _ = ctx.with_state_mut(|state| {
+        state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
+    });
+}
+
+#[derive(Default)]
 struct FloatOutBoyMainThread;
 
 impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
     type State = FloatOutBoyPackageState;
 
-    fn run(mut ctx: vescpkg_rs::ThreadContext<Self::State>) {
+    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
         // C map: Float Out Boy v1.2.1 `float_out_boy_thd` starts at
         // `third_party/float-out-boy/src/main.c:767`.
-        let loaded = ctx.with_effects(super::state::load_persisted_config);
-        let startup_time = ctx.firmware().clock().now();
-        let configure_beeper = ctx
-            .with_state_mut(|state| {
-                state.begin_startup_configure(&loaded, startup_time);
-                state.initialize_imu_timeout(startup_time);
-                state.take_beeper_configuration_request()
-            })
-            .unwrap_or(false);
-        if configure_beeper {
-            let _ = ctx
-                .firmware()
-                .gpio()
-                .write_digital(DigitalPin::PPM, crate::beeper::FloatOutBoyBeeperLevel::Low);
-        }
-        let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-        let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
-        let imu_frequency = ctx.firmware().settings().imu_sample_rate().sample_rate();
-        let frequency_epoch = ctx.firmware().clock().now();
-        let _ = ctx.with_state_mut(|state| {
-            state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
-        });
+        run_main_thread_startup(ctx);
 
         let timing = FixedRateLoopTiming::from_sample_rate(
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
@@ -388,22 +424,24 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                     read_float_out_boy_footpads(firmware.gpio());
                 let source = ctx.with_state_mut(|state| state.controller_input_source());
                 if let Some(source) = source {
-                    let telemetry_snapshot =
-                        super::state::snapshot_motor_runtime(firmware.telemetry());
+                    let telemetry = firmware.telemetry();
+                    let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
                     let firmware_inputs = firmware.inputs();
                     let input = super::state::ControllerInputSnapshot::sample(
                         source,
                         firmware_inputs,
                         || firmware.clock().timer_now(),
                     );
+                    let imu = firmware.imu();
+                    let motor = firmware.motor();
                     let tick_or_pending = ctx.with_state_mut(|state| {
                         prepare_main_thread_state_tick(
                             state,
                             &MainThreadStateTickInputs {
                                 input,
                                 telemetry: &telemetry_snapshot,
-                                imu: firmware.imu(),
-                                motor: firmware.motor(),
+                                imu: &imu,
+                                motor: &motor,
                                 footpads: (footpad_voltage1, footpad_voltage2),
                                 elapsed,
                             },
@@ -426,7 +464,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                             if let Some(command) = prepared.foc_audio {
                                 command.apply(firmware.audio());
                             }
-                            finish_pending_main_thread_tick(&mut ctx, system_time_ticks, prepared)
+                            finish_pending_main_thread_tick(ctx, system_time_ticks, prepared)
                         }
                         None => None,
                     }
@@ -443,94 +481,144 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
     }
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_aux_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>) -> bool {
+    let firmware = ctx.firmware();
+    let threads = firmware.threads();
+    while !threads.should_terminate()
+        && !ctx
+            .with_state_mut(|state| state.startup_configured())
+            .unwrap_or(false)
+    {
+        threads.sleep_for(Duration::from_millis(1));
+    }
+    if threads.should_terminate() {
+        return false;
+    }
+    let (footpad_voltage1, footpad_voltage2) = read_float_out_boy_footpads(firmware.gpio());
+    let _ = ctx.with_state_mut(|state| {
+        state.setup_loaded_led_hardware_after_threads(footpad_voltage1, footpad_voltage2);
+    });
+    if let Ok(priority) = ThreadPriority::try_new(-1) {
+        let _ = threads.set_priority(priority);
+    }
+    true
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_aux_led_step(
+    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
+    system_time_ticks: TimestampTicks,
+    current_time: f32,
+    changed_imu_sample_rate: Option<vescpkg_rs::prelude::SampleRate>,
+) {
+    let mut led_tick = ctx.with_state_mut(|state| {
+        if let Some(rate) = changed_imu_sample_rate {
+            state.recalibrate_imu_frequency(rate, system_time_ticks);
+        }
+        prepare_float_out_boy_aux_thread_tick(state, system_time_ticks)
+    });
+    // Sample after releasing the state lock so any confirmation captured in
+    // the detached tick starts no later than the frame rendered below.
+    if let Some(tick) = led_tick.as_mut() {
+        let telemetry = ctx.firmware().telemetry();
+        tick.run(&telemetry, current_time, |_| {});
+    }
+    let _ = ctx.with_state_mut(|state| {
+        if let Some(tick) = led_tick.take() {
+            state.finish_internal_led_tick(tick);
+        }
+    });
+    // If shutdown prevented returning `led_tick` to shared state, dropping
+    // `led_tick` tears down its `Ws2812Strip` via RAII and automatically
+    // retains the pinned DMA buffer and peripheral lease if teardown fails.
+    drop(led_tick);
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_aux_housekeeping_step(
+    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
+    odometer: OdometerMeters,
+    system_time_ticks: TimestampTicks,
+) {
+    let finish = ctx.with_state_mut(|state| {
+        let backup_due = state.aux_backup_due(odometer);
+        let refresh_motor_config =
+            !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
+        (backup_due, refresh_motor_config)
+    });
+    let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
+    if backup_due {
+        let stored = ctx.with_effects(|effects| effects.inputs().store_backup().is_ok());
+        refresh_motor_config = ctx
+            .with_state_mut(|state| {
+                state.record_aux_backup_result(odometer, stored);
+                state.aux_motor_config_refresh_due(system_time_ticks)
+            })
+            .unwrap_or(false);
+    }
+    if refresh_motor_config {
+        let firmware = ctx.firmware();
+        let telemetry = firmware.telemetry();
+        let config = snapshot_motor_config(&telemetry, firmware.settings());
+        let _ = ctx.with_state_mut(|state| {
+            state.finish_aux_motor_config_refresh(config, system_time_ticks);
+        });
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_aux_thread_tick(
+    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
+    last_imu_sample_rate: &mut vescpkg_rs::prelude::SampleRate,
+) {
+    let (odometer, system_time_ticks, current_time, changed_imu_sample_rate) = {
+        let firmware = ctx.firmware();
+        let odometer = firmware.telemetry().odometer();
+        let clock = firmware.clock();
+        let system_time_ticks = clock.now();
+        let current_imu_sample_rate = firmware.settings().imu_sample_rate();
+        let changed_imu_sample_rate =
+            (current_imu_sample_rate != *last_imu_sample_rate).then(|| {
+                *last_imu_sample_rate = current_imu_sample_rate;
+                current_imu_sample_rate
+            });
+        (
+            odometer,
+            system_time_ticks,
+            clock.uptime().as_seconds(),
+            changed_imu_sample_rate,
+        )
+    };
+    run_aux_led_step(
+        ctx,
+        system_time_ticks,
+        current_time,
+        changed_imu_sample_rate,
+    );
+    run_aux_housekeeping_step(ctx, odometer, system_time_ticks);
+}
+
+#[derive(Default)]
 struct FloatOutBoyAuxThread;
 
 impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
     type State = FloatOutBoyPackageState;
 
-    fn run(ctx: vescpkg_rs::ThreadContext<Self::State>) {
+    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
         // C map: Float Out Boy v1.2.1 `aux_thd` starts at
         // `third_party/float-out-boy/src/main.c:1130`.
-        let firmware = ctx.firmware();
-        let threads = firmware.threads();
-        while !threads.should_terminate()
-            && !ctx
-                .with_state_mut(|state| state.startup_configured())
-                .unwrap_or(false)
-        {
-            threads.sleep_for(Duration::from_millis(1));
-        }
-        if threads.should_terminate() {
+        if !run_aux_thread_startup(ctx) {
             return;
         }
-        let (footpad_voltage1, footpad_voltage2) = read_float_out_boy_footpads(firmware.gpio());
-        let _ = ctx.with_state_mut(|state| {
-            state.setup_loaded_led_hardware_after_threads(footpad_voltage1, footpad_voltage2);
-        });
-        if let Ok(priority) = ThreadPriority::try_new(-1) {
-            let _ = threads.set_priority(priority);
-        }
-        let mut last_imu_sample_rate = firmware.settings().imu_sample_rate().sample_rate();
-        while !threads.should_terminate() {
-            let telemetry = firmware.telemetry();
-            let odometer = telemetry.odometer();
-            let clock = firmware.clock();
-            let system_time_ticks = clock.now();
-            let current_imu_sample_rate = firmware.settings().imu_sample_rate().sample_rate();
-            let changed_imu_sample_rate =
-                (current_imu_sample_rate != last_imu_sample_rate).then(|| {
-                    last_imu_sample_rate = current_imu_sample_rate;
-                    current_imu_sample_rate
-                });
-            let mut led_tick = ctx.with_state_mut(|state| {
-                if let Some(rate) = changed_imu_sample_rate {
-                    state.recalibrate_imu_frequency(rate, system_time_ticks);
-                }
-                prepare_float_out_boy_aux_thread_tick(state, system_time_ticks)
-            });
-            // Sample after releasing the state lock so any confirmation captured in
-            // the detached tick starts no later than the frame rendered below.
-            let current_time = clock.uptime().as_seconds();
-            if let Some(tick) = led_tick.as_mut() {
-                tick.run(telemetry, current_time, |_| {});
-            }
-            let finish = ctx.with_state_mut(|state| {
-                if let Some(tick) = led_tick.take() {
-                    state.finish_internal_led_tick(tick);
-                }
-                let backup_due = state.aux_backup_due(odometer);
-                let refresh_motor_config =
-                    !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
-                (backup_due, refresh_motor_config)
-            });
-            if finish.is_none()
-                && let Some(tick) = led_tick.take()
-            {
-                // Stop changes the runtime phase before joining this thread, so
-                // the completion lock can fail during a normal package shutdown.
-                // Tear down the detached DMA owner before dropping it, and leak
-                // only when hardware refuses teardown.
-                tick.teardown_or_retain_dma_owner();
-            }
-            let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
-            if backup_due {
-                let stored = firmware.inputs().store_backup().is_ok();
-                refresh_motor_config = ctx
-                    .with_state_mut(|state| {
-                        state.record_aux_backup_result(odometer, stored);
-                        state.aux_motor_config_refresh_due(system_time_ticks)
-                    })
-                    .unwrap_or(false);
-            }
-            if refresh_motor_config {
-                let config = snapshot_motor_config(telemetry);
-                let _ = ctx.with_state_mut(|state| {
-                    state.finish_aux_motor_config_refresh(config, system_time_ticks);
-                });
-            }
-            threads.sleep_for(Duration::from_micros(u64::from(
-                FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
-            )));
+        let mut last_imu_sample_rate = ctx.firmware().settings().imu_sample_rate();
+        while !ctx.firmware().threads().should_terminate() {
+            run_aux_thread_tick(ctx, &mut last_imu_sample_rate);
+            ctx.firmware()
+                .threads()
+                .sleep_for(Duration::from_micros(u64::from(
+                    FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
+                )));
         }
     }
 }

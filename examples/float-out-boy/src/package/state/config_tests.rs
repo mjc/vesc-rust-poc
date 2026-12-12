@@ -19,7 +19,7 @@ use crate::protocol::{
 use std::{vec, vec::Vec};
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    AngleDegrees, Current, FirmwareFloatSetting, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
+    Angle, Current, FirmwareFloatSetting, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
     MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, TimestampTicks,
 };
 
@@ -50,17 +50,17 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     let mut first = FloatOutBoyConfigImage::defaults();
     assert!(first.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(6.0)
+        Angle::from_degrees(6.0)
     ));
     let mut second = first;
     assert!(second.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(7.0)
+        Angle::from_degrees(7.0)
     ));
     let mut volatile = second;
     assert!(volatile.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(8.0)
+        Angle::from_degrees(8.0)
     ));
 
     for config in [first, second] {
@@ -112,7 +112,7 @@ fn running_config_save_defers_without_eeprom_writes() {
     let mut config = FloatOutBoyConfigImage::defaults();
     assert!(config.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(7.0)
+        Angle::from_degrees(7.0)
     ));
     state.replace_active_config(&config);
 
@@ -230,7 +230,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     let mut pending = FloatOutBoyConfigImage::defaults();
     assert!(pending.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(7.0)
+        Angle::from_degrees(7.0)
     ));
     state.commit_custom_config(&pending, started);
     assert!(state.begin_active_config_persistence(started).is_none());
@@ -293,7 +293,7 @@ fn restart_before_the_safe_flush_restores_the_previous_persisted_config() {
     let mut pending = previous;
     assert!(pending.editor().set(
         crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-        AngleDegrees::from_degrees(7.0)
+        Angle::from_degrees(7.0)
     ));
     running.commit_custom_config(&pending, started);
     assert!(running.begin_active_config_persistence(started).is_none());
@@ -311,33 +311,21 @@ fn cutoff_axis_fault_angles_use_one_byte_integer_degrees() {
     let mut config = FloatOutBoyConfigImage::defaults();
     let original = *config.as_bytes();
 
-    assert_eq!(
-        config.faults().pitch_angle(),
-        AngleDegrees::from_degrees(60.0)
-    );
-    assert_eq!(
-        config.faults().roll_angle(),
-        AngleDegrees::from_degrees(60.0)
-    );
+    assert_eq!(config.faults().pitch_angle(), Angle::from_degrees(60.0));
+    assert_eq!(config.faults().roll_angle(), Angle::from_degrees(60.0));
     assert_eq!(&config.as_bytes()[42..44], &[60, 60]);
 
     assert!(config.editor().set_fault_angle(
         crate::config::FloatOutBoyFaultConfig::PITCH_FIELD,
-        AngleDegrees::from_degrees(45.0)
+        Angle::from_degrees(45.0)
     ));
     assert!(config.editor().set_fault_angle(
         crate::config::FloatOutBoyFaultConfig::ROLL_FIELD,
-        AngleDegrees::from_degrees(90.0)
+        Angle::from_degrees(90.0)
     ));
 
-    assert_eq!(
-        config.faults().pitch_angle(),
-        AngleDegrees::from_degrees(45.0)
-    );
-    assert_eq!(
-        config.faults().roll_angle(),
-        AngleDegrees::from_degrees(90.0)
-    );
+    assert_eq!(config.faults().pitch_angle(), Angle::from_degrees(45.0));
+    assert_eq!(config.faults().roll_angle(), Angle::from_degrees(90.0));
     assert_eq!(&config.as_bytes()[42..44], &[45, 90]);
     assert_eq!(&config.as_bytes()[..42], &original[..42]);
     assert_eq!(&config.as_bytes()[44..], &original[44..]);
@@ -1250,11 +1238,11 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
     bytes.edit_float_out_boy_config(|config| {
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::PITCH_TOLERANCE_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(3.5)
+            vescpkg_rs::Angle::from_degrees(3.5)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::ROLL_TOLERANCE_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(42.0)
+            vescpkg_rs::Angle::from_degrees(42.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
@@ -1282,11 +1270,11 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(7.0)
+            vescpkg_rs::Angle::from_degrees(7.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BOOSTER_RAMP_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(2.5)
+            vescpkg_rs::Angle::from_degrees(2.5)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
@@ -1294,11 +1282,11 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_ANGLE_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(6.0)
+            vescpkg_rs::Angle::from_degrees(6.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_RAMP_FIELD,
-            vescpkg_rs::AngleDegrees::from_degrees(2.0)
+            vescpkg_rs::Angle::from_degrees(2.0)
         ));
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::BRAKE_BOOSTER_CURRENT_FIELD,

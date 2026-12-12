@@ -7,21 +7,19 @@ use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigEditor,
     FloatOutBoyConfigImage,
 };
-use vescpkg_rs::prelude::{
-    AngleDegrees, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte,
-};
+use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte};
 
 #[test]
 fn tune_nibble_keeps_exact_endpoints_without_primitive_conversions() {
     assert_eq!(WireByte::low_nibble(0xF0), WireByte::new(0));
     assert_eq!(WireByte::high_nibble(0xF0), WireByte::new(15));
     assert_eq!(
-        tune_angle_from(WireByte::new(0), AngleDegrees::from_degrees(5.0)),
-        AngleDegrees::from_degrees(5.0),
+        tune_angle_from(WireByte::new(0), Angle::from_degrees(5.0)),
+        Angle::from_degrees(5.0),
     );
     assert_eq!(
-        tune_angle_from(WireByte::new(15), AngleDegrees::from_degrees(5.0)),
-        AngleDegrees::from_degrees(20.0),
+        tune_angle_from(WireByte::new(15), Angle::from_degrees(5.0)),
+        Angle::from_degrees(20.0),
     );
     assert_eq!(
         tune_booster_current(WireByte::new(0)),

@@ -10,8 +10,8 @@ use crate::protocol::{
     encode_float_out_boy_realtime_selected_response, realtime_value,
 };
 use vescpkg_rs::prelude::{
-    AngleDegrees, AngleRadians, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed,
-    TimestampTicks, VehicleSpeed, VescSeconds,
+    Angle, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed, TimestampTicks, VehicleSpeed,
+    VescSeconds,
 };
 
 fn live_values(
@@ -98,12 +98,12 @@ fn app_data_processes_legacy_get_rtdata_like_float_out_boy() {
     assert_f32_be(
         &bytes,
         6,
-        AngleDegrees::from(AngleRadians::from_radians(1.2)).as_degrees(),
+        Angle::from(Angle::from_radians(1.2)).as_degrees(),
     );
     assert_f32_be(
         &bytes,
         10,
-        AngleDegrees::from(AngleRadians::from_radians(-0.5)).as_degrees(),
+        Angle::from(Angle::from_radians(-0.5)).as_degrees(),
     );
     assert_eq!(bytes[14], 0x21);
     assert_eq!(bytes[15], 0x12);
@@ -115,7 +115,7 @@ fn app_data_processes_legacy_get_rtdata_like_float_out_boy() {
     assert_f32_be(
         &bytes,
         48,
-        AngleDegrees::from(AngleRadians::from_radians(2.3)).as_degrees(),
+        Angle::from(Angle::from_radians(2.3)).as_degrees(),
     );
     assert_f32_be(&bytes, 52, 5.0);
     assert_f32_be(&bytes, 56, 0.0);

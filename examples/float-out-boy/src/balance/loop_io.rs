@@ -2,8 +2,8 @@ use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::DirectionalCurrentLimits;
 use vescpkg_rs::prelude::{
-    AngleCurrentGain, AngleDegrees, AngularVelocity, ElectricalSpeed, IntegralCurrentGain,
-    MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain,
+    Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
+    MotorCurrentLimit, PidScale, RateCurrentGain,
 };
 
 /// Config inputs consumed by one Float Out Boy RUNNING balance-current step.
@@ -20,11 +20,11 @@ pub(crate) struct LoopConfig {
     pub(crate) kp_brake: PidScale,
     pub(crate) kp2_brake: PidScale,
     pub(crate) ki_limit: MotorCurrentLimit,
-    pub(crate) booster_angle: AngleDegrees,
-    pub(crate) booster_ramp: AngleDegrees,
+    pub(crate) booster_angle: Angle,
+    pub(crate) booster_ramp: Angle,
     pub(crate) booster_current: MotorCurrent,
-    pub(crate) brkbooster_angle: AngleDegrees,
-    pub(crate) brkbooster_ramp: AngleDegrees,
+    pub(crate) brkbooster_angle: Angle,
+    pub(crate) brkbooster_ramp: Angle,
     pub(crate) brkbooster_current: MotorCurrent,
 }
 
@@ -35,10 +35,10 @@ pub(crate) struct LoopConfig {
 /// `pitch_rate` before invoking the step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopInput {
-    pub(crate) setpoint: AngleDegrees,
-    pub(crate) brake_tilt_setpoint: AngleDegrees,
-    pub(crate) balance_pitch: AngleDegrees,
-    pub(crate) raw_pitch: AngleDegrees,
+    pub(crate) setpoint: Angle,
+    pub(crate) brake_tilt_setpoint: Angle,
+    pub(crate) balance_pitch: Angle,
+    pub(crate) raw_pitch: Angle,
     pub(crate) pitch_rate: AngularVelocity,
     pub(crate) motor_erpm: ElectricalSpeed,
     pub(crate) motor_current: MotorCurrent,

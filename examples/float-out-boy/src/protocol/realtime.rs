@@ -10,9 +10,8 @@ use super::{
     FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::prelude::{
-    AngleDegrees, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode,
-    MosfetTemperature, MotorCurrent, MotorTemperature, SampleRate, SignedRatio, TimestampTicks,
-    VescSeconds,
+    Angle, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode, MosfetTemperature,
+    MotorCurrent, MotorTemperature, SampleRate, SignedRatio, TimestampTicks, VescSeconds,
 };
 use vescpkg_rs::protocol_buffer::flag_if;
 
@@ -284,12 +283,12 @@ vescpkg_rs::typed_field_groups! {
     /// Float Out Boy runtime setpoint values sent only while running.
     #[derive(Default)]
     pub struct FloatOutBoyRealtimeRuntimeSetpoints {
-        board: AngleDegrees => board => with_board,
-        atr: AngleDegrees => atr,
-        brake_tilt: AngleDegrees => brake_tilt,
-        torque_tilt: AngleDegrees => torque_tilt,
-        turn_tilt: AngleDegrees => turn_tilt,
-        remote: AngleDegrees => remote,
+        board: Angle => board => with_board,
+        atr: Angle => atr,
+        brake_tilt: Angle => brake_tilt,
+        torque_tilt: Angle => torque_tilt,
+        turn_tilt: Angle => turn_tilt,
+        remote: Angle => remote,
     }
     /// Live values outside the cached all-data payload.
     pub struct FloatOutBoyRealtimeLiveValues {

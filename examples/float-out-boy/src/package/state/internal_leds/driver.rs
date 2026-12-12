@@ -138,8 +138,12 @@ fn encode(
             };
             let (channels, channel_count) = pixel.physical_channels(strip.color_order);
             for channel in channels.into_iter().take(channel_count) {
-                if !vescpkg_rs::stm32::ws2812::encode_byte(pulses, &mut pulse_index, channel) {
-                    return false;
+                for pulse in vescpkg_rs::stm32::ws2812::encode_byte(channel) {
+                    let Some(slot) = pulses.get_mut(pulse_index) else {
+                        return false;
+                    };
+                    *slot = pulse;
+                    pulse_index += 1;
                 }
             }
         }
