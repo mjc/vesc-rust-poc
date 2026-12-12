@@ -1469,7 +1469,7 @@ fn running_enters_pack_low_voltage_pushback_below_sag_allowance_like_float_out_b
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackLowVoltage
     );
-    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(10.0));
+    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.002));
     assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::LowVoltage);
 }
 
@@ -1551,7 +1551,10 @@ fn running_pack_sag_clears_existing_low_voltage_pushback_like_float_out_boy() {
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None
     );
-    assert_eq!(payloads.setpoints().board(), Angle::ZERO);
+    assert_eq!(
+        payloads.setpoints().board(),
+        Angle::from_degrees(8.0) - state.runtime_tiltback_return_step()
+    );
 }
 
 #[test]
@@ -1813,7 +1816,10 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
         state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
     );
-    assert_eq!(state.all_data_payloads().setpoints().board(), Angle::ZERO);
+    assert_eq!(
+        state.all_data_payloads().setpoints().board(),
+        Angle::from_degrees(5.0) - state.runtime_duty_pushback_step()
+    );
 }
 
 #[test]
@@ -2171,7 +2177,7 @@ fn running_enters_high_voltage_pushback_one_volt_above_threshold_like_float_out_
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
     );
-    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(8.0));
+    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.002));
 }
 
 #[test]
@@ -2204,7 +2210,7 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
     );
-    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(8.0));
+    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.002));
     assert_eq!(
         payloads.beep_reason(),
         FloatOutBoyBeepReason::CellHighVoltage
@@ -2225,6 +2231,10 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
         InputVoltage::new(Voltage::from_volts(72.0)),
     );
     enable_bms(&mut state);
+    assert!(state.serialized_config.editor().set(
+        crate::config::FloatOutBoyConfigImage::HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD,
+        AngularVelocity::from_degrees_per_second(2.0)
+    ));
     enable_beeper(&mut state);
     record_bms_sample(
         &mut state,
@@ -2247,9 +2257,13 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackError,
     );
-    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(8.0));
+    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.004));
     assert_eq!(payloads.beep_reason(), FloatOutBoyBeepReason::BmsConnection);
     assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
+    let limit = Angle::from_degrees(8.0);
+    state.runtime_board_setpoint = limit - Angle::from_degrees(0.001);
+    tick_running_protective_pushback(&mut state, &telemetry, now);
+    assert_eq!(state.runtime_board_setpoint, limit);
 }
 
 #[test]
@@ -2283,6 +2297,10 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
             InputVoltage::new(Voltage::from_volts(72.0)),
         );
         enable_bms(&mut state);
+        assert!(state.serialized_config.editor().set(
+            crate::config::FloatOutBoyConfigImage::HIGH_VOLTAGE_PUSHBACK_SPEED_FIELD,
+            AngularVelocity::from_degrees_per_second(2.0)
+        ));
         enable_beeper(&mut state);
         record_bms_sample(
             &mut state,
@@ -2304,9 +2322,13 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
             payloads.ride_state().setpoint_adjustment(),
             FloatOutBoySetpointAdjustment::PushbackTemperature,
         );
-        assert_eq!(payloads.setpoints().board(), Angle::from_degrees(10.0),);
+        assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.004));
         assert_eq!(payloads.beep_reason(), expected_reason);
         assert_eq!(first_beeper_high_tick(&mut state, 52), Some(52));
+        let limit = Angle::from_degrees(10.0);
+        state.runtime_board_setpoint = limit - Angle::from_degrees(0.001);
+        tick_running_protective_pushback(&mut state, &telemetry, now);
+        assert_eq!(state.runtime_board_setpoint, limit);
     }
 }
 
@@ -2340,7 +2362,7 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
         payloads.ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackLowVoltage,
     );
-    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(10.0),);
+    assert_eq!(payloads.setpoints().board(), Angle::from_degrees(0.002));
     assert_eq!(
         payloads.beep_reason(),
         FloatOutBoyBeepReason::CellLowVoltage
@@ -2565,7 +2587,7 @@ fn running_high_voltage_pushback_uses_negative_target_for_reverse_erpm_like_floa
 
     assert_eq!(
         state.all_data_payloads().setpoints().board(),
-        Angle::from_degrees(-8.0),
+        Angle::from_degrees(-0.002),
     );
 }
 
@@ -2738,4 +2760,81 @@ fn running_config_write_preserves_motor_kinematics_acceleration_history() {
     });
 
     assert_eq!(state.motor_kinematics.0.average(), before);
+}
+
+#[test]
+fn refloat_voltage_pushback_follows_configured_rate_and_stops_at_target() {
+    for (volts, offset, limit, adjustment) in [
+        (
+            78.5,
+            73,
+            8.0,
+            FloatOutBoySetpointAdjustment::PushbackHighVoltage,
+        ),
+        (
+            51.0,
+            79,
+            10.0,
+            FloatOutBoySetpointAdjustment::PushbackLowVoltage,
+        ),
+    ] {
+        for direction in [-1.0, 1.0] {
+            for hundredths in [0_i16, 25, 100, 375, 1000] {
+                let (now, telemetry, mut state) = running_protective_pushback_fixture(
+                    SignedRatio::from_ratio_const(0.10),
+                    Rpm::from_revolutions_per_minute(direction * 1000.0),
+                    FloatOutBoySetpointAdjustment::None,
+                    InputVoltage::new(Voltage::from_volts(volts)),
+                );
+                let mut bytes = *state.serialized_config();
+                bytes[offset..offset + 2].copy_from_slice(&hundredths.to_be_bytes());
+                assert!(state.store_serialized_config(&bytes));
+                let step = f32::from(hundredths) / 100.0 / 500.0;
+                for tick in 1_u16..=4 {
+                    tick_running_protective_pushback(&mut state, &telemetry, now);
+                    let data = state.all_data_payloads();
+                    assert_eq!(data.ride_state().setpoint_adjustment(), adjustment);
+                    let actual = data.setpoints().board().as_degrees();
+                    let expected = direction * step * f32::from(tick);
+                    assert!(
+                        (actual - expected).abs() < 1e-6,
+                        "{adjustment:?} {actual} vs {expected}"
+                    );
+                }
+                if step > 0.0 {
+                    state.runtime_board_setpoint =
+                        Angle::from_degrees(direction * (limit - step / 2.0));
+                    tick_running_protective_pushback(&mut state, &telemetry, now);
+                    assert_eq!(
+                        state.runtime_board_setpoint,
+                        Angle::from_degrees(direction * limit)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn voltage_warning_holds_applied_angle_without_continuing_an_old_duty_ramp() {
+    for direction in [-1.0, 1.0] {
+        let (now, telemetry, mut state) = running_protective_pushback_fixture(
+            SignedRatio::from_ratio_const(0.10),
+            Rpm::from_revolutions_per_minute(direction * 1000.0),
+            FloatOutBoySetpointAdjustment::PushbackDuty,
+            InputVoltage::new(Voltage::from_volts(78.0)),
+        );
+        let applied = Angle::from_degrees(0.5 * direction);
+        state.runtime_board_setpoint = applied;
+        tick_running_protective_pushback(&mut state, &telemetry, now);
+        assert_eq!(
+            state.all_data_payloads().beep_reason(),
+            FloatOutBoyBeepReason::HighVoltage
+        );
+        assert_eq!(
+            state.all_data_payloads().ride_state().setpoint_adjustment(),
+            FloatOutBoySetpointAdjustment::None
+        );
+        assert_eq!(state.runtime_board_setpoint, applied);
+    }
 }

@@ -941,3 +941,37 @@ fn refloat_atr_acceleration_is_measured_in_720_hz_steps_before_saturation() {
         }
     }
 }
+
+// Refloat leaves the previous target latched when pitch crosses neutral while
+// current still indicates braking. Only the filter should prolong brake tilt.
+#[test]
+fn brake_tilt_releases_after_pitch_crosses_neutral_even_under_regen() {
+    let config = trace_config();
+    for hz in [500.0_f32, 720.0, 1000.0] {
+        let dt = VescSeconds::from_seconds(hz.recip());
+        for direction in [-1.0, 1.0] {
+            let mut state = RideModifierState::default();
+            configure_modifiers(&mut state, &config, dt);
+            let mut sample = RideModifierInput {
+                motor_erpm: Rpm::from_revolutions_per_minute(3000.0 * direction),
+                balance_pitch: Angle::from_degrees(5.0 * direction),
+                motor_current: MotorCurrent::new(Current::from_amps(-5.0)),
+                ..input()
+            };
+            let motor = ModifierMotorState::from_input(sample);
+            assert!(motor.braking);
+            for _ in 0..1000 {
+                state.update_brake(config.balance(), sample, motor, dt);
+            }
+            let sustained = state.brake.value().as_degrees() * direction;
+            assert!(sustained > 0.5);
+            sample.balance_pitch = -sample.balance_pitch;
+            state.update_brake(config.balance(), sample, motor, dt);
+            assert!(state.brake.value().as_degrees() * direction > sustained * 0.9);
+            for _ in 0..3000 {
+                state.update_brake(config.balance(), sample, motor, dt);
+            }
+            assert!(state.brake.value().as_degrees().abs() < 0.001);
+        }
+    }
+}

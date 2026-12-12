@@ -56,3 +56,51 @@ fn sensor_state(
         (_, false, false) => FloatOutBoyFootpadState::None,
     }
 }
+
+#[test]
+fn refloat_footpad_thresholds_follow_physical_channels_when_swapped() {
+    use FloatOutBoyFootpadAdcMapping::{Direct, Swapped};
+    use FloatOutBoyFootpadState::{Both, Left, None, Right};
+    for first in [0.0_f32, 0.5, 1.5, 2.5] {
+        for second in [0.0_f32, 0.5, 1.5, 2.5] {
+            for a in [-1.0, first.next_down(), first, first.next_up(), 3.3] {
+                for b in [-1.0, second.next_down(), second, second.next_up(), 3.3] {
+                    let direct = sensor_state(a, b, first, second, Direct);
+                    let swapped = sensor_state(a, b, first, second, Swapped);
+                    let expected = match (first, second) {
+                        (0.0, 0.0) => Both,
+                        (0.0, _) => {
+                            if b > second {
+                                Both
+                            } else {
+                                None
+                            }
+                        }
+                        (_, 0.0) => {
+                            if a > first {
+                                Both
+                            } else {
+                                None
+                            }
+                        }
+                        _ => match (a > first, b > second) {
+                            (true, true) => Both,
+                            (true, false) => Left,
+                            (false, true) => Right,
+                            (false, false) => None,
+                        },
+                    };
+                    assert_eq!(direct, expected);
+                    assert_eq!(
+                        swapped,
+                        match direct {
+                            Left => Right,
+                            Right => Left,
+                            other => other,
+                        }
+                    );
+                }
+            }
+        }
+    }
+}

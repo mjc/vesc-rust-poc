@@ -589,3 +589,32 @@ fn remote_command_preceding_disengage_epoch_keeps_move_grace_across_rollover() {
         Some(Speed::from_kilometers_per_hour(5.0))
     );
 }
+
+#[test]
+fn refloat_command_range_respects_grace_and_speed_limit_across_tick_wrap() {
+    for epoch in [0_u32, u32::MAX - 10_000] {
+        for value in -127_i8..=127 {
+            for limit in [0.0_f32, 3.0, 12.0] {
+                let mut remote = RemoteControlState::default();
+                for elapsed in [19_999, 20_000, 20_001] {
+                    assert!(handle_packet(
+                        &mut remote,
+                        TimestampTicks::from_ticks(epoch.wrapping_add(elapsed)),
+                        TimestampTicks::from_ticks(epoch),
+                        Speed::from_kilometers_per_hour(limit),
+                        &remote_packet(value),
+                    ));
+                    let ratio = f32::from(value) / 127.0;
+                    assert!((remote.input().as_ratio() - ratio).abs() < 1e-6);
+                    if elapsed <= 20_000 {
+                        assert_eq!(remote.move_target, None);
+                    } else {
+                        let expected = ratio * if limit == 0.0 { 5.0 } else { limit };
+                        let actual = remote.move_target.unwrap().as_kilometers_per_hour();
+                        assert!((actual - expected).abs() < 2e-6);
+                    }
+                }
+            }
+        }
+    }
+}
