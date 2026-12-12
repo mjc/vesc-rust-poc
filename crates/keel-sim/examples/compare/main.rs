@@ -1,4 +1,5 @@
 //! Paired riding experiments on the host. No package or device I/O.
+mod impedance;
 mod loads;
 mod momentum;
 mod refloat;
@@ -23,6 +24,7 @@ const LIMIT: f64 = 60.0;
 enum Mode {
     Refloat,
     Keel,
+    Impedance(impedance::Law),
     Study(momentum::Policy, momentum::Stress),
 }
 
@@ -136,6 +138,7 @@ struct Experiment<const N: usize, const R: usize> {
     motor: Drive<3>,
     reference: Refloat,
     bench: momentum::Bench<N>,
+    filter: impedance::Filter,
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
@@ -156,6 +159,9 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         match mode {
             Mode::Refloat => self.reference.step(pitch, rate, speed.value, DT),
             Mode::Keel => keel(pitch, rate),
+            Mode::Impedance(law) => {
+                (self.filter.torque(law, pitch, rate) / KT).clamp(-LIMIT, LIMIT)
+            }
             Mode::Study(..) => unreachable!(),
         }
     }
@@ -442,12 +448,13 @@ fn main() {
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
+        [arg] if arg == "--impedance" => return impedance::report(),
         [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain]"
+                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance]"
             );
             std::process::exit(2)
         }

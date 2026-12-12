@@ -1,0 +1,221 @@
+use super::*;
+use std::f64::consts::TAU;
+
+#[test]
+fn a_held_pitch_recovers_fixed_stiffness_after_a_soft_start() {
+    for angle in [-0.02, 0.02] {
+        let mut memory = Filter::default();
+        for tick in 0..2500 {
+            let torque = memory.torque(Law::Lagged, angle, 0.);
+            let expected = (512. - 392. * (-f64::from(tick) * DT / 0.5).exp()) * angle;
+            assert!((torque - expected).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn inertial_torque_opposes_a_change_in_rate_then_vanishes() {
+    let mut memory = Filter::default();
+    let rate = 0.3;
+    for tick in 0..500 {
+        let torque = memory.torque(Law::Inertia, 0., rate);
+        let expected = (27.2 + 0.25 / 0.02 * (-f64::from(tick) * DT / 0.02).exp()) * rate;
+        assert!((torque - expected).abs() < 1e-10);
+    }
+}
+
+// A prescribed deck motion isolates the sign of the commanded reaction
+// work, before transport delay, saturation or any motion of the wheel.
+fn work(law: Law, period: i32) -> f64 {
+    let mut filter = Filter::default();
+    let omega = TAU / (f64::from(period) * DT);
+    let mut joules = 0.;
+    for tick in -5000..period {
+        let (sin, cos) = (omega * f64::from(tick) * DT).sin_cos();
+        let rate = 0.01 * omega * cos;
+        let torque = filter.torque(law, 0.01 * sin, rate);
+        if tick >= 0 {
+            joules -= torque * rate * DT;
+        }
+    }
+    joules
+}
+
+#[test]
+fn delayed_stiffness_drives_slow_rocking_even_though_it_damps_fast_motion() {
+    assert!(work(Law::Lagged, 1000) > 0.);
+    assert!(work(Law::Lagged, 250) < 0.);
+    for period in [100, 250, 500, 1000, 2000] {
+        assert!(work(Law::Inertia, period) < 0.);
+    }
+}
+
+fn sample(tick: u32) -> Row {
+    Row {
+        tick,
+        state: keel_sim::State::default(),
+        request: 0.,
+        current: 0.,
+        ankle: 0.,
+        force: 0.,
+        accel: 0.,
+    }
+}
+
+#[test]
+fn release_compares_against_the_same_coast_and_keeps_both_impulse_signs() {
+    let case = Case {
+        maneuver: Maneuver::Accelerate,
+        ..Case::default()
+    };
+    let coast: Vec<_> = (0..TICKS)
+        .map(|t| {
+            let mut row = sample(t);
+            row.state.speed = f64::from(t) * DT;
+            row.accel = 1.;
+            row.ankle = 7.;
+            row
+        })
+        .collect();
+    let mut actual = coast.clone();
+    for row in &mut actual {
+        if (START..case.release()).contains(&row.tick) {
+            row.ankle += 3.;
+        }
+        if row.tick == case.release() {
+            row.state.speed += 0.5;
+        }
+        if (case.release()..case.release() + 500).contains(&row.tick) {
+            row.accel += if row.tick % 2 == 0 { 1. } else { -1. };
+        }
+    }
+    let m = paired(case.model(), &actual, &coast, case.release()).unwrap();
+    assert!((m.delta_speed - 0.5).abs() < 1e-10);
+    assert!((m.absolute - 85.).abs() < 1e-9);
+    assert!(m.signed.abs() < 1e-9);
+    assert!((m.effort - 3.).abs() < 1e-10);
+    assert!(paired(case.model(), &actual, &coast[..500], case.release()).is_none());
+    assert!(paired(case.model(), &actual[..500], &coast, case.release()).is_none());
+}
+
+#[test]
+fn along_track_speed_includes_the_rider_on_a_grade() {
+    let model = Model {
+        grade: 0.12,
+        ..Model::default()
+    };
+    let mut row = sample(0);
+    row.state.rider_rate = 0.78;
+    row.state.rider = 0.05;
+    row.state.speed = 3.;
+    let expected = 3. + 70. / 85. * 0.78 * 0.17_f64.cos();
+    assert!((along_track(model, row) - expected).abs() < 1e-10);
+}
+
+#[test]
+fn extra_damping_matches_initial_inertial_torque_but_persists_at_constant_rate() {
+    for pitch in [-0.01, 0., 0.01] {
+        for rate in [-0.4, 0., 0.4] {
+            let mut damping = Filter::default();
+            let mut inertia = Filter::default();
+            let first = inertia.torque(Law::Inertia, pitch, rate);
+            for _ in 0..100 {
+                assert!((damping.torque(Law::Damping, pitch, rate) - first).abs() < 1e-10);
+                inertia.torque(Law::Inertia, pitch, rate);
+            }
+            assert!(
+                (first - inertia.torque(Law::Inertia, pitch, rate) - 12.5 * rate).abs() < 0.001
+            );
+        }
+    }
+}
+
+#[test]
+fn crossing_a_feature_does_not_make_a_later_exit_a_completion() {
+    let case = Case {
+        maneuver: Maneuver::Coast,
+        ..Case::default()
+    };
+    let model = Terrain::Rise.model(case);
+    let mut row = sample(101);
+    row.state.x = 6.;
+    let trace = Trace {
+        score: Score {
+            exit: Some((101, keel_sim::Exit::Angle)),
+            ..Score::default()
+        },
+        rows: (0..101).map(sample).chain([row]).collect(),
+    };
+    let csv = trace.outcome(case, model, None);
+    let fields: Vec<_> = csv.split(',').collect();
+    assert_eq!(fields.len(), 14);
+    assert_eq!(fields[0], "Angle@202ms");
+    assert_eq!(fields[4], "202");
+    assert!(fields[5..].iter().all(|v| v.is_empty()));
+}
+
+// Prescribed motion with the same sensor and actuator delays as trial_on.
+// Use the mean torque actually applied to the deck over each angle increment.
+fn delivered_work(law: Law, period: u32) -> f64 {
+    let mut rig = crate::Experiment::<2, 0>::default();
+    let omega = TAU / (f64::from(period) * DT);
+    let mut energy = 0.;
+    for tick in 0..5000 + period {
+        let phase = omega * f64::from(tick) * DT;
+        let state = keel_sim::State {
+            deck: 0.002 * phase.sin(),
+            deck_rate: 0.002 * omega * phase.cos(),
+            ..keel_sim::State::default()
+        };
+        let iq = rig.command(tick, state, Model::default(), Mode::Impedance(law));
+        assert!(iq.abs() < crate::LIMIT);
+        let delivered = rig
+            .motor
+            .advance(iq, (-crate::LIMIT, crate::LIMIT), DT, 0.002)
+            .unwrap();
+        if tick >= 5000 {
+            let next = 0.002 * (phase + omega * DT).sin();
+            energy -= crate::KT * delivered.mean * (next - state.deck);
+        }
+    }
+    energy
+}
+
+#[test]
+fn actuator_lag_can_reverse_the_sign_of_deck_work_below_saturation() {
+    for law in [Law::Inertia, Law::Damping] {
+        assert!(work(law, 20) < 0.);
+        assert!(delivered_work(law, 100) < 0.);
+        assert!(delivered_work(law, 20) > 0.);
+    }
+}
+
+#[test]
+fn delayed_graded_requests_reflect_through_the_entire_control_loop() {
+    for law in [
+        Law::Yield,
+        Law::Lagged,
+        Law::Short,
+        Law::Inertia,
+        Law::Damping,
+    ] {
+        for terrain in [Terrain::Uphill, Terrain::Dip] {
+            let [a, b] = [-1., 1.].map(|direction| {
+                let c = Case {
+                    maneuver: Maneuver::Accelerate,
+                    direction,
+                    rider_rate_gain: 0.05,
+                    ..Case::default()
+                };
+                Trace::run::<0>(c, Mode::Impedance(law), Profile::Original, terrain.model(c))
+            });
+            assert_eq!(a.score.exit, b.score.exit);
+            assert_eq!(a.rows.len(), b.rows.len());
+            assert!(a.rows.iter().any(|r| r.current.abs() > 0.1));
+            for (f, r) in a.rows.iter().zip(b.rows) {
+                assert!((f.current + r.current).abs() < 1e-9);
+                assert!((f.state.deck + r.state.deck).abs() < 1e-9);
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@ const ENTRY: f64 = 1.4;
 const LENGTH: f64 = 4.;
 
 #[derive(Clone, Copy, Debug)]
-enum Terrain {
+pub(super) enum Terrain {
     Level,
     Uphill,
     Downhill,
@@ -20,7 +20,7 @@ enum Terrain {
 }
 
 impl Terrain {
-    fn model(self, case: Case) -> Model {
+    pub(super) fn model(self, case: Case) -> Model {
         let mut model = case.model();
         match self {
             Self::Level => {}

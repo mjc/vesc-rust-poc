@@ -11,6 +11,7 @@ cargo run -p keel-sim --release --example compare -- --loads > loads.csv
 cargo run -p keel-sim --release --example compare -- --riders > riders.csv
 cargo run -p keel-sim --release --example compare -- --momentum > momentum.csv
 cargo run -p keel-sim --release --example compare -- --terrain > terrain.csv
+cargo run -p keel-sim --release --example compare -- --impedance > impedance.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
@@ -70,6 +71,27 @@ The features describe the axle path of a rigid wheel. Height varies as H cos⁴(
 - `clear_ms` records the first sample beyond the feature. A later exit still counts as a failure. Slopes and level ground have no clearance time.
 - `min_normal_weight` and `max_normal_weight` give contact force divided by total weight. An exit includes the sample that exceeded a limit. The simulation stops at slip or lift. It cannot predict motion in flight, tire deformation or landing.
 - `final_deck_in_band` requires a complete run with the deck within 1° and 5°/s for the final 500 ms. Rider motion can persist inside this band.
+
+## Can the deck yield on impact and still support a climb?
+
+`--impedance` compares the Refloat level profile, Fixed, Rotor and five variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
+
+| Variation | Change from Fixed (512 Nm/rad and 27.2 Nm s/rad) |
+| --- | --- |
+| Yield | Reduce stiffness to 120 Nm/rad and keep the rate gain |
+| Lagged | Apply 120 Nm/rad immediately and the other 392 Nm/rad through a 500 ms pitch filter |
+| Short | Use a 40 ms pitch filter in the same arrangement |
+| Inertia | Add 0.25 kg m² times angular acceleration estimated by filtering gyro rate with a 20 ms time constant |
+| Damping | Add 12.5 Nm s/rad of rate damping to match the initial Inertia response to a rate step |
+
+The delayed spring can supply energy during a slow rocking cycle. The tests check the work of the commanded deck reaction and separately exercise the delayed motor. Those tests prescribe a deck motion. They cannot establish stability of the coupled rider and wheel.
+
+For acceleration, braking and the two force pulses, compare each run with an independent coast on the same slope. For geometric features the reference is level coasting and release occurs at the first sample past the feature. A coast without a feature has no release. The controller receives no reference trajectory.
+
+- `paired_com_dv_mps` is the difference in along-track center-of-mass speed at release, signed in the initial travel direction. Check achieved motion before comparing effort.
+- `paired_ankle_rms_nm` measures the RMS difference in active joint torque from 200 ms to release. `ankle_abs_work_j` integrates absolute active joint power over the full run. Both describe the synthetic rider.
+- `paired_signed_ns` and `paired_abs_ns` integrate the difference in axle acceleration multiplied by total mass for one second after release. The signed value follows the travel direction. The absolute value counts opposite impulses separately.
+- `final_mean_deg`, `final_range_deg` and `final_peak_rate_deg_s` separate steady pitch offset from motion during the last half-second. Settling still uses the level deck band. A failed run retains its exit and any release time already observed. Paired measures require both runs to complete.
 
 ## Can wheel motion help stabilize the rider?
 
