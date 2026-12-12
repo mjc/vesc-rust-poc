@@ -2,6 +2,7 @@ use super::ext_bms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 use crate::package::test_support::sample_all_data_payloads;
 use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
+use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{BmsFaults, BmsSample, BmsTemperature, BmsThresholds};
 use vescpkg_rs::{LispArgs, LispValue, TimestampTicks, VescSeconds, Voltage};
 
@@ -27,14 +28,14 @@ fn thresholds() -> BmsThresholds {
     )
 }
 
-fn enabled_state() -> FloatOutBoyPackageState {
+fn enabled_state(firmware: &FirmwareTest) -> FloatOutBoyPackageState {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     // The pinned cutoff order places `bms.enabled` after the final haptic
     // field and before the BMS thresholds.
     config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        firmware, &mut state, &config
     ));
     state
 }
@@ -104,6 +105,7 @@ fn disabled_bms_clears_every_fault_like_float_out_boy_bms_update() {
 
 #[test]
 fn stale_bms_after_startup_timeout_reports_connection_only() {
+    let firmware = FirmwareTest::new();
     let stale_sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
@@ -113,7 +115,7 @@ fn stale_bms_after_startup_timeout_reports_connection_only() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
     state.record_bms_sample(stale_sample);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
@@ -123,6 +125,7 @@ fn stale_bms_after_startup_timeout_reports_connection_only() {
 
 #[test]
 fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
+    let firmware = FirmwareTest::new();
     let stale_sample = BmsSample::new(
         Voltage::ZERO,
         Voltage::ZERO,
@@ -132,7 +135,7 @@ fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     state.record_bms_sample(stale_sample);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
@@ -141,6 +144,7 @@ fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
 
 #[test]
 fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
+    let firmware = FirmwareTest::new();
     let stale_sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
@@ -150,7 +154,7 @@ fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     state.record_bms_sample(stale_sample);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
 
@@ -159,6 +163,7 @@ fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
 
 #[test]
 fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
+    let firmware = FirmwareTest::new();
     let at_timeout = BmsSample::new(
         Voltage::ZERO,
         Voltage::ZERO,
@@ -168,7 +173,7 @@ fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
         VescSeconds::from_seconds(5.0),
     );
 
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
     state.record_bms_sample(at_timeout);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
@@ -178,6 +183,7 @@ fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
 
 #[test]
 fn bms_threshold_crossings_set_every_float_out_boy_fault() {
+    let firmware = FirmwareTest::new();
     let sample = BmsSample::new(
         Voltage::from_volts(2.6),
         Voltage::from_volts(4.4),
@@ -187,7 +193,7 @@ fn bms_threshold_crossings_set_every_float_out_boy_fault() {
         VescSeconds::ZERO,
     );
 
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     state.record_bms_sample(sample);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
     let faults = state.bms_faults_for_test();
@@ -208,6 +214,7 @@ fn bms_threshold_crossings_set_every_float_out_boy_fault() {
 
 #[test]
 fn equal_or_disabled_bms_thresholds_do_not_fault() {
+    let firmware = FirmwareTest::new();
     let sample = BmsSample::new(
         Voltage::from_volts(3.0),
         Voltage::from_volts(4.0),
@@ -216,7 +223,7 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
         BmsTemperature::from_degrees_celsius(80),
         VescSeconds::ZERO,
     );
-    let mut state = enabled_state();
+    let mut state = enabled_state(&firmware);
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[190] = 1;
     config[191..193].copy_from_slice(&3_000_u16.to_be_bytes());
@@ -226,7 +233,7 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
     config[198] = 0;
     config[199] = 0;
     assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
     state.record_bms_sample(sample);
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
@@ -266,7 +273,8 @@ fn ext_bms_returns_nil_when_bms_integration_is_disabled() {
 
 #[test]
 fn ext_bms_returns_true_when_bms_integration_is_enabled() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
 
     let value = ext_bms(&mut state, LispArgs::empty());
 
@@ -275,7 +283,8 @@ fn ext_bms_returns_true_when_bms_integration_is_enabled() {
 
 #[test]
 fn ext_bms_complete_sample_replaces_every_field_atomically() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
     let values = encoded_sample();
 
     let value = ext_bms(&mut state, LispArgs::from_values(&values));
@@ -286,9 +295,10 @@ fn ext_bms_complete_sample_replaces_every_field_atomically() {
 
 #[test]
 fn ext_bms_short_calls_do_not_partially_replace_the_sample() {
+    let firmware = FirmwareTest::new();
     let values = encoded_sample();
     for len in 0..6 {
-        let mut state = enabled_state();
+        let mut state = enabled_state(&firmware);
         let before = state.bms_sample_for_test();
 
         let value = ext_bms(&mut state, LispArgs::from_values(&values[..len]));
@@ -300,7 +310,8 @@ fn ext_bms_short_calls_do_not_partially_replace_the_sample() {
 
 #[test]
 fn ext_bms_ignores_extra_arguments_like_refloat() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
     let sample_values = encoded_sample();
     let mut values = [LispValue::nil(); 7];
     values[..6].copy_from_slice(&sample_values);
@@ -346,7 +357,8 @@ fn bms_sample_accepts_finite_numeric_extremes() {
 
 #[test]
 fn ext_bms_invalid_type_leaves_the_sample_unchanged() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
     let before = state.bms_sample_for_test();
     let mut values = encoded_sample();
     values[0] = LispValue::nil();
@@ -371,7 +383,8 @@ fn ext_bms_disabled_complete_call_does_not_replace_the_sample() {
 
 #[test]
 fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
     let values = encoded_sample();
     assert_eq!(
         ext_bms(&mut state, LispArgs::from_values(&values)),
@@ -381,14 +394,14 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
 
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
     assert_eq!(ext_bms(&mut state, LispArgs::empty()), LispValue::nil());
     assert_eq!(state.bms_sample_for_test(), recorded);
 
     config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
     assert_eq!(
         ext_bms(&mut state, LispArgs::empty()),
@@ -399,11 +412,12 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
 
 #[test]
 fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
+    let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[190] = 1;
     assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
+        &firmware, &mut state, &config
     ));
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(10_000));
@@ -418,7 +432,8 @@ fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
 
 #[test]
 fn runtime_bms_sample_age_includes_time_since_last_push() {
-    let mut state = enabled_state();
+    let firmware = FirmwareTest::new();
+    let mut state = enabled_state(&firmware);
     let fresh = BmsSample::new(
         Voltage::from_volts(3.9),
         Voltage::from_volts(4.0),

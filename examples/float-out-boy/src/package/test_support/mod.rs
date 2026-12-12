@@ -217,7 +217,10 @@ pub(super) fn send_app_data_reply(
     (handled, reply)
 }
 
+// The real callback can persist to the process-wide EEPROM. Require
+// the caller to hold the firmware lock for the duration of the write.
 pub(crate) fn set_float_out_boy_custom_config_for_test(
+    _firmware: &FirmwareTest,
     state: &mut FloatOutBoyPackageState,
     config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> bool {
