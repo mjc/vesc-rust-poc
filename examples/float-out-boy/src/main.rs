@@ -90,6 +90,8 @@ pub mod leds;
 mod motor_torque;
 pub mod package;
 pub mod protocol;
+#[cfg(test)]
+mod refloat;
 
 /// VESC package entrypoint for Float Out Boy.
 pub struct FloatOutBoyPackage;

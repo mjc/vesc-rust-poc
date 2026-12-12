@@ -5,8 +5,6 @@ use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
 use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
-pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG: [u8; 4] = *b"FOB1";
-pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG_OFFSET: usize = FLOAT_OUT_BOY_EEPROM_LEN - 4;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

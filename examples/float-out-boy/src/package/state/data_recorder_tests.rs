@@ -81,7 +81,7 @@ fn recorder_samples_and_streams_source_wire_packets() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
     );
-    assert_eq!(&header[0][..7], &[101, 42, 0, 0, 0, 1, 13]);
+    assert_eq!(&header[0][..7], &[101, 42, 0, 0, 0, 1, 14]);
 
     let (_, data) = handle(
         &mut state,
@@ -94,7 +94,7 @@ fn recorder_samples_and_streams_source_wire_packets() {
         &data[0][..11],
         &[101, 43, 0, 0, 0, 0, 1, 2, 3, 4, 0b0000_1101]
     );
-    assert_eq!(data[0].len(), 37);
+    assert_eq!(data[0].len(), 39);
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn recorder_makes_duplicate_and_regressing_timestamps_strictly_increasing() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    for (offset, expected) in [(6, 1), (37, 2), (68, 3), (99, 4)] {
+    for (offset, expected) in [(6, 1), (39, 2), (72, 3), (105, 4)] {
         assert_eq!(&data[0][offset..offset + 4], &u32::to_be_bytes(expected));
     }
 }
@@ -451,22 +451,22 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    assert_eq!(first_page[0].len(), 502);
+    assert_eq!(first_page[0].len(), 501);
     assert_eq!(&first_page[0][2..6], &[0, 0, 0, 0]);
     assert_eq!(&first_page[0][6..10], &[0, 0, 0, 1]);
-    assert_eq!(&first_page[0][471..475], &[0, 0, 0, 16]);
+    assert_eq!(&first_page[0][468..472], &[0, 0, 0, 15]);
 
     let (_, second_page) = handle(
         &mut state,
         &request(
             FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 16],
+            &[2, 2, 0, 0, 0, 15],
         ),
     );
-    assert_eq!(second_page[0].len(), 254);
-    assert_eq!(&second_page[0][2..6], &[0, 0, 0, 16]);
-    assert_eq!(&second_page[0][6..10], &[0, 0, 0, 17]);
-    assert_eq!(&second_page[0][223..227], &[0, 0, 0, 24]);
+    assert_eq!(second_page[0].len(), 303);
+    assert_eq!(&second_page[0][2..6], &[0, 0, 0, 15]);
+    assert_eq!(&second_page[0][6..10], &[0, 0, 0, 16]);
+    assert_eq!(&second_page[0][270..274], &[0, 0, 0, 24]);
 }
 
 #[test]
@@ -478,4 +478,64 @@ fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
     };
 
     assert_eq!(snapshot.write_to(&mut response), None);
+}
+
+#[test]
+fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
+    // RT_DATA_ALL_ITEMS in e96ddab, restricted to R entries by VISIT_REC.
+    let ids = [
+        "control.dt",
+        "control.freq",
+        "control.latency",
+        "erpm",
+        "dir_current",
+        "duty_cycle",
+        "batt_voltage",
+        "pitch",
+        "balance_pitch",
+        "setpoint",
+        "atr.setpoint",
+        "torque_tilt.setpoint",
+        "balance_current",
+        "atr.transition_boost",
+    ];
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state.trigger_data_recorder(true);
+    let dt = vescpkg_rs::VescSeconds::from_seconds(0.001);
+    let mut stamp = 14_000;
+    for initial in [0, stamp] {
+        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(initial), dt);
+    }
+    for tick in 1..=24 {
+        stamp += 28_000;
+        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(stamp), dt);
+        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+    }
+    let command = FloatOutBoyAppDataCommand::DataRecordRequest;
+    let (_, header) = handle(&mut state, &request(command, &[2, 1]));
+    let mut cursor = &header[0][7..];
+    assert_eq!(usize::from(header[0][6]), ids.len());
+    for id in ids {
+        let (len, rest) = cursor.split_first().unwrap();
+        let (name, rest) = rest.split_at(usize::from(*len));
+        assert_eq!(name, id.as_bytes());
+        cursor = rest;
+    }
+    assert!(cursor.is_empty());
+    for offset in 0_u8..24 {
+        let (_, reply) = handle(&mut state, &request(command, &[2, 2, 0, 0, 0, offset]));
+        let records = &reply[0][6..];
+        let size = 5 + 2 * ids.len();
+        assert_eq!(
+            records.len(),
+            (24 - usize::from(offset)).min(505 / size) * size
+        );
+        for (record, tick) in records.chunks_exact(size).zip(offset + 1..) {
+            assert_eq!(record[..4], u32::from(tick).to_be_bytes());
+            assert_eq!(
+                record[9..11],
+                vescpkg_rs::protocol_buffer::float16_auto_bits(f32::from(tick)).to_be_bytes()
+            );
+        }
+    }
 }

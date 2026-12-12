@@ -390,7 +390,9 @@ impl RideModifierState {
         };
         let expected = atr_expected_acceleration(input.filtered_torque, motor.erpm, ratio);
         let forward = motor.direction.is_forward();
-        let measured = input.acceleration.as_rpm_per_second().clamp(-5.0, 5.0);
+        // The motor tracker reports ERPM/s. ATR gains are calibrated in ERPM per 720 Hz step.
+        let measured =
+            (input.acceleration.as_rpm_per_second() / LOOP_HERTZ_COMPAT).clamp(-5.0, 5.0);
         let new_diff = expected - measured;
         let abs_erpm = motor.abs_erpm();
         let cutoff_hertz = if abs_erpm > 2_000.0 {
@@ -541,7 +543,7 @@ impl RideModifierState {
         let filter = config.atr_filter(winddown_time_constant);
         self.atr.angle.configure(filter, frequency);
         let off_speed = AngularVelocity::from_degrees_per_second(
-            filter.on_speed_up.as_degrees_per_second()
+            filter.off_speed_up.as_degrees_per_second()
                 / config.brake_tilt_lingering().value().max(1.0),
         );
         self.brake

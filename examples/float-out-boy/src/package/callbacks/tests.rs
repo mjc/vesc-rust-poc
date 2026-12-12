@@ -724,11 +724,11 @@ fn data_recorder_callback_preserves_header_and_paged_data() {
     let outcome = context.app_data::<FloatOutBoyAppData>(&header);
     assert_eq!(outcome.state_phase_count(), 1);
     let reply = outcome.reply().expect("header reply");
-    assert_eq!(reply.len(), 172);
+    assert_eq!(reply.len(), 188);
     assert_eq!(&reply[..6], &[101, 42, 0, 0, 0, 24]);
 
     for (offset, expected_len, first_timestamp, last_timestamp) in
-        [(0_u32, 502_usize, 1_u32, 16_u32), (16, 254, 17, 24)]
+        [(0_u32, 501_usize, 1_u32, 15_u32), (15, 303, 16, 24)]
     {
         let offset = offset.to_be_bytes();
         let request = [
@@ -750,7 +750,7 @@ fn data_recorder_callback_preserves_header_and_paged_data() {
             &[101, 43, offset[0], offset[1], offset[2], offset[3]]
         );
         assert_eq!(&reply[6..10], &first_timestamp.to_be_bytes());
-        let last_sample_timestamp = expected_len - 31;
+        let last_sample_timestamp = expected_len - 33;
         assert_eq!(
             &reply[last_sample_timestamp..last_sample_timestamp + 4],
             &last_timestamp.to_be_bytes()

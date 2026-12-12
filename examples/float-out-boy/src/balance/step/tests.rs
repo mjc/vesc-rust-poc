@@ -411,7 +411,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
         actual.map(|sample| sample.map(f32::to_bits)),
         [
             [
-                1_056_857_588,
+                1_057_393_222,
                 1_069_421_691,
                 1_065_761_627,
                 1_064_995_857,
@@ -419,7 +419,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_065_353_216,
             ],
             [
-                995_960_576,
+                993_932_288,
                 0,
                 1_065_736_772,
                 1_065_017_605,
@@ -427,7 +427,7 @@ fn balance_loop_preserves_multisample_pid_trajectory() {
                 1_064_995_857,
             ],
             [
-                1_033_286_027,
+                1_032_880_664,
                 1_059_900_620,
                 1_065_713_430,
                 1_065_038_030,
@@ -856,4 +856,90 @@ fn balance_loop_returns_clamped_pre_ema_target_and_preserves_nan() {
         base_elapsed(),
     );
     assert!(nan_output.target_current.current().as_amps().is_nan());
+}
+
+#[test]
+fn refloat_pid_and_booster_traces() {
+    let config = LoopConfig {
+        kp: AngleCurrentGain::new(1.25),
+        kp2: RateCurrentGain::new(0.35),
+        ki: IntegralCurrentGain::new(0.05),
+        ki_limit: motor_current_limit(Current::from_amps(12.0)),
+        kp_brake: PidScale::new(1.8),
+        kp2_brake: PidScale::new(0.65),
+        booster_angle: Angle::from_degrees(4.0),
+        booster_ramp: Angle::from_degrees(3.0),
+        booster_current: motor_current(Current::from_amps(12.0)),
+        brkbooster_angle: Angle::from_degrees(5.0),
+        brkbooster_ramp: Angle::from_degrees(2.0),
+        brkbooster_current: motor_current(Current::from_amps(8.0)),
+    };
+    let mut state = base_state();
+    let mut previous = None;
+    for p in crate::refloat::phases() {
+        if previous.replace(p.hz.to_bits()) != Some(p.hz.to_bits()) {
+            state = base_state();
+        }
+        let input = LoopInput {
+            motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(p.rpm)),
+            motor_current: motor_current(Current::from_amps(p.amps)),
+            balance_pitch: Angle::from_degrees(p.pitch),
+            raw_pitch: Angle::from_degrees(p.pitch),
+            pitch_rate: AngularVelocity::from_degrees_per_second(p.rate),
+            ..base_input()
+        };
+        let dt = VescSeconds::from_seconds(p.hz.recip());
+        let alpha = crate::balance::ema_alpha(1.0, dt);
+        for tick in 1..=p.ticks {
+            let (torques, next) = state.update_pid(&config, &input, dt, alpha);
+            state = next;
+            state.booster_torque =
+                input.filtered_booster_torque(&config, state.booster_torque, alpha);
+            if tick == p.ticks {
+                p.check(
+                    ["P", "I", "rate P", "booster"],
+                    [
+                        torques.angle_proportional,
+                        torques.integral,
+                        torques.rate_damping,
+                        state.booster_torque,
+                    ]
+                    .map(MotorTorque::as_newton_meters),
+                    p.pid,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn refloat_brake_scaling_starts_outside_the_deadband_on_the_current_sample() {
+    for rpm in -510_i16..=510 {
+        for direction in [-1.0, 1.0] {
+            for gain in [0.5, 1.0, 1.8] {
+                let config = LoopConfig {
+                    kp: AngleCurrentGain::new(1.0),
+                    kp2: RateCurrentGain::new(1.0),
+                    kp_brake: PidScale::new(gain),
+                    kp2_brake: PidScale::new(gain),
+                    ..base_config()
+                };
+                let input = LoopInput {
+                    motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(f32::from(rpm))),
+                    setpoint: Angle::from_degrees(direction),
+                    pitch_rate: AngularVelocity::from_degrees_per_second(-direction),
+                    ..base_input()
+                };
+                let target = base_state()
+                    .advance_balance_loop_elapsed(config, input, base_elapsed())
+                    .target_current;
+                let scale = if f32::from(rpm) * direction < -500.0 {
+                    1.0 + alpha(1.0) * (gain - 1.0)
+                } else {
+                    1.0
+                };
+                assert_f32_eq!(target.current().as_amps(), 2.0 * direction * scale);
+            }
+        }
+    }
 }

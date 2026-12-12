@@ -814,3 +814,130 @@ fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
     }
     assert!(state.turn.angle.value() < active_turn);
 }
+
+fn trace_config() -> FloatOutBoyConfigImage {
+    use crate::config::FloatOutBoyBalanceConfig as Field;
+    let mut config = FloatOutBoyConfigImage::defaults();
+    let mut editor = config.editor();
+    assert!(vescpkg_rs::set_custom_config_fields!(editor;
+        Field::ATR_FILTER_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.1),
+        Field::ATR_FILTER_ON_SPEED_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.05),
+        Field::ATR_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.08),
+        Field::ATR_FILTER_ON_SPEED_LIMIT_FIELD => AngularVelocity::from_degrees_per_second(18.0),
+        Field::ATR_FILTER_OFF_SPEED_LIMIT_FIELD => AngularVelocity::from_degrees_per_second(6.0),
+        Field::ATR_STRENGTH_UP_FIELD => PidScale::new(2.0),
+        Field::ATR_STRENGTH_DOWN_FIELD => PidScale::new(1.0),
+        Field::ATR_THRESHOLD_UP_FIELD => Angle::from_degrees(0.0),
+        Field::ATR_THRESHOLD_DOWN_FIELD => Angle::from_degrees(0.0),
+        Field::ATR_ANGLE_LIMIT_FIELD => Angle::from_degrees(8.0),
+        Field::ATR_AMPS_ACCEL_RATIO_FIELD => PidScale::new(6.0),
+        Field::ATR_AMPS_DECEL_RATIO_FIELD => PidScale::new(8.0),
+        Field::ATR_SPEED_BOOST_FIELD => PidScale::new(0.5),
+        Field::ATR_TRANSITION_BOOST_FIELD => PidScale::new(2.0),
+        Field::BRAKE_TILT_STRENGTH_FIELD => PidScale::new(10.0),
+        Field::BRAKE_TILT_LINGERING_FIELD => PidScale::new(2.0),
+        Field::TORQUE_TILT_FILTER_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.1),
+        Field::TORQUE_TILT_FILTER_ON_SPEED_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.05),
+        Field::TORQUE_TILT_FILTER_OFF_SPEED_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.08),
+        Field::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD => AngularVelocity::from_degrees_per_second(18.0),
+        Field::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD => AngularVelocity::from_degrees_per_second(6.0),
+        Field::TORQUE_TILT_STRENGTH_FIELD => PidScale::new(0.2),
+        Field::TORQUE_TILT_REGEN_STRENGTH_FIELD => PidScale::new(0.1),
+        Field::TORQUE_TILT_START_CURRENT_FIELD => MotorCurrent::new(Current::from_amps(3.0)),
+        Field::TORQUE_TILT_ANGLE_LIMIT_FIELD => Angle::from_degrees(5.0),
+        Field::TURN_TILT_FILTER_TIME_CONSTANT_FIELD => VescSeconds::from_seconds(0.1),
+        Field::TURN_TILT_STRENGTH_FIELD => PidScale::new(10.0),
+        Field::TURN_TILT_ANGLE_LIMIT_FIELD => Angle::from_degrees(4.0),
+        Field::TURN_TILT_START_ANGLE_FIELD => Angle::from_degrees(2.0),
+        Field::TURN_TILT_START_ERPM_FIELD => ElectricalSpeed::new(Rpm::from_revolutions_per_minute(500.0)),
+        Field::TURN_TILT_ERPM_BOOST_RAW_FIELD => ElectricalSpeed::new(Rpm::from_revolutions_per_minute(100.0)),
+        Field::TURN_TILT_START_ERPM_BOOST_END_FIELD => ElectricalSpeed::new(Rpm::from_revolutions_per_minute(5000.0)),
+        Field::TURN_TILT_YAW_AGGREGATE_FIELD => vescpkg_rs::WireByte::new(30),
+    ));
+    config
+}
+
+#[test]
+fn refloat_ride_modifier_traces() {
+    let config = trace_config();
+    let mut state = RideModifierState::default();
+    let mut previous = None;
+    let mut yaw = 0.0;
+    for p in crate::refloat::phases() {
+        let dt = VescSeconds::from_seconds(p.hz.recip());
+        if previous.replace(p.hz.to_bits()) != Some(p.hz.to_bits()) {
+            state.reset();
+            configure_modifiers(&mut state, &config, dt);
+            yaw = 0.0;
+        }
+        let input = RideModifierInput {
+            motor_erpm: Rpm::from_revolutions_per_minute(p.rpm),
+            motor_current: MotorCurrent::new(Current::from_amps(p.amps)),
+            filtered_torque: compat_torque(p.amps * p.rpm.signum()),
+            acceleration: vescpkg_rs::RpmPerSecond::from_rpm_per_second(p.acceleration),
+            balance_pitch: Angle::from_degrees(p.pitch),
+            wheelslip: if p.slip {
+                FloatOutBoyWheelSlipState::Detected
+            } else {
+                FloatOutBoyWheelSlipState::None
+            },
+            ..input()
+        };
+        for _ in 0..p.ticks {
+            yaw += 60.0 * dt.as_seconds();
+            state.aggregate_yaw(Angle::from_degrees(yaw), dt, SampleRate::from_hertz(p.hz));
+            state.advance_elapsed(&config, input, dt);
+        }
+        p.check(
+            [
+                "acceleration error",
+                "ATR",
+                "transition boost",
+                "brake",
+                "torque",
+                "turn",
+            ],
+            [
+                state.atr_accel_diff(),
+                state.atr.angle.value().as_degrees(),
+                state.atr_transition_boost().factor(),
+                state.brake.value().as_degrees(),
+                state.torque.value().as_degrees(),
+                state.turn.angle.value().as_degrees(),
+            ],
+            p.modifiers,
+        );
+    }
+}
+
+#[test]
+fn refloat_atr_acceleration_is_measured_in_720_hz_steps_before_saturation() {
+    let config = trace_config();
+    for hz in [416.0, 500.0, 720.0, 832.0, 1000.0] {
+        let rate = SampleRate::from_hertz(hz);
+        let dt = VescSeconds::from_seconds(1.0 / hz);
+        for rpm in [251.0, 1000.0, 1001.0, 2000.0, 2001.0] {
+            let step = |accel| {
+                let mut state = RideModifierState::default();
+                state.configure_smooth_setpoints(config.balance(), rate);
+                state.advance_elapsed(
+                    &config,
+                    RideModifierInput {
+                        filtered_torque: compat_torque(8.0),
+                        motor_erpm: Rpm::from_revolutions_per_minute(rpm),
+                        acceleration: vescpkg_rs::RpmPerSecond::from_rpm_per_second(accel),
+                        ..input()
+                    },
+                    dt,
+                );
+                state.atr_accel_diff()
+            };
+            let unit = step(720.0);
+            assert!(unit < 0.0);
+            for eighths in -64_i16..=64 {
+                let delta = f32::from(eighths) / 8.0;
+                assert_f32_eq!(step(delta * 720.0), unit * delta.clamp(-5.0, 5.0));
+            }
+        }
+    }
+}

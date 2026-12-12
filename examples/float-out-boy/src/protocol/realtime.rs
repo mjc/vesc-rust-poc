@@ -112,7 +112,7 @@ macro_rules! realtime_data_items {
             [$(FloatOutBoyRealtimeDataItem::$runtime,)+];
 
         /// Realtime-data items captured by the data recorder, in source order.
-        pub const FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS: [FloatOutBoyRealtimeDataItem; 13] =
+        pub const FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS: [FloatOutBoyRealtimeDataItem; 14] =
             [$(FloatOutBoyRealtimeDataItem::$recorded,)+];
 
         impl FloatOutBoyRealtimeDataItem {
@@ -192,8 +192,7 @@ macro_rules! realtime_data_items {
 }
 
 // C map: order, grouping, and IDs mirror `RT_DATA_ITEMS` / `RT_DATA_RUNTIME_ITEMS` in
-// `third_party/float-out-boy/src/rt_data.h:38-66`. The recorded subset follows the port's
-// current data-recorder model and remains intentionally separate from the upstream lists.
+// Refloat e96ddab src/rt_data.h. The recorder includes each R entry in declaration order.
 // Projections mirror `cmd_realtime_data` at `third_party/float-out-boy/src/main.c:1943-1948`;
 // motor speed stays in the km/h expected by the VESC Tool consumer.
 realtime_data_items! {
@@ -235,6 +234,7 @@ realtime_data_items! {
     recorded {
         ControlDt,
         ControlFrequency,
+        ControlLatency,
         MotorErpm,
         MotorDirectionalCurrent,
         MotorDutyCycle,
