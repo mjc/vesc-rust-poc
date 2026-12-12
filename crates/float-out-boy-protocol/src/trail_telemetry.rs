@@ -750,6 +750,9 @@ pub struct TrailTelemetryV1 {
     pub main_seq: u32,
     /// Age of the latest motor sample in milliseconds when captured.
     pub motor_sample_age_ms: u16,
+    /// Byte 83. Low five bits encode paired IMU age in ms plus one (31 saturates,
+    /// zero means unknown). Bits 5, 6 and 7 mark usable load, slip and validated gain.
+    pub source_quality: u8,
     /// Number of control ticks accumulated since the previous telemetry poll.
     pub interval_sample_count: u16,
     /// Active configured [`TrailMode`].
@@ -792,6 +795,8 @@ pub struct TrailTelemetryV1 {
     pub setpoint_active_deg: f32,
     /// Active commanded PID current in Amps.
     pub i_cmd_active_a: f32,
+    /// Optional shaping and feedforward actually granted (formerly reserved).
+    pub optional_current_a: f32,
     /// Interval minimum observed `a_load` in m/s^2.
     pub a_load_min_m_s2: f32,
     /// Interval maximum observed `a_load` in m/s^2.
@@ -857,6 +862,7 @@ impl TrailTelemetryV1 {
         imu_seq: 0,
         main_seq: 0,
         motor_sample_age_ms: 0,
+        source_quality: 0,
         interval_sample_count: 0,
         mode: TrailMode::TrailFeel,
         observer_status: TrailObserverStatus::StandbyReady,
@@ -878,6 +884,7 @@ impl TrailTelemetryV1 {
         theta_load_active_deg: 0.0,
         setpoint_active_deg: 0.0,
         i_cmd_active_a: 0.0,
+        optional_current_a: 0.0,
         a_load_min_m_s2: 0.0,
         a_load_max_m_s2: 0.0,
         i_q_meas_min_a: 0.0,
@@ -945,11 +952,11 @@ impl TrailTelemetryV1 {
         writer.write_u8(self.observer_status.id()).ok()?;
         writer.write_u8(self.config_persist_status.id()).ok()?;
         writer.write_u8(self.config_save_readiness.id()).ok()?;
-        writer.write_u8(0).ok()?;
+        writer.write_u8(self.source_quality).ok()?;
         writer.write_f32(self.setpoint_active_deg).ok()?;
         writer.write_f32(self.learned_mass_kg).ok()?;
         writer.write_f32(self.i_cmd_active_a).ok()?;
-        writer.write_f32(0.0).ok()?;
+        writer.write_f32(self.optional_current_a).ok()?;
         for value in [
             self.a_load_min_m_s2,
             self.a_load_max_m_s2,
@@ -1035,12 +1042,12 @@ impl TrailTelemetryV1 {
         let a_load_m_s2 = reader.read_f32().map_err(err)?;
         let s_v = reader.read_f32().map_err(err)?;
         let theta_load_active_deg = reader.read_f32().map_err(err)?;
-        let (observer_status, config_persist_status, config_save_readiness) =
+        let (observer_status, config_persist_status, config_save_readiness, source_quality) =
             read_observer_and_config_status(&mut reader, observer_valid, err)?;
         let setpoint_active_deg = reader.read_f32().map_err(err)?;
         let learned_mass_kg = reader.read_f32().map_err(err)?;
         let i_cmd_active_a = reader.read_f32().map_err(err)?;
-        let _reserved_icmd_shadow = reader.read_f32().map_err(err)?;
+        let optional_current_a = reader.read_f32().map_err(err)?;
         let a_load_min_m_s2 = reader.read_f32().map_err(err)?;
         let a_load_max_m_s2 = reader.read_f32().map_err(err)?;
         let i_q_meas_min_a = reader.read_f32().map_err(err)?;
@@ -1056,6 +1063,7 @@ impl TrailTelemetryV1 {
                 imu_seq,
                 main_seq,
                 motor_sample_age_ms,
+                source_quality,
                 interval_sample_count,
                 mode,
                 observer_status,
@@ -1077,6 +1085,7 @@ impl TrailTelemetryV1 {
                 theta_load_active_deg,
                 setpoint_active_deg,
                 i_cmd_active_a,
+                optional_current_a,
                 a_load_min_m_s2,
                 a_load_max_m_s2,
                 i_q_meas_min_a,
@@ -1124,6 +1133,7 @@ fn read_observer_and_config_status(
         TrailObserverStatus,
         TrailConfigPersistStatus,
         TrailConfigSaveReadiness,
+        u8,
     ),
     TrailTelemetryError,
 > {
@@ -1144,11 +1154,12 @@ fn read_observer_and_config_status(
     let config_save_readiness = TrailConfigSaveReadiness::from_wire_id(readiness_byte).ok_or(
         TrailTelemetryError::InvalidConfigSaveReadiness(readiness_byte),
     )?;
-    let _reserved_status_pad = reader.read_u8().map_err(err)?;
+    let source_quality = reader.read_u8().map_err(err)?;
     Ok((
         observer_status,
         config_persist_status,
         config_save_readiness,
+        source_quality,
     ))
 }
 

@@ -39,8 +39,32 @@ pub enum ReplayFormat {
     Bin,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum History {
+    Reset,
+    Partial,
+    Checkpoint,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    version: u8,
+    wheel_radius_m: f32,
+    rho_body_m: [f32; 3],
+    previous: Option<(u16, u32)>,
+    previous_sources: Option<SourceTiming>,
+    clean_dwell_s: f32,
+    known: bool,
+    scoring: bool,
+    observer: crate::trail::checkpoint::ObserverState,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplayOptions {
+    history: History,
+    checkpoint_in: Option<String>,
+    checkpoint_out: Option<String>,
     pub input_path: String,
     pub format: ReplayFormat,
     pub header_path: Option<String>,
@@ -71,6 +95,9 @@ pub struct ReplayJsonTick {
     pub ts_us: u32,
     #[serde(default)]
     pub seq: u16,
+    /// Absent in the original CCM and FOBCR01 formats.
+    #[serde(default)]
+    pub sources: Option<SourceTiming>,
     pub dt_s: f32,
     pub eligible: bool,
     #[serde(default = "default_true")]
@@ -102,12 +129,30 @@ pub struct ReplayJsonFixture {
     pub ticks: Vec<ReplayJsonTick>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SourceTiming {
+    pub imu_seq: u32,
+    pub imu_age_us: u32,
+    pub motor_age_us: u32,
+    pub generation: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplayTickReport {
     pub index: usize,
+    pub sources: Option<SourceTiming>,
+    pub continuous: bool,
     pub ts_us: u32,
     pub seq: u16,
+    /// Whether the observer produced a numerically valid output for this sample.
+    pub numeric_valid: bool,
+    /// Whether this sample is eligible for event scoring, including reconstructed state.
     pub valid: bool,
+    /// Whether replay has established enough clean history to reconstruct the
+    /// long-lived resistance baseline from this capture alone.
+    pub state_reconstructed: bool,
+    /// Whether the observer's resistance baseline is valid at this sample.
+    pub resistance_baseline_valid: bool,
     pub regime: String,
     pub flags_bits: u16,
     pub normal_load_g: f32,
@@ -126,6 +171,7 @@ pub struct ReplayTickReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplayReport {
+    history: History,
     pub sample_count: usize,
     pub wheel_radius_m: f32,
     pub rho_body_m: [f32; 3],
@@ -166,7 +212,25 @@ pub fn run_fob_contact_replay(args: &[String]) -> Result<(), String> {
         fixture_rho = rho;
     }
 
-    let report = replay_ticks(&ticks, fixture_radius, fixture_rho)?;
+    let checkpoint = opts
+        .checkpoint_in
+        .as_ref()
+        .map(|path| {
+            let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid checkpoint: {e}"))
+        })
+        .transpose()?;
+    let (report, next) = replay_history(
+        &ticks,
+        fixture_radius,
+        fixture_rho,
+        opts.history,
+        checkpoint,
+    )?;
+    if let Some(path) = opts.checkpoint_out {
+        let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
+        fs::write(&path, bytes).map_err(|e| format!("writing {path}: {e}"))?;
+    }
     if opts.json_output {
         let json = serde_json::to_string_pretty(&report)
             .map_err(|err| format!("failed to encode replay JSON: {err}"))?;
@@ -193,11 +257,32 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, String> {
     let mut header_path = None;
     let mut wheel_radius_override_m = None;
     let mut rho_body_override_m = None;
+    let mut history = History::Partial;
+    let mut checkpoint_in = None;
+    let mut checkpoint_out = None;
     let mut json_output = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--history" => {
+                i += 1;
+                history = match args.get(i).map(String::as_str) {
+                    Some("reset") => History::Reset,
+                    Some("partial") => History::Partial,
+                    Some("checkpoint") => History::Checkpoint,
+                    _ => return Err("expected --history reset|partial|checkpoint".into()),
+                };
+            }
+            flag @ ("--checkpoint-in" | "--checkpoint-out") => {
+                i += 1;
+                let path = args.get(i).ok_or("missing checkpoint path")?.clone();
+                if flag == "--checkpoint-in" {
+                    checkpoint_in = Some(path);
+                } else {
+                    checkpoint_out = Some(path);
+                }
+            }
             "--format" => {
                 i += 1;
                 let val = args.get(i).ok_or("--format requires auto|ccm|json|bin")?;
@@ -258,9 +343,18 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, String> {
     }
 
     let input_path = input_path.ok_or(
-        "usage: cargo xtask fob-contact-replay <INPUT> [--format auto|ccm|json|bin] [--header HDR] [--wheel-radius-m R] [--rho-body X,Y,Z] [--json]",
+        "usage: cargo xtask fob-contact-replay <INPUT> [--history partial|reset|checkpoint] [--checkpoint-in PATH] [--checkpoint-out PATH] [--format auto|ccm|json|bin] [--header HDR] [--wheel-radius-m R] [--rho-body X,Y,Z] [--json]",
     )?;
+    if (history == History::Checkpoint) != checkpoint_in.is_some() {
+        return Err("--history checkpoint requires --checkpoint-in and vice versa".into());
+    }
+    if checkpoint_out.as_ref() == Some(&input_path) {
+        return Err("cannot overwrite capture".into());
+    }
     Ok(ReplayOptions {
+        history,
+        checkpoint_in,
+        checkpoint_out,
         input_path,
         format,
         header_path,
@@ -362,6 +456,7 @@ fn sample_v1_to_replay_tick(sample: TrailContactSampleV1) -> ReplayJsonTick {
     ReplayJsonTick {
         ts_us: sample.ts_us,
         seq: sample.seq,
+        sources: None,
         dt_s,
         eligible: sample.flags.contains(TrailContactSampleFlags::ELIGIBLE),
         imu_valid: sample.flags.contains(TrailContactSampleFlags::IMU_VALID),
@@ -552,6 +647,7 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
         ticks.push(ReplayJsonTick {
             ts_us,
             seq,
+            sources: None,
             dt_s,
             eligible: (flags & (1 << 0)) != 0,
             imu_valid,
@@ -576,11 +672,23 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
     Ok((wheel_radius_m, rho_body_m, ticks))
 }
 
-pub fn replay_ticks(
+#[cfg(test)]
+fn replay_ticks(
     ticks: &[ReplayJsonTick],
     wheel_radius_m: f32,
     rho_body_m: [f32; 3],
 ) -> Result<ReplayReport, String> {
+    replay_history(ticks, wheel_radius_m, rho_body_m, History::Partial, None)
+        .map(|(report, _)| report)
+}
+
+fn replay_history(
+    ticks: &[ReplayJsonTick],
+    wheel_radius_m: f32,
+    rho_body_m: [f32; 3],
+    history: History,
+    checkpoint: Option<Checkpoint>,
+) -> Result<(ReplayReport, Checkpoint), String> {
     let wheel_radius = WheelRadius::try_new(wheel_radius_m)
         .ok_or_else(|| format!("invalid wheel_radius_m {wheel_radius_m}"))?;
     let rho_body = BodyLeverArmM::new(rho_body_m);
@@ -588,21 +696,59 @@ pub fn replay_ticks(
     let mut acc = TrailContactTelemetryAccumulator::new();
     let mut reports = Vec::with_capacity(ticks.len());
     let mut last_ts_us = 0_u64;
-    let mut was_eligible = false;
+    let mut was_scoring_valid = false;
     let mut final_output = ContactOutput::default();
+    let mut clean_baseline_dwell_s = 0.0_f32;
+    let mut state_reconstructed = history == History::Reset;
+    let mut previous = None;
+    let mut previous_sources: Option<SourceTiming> = None;
+    if let Some(saved) = checkpoint {
+        if saved.version != 1
+            || saved.wheel_radius_m.to_bits() != wheel_radius_m.to_bits()
+            || saved.rho_body_m.map(f32::to_bits) != rho_body_m.map(f32::to_bits)
+            || !(0.0..=0.52).contains(&saved.clean_dwell_s)
+        {
+            return Err("checkpoint version, geometry or dwell mismatch".into());
+        }
+        previous = saved.previous;
+        previous_sources = saved.previous_sources;
+        clean_baseline_dwell_s = saved.clean_dwell_s;
+        state_reconstructed = saved.known;
+        was_scoring_valid = saved.scoring;
+        observer = saved.observer.restore(&mut acc)?;
+    }
 
     for (index, tick) in ticks.iter().enumerate() {
+        let continuous = previous.is_none_or(|(seq, ts)| {
+            tick.seq == seq.wrapping_add(1) && (1..=15_000).contains(&tick.ts_us.wrapping_sub(ts))
+        });
+        let fresh = tick
+            .sources
+            .is_none_or(|s| s.imu_age_us <= 15_000 && s.motor_age_us <= 15_000);
+        let aligned = match (previous_sources, tick.sources) {
+            (Some(a), Some(b)) => {
+                a.generation == b.generation && b.imu_seq.wrapping_sub(a.imu_seq) < (1 << 31)
+            }
+            (None, None) => true,
+            _ => previous.is_none(),
+        };
+        let continuous = continuous && aligned && fresh && tick.dt_s > 0.0 && tick.dt_s <= 0.015;
+        previous_sources = tick.sources;
+        if !continuous {
+            observer.reset();
+            state_reconstructed = false;
+            clean_baseline_dwell_s = 0.0;
+            acc.note_reset();
+        }
+        previous = Some((tick.seq, tick.ts_us));
         last_ts_us = u64::from(tick.ts_us);
         let dt = VescSeconds::from_seconds(tick.dt_s);
-        let out = if !tick.eligible {
+        let out = if !tick.eligible || !fresh {
             observer.reset();
-            if was_eligible {
-                acc.note_reset();
-            }
-            was_eligible = false;
+            clean_baseline_dwell_s = 0.0;
+            state_reconstructed = false;
             ContactOutput::default()
         } else {
-            was_eligible = true;
             let out = if let (true, Some(q)) = (tick.imu_valid, tick.quat_wxyz) {
                 let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
                     ImuQuaternionW::new(q[0]),
@@ -675,15 +821,51 @@ pub fn replay_ticks(
             } else {
                 ContactOutput::default()
             };
-            acc.record_tick(out, dt);
+            let state_interval_valid =
+                dt.as_seconds().is_finite() && dt.as_seconds() > 0.0 && dt.as_seconds() <= 0.015;
+            if !out.valid || !state_interval_valid || tick.any_ahrs_timed_out {
+                clean_baseline_dwell_s = 0.0;
+                state_reconstructed = false;
+            }
+            let baseline_clean = out.valid
+                && out.resistance_baseline_valid
+                && tick.v_vesc_m_s.abs() >= 0.80
+                && out.vertical_support.as_ratio() >= 0.75
+                && out.traction_coupling.as_ratio() >= 0.85
+                && out.obstacle_contact.as_ratio() < 0.25;
+            if clean_baseline_dwell_s < 0.5 {
+                if baseline_clean && state_interval_valid && !tick.any_ahrs_timed_out {
+                    clean_baseline_dwell_s += dt.as_seconds();
+                    state_reconstructed |= clean_baseline_dwell_s >= 0.5;
+                } else {
+                    clean_baseline_dwell_s = 0.0;
+                }
+            }
             out
         };
+        let scoring_valid = out.valid
+            && state_reconstructed
+            && out.resistance_baseline_valid
+            && clean_baseline_dwell_s >= 0.5;
+        if scoring_valid {
+            acc.record_tick(out, dt);
+        } else if was_scoring_valid {
+            // Close open episodes across any unscored interval so unknown gaps
+            // cannot merge two otherwise separate events.
+            acc.note_reset();
+        }
+        was_scoring_valid = scoring_valid;
         final_output = out;
         reports.push(ReplayTickReport {
             index,
             ts_us: tick.ts_us,
             seq: tick.seq,
-            valid: out.valid,
+            sources: tick.sources,
+            continuous,
+            numeric_valid: out.valid,
+            valid: scoring_valid,
+            state_reconstructed,
+            resistance_baseline_valid: out.resistance_baseline_valid,
             regime: format!("{:?}", out.regime),
             flags_bits: out.flags.bits(),
             normal_load_g: out.normal_load.as_g(),
@@ -702,17 +884,32 @@ pub fn replay_ticks(
     }
 
     let summary: TrailContactTelemetryV1 = acc.take_snapshot(last_ts_us);
-    Ok(ReplayReport {
-        sample_count: reports.len(),
+    let next = Checkpoint {
+        version: 1,
         wheel_radius_m,
         rho_body_m,
-        final_regime: format!("{:?}", final_output.regime),
-        airborne_episodes: summary.airborne_episodes,
-        unloaded_spin_episodes: summary.unloaded_spin_episodes,
-        obstacle_episodes_total: summary.obstacle_episodes_total,
-        obstacle_episodes_ge_80ms: summary.obstacle_episodes_ge_80ms,
-        ticks: reports,
-    })
+        previous,
+        previous_sources,
+        clean_dwell_s: clean_baseline_dwell_s,
+        known: state_reconstructed,
+        scoring: was_scoring_valid,
+        observer: crate::trail::checkpoint::ObserverState::capture(&observer, &acc),
+    };
+    Ok((
+        ReplayReport {
+            history,
+            sample_count: reports.len(),
+            wheel_radius_m,
+            rho_body_m,
+            final_regime: format!("{:?}", final_output.regime),
+            airborne_episodes: summary.airborne_episodes,
+            unloaded_spin_episodes: summary.unloaded_spin_episodes,
+            obstacle_episodes_total: summary.obstacle_episodes_total,
+            obstacle_episodes_ge_80ms: summary.obstacle_episodes_ge_80ms,
+            ticks: reports,
+        },
+        next,
+    ))
 }
 
 #[cfg(test)]
@@ -747,6 +944,7 @@ mod tests {
             let fz = accel_z_g * 9.806_65;
             ticks.push(ReplayJsonTick {
                 ts_us: step * 2_000,
+                sources: None,
                 seq: u16::try_from(step & u32::from(u16::MAX)).unwrap_or(0),
                 dt_s: 0.002,
                 eligible: true,
@@ -854,6 +1052,110 @@ mod tests {
     }
 
     #[test]
+    fn timing_metadata_survives_wrap_and_rejects_stale_sources() {
+        let mut f = make_synthetic_ride();
+        for t in &mut f.ticks {
+            t.sources = Some(SourceTiming {
+                imu_seq: u32::from(t.seq).wrapping_sub(10),
+                imu_age_us: 1200,
+                motor_age_us: 300,
+                generation: u32::from(t.seq >= 290),
+            });
+        }
+        f.ticks[292].sources.as_mut().unwrap().imu_age_us = 15_001;
+        let r = replay_ticks(&f.ticks, f.wheel_radius_m, f.rho_body_m).unwrap();
+        assert!(r.ticks[10].continuous && r.ticks[289].valid);
+        assert!(!r.ticks[290].continuous && !r.ticks[290].valid);
+        assert!(!r.ticks[292].numeric_valid);
+        assert_eq!(r.ticks[292].sources, f.ticks[292].sources);
+    }
+
+    #[test]
+    fn checkpoint_continuation_matches_reset_history_and_fails_closed_on_gaps() {
+        let f = make_synthetic_ride();
+        let run = |ticks: &[ReplayJsonTick], mode, saved| {
+            replay_history(ticks, f.wheel_radius_m, f.rho_body_m, mode, saved).unwrap()
+        };
+        let (full, _) = run(&f.ticks, History::Reset, None);
+        assert!(full.ticks[0].state_reconstructed && !full.ticks[0].valid);
+        for split in [160, 320, 400, 530] {
+            let (prefix, checkpoint) = run(&f.ticks[..split], History::Reset, None);
+            let bytes = serde_json::to_vec(&checkpoint).unwrap();
+            let saved = || Some(serde_json::from_slice(&bytes).unwrap());
+            let (tail, _) = run(&f.ticks[split..], History::Checkpoint, saved());
+            for (actual, expected) in tail.ticks.iter().zip(&full.ticks[split..]) {
+                assert_eq!(actual.valid, expected.valid);
+                assert_eq!(actual.regime, expected.regime);
+                assert_eq!(actual.flags_bits, expected.flags_bits);
+                // Lossless f32 checkpoints must agree within 1e-6 in each score.
+                assert!((actual.traction_coupling - expected.traction_coupling).abs() < 1e-6);
+                assert!((actual.obstacle_contact - expected.obstacle_contact).abs() < 1e-6);
+                assert!((actual.runaway_spin_score - expected.runaway_spin_score).abs() < 1e-6);
+            }
+            assert_eq!(
+                prefix.airborne_episodes + tail.airborne_episodes,
+                full.airborne_episodes
+            );
+            assert_eq!(
+                prefix.unloaded_spin_episodes + tail.unloaded_spin_episodes,
+                full.unloaded_spin_episodes
+            );
+            assert_eq!(
+                prefix.obstacle_episodes_total + tail.obstacle_episodes_total,
+                full.obstacle_episodes_total
+            );
+            let (gap, _) = run(&f.ticks[split + 1..], History::Checkpoint, saved());
+            assert!(!gap.ticks[0].state_reconstructed);
+        }
+        let (partial, _) = run(&f.ticks[300..], History::Partial, None);
+        assert!(
+            partial
+                .ticks
+                .iter()
+                .all(|t| !t.valid && !t.state_reconstructed)
+        );
+    }
+
+    #[test]
+    fn partial_capture_requires_clean_baseline_then_keeps_event_scores_until_reset() {
+        let mut fixture = make_synthetic_ride();
+        fixture
+            .ticks
+            .last_mut()
+            .expect("fixture has samples")
+            .eligible = false;
+        let report = replay_ticks(&fixture.ticks, fixture.wheel_radius_m, fixture.rho_body_m)
+            .expect("synthetic capture replays");
+
+        assert!(
+            report.ticks[..100]
+                .iter()
+                .all(|tick| !tick.state_reconstructed)
+        );
+        assert!(report.ticks.iter().any(|tick| tick.state_reconstructed));
+        let event_start = report
+            .ticks
+            .iter()
+            .position(|tick| tick.state_reconstructed)
+            .unwrap();
+        assert!(report.ticks[event_start..699].iter().all(|tick| tick.valid));
+        assert!(!report.ticks[699].state_reconstructed);
+        assert_eq!(report.airborne_episodes, 1);
+        assert_eq!(report.unloaded_spin_episodes, 1);
+        assert_eq!(report.obstacle_episodes_total, 1);
+
+        let mut gap_fixture = make_synthetic_ride();
+        gap_fixture.ticks[270].dt_s = 0.02;
+        let gap_report = replay_ticks(
+            &gap_fixture.ticks,
+            gap_fixture.wheel_radius_m,
+            gap_fixture.rho_body_m,
+        )
+        .expect("capture with a long sample gap replays");
+        assert!(!gap_report.ticks[270].state_reconstructed);
+    }
+
+    #[test]
     fn quantized_54b_ccm_replay_matches_lossless_within_0_01_after_warmup() {
         let fixture = make_synthetic_ride();
         let ccm_stream = encode_ccm_stream(&fixture);
@@ -885,6 +1187,29 @@ mod tests {
             .iter()
             .zip(&ccm_report.ticks[250..])
         {
+            assert_eq!(
+                a.numeric_valid, b.numeric_valid,
+                "numeric validity mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.state_reconstructed, b.state_reconstructed,
+                "reconstruction mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.resistance_baseline_valid, b.resistance_baseline_valid,
+                "baseline validity mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.valid, b.valid,
+                "scoring validity mismatch at tick {}",
+                a.index
+            );
+            if !a.valid || !b.valid {
+                continue;
+            }
             assert_eq!(a.regime, b.regime, "regime mismatch at tick {}", a.index);
             assert!(
                 (a.vertical_support - b.vertical_support).abs() <= 0.01,
@@ -1009,7 +1334,7 @@ mod tests {
         let imu_rep =
             replay_ticks(&ccm_ticks, base.wheel_radius_m, base.rho_body_m).expect("replay");
         assert!(!imu_rep.ticks[325].valid);
-        assert!(imu_rep.ticks[326].valid);
+        assert!(!imu_rep.ticks[326].state_reconstructed);
         assert!(imu_rep.ticks[326].obstacle_contact >= 0.60);
         assert_eq!(imu_rep.obstacle_episodes_total, 1);
 
@@ -1023,7 +1348,7 @@ mod tests {
         )
         .expect("replay");
         assert!(!quat_rep.ticks[325].valid);
-        assert!(quat_rep.ticks[326].valid);
+        assert!(!quat_rep.ticks[326].state_reconstructed);
         assert!(quat_rep.ticks[326].obstacle_contact >= 0.60);
         assert_eq!(quat_rep.obstacle_episodes_total, 1);
     }

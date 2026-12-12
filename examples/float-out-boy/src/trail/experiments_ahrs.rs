@@ -148,6 +148,14 @@ impl TrailShadowAhrs {
         self.state = ShadowAhrsState::Unprimed;
     }
 
+    /// Independent gravity reference before this tick's wheel correction.
+    pub(crate) fn unaided_orientation(&self) -> Option<ImuOrientation> {
+        match &self.state {
+            ShadowAhrsState::Primed { unaided, .. } => Some(unaided.orientation()),
+            ShadowAhrsState::Unprimed => None,
+        }
+    }
+
     /// Return the current kinematics-aided (or bounded gyro-held) orientation when valid,
     /// or `None` when unprimed or running raw unaided acceleration updates.
     #[must_use]

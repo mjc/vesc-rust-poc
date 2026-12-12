@@ -946,7 +946,7 @@ fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
                 &fw.motor(),
                 adc,
                 adc,
-                TimestampTicks::from_ticks((step + 1) * 20),
+                TimestampTicks::from_ticks((step + 1) * 20 + u32::from(step == 13) * 3),
                 elapsed,
             );
         }
@@ -995,6 +995,8 @@ fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
         (first, last)
     };
     assert_eq!(last.seq, first.seq.wrapping_add(9));
+    assert_eq!(first.dt_us, 2_000);
+    assert_eq!(last.dt_us, 2_300);
 }
 
 #[cfg(test)]

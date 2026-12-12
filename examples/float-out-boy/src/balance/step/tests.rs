@@ -126,6 +126,7 @@ fn advance_loop_with_alloc(
         &config,
         &input,
         &TrailBalanceStepInput {
+            optional_angle: Angle::ZERO,
             elapsed,
             darkride: FloatOutBoyDarkRideState::Upright,
             traction_control: false,

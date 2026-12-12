@@ -56,6 +56,8 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
         theta_load_active_deg: 0.0,
         setpoint_active_deg: 0.5,
         i_cmd_active_a: 12.0,
+        optional_current_a: -1.0,
+        source_quality: 0x63,
         a_load_min_m_s2: -0.2,
         a_load_max_m_s2: 2.0,
         i_q_meas_min_a: 2.0,
@@ -97,13 +99,14 @@ fn fob_trail_log_parses_and_writes_decoded_csv_with_u32_masks() {
     assert!(meta.starts_with("# schema_version=1 firmware=6.5 "));
     let header = lines.next().expect("header line");
     assert_eq!(header, super::TRAIL_LOG_CSV_HEADER);
-    assert_eq!(header.split(',').count(), 46);
+    assert_eq!(header.split(',').count(), 49);
     let row = lines.next().expect("row line");
-    assert_eq!(row.split(',').count(), 46);
+    assert_eq!(row.split(',').count(), 49);
     assert!(
         row.starts_with("20,20000,40,10,1,10,2,1,513,0x8000009f,0x80000001,0x800000bf,0x80000101,")
     );
     assert!(row.contains(",0x0000005f,"));
+    assert!(row.ends_with(",2,99,-1.000000"));
     assert!(!row.contains("-2147"));
 }
 

@@ -289,7 +289,11 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     }
 
     let sample = make_level_accel_sample(-0.3, 1.0);
-    for _ in 0..750 {
+    for index in 0..750 {
+        if index % 6 == 0 {
+            aided.trail_motor_sample_age_s = 0.0;
+            unaided.trail_motor_sample_age_s = 0.0;
+        }
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);
     }
@@ -375,7 +379,51 @@ fn prime_running_trail_state(
 }
 
 #[test]
-fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
+fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let fw = make_observer_shadow_firmware(15.0);
+    let mut tick = 1000;
+    prime_running_trail_state(&mut state, &fw, &mut tick);
+    let sample = make_level_accel_sample(0.0, 1.0);
+    state.trail_applied_optional_angle = Angle::from_degrees(3.0);
+    for delta in [16, 33, 48, 65, 81, 98, 114, 130, 146, 150, 151] {
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick + delta),
+        );
+        assert_eq!(state.trail_inputs_fresh(), delta <= 150);
+    }
+    assert!(!state.trail_observer_output.is_primed());
+    assert!(state.trail_imu_exp_output.slip_imu.is_none());
+    assert!(state.trail_active_ahrs_orientation.is_none());
+    assert!(state.trail_previous_iq.is_none());
+    let now = TimestampTicks::from_ticks(tick + 160);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        &fw.telemetry(),
+        &fw.imu(),
+        &fw.motor(),
+        adc,
+        adc,
+        now,
+    );
+    assert_eq!(state.trail_applied_optional_angle, Angle::ZERO);
+    assert!(state.trail_interval.is_none());
+    assert!(state.trail_inputs_fresh());
+    state.trail_config_revision = state.trail_config_revision.wrapping_add(1);
+    assert!(!state.trail_inputs_fresh());
+    let next = TimestampTicks::from_ticks(tick + 180);
+    state.record_motor_acquisition(next, next);
+    assert!(state.trail_inputs_fresh() && !state.trail_observer_output.is_primed());
+}
+
+#[test]
+fn slip_tc_runs_imu_experiment_and_reacquires_after_traction_returns() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
@@ -422,7 +470,7 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     }
 
     // Forward wheelspin (wheel accelerating +3.5 m/s^2 while chassis stays level => slip_imu < -0.9)
-    // engages Slip TC via internal aided shadow AHRS even with shadow_eval=false.
+    // engages Slip TC via the internal aided shadow AHRS.
     fw.set_imu_acceleration(zero_sample.acceleration());
     let mut v_wheel = 4.0_f32;
     let mut saw_slip_tc = false;
@@ -459,7 +507,7 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     }
     assert!(
         saw_slip_tc,
-        "slip TC should engage from forward wheelspin even with shadow_eval=false; slip_imu={}",
+        "slip TC should engage from forward wheelspin; slip_imu={}",
         state.trail_imu_exp_output.slip_imu_mps2
     );
     assert!(
@@ -472,6 +520,63 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
             .contains(float_out_boy_protocol::trail_telemetry::TRAIL_LIMIT_SLIP_TC),
         "telemetry limit_mask must include TRAIL_LIMIT_SLIP_TC"
     );
+
+    // Once traction returns, shadow AHRS must reacquire clean slip evidence even while
+    // Slip TC remains active. Otherwise the cap suppresses the evidence needed to release it.
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    run_clean_traction_recovery(&mut state, fw, adc, zero_sample, tick_ms, v_wheel);
+    assert_clean_traction_reacquired(&state);
+}
+
+fn assert_clean_traction_reacquired(state: &FloatOutBoyPackageState) {
+    assert!(
+        state.trail_shadow_ahrs_output.valid,
+        "shadow AHRS reacquires after stock wheelslip clears"
+    );
+    assert!(
+        state.trail_imu_exp_output.slip_imu.is_some(),
+        "fresh aided slip evidence must return while Slip TC is active"
+    );
+    assert!(
+        !state.trail_unloaded_guard_output.slip_tc_active,
+        "Slip TC releases after sustained clean traction evidence"
+    );
+}
+
+fn run_clean_traction_recovery(
+    state: &mut FloatOutBoyPackageState,
+    mut fw: vescpkg_rs::test_support::FirmwareTest,
+    adc: AdcVoltage,
+    sample: vescpkg_rs::ImuReadSample,
+    mut tick_ms: u32,
+    wheel_speed_m_s: f32,
+) {
+    for _ in 0..140 {
+        tick_ms += 20;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(wheel_speed_m_s * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(wheel_speed_m_s)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
+        let _ = tick_float_out_boy_main_thread_with(
+            state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+    }
 }
 
 #[test]
@@ -509,9 +614,13 @@ fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
             InputCurrent::new(Current::from_amps(4.5)),
             DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
         );
-        state
-            .trail_imu_fast_latch
-            .record_sample(air_sample, state.balance_filter.orientation());
+        state.handle_imu_control_sample_with_inputs(
+            air_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
         let _ = tick_float_out_boy_main_thread_with(
             &mut state,
             &fw.telemetry(),

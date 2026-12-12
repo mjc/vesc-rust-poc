@@ -209,6 +209,9 @@ struct DeltaKaCalibrator {
     prior: DeltaKaPrior,
     ride_filters: DeltaRideFilters,
     converged: bool,
+    // Once fitted, keep the candidate fixed while testing a disjoint window.
+    validation_s: f32,
+    validated: bool,
     k_a_est: f32,
     active_k_a: f32,
     s_xx: f32,
@@ -228,6 +231,8 @@ impl DeltaKaCalibrator {
             prior: DeltaKaPrior::Unseeded,
             ride_filters: DeltaRideFilters::Unprimed,
             converged: false,
+            validation_s: 0.0,
+            validated: false,
             k_a_est: 0.1,
             active_k_a: 0.1,
             s_xx: 0.0,
@@ -242,6 +247,7 @@ impl DeltaKaCalibrator {
 
     fn reset_ride_filters(&mut self) {
         self.ride_filters = DeltaRideFilters::Unprimed;
+        self.validation_s = 0.0;
     }
 
     fn reset_active_slew(&mut self) {
@@ -268,6 +274,8 @@ impl DeltaKaCalibrator {
             };
             self.ride_filters = DeltaRideFilters::Unprimed;
             self.converged = false;
+            self.validated = false;
+            self.validation_s = 0.0;
             self.k_a_est = safe_display;
             self.active_k_a = safe_display;
             self.s_xx = 0.0;
@@ -284,6 +292,8 @@ impl DeltaKaCalibrator {
             self.prior = DeltaKaPrior::InCorridor { prior: raw_prior };
             self.ride_filters = DeltaRideFilters::Unprimed;
             self.converged = false;
+            self.validated = false;
+            self.validation_s = 0.0;
             self.k_a_est = raw_prior;
             self.active_k_a = raw_prior;
             self.s_xx = 0.0;
@@ -350,7 +360,7 @@ impl DeltaKaCalibrator {
         let moving = input.v_board.abs().as_meters_per_second() >= config.min_speed_m_s.max(0.8);
         let accel_ok =
             input.a_meas_board.abs().as_meters_per_second_squared() <= RLS_MAX_ACCEL_M_S2;
-        let bump_ok = input.f_z_world_max.is_none_or(|fz| {
+        let bump_ok = input.f_z_world_max.is_some_and(|fz| {
             fz.is_finite()
                 && (fz.as_meters_per_second_squared() - GRAVITY_M_S2).abs()
                     <= DELTA_KA_MAX_FZ_DEV_M_S2
@@ -358,7 +368,7 @@ impl DeltaKaCalibrator {
         let slip_ok = input
             .slip_imu
             .is_some_and(|slip| slip.as_mps2().abs() <= DELTA_KA_MAX_SLIP_IMU_M_S2);
-        let excited = d_iq.abs() >= DELTA_KA_MIN_DIQ_A && d_iq * d_a > 0.0;
+        let excited = d_iq.abs() >= DELTA_KA_MIN_DIQ_A;
 
         if config.calibration_id == 0
             && straight
@@ -368,17 +378,37 @@ impl DeltaKaCalibrator {
             && slip_ok
             && excited
         {
-            self.accumulate_delta_sample(k_a_prior, dt_s, d_iq, d_a);
+            if self.converged {
+                self.check_prediction(dt_s, d_iq, d_a);
+            } else if d_iq * d_a > 0.0 {
+                self.accumulate_delta_sample(k_a_prior, dt_s, d_iq, d_a);
+            }
         }
 
         if config.auto_calibrate_ka_enable && config.calibration_id == 0 {
-            let target = if self.converged {
+            let target = if self.validated {
                 self.k_a_est
             } else {
                 k_a_prior
             };
             self.active_k_a =
                 crate::trail::slew_towards_rate(self.active_k_a, target, DELTA_KA_SLEW_PER_S, dt_s);
+        }
+    }
+
+    fn check_prediction(&mut self, dt_s: f32, d_iq: f32, d_a: f32) {
+        // Withhold conflicting evidence from both fitting and validation. A failed
+        // prediction cannot validate the same sample by adapting the candidate.
+        let prediction = self.k_a_est * d_iq;
+        if (prediction - d_a).abs() <= 0.08 + 0.15 * prediction.abs() {
+            self.validation_s = (self.validation_s + dt_s).min(0.3);
+            self.validated |= self.validation_s >= 0.25;
+        } else {
+            self.validation_s = 0.0;
+            self.validated = false;
+            // Preserve robust fit history so a single bump cannot replace it.
+            self.converged = false;
+            self.excited_s = 0.0;
         }
     }
 
@@ -424,7 +454,7 @@ impl DeltaKaCalibrator {
         if in_corridor
             && config.auto_calibrate_ka_enable
             && config.calibration_id == 0
-            && self.converged
+            && self.validated
         {
             PropulsionGain::try_new(self.active_k_a)
         } else {
@@ -559,7 +589,7 @@ impl TrailOnlineIdTracker {
         if !config.auto_calibrate_ka_enable || config.calibration_id != 0 {
             self.delta_ka.reset_active_slew();
         }
-        if config.calibration_id == 0 && config.auto_calibrate_ka_enable && self.delta_ka.converged
+        if config.calibration_id == 0 && config.auto_calibrate_ka_enable && self.delta_ka.validated
         {
             OnlineIdOutput {
                 rls_valid: true,
@@ -642,7 +672,7 @@ impl TrailOnlineIdTracker {
     const fn active_plant_estimate(&self, config: &TrailConfigV1) -> PlantIdEstimate {
         if config.calibration_id == 0 {
             let valid = match self.delta_ka.prior {
-                DeltaKaPrior::InCorridor { .. } => self.delta_ka.converged,
+                DeltaKaPrior::InCorridor { .. } => self.delta_ka.validated,
                 DeltaKaPrior::Unseeded | DeltaKaPrior::OutOfCorridor { .. } => false,
             };
             let k_a = match self.delta_ka.prior {

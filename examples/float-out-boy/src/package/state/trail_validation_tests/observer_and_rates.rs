@@ -580,6 +580,7 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+    state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(60.0));
     state.trail_config = TrailConfigV1 {
         mode,
         gains_enable: true,
@@ -591,16 +592,6 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
     let mut next_imu_scaled = u64::from(start_ticks) * 620 + 10_000;
     for step_idx in 0_u32..300 {
         let step_ticks = start_ticks + (step_idx + 1) * 20;
-        let _ = tick_float_out_boy_main_thread_with(
-            &mut state,
-            &firmware.telemetry(),
-            &firmware.imu(),
-            &firmware.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(step_ticks),
-        );
-        main_count += 1;
         while next_imu_scaled <= u64::from(step_ticks) * 620 {
             let imu_tick = u32::try_from(next_imu_scaled / 620).unwrap_or(step_ticks);
             state.handle_imu_control_sample(
@@ -612,6 +603,16 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
             imu_count += 1;
             next_imu_scaled += 10_000;
         }
+        let _ = tick_float_out_boy_main_thread_with(
+            &mut state,
+            &firmware.telemetry(),
+            &firmware.imu(),
+            &firmware.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(step_ticks),
+        );
+        main_count += 1;
     }
     assert_eq!(main_count, 300);
     assert_eq!(imu_count, 372);
@@ -636,7 +637,9 @@ fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
     assert_f32_eq!(tf.setpoints.turn_tilt().as_degrees(), tf.theta_turn);
     let expected_sp_deg = tf.theta_load + tf.theta_brake + tf.theta_turn;
     assert!((tf.setpoints.board().as_degrees() - expected_sp_deg).abs() < 0.5);
-    let expected_pre_ema = (tf.allocator.i_fb_granted_motor + tf.allocator.i_ff_granted)
+    let expected_pre_ema = (tf.allocator.i_fb_granted_motor
+        + tf.allocator.i_ff_granted
+        + tf.allocator.shaping_granted)
         .as_amps()
         .clamp(
             tf.allocator.i_min_motor.as_amps(),

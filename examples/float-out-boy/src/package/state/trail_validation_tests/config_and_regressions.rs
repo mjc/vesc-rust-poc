@@ -142,6 +142,7 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
         ..TrailConfigV1::DEFAULT
     };
     let (pre_brake, pre_turn) = prime_phase2_for_wheelslip(&mut state);
+    let stock_board_setpoint = state.all_data_payloads.setpoints().board();
 
     // Engage Wheelslip and run one IMU control tick.
     state.all_data_payloads.set_ride_state(
@@ -157,10 +158,14 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
     ));
     state.refresh_imu_runtime_state(&firmware.imu(), TimestampTicks::from_ticks(1_000));
 
-    assert!(state.trail_brake_output.theta_brake.as_degrees() > 0.0);
-    assert!(state.trail_brake_output.theta_brake.as_degrees() < pre_brake);
-    assert!(state.trail_turn_output.theta_turn.as_degrees() > 0.0);
-    assert!(state.trail_turn_output.theta_turn.as_degrees() < pre_turn);
+    assert_eq!(
+        state.all_data_payloads.setpoints().board(),
+        stock_board_setpoint,
+        "wheelslip immediately masks the applied optional reference"
+    );
+    assert!(pre_brake > 0.0 && pre_turn > 0.0);
+    assert!(state.trail_brake_output.theta_brake.as_degrees().abs() < pre_brake);
+    assert!(state.trail_turn_output.theta_turn.as_degrees().abs() < pre_turn);
     assert!(state.trail_landing_output.m_land_r > 1.05);
 }
 
