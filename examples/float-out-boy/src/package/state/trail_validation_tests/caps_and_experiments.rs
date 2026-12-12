@@ -291,7 +291,9 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     for index in 0..750 {
         if index % 6 == 0 {
             aided.trail_motor_sample_ticks = Some(TimestampTicks::from_ticks(1));
+            aided.trail_motor_control_sample_ticks = Some(TimestampTicks::from_ticks(1));
             unaided.trail_motor_sample_ticks = Some(TimestampTicks::from_ticks(1));
+            unaided.trail_motor_control_sample_ticks = Some(TimestampTicks::from_ticks(1));
         }
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);
@@ -419,6 +421,28 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
     let next = TimestampTicks::from_ticks(tick + 180);
     state.record_motor_acquisition(next, next);
     assert!(state.trail_inputs_fresh() && !state.trail_observer_output.is_primed());
+}
+
+#[test]
+fn rejecting_stale_imu_preserves_motor_acquisition_age_for_telemetry() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let fw = make_observer_shadow_firmware(15.0);
+    let mut tick = 1_000;
+    prime_running_trail_state(&mut state, &fw, &mut tick);
+    let motor_sample = state
+        .trail_motor_sample_ticks
+        .expect("motor sample recorded");
+
+    state.reject_stale_trail_imu();
+
+    assert!(!state.trail_inputs_fresh());
+    assert!(!state.trail_observer_output.is_primed());
+    assert_eq!(state.trail_motor_sample_ticks, Some(motor_sample));
+    let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(
+        motor_sample.as_ticks().wrapping_add(30),
+    ));
+    assert_eq!(telemetry.motor_sample_age_ms, 3);
 }
 
 #[test]

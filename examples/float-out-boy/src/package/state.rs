@@ -445,6 +445,7 @@ pub struct FloatOutBoyPackageState {
     trail_imu_seq: u32,
     trail_main_seq: u32,
     trail_motor_sample_ticks: Option<TimestampTicks>,
+    trail_motor_control_sample_ticks: Option<TimestampTicks>,
     trail_sample_revision: u32,
     trail_paired_imu_seq: u32,
     trail_paired_imu_ticks: Option<TimestampTicks>,
@@ -586,6 +587,7 @@ impl FloatOutBoyPackageState {
             trail_imu_seq: 0,
             trail_main_seq: 0,
             trail_motor_sample_ticks: Option::default(),
+            trail_motor_control_sample_ticks: None,
             trail_sample_revision: 0,
             trail_paired_imu_seq: 0,
             trail_paired_imu_ticks: None,
@@ -991,6 +993,7 @@ impl FloatOutBoyPackageState {
             self.expire_trail_inputs();
         }
         self.trail_motor_sample_ticks = Some(acquired);
+        self.trail_motor_control_sample_ticks = Some(acquired);
         self.trail_paired_imu_seq = self.trail_imu_seq;
         self.trail_paired_imu_ticks = self.trail_imu_sample_ticks;
         self.trail_sample_revision = self.trail_config_revision;
@@ -1022,13 +1025,13 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) fn reject_stale_trail_imu(&mut self) {
-        self.trail_motor_sample_ticks = None;
+        self.trail_motor_control_sample_ticks = None;
         self.expire_trail_inputs();
     }
 
     fn trail_inputs_fresh(&self) -> bool {
         self.trail_sample_revision == self.trail_config_revision
-            && self.trail_motor_sample_ticks.is_some()
+            && self.trail_motor_control_sample_ticks.is_some()
     }
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::ImuReadSample) {
