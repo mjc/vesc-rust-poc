@@ -1,6 +1,6 @@
 (defun bms-loop () {
-    (var v-cell-support (eq (first (trap (get-bms-val 'bms-v-cell-min))) 'exit-ok))
-    (var err-print-time nil)
+    (var vcell (eq (first (trap (get-bms-val 'bms-v-cell-min))) 'exit-ok))
+    (var err-t nil)
     (loopwhile t {
         (var res (trap {
             (if (and (>= (get-bms-val 'bms-can-id) 0) (ext-bms)) {
@@ -11,7 +11,7 @@
                 (var v-min 0)
                 (var v-max 0)
 
-                (if v-cell-support {
+                (if vcell {
                     (if (>= (get-bms-val 'bms-data-version) 1) {
                         (var num-temps (get-bms-val 'bms-temp-adc-num))
                         (if (> num-temps 1) (setq temp-min (get-bms-val 'bms-temps-adc 1)))
@@ -37,9 +37,9 @@
         }))
 
         (if (and (eq (first res) 'exit-error)
-                 (or (not err-print-time) (>= (secs-since err-print-time) 5))) {
-            (setq err-print-time (systime))
-            (print (str-merge "[float-out-boy] BMS loop error: " (to-str (second res))))
+                 (or (not err-t) (>= (secs-since err-t) 5))) {
+            (setq err-t (systime))
+            (print (str-merge "[FOB] BMS err: " (to-str (second res))))
         })
         (sleep 0.2)
     })

@@ -198,6 +198,13 @@ static FOC_TONE_FREQUENCY: AtomicU32 = AtomicU32::new(0);
 static FOC_TONE_VOLTAGE: AtomicU32 = AtomicU32::new(0);
 static FOC_OPEN_LOOP_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static FOC_FW_OVERRIDE_AVAILABLE: AtomicBool = AtomicBool::new(true);
+static BULK_EEPROM_AVAILABLE: AtomicBool = AtomicBool::new(true);
+static FW_VERSION_MAJOR: AtomicU8 = AtomicU8::new(7);
+static FW_VERSION_MINOR: AtomicU8 = AtomicU8::new(0);
+const MAX_TERMINAL_REPLY_LEN: usize = 64;
+static TERMINAL_REPLY_BYTES: [AtomicU8; MAX_TERMINAL_REPLY_LEN] =
+    [const { AtomicU8::new(0) }; MAX_TERMINAL_REPLY_LEN];
+static TERMINAL_REPLY_LEN: AtomicUsize = AtomicUsize::new(0);
 static UART_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static PACKET_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static COMMANDS_AVAILABLE: AtomicBool = AtomicBool::new(true);
@@ -308,7 +315,15 @@ static EEPROM_PRESENT: [AtomicBool; EEPROM_WORDS] =
 static EEPROM_READ_FAILURE: AtomicI32 = AtomicI32::new(-1);
 static EEPROM_WRITE_FAILURE: AtomicI32 = AtomicI32::new(-1);
 static EEPROM_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static BULK_EEPROM_CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EEPROM_WRITE_FAILURE_AT_COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
+const MAX_COMMAND_RECORDS: usize = 8;
+const MAX_COMMAND_RECORD_LEN: usize = 64;
+static COMMAND_RECORD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static COMMAND_RECORD_LENS: [AtomicUsize; MAX_COMMAND_RECORDS] =
+    [const { AtomicUsize::new(0) }; MAX_COMMAND_RECORDS];
+static COMMAND_RECORD_BYTES: [[AtomicU8; MAX_COMMAND_RECORD_LEN]; MAX_COMMAND_RECORDS] =
+    [const { [const { AtomicU8::new(0) }; MAX_COMMAND_RECORD_LEN] }; MAX_COMMAND_RECORDS];
 const NVM_BYTES: usize = 256;
 static NVM: [AtomicU8; NVM_BYTES] = [const { AtomicU8::new(0) }; NVM_BYTES];
 static NVM_FAILURE: AtomicBool = AtomicBool::new(false);
@@ -460,6 +475,10 @@ fn reset_motor_state() {
     FOC_TONE_VOLTAGE.store(0, Ordering::Relaxed);
     FOC_OPEN_LOOP_AVAILABLE.store(true, Ordering::Relaxed);
     FOC_FW_OVERRIDE_AVAILABLE.store(true, Ordering::Relaxed);
+    BULK_EEPROM_AVAILABLE.store(true, Ordering::Relaxed);
+    FW_VERSION_MAJOR.store(7, Ordering::Relaxed);
+    FW_VERSION_MINOR.store(0, Ordering::Relaxed);
+    TERMINAL_REPLY_LEN.store(0, Ordering::Relaxed);
     UART_AVAILABLE.store(true, Ordering::Relaxed);
     PACKET_AVAILABLE.store(true, Ordering::Relaxed);
     COMMANDS_AVAILABLE.store(true, Ordering::Relaxed);
@@ -550,7 +569,12 @@ fn reset_storage_and_sync() {
     EEPROM_READ_FAILURE.store(-1, Ordering::Relaxed);
     EEPROM_WRITE_FAILURE.store(-1, Ordering::Relaxed);
     EEPROM_WRITE_COUNT.store(0, Ordering::Relaxed);
+    BULK_EEPROM_CALL_COUNT.store(0, Ordering::Relaxed);
     EEPROM_WRITE_FAILURE_AT_COUNT.store(usize::MAX, Ordering::Relaxed);
+    COMMAND_RECORD_COUNT.store(0, Ordering::Relaxed);
+    for slot in &COMMAND_RECORD_LENS {
+        slot.store(0, Ordering::Relaxed);
+    }
     for byte in &NVM {
         byte.store(0, Ordering::Relaxed);
     }
@@ -575,6 +599,7 @@ fn reset_storage_and_sync() {
     for word in &PRESENCE_OVERRIDE_BITS {
         word.store(0, Ordering::Relaxed);
     }
+    crate::eeprom::reset_provisional_bulk_eeprom_cache();
 }
 
 pub(crate) fn copy_last_log(output: &mut [u8]) -> usize {
@@ -641,6 +666,39 @@ pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: i32) -> bool {
     stored.store(unsafe { word.as_u32 }, Ordering::Relaxed);
     present.store(true, Ordering::Relaxed);
     true
+}
+
+#[cfg(feature = "provisional-bulk-eeprom")]
+pub unsafe fn store_eeprom_vars(
+    values: *const EepromVar,
+    start_address: i32,
+    count: usize,
+) -> Option<bool> {
+    if !BULK_EEPROM_AVAILABLE.load(Ordering::Acquire) {
+        return None;
+    }
+    BULK_EEPROM_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+    if values.is_null() {
+        return Some(false);
+    }
+    let Ok(start) = usize::try_from(start_address) else {
+        return Some(false);
+    };
+    if start >= EEPROM_WORDS || count > EEPROM_WORDS - start {
+        return Some(false);
+    }
+    for offset in 0..count {
+        // SAFETY: `offset < count` stays inside the caller's contiguous `values` buffer.
+        let mut word = unsafe { *values.add(offset) };
+        let Some(addr) = i32::try_from(start + offset).ok() else {
+            return Some(false);
+        };
+        // SAFETY: `&raw mut word` points to an initialized local `EepromVar` for this call.
+        if !unsafe { store_eeprom_var(&raw mut word, addr) } {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 pub(crate) fn fail_eeprom_read(offset: crate::EepromWordOffset) {
@@ -1422,6 +1480,33 @@ pub(crate) fn set_foc_fw_override_available(available: bool) {
     FOC_FW_OVERRIDE_AVAILABLE.store(available, Ordering::Relaxed);
 }
 
+pub(crate) fn set_bulk_eeprom_available(available: bool) {
+    BULK_EEPROM_AVAILABLE.store(available, Ordering::Relaxed);
+}
+
+#[cfg(feature = "provisional-bulk-eeprom")]
+pub(crate) fn bulk_eeprom_slot_present() -> bool {
+    BULK_EEPROM_AVAILABLE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_fw_version(major: u8, minor: u8) {
+    FW_VERSION_MAJOR.store(major, Ordering::Relaxed);
+    FW_VERSION_MINOR.store(minor, Ordering::Relaxed);
+    crate::eeprom::reset_provisional_bulk_eeprom_cache();
+}
+
+pub(crate) fn set_terminal_reply(reply: &[u8]) {
+    let len = reply.len().min(MAX_TERMINAL_REPLY_LEN);
+    for (dst, &byte) in TERMINAL_REPLY_BYTES.iter().zip(reply).take(len) {
+        dst.store(byte, Ordering::Relaxed);
+    }
+    TERMINAL_REPLY_LEN.store(len, Ordering::Release);
+}
+
+pub(crate) fn bulk_eeprom_call_count() -> usize {
+    BULK_EEPROM_CALL_COUNT.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_uart_available(available: bool) {
     UART_AVAILABLE.store(available, Ordering::Relaxed);
 }
@@ -1542,7 +1627,7 @@ pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
     }
 
     let mut words = [1_u32; VescIfAbi::FIELD_COUNT];
-    let gated_slots: [(bool, &[VescIfSlot]); 17] = [
+    let gated_slots: [(bool, &[VescIfSlot]); 18] = [
         (CAN_AVAILABLE.load(Ordering::Relaxed), &CAN_PRESENCE_SLOTS),
         (
             NVM_SUPPORTED.load(Ordering::Relaxed) && NVM_AVAILABLE.load(Ordering::Relaxed),
@@ -1563,6 +1648,10 @@ pub(crate) fn presence() -> vescpkg_rs_sys::VescIfPresence {
         (
             FOC_FW_OVERRIDE_AVAILABLE.load(Ordering::Relaxed),
             &[VescIfAbi::FOC_SET_FW_OVERRIDE],
+        ),
+        (
+            BULK_EEPROM_AVAILABLE.load(Ordering::Relaxed),
+            &[VescIfAbi::STORE_EEPROM_VARS],
         ),
         (UART_AVAILABLE.load(Ordering::Relaxed), &UART_PRESENCE_SLOTS),
         (
@@ -2260,11 +2349,79 @@ pub unsafe fn mc_gnss() -> Option<GnssData> {
 }
 
 pub unsafe fn commands_process_packet(
-    _data: *mut u8,
-    _len: u32,
-    _reply: unsafe extern "C" fn(*mut u8, u32),
+    data: *mut u8,
+    len: u32,
+    reply: unsafe extern "C" fn(*mut u8, u32),
 ) -> Option<()> {
-    COMMANDS_AVAILABLE.load(Ordering::Relaxed).then_some(())
+    if !COMMANDS_AVAILABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    if !data.is_null() {
+        let len = (len as usize).min(MAX_COMMAND_RECORD_LEN);
+        // SAFETY: caller provides `len` readable bytes at `data`.
+        let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+        if bytes == [0] {
+            let mut fw_reply = [
+                0,
+                FW_VERSION_MAJOR.load(Ordering::Relaxed),
+                FW_VERSION_MINOR.load(Ordering::Relaxed),
+            ];
+            let fw_len = u32::try_from(fw_reply.len()).unwrap_or(0);
+            // SAFETY: `fw_reply` points to `fw_len` initialized bytes for this synchronous callback.
+            unsafe { reply(fw_reply.as_mut_ptr(), fw_len) };
+            return Some(());
+        }
+        let index = COMMAND_RECORD_COUNT.fetch_add(1, Ordering::Relaxed);
+        if let (Some(slot), Some(slot_len)) = (
+            COMMAND_RECORD_BYTES.get(index),
+            COMMAND_RECORD_LENS.get(index),
+        ) {
+            for (dst, &byte) in slot.iter().zip(bytes) {
+                dst.store(byte, Ordering::Relaxed);
+            }
+            slot_len.store(len, Ordering::Release);
+        }
+        if bytes.first() == Some(&20) {
+            let reply_len = TERMINAL_REPLY_LEN
+                .load(Ordering::Acquire)
+                .min(MAX_TERMINAL_REPLY_LEN);
+            if reply_len > 0 {
+                let mut print_packet = [0_u8; MAX_TERMINAL_REPLY_LEN + 1];
+                print_packet[0] = 21;
+                if let Some(body) = print_packet.get_mut(1..=reply_len) {
+                    for (dst, src) in body.iter_mut().zip(&TERMINAL_REPLY_BYTES) {
+                        *dst = src.load(Ordering::Relaxed);
+                    }
+                }
+                let pkt_len = u32::try_from(reply_len + 1).unwrap_or(0);
+                // SAFETY: `print_packet` points to `pkt_len` initialized bytes for the callback.
+                unsafe { reply(print_packet.as_mut_ptr(), pkt_len) };
+            }
+        }
+    }
+    Some(())
+}
+
+pub(crate) fn recorded_command_count() -> usize {
+    COMMAND_RECORD_COUNT
+        .load(Ordering::Acquire)
+        .min(MAX_COMMAND_RECORDS)
+}
+
+pub(crate) fn copy_recorded_command(index: usize, output: &mut [u8]) -> Option<usize> {
+    let total = recorded_command_count();
+    if index >= total {
+        return None;
+    }
+    let len = COMMAND_RECORD_LENS
+        .get(index)?
+        .load(Ordering::Acquire)
+        .min(output.len());
+    let slot = COMMAND_RECORD_BYTES.get(index)?;
+    for (dst, src) in output.iter_mut().zip(slot).take(len) {
+        *dst = src.load(Ordering::Relaxed);
+    }
+    Some(len)
 }
 
 pub unsafe fn commands_unregister_reply_func(

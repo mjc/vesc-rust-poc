@@ -249,3 +249,72 @@ fn eeprom_offset_rejects_indices_outside_the_signed_abi_range() {
         None
     );
 }
+
+#[test]
+fn bulk_eeprom_write_respects_feature_gate_and_falls_back_when_slot_is_null() {
+    let firmware = FirmwareTest::new();
+    let eeprom = firmware.effects().eeprom();
+
+    #[cfg(not(feature = "provisional-bulk-eeprom"))]
+    {
+        assert!(!firmware.capabilities().has_bulk_custom_eeprom());
+        let words = [EepromWord::from_u32(0x1122_3344)];
+        let word_start = EepromWordOffset::from_index(90);
+        assert!(eeprom.write_words_at(word_start, &words).is_ok());
+        assert_eq!(firmware.eeprom_bulk_call_count(), 0);
+        assert_eq!(eeprom.read(word_start), Some(words[0]));
+    }
+
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    {
+        assert!(firmware.capabilities().has_bulk_custom_eeprom());
+
+        let mut image = [0_u8; 320];
+        for (index, byte) in image.iter_mut().enumerate() {
+            *byte = u8::try_from(index % 251).expect("remainder fits in u8");
+        }
+
+        assert!(eeprom.write_signature_committed_image(&image).is_ok());
+        // Clear word 0 (1 scalar) + payload 79 words in [32, 32, 15] chunks (3 bulk) + restore word 0 (1 scalar).
+        assert_eq!(firmware.eeprom_bulk_call_count(), 3);
+        assert_eq!(firmware.eeprom_write_count(), 81);
+        assert_eq!(eeprom.read_image::<320>(), Ok(image));
+
+        let words = [
+            EepromWord::from_u32(0x1122_3344),
+            EepromWord::from_u32(0x5566_7788),
+        ];
+        let word_start = EepromWordOffset::from_index(90);
+        assert!(eeprom.write_words_at(word_start, &words).is_ok());
+        assert_eq!(firmware.eeprom_bulk_call_count(), 4);
+        assert_eq!(eeprom.read(word_start), Some(words[0]));
+        assert_eq!(
+            eeprom.read(EepromWordOffset::from_index(91)),
+            Some(words[1])
+        );
+
+        firmware.set_fw_version(7, 1);
+        assert!(!firmware.capabilities().has_bulk_custom_eeprom());
+        let before_bulk_on_71 = firmware.eeprom_bulk_call_count();
+        let before_words_on_71 = firmware.eeprom_write_count();
+        let bytes_71 = [0x11, 0x22, 0x33, 0x44];
+        assert!(eeprom.write_bytes_at(word_start, &bytes_71).is_ok());
+        assert_eq!(firmware.eeprom_bulk_call_count(), before_bulk_on_71);
+        assert_eq!(firmware.eeprom_write_count(), before_words_on_71 + 1);
+
+        firmware.set_fw_version(7, 0);
+        assert!(firmware.capabilities().has_bulk_custom_eeprom());
+
+        firmware.set_bulk_eeprom_available(false);
+        assert!(!firmware.capabilities().has_bulk_custom_eeprom());
+        let before_bulk_calls = firmware.eeprom_bulk_call_count();
+        let before_word_writes = firmware.eeprom_write_count();
+        let fallback_bytes = [0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+        assert!(eeprom.write_bytes_at(word_start, &fallback_bytes).is_ok());
+        assert_eq!(firmware.eeprom_bulk_call_count(), before_bulk_calls);
+        assert_eq!(firmware.eeprom_write_count(), before_word_writes + 2);
+        let mut read_back = [0_u8; 5];
+        assert!(eeprom.read_bytes_at(word_start, &mut read_back).is_ok());
+        assert_eq!(read_back, fallback_bytes);
+    }
+}

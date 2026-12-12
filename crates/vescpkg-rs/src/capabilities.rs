@@ -144,6 +144,30 @@ impl FirmwareCapabilities {
             .require_settings()
             .map(|_| FirmwareSettings::new())
     }
+
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    pub(crate) fn has_provisional_bulk_eeprom_slot(self) -> bool {
+        self.presence()
+            .contains(vescpkg_rs_sys::VescIfAbi::STORE_EEPROM_VARS)
+    }
+
+    /// Return whether firmware exposes the opt-in provisional bulk custom-EEPROM
+    /// write slot and passes the firmware-version gate (`7.0`).
+    ///
+    /// Tracks unmerged upstream `mjc/bldc#31`; disabled by default unless the
+    /// `provisional-bulk-eeprom` Cargo feature is enabled.
+    #[must_use]
+    pub fn has_bulk_custom_eeprom(self) -> bool {
+        #[cfg(feature = "provisional-bulk-eeprom")]
+        {
+            self.has_provisional_bulk_eeprom_slot()
+                && crate::eeprom::provisional_bulk_eeprom_permitted()
+        }
+        #[cfg(not(feature = "provisional-bulk-eeprom"))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(test)]

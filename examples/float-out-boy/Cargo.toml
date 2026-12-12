@@ -16,6 +16,7 @@ audit-builtins = true
 workspace = true
 
 [features]
+provisional-bulk-eeprom = ["vescpkg-rs/provisional-bulk-eeprom"]
 test-support = ["vescpkg-rs/test-support"]
 
 [dependencies]

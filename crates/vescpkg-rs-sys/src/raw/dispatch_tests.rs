@@ -42,8 +42,8 @@ use super::{
     mc_get_tot_current_filtered, mc_get_tot_current_in_filtered, mc_get_watt_hours,
     mc_get_watt_hours_charged, mc_gnss, mc_temp_fet_filtered, mc_temp_motor_filtered, mutex_create,
     mutex_lock, mutex_unlock, read_eeprom_var, read_nvm, send_app_data, set_app_data_handler,
-    sleep_us, store_backup_data, store_eeprom_var, system_time_ticks, thread_set_priority,
-    timeout_has_timeout, timeout_secs_since_update, wipe_nvm, write_nvm,
+    sleep_us, store_backup_data, store_eeprom_var, store_eeprom_vars, system_time_ticks,
+    thread_set_priority, timeout_has_timeout, timeout_secs_since_update, wipe_nvm, write_nvm,
 };
 
 struct SyncCounter(AtomicUsize);
@@ -177,6 +177,7 @@ static MC_GET_FAULT: SyncCounter = SyncCounter::new();
 static MC_GET_INPUT_VOLTAGE_FILTERED: SyncCounter = SyncCounter::new();
 static READ_EEPROM_VAR: SyncCounter = SyncCounter::new();
 static STORE_EEPROM_VAR: SyncCounter = SyncCounter::new();
+static STORE_EEPROM_VARS: SyncCounter = SyncCounter::new();
 static LAST_PIN: SyncI32 = SyncI32::new();
 static LAST_MODE: SyncI32 = SyncI32::new();
 static LAST_LEVEL: SyncI32 = SyncI32::new();
@@ -255,6 +256,7 @@ fn reset_counters() {
         &MC_GET_INPUT_VOLTAGE_FILTERED,
         &READ_EEPROM_VAR,
         &STORE_EEPROM_VAR,
+        &STORE_EEPROM_VARS,
     ] {
         counter.set(0);
     }
@@ -375,6 +377,23 @@ extern "C" fn stub_store_eeprom_var(word: *mut super::EepromVar, address: c_int)
         return false;
     };
     LAST_EEPROM_WORD.set(*word);
+    true
+}
+
+extern "C" fn stub_store_eeprom_vars(
+    values: *const super::EepromVar,
+    start_address: c_int,
+    count: usize,
+) -> bool {
+    STORE_EEPROM_VARS.inc();
+    LAST_EEPROM_ADDRESS.set(start_address);
+    if values.is_null() || start_address < 0 {
+        return false;
+    }
+    if let Some(last) = count.checked_sub(1) {
+        let word = unsafe { &*values.add(last).cast::<u32>() };
+        LAST_EEPROM_WORD.set(*word);
+    }
     true
 }
 
@@ -669,6 +688,7 @@ fn populated_table() -> VescIf {
     table.lbm_enc_sym_merror = 0xAABB_DD00;
     table.read_eeprom_var = Some(stub_read_eeprom_var);
     table.store_eeprom_var = Some(stub_store_eeprom_var);
+    table.store_eeprom_vars = Some(stub_store_eeprom_vars);
     table.can_get_status_msg_index = Some(stub_can_get_status_msg_index);
     table.can_transmit_sid = Some(stub_can_transmit_sid);
     table.can_transmit_eid = Some(stub_can_transmit_eid);
@@ -900,6 +920,33 @@ fn eeprom_helpers_forward_word_pointers_and_addresses() {
         assert_eq!(STORE_EEPROM_VAR.get(), 1);
         assert_eq!(LAST_EEPROM_ADDRESS.get(), 9);
         assert_eq!(LAST_EEPROM_WORD.get(), stored_word.as_u32);
+
+        let batch = [
+            EepromVar {
+                as_u32: 0x1122_3344,
+            },
+            EepromVar {
+                as_u32: 0x5566_7788,
+            },
+        ];
+        assert_eq!(
+            store_eeprom_vars(batch.as_ptr(), 12, batch.len()),
+            Some(true)
+        );
+        assert_eq!(STORE_EEPROM_VARS.get(), 1);
+        assert_eq!(LAST_EEPROM_ADDRESS.get(), 12);
+        assert_eq!(LAST_EEPROM_WORD.get(), 0x5566_7788);
+    });
+
+    let mut without_bulk = populated_table();
+    without_bulk.store_eeprom_vars = None;
+    with_table(&without_bulk, || unsafe {
+        reset_counters();
+        let word = EepromVar {
+            as_u32: 0xDEAD_BEEF,
+        };
+        assert_eq!(store_eeprom_vars(&raw const word, 0, 1), None);
+        assert_eq!(STORE_EEPROM_VARS.get(), 0);
     });
 }
 
@@ -1237,7 +1284,7 @@ fn generated_vesc_if_inventory_matches_pinned_upstream_header() {
         "0fc12dab64f2c06c2801bfdebf61256b0989ee06"
     );
     assert_eq!(VescIfAbi::SOURCE_HEADER, "lispBM/c_libs/vesc_c_if.h");
-    assert_eq!(c_vesc_if::FIELD_COUNT, 254);
+    assert_eq!(c_vesc_if::FIELD_COUNT, 255);
     assert_eq!(VescIfAbi::FIELD_COUNT, c_vesc_if::FIELD_COUNT);
 
     assert_eq!(c_vesc_if::ALL_SLOTS[0].name(), "lbm_add_extension");
@@ -1253,6 +1300,9 @@ fn generated_vesc_if_inventory_matches_pinned_upstream_header() {
     assert_eq!(c_vesc_if::ALL_SLOTS[253].name(), "foc_set_fw_override");
     assert_eq!(c_vesc_if::ALL_SLOTS[253].header_line(), 674);
     assert_eq!(c_vesc_if::ALL_SLOTS[253].vesc32_byte_offset(), 253 * 4);
+    assert_eq!(c_vesc_if::ALL_SLOTS[254].name(), "store_eeprom_vars");
+    assert_eq!(c_vesc_if::ALL_SLOTS[254].header_line(), 677);
+    assert_eq!(c_vesc_if::ALL_SLOTS[254].vesc32_byte_offset(), 254 * 4);
 }
 
 #[test]

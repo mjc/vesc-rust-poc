@@ -67,6 +67,7 @@ mod transition_tests;
 #[cfg(test)]
 use alerts::ALERTS_RESPONSE_CAPACITY;
 pub(in crate::package) use alerts::encode_alerts_list;
+pub(in crate::package) use config_storage::OcvProbeOutcome;
 use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
 pub(in crate::package) use config_storage::{
     FLOAT_OUT_BOY_EEPROM_TAG, FLOAT_OUT_BOY_EEPROM_TAG_OFFSET, FloatOutBoyPersistedConfig,
@@ -453,6 +454,7 @@ pub struct FloatOutBoyPackageState {
     trail_interval: Option<VescSeconds>,
     trail_previous_iq: Option<Current>,
     config_eeprom_read_state: ConfigEepromReadState,
+    ocv_parked_save: config_storage::OcvParkedSaveState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
     trail_contact_recorder: FloatOutBoyContactDataRecorder,
@@ -595,6 +597,7 @@ impl FloatOutBoyPackageState {
             trail_interval: None,
             trail_previous_iq: None,
             config_eeprom_read_state: ConfigEepromReadState::default(),
+            ocv_parked_save: config_storage::OcvParkedSaveState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
             trail_contact_recorder: data_recorder::default_trail_contact_recorder(),
@@ -1499,6 +1502,7 @@ impl FloatOutBoyPackageState {
     pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
         self.deferred_config_persistence.retry_failed();
         self.retry_failed_trail_config_persistence();
+        self.mark_ocv_parked_save_needed();
         self.disengage_ticks.restart(now);
         self.refresh_idle_epoch(now);
     }
@@ -1516,6 +1520,7 @@ impl FloatOutBoyPackageState {
         self.play_motor_click();
         self.engage_ticks.restart(now);
         self.faults.reset_on_engage(now);
+        self.mark_ocv_parked_save_needed();
         self.trigger_data_recorder(true);
     }
 

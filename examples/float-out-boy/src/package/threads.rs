@@ -326,6 +326,50 @@ fn prepare_main_thread_state_tick(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
+fn probe_ocv_support(
+    commands: vescpkg_rs::Commands,
+    threads: vescpkg_rs::FirmwareThreadControl,
+) -> super::state::OcvProbeOutcome {
+    const OCV_ENABLE_POLL_STEPS_10MS: u16 = 25;
+    for attempt in 0..2 {
+        match commands.probe_terminal_prefix(
+            threads,
+            b"batt_soc ocv enable",
+            b"OCV learn enabled",
+            OCV_ENABLE_POLL_STEPS_10MS,
+        ) {
+            Ok(vescpkg_rs::TerminalProbeOutcome::Matched) => {
+                return super::state::OcvProbeOutcome::Supported;
+            }
+            Ok(vescpkg_rs::TerminalProbeOutcome::Unmatched) => {
+                return super::state::OcvProbeOutcome::Unsupported;
+            }
+            Ok(vescpkg_rs::TerminalProbeOutcome::NoReply) => {
+                if attempt == 0 && !threads.should_terminate() {
+                    threads.sleep_for(Duration::from_millis(10));
+                    continue;
+                }
+                return super::state::OcvProbeOutcome::TransientFailure;
+            }
+            Err(err) => {
+                if err == vescpkg_rs::CommandError::Unavailable {
+                    return super::state::OcvProbeOutcome::Unsupported;
+                }
+                if err == vescpkg_rs::CommandError::Busy
+                    && attempt == 0
+                    && !threads.should_terminate()
+                {
+                    threads.sleep_for(Duration::from_millis(10));
+                    continue;
+                }
+                return super::state::OcvProbeOutcome::TransientFailure;
+            }
+        }
+    }
+    super::state::OcvProbeOutcome::TransientFailure
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn finish_pending_main_thread_tick(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
     system_time_ticks: TimestampTicks,
@@ -412,10 +456,12 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
             .write_digital(DigitalPin::PPM, crate::beeper::FloatOutBoyBeeperLevel::Low);
     }
     let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-    let _ = ctx.with_state_mut(|state| state.finish_startup_configure(migration));
     let imu_frequency = ctx.firmware().settings().imu_sample_rate();
     let frequency_epoch = ctx.firmware().clock().now();
+    // Publish startup config immediately so the aux thread initializes LEDs without
+    // waiting on optional OCV terminal probing (handled asynchronously in aux housekeeping).
     let _ = ctx.with_state_mut(|state| {
+        state.finish_startup_configure(migration);
         state.initialize_frequency_tracking(imu_frequency, frequency_epoch);
     });
 }
@@ -592,6 +638,48 @@ fn run_aux_housekeeping_step(
         let _ = ctx.with_state_mut(|state| {
             state.finish_aux_motor_config_refresh(config, system_time_ticks);
         });
+    }
+    if !backup_due && !refresh_motor_config {
+        run_aux_ocv_housekeeping(ctx);
+    }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn run_aux_ocv_housekeeping(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>) {
+    let now = ctx.firmware().clock().now();
+    let ocv_action = ctx
+        .with_state_mut(|state| {
+            if state.ocv_startup_probe_due(now) {
+                (true, None)
+            } else {
+                (false, state.parked_ocv_save_ready(now))
+            }
+        })
+        .unwrap_or((false, None));
+    if ocv_action.0 {
+        let outcome = probe_ocv_support(ctx.firmware().commands(), ctx.firmware().threads());
+        let now = ctx.firmware().clock().now();
+        let _ = ctx.with_state_mut(|state| {
+            state.apply_ocv_probe_outcome(outcome, now);
+        });
+    } else if let Some(dispatch_gen) = ocv_action.1 {
+        // Re-check parked readiness immediately before dispatching the terminal save.
+        let now = ctx.firmware().clock().now();
+        let still_ready = ctx
+            .with_state_mut(|state| state.parked_ocv_save_ready(now) == Some(dispatch_gen))
+            .unwrap_or(false);
+        if still_ready {
+            let outcome = ctx.firmware().commands().probe_terminal_prefix(
+                ctx.firmware().threads(),
+                b"batt_soc ocv save",
+                b"OCV EEPROM: saved",
+                50,
+            );
+            let now = ctx.firmware().clock().now();
+            let _ = ctx.with_state_mut(|state| {
+                state.complete_parked_ocv_save(dispatch_gen, now, outcome);
+            });
+        }
     }
 }
 

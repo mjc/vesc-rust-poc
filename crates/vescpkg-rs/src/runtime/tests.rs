@@ -476,8 +476,6 @@ fn callback_flags_disable_all_clears_every_active_flag_without_dropping_ownershi
         &flags.can_eid_registered,
         &flags.can_sid_active,
         &flags.can_eid_active,
-        &flags.command_reply_owned,
-        &flags.command_reply_active,
         &flags.encoder_owned,
         &flags.encoder_active,
         &flags.imu_lease_registered,
@@ -491,13 +489,14 @@ fn callback_flags_disable_all_clears_every_active_flag_without_dropping_ownershi
     ] {
         flag.store(true, Ordering::Release);
     }
+    flags.command_reply_state.store(7, Ordering::Release);
 
     flags.disable_all();
 
+    assert_eq!(flags.command_reply_state.load(Ordering::Acquire) & 3, 2);
     for active in [
         &flags.can_sid_active,
         &flags.can_eid_active,
-        &flags.command_reply_active,
         &flags.encoder_active,
         &flags.imu_lease_active,
         &flags.packet_codec_active,
@@ -509,7 +508,6 @@ fn callback_flags_disable_all_clears_every_active_flag_without_dropping_ownershi
     for owned in [
         &flags.can_sid_registered,
         &flags.can_eid_registered,
-        &flags.command_reply_owned,
         &flags.encoder_owned,
         &flags.imu_lease_registered,
         &flags.packet_codec_registered,

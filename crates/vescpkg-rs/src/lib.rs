@@ -190,6 +190,8 @@ pub(crate) mod ffi {
         printf_data, set_pad, set_pad_mode, store_backup_data, timeout_has_timeout, timeout_reset,
         timeout_secs_since_update,
     };
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    pub use selected_ffi::store_eeprom_vars;
     #[allow(unused_imports)]
     pub use selected_ffi::{
         ahrs_get_pitch, ahrs_get_roll, ahrs_get_yaw, ahrs_init_attitude_info,
@@ -388,7 +390,9 @@ mod motor;
 mod thread;
 
 pub use advanced_foc::{AdvancedFoc, AdvancedFocError};
-pub use commands::{CommandError, CommandReplyHandler, CommandReplyLease, Commands};
+pub use commands::{
+    CommandError, CommandReplyHandler, CommandReplyLease, Commands, TerminalProbeOutcome,
+};
 pub use gpio::{
     AnalogGpioLease, AnalogPin, DigitalGpioLease, DigitalOutputLevel, DigitalPin, Gpio, GpioError,
     GpioMode, Input, Output, Unconfigured,

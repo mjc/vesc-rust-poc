@@ -176,6 +176,7 @@ fn float_out_boy_main_forbids_unsafe_and_descriptor_is_compatible() {
     assert!(compat.contains("fwRxParams.hwTypeStr().toLowerCase() != \"vesc\""));
     assert!(compat.contains("return false;"));
     assert!(compat.contains("return true;"));
+    assert!(include_str!("../../package/code.lisp").contains("(trap (set-batt-soc-mode 2))"));
 }
 
 #[test]

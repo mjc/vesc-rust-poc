@@ -290,7 +290,7 @@ impl Stm32AbiRevision {
             Self::Base => Some(VescIfAbi::BASE_SLOT_COUNT),
             Self::Firmware605 => Some(VescIfAbi::FIRMWARE_605_SLOT_COUNT),
             Self::Firmware606 => Some(VescIfAbi::FIRMWARE_606_SLOT_COUNT),
-            Self::Firmware700 => Some(VescIfAbi::FIELD_COUNT),
+            Self::Firmware700 => Some(VescIfAbi::STORE_EEPROM_VARS.slot_index()),
             Self::UnknownCompatible => None,
         }
     }

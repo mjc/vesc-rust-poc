@@ -836,6 +836,29 @@ impl FirmwareTest {
         crate::test_ffi::eeprom_write_count()
     }
 
+    /// Toggle whether the fake firmware exposes the optional bulk custom-EEPROM slot.
+    pub fn set_bulk_eeprom_available(&self, available: bool) {
+        crate::test_ffi::set_bulk_eeprom_available(available);
+    }
+
+    /// Return how many times the bulk custom-EEPROM firmware slot was invoked.
+    #[must_use]
+    pub fn eeprom_bulk_call_count(&self) -> usize {
+        crate::test_ffi::bulk_eeprom_call_count()
+    }
+
+    /// Return the number of `commands_process_packet` invocations recorded on the fake firmware.
+    #[must_use]
+    pub fn command_packet_count(&self) -> usize {
+        crate::test_ffi::recorded_command_count()
+    }
+
+    /// Copy one recorded `commands_process_packet` payload into `output`, returning its length.
+    #[must_use]
+    pub fn copy_command_packet(&self, index: usize, output: &mut [u8]) -> Option<usize> {
+        crate::test_ffi::copy_recorded_command(index, output)
+    }
+
     /// Configure whether firmware IMU startup has completed.
     pub fn set_imu_ready(&self, done: bool) {
         crate::test_ffi::set_imu_startup_done(done);
@@ -914,6 +937,16 @@ impl FirmwareTest {
     /// Toggle whether the fake firmware exposes its optional command slots.
     pub fn set_commands_available(&self, available: bool) {
         crate::test_ffi::set_commands_available(available);
+    }
+
+    /// Set the simulated firmware `(major, minor)` version returned by `COMM_FW_VERSION`.
+    pub fn set_fw_version(&self, major: u8, minor: u8) {
+        crate::test_ffi::set_fw_version(major, minor);
+    }
+
+    /// Configure the ASCII reply emitted for simulated `COMM_TERMINAL_CMD` packets.
+    pub fn set_terminal_reply(&self, reply: &[u8]) {
+        crate::test_ffi::set_terminal_reply(reply);
     }
 
     /// Toggle whether the fake firmware exposes its optional terminal slots.
