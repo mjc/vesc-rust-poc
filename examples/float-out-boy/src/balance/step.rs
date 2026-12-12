@@ -172,7 +172,7 @@ mod tests;
 mod trail_anti_windup_tests {
     use super::*;
     use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
-    use crate::trail::{HardwareHeadroomInput, TrailMode, precompute_motor_bounds};
+    use crate::trail::{HardwareHeadroomInput, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
     use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm};
     use vescpkg_rs::{
@@ -341,7 +341,6 @@ mod trail_anti_windup_tests {
         let cfg = test_loop_config(0.05);
         let input = test_loop_input(2.0, 10.0);
         let trail_cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             ff_load_gain: 0.5,
             ff_slew_a_per_s: 2_000.0,
             ..TrailConfigV1::DEFAULT
@@ -421,7 +420,6 @@ mod trail_anti_windup_tests {
     fn fb_saturation_anti_windup_freezes_and_unwinds_cleanly_in_upright_and_darkride() {
         let cfg = test_loop_config(0.10);
         let trail_cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             anti_windup_gain: 5.0,
             ..TrailConfigV1::DEFAULT
         };
@@ -471,7 +469,6 @@ mod trail_anti_windup_tests {
     fn softstart_final_ramping_tick_suppresses_ff_until_next_tick_at_ceiling() {
         let cfg = test_loop_config(0.10);
         let trail_cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             ff_load_gain: 0.5,
             ff_slew_a_per_s: 2_000.0,
             anti_windup_gain: 5.0,

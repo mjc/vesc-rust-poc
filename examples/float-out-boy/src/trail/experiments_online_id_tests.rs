@@ -31,7 +31,10 @@ fn run_online_id_plant_sweep(
 ) -> OnlineIdOutput {
     let mut observer = LongitudinalLoadObserver::new();
     let mut tracker = TrailOnlineIdTracker::new();
-    let cfg = TrailConfigV1::DEFAULT;
+    let cfg = TrailConfigV1 {
+        calibration_id: 1,
+        ..TrailConfigV1::DEFAULT
+    };
     let psi_f = 0.012_f32;
     let v_ocv = 75.6_f32;
     let dt_s = 0.002_f32;
@@ -520,7 +523,6 @@ fn delta_ka_auto_calibrator_is_hill_immune_converges_from_wrong_weight_and_survi
         let mut observer = LongitudinalLoadObserver::new();
         let mut tracker = TrailOnlineIdTracker::new();
         let cfg = TrailConfigV1 {
-            mode: crate::trail::TrailMode::TrailFeel,
             auto_calibrate_ka_enable: true,
             mass_kg: init_mass_kg,
             ..TrailConfigV1::DEFAULT
@@ -592,7 +594,6 @@ fn delta_ka_requires_valid_slip_and_pairs_rls_validity() {
     let mut observer = LongitudinalLoadObserver::new();
     let mut tracker = TrailOnlineIdTracker::new();
     let cfg = TrailConfigV1 {
-        mode: crate::trail::TrailMode::TrailFeel,
         auto_calibrate_ka_enable: true,
         mass_kg: 120.0,
         ..TrailConfigV1::DEFAULT
@@ -683,7 +684,6 @@ fn delta_ka_rejects_out_of_corridor_prior() {
         let mut ooc_obs = LongitudinalLoadObserver::new();
         let mut ooc_tracker = TrailOnlineIdTracker::new();
         let ooc_cfg = TrailConfigV1 {
-            mode: crate::trail::TrailMode::TrailFeel,
             auto_calibrate_ka_enable: true,
             mass_kg: bad_mass,
             ..TrailConfigV1::DEFAULT

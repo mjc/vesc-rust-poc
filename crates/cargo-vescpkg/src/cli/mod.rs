@@ -193,19 +193,6 @@ struct FobContactDumpArgs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum CliTrailMode {
-    TrailFeel,
-}
-
-impl From<CliTrailMode> for float_out_boy_protocol::trail::TrailMode {
-    fn from(mode: CliTrailMode) -> Self {
-        match mode {
-            CliTrailMode::TrailFeel => Self::TrailFeel,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum CliTrailPreset {
     Balanced,
     Snowboard,
@@ -231,8 +218,9 @@ struct FobTrailConfigArgs {
     /// Apply a board-sport ride preset before individual flag overrides.
     #[arg(long, value_enum)]
     preset: Option<CliTrailPreset>,
-    #[arg(long, value_enum)]
-    mode: Option<CliTrailMode>,
+    // Accept the old spelling without turning a read into an EEPROM write.
+    #[arg(long, hide = true, value_parser = ["trail-feel"])]
+    mode: Option<String>,
     #[arg(long)]
     gains_enable: Option<bool>,
     #[arg(long)]

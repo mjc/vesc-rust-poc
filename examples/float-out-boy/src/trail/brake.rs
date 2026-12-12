@@ -23,7 +23,7 @@ const BRAKE_LOOP_GAIN_CEIL: f32 = 0.45;
 pub struct BrakeInput {
     /// Main-thread step period (`> 0.0 s`).
     pub dt: VescSeconds,
-    /// True when `TrailMode::TrailFeel` is running upright in Normal mode without wheelslip.
+    /// True when brake compensation is permitted by the runtime ride-state gates.
     pub mode_enabled: bool,
     /// True when `Pushback*`, `Centering`, or `ReverseStop` is active (fades `theta_brake` to 0).
     pub protection_active: bool,

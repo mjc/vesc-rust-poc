@@ -24,8 +24,8 @@ fn parse_args_and_patch_map_fob_trail_config_flags() {
     )
     .expect("valid patch");
     assert_eq!(
-        patched.mode,
-        float_out_boy_protocol::trail::TrailMode::TrailFeel
+        patched.encode()[6],
+        float_out_boy_protocol::trail::TrailMode::TrailFeel.id()
     );
     assert_eq!(patched.calibration_id, 12);
     assert_eq!(patched.load_gain_up_deg_per_m_s2, 1.25);
@@ -197,8 +197,8 @@ fn fob_trail_config_parses_and_patches_guard_flags() {
     )
     .expect("valid patched config");
     assert_eq!(
-        patched.mode,
-        float_out_boy_protocol::trail::TrailMode::TrailFeel
+        patched.encode()[6],
+        float_out_boy_protocol::trail::TrailMode::TrailFeel.id()
     );
     assert!(patched.gains_enable);
     assert!(patched.unloaded_spinup_cap_enable);
@@ -294,4 +294,15 @@ fn fob_trail_config_preset_applies_before_overrides_and_prints_preset_name() {
     let aliased = super::apply_trail_config_patch(base, &alias_args).expect("alias patch");
     assert!((aliased.load_gain_up_deg_per_m_s2 - 1.3).abs() < 1e-6);
     assert!((aliased.theta_load_max_up_deg - 5.5).abs() < 1e-6);
+}
+
+#[test]
+fn legacy_trail_mode_argument_alone_is_read_only() {
+    let Command::FobTrailConfig(args) =
+        parse_args(["cargo-vescpkg", "fob-trail-config", "--mode", "trail-feel"])
+            .expect("legacy mode accepted")
+    else {
+        panic!("expected trail config");
+    };
+    assert!(!args.has_mutations());
 }

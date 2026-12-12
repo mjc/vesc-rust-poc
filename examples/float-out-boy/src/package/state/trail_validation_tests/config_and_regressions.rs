@@ -19,7 +19,7 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
         crate::config::FloatOutBoyConfigImage::from_serialized(legacy.as_bytes()).is_some(),
         "modified legacy config must remain valid"
     );
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let cfg = calibrated_trail_config();
     let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     firmware.with_effects(|effects| {
         assert!(crate::package::state::store_persisted_config(
@@ -34,7 +34,7 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
 }
 
 fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32) {
-    state.trail_i_fb_filtered = RideCurrent::from_amps(-30.0);
+    state.trail_allocator_output.feedback_ema_motor = crate::trail::MotorCurrent::from_amps(-30.0);
     state.trail_observer_output = ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: BoardSpeed::from_meters_per_second(4.0),
@@ -134,13 +134,16 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
         .with_balance_current(MotorCurrent::new(Current::from_amps(-30.0))),
     );
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.trail_config = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
+    state.seed_trail_config(TrailConfigV1 {
         gains_enable: true,
         turn_k_deg_per_g: 2.0,
         theta_brake_max_deg: 2.0,
         ..TrailConfigV1::DEFAULT
-    };
+    });
+    state.record_motor_acquisition(
+        TimestampTicks::from_ticks(990),
+        TimestampTicks::from_ticks(990),
+    );
     let (pre_brake, pre_turn) = prime_phase2_for_wheelslip(&mut state);
     let stock_board_setpoint = state.all_data_payloads.setpoints().board();
 
@@ -211,8 +214,7 @@ fn trail_feel_gates_out_darkride_reversestop_and_flywheel_terrain_and_ff() {
                     .with_darkride(darkride),
                 ),
         );
-        state.trail_config = calibrated_trail_config(TrailMode::TrailFeel);
-        state.trail_active_config = state.trail_config;
+        state.seed_trail_config(calibrated_trail_config());
         state.handle_imu_control_sample_with_inputs(
             sample,
             Angle::from_degrees(3.0),
@@ -237,8 +239,10 @@ fn online_id_stays_isolated_and_clears_when_auto_calibrate_disabled() {
             FloatOutBoyMode::Normal,
         ));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.trail_config = calibrated_trail_config(TrailMode::TrailFeel);
-    state.trail_config.auto_calibrate_ka_enable = false;
+    state.seed_trail_config(TrailConfigV1 {
+        auto_calibrate_ka_enable: false,
+        ..calibrated_trail_config()
+    });
     state.trail_online_id_output = crate::trail::OnlineIdOutput {
         r_pack_valid: true,
         r_s_valid: true,
@@ -271,7 +275,7 @@ fn deferred_trail_config_write_in_flight_blocks_ready_engagement() {
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         ));
-    let mut next_cfg = calibrated_trail_config(TrailMode::TrailFeel);
+    let mut next_cfg = calibrated_trail_config();
     next_cfg.calibration_id = 55;
     let prepared =
         state.prepare_trail_config_update(&next_cfg.encode(), TimestampTicks::from_ticks(1_000));
@@ -357,13 +361,12 @@ fn trail_feel_reversestop_engages_legacy_control_without_trail_output() {
     ));
     assert!(rev_state.store_serialized_config(cfg_bytes.as_bytes()));
     rev_state.refresh_motor_config_runtime_state(&reverse_fw.telemetry(), reverse_fw.settings());
-    rev_state.trail_config = TrailConfigV1 {
+    rev_state.seed_trail_config(TrailConfigV1 {
         ff_load_gain: 0.0,
         ff_hit_gain: 0.0,
         gains_enable: false,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
-    };
-    rev_state.trail_active_config = rev_state.trail_config;
+        ..calibrated_trail_config()
+    });
     let _ = tick_float_out_boy_main_thread_with(
         &mut rev_state,
         &reverse_fw.telemetry(),
@@ -422,7 +425,7 @@ fn trail_feel_bumpless_config_update_preserves_feedback_ema() {
         ff_load_gain: 0.0,
         ff_hit_gain: 0.0,
         gains_enable: false,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let _ = state.prepare_trail_config_update(&base_cfg.encode(), TimestampTicks::from_ticks(990));
     let _ = tick_float_out_boy_main_thread_with(
@@ -502,7 +505,7 @@ fn async_trail_config_update_while_running_defers_imu_handoff_until_main_refresh
             FloatOutBoyMode::Normal,
         ));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    let initial = calibrated_trail_config(TrailMode::TrailFeel);
+    let initial = calibrated_trail_config();
     let _ = state.prepare_trail_config_update(&initial.encode(), TimestampTicks::from_ticks(999));
     let _ = tick_float_out_boy_main_thread_with(
         &mut state,
@@ -524,6 +527,10 @@ fn async_trail_config_update_while_running_defers_imu_handoff_until_main_refresh
     let _ = state.prepare_trail_config_update(&tuned.encode(), TimestampTicks::from_ticks(1_030));
     assert!(!state.trail_config.gains_enable);
     assert!(state.trail_active_config.gains_enable);
+    assert_ne!(
+        state.trail_active_config_revision,
+        state.trail_config_revision
+    );
     state.handle_imu_control_sample_with_inputs(
         sample,
         Angle::from_degrees(3.0),
@@ -542,6 +549,10 @@ fn async_trail_config_update_while_running_defers_imu_handoff_until_main_refresh
         TimestampTicks::from_ticks(1_040),
     );
     assert_eq!(state.trail_active_config, tuned);
+    assert_eq!(
+        state.trail_active_config_revision,
+        state.trail_config_revision
+    );
 }
 
 #[test]
@@ -781,12 +792,11 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         ));
     let cfg = &mut brk_state.serialized_config;
     assert!(cfg.write_payload_bytes(4, &(100_i16).to_be_bytes()));
-    brk_state.trail_config = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
+    brk_state.seed_trail_config(TrailConfigV1 {
         gains_enable: false,
         theta_brake_max_deg: 6.0,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
-    };
+        ..calibrated_trail_config()
+    });
     brk_state.trail_observer_output = crate::trail::ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         held_dir: 1.0,
@@ -794,7 +804,8 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         confidence: 1.0,
         ..Default::default()
     };
-    brk_state.trail_i_fb_filtered = RideCurrent::from_amps(-25.0);
+    brk_state.trail_allocator_output.feedback_ema_motor =
+        crate::trail::MotorCurrent::from_amps(-25.0);
     brk_state.refresh_motor_config_runtime_state(&brake_fw.telemetry(), brake_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut dt_ticks = 2_000_u32;

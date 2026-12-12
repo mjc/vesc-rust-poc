@@ -1,8 +1,8 @@
 use crate::qml_harness::{FLOAT_OUT_BOY_QML, ParsedQml};
 use float_out_boy_protocol::trail::{TrailConfigV1, TrailRidePreset};
 use float_out_boy_protocol::trail_telemetry::{
-    TrailConfigPersistStatus, TrailConfigSaveReadiness, TrailExperimentsMask, TrailGateMask,
-    TrailLimitMask, TrailObserverStatus, TrailTelemetryV1,
+    TRAIL_LOG_CSV_HEADER, TrailConfigPersistStatus, TrailConfigSaveReadiness, TrailExperimentsMask,
+    TrailGateMask, TrailLimitMask, TrailObserverStatus, TrailTelemetryV1,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,6 +159,43 @@ fn qml_storage_categories_and_default_tune_settings() {
     assert!(FLOAT_OUT_BOY_QML.contains("backup.package.name!==packageName"));
     assert!(
         FLOAT_OUT_BOY_QML.contains("\"package\":{\"name\":packageName,\"version\":packageVersion}")
+    );
+}
+
+#[test]
+fn qml_trail_csv_uses_shared_header_and_exports_schema_fields_in_order() {
+    let qml = ParsedQml::parse(FLOAT_OUT_BOY_QML, "ui.qml");
+    let header_calls = qml.function_call_arguments("buildTrailCsv", "lines.push");
+    assert!(header_calls.iter().any(|args| {
+        args.first()
+            .is_some_and(|arg| arg == &format!("\"{TRAIL_LOG_CSV_HEADER}\""))
+    }));
+
+    let row_calls = qml.function_call_arguments("formatTrailCsvRow", "cols.push");
+    assert_eq!(
+        qml.function_call_arguments("formatTrailCsvRow", "dv.getUint8"),
+        [
+            vec!["24".to_owned()],
+            vec!["25".to_owned()],
+            vec!["83".to_owned()]
+        ]
+    );
+    assert!(
+        qml.function_call_arguments("formatTrailCsvRow", "dv.getFloat32")
+            .contains(&vec!["96".to_owned(), "true".to_owned()])
+    );
+    let row_arguments = row_calls
+        .iter()
+        .filter_map(|args| args.first().cloned())
+        .collect::<Vec<_>>();
+    let tail = &row_arguments[row_arguments.len() - 3..];
+    assert_eq!(
+        tail,
+        [
+            "sourceQuality&31?String((sourceQuality&31)-1):\"\"",
+            "sourceQuality",
+            "formatCsvFloat(dv.getFloat32(96,true))",
+        ]
     );
 }
 

@@ -25,7 +25,7 @@ use protections::{
     advance_traction_or_protective, refresh_voc_and_hv_hysteresis, update_duty_warning,
 };
 use trail_step::{
-    record_trail_telemetry_tick, reset_trail_runtime_state, sample_trail_contact_from_runtime,
+    TrailTick, record_trail_telemetry_tick, reset_trail_runtime_state, update_trail_contact,
     update_trail_control,
 };
 
@@ -466,22 +466,20 @@ pub(super) fn refresh(
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
     }
 
-    // Recorder and live observer must see exactly the same acquisition interval.
-    let trail_elapsed = state.trail_interval.unwrap_or(elapsed);
-    if phase.run_state == FloatOutBoyRunState::Running
-        && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
-    {
-        let above_duty_limit =
-            advance_running_control(state, imu, system_time_ticks, &mut phase, elapsed);
-        update_trail_control(state, imu, &phase, trail_elapsed, above_duty_limit);
+    let running = phase.run_state == FloatOutBoyRunState::Running
+        && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged;
+    let above_duty_limit = if running {
+        advance_running_control(state, imu, system_time_ticks, &mut phase, elapsed)
     } else {
         reset_trail_runtime_state(state);
+        false
+    };
+    let tick = TrailTick::new(state, imu, &phase, elapsed, running);
+    if running {
+        update_trail_control(state, &tick, above_duty_limit);
     }
-    if state.data_recorder_profile
-        == float_out_boy_protocol::trail_telemetry::DataRecorderProfile::TrailContactInput
-    {
-        sample_trail_contact_from_runtime(state, imu, &phase, trail_elapsed);
-    }
+    state.sync_trail_active_config();
+    update_trail_contact(state, &tick);
 
     if !phase.startup_became_ready
         && let Some((reason, alert)) = refresh_ready_alert(

@@ -4,7 +4,6 @@ use super::*;
 fn trail_config_v1_round_trips_and_fits_eeprom_budget() {
     const { assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES) };
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         gains_enable: true,
         unloaded_spinup_cap_enable: true,
         airborne_iq_cap_enable: true,
@@ -316,7 +315,6 @@ fn corrupt_crc_bad_magic_and_out_of_range_floats_are_rejected() {
 fn request_and_response_frames_round_trip() {
     assert_eq!(encode_get_trail_config_request(), [101, 44]);
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         calibration_id: 7,
         ..TrailConfigV1::DEFAULT
     };
@@ -383,7 +381,6 @@ fn decode_persisted_migrates_legacy_shadow_flag_and_retired_modes_without_failin
             Err(TrailConfigError::InvalidMode(legacy_mode))
         );
         let migrated = TrailConfigV1::decode_persisted(&legacy).expect("legacy v3 EEPROM migrates");
-        assert_eq!(migrated.mode, TrailMode::TrailFeel);
         assert!(!migrated.gains_enable);
         assert_eq!(
             migrated.load_gain_up_deg_per_m_s2.to_bits(),

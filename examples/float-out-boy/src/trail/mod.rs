@@ -20,17 +20,18 @@ pub mod telemetry;
 pub mod turn;
 
 pub use allocator::{
-    AllocatorInput, AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission,
-    HardwareHeadroomInput, OpenCircuitVoltageEstimator, PrecomputedMotorBounds,
-    TrailCurrentAllocator, clamp_post_ema_motor_current, precompute_motor_bounds,
+    AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, HardwareHeadroomInput,
+    OpenCircuitVoltageEstimator, PrecomputedMotorBounds, TrailCurrentAllocator,
+    clamp_post_ema_motor_current, precompute_motor_bounds,
 };
 pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
 pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
 pub use turn::{TrailTurnState, TurnInput, TurnOutput};
 
 pub use config::{
-    TrailControlEligibility, derive_ka_prior_from_firmware, derive_ka_prior_from_params,
-    load_persisted_trail_config, store_persisted_trail_config, trail_control_eligibility,
+    TrailControlEligibility, TrailControlGatePredicates, derive_ka_prior_from_firmware,
+    derive_ka_prior_from_params, load_persisted_trail_config, store_persisted_trail_config,
+    trail_control_eligibility, trail_control_gate_predicates,
 };
 pub use contact::{
     ContactInput, ContactOutput, TrailContactObserver, TrailContactTelemetryAccumulator,

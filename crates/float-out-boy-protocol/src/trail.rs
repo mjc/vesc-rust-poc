@@ -65,7 +65,7 @@ pub const TRAIL_EEPROM_START_WORD: usize = 80;
 pub const TRAIL_CONFIG_MAX_BYTES: usize = 192;
 
 vesc_protocol::wire_enum! {
-    /// Trail Feel operating mode.
+    /// Legacy wire discriminant for the single supported Trail mode.
     #[derive(Default)]
     pub enum TrailMode {
         /// Active Trail Feel balance and terrain control path.
@@ -438,8 +438,6 @@ impl Default for TorqueConstant {
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailConfigV1 {
-    /// Active operating mode (`TrailFeel` only).
-    pub mode: TrailMode,
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     pub gains_enable: bool,
     /// Enable stock-firmware `I_q` unloaded spin-up drive capping on traction loss.
@@ -560,9 +558,8 @@ impl TrailConfigV1 {
     /// Serialized `SetTrailConfig` response payload length (`3 + BYTES`).
     pub const SET_RESPONSE_BYTES: usize = 3 + Self::BYTES;
 
-    /// Default companion configuration (`TrailMode::TrailFeel`, `gains_enable = true`).
+    /// Default companion configuration (`gains_enable = true`).
     pub const DEFAULT: Self = Self {
-        mode: TrailMode::TrailFeel,
         gains_enable: true,
         unloaded_spinup_cap_enable: false,
         airborne_iq_cap_enable: false,
@@ -615,12 +612,11 @@ impl TrailConfigV1 {
         load_steep_ramp: 0.0,
     };
 
-    /// Fail-closed companion configuration (`TrailMode::TrailFeel` with neutral zeroed terrain gains).
+    /// Fail-closed companion configuration with neutral zeroed terrain gains.
     ///
     /// Used when an existing companion EEPROM image is corrupt or interrupted by a torn write,
     /// disabling terrain/feedforward compensation while keeping safety protections enabled.
     pub const FAIL_CLOSED: Self = Self {
-        mode: TrailMode::TrailFeel,
         gains_enable: false,
         unloaded_spinup_cap_enable: true,
         airborne_iq_cap_enable: true,
@@ -776,7 +772,7 @@ impl TrailConfigV1 {
         let mut writer = LeWriter::new(body);
         writer.write_u32(Self::MAGIC).ok()?;
         writer.write_u16(Self::VERSION).ok()?;
-        writer.write_u8(self.mode.id()).ok()?;
+        writer.write_u8(TrailMode::TrailFeel.id()).ok()?;
         writer.write_u8(self.flags().bits()).ok()?;
         writer.write_u32(self.calibration_id).ok()?;
         for value in self.f32_fields() {
@@ -815,8 +811,7 @@ impl TrailConfigV1 {
     /// Return `true` when both configs serialize to identical wire bytes (including `-0.0` vs `+0.0`).
     #[must_use]
     pub fn wire_eq(&self, other: &Self) -> bool {
-        self.mode == other.mode
-            && self.flags().bits() == other.flags().bits()
+        self.flags().bits() == other.flags().bits()
             && self.calibration_id == other.calibration_id
             && self
                 .f32_fields()
@@ -933,18 +928,15 @@ impl TrailConfigV1 {
         Self::validate_floats(&floats)?;
 
         if !migrate_legacy_v3 {
-            let mode = TrailMode::from_wire_id(mode_byte)
-                .ok_or(TrailConfigError::InvalidMode(mode_byte))?;
+            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
             let flags = TrailConfigFlags::try_from(raw_flags)?;
-            return Ok(Self::from_f32_fields(mode, flags, calibration_id, floats));
+            return Ok(Self::from_f32_fields(flags, calibration_id, floats));
         }
 
         let flags = TrailConfigFlags::try_from(raw_flags & !LEGACY_SHADOW_EVAL_BIT)?;
         if mode_byte == LEGACY_MODE_DISABLED || mode_byte == LEGACY_MODE_OBSERVER_ONLY {
-            let decoded =
-                Self::from_f32_fields(TrailMode::TrailFeel, flags, calibration_id, floats);
+            let decoded = Self::from_f32_fields(flags, calibration_id, floats);
             return Ok(Self {
-                mode: TrailMode::TrailFeel,
                 gains_enable: false,
                 aided_ahrs_enable: false,
                 slip_tc_enable: false,
@@ -963,13 +955,11 @@ impl TrailConfigV1 {
                 ..decoded
             });
         }
-        let mode =
-            TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
-        Ok(Self::from_f32_fields(mode, flags, calibration_id, floats))
+        TrailMode::from_wire_id(mode_byte).ok_or(TrailConfigError::InvalidMode(mode_byte))?;
+        Ok(Self::from_f32_fields(flags, calibration_id, floats))
     }
 
     const fn from_f32_fields(
-        mode: TrailMode,
         flags: TrailConfigFlags,
         calibration_id: u32,
         floats: [f32; 42],
@@ -1020,7 +1010,6 @@ impl TrailConfigV1 {
         ] = floats;
 
         Self {
-            mode,
             gains_enable: flags.contains(TrailConfigFlags::GAINS_ENABLE),
             unloaded_spinup_cap_enable: flags
                 .contains(TrailConfigFlags::UNLOADED_SPINUP_CAP_ENABLE),

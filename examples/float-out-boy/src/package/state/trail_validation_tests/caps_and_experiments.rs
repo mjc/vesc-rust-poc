@@ -7,7 +7,7 @@ use crate::package::test_support::sample_all_data_payloads_with_ride_state;
 use crate::package::threads::tick_float_out_boy_main_thread_with;
 use crate::trail::{
     BoardSpeed, DirectionalMotorCurrent, LongitudinalLoadObserver, ObserverInput, OnlineIdInput,
-    TorqueConstant, TrailConfigV1, TrailMode, VehicleSpeed, WorldYawRate,
+    TorqueConstant, TrailConfigV1, VehicleSpeed, WorldYawRate,
 };
 use vescpkg_rs::*;
 
@@ -45,7 +45,7 @@ fn phase3_unloaded_spinup_cap_limits_drive_preserves_pitch_floor_and_clears_with
     let mut firmware = phase3_test_firmware(2_500.0, 3.0, 15.0, 8.0, 0.20, 72.0);
     let cfg = TrailConfigV1 {
         unloaded_spinup_cap_enable: true,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let mut state = phase3_running_state(&firmware, 0.20, cfg);
     let drive_sample =
@@ -145,7 +145,7 @@ fn phase3_airborne_iq_cap_ignores_short_glitch_engages_in_air_and_ramps_on_touch
     let cfg = TrailConfigV1 {
         gains_enable: false,
         airborne_iq_cap_enable: true,
-        ..calibrated_trail_config(TrailMode::TrailFeel)
+        ..calibrated_trail_config()
     };
     let mut state = phase3_running_state(&firmware, 0.25, cfg);
     let mut tick_ms = 1_000_u32;
@@ -274,14 +274,14 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
 
     for (st, enable) in [(&mut aided, true), (&mut unaided, false)] {
         let cfg = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
             aided_ahrs_enable: enable,
             aided_ahrs_strength: 1.0,
             ..TrailConfigV1::DEFAULT
         };
-        st.trail_config = cfg;
-        st.trail_active_config = cfg;
+        st.seed_trail_config(cfg);
         st.all_data_payloads.set_ride_state(running_state);
+        let now = TimestampTicks::from_ticks(1);
+        st.record_motor_acquisition(now, now);
         st.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
         st.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
         st.trail_observer_output.a_meas_board =
@@ -289,11 +289,7 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     }
 
     let sample = make_level_accel_sample(-0.3, 1.0);
-    for index in 0..750 {
-        if index % 6 == 0 {
-            aided.trail_motor_sample_age_s = 0.0;
-            unaided.trail_motor_sample_age_s = 0.0;
-        }
+    for _ in 0..750 {
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);
     }
@@ -413,7 +409,7 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
         now,
     );
     assert_eq!(state.trail_applied_optional_angle, Angle::ZERO);
-    assert!(state.trail_interval.is_none());
+    assert!(state.trail_motor_sample.unwrap().interval.is_none());
     assert!(state.trail_inputs_fresh());
     state.trail_config_revision = state.trail_config_revision.wrapping_add(1);
     assert!(!state.trail_inputs_fresh());
@@ -423,18 +419,31 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
 }
 
 #[test]
+fn rejecting_stale_imu_preserves_motor_acquisition_age_for_telemetry() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let fw = make_observer_shadow_firmware(15.0);
+    let mut tick = 1_000;
+    prime_running_trail_state(&mut state, &fw, &mut tick);
+    state.reject_stale_trail_imu();
+
+    assert!(!state.trail_inputs_fresh());
+    assert!(!state.trail_observer_output.is_primed());
+    let telemetry = state.take_trail_telemetry_snapshot(TimestampTicks::from_ticks(tick + 30));
+    assert_eq!(telemetry.motor_sample_age_ms, 3);
+}
+
+#[test]
 fn slip_tc_runs_imu_experiment_and_reacquires_after_traction_returns() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         slip_tc_enable: true,
         slip_tc_threshold_m_s2: 0.9,
         slip_tc_derate_max: 0.5,
         ..TrailConfigV1::DEFAULT
     };
-    state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    state.seed_trail_config(cfg);
 
     let mut fw = make_observer_shadow_firmware(15.0);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
@@ -584,7 +593,6 @@ fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         gains_enable: false,
         airborne_iq_cap_enable: false,
         early_hv_pushback_enable: false,
@@ -593,8 +601,7 @@ fn slip_tc_alone_arms_landing_detector_and_inhibits_freefall_takeoff() {
         slip_tc_derate_max: 0.5,
         ..TrailConfigV1::DEFAULT
     };
-    state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    state.seed_trail_config(cfg);
 
     let mut fw = make_observer_shadow_firmware(15.0);
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
@@ -700,7 +707,6 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
     let wheel_radius_m = 0.1325_f32;
     let k_t = 0.62775_f32;
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         slip_tc_enable: false,
         aided_ahrs_enable: false,
         auto_calibrate_ka_enable: true,
@@ -711,8 +717,7 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
         ff_hit_gain: 0.0,
         ..TrailConfigV1::DEFAULT
     };
-    state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    state.seed_trail_config(cfg);
 
     let mut fw = make_observer_shadow_firmware(15.0);
     let mut tick_ms = 1_000_u32;
@@ -774,8 +779,7 @@ fn auto_calibrate_ka_alone_runs_slip_gate_syncs_ff_gain_and_persists_when_parked
     let mut auto_plant_cfg = cfg;
     auto_plant_cfg.wheel_radius_m = 0.0;
     auto_plant_cfg.torque_constant_nm_per_a = 0.0;
-    state.trail_config = auto_plant_cfg;
-    state.trail_active_config = auto_plant_cfg;
+    state.seed_trail_config(auto_plant_cfg);
     let initial_plant = state.trail_plant_params(&auto_plant_cfg);
     drive_online_id_to_true_ka(
         &mut state,
@@ -813,11 +817,9 @@ fn c14_trail_feel_airborne_pushback_immunity_from_contact_observer() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    let tf_cfg = calibrated_trail_config(TrailMode::TrailFeel);
-    tf_ref.trail_config = tf_cfg;
-    tf_ref.trail_active_config = tf_cfg;
-    tf_pert.trail_config = tf_cfg;
-    tf_pert.trail_active_config = tf_cfg;
+    let tf_cfg = calibrated_trail_config();
+    tf_ref.seed_trail_config(tf_cfg);
+    tf_pert.seed_trail_config(tf_cfg);
 
     let duty_fw = phase3_with_motor_state(fw, 2_000.0, 4.0, 15.0, 8.0, 0.90);
     let (mut t1, mut t2) = (0_u32, 0_u32);
@@ -861,9 +863,8 @@ fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    let cfg = calibrated_trail_config(TrailMode::TrailFeel);
-    state.trail_config = cfg;
-    state.trail_active_config = cfg;
+    let cfg = calibrated_trail_config();
+    state.seed_trail_config(cfg);
 
     let mut tick = 0_u32;
     step_phase3_ticks(&mut state, &fw, grounded, Angle::ZERO, &mut tick, 15);

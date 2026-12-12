@@ -69,7 +69,7 @@ impl DriveCapLimit {
 pub struct SpinupGuardInput {
     /// Tick delta (`> 0.0 s`).
     pub dt: VescSeconds,
-    /// True when `TrailMode::TrailFeel` is actively permitted in upright `Normal` mode.
+    /// True when runtime ride-state gates permit unloaded-drive protection.
     pub active: bool,
     /// True while stock wheelslip detection is active.
     pub wheelslip: bool,

@@ -110,7 +110,6 @@ fn trail_bitmask_methods_and_associated_constants_work_in_const() {
 #[test]
 fn session_info_round_trips_exact_fields_and_crc() {
     let cfg = TrailConfigV1 {
-        mode: TrailMode::TrailFeel,
         calibration_id: 77,
         wheel_radius_m: 0.135,
         mass_kg: 90.0,
@@ -141,12 +140,12 @@ fn session_info_round_trips_exact_fields_and_crc() {
 fn telemetry_packet_round_trips_and_preserves_bit_31_u32_masks() {
     let sample = TrailTelemetryV1 {
         schema_version: TRAIL_TELEMETRY_SCHEMA_VERSION,
+        mode: TrailMode::TrailFeel,
         device_time_us: 12_345_678_901,
         imu_seq: 99_100,
         main_seq: 49_550,
         motor_sample_age_ms: 2,
         interval_sample_count: 10,
-        mode: TrailMode::TrailFeel,
         observer_status: TrailObserverStatus::PrimedActive,
         config_persist_status: TrailConfigPersistStatus::UnsavedInRam,
         config_save_readiness: TrailConfigSaveReadiness::ParkedReady,
@@ -281,7 +280,6 @@ fn data_recorder_profile_and_trail_tuning_header_round_trip() {
 #[test]
 fn trail_tuning_sample_round_trips_and_enforces_flag_mask_consistency() {
     let telemetry = TrailTelemetryV1 {
-        mode: TrailMode::TrailFeel,
         observer_status: TrailObserverStatus::PrimedActive,
         config_persist_status: TrailConfigPersistStatus::UnsavedInRam,
         config_save_readiness: TrailConfigSaveReadiness::ParkedReady,

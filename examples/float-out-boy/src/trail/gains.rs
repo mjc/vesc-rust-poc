@@ -23,7 +23,7 @@ const MIN_TAU_GAIN_S: f32 = 0.02;
 pub struct GainScheduleInput {
     /// Control step period (`> 0.0 s`).
     pub dt: VescSeconds,
-    /// True when `TrailMode::TrailFeel` + `gains_enable` are active upright in Normal mode without slip.
+    /// True when gain scheduling is enabled and the runtime ride-state gates permit it.
     pub active: bool,
     /// Estimated linear board speed.
     pub v_board: BoardSpeed,

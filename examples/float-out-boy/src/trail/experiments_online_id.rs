@@ -463,7 +463,7 @@ impl DeltaKaCalibrator {
     }
 }
 
-/// Shadow-only 3-parameter RLS + hill-immune delta `k_a` calibrator + pack/stator resistance tracker.
+/// Observational 3-parameter RLS, validated delta `k_a` calibrator and pack/stator resistance tracker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailOnlineIdTracker {
     status_flags: u8,
@@ -656,7 +656,7 @@ impl TrailOnlineIdTracker {
             self.delta_ka.reset_ride_filters();
         }
 
-        let run_rls_3param = config.calibration_id != 0 || !config.auto_calibrate_ka_enable;
+        let run_rls_3param = config.calibration_id != 0;
         if run_rls_3param && input.eligible && config.observer_tau_s > 0.0 {
             self.update_rls(config, &input);
         } else {

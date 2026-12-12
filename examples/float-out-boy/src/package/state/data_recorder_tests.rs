@@ -632,10 +632,8 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
             .ride_state()
             .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
     );
-    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
-    cfg.mode = crate::trail::TrailMode::TrailFeel;
-    state.trail_config = cfg;
-    state.set_trail_active_config(cfg);
+    let cfg = crate::trail::TrailConfigV1::DEFAULT;
+    state.seed_trail_config(cfg);
     state.trail_observer_output = crate::trail::ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: crate::trail::BoardSpeed::from_meters_per_second(5.5),
@@ -775,10 +773,8 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
     );
-    let mut cfg = crate::trail::TrailConfigV1::DEFAULT;
-    cfg.mode = crate::trail::TrailMode::TrailFeel;
-    state.trail_config = cfg;
-    state.set_trail_active_config(cfg);
+    let cfg = crate::trail::TrailConfigV1::DEFAULT;
+    state.seed_trail_config(cfg);
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(5.0),
         setpoint_active: vescpkg_rs::Angle::from_degrees(0.25),
@@ -883,12 +879,10 @@ fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPacka
     state.initialize_data_recorder(Some(vescpkg_rs::FirmwareDataRecorderBuffer::for_test(
         capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
     )));
-    state.trail_config = crate::trail::TrailConfigV1 {
-        mode: crate::trail::TrailMode::TrailFeel,
+    state.seed_trail_config(crate::trail::TrailConfigV1 {
         wheel_radius_m: 0.133,
         ..crate::trail::TrailConfigV1::DEFAULT
-    };
-    state.trail_active_config = state.trail_config;
+    });
     state
 }
 
@@ -1114,7 +1108,12 @@ fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_rese
                 .data_recorder_available_flags()
                 .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
         );
-        state.trail_config.wheel_radius_m = 0.145;
+        let next_config = crate::trail::TrailConfigV1 {
+            wheel_radius_m: 0.145,
+            ..state.trail_config
+        };
+        let _ = state
+            .prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(tick));
         tick += 20;
         let _ = tick_float_out_boy_main_thread_with_elapsed(
             &mut state,
@@ -1180,7 +1179,12 @@ fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.trail_config.wheel_radius_m = 0.15;
+    let next_config = crate::trail::TrailConfigV1 {
+        wheel_radius_m: 0.15,
+        ..state.trail_config
+    };
+    let _ =
+        state.prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(19));
     {
         let fw = FirmwareTest::new();
         fw.set_imu_ready(true);
