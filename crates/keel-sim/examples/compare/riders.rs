@@ -174,7 +174,7 @@ impl Motion {
         }
     }
 
-    fn record(&mut self, c: Case, r: Row) {
+    fn record(&mut self, c: Case, r: Row, end: u32) {
         if (START..=c.release() + 500).contains(&r.tick) {
             let speed = com_speed(r.state, c.model());
             if let Some(prev) = self.last_com.replace(speed) {
@@ -201,7 +201,7 @@ impl Motion {
         if (c.release()..c.release() + 250).contains(&r.tick) {
             self.early = self.early.max(angle);
         }
-        if r.tick >= c.end() - 250 {
+        if r.tick >= end - 250 {
             self.late = self.late.max(angle);
         }
     }
@@ -210,41 +210,52 @@ impl Motion {
 pub(super) fn report<const N: usize, const R: usize>(key: &str, case: Case) {
     for profile in PROFILES {
         for mode in [Mode::Refloat, Mode::Keel] {
-            let mut motion = Motion::default();
-            let s = trial::<N, R>(case, mode, profile, |r| motion.record(case, r));
-            let (release, com) = motion
-                .at_release
-                .map(|(axle, body)| (format!("{axle:.8}"), format!("{body:.8}")))
-                .unwrap_or_default();
-            let impulses = if s.exit.is_some() {
-                ",,".to_owned()
-            } else {
-                format!(
-                    "{:.8},{:.8},{:.8}",
-                    motion.com_impulse, motion.transition_impulse, motion.full_impulse
-                )
-            };
-            let trend = motion.trend(&s);
-            let complete = if s.exit.is_none() {
-                let settle = s.settle_ms.map_or_else(String::new, |ms| ms.to_string());
-                format!(
-                    "{:.8},{:.8},{:.8},{:.8},{settle}",
-                    case.direction * s.delta_speed,
-                    s.impulse,
-                    motion.early,
-                    motion.late
-                )
-            } else {
-                ",,,,".into()
-            };
-            println!(
-                "{key},{profile:?},{mode:?},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{impulses}",
-                status(&s),
-                s.peak_deg,
-                motion.peak_rider,
-                motion.peak_ankle,
-                s.constrained_ms
-            );
+            report_one::<N, R>(&format!("{key},{profile:?},{mode:?}"), case, profile, mode);
         }
     }
+}
+
+pub(super) fn report_one<const N: usize, const R: usize>(
+    key: &str,
+    case: Case,
+    profile: Profile,
+    mode: Mode,
+) {
+    let mut motion = Motion::default();
+    let s = trial::<N, R>(case, mode, profile, |r| {
+        motion.record(case, r, mode.end(case));
+    });
+    let (release, com) = motion
+        .at_release
+        .map(|(axle, body)| (format!("{axle:.8}"), format!("{body:.8}")))
+        .unwrap_or_default();
+    let impulses = if s.exit.is_some() {
+        ",,".to_owned()
+    } else {
+        format!(
+            "{:.8},{:.8},{:.8}",
+            motion.com_impulse, motion.transition_impulse, motion.full_impulse
+        )
+    };
+    let trend = motion.trend(&s);
+    let complete = if s.exit.is_none() {
+        let settle = s.settle_ms.map_or_else(String::new, |ms| ms.to_string());
+        format!(
+            "{:.8},{:.8},{:.8},{:.8},{settle}",
+            case.direction * s.delta_speed,
+            s.impulse,
+            motion.early,
+            motion.late
+        )
+    } else {
+        ",,,,".into()
+    };
+    println!(
+        "{key},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{impulses}",
+        status(&s),
+        s.peak_deg,
+        motion.peak_rider,
+        motion.peak_ankle,
+        s.constrained_ms
+    );
 }

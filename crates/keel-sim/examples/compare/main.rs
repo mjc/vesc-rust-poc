@@ -1,5 +1,6 @@
 //! Paired level-riding experiments on the host. No package or device I/O.
 mod loads;
+mod momentum;
 mod refloat;
 mod riders;
 #[cfg(test)]
@@ -21,6 +22,17 @@ const LIMIT: f64 = 60.0;
 enum Mode {
     Refloat,
     Keel,
+    Study(momentum::Policy, momentum::Stress),
+}
+
+impl Mode {
+    fn end(self, case: Case) -> u32 {
+        if matches!(self, Self::Study(..)) {
+            case.end().max(2500)
+        } else {
+            case.end()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,12 +133,18 @@ struct Experiment<const N: usize, const R: usize> {
     body: Sensor<(f64, f64), R>,
     motor: Drive<3>,
     reference: Refloat,
+    bench: momentum::Bench<N>,
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
     fn command(&mut self, tick: u32, s: State, model: Model, mode: Mode) -> f64 {
-        let imu = self.imu.sample(tick, Some((s.deck, s.deck_rate)));
         let rotor = s.speed / model.radius - s.deck_rate;
+        if let Mode::Study(policy, stress) = mode {
+            return self
+                .bench
+                .command(tick, policy, stress, s.deck, s.deck_rate, rotor);
+        }
+        let imu = self.imu.sample(tick, Some((s.deck, s.deck_rate)));
         let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
         let motor = self.encoder.sample(tick, Some(erpm));
         let (Some(angle), Some(speed)) = (imu, motor) else {
@@ -136,6 +154,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         match mode {
             Mode::Refloat => self.reference.step(pitch, rate, speed.value, DT),
             Mode::Keel => keel(pitch, rate),
+            Mode::Study(..) => unreachable!(),
         }
     }
 }
@@ -150,7 +169,11 @@ fn trial<const N: usize, const R: usize>(
     profile: riders::Profile,
     mut record: impl FnMut(Row),
 ) -> Score {
-    let model = case.model();
+    let mut model = case.model();
+    if let Mode::Study(_, stress) = mode {
+        model.radius *= stress.radius_scale();
+    }
+    let end = mode.end(case);
     let initial_speed = CRUISE * case.direction;
     let mut state = State {
         speed: initial_speed,
@@ -163,19 +186,29 @@ fn trial<const N: usize, const R: usize>(
     let mut in_band = case.release();
     let mut squares = 0.0;
     let mut count = 0;
-    for tick in 0..case.end() {
+    for tick in 0..end {
         let body = rig
             .body
             .sample(tick, Some((state.rider, state.rider_rate)))
             .map(|s| s.value)
             .unwrap_or_default();
         let mut loads = rider.loads(case, tick, body, model);
+        if matches!(mode, Mode::Study(_, momentum::Stress::Drag)) && tick >= START {
+            loads.force = -case.direction * model.mass * 0.20;
+        }
         let request = rig.command(tick, state, model, mode);
         let Some(delivered) = rig.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002) else {
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
         loads.motor = KT * delivered.mean;
+        // Diagnostic oracle only. Add the external impulse at the plant
+        // boundary so it ages with the measured current for this interval.
+        rig.bench.mean_iq = if matches!(mode, Mode::Study(momentum::Policy::KnownForce, _)) {
+            delivered.mean + loads.force * model.radius / KT
+        } else {
+            delivered.mean
+        };
         let Some(response) = model.evaluate(state, loads) else {
             score.exit = Some((tick, Exit::Invalid));
             break;
@@ -222,7 +255,7 @@ fn trial<const N: usize, const R: usize>(
     if count > 0 {
         score.rms_a = (squares / f64::from(count)).sqrt();
     }
-    if score.exit.is_none() && case.end() - in_band >= 125 {
+    if score.exit.is_none() && end - in_band >= 125 {
         score.settle_ms = Some(2 * (in_band - case.release()));
     }
     score
@@ -291,6 +324,7 @@ enum Output {
     Trace,
     Loads,
     Riders,
+    Momentum,
 }
 
 fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
@@ -303,6 +337,10 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         R * 2,
         case.rider_rate_gain
     );
+    if output == Output::Momentum {
+        momentum::report::<N, R>(&key, case);
+        return;
+    }
     if output == Output::Riders {
         riders::report::<N, R>(&key, case);
         return;
@@ -388,17 +426,25 @@ fn main() {
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
+        [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
-            eprintln!("usage: compare [--runs | --trace | --loads | --riders]");
+            eprintln!("usage: compare [--runs | --trace | --loads | --riders | --momentum]");
             std::process::exit(2)
         }
     };
     let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
     match output {
-        Output::Riders => println!(
-            "{keys},profile,controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns,transition_com_impulse_ns,full_com_impulse_ns"
-        ),
+        Output::Riders | Output::Momentum => {
+            let category = if output == Output::Riders {
+                "profile"
+            } else {
+                "stress"
+            };
+            println!(
+                "{keys},{category},controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns,transition_com_impulse_ns,full_com_impulse_ns"
+            );
+        }
         Output::Loads => println!(
             "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"
         ),
@@ -419,7 +465,7 @@ fn main() {
         Maneuver::Brake,
         Maneuver::Probe,
     ] {
-        if maneuver == Maneuver::Probe && output != Output::Riders {
+        if maneuver == Maneuver::Probe && !matches!(output, Output::Riders | Output::Momentum) {
             continue;
         }
         for mass in [55.0, 85.0, 115.0] {

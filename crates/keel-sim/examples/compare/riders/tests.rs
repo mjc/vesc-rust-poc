@@ -95,7 +95,7 @@ fn small_impulse_can_grow_even_within_the_settling_band() {
     let mut count = 0;
     let s = trial::<2, 40>(c, Mode::Keel, Profile::Reduced, |r| {
         count += 1;
-        motion.record(c, r);
+        motion.record(c, r, c.end());
         if r.tick == START {
             assert!((r.force + 1.15).abs() < 1e-10);
         }
@@ -116,7 +116,7 @@ fn release_delta_speed_is_relative_to_travel_not_the_sign_of_the_axle() {
             let c = request();
             let measure = |case| {
                 let mut m = Motion::default();
-                let s = trial::<2, 0>(case, mode, profile, |r| m.record(case, r));
+                let s = trial::<2, 0>(case, mode, profile, |r| m.record(case, r, case.end()));
                 (s.exit, m.at_release.map(|(v, _)| v))
             };
             let (exit, v) = measure(c);
@@ -151,7 +151,7 @@ fn release_impulse_matches_external_contact_forces() {
     let mut rows = Vec::new();
     let mut motion = Motion::default();
     let score = trial::<2, 0>(c, Mode::Keel, Profile::Original, |r| {
-        motion.record(c, r);
+        motion.record(c, r, c.end());
         if (c.release()..=c.release() + 500).contains(&r.tick) {
             rows.push(r);
         }
@@ -221,7 +221,7 @@ fn the_full_window_includes_both_edges_of_the_ramp() {
             ankle: 0.,
             accel: 0.,
         };
-        m.record(c, row);
+        m.record(c, row, c.end());
     }
     assert!((m.com_impulse - 3. * c.mass).abs() < 1e-8);
     assert!((m.full_impulse - 6. * c.mass).abs() < 1e-8);
