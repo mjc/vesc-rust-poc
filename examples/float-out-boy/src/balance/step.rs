@@ -55,6 +55,7 @@ impl LoopState {
             },
         );
         if ff_permitted.is_allowed()
+            && step_input.observer_valid
             && input.mode == FloatOutBoyMode::Normal
             && step_input.darkride == FloatOutBoyDarkRideState::Upright
         {

@@ -466,19 +466,21 @@ pub(super) fn refresh(
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
     }
 
+    // Recorder and live observer must see exactly the same acquisition interval.
+    let trail_elapsed = state.trail_interval.unwrap_or(elapsed);
     if phase.run_state == FloatOutBoyRunState::Running
         && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
     {
         let above_duty_limit =
             advance_running_control(state, imu, system_time_ticks, &mut phase, elapsed);
-        update_trail_control(state, imu, &phase, elapsed, above_duty_limit);
+        update_trail_control(state, imu, &phase, trail_elapsed, above_duty_limit);
     } else {
         reset_trail_runtime_state(state);
     }
     if state.data_recorder_profile
         == float_out_boy_protocol::trail_telemetry::DataRecorderProfile::TrailContactInput
     {
-        sample_trail_contact_from_runtime(state, imu, &phase, elapsed);
+        sample_trail_contact_from_runtime(state, imu, &phase, trail_elapsed);
     }
 
     if !phase.startup_became_ready

@@ -386,6 +386,7 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
     let mut tick = 1000;
     prime_running_trail_state(&mut state, &fw, &mut tick);
     let sample = make_level_accel_sample(0.0, 1.0);
+    state.trail_applied_optional_angle = Angle::from_degrees(3.0);
     for delta in [16, 33, 48, 65, 81, 98, 114, 130, 146, 150, 151] {
         state.handle_imu_control_sample_with_inputs(
             sample,
@@ -401,7 +402,17 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
     assert!(state.trail_active_ahrs_orientation.is_none());
     assert!(state.trail_previous_iq.is_none());
     let now = TimestampTicks::from_ticks(tick + 160);
-    state.record_motor_acquisition(now, now);
+    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
+    let _ = tick_float_out_boy_main_thread_with(
+        &mut state,
+        &fw.telemetry(),
+        &fw.imu(),
+        &fw.motor(),
+        adc,
+        adc,
+        now,
+    );
+    assert_eq!(state.trail_applied_optional_angle, Angle::ZERO);
     assert!(state.trail_interval.is_none());
     assert!(state.trail_inputs_fresh());
     state.trail_config_revision = state.trail_config_revision.wrapping_add(1);

@@ -85,7 +85,6 @@ pub(super) fn update_trail_control(
     let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible()
         && imu.is_ready
         && state.trail_inputs_fresh();
-    let elapsed = state.trail_interval.unwrap_or(elapsed);
     let iq = state
         .all_data_payloads
         .directional_motor_current()
@@ -121,7 +120,10 @@ pub(super) fn update_trail_control(
     let softstart_complete = state.balance_loop.softstart_pid_limit.current()
         >= state.motor_config.motor_current_limits.positive().current();
     let trail_feel_permitted = eligible;
+    // A gap invalidates the slew origin. Keep the old offset until this point
+    // so callbacks can subtract it from the previously published board angle.
     let trail_setpoint_permitted = trail_feel_permitted
+        && observer.is_primed()
         && phase.run_state == FloatOutBoyRunState::Running
         && phase.ride_state.mode() == FloatOutBoyMode::Normal
         && softstart_complete;
