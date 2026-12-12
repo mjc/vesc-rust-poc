@@ -33,27 +33,32 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vesc-protocol",
     "vescpkg-derive",
     "float-out-boy-protocol",
+    "keel-core",
     "vescpkg-rs-sys",
     "vescpkg-rs-units",
     "vescpkg-rs",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
+    "vesc-example-keel",
     "vesc-example-float-out-boy",
 ];
 const ARM_CLIPPY_PACKAGES: &[&str] = &[
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
+    "vesc-example-keel",
     "vesc-example-float-out-boy",
 ];
 const SAFE_EXAMPLES: &[&str] = &[
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
+    "examples/keel",
     "examples/float-out-boy",
 ];
 const PACKAGING_EXAMPLES: &[&str] = &[
     "vesc-example-float-out-boy",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
+    "vesc-example-keel",
 ];
 
 fn main() -> ExitCode {
