@@ -863,8 +863,7 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
     state.all_data_payloads = state
         .all_data_payloads
-        .with_balance_current(MotorCurrent::new(Current::ZERO))
-        .with_booster_torque(crate::motor_torque::MotorTorque::ZERO);
+        .with_balance_current(MotorCurrent::new(Current::ZERO));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -886,13 +885,9 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     let expected = error * 8.0 * torque_output_scale * output_alpha();
     let actual = firmware.commanded_current().current().as_amps();
     // The calibrated 80° reference minus the live 79° pitch produces +1°.
-    // With Kp=8 A/°, zero rate/I/booster terms, and Refloat's 25 Hz output
+    // With Kp=8 A/°, zero rate and integral terms, and Refloat's 25 Hz output
     // EMA, the final motor command follows the signed setpoint error.
     assert!(expected < 0.0, "error={error}");
-    assert_eq!(
-        payloads.booster_torque(),
-        crate::motor_torque::MotorTorque::ZERO
-    );
     assert!(
         (actual - expected).abs() < 0.000_1,
         "actual={actual}, expected={expected}, payloads={payloads:?}",

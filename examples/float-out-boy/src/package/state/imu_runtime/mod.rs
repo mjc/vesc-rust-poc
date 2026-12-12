@@ -2,8 +2,8 @@ use super::BatteryVoltage;
 use super::{
     Angle, Current, FloatOutBoyBeeperAlert, FloatOutBoyMode, FloatOutBoyPackageState,
     FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionEffect,
-    FloatOutBoyStateTransitionInput, FloatOutBoyWheelSlipState, Imu, MotorCurrent,
-    RideModifierInput, RideModifierState, Rpm, TimestampTicks, float_out_boy_state_transition,
+    FloatOutBoyStateTransitionInput, FloatOutBoyWheelSlipState, Imu, MotorCurrent, Rpm,
+    TimestampTicks, float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
@@ -416,21 +416,23 @@ fn advance_running_control(
         darkride.apply_sign(state.serialized_config.input_tilt_angle_limit()),
         elapsed,
     );
-    let setpoints = if darkride.is_active() {
-        RideModifierState::frozen_setpoints(board_setpoint, remote_setpoint)
-    } else {
-        state.ride_modifiers.advance_elapsed(
+    board_setpoint += remote_setpoint;
+    if !darkride.is_active() {
+        board_setpoint += state.nose_angling.advance(
             &state.serialized_config,
-            RideModifierInput {
-                base_setpoint: board_setpoint,
-                remote_setpoint,
-                motor_erpm: phase.motor_erpm,
-                wheelslip: phase.ride_state.wheelslip(),
-            },
+            phase.motor_erpm,
+            phase.ride_state.wheelslip(),
             elapsed,
-        )
-    };
-    state.all_data_payloads.set_setpoints(setpoints);
+        );
+    }
+    state.all_data_payloads.set_setpoints(
+        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
+            board_setpoint,
+            Angle::ZERO,
+            Angle::ZERO,
+            remote_setpoint,
+        ),
+    );
     update_duty_warning(state, phase);
     above_duty_limit
 }
@@ -460,7 +462,7 @@ pub(super) fn refresh(
         state.motor_current_filter.reset();
         state.traction_control = false;
         state.remote_control.reset_runtime_vars();
-        state.ride_modifiers.reset();
+        state.nose_angling.reset();
         let balance_pitch = phase.balance_pitch;
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);

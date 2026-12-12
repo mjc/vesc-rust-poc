@@ -1051,8 +1051,6 @@ mod tests {
         let active_sp = state.all_data_payloads().setpoints();
         assert!(active_tel.theta_load_active_deg > 0.5);
         assert!(active_sp.board() > Angle::from_degrees(0.5));
-        assert!(active_sp.torque_tilt().as_degrees().abs() < 1.0e-5);
-        assert!(active_sp.atr().as_degrees().abs() < 1.0e-5);
         let _ = TrailTelemetryV1::RESPONSE_BYTES;
     }
 

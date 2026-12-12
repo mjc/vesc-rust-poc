@@ -174,10 +174,8 @@ mod trail_anti_windup_tests {
     use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
     use crate::trail::{HardwareHeadroomInput, precompute_motor_bounds};
     use vescpkg_rs::DirectionalCurrentLimits;
-    use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Rpm};
-    use vescpkg_rs::{
-        AngleCurrentGain, ElectricalSpeed, IntegralCurrentGain, MotorCurrentLimit, RateCurrentGain,
-    };
+    use vescpkg_rs::prelude::{Angle, AngularVelocity, Current};
+    use vescpkg_rs::{AngleCurrentGain, IntegralCurrentGain, MotorCurrentLimit, RateCurrentGain};
 
     fn test_loop_config(ki_val: f32) -> LoopConfig {
         LoopConfig {
@@ -193,8 +191,6 @@ mod trail_anti_windup_tests {
             setpoint: Angle::from_degrees(error_deg),
             balance_pitch: Angle::from_degrees(0.0),
             pitch_rate: AngularVelocity::from_degrees_per_second(0.0),
-            motor_erpm: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
-            motor_current: MotorCurrent::ZERO,
             motor_current_limits: DirectionalCurrentLimits::new(
                 MotorCurrentLimit::new(Current::from_amps(limit_a)),
                 MotorCurrentLimit::new(Current::from_amps(limit_a)),

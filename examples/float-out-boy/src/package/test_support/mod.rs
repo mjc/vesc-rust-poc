@@ -26,9 +26,7 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         Angle::from_degrees(1.0),
-        Angle::from_degrees(0.0),
         Angle::from_degrees(-1.0),
-        Angle::from_degrees(2.0),
         Angle::from_degrees(-2.0),
         Angle::from_degrees(3.0),
     );
@@ -42,7 +40,6 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
         setpoints,
-        crate::motor_torque::MotorTorque::from_newton_meters(4.0),
         BatteryVoltage::new(Voltage::from_volts(72.0)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.0)),

@@ -108,7 +108,6 @@ fn app_data_callback_dispatches_legacy_realtime_data_like_float_out_boy() {
     let expected = crate::protocol::encode_float_out_boy_get_realtime_data_response_with_remote(
         &payloads,
         SignedRatio::from_ratio_const(0.0),
-        0.0,
     );
     let mut state = FloatOutBoyPackageState::new(payloads);
     let request = [

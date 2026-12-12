@@ -41,15 +41,13 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(0.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints)
-            .with_booster_torque(MotorTorque::ZERO),
+            .with_setpoints(setpoints),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -106,15 +104,13 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints)
-            .with_booster_torque(MotorTorque::ZERO),
+            .with_setpoints(setpoints),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -184,15 +180,13 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(10_000.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints)
-            .with_booster_torque(MotorTorque::ZERO),
+            .with_setpoints(setpoints),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -245,14 +239,12 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
     ] {
         let payloads = sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode);
         let setpoint = Angle::from_degrees(10.0);
-        let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-            setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-        );
+        let setpoints =
+            FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
         let payloads = payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints)
-            .with_booster_torque(MotorTorque::ZERO);
+            .with_setpoints(setpoints);
         let payloads = if matches!(mode, FloatOutBoyMode::Flywheel) {
             payloads.with_footpad(FloatOutBoyFootpadSample::new(
                 Voltage::from_volts(0.0),
@@ -307,9 +299,8 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
@@ -365,7 +356,6 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_booster_torque(MotorTorque::ZERO)
             .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0)))
             .with_electrical_speed(ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)))
             .with_vehicle_speed(VehicleSpeed::new(Speed::from_meters_per_second(0.0)))
@@ -460,13 +450,11 @@ fn app_data_normal_algorithm_trace_matches_float_out_boy_loop_order() {
     // `third_party/float-out-boy/src/main.c:869-875`;
     // then NORMAL PID and the regular motor-current limit run at
     // `third_party/float-out-boy/src/main.c:918-956` before requesting motor
-    // current. Raw pitch equals the centered board setpoint here, so the
-    // booster proportional is zero by `third_party/float-out-boy/src/main.c:921-922`.
+    // current.
     assert!(
         (running_payloads.setpoints().board().as_degrees() - expected_board_setpoint).abs()
             < 0.0001
     );
-    assert_f32_eq!(running_payloads.booster_torque().as_newton_meters(), 0.0);
     assert!(
         (running_payloads.balance_current().current().as_amps() - expected_smoothed_current).abs()
             < 0.0001
@@ -557,8 +545,6 @@ fn darkride_balance_fixture(
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         Angle::from_degrees(setpoint_degrees),
-        Angle::ZERO,
-        Angle::ZERO,
         Angle::ZERO,
         Angle::ZERO,
         Angle::ZERO,
@@ -700,8 +686,6 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
             )
             .with_setpoints(FloatOutBoyRealtimeRuntimeSetpoints::new(
                 Angle::from_degrees(setpoint_deg),
-                Angle::ZERO,
-                Angle::ZERO,
                 Angle::ZERO,
                 Angle::ZERO,
                 Angle::ZERO,

@@ -263,7 +263,6 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     // seeds only the board setpoint from balance pitch at
     // `third_party/float-out-boy/src/main.c:249-252`.
     assert_f32_eq!(payloads.balance_current().current().as_amps(), 0.0);
-    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 0.0);
     assert_eq!(
         state
             .motor_torque_constant()
@@ -274,9 +273,7 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     let expected_startup_setpoint = Angle::from_radians(1.2).as_degrees();
     assert!((payloads.setpoints().board().as_degrees() - expected_startup_setpoint).abs() < 0.0001);
     for setpoint in [
-        payloads.setpoints().atr(),
         payloads.setpoints().brake_tilt(),
-        payloads.setpoints().torque_tilt(),
         payloads.setpoints().turn_tilt(),
         payloads.setpoints().remote(),
     ] {
@@ -370,16 +367,13 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     // balance-current loop.
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
     assert_f32_eq!(payloads.balance_current().current().as_amps(), 0.0);
-    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 0.0);
     let expected_engage_setpoint = Angle::from_radians(0.05).as_degrees();
     assert_f32_eq!(
         payloads.setpoints().board().as_degrees(),
         expected_engage_setpoint
     );
     for setpoint in [
-        payloads.setpoints().atr(),
         payloads.setpoints().brake_tilt(),
-        payloads.setpoints().torque_tilt(),
         payloads.setpoints().turn_tilt(),
         payloads.setpoints().remote(),
     ] {
@@ -546,15 +540,13 @@ fn running_runtime_fixture() -> (TimestampTicks, FirmwareTest, FloatOutBoyPackag
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-    );
+    let setpoints =
+        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(4.75)))
             .with_balance_pitch(Angle::from_degrees(1.0))
-            .with_setpoints(setpoints)
-            .with_booster_torque(MotorTorque::ZERO),
+            .with_setpoints(setpoints),
     );
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(1.0)));
 
@@ -1622,7 +1614,7 @@ fn upright_wheelslip_after_darkride_keeps_freewheeling_like_refloat_main() {
 }
 
 #[test]
-fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
+fn darkride_with_wheelslip_freezes_nose_angling_until_upright_resume() {
     let (_, telemetry, mut state) = running_speed_or_sag_fixture(
         InputVoltage::new(Voltage::from_volts(72.0)),
         DirectionalMotorCurrent::new(Current::from_amps(30.0)),

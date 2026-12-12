@@ -218,9 +218,8 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             FloatOutBoyMode::Normal,
         );
         let setpoint = Angle::from_degrees(10.0 * motor_current.signum());
-        let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-            setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
-        );
+        let setpoints =
+            FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
         let mut state = FloatOutBoyPackageState::new(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
@@ -236,8 +235,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
                     Voltage::from_volts(0.0),
                     FloatOutBoyFootpadState::None,
                 ))
-                .with_setpoints(setpoints)
-                .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0)),
+                .with_setpoints(setpoints),
         );
         let mut config = *state.serialized_config();
         config.edit_float_out_boy_config(|config| {
