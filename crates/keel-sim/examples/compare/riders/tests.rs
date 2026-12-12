@@ -172,3 +172,58 @@ fn release_impulse_matches_external_contact_forces() {
         motion.com_impulse
     );
 }
+
+#[test]
+fn scaling_every_term_holds_the_ratio_between_request_and_correction() {
+    for total in [55., 85., 115.] {
+        let c = Case {
+            mass: total,
+            ..request()
+        };
+        let m = c.model();
+        let fixed = m.rider_inertia + m.rider_mass * m.height.powi(2);
+        let translation = m.mass + m.wheel_inertia / m.radius.powi(2);
+        let ratio = 1. - (m.rider_mass * m.height).powi(2) / (translation * fixed);
+        let original = |profile, body| Rider::new(profile).loads(c, START, body, m).ankle;
+        for body in [(0., 0.), (0.01, -0.3), (-0.02, 0.2)] {
+            let base = original(Profile::Original, body);
+            let all = original(Profile::AllReduced, body);
+            let matched = original(Profile::InertiaMatched, body);
+            assert!((all - base * Profile::Reduced.feedback(m)).abs() < 1e-10);
+            assert!((matched - ratio * all).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn the_full_window_includes_both_edges_of_the_ramp() {
+    let c = request();
+    let mut m = Motion::default();
+    for tick in START..=c.release() + 500 {
+        let change = if tick < START + 1 {
+            0.
+        } else if tick < c.release() - 50 {
+            1.
+        } else if tick <= c.release() {
+            -1.
+        } else {
+            2.
+        };
+        let row = Row {
+            tick,
+            state: keel_sim::State {
+                speed: CRUISE + change,
+                ..keel_sim::State::default()
+            },
+            current: 0.,
+            request: 0.,
+            force: 0.,
+            ankle: 0.,
+            accel: 0.,
+        };
+        m.record(c, row);
+    }
+    assert!((m.com_impulse - 3. * c.mass).abs() < 1e-8);
+    assert!((m.full_impulse - 6. * c.mass).abs() < 1e-8);
+    assert!((m.transition_impulse - 5. * c.mass).abs() < 1e-8);
+}

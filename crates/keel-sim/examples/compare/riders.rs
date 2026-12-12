@@ -8,6 +8,8 @@ mod tests;
 pub(super) enum Profile {
     Original,
     Reduced,
+    AllReduced,
+    InertiaMatched,
     OpenLoop,
     Ramp,
     Lag,
@@ -16,9 +18,12 @@ pub(super) enum Profile {
     CombinedReduced,
 }
 
-const PROFILES: [Profile; 8] = [
+const EDGE_TICKS: u32 = 75;
+const PROFILES: [Profile; 10] = [
     Profile::Original,
     Profile::Reduced,
+    Profile::AllReduced,
+    Profile::InertiaMatched,
     Profile::OpenLoop,
     Profile::Ramp,
     Profile::Lag,
@@ -31,11 +36,20 @@ impl Profile {
     fn feedback(self, m: Model) -> f64 {
         match self {
             Self::OpenLoop => 0.,
-            Self::Reduced | Self::CombinedReduced => {
+            Self::Reduced | Self::CombinedReduced | Self::AllReduced | Self::InertiaMatched => {
                 // With the deck held level, T_motor = -T_joint. Wheel
                 // acceleration adds leverage to the rider's joint torque.
                 let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
-                1. / (1. + m.rider_mass * m.height / (m.radius * mass))
+                let arm = m.rider_mass * m.height;
+                let leverage = 1. + arm / (m.radius * mass);
+                if let Self::InertiaMatched = self {
+                    // Eliminating axle acceleration also reduces the
+                    // apparent inertia seen by the rider's active torque.
+                    let fixed = m.rider_inertia + arm * m.height;
+                    (fixed - arm.powi(2) / mass) / (fixed * leverage)
+                } else {
+                    1. / leverage
+                }
             }
             _ => 1.,
         }
@@ -46,7 +60,7 @@ impl Profile {
             Self::Ramp | Self::Combined | Self::CombinedReduced => {
                 // Midpoint samples exactly integrate the linear 150 ms
                 // edges. Normalize the plateau to keep the original area.
-                let width = 75.min(duration / 2);
+                let width = EDGE_TICKS.min(duration / 2);
                 let edge = tick.min(duration - 1 - tick);
                 let gain = ((f64::from(edge) + 0.5) / f64::from(width)).min(1.);
                 gain * f64::from(duration) / f64::from(duration - width)
@@ -105,6 +119,10 @@ impl Rider {
         };
         let (lean, rate) = body;
         let scale = self.profile.feedback(m);
+        let target = match self.profile {
+            Profile::AllReduced | Profile::InertiaMatched => target * scale,
+            _ => target,
+        };
         let weight = m.rider_mass * 9.81;
         let request = weight
             * m.height
@@ -135,6 +153,8 @@ struct Motion {
     at_release: Option<(f64, f64)>,
     last_com: Option<f64>,
     com_impulse: f64,
+    full_impulse: f64,
+    transition_impulse: f64,
     early: f64,
     late: f64,
     peak_rider: f64,
@@ -155,11 +175,20 @@ impl Motion {
     }
 
     fn record(&mut self, c: Case, r: Row) {
-        if (c.release()..=c.release() + 500).contains(&r.tick) {
+        if (START..=c.release() + 500).contains(&r.tick) {
             let speed = com_speed(r.state, c.model());
             if let Some(prev) = self.last_com.replace(speed) {
-                self.com_impulse += c.mass * (speed - prev).abs();
-            } else {
+                let impulse = c.mass * (speed - prev).abs();
+                self.full_impulse += impulse;
+                // Tick t closes [t-1,t]. Include the whole falling edge.
+                if r.tick > c.release() - EDGE_TICKS {
+                    self.transition_impulse += impulse;
+                }
+                if r.tick > c.release() {
+                    self.com_impulse += impulse;
+                }
+            }
+            if r.tick == c.release() {
                 self.at_release = Some((
                     c.direction * r.state.speed - CRUISE,
                     c.direction * speed - CRUISE,
@@ -187,10 +216,13 @@ pub(super) fn report<const N: usize, const R: usize>(key: &str, case: Case) {
                 .at_release
                 .map(|(axle, body)| (format!("{axle:.8}"), format!("{body:.8}")))
                 .unwrap_or_default();
-            let com_impulse = if s.exit.is_some() {
-                String::new()
+            let impulses = if s.exit.is_some() {
+                ",,".to_owned()
             } else {
-                format!("{:.8}", motion.com_impulse)
+                format!(
+                    "{:.8},{:.8},{:.8}",
+                    motion.com_impulse, motion.transition_impulse, motion.full_impulse
+                )
             };
             let trend = motion.trend(&s);
             let complete = if s.exit.is_none() {
@@ -206,7 +238,7 @@ pub(super) fn report<const N: usize, const R: usize>(key: &str, case: Case) {
                 ",,,,".into()
             };
             println!(
-                "{key},{profile:?},{mode:?},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{com_impulse}",
+                "{key},{profile:?},{mode:?},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{impulses}",
                 status(&s),
                 s.peak_deg,
                 motion.peak_rider,

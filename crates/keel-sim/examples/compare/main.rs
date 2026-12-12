@@ -397,7 +397,7 @@ fn main() {
     let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
     match output {
         Output::Riders => println!(
-            "{keys},profile,controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns"
+            "{keys},profile,controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns,transition_com_impulse_ns,full_com_impulse_ns"
         ),
         Output::Loads => println!(
             "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"

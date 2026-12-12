@@ -35,25 +35,28 @@ For incomplete pairs, `new_exit` means only Keel exited and `reference_exited` m
 
 ## How much of the response comes from the synthetic rider?
 
-`--riders` holds the two controllers fixed and repeats each case with eight rider policies. The passive joint is present in every run. The controller can observe only its usual delayed sensor inputs. The rider parameters are sensitivity tests with no human calibration.
+`--riders` holds the two controllers fixed and repeats each case with ten rider policies. The passive joint is present in every run. The controller can observe only its usual delayed sensor inputs. The rider parameters are sensitivity tests with no human calibration.
 
 | Profile | Change from the original rider |
 |---|---|
 | Original | The same delayed feedback and step request as the paired comparison |
 | OpenLoop | Keep the request but remove the delayed lean and rate corrections |
 | Reduced | Divide only those two corrections by the moving deck's torque leverage |
+| AllReduced | Divide the request and both feedback terms by the same leverage |
+| InertiaMatched | Scale all three terms as in AllReduced, then multiply by the ratio of free-axle to fixed-axle rider inertia |
 | Ramp | Spread the onset and release over 150 ms each and raise the plateau to preserve the 700 ms request's angular impulse |
 | Lag | Apply a 30 ms first-order response to the requested active joint torque after the sensory delay |
 | Capped | Limit active torque to rider weight times a 5 cm moment arm |
 | Combined | Apply the ramp, cap and lag in that order |
 | CombinedReduced | Add the feedback reduction to Combined |
 
-With the deck held level, the motor counters joint torque and accelerates the wheel under the rider. Near upright this multiplies the joint's effect on rider angular acceleration by 1 + mh / (r(M + J/r²)), where m is rider mass, h is center-of-mass height, r is wheel radius, M is total mass and J is wheel inertia. Reduced tests the inverse of this factor. A free deck can rotate, so the approximation cannot predict recovery on its own.
+With the deck held level, the motor counters joint torque and accelerates the wheel under the rider. Near upright this multiplies the joint's effect on rider angular acceleration by 1 + mh / (r(M + J/r²)), where m is rider mass, h is center-of-mass height, r is wheel radius, M is total mass and J is wheel inertia. Reduced tests the inverse of this factor while keeping the requested torque fixed. This changes the equilibrium lean. AllReduced also scales the request. InertiaMatched uses a further factor of 1 − (mh)² / ((M + J/r²)C), where C is rider inertia about the axle. Compare achieved motion along with the smaller request. A free deck can rotate, so the approximation cannot predict recovery on its own.
 
 The extra `Probe` maneuver runs for 12.5 s. It applies one percent of the bump force for the same 100 ms without a lean request. This can expose motion that grows slowly inside the deck settling tolerance. The other maneuvers still run for 2.5 s.
 
 - `release_dv_mps` and `release_com_dv_mps` measure the change in axle and combined center-of-mass speed along the initial travel direction at release. Braking should give a negative change. Check these alongside settling so a weaker response cannot pass for better recovery.
 - `release_com_impulse_ns` sums the absolute changes in combined horizontal momentum over the next second. Compare it with `release_impulse_ns`, which uses axle acceleration. The wheel can move under the rider while the combined center of mass moves much less.
+- `transition_com_impulse_ns` starts 150 ms before release to include the ramp down. `full_com_impulse_ns` starts at stimulus onset. Both end one second after release. These wider windows include intentional motion and reveal whether a change shifted motion outside the release window.
 - `early_deg` and `late_deg` give the larger absolute angle of rider or deck, maximized over the first 500 ms after release and the final 500 ms. `angle_trend` compares those peaks independently of deck settling. Two windows cannot prove stability. An exit keeps the failure time and any speed measurement already taken. It leaves final and recovery metrics blank.
 
 ## Can the observer distinguish a bump from rider motion?
