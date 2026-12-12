@@ -208,3 +208,54 @@ fn mirror_every_controller_with_and_without_wheel_error() {
         }
     }
 }
+
+#[test]
+fn support_weights_wheel_torque_but_rejects_matched_acceleration() {
+    let model = Model::default();
+    let mass = model.mass + model.wheel_inertia / model.radius.powi(2);
+    for iq in [-40., -5., 5., 40.] {
+        for rolling in [false, true] {
+            let mut rig = Bench::<2> {
+                mean_iq: iq,
+                ..Bench::default()
+            };
+            let accel = if rolling {
+                iq * KT / (model.radius * mass)
+            } else {
+                0.
+            };
+            for tick in 0..1500 {
+                let rotor = (7. + f64::from(tick) * DT * accel) / model.radius;
+                let requested = rig.command(tick, Policy::Support, Stress::Clean, 0., 0., rotor);
+                let age = f64::from(tick.saturating_sub(2)) * DT;
+                let residual = if rolling {
+                    0.
+                } else {
+                    iq * KT * (1. - (-2. * age).exp())
+                };
+                assert!((requested * KT - 0.75 * residual.clamp(-15., 15.)).abs() < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn support_loses_the_whole_slow_term_on_stale_data_but_keeps_pitch_and_rate() {
+    let mut rig = Bench::<2> {
+        mean_iq: 10.,
+        ..Bench::default()
+    };
+    for tick in 0..START + 45 {
+        let demand = rig.command(tick, Policy::Support, Stress::Stale, 0.02, 0.1, 0.);
+        let extra = KT * demand - 120. * 0.02 - 27.2 * 0.1;
+        if (START + 27..=START + 42).contains(&tick) {
+            assert!(extra.abs() < 1e-10);
+        }
+        if tick == START + 26 {
+            assert!(extra > 1.);
+        }
+        if tick == START + 43 {
+            assert!(extra > 0. && extra < 0.02);
+        }
+    }
+}

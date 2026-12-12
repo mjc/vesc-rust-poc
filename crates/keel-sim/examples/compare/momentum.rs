@@ -62,6 +62,7 @@ pub(super) enum Policy {
     Angular,
     FixedAngular,
     Rotor,
+    Support,
     KnownForce,
 }
 
@@ -133,12 +134,21 @@ impl<const N: usize> Bench<N> {
             Policy::Fixed | Policy::FixedLinear | Policy::FixedAngular | Policy::Rotor => {
                 512. * angle + 27.2 * gyro
             }
+            Policy::Support => 120. * angle + 27.2 * gyro,
             _ => 120. * angle + 18. * gyro,
         };
         let correction = if let Some(sample) = motor.filter(|m| m.tick == imu.tick) {
             let (rotor, iq) = sample.value;
             match policy {
                 Policy::Soft | Policy::Fixed => 0.,
+                Policy::Support => {
+                    // Linear integrates residual acceleration with pole 2/s.
+                    // Undo that normalization to get low-passed wheel torque.
+                    let m = Model::default();
+                    let rate = self.observer.update(Estimate::Linear, rotor, gyro, iq);
+                    let torque = rate * 2. * m.rider_mass * m.height * m.radius;
+                    0.75 * torque.clamp(-15., 15.)
+                }
                 Policy::Linear | Policy::FixedLinear | Policy::KnownForce => {
                     250. * self.observer.update(Estimate::Linear, rotor, gyro, iq)
                 }

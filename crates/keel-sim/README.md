@@ -74,7 +74,7 @@ The features describe the axle path of a rigid wheel. Height varies as H cos⁴(
 
 ## Can the deck yield on impact and still support a climb?
 
-`--impedance` compares the Refloat level profile, Fixed, Rotor and five variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
+`--impedance` compares the Refloat level profile, Fixed, Rotor and six variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
 
 | Variation | Change from Fixed (512 Nm/rad and 27.2 Nm s/rad) |
 | --- | --- |
@@ -83,6 +83,9 @@ The features describe the axle path of a rigid wheel. Height varies as H cos⁴(
 | Short | Use a 40 ms pitch filter in the same arrangement |
 | Inertia | Add 0.25 kg m² times angular acceleration estimated by filtering gyro rate with a 20 ms time constant |
 | Damping | Add 12.5 Nm s/rad of rate damping to match the initial Inertia response to a rate step |
+| Support | Start with Yield and add 75% of a filtered wheel torque residual clipped to ±15 Nm |
+
+Support subtracts the torque needed to accelerate the nominal translating mass and wheel inertia from measured wheel torque. It uses the same 500 ms filter and paired measurements as Linear. It interprets the residual as resistance. A rider shifting weight or a miscalibrated wheel can produce the same signal. Stale data immediately drops the extra torque.
 
 The delayed spring can supply energy during a slow rocking cycle. The tests check the work of the commanded deck reaction and separately exercise the delayed motor. Those tests prescribe a deck motion. They cannot establish stability of the coupled rider and wheel.
 
@@ -91,7 +94,7 @@ For acceleration, braking and the two force pulses, compare each run with an ind
 - `paired_com_dv_mps` is the difference in along-track center-of-mass speed at release, signed in the initial travel direction. Check achieved motion before comparing effort.
 - `paired_ankle_rms_nm` measures the RMS difference in active joint torque from 200 ms to release. `ankle_abs_work_j` integrates absolute active joint power over the full run. Both describe the synthetic rider.
 - `paired_signed_ns` and `paired_abs_ns` integrate the difference in axle acceleration multiplied by total mass for one second after release. The signed value follows the travel direction. The absolute value counts opposite impulses separately.
-- `final_mean_deg`, `final_range_deg` and `final_peak_rate_deg_s` separate steady pitch offset from motion during the last half-second. Settling still uses the level deck band. A failed run retains its exit and any release time already observed. Paired measures require both runs to complete.
+- `final_mean_deg`, `final_range_deg` and `final_peak_rate_deg_s` separate steady pitch offset from motion during the last half-second. Check `final_axle_dv_mps` for speed change since the start and `final_mean_accel_mps2` for average acceleration over the same final half-second. Both use the initial travel direction. A quiet deck can still be accelerating. Settling still uses the level deck band. A failed run retains its exit and any release time already observed. Paired measures require both runs to complete.
 
 ## Can wheel motion help stabilize the rider?
 

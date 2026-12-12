@@ -105,6 +105,11 @@ struct Trace {
 }
 
 impl Trace {
+    fn final_acceleration(&self) -> f64 {
+        let tail = &self.rows[self.rows.len() - 250..];
+        tail.iter().map(|r| r.accel).sum::<f64>() / 250.
+    }
+
     fn run<const R: usize>(case: Case, mode: Mode, profile: Profile, model: Model) -> Self {
         let end = case.end().max(TICKS);
         let mut rows = Vec::with_capacity(end as usize);
@@ -137,7 +142,7 @@ impl Trace {
             self.score.constrained_ms
         );
         if self.score.exit.is_some() {
-            result.push_str(",,,,,,,,,");
+            result.push_str(",,,,,,,,,,,");
             return result;
         }
         let tail = &self.rows[self.rows.len() - 250..];
@@ -186,6 +191,13 @@ impl Trace {
         } else {
             result.push_str(",,,,");
         }
+        write!(
+            result,
+            ",{:.8},{:.8}",
+            case.direction * self.score.delta_speed,
+            case.direction * self.final_acceleration()
+        )
+        .unwrap();
         result
     }
 }
@@ -201,6 +213,7 @@ fn sweep<const R: usize>(case: Case) {
             ("Inertia", Mode::Impedance(Law::Inertia)),
             ("Damping", Mode::Impedance(Law::Damping)),
             ("Rotor", Mode::Study(Policy::Rotor, Stress::Clean)),
+            ("Support", Mode::Study(Policy::Support, Stress::Clean)),
         ] {
             let key = format!(
                 "{},{},{},{},{profile:?},{name}",
@@ -260,7 +273,7 @@ fn sweep<const R: usize>(case: Case) {
 
 pub(super) fn report() {
     println!(
-        "mass_kg,direction,rider_ms,rider_rate_gain_s,profile,controller,terrain,maneuver,status,peak_deck_deg,rms_a,limit_ms,release_ms,final_mean_deg,final_range_deg,final_peak_rate_deg_s,ankle_abs_work_j,settle_ms,paired_com_dv_mps,paired_ankle_rms_nm,paired_signed_ns,paired_abs_ns"
+        "mass_kg,direction,rider_ms,rider_rate_gain_s,profile,controller,terrain,maneuver,status,peak_deck_deg,rms_a,limit_ms,release_ms,final_mean_deg,final_range_deg,final_peak_rate_deg_s,ankle_abs_work_j,settle_ms,paired_com_dv_mps,paired_ankle_rms_nm,paired_signed_ns,paired_abs_ns,final_axle_dv_mps,final_mean_accel_mps2"
     );
     for mass in [55., 85., 115.] {
         for direction in [1., -1.] {

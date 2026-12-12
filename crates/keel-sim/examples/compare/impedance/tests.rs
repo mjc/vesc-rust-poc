@@ -148,7 +148,7 @@ fn crossing_a_feature_does_not_make_a_later_exit_a_completion() {
     };
     let csv = trace.outcome(case, model, None);
     let fields: Vec<_> = csv.split(',').collect();
-    assert_eq!(fields.len(), 14);
+    assert_eq!(fields.len(), 16);
     assert_eq!(fields[0], "Angle@202ms");
     assert_eq!(fields[4], "202");
     assert!(fields[5..].iter().all(|v| v.is_empty()));
@@ -218,4 +218,61 @@ fn delayed_graded_requests_reflect_through_the_entire_control_loop() {
             }
         }
     }
+}
+
+#[test]
+fn a_quiet_deck_can_hide_continued_acceleration_on_a_grade() {
+    let case = Case {
+        maneuver: Maneuver::Coast,
+        rider_rate_gain: 0.1,
+        ..Case::default()
+    };
+    let model = Terrain::Uphill.model(case);
+    let mode = Mode::Study(Policy::Support, Stress::Clean);
+    let original = Trace::run::<10>(case, mode, Profile::Original, model);
+    let reduced = Trace::run::<10>(case, mode, Profile::Reduced, model);
+    for trace in [&original, &reduced] {
+        assert!(trace.score.exit.is_none());
+        let tail = &trace.rows[trace.rows.len() - 250..];
+        assert!(
+            tail.iter()
+                .all(|r| r.state.deck_rate.to_degrees().abs() < 0.2)
+        );
+    }
+    assert!(original.final_acceleration().abs() < 0.05);
+    assert!(reduced.final_acceleration() > 0.5);
+}
+
+#[test]
+fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
+    let case = Case {
+        maneuver: Maneuver::Probe,
+        mass: 115.,
+        rider_rate_gain: 0.05,
+        ..Case::default()
+    };
+    let mode = Mode::Study(Policy::Support, Stress::Clean);
+    let probe = Trace::run::<40>(case, mode, Profile::Reduced, case.model());
+    assert!(probe.score.exit.is_none());
+    assert!(
+        probe.rows.iter().rev().take(250).all(|r| r
+            .state
+            .rider
+            .abs()
+            .max(r.state.deck.abs())
+            .to_degrees()
+            < 0.001)
+    );
+    let climb = Case {
+        maneuver: Maneuver::Coast,
+        ..case
+    };
+    let slope = Terrain::Uphill.model(climb);
+    let baseline = Trace::run::<40>(climb, Mode::Keel, Profile::Reduced, slope);
+    let support = Trace::run::<40>(climb, mode, Profile::Reduced, slope);
+    assert!(support.score.exit.unwrap().0 < baseline.score.exit.unwrap().0);
+    assert!(matches!(
+        support.score.exit,
+        Some((_, keel_sim::Exit::Angle))
+    ));
 }
