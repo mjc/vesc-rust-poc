@@ -159,8 +159,7 @@ fn early_hv_state(
     ride_state: FloatOutBoyRideState,
     signals: &ProtectionSignals,
 ) -> Option<ActiveEarlyHv> {
-    if state.trail_config.mode != crate::trail::TrailMode::TrailFeel
-        || !state.trail_config.early_hv_pushback_enable
+    if !state.trail_config.early_hv_pushback_enable
         || !crate::trail::trail_control_eligibility(ride_state).is_eligible()
     {
         return None;
@@ -777,8 +776,9 @@ pub(super) fn refresh_voc_and_hv_hysteresis(
     // toward zero even while the balance loop commands strong braking. Only count
     // consecutive samples within `REGEN_CUT_MAX_CONTINUOUS_DT_S` so unsampled gaps
     // cannot trigger immediate Early HV tiltback.
-    let regen_starved_tick = state.trail_config.mode == crate::trail::TrailMode::TrailFeel
-        && state.trail_config.early_hv_pushback_enable
+    let regen_starved_tick = state.trail_config.early_hv_pushback_enable
+        && crate::trail::trail_control_eligibility(state.all_data_payloads.ride_state())
+            .is_eligible()
         && state.trail_regen_cut.is_none()
         && !airborne
         && crate::trail::all_finite(&[dt_s, i_batt])

@@ -47,7 +47,7 @@ pub(in crate::cli) fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const TRAIL_LOG_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,imu_seq,main_seq,motor_sample_age_ms,interval_sample_count,mode,observer_valid,ride_state_raw,gate_mask,limit_mask,latched_gate_mask,latched_limit_mask,v_vesc_m_s,gyro_axle_rad_s,v_board_m_s,i_q_meas_a,a_meas_board_m_s2,a_free_board_m_s2,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,i_cmd_active_a,a_load_min_m_s2,a_load_max_m_s2,i_q_meas_min_a,i_q_meas_max_a,theta_load_peak_abs_deg,experiments_valid_mask,accel_norm_g,accel_norm_min_g,f_z_world_mps2,f_z_world_max_mps2,slip_imu_mps2,curvature_grad_rate,pitch_aided_deg,roll_aided_deg,pitch_unaided_deg,roll_unaided_deg,rls_k_a_est,rls_a_rr_est,rls_k_v_est,r_pack_ohm,r_s_est_ohm,foc_duty_pred,imu_age_ms,source_quality,optional_current_a";
+const TRAIL_LOG_CSV_HEADER: &str = float_out_boy_protocol::trail_telemetry::TRAIL_LOG_CSV_HEADER;
 
 fn write_fob_trail_log_csv(
     output: &mut impl std::io::Write,

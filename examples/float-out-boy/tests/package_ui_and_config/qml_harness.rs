@@ -89,6 +89,47 @@ impl<'a> ParsedQml<'a> {
         collect_member_names(self.tree.root_node(), self.src, object_id, &mut out);
         out
     }
+
+    pub fn function_call_arguments(&self, function_name: &str, callee: &str) -> Vec<Vec<String>> {
+        let function = find_function(self.tree.root_node(), self.src, function_name)
+            .unwrap_or_else(|| panic!("missing QML function `{function_name}`"));
+        let mut calls = Vec::new();
+        collect_call_arguments(function, self.src, callee, &mut calls);
+        calls
+    }
+}
+
+fn find_function<'tree>(node: Node<'tree>, src: &str, name: &str) -> Option<Node<'tree>> {
+    if node.kind() == "function_declaration"
+        && node
+            .child_by_field_name("name")
+            .is_some_and(|name_node| node_text(name_node, src) == name)
+    {
+        return Some(node);
+    }
+    (0..node.child_count()).find_map(|index| find_function(node.child(index)?, src, name))
+}
+
+fn collect_call_arguments(node: Node<'_>, src: &str, callee: &str, out: &mut Vec<Vec<String>>) {
+    if node.kind() == "call_expression"
+        && node
+            .child_by_field_name("function")
+            .is_some_and(|callee_node| node_text(callee_node, src) == callee)
+    {
+        if let Some(arguments) = node.child_by_field_name("arguments") {
+            out.push(
+                (0..arguments.named_child_count())
+                    .filter_map(|index| arguments.named_child(index))
+                    .map(|argument| node_text(argument, src).trim().to_owned())
+                    .collect(),
+            );
+        }
+    }
+    for index in 0..node.child_count() {
+        if let Some(child) = node.child(index) {
+            collect_call_arguments(child, src, callee, out);
+        }
+    }
 }
 
 fn node_text<'a>(node: Node<'_>, src: &'a str) -> &'a str {

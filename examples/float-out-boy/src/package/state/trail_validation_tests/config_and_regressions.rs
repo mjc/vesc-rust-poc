@@ -524,6 +524,10 @@ fn async_trail_config_update_while_running_defers_imu_handoff_until_main_refresh
     let _ = state.prepare_trail_config_update(&tuned.encode(), TimestampTicks::from_ticks(1_030));
     assert!(!state.trail_config.gains_enable);
     assert!(state.trail_active_config.gains_enable);
+    assert_ne!(
+        state.trail_active_config_revision,
+        state.trail_config_revision
+    );
     state.handle_imu_control_sample_with_inputs(
         sample,
         Angle::from_degrees(3.0),
@@ -542,6 +546,10 @@ fn async_trail_config_update_while_running_defers_imu_handoff_until_main_refresh
         TimestampTicks::from_ticks(1_040),
     );
     assert_eq!(state.trail_active_config, tuned);
+    assert_eq!(
+        state.trail_active_config_revision,
+        state.trail_config_revision
+    );
 }
 
 #[test]

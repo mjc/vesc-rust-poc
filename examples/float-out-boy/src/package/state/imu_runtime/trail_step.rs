@@ -181,7 +181,7 @@ pub(super) fn update_trail_control(
         plant,
     );
     update_trail_contact_observer(state, imu, phase, elapsed, wheelslip, observer, plant);
-    state.set_trail_active_config(state.trail_config);
+    state.sync_trail_active_config();
 }
 
 fn resolve_contact_tick_context(
