@@ -34,7 +34,7 @@ fn c1_c2_companion_config_round_trip_stays_disjoint_from_custom_config() {
 }
 
 fn prime_phase2_for_wheelslip(state: &mut FloatOutBoyPackageState) -> (f32, f32) {
-    state.trail_i_fb_filtered = RideCurrent::from_amps(-30.0);
+    state.trail_allocator_output.feedback_ema_motor = crate::trail::MotorCurrent::from_amps(-30.0);
     state.trail_observer_output = ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: BoardSpeed::from_meters_per_second(4.0),
@@ -141,6 +141,11 @@ fn trail_feel_wheelslip_winds_down_phase2_smoothly_without_hard_reset() {
         theta_brake_max_deg: 2.0,
         ..TrailConfigV1::DEFAULT
     };
+    state.set_trail_active_config(state.trail_config);
+    state.record_motor_acquisition(
+        TimestampTicks::from_ticks(990),
+        TimestampTicks::from_ticks(990),
+    );
     let (pre_brake, pre_turn) = prime_phase2_for_wheelslip(&mut state);
     let stock_board_setpoint = state.all_data_payloads.setpoints().board();
 
@@ -802,7 +807,8 @@ fn regression_flywheel_autostop_led_bar_sync_and_brake_kp_scale() {
         confidence: 1.0,
         ..Default::default()
     };
-    brk_state.trail_i_fb_filtered = RideCurrent::from_amps(-25.0);
+    brk_state.trail_allocator_output.feedback_ema_motor =
+        crate::trail::MotorCurrent::from_amps(-25.0);
     brk_state.refresh_motor_config_runtime_state(&brake_fw.telemetry(), brake_fw.settings());
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut dt_ticks = 2_000_u32;

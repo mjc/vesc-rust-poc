@@ -115,15 +115,14 @@ fn collect_call_arguments(node: Node<'_>, src: &str, callee: &str, out: &mut Vec
         && node
             .child_by_field_name("function")
             .is_some_and(|callee_node| node_text(callee_node, src) == callee)
+        && let Some(arguments) = node.child_by_field_name("arguments")
     {
-        if let Some(arguments) = node.child_by_field_name("arguments") {
-            out.push(
-                (0..arguments.named_child_count())
-                    .filter_map(|index| arguments.named_child(index))
-                    .map(|argument| node_text(argument, src).trim().to_owned())
-                    .collect(),
-            );
-        }
+        out.push(
+            (0..arguments.named_child_count())
+                .filter_map(|index| arguments.named_child(index))
+                .map(|argument| node_text(argument, src).trim().to_owned())
+                .collect(),
+        );
     }
     for index in 0..node.child_count() {
         if let Some(child) = node.child(index) {

@@ -31,7 +31,10 @@ fn run_online_id_plant_sweep(
 ) -> OnlineIdOutput {
     let mut observer = LongitudinalLoadObserver::new();
     let mut tracker = TrailOnlineIdTracker::new();
-    let cfg = TrailConfigV1::DEFAULT;
+    let cfg = TrailConfigV1 {
+        calibration_id: 1,
+        ..TrailConfigV1::DEFAULT
+    };
     let psi_f = 0.012_f32;
     let v_ocv = 75.6_f32;
     let dt_s = 0.002_f32;

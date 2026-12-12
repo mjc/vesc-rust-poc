@@ -41,7 +41,7 @@ const HARD_SLEW_CEIL_DEG_PER_S: f32 = 60.0;
 pub struct SetpointInput {
     /// Control step interval (`> 0.0 s`).
     pub dt: VescSeconds,
-    /// True when `TrailMode::TrailFeel` is configured and board eligibility passes.
+    /// True when the runtime ride-state gates permit Trail setpoint control.
     pub active_permitted: bool,
     /// True when any protective condition (wheelslip, pushback, duty limit, centering) owns the nose.
     pub protection_active: bool,

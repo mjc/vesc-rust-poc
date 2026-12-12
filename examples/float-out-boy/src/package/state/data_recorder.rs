@@ -30,6 +30,30 @@ pub(super) type FloatOutBoyDataRecorder = DataRecorder<DataRecorderStorage, SAMP
 pub(super) type FloatOutBoyContactDataRecorder =
     DataRecorder<DataRecorderStorage, TRAIL_CONTACT_SAMPLE_BYTES>;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuntimeDataRecorderProfile {
+    #[default]
+    TrailTuning,
+    TrailContactInput,
+}
+
+impl RuntimeDataRecorderProfile {
+    const fn from_wire(profile: DataRecorderProfile) -> Option<Self> {
+        match profile {
+            DataRecorderProfile::Compact => None,
+            DataRecorderProfile::TrailTuning => Some(Self::TrailTuning),
+            DataRecorderProfile::TrailContactInput => Some(Self::TrailContactInput),
+        }
+    }
+
+    const fn to_wire(self) -> DataRecorderProfile {
+        match self {
+            Self::TrailTuning => DataRecorderProfile::TrailTuning,
+            Self::TrailContactInput => DataRecorderProfile::TrailContactInput,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct ContactRecorderCaptureMeta {
     config_crc32: crate::trail::ConfigCrc32,
@@ -127,26 +151,26 @@ pub(super) const fn default_trail_contact_recorder() -> FloatOutBoyContactDataRe
     DataRecorder::new(None, CONTACT_SAMPLE_RATE_HZ)
 }
 
-pub(super) const fn default_data_recorder_profile() -> DataRecorderProfile {
-    DataRecorderProfile::TrailTuning
+pub(super) const fn default_data_recorder_profile() -> RuntimeDataRecorderProfile {
+    RuntimeDataRecorderProfile::TrailTuning
 }
 
 impl FloatOutBoyPackageState {
     pub(super) fn data_recorder_available_flags(&self) -> DataRecorderFlags {
         match self.data_recorder_profile {
-            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
-                self.data_recorder.available_flags()
+            RuntimeDataRecorderProfile::TrailTuning => self.data_recorder.available_flags(),
+            RuntimeDataRecorderProfile::TrailContactInput => {
+                self.trail_contact_recorder.available_flags()
             }
-            DataRecorderProfile::TrailContactInput => self.trail_contact_recorder.available_flags(),
         }
     }
 
     pub(super) fn data_recorder_has_capability(&self) -> bool {
         match self.data_recorder_profile {
-            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
-                self.data_recorder.has_capability()
+            RuntimeDataRecorderProfile::TrailTuning => self.data_recorder.has_capability(),
+            RuntimeDataRecorderProfile::TrailContactInput => {
+                self.trail_contact_recorder.has_capability()
             }
-            DataRecorderProfile::TrailContactInput => self.trail_contact_recorder.has_capability(),
         }
     }
 
@@ -171,13 +195,13 @@ impl FloatOutBoyPackageState {
         self.trail_contact_trigger_holdoff_remaining_us = None;
         self.trail_contact_capture_meta = None;
         match self.data_recorder_profile {
-            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+            RuntimeDataRecorderProfile::TrailTuning => {
                 self.data_recorder.initialize(
                     buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
                     TARGET_RECORDING_SECONDS,
                 );
             }
-            DataRecorderProfile::TrailContactInput => {
+            RuntimeDataRecorderProfile::TrailContactInput => {
                 let _ = self.trail_contact_recorder.swap_storage(
                     buffer.filter(|buffer| buffer.len() >= TRAIL_CONTACT_SAMPLE_BYTES),
                 );
@@ -233,14 +257,16 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
         match self.data_recorder_profile {
-            DataRecorderProfile::TrailTuning => self.sample_trail_tuning_data_recorder(timestamp),
-            DataRecorderProfile::Compact | DataRecorderProfile::TrailContactInput => {}
+            RuntimeDataRecorderProfile::TrailTuning => {
+                self.sample_trail_tuning_data_recorder(timestamp);
+            }
+            RuntimeDataRecorderProfile::TrailContactInput => {}
         }
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn sample_trail_contact_data_recorder(&mut self, sample: TrailContactSampleV1) {
-        if self.data_recorder_profile != DataRecorderProfile::TrailContactInput
+        if self.data_recorder_profile != RuntimeDataRecorderProfile::TrailContactInput
             || !self
                 .trail_contact_recorder
                 .flags()
@@ -309,7 +335,7 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn trigger_data_recorder(&mut self, engage: bool) {
         match self.data_recorder_profile {
-            DataRecorderProfile::Compact | DataRecorderProfile::TrailTuning => {
+            RuntimeDataRecorderProfile::TrailTuning => {
                 let starting = engage
                     && self
                         .data_recorder
@@ -321,7 +347,7 @@ impl FloatOutBoyPackageState {
                         self.data_recorder.records().decimation();
                 }
             }
-            DataRecorderProfile::TrailContactInput => {
+            RuntimeDataRecorderProfile::TrailContactInput => {
                 let starting = engage
                     && self
                         .trail_contact_recorder
@@ -345,14 +371,18 @@ impl FloatOutBoyPackageState {
     }
 
     fn handle_profile_subcommand(&mut self, rest: &[u8]) -> DataRecorderReplySnapshot {
-        if let [profile_byte] = rest
-            && let Ok(next_profile) = DataRecorderProfile::try_from(*profile_byte)
-            && next_profile != DataRecorderProfile::Compact
+        let next_profile = match rest {
+            [profile_byte] => DataRecorderProfile::try_from(*profile_byte)
+                .ok()
+                .and_then(RuntimeDataRecorderProfile::from_wire),
+            _ => None,
+        };
+        if let Some(next_profile) = next_profile
             && next_profile != self.data_recorder_profile
         {
             let prev_is_contact =
-                self.data_recorder_profile == DataRecorderProfile::TrailContactInput;
-            let next_is_contact = next_profile == DataRecorderProfile::TrailContactInput;
+                self.data_recorder_profile == RuntimeDataRecorderProfile::TrailContactInput;
+            let next_is_contact = next_profile == RuntimeDataRecorderProfile::TrailContactInput;
             if prev_is_contact != next_is_contact {
                 let source_len = if prev_is_contact {
                     self.trail_contact_recorder.storage_byte_len()
@@ -365,7 +395,9 @@ impl FloatOutBoyPackageState {
                     SAMPLE_SIZE
                 };
                 if source_len < required_len {
-                    return DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile);
+                    return DataRecorderReplySnapshot::ProfileAck(
+                        self.data_recorder_profile.to_wire(),
+                    );
                 }
                 if next_is_contact {
                     let storage = self.data_recorder.take_storage();
@@ -396,7 +428,7 @@ impl FloatOutBoyPackageState {
                 self.data_recorder.records().decimation()
             };
         }
-        DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile)
+        DataRecorderReplySnapshot::ProfileAck(self.data_recorder_profile.to_wire())
     }
 
     fn handle_contact_trigger_subcommand(&mut self, rest: &[u8]) -> DataRecorderReplySnapshot {
@@ -439,7 +471,7 @@ impl FloatOutBoyPackageState {
                 return self.handle_contact_trigger_subcommand(rest);
             }
         }
-        if self.data_recorder_profile == DataRecorderProfile::TrailContactInput {
+        if self.data_recorder_profile == RuntimeDataRecorderProfile::TrailContactInput {
             return self.prepare_trail_contact_recorder_reply(payload, data_buffer);
         }
         let was_recording = self
@@ -476,7 +508,7 @@ impl FloatOutBoyPackageState {
             vescpkg_rs::DataRecorderReply::Header => {
                 let count = u32::try_from(self.data_recorder.records().len()).unwrap_or(u32::MAX);
                 match self.data_recorder_profile {
-                    DataRecorderProfile::TrailTuning => {
+                    RuntimeDataRecorderProfile::TrailTuning => {
                         DataRecorderReplySnapshot::TrailTuningHeader(TrailTuningHeaderV1 {
                             sample_count: count,
                             schema_version: u8::try_from(TRAIL_TELEMETRY_SCHEMA_VERSION)
@@ -486,13 +518,13 @@ impl FloatOutBoyPackageState {
                             decimation: self.data_recorder_capture_decimation,
                         })
                     }
-                    DataRecorderProfile::Compact | DataRecorderProfile::TrailContactInput => {
+                    RuntimeDataRecorderProfile::TrailContactInput => {
                         DataRecorderReplySnapshot::None
                     }
                 }
             }
             vescpkg_rs::DataRecorderReply::Data(offset) => {
-                if self.data_recorder_profile == DataRecorderProfile::TrailTuning
+                if self.data_recorder_profile == RuntimeDataRecorderProfile::TrailTuning
                     && self
                         .data_recorder
                         .flags()

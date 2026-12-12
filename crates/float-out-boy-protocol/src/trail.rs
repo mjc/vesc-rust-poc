@@ -65,7 +65,7 @@ pub const TRAIL_EEPROM_START_WORD: usize = 80;
 pub const TRAIL_CONFIG_MAX_BYTES: usize = 192;
 
 vesc_protocol::wire_enum! {
-    /// Trail Feel operating mode.
+    /// Legacy wire discriminant for the single supported Trail mode.
     #[derive(Default)]
     pub enum TrailMode {
         /// Active Trail Feel balance and terrain control path.
@@ -438,7 +438,7 @@ impl Default for TorqueConstant {
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailConfigV1 {
-    /// Active operating mode (`TrailFeel` only).
+    /// Wire-compatibility discriminant, preserved as byte 2; runtime eligibility is derived from ride state.
     pub mode: TrailMode,
     /// Enable smooth gain scheduling and feedback-only anti-windup in `TrailFeel`.
     pub gains_enable: bool,

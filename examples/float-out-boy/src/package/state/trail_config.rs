@@ -913,12 +913,11 @@ mod tests {
         firmware.set_imu_ready(true);
         let adc = AdcVoltage::new(Voltage::from_volts(3.0));
         let mut state = FloatOutBoyPackageState::new(base_payloads);
-        state.trail_config = TrailConfigV1 {
-            mode: TrailMode::TrailFeel,
-            calibration_id: 91,
-            torque_constant_nm_per_a: 0.4,
-            ..TrailConfigV1::DEFAULT
-        };
+        let mut config = TrailConfigV1::DEFAULT;
+        config.calibration_id = 91;
+        config.torque_constant_nm_per_a = 0.4;
+        let _ =
+            state.prepare_trail_config_update(&config.encode(), TimestampTicks::from_ticks(10_000));
 
         let mut ticks = 10_000_u32;
         for _ in 0..12 {

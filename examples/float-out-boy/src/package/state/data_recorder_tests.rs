@@ -1114,7 +1114,12 @@ fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_rese
                 .data_recorder_available_flags()
                 .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
         );
-        state.trail_config.wheel_radius_m = 0.145;
+        let next_config = crate::trail::TrailConfigV1 {
+            wheel_radius_m: 0.145,
+            ..state.trail_config
+        };
+        let _ = state
+            .prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(tick));
         tick += 20;
         let _ = tick_float_out_boy_main_thread_with_elapsed(
             &mut state,
@@ -1180,7 +1185,12 @@ fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.trail_config.wheel_radius_m = 0.15;
+    let next_config = crate::trail::TrailConfigV1 {
+        wheel_radius_m: 0.15,
+        ..state.trail_config
+    };
+    let _ =
+        state.prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(19));
     {
         let fw = FirmwareTest::new();
         fw.set_imu_ready(true);

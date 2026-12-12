@@ -5,10 +5,10 @@
 //! feedforward gracefully and clamping both pre- and post-EMA commands inside hard limits.
 
 use crate::protocol::{FloatOutBoyDarkRideState, FloatOutBoyMode};
+#[cfg(test)]
+use crate::trail::ObserverOutput;
 use crate::trail::physics::{BoardSpeed, RideCurrent};
-use crate::trail::{
-    Acceleration, MotorCurrent, ObserverOutput, PropulsionGain, TrailConfigV1, VescSeconds,
-};
+use crate::trail::{Acceleration, MotorCurrent, PropulsionGain, TrailConfigV1, VescSeconds};
 use vescpkg_rs::prelude::{Ratio, Resistance, Voltage};
 use vescpkg_rs::{
     DCurrent, DirectionalCurrentLimits, ElectricalSpeed, FluxLinkage, InputCurrent, InputVoltage,
@@ -94,8 +94,7 @@ pub struct HardwareHeadroomInput {
     /// True when package BMS cell over-voltage alert is active (including across stale timeout).
     pub bms_hv_alert: bool,
     /// Pre-filtered package open-circuit voltage estimate. When `None` (or non-finite / `<= 1.0 V`),
-    /// `precompute_motor_bounds` falls back to `v_bus`, whereas `TrailCurrentAllocator::step` falls back
-    /// to its internal `voc_estimator` before `v_bus`.
+    /// `precompute_motor_bounds` falls back to `v_bus` when this estimate is absent or invalid.
     pub v_oc_est: Option<Voltage>,
     /// Optional active unloaded/airborne forward-drive `I_q` ceiling (`None` when inactive).
     pub drive_cap_limit: Option<crate::trail::DriveCapLimit>,
@@ -234,6 +233,7 @@ impl OpenCircuitVoltageEstimator {
 
 /// Complete single-tick input to [`TrailCurrentAllocator::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(test)]
 pub struct AllocatorInput {
     /// Step period (`> 0.0 s`).
     pub dt: VescSeconds,
@@ -355,6 +355,8 @@ pub struct AllocatorOutput {
     pub i_fb_granted_motor: MotorCurrent,
     /// Core feedback clipping amount (`i_fb_granted_motor - i_fb_req_motor`).
     pub i_fb_clip_motor: MotorCurrent,
+    /// EMA-filtered core feedback in motor coordinates, already clamped to motor bounds.
+    pub(crate) feedback_ema_motor: MotorCurrent,
     /// Optional sustained-load feedforward requested (motor frame, upright-gated).
     pub i_load_ff_req: MotorCurrent,
     /// Optional bump feedforward requested (motor frame, upright-gated).
@@ -386,7 +388,6 @@ pub struct AllocatorOutput {
 pub struct TrailCurrentAllocator {
     prev_ff_motor_a: f32,
     fb_ema_motor_a: f32,
-    voc_estimator: OpenCircuitVoltageEstimator,
 }
 
 impl AllocatorOutput {
@@ -433,15 +434,13 @@ impl TrailCurrentAllocator {
         Self {
             prev_ff_motor_a: 0.0,
             fb_ema_motor_a: 0.0,
-            voc_estimator: OpenCircuitVoltageEstimator::new(),
         }
     }
 
-    /// Clear slew, filtered core EMA, and OCV estimator history on engage or fault exit.
+    /// Clear slew and filtered core EMA on engage or fault exit.
     pub fn reset(&mut self) {
         self.prev_ff_motor_a = 0.0;
         self.fb_ema_motor_a = 0.0;
-        self.voc_estimator.reset();
     }
 
     #[cfg(test)]
@@ -451,22 +450,8 @@ impl TrailCurrentAllocator {
 
     /// Compute signed motor bounds, allocate core feedback first, then allocate bounded optional FF.
     #[must_use]
-    pub fn step(&mut self, config: &TrailConfigV1, mut input: AllocatorInput) -> AllocatorOutput {
-        let r_pack = if input.hw.r_pack.is_finite() && input.hw.r_pack.as_ohms() > 0.01 {
-            input.hw.r_pack
-        } else {
-            Resistance::from_ohms(config.r_pack_default_ohm)
-        };
-        let local_voc =
-            self.voc_estimator
-                .update(input.dt, input.hw.v_bus, input.hw.i_batt_unfiltered, r_pack);
-        if input
-            .hw
-            .v_oc_est
-            .is_none_or(|v| !v.is_finite() || v.as_volts() <= 1.0)
-        {
-            input.hw.v_oc_est = local_voc.filter(|v| v.is_finite() && v.as_volts() > 1.0);
-        }
+    #[cfg(test)]
+    pub fn step(&mut self, config: &TrailConfigV1, input: AllocatorInput) -> AllocatorOutput {
         let bounds = precompute_motor_bounds(config, &input.hw, input.observer.v_board, input.mode);
         self.step_with_bounds(
             config,
@@ -569,6 +554,7 @@ impl TrailCurrentAllocator {
             i_fb_req_motor: MotorCurrent::from_amps(i_fb_req_motor),
             i_fb_granted_motor: MotorCurrent::from_amps(i_fb_granted_motor),
             i_fb_clip_motor: MotorCurrent::from_amps(i_fb_clip_motor),
+            feedback_ema_motor: MotorCurrent::from_amps(ema_fb),
             i_load_ff_req: MotorCurrent::from_amps(i_load_ff_req),
             i_hit_ff_req: MotorCurrent::from_amps(i_hit_ff_req),
             i_ff_granted: MotorCurrent::from_amps(ff_granted),

@@ -478,7 +478,7 @@ pub(super) fn refresh(
         reset_trail_runtime_state(state);
     }
     if state.data_recorder_profile
-        == float_out_boy_protocol::trail_telemetry::DataRecorderProfile::TrailContactInput
+        == super::data_recorder::RuntimeDataRecorderProfile::TrailContactInput
     {
         sample_trail_contact_from_runtime(state, imu, &phase, trail_elapsed);
     }

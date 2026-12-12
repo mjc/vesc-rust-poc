@@ -35,7 +35,6 @@ pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         crate::trail::BoardSpeed::ZERO,
         state.all_data_payloads.ride_state().mode(),
     );
-    state.trail_i_fb_filtered = crate::trail::RideCurrent::ZERO;
     state.trail_contact.reset();
     state.trail_contact_output = crate::trail::ContactOutput::default();
     if state.trail_contact_activity == super::super::TrailContactActivity::Active {
@@ -43,7 +42,7 @@ pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         state.trail_contact_telemetry.note_reset();
     }
     reset_trail_experiments(state);
-    state.set_trail_active_config(state.trail_config);
+    state.sync_trail_active_config();
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -568,7 +567,14 @@ fn step_trail_phase2_modules(
             r_slow: observer.r_slow,
             balance_pitch: phase.balance_pitch,
             setpoint_brake_free,
-            i_fb_filtered: state.trail_i_fb_filtered,
+            i_fb_filtered: if state.traction_control {
+                crate::trail::RideCurrent::ZERO
+            } else {
+                crate::trail::RideCurrent::from_motor_current(
+                    phase.ride_state.darkride(),
+                    state.trail_allocator_output.feedback_ema_motor,
+                )
+            },
             kp_eff,
         },
     );

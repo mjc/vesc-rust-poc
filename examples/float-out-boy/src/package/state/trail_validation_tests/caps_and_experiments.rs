@@ -291,8 +291,8 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     let sample = make_level_accel_sample(-0.3, 1.0);
     for index in 0..750 {
         if index % 6 == 0 {
-            aided.trail_motor_sample_age_s = 0.0;
-            unaided.trail_motor_sample_age_s = 0.0;
+            aided.trail_motor_sample_ticks = Some(TimestampTicks::from_ticks(1));
+            unaided.trail_motor_sample_ticks = Some(TimestampTicks::from_ticks(1));
         }
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);

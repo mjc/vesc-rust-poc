@@ -19,10 +19,12 @@ pub mod spinup_guard;
 pub mod telemetry;
 pub mod turn;
 
+#[cfg(test)]
+pub use allocator::AllocatorInput;
 pub use allocator::{
-    AllocatorInput, AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission,
-    HardwareHeadroomInput, OpenCircuitVoltageEstimator, PrecomputedMotorBounds,
-    TrailCurrentAllocator, clamp_post_ema_motor_current, precompute_motor_bounds,
+    AllocatorOutput, BoundedAllocatorInput, FeedforwardPermission, HardwareHeadroomInput,
+    OpenCircuitVoltageEstimator, PrecomputedMotorBounds, TrailCurrentAllocator,
+    clamp_post_ema_motor_current, precompute_motor_bounds,
 };
 pub use brake::{BrakeInput, BrakeOutput, TrailBrakeState};
 pub use gains::{GainScheduleInput, GainScheduleOutput, TrailGainScheduler};
