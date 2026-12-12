@@ -612,6 +612,7 @@ vescpkg_rs::generated_custom_config_view! {
         TURN_TILT_ANGLE_LIMIT_FIELD: CustomConfigScaledField<AngleDegrees> => turn_tilt_angle_limit -> AngleDegrees, offset: 145, scale: 100.0;
         TURN_TILT_START_ANGLE_FIELD: CustomConfigScaledField<AngleDegrees> => turn_tilt_start_angle -> AngleDegrees, offset: 147, scale: 100.0;
         TURN_TILT_START_ERPM_FIELD: CustomConfigElectricalSpeedField => turn_tilt_start_erpm -> ElectricalSpeed, offset: 149;
+        TURN_TILT_ERPM_BOOST_RAW_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_raw -> ElectricalSpeed, offset: 151;
         TURN_TILT_START_ERPM_BOOST_END_FIELD: CustomConfigElectricalSpeedField => turn_tilt_erpm_boost_end -> Rpm, offset: 153, map: ElectricalSpeed::rpm;
         TURN_TILT_YAW_AGGREGATE_FIELD: CustomConfigWireByteField => turn_tilt_yaw_aggregate -> AngleDegrees, offset: 155, map: |value: WireByte| value.scaled(1.0, 0.0, AngleDegrees::from_degrees);
         ATR_STRENGTH_UP_FIELD: CustomConfigScaledField<PidScale> => atr_strength_up -> PidScale, offset: 156, scale: 1000.0;

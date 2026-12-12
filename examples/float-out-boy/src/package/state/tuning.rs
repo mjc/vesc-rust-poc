@@ -490,6 +490,113 @@ const SMOOTHING_FIELDS: [CustomConfigRawField<2>; 7] = [
     B::TURN_TILT_FILTER_TIME_CONSTANT_FIELD.raw_field(),
 ];
 
+const FULL_RES_RUNTIME_TUNE_OFFSET: usize = 26;
+const FULL_RES_RUNTIME_TUNE_FIELD_COUNT: usize = 34;
+const FULL_RES_RUNTIME_TUNE_LEN: usize =
+    FULL_RES_RUNTIME_TUNE_OFFSET + FULL_RES_RUNTIME_TUNE_FIELD_COUNT * 2;
+
+#[derive(Clone, Copy)]
+enum FullResRule {
+    I16 {
+        field: CustomConfigRawField<2>,
+        min: i16,
+        max: i16,
+    },
+    U16 {
+        field: CustomConfigRawField<2>,
+        min: u16,
+        max: u16,
+    },
+    U8FromU16 {
+        field: CustomConfigRawField<1>,
+        min: u8,
+        max: u8,
+    },
+}
+
+impl FullResRule {
+    const fn i16(field: CustomConfigRawField<2>, min: i16, max: i16) -> Self {
+        assert!(min <= max);
+        Self::I16 { field, min, max }
+    }
+
+    const fn u16(field: CustomConfigRawField<2>, min: u16, max: u16) -> Self {
+        assert!(min <= max);
+        Self::U16 { field, min, max }
+    }
+
+    const fn u8_from_u16(field: CustomConfigRawField<1>, min: u8, max: u8) -> Self {
+        assert!(min <= max);
+        Self::U8FromU16 { field, min, max }
+    }
+
+    fn apply(self, config: &mut FloatOutBoyConfigEditor<'_>, raw: [u8; 2]) {
+        match self {
+            Self::I16 { field, min, max } => {
+                let _ = config.set_raw_i16(field, i16::from_be_bytes(raw).clamp(min, max));
+            }
+            Self::U16 { field, min, max } => {
+                let _ = config.set_raw_u16(field, u16::from_be_bytes(raw).clamp(min, max));
+            }
+            Self::U8FromU16 { field, min, max } => {
+                let clamped = u16::from_be_bytes(raw).clamp(u16::from(min), u16::from(max));
+                if let Ok(byte) = u8::try_from(clamped) {
+                    let _ = config.set_raw_u8(field, byte);
+                }
+            }
+        }
+    }
+}
+
+const FULL_RES_RUNTIME_RULES: [FullResRule; FULL_RES_RUNTIME_TUNE_FIELD_COUNT] = [
+    FullResRule::i16(B::KP_FIELD.raw_field(), 0, 600),
+    FullResRule::i16(B::KP2_FIELD.raw_field(), 0, 300),
+    FullResRule::i16(B::KI_FIELD.raw_field(), 0, 30_000),
+    FullResRule::i16(B::KI_LIMIT_FIELD.raw_field(), 0, 5_000),
+    FullResRule::i16(H::MAHONY_KP_FIELD.raw_field(), 2_000, 30_000),
+    FullResRule::i16(H::MAHONY_KP_ROLL_FIELD.raw_field(), 0, 30_000),
+    FullResRule::i16(B::KP_BRAKE_FIELD.raw_field(), 20, 300),
+    FullResRule::i16(B::KP2_BRAKE_FIELD.raw_field(), 0, 300),
+    FullResRule::i16(B::TORQUE_TILT_STRENGTH_FIELD.raw_field(), 0, 1_000),
+    FullResRule::i16(B::TORQUE_TILT_REGEN_STRENGTH_FIELD.raw_field(), 0, 1_000),
+    FullResRule::i16(B::TORQUE_TILT_START_CURRENT_FIELD.raw_field(), 0, 10_000),
+    FullResRule::i16(B::TORQUE_TILT_ANGLE_LIMIT_FIELD.raw_field(), 0, 3_000),
+    FullResRule::i16(
+        B::TORQUE_TILT_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(),
+        0,
+        10_000,
+    ),
+    FullResRule::i16(
+        B::TORQUE_TILT_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(),
+        0,
+        10_000,
+    ),
+    FullResRule::i16(B::TURN_TILT_STRENGTH_FIELD.raw_field(), -3_000, 3_000),
+    FullResRule::i16(B::TURN_TILT_ANGLE_LIMIT_FIELD.raw_field(), 0, 3_000),
+    FullResRule::u16(B::TURN_TILT_START_ERPM_FIELD.raw_field(), 100, 10_000),
+    FullResRule::u16(B::TURN_TILT_ERPM_BOOST_RAW_FIELD.raw_field(), 0, 10_000),
+    FullResRule::u16(
+        B::TURN_TILT_START_ERPM_BOOST_END_FIELD.raw_field(),
+        100,
+        50_000,
+    ),
+    FullResRule::u8_from_u16(B::TURN_TILT_YAW_AGGREGATE_FIELD.raw_field(), 50, 180),
+    FullResRule::i16(B::TURN_TILT_START_ANGLE_FIELD.raw_field(), 0, 4_500),
+    FullResRule::i16(B::ATR_STRENGTH_UP_FIELD.raw_field(), 0, 3_500),
+    FullResRule::i16(B::ATR_STRENGTH_DOWN_FIELD.raw_field(), 0, 3_500),
+    FullResRule::i16(B::ATR_THRESHOLD_UP_FIELD.raw_field(), 0, 500),
+    FullResRule::i16(B::ATR_THRESHOLD_DOWN_FIELD.raw_field(), 0, 500),
+    FullResRule::i16(B::ATR_SPEED_BOOST_FIELD.raw_field(), -10_000, 10_000),
+    FullResRule::i16(B::ATR_ANGLE_LIMIT_FIELD.raw_field(), 0, 3_000),
+    FullResRule::i16(B::ATR_FILTER_ON_SPEED_LIMIT_FIELD.raw_field(), 0, 10_000),
+    FullResRule::i16(B::ATR_FILTER_OFF_SPEED_LIMIT_FIELD.raw_field(), 0, 10_000),
+    FullResRule::i16(B::ATR_TRANSITION_BOOST_FIELD.raw_field(), 1_000, 4_000),
+    FullResRule::i16(B::ATR_AMPS_ACCEL_RATIO_FIELD.raw_field(), 500, 3_000),
+    FullResRule::i16(B::ATR_AMPS_DECEL_RATIO_FIELD.raw_field(), 400, 3_000),
+    FullResRule::i16(B::BRAKE_TILT_STRENGTH_FIELD.raw_field(), 0, 2_000),
+    FullResRule::i16(B::BRAKE_TILT_LINGERING_FIELD.raw_field(), 1_000, 5_000),
+];
+
 fn apply_linear_rules(
     config: &mut FloatOutBoyConfigEditor<'_>,
     payload: &[u8],
@@ -649,6 +756,21 @@ fn edit_brake_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[
     }
 }
 
+fn edit_full_res_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) {
+    let Some(full_res) = payload.get(FULL_RES_RUNTIME_TUNE_OFFSET..FULL_RES_RUNTIME_TUNE_LEN)
+    else {
+        return;
+    };
+    for (rule, bytes) in FULL_RES_RUNTIME_RULES
+        .into_iter()
+        .zip(full_res.chunks_exact(2))
+    {
+        if let Ok(raw) = <[u8; 2]>::try_from(bytes) {
+            rule.apply(config, raw);
+        }
+    }
+}
+
 fn edit_tilt_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> bool {
     let [flags, return_speed, _, _, _, optional @ ..] = payload else {
         return false;
@@ -778,6 +900,7 @@ impl FloatOutBoyPackageState {
                 edit_torque_runtime_tune(&mut editor, payload);
                 edit_brake_runtime_tune(&mut editor, payload);
                 edit_extended_runtime_tune(&mut editor, payload);
+                edit_full_res_runtime_tune(&mut editor, payload);
                 Some(PreparedTuneCommit::Runtime {
                     brake_tune: payload.get(16).is_some(),
                 })

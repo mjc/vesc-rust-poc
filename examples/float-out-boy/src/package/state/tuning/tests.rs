@@ -1,4 +1,12 @@
-use super::{tune_angle_from, tune_booster_current, tune_brake_gain, tune_torque_tilt_strength};
+use super::{
+    FULL_RES_RUNTIME_RULES, FULL_RES_RUNTIME_TUNE_LEN, FULL_RES_RUNTIME_TUNE_OFFSET,
+    edit_full_res_runtime_tune, tune_angle_from, tune_booster_current, tune_brake_gain,
+    tune_torque_tilt_strength,
+};
+use crate::config::{
+    FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigEditor,
+    FloatOutBoyConfigImage,
+};
 use vescpkg_rs::prelude::{
     AngleDegrees, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte,
 };
@@ -35,4 +43,72 @@ fn tune_nibble_keeps_exact_endpoints_without_primitive_conversions() {
         tune_brake_gain(WireByte::new(6)),
         PidScale::new((6.0 + 1.0) / 10.0),
     );
+}
+
+fn full_res_payload(words: [u16; 34]) -> [u8; FULL_RES_RUNTIME_TUNE_LEN] {
+    let mut payload = [0; FULL_RES_RUNTIME_TUNE_LEN];
+    for (index, word) in words.into_iter().enumerate() {
+        let offset = FULL_RES_RUNTIME_TUNE_OFFSET + index * 2;
+        payload[offset..offset + 2].copy_from_slice(&word.to_be_bytes());
+    }
+    payload
+}
+
+#[test]
+fn full_res_runtime_tune_applies_and_clamps_values() {
+    assert_eq!(FULL_RES_RUNTIME_RULES.len(), 34);
+
+    let mut words = [100_u16; 34];
+    words[0] = 900; // Angle P: max 60.0.
+    words[16] = 0; // Turn tilt start ERPM: min 100.
+    words[17] = 20_000; // Turn tilt ERPM boost: max 10,000.
+    words[18] = 0; // Turn tilt boost end: min 100.
+    words[19] = 0; // Yaw aggregate: min 50.
+    let payload = full_res_payload(words);
+    let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    edit_full_res_runtime_tune(
+        &mut FloatOutBoyConfigEditor::from_bytes(&mut bytes),
+        &payload,
+    );
+
+    let mut config = FloatOutBoyConfigImage::defaults();
+    let config_bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN] = &bytes;
+    config.copy_from_bytes(config_bytes);
+    let balance = config.balance();
+    assert_f32_eq!(balance.kp().as_amps_per_degree(), 60.0);
+    assert_f32_eq!(
+        balance
+            .turn_tilt_start_erpm()
+            .rpm()
+            .as_revolutions_per_minute(),
+        100.0
+    );
+    assert_eq!(balance.turn_tilt_erpm_boost(), 10_000);
+    assert_f32_eq!(
+        balance
+            .turn_tilt_erpm_boost_end()
+            .as_revolutions_per_minute(),
+        100.0
+    );
+    assert_f32_eq!(balance.turn_tilt_yaw_aggregate().as_degrees(), 50.0);
+}
+
+#[test]
+fn full_res_runtime_tune_ignores_incomplete_override_block() {
+    let mut payload = vec![0; FULL_RES_RUNTIME_TUNE_LEN - 1];
+    payload[FULL_RES_RUNTIME_TUNE_OFFSET..].fill(0xff);
+    let mut bytes = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    let original_kp = FloatOutBoyConfigImage::defaults()
+        .balance()
+        .kp()
+        .as_amps_per_degree();
+
+    edit_full_res_runtime_tune(
+        &mut FloatOutBoyConfigEditor::from_bytes(&mut bytes),
+        &payload,
+    );
+
+    let mut config = FloatOutBoyConfigImage::defaults();
+    config.copy_from_bytes(&bytes);
+    assert_f32_eq!(config.balance().kp().as_amps_per_degree(), original_kp);
 }

@@ -430,6 +430,32 @@ fn extended_runtime_tune_applies_cutoff_orientation_and_speed_fields() {
 }
 
 #[test]
+fn full_resolution_runtime_tune_overrides_coarse_tune_fields() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let mut packet = RUNTIME_TUNE_PACKET.to_vec();
+    packet.resize(96, 0);
+    packet[28..30].copy_from_slice(&600_i16.to_be_bytes());
+    packet[62..64].copy_from_slice(&10_000_u16.to_be_bytes());
+
+    assert!(state.handle_packet_with_telemetry(
+        firmware.telemetry(),
+        &mut || TimestampTicks::from_ticks(0),
+        &mut |_| true,
+        &packet,
+    ));
+
+    assert_f32_eq!(
+        state.serialized_config.balance().kp().as_amps_per_degree(),
+        60.0
+    );
+    assert_eq!(
+        state.serialized_config.balance().turn_tilt_erpm_boost(),
+        10_000
+    );
+}
+
+#[test]
 fn runtime_tune_zero_speed_fields_preserve_existing_atr_filter_limits() {
     let firmware = FirmwareTest::new();
 
