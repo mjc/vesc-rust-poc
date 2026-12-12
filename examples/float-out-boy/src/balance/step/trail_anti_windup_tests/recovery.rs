@@ -5,6 +5,7 @@ use crate::trail::{
     TrailLoadSetpointState, VehicleSpeed, WheelRadius,
 };
 use float_out_boy_protocol::trail_presets::TrailRidePreset;
+use vescpkg_rs::{ElectricalSpeed, FluxLinkage, InputCurrent, InputVoltage, Ratio, Resistance};
 
 #[derive(Debug, Default)]
 struct Response {
@@ -16,17 +17,29 @@ struct Response {
     saturated: bool,
     assisted: bool,
     left_model: Option<u16>,
+    exit_torque_nm: Option<f32>,
+    min_drive: f32,
+    max_drive: f32,
+    min_brake: f32,
+    max_brake: f32,
+    min_duty_margin: f32,
+    max_duty_margin: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Drive {
     limit: f32,
     lagged: bool,
+    electrical: bool,
+    // Perturbed runs pair skewed measurements with a signed mass/radius bias.
+    model_bias: Option<f32>,
 }
 
 const NOMINAL: Drive = Drive {
     limit: 40.0,
     lagged: false,
+    electrical: false,
+    model_bias: None,
 };
 
 impl Drive {
@@ -57,25 +70,126 @@ enum Control {
 struct Measurement {
     pitch: f32,
     rate: f32,
-    speed: f32,
+    wheel: f32,
     iq: f32,
 }
 
+// Synthetic 60 V pack and surface-PM motor. These tests exercise the
+// production limits under changing inputs, not firmware modulation dynamics.
+const RADIUS: f32 = 0.1325;
+const ELECTRICAL: Drive = Drive {
+    electrical: true,
+    model_bias: Some(0.0),
+    lagged: true,
+    ..NOMINAL
+};
+
+impl Drive {
+    fn bounds(self, cfg: &TrailConfigV1, sample: Measurement) -> PrecomputedMotorBounds {
+        if !self.electrical {
+            // Isolate mechanical recovery with a fixed symmetric phase limit.
+            let limit = MotorCurrent::from_amps(self.limit);
+            return PrecomputedMotorBounds {
+                forward_electrical_polarity: sample.wheel >= 0.0,
+                i_min_motor: MotorCurrent::from_amps(-self.limit),
+                i_max_motor: limit,
+                i_min_ff: MotorCurrent::from_amps(-self.limit),
+                i_max_ff: limit,
+                ..PrecomputedMotorBounds::default()
+            };
+        }
+        let omega = 15.0 * sample.wheel / RADIUS;
+        let emf = 0.027 * omega;
+        let voltage = emf + 0.04 * sample.iq;
+        let pack_amps = 1.5 * voltage * sample.iq / 60.0;
+        let bus = 60.0 - 0.1 * pack_amps;
+        let hw = HardwareHeadroomInput {
+            electrical_speed: ElectricalSpeed::from_revolutions_per_minute(
+                omega * 60.0 / core::f32::consts::TAU,
+            ),
+            foc_motor_r: Resistance::from_ohms(0.04),
+            foc_flux_linkage: FluxLinkage::from_webers(0.027),
+            battery_current_limits: DirectionalCurrentLimits::new(
+                InputCurrent::from_amps(22.0),
+                InputCurrent::from_amps(20.0),
+            ),
+            i_batt_unfiltered: InputCurrent::from_amps(pack_amps),
+            v_bus: InputVoltage::from_volts(bus),
+            r_pack: Resistance::from_ohms(0.1),
+            motor_duty_abs: Ratio::from_ratio_const(
+                (3.0_f32.sqrt() * voltage.abs() / bus).min(1.0),
+            ),
+            ..symmetric_motor_limits(self.limit)
+        };
+        let speed = sample.wheel - RADIUS * sample.rate.to_radians();
+        precompute_motor_bounds(
+            cfg,
+            &hw,
+            BoardSpeed::from_meters_per_second(speed),
+            FloatOutBoyMode::Normal,
+        )
+    }
+}
+
+struct Sensors {
+    history: [Measurement; 4],
+    previous_iq: f32,
+    imu_delay: usize,
+    travel: f32,
+}
+
+impl Sensors {
+    fn read(
+        &mut self,
+        k: u16,
+        plant: &Response,
+        speed: f32,
+        applied: f32,
+        skew: bool,
+    ) -> Measurement {
+        // Use distinct periods for the noise sources. Delay actual encoder
+        // rotation separately so gyro correction cannot cancel its error.
+        let i = usize::from(k) % 4;
+        let past = |ticks: usize| self.history[(i + 4 - ticks) % 4];
+        let mut sample = past(self.imu_delay);
+        if skew {
+            sample.wheel = past(5 - self.imu_delay).wheel;
+            sample.iq = past(2).iq;
+        }
+        let noise = |period: u16| {
+            self.travel * (2.0 * f32::from((k * 3) % period) / f32::from(period - 1) - 1.0)
+        };
+        let iq = applied + 0.2 * noise(if skew { 11 } else { 7 });
+        self.history[i] = Measurement {
+            pitch: plant.pitch,
+            rate: plant.rate + if skew { 0.08 * noise(13) } else { 0.0 },
+            wheel: speed + 0.005 * noise(7) + RADIUS * plant.rate.to_radians(),
+            iq: 0.5 * (self.previous_iq + iq),
+        };
+        self.previous_iq = iq;
+        sample
+    }
+}
+
 impl Measurement {
-    fn observer_input(self, dt: VescSeconds, scale: f32, eligible: bool) -> ObserverInput {
+    fn observer_input(
+        self,
+        dt: VescSeconds,
+        scale: f32,
+        radius: f32,
+        eligible: bool,
+    ) -> ObserverInput {
         let gyro_axle = AngularVelocity::from_degrees_per_second(self.rate);
-        // The wheel encoder measures rotation relative to the pitching board.
-        let wheel = self.speed + 0.1325 * gyro_axle.as_radians_per_second();
         let kt = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
         ObserverInput {
             dt,
             eligible,
             wheelslip: false,
-            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(wheel)),
+            v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(self.wheel)),
             gyro_axle,
             i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(self.iq)),
             torque_constant: TorqueConstant::try_new(kt * scale).expect("model torque"),
-            wheel_radius: WheelRadius::try_new(0.1325).expect("plant radius"),
+            wheel_radius: WheelRadius::try_new(radius).expect("plant radius"),
         }
     }
 }
@@ -111,7 +225,10 @@ fn response(
     pulse_ticks: u16,
     motor: Drive,
 ) -> Response {
-    let cfg = control.config(mass);
+    let skew = motor.model_bias.is_some();
+    let bias = motor.model_bias.unwrap_or_default();
+    let cfg = control.config(mass * (1.0 + bias * 0.1));
+    let radius = RADIUS * (1.0 + bias * 0.03);
     let mut observer = LongitudinalLoadObserver::default();
     let pid = LoopConfig {
         kp: AngleCurrentGain::new(20.0),
@@ -123,46 +240,36 @@ fn response(
     let mut scheduler = TrailGainScheduler::new();
     let mut load = TrailLoadSetpointState::new();
     let mut speed = 8.0 * travel;
-    let bounds = precompute_motor_bounds(
-        &cfg,
-        &symmetric_motor_limits(motor.limit),
-        BoardSpeed::from_meters_per_second(speed),
-        FloatOutBoyMode::Normal,
-    );
-    let mut step = authority_step(&bounds, &cfg);
     let mut applied = 0.0_f32;
     let mut out = AllocatorOutput::default();
     let mut r = Response {
         pitch: lean * 3.0,
+        min_drive: motor.limit,
+        min_brake: motor.limit,
+        min_duty_margin: 1.0,
         ..Response::default()
     };
-    let mut samples = [Measurement {
-        pitch: r.pitch,
-        rate: r.rate,
-        speed,
-        iq: 0.0,
-    }; 4];
-    let mut previous_iq = 0.0;
+    let mut sensors = Sensors {
+        history: [Measurement {
+            pitch: r.pitch,
+            rate: r.rate,
+            wheel: speed,
+            iq: 0.0,
+        }; 4],
+        imu_delay: delay,
+        travel,
+        previous_iq: 0.0,
+    };
     let mut currents = [0.0_f32; 3];
     let nm_per_amp = REFLOAT_COMPAT_TORQUE_CONSTANT.as_newton_meters_per_amp();
-    let drive = nm_per_amp / (mass * 0.1325);
+    let drive = nm_per_amp / (mass * RADIUS);
 
     for k in 0_u16..13000 {
         let dt = motor.dt(k);
+        let delayed = sensors.read(k, &r, speed, applied, skew);
+        let bounds = motor.bounds(&cfg, delayed);
+        let mut step = authority_step(&bounds, &cfg);
         step.elapsed = dt;
-        let i = usize::from(k) % delay;
-        let delayed = samples[i];
-        // Deterministic, bounded encoder and phase-current noise. Pair the
-        // interval mean current with the same delayed speed derivative.
-        let noise = f32::from((k * 3) % 7) / 3.0 - 1.0;
-        let iq = applied + travel * 0.2 * noise;
-        samples[i] = Measurement {
-            pitch: r.pitch,
-            rate: r.rate,
-            speed: speed + travel * 0.005 * noise,
-            iq: 0.5 * (previous_iq + iq),
-        };
-        previous_iq = iq;
         let mut input = test_loop_input(0.0, motor.limit);
         input.balance_pitch = Angle::from_degrees(delayed.pitch);
         input.pitch_rate = AngularVelocity::from_degrees_per_second(delayed.rate);
@@ -175,7 +282,7 @@ fn response(
         let estimate = match control {
             Control::Fixed | Control::Gyro => ObserverOutput::default(),
             Control::Measured(_, scale) => {
-                observer.step(&cfg, delayed.observer_input(dt, scale, available))
+                observer.step(&cfg, delayed.observer_input(dt, scale, radius, available))
             }
             Control::Ideal(_) => ObserverOutput {
                 prime_state: ObserverPrimeState::Primed,
@@ -198,6 +305,7 @@ fn response(
             &mut out,
         );
         assert!(command.as_amps().abs() <= motor.limit + 0.001);
+        r.record_bounds(command, &bounds);
         r.saturated |= out.i_fb_clip_motor.as_amps().abs() > 0.1;
         r.assisted |= out.optional_granted.as_amps().abs() > 0.01;
         let slot = usize::from(k) % currents.len();
@@ -208,6 +316,13 @@ fn response(
         let angular_accel = 9.81 * r.pitch + acceleration.to_degrees();
         r.observe(k, dt.as_seconds(), angular_accel);
         if r.left_model.is_some() {
+            let recovery_limit = if r.pitch > 0.0 {
+                bounds.i_min_motor
+            } else {
+                bounds.i_max_motor
+            };
+            r.exit_torque_nm = Some(nm_per_amp * recovery_limit.as_amps());
+
             break;
         }
     }
@@ -259,6 +374,22 @@ fn update_control(
 }
 
 impl Response {
+    fn record_bounds(&mut self, command: MotorCurrent, bounds: &PrecomputedMotorBounds) {
+        assert!((bounds.i_min_motor..=bounds.i_max_motor).contains(&command));
+        let pos = bounds.i_max_motor.as_amps();
+        let neg = -bounds.i_min_motor.as_amps();
+        let (drive, brake) = if bounds.forward_electrical_polarity {
+            (pos, neg)
+        } else {
+            (neg, pos)
+        };
+        self.min_drive = self.min_drive.min(drive);
+        self.max_drive = self.max_drive.max(drive);
+        self.min_brake = self.min_brake.min(brake);
+        self.max_brake = self.max_brake.max(brake);
+        self.min_duty_margin = self.min_duty_margin.min(bounds.h_duty);
+        self.max_duty_margin = self.max_duty_margin.max(bounds.h_duty);
+    }
     fn observe(&mut self, k: u16, dt_s: f32, angular_accel: f32) {
         self.rate += dt_s * angular_accel;
         self.pitch += dt_s * self.rate;
@@ -375,6 +506,7 @@ fn recovery_with_jitter_and_motor_lag() {
                     let motor = Drive {
                         limit,
                         lagged: true,
+                        ..NOMINAL
                     };
                     let base = response(Control::Gyro, mass, 1.0, 1.0, delay, ticks, motor);
                     // At 30 A, 115 kg and 150 ms the baseline can leave
@@ -416,7 +548,12 @@ fn measured_recovery_with_delayed_noisy_wheel_and_current() {
         let fixed = run(Control::Fixed);
         let gyro = run(Control::Gyro);
         assert!(fixed.left_model.is_some() && !fixed.assisted, "{fixed:?}");
-        assert!(fixed.peak >= fixed.pitch.abs(), "{fixed:?}");
+        assert!(
+            fixed.peak >= fixed.pitch.abs()
+                && fixed.peak > 15.0
+                && fixed.exit_torque_nm.is_some_and(|t| t * fixed.pitch < 0.0),
+            "{fixed:?}"
+        );
         assert!(
             gyro.recovered() && gyro.peak < 8.0 && !gyro.assisted,
             "{gyro:?}"
@@ -435,6 +572,109 @@ fn measured_recovery_with_delayed_noisy_wheel_and_current() {
                     "{sign} {preset:?} {scale} {measured:?} {gyro:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn measured_recovery_with_changing_electrical_limits_and_skewed_sensors() {
+    for sign in [-1.0, 1.0] {
+        for delay in [1, 4] {
+            for mass in [55.0, 115.0] {
+                for pulse in [25, 50, 75] {
+                    check_electrical_recovery(sign, delay, mass, pulse);
+                }
+            }
+        }
+    }
+}
+
+fn check_electrical_recovery(sign: f32, delay: usize, mass: f32, pulse: u16) {
+    let base = response(Control::Gyro, mass, sign, sign, delay, pulse, ELECTRICAL);
+    for bias in [-1.0, 1.0] {
+        for preset in TrailRidePreset::ALL {
+            let run = |electrical| {
+                response(
+                    Control::Measured(preset, 1.0),
+                    mass,
+                    sign,
+                    sign,
+                    delay,
+                    pulse,
+                    Drive {
+                        electrical,
+                        model_bias: Some(bias),
+                        ..ELECTRICAL
+                    },
+                )
+            };
+            let r = run(true);
+            assert!(r.saturated && r.assisted, "{r:?}");
+            if mass > 100.0 && pulse == 75 {
+                let fixed = run(false);
+                assert!(
+                    fixed.recovered() && fixed.peak < 8.0 && fixed.last_unsettled < 11_000,
+                    "{fixed:?}"
+                );
+                // An exit is a failure to recover. Guard against earlier loss than
+                // the baseline or a shared regression below 1.2 s.
+                if let Some(exit) = r.left_model {
+                    assert!(
+                        base.left_model.is_some_and(|k| exit >= k)
+                            && exit >= 600
+                            && r.peak > 15.0
+                            && r.rate * r.pitch > 0.0
+                            && r.exit_torque_nm.is_some_and(|t| t * r.pitch < 0.0),
+                        "{r:?} {base:?}"
+                    );
+                } else {
+                    assert!(r.recovered(), "{r:?}");
+                }
+            } else {
+                assert!(
+                    base.recovered()
+                        && r.recovered()
+                        && r.peak < 6.0
+                        && r.peak <= base.peak + 0.1
+                        && r.last_unsettled < 11_000,
+                    "{sign} {delay} {mass} {pulse} {preset:?} {bias} {r:?} {base:?}"
+                );
+            }
+            assert!(
+                r.min_drive < ELECTRICAL.limit
+                    && r.min_brake < ELECTRICAL.limit
+                    && r.max_drive - r.min_drive > 0.1
+                    && r.max_brake - r.min_brake > 0.1
+                    && r.max_duty_margin - r.min_duty_margin > 0.01,
+                "{r:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn electrical_plant_mirrors_direction_through_standstill() {
+    let cfg = TrailConfigV1::DEFAULT;
+    for speed in 0..=120_u16 {
+        for amps in [-32.0, 0.0, 32.0] {
+            let bounds = |sign: f32| {
+                ELECTRICAL.bounds(
+                    &cfg,
+                    Measurement {
+                        wheel: sign * f32::from(speed) * 0.1,
+                        iq: sign * amps,
+                        pitch: 0.0,
+                        rate: 0.0,
+                    },
+                )
+            };
+            let fwd = bounds(1.0);
+            let rev = bounds(-1.0);
+            assert!(fwd.forward_electrical_polarity);
+            assert_eq!(rev.forward_electrical_polarity, speed == 0);
+            assert_f32_eq!(fwd.i_max_motor.as_amps(), -rev.i_min_motor.as_amps());
+            assert_f32_eq!(fwd.i_min_motor.as_amps(), -rev.i_max_motor.as_amps());
+            assert_f32_eq!(fwd.h_duty, rev.h_duty);
         }
     }
 }
