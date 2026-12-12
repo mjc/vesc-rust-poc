@@ -1284,16 +1284,18 @@ impl FloatOutBoyPackageState {
         let wheelslip = ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
         let centering =
             ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
-        let protection_active = wheelslip
-            || ride_state.setpoint_adjustment().is_pushback()
-            || centering
-            || ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
-            || self.motor_duty_raw >= self.serialized_config.duty_pushback_threshold();
-        let ff_permitted_gate = if crate::trail::trail_control_eligibility(ride_state).is_eligible()
-            && ride_state.mode() == FloatOutBoyMode::Normal
-            && self.trail_inputs_fresh()
-            && !protection_active
-            && !self.trail_unloaded_guard_output.suppress_ff()
+        // Duty and pushback shed optional current without changing the
+        // stabilization law. Slip blocks both. Stale wheel data removes
+        // wheel-based terms while the gyro can still damp rotation.
+        let stabilization_permitted = crate::trail::trail_control_eligibility(ride_state)
+            .is_eligible()
+            && !centering
+            && !wheelslip
+            && !self.trail_unloaded_guard_output.suppress_ff();
+        let observer_valid = self.trail_observer_output.is_primed() && self.trail_inputs_fresh();
+        let ff_permitted_gate = if observer_valid
+            && !ride_state.setpoint_adjustment().is_pushback()
+            && self.motor_duty_raw < self.serialized_config.duty_pushback_threshold()
         {
             crate::trail::FeedforwardPermission::Allowed
         } else {
@@ -1309,10 +1311,11 @@ impl FloatOutBoyPackageState {
             elapsed,
             darkride: ride_state.darkride(),
             traction_control: self.traction_control,
+            stabilization_permitted,
             ff_permitted_gate,
             trail_config: &self.trail_active_config,
             gains: self.trail_gains_output,
-            observer_valid: self.trail_observer_output.is_primed(),
+            observer_valid,
             v_board: self.trail_observer_output.v_board,
             r_slow: self.trail_observer_output.r_slow,
             r_transient: self.trail_observer_output.r_transient,

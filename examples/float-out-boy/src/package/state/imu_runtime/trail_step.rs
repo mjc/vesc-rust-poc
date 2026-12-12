@@ -61,9 +61,9 @@ pub(super) fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
         turn_conf: state.trail_turn_output.turn_conf,
         ff_derate: state.trail_turn_output.ff_derate,
         theta_turn: state.trail_turn_output.theta_turn,
-        m_p: state.trail_gains_output.m_p,
-        m_r: state.trail_gains_output.m_r,
-        m_i: state.trail_gains_output.m_i,
+        m_p: state.trail_allocator_output.applied_gains.m_p,
+        m_r: state.trail_allocator_output.applied_gains.m_r,
+        m_i: state.trail_allocator_output.applied_gains.m_i,
         allocator: state.trail_allocator_output,
         config_persist_failed: state.is_trail_config_persist_failed(),
     });
@@ -461,7 +461,7 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState) -> vescpkg_rs::AngleCur
         .as_newton_meters_per_amp()
         .max(1.0e-3);
     let m_p = if state.trail_config.gains_enable {
-        state.trail_gains_output.m_p
+        state.trail_allocator_output.applied_gains.m_p
     } else {
         1.0
     };

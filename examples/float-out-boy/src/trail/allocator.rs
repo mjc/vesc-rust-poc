@@ -344,6 +344,7 @@ pub fn precompute_motor_bounds(
 /// Signed motor bounds, directional headrooms, and feedback/FF grants emitted by [`TrailCurrentAllocator`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AllocatorOutput {
+    pub(crate) applied_gains: crate::trail::GainScheduleOutput,
     /// Enforceable minimum allowed motor-frame current (`<= 0 A`).
     pub i_min_motor: MotorCurrent,
     /// Enforceable maximum allowed motor-frame current (`>= 0 A`).
@@ -362,7 +363,7 @@ pub struct AllocatorOutput {
     pub i_hit_ff_req: MotorCurrent,
     /// Total optional feedforward granted (motor frame).
     pub i_ff_granted: MotorCurrent,
-    /// Incremental gain and reference request, independent of base feedback.
+    /// Incremental reference request, independent of base feedback.
     pub shaping_request: MotorCurrent,
     /// Admitted after both base feedback and feedforward.
     pub shaping_granted: MotorCurrent,
@@ -524,6 +525,7 @@ impl TrailCurrentAllocator {
         let emitted_motor = clamp_finite(ema_fb + optional, i_min_fb, i_max_fb);
 
         AllocatorOutput {
+            applied_gains: crate::trail::GainScheduleOutput::default(),
             i_min_motor: MotorCurrent::from_amps(i_min_fb),
             i_max_motor: MotorCurrent::from_amps(i_max_fb),
             i_fb_req_motor: MotorCurrent::from_amps(i_fb_req_motor),

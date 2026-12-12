@@ -22,15 +22,20 @@ impl LoopState {
         let elapsed = step_input.elapsed;
         // Stabilization owns P, rate damping, one integral, and the feedback EMA.
         // Only the angle offset is optional. It never winds up the integrator.
-        let active = step_input.ff_permitted_gate.is_allowed()
-            && step_input.observer_valid
+        let ready = step_input.stabilization_permitted
             && !step_input.traction_control
             && input.mode == FloatOutBoyMode::Normal
             && step_input.darkride == FloatOutBoyDarkRideState::Upright
             && self.softstart_pid_limit.current()
                 >= input.motor_current_limits.positive().current();
-        let scheduled = active && step_input.trail_config.gains_enable;
-        let eval = self.evaluate_pid_trail(config, input, elapsed, step_input.gains, scheduled);
+        let gains = if ready && step_input.trail_config.gains_enable {
+            stabilization_gains(config, input, step_input)
+        } else {
+            GainScheduleOutput::default()
+        };
+        let active =
+            ready && step_input.observer_valid && step_input.ff_permitted_gate.is_allowed();
+        let eval = self.evaluate_pid_trail(config, input, elapsed, gains);
         let (fb_req_ride, softstart_pid_limit) = compute_trail_fb_request(input, eval, elapsed);
         let ff_permitted = if active {
             FeedforwardPermission::Allowed
@@ -38,11 +43,10 @@ impl LoopState {
             FeedforwardPermission::Suppressed
         };
         let shaping = if active {
-            let multiplier = if scheduled { step_input.gains.m_p } else { 1.0 };
             input.motor_torque_constant.motor_current_from_torque(
                 crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT
                     .torque_from_motor_current(step_input.optional_angle * config.kp)
-                    .scaled_by(multiplier),
+                    .scaled_by(gains.m_p),
             )
         } else {
             MotorCurrent::ZERO
@@ -67,6 +71,7 @@ impl LoopState {
             },
             shaping,
         );
+        out_alloc.applied_gains = gains;
         let i_fb_clip_pid =
             RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_clip_motor);
         *self = Self {
@@ -97,6 +102,60 @@ impl LoopState {
             RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_granted_motor);
         (commanded_current, i_fb_granted_ride)
     }
+}
+
+// At high pitch rates, waiting for the pitch error to reverse leaves too
+// little current to stop the rotation. Use the gyro even when wheel data
+// is unavailable. The reference is the configured motor rating, never the
+// rapidly changing duty, battery or thermal headroom.
+fn stabilization_gains(
+    config: &LoopConfig,
+    input: &LoopInput,
+    step: &TrailBalanceStepInput<'_>,
+) -> GainScheduleOutput {
+    use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
+    use crate::trail::landing::MAX_COMBINED_RATE_MULTIPLIER;
+    let mut gains = if step.observer_valid {
+        step.gains
+    } else {
+        GainScheduleOutput::default()
+    };
+    let rate = input.pitch_rate * config.kp2;
+    let magnitude = rate.as_amps().abs();
+    let rating = if rate.as_amps() > 0.0 {
+        input.motor_current_limits.negative()
+    } else {
+        input.motor_current_limits.positive()
+    }
+    .as_amps()
+    .abs();
+    if magnitude > 0.0 && rating > 0.0 {
+        let demand = input
+            .motor_torque_constant
+            .motor_current_from_torque(
+                REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(rate),
+            )
+            .as_amps()
+            .abs();
+        // At 5–20% of rated current for damping, blend toward a 50 ms damping
+        // time (kp2 / kp). Retain stronger configured damping and cap
+        // the total multiplier including any landing boost.
+        let lead = input.pitch_rate * VescSeconds::from_seconds(0.050);
+        let target =
+            ((lead * config.kp).as_amps().abs() / magnitude).min(MAX_COMBINED_RATE_MULTIPLIER);
+        if target > 1.0 {
+            let blend = crate::trail::smoothstep_window(demand, 0.05 * rating, 0.20 * rating);
+            gains.m_r = gains.m_r.max(1.0 + blend * (target - 1.0));
+            // Only fade the extra proportional gain on the return stroke,
+            // where it would fight the damping. Keep full P when diverging.
+            let error = input.setpoint - input.balance_pitch;
+            if error.as_degrees() * rate.as_amps() > 0.0 {
+                let fraction = blend * (target - 1.0) / (MAX_COMBINED_RATE_MULTIPLIER - 1.0);
+                gains.m_p = 1.0 + (gains.m_p - 1.0) * (1.0 - fraction);
+            }
+        }
+    }
+    gains
 }
 
 #[cfg_attr(
@@ -135,6 +194,7 @@ pub(crate) struct TrailBalanceStepInput<'a> {
     pub(crate) elapsed: VescSeconds,
     pub(crate) darkride: FloatOutBoyDarkRideState,
     pub(crate) traction_control: bool,
+    pub(crate) stabilization_permitted: bool,
     pub(crate) ff_permitted_gate: FeedforwardPermission,
     pub(crate) trail_config: &'a TrailConfigV1,
     pub(crate) gains: GainScheduleOutput,
@@ -211,6 +271,7 @@ mod trail_anti_windup_tests {
             elapsed: VescSeconds::from_seconds(0.002),
             darkride: FloatOutBoyDarkRideState::Upright,
             traction_control: false,
+            stabilization_permitted: true,
             ff_permitted_gate: FeedforwardPermission::Allowed,
             trail_config: cfg,
             gains: GainScheduleOutput::default(),
@@ -250,6 +311,63 @@ mod trail_anti_windup_tests {
             );
             assert_f32_eq!(out.i_fb_req_motor.as_amps(), 5.0 * sign);
             assert_eq!(out.shaping_request, MotorCurrent::ZERO);
+        }
+    }
+
+    #[test]
+    fn suppressing_optional_current_preserves_scheduled_stabilization() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let bounds = precompute_motor_bounds(
+            &cfg,
+            &symmetric_motor_limits(100.0),
+            BoardSpeed::ZERO,
+            FloatOutBoyMode::Normal,
+        );
+        let mut step = authority_step(&bounds, &cfg);
+        step.gains.m_p = 1.25;
+        step.gains.m_r = 1.5;
+        step.optional_angle = Angle::from_degrees(2.0);
+        step.r_transient = Acceleration::from_meters_per_second_squared(2.0);
+        step.ff_permitted_gate = FeedforwardPermission::Suppressed;
+        let mut input = test_loop_input(5.0, 100.0);
+        input.pitch_rate = AngularVelocity::from_degrees_per_second(10.0);
+        let mut out = AllocatorOutput::default();
+        seeded_state(100.0, 0.0).advance_balance_loop_in_place_with_trail(
+            &test_loop_config(0.0),
+            &input,
+            &step,
+            &mut TrailCurrentAllocator::new(),
+            &mut out,
+        );
+        assert_f32_eq!(out.i_fb_req_motor.as_amps(), 17.5);
+        assert_eq!(out.i_ff_granted, MotorCurrent::ZERO);
+        assert_eq!(out.shaping_granted, MotorCurrent::ZERO);
+    }
+
+    #[test]
+    fn rapid_pitch_damping_only_reduces_added_stiffness_on_the_return_stroke() {
+        let cfg = TrailConfigV1::DEFAULT;
+        let bounds = PrecomputedMotorBounds::default();
+        let mut step = authority_step(&bounds, &cfg);
+        let pid = LoopConfig {
+            kp: AngleCurrentGain::new(20.0),
+            kp2: RateCurrentGain::new(0.6),
+            ..test_loop_config(0.0)
+        };
+        step.gains.m_p = 1.25;
+        step.gains.m_r = 1.4;
+        for sign in [-1.0, 1.0] {
+            let mut input = test_loop_input(sign, 40.0);
+            input.pitch_rate = AngularVelocity::from_degrees_per_second(sign * 20.0);
+            let returning = stabilization_gains(&pid, &input, &step);
+            assert_f32_eq!(returning.m_p, 1.0);
+            assert_f32_eq!(returning.m_r, 1.6);
+            input.pitch_rate = AngularVelocity::from_degrees_per_second(-sign * 20.0);
+            let diverging = stabilization_gains(&pid, &input, &step);
+            assert_f32_eq!(diverging.m_p, 1.25);
+            assert_f32_eq!(diverging.m_r, 1.6);
+            input.pitch_rate = AngularVelocity::ZERO;
+            assert_eq!(stabilization_gains(&pid, &input, &step), step.gains);
         }
     }
 
@@ -397,14 +515,11 @@ mod trail_anti_windup_tests {
             let step = TrailBalanceStepInput {
                 optional_angle: Angle::from_degrees(if k % 80 < 40 { -lean } else { lean }),
                 elapsed: VescSeconds::from_seconds(dt),
-                darkride: FloatOutBoyDarkRideState::Upright,
-                traction_control: false,
                 ff_permitted_gate: if missing {
                     FeedforwardPermission::Suppressed
                 } else {
                     FeedforwardPermission::Allowed
                 },
-                trail_config: &trail,
                 gains: GainScheduleOutput {
                     m_p: 1.2,
                     m_r: 1.3,
@@ -412,13 +527,8 @@ mod trail_anti_windup_tests {
                 },
                 observer_valid: !missing,
                 v_board: v,
-                r_slow: Acceleration::ZERO,
-                r_transient: Acceleration::ZERO,
                 s_v: travel,
-                confidence: 1.0,
-                propulsion_gain: PropulsionGain::try_new(0.1),
-                ff_derate: 0.0,
-                bounds: &bounds,
+                ..authority_step(&bounds, &trail)
             };
             let (mut base_state, mut base_alloc) = (state, allocator);
             let mut base = AllocatorOutput::default();
@@ -500,6 +610,7 @@ mod trail_anti_windup_tests {
                 elapsed: VescSeconds::from_seconds(0.01),
                 darkride: FloatOutBoyDarkRideState::Upright,
                 traction_control: false,
+                stabilization_permitted: true,
                 ff_permitted_gate: FeedforwardPermission::Allowed,
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
@@ -529,6 +640,7 @@ mod trail_anti_windup_tests {
                 elapsed: VescSeconds::from_seconds(0.01),
                 darkride: FloatOutBoyDarkRideState::Upright,
                 traction_control: false,
+                stabilization_permitted: true,
                 ff_permitted_gate: FeedforwardPermission::Allowed,
                 trail_config: &trail_cfg,
                 gains: GainScheduleOutput::default(),
@@ -578,6 +690,7 @@ mod trail_anti_windup_tests {
                     elapsed: VescSeconds::from_seconds(0.01),
                     darkride,
                     traction_control: false,
+                    stabilization_permitted: true,
                     ff_permitted_gate: FeedforwardPermission::Suppressed,
                     trail_config: &trail_cfg,
                     gains: GainScheduleOutput::default(),
@@ -633,6 +746,7 @@ mod trail_anti_windup_tests {
             elapsed: VescSeconds::from_seconds(0.002),
             darkride: FloatOutBoyDarkRideState::Upright,
             traction_control: false,
+            stabilization_permitted: true,
             ff_permitted_gate: FeedforwardPermission::Allowed,
             trail_config: &trail_cfg,
             gains: GainScheduleOutput::default(),
@@ -689,7 +803,6 @@ mod trail_anti_windup_tests {
             &test_loop_input(-1.0, 20.0),
             VescSeconds::from_seconds(0.01),
             GainScheduleOutput::default(),
-            false,
         );
         assert!(inc_eval.raw_increment.as_newton_meters() < 0.0);
         let aw_state = cross.commit_trail_anti_windup(

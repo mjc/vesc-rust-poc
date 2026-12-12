@@ -995,3 +995,36 @@ fn c14_cmd47_cmd48_independence_reset_generation_and_landing_parity() {
     step_phase3_ticks(&mut state, &fw, grounded, Angle::ZERO, &mut tick, 5);
     assert_eq!(state.trail_contact_telemetry.reset_generation(), 1);
 }
+
+#[test]
+fn duty_threshold_sheds_optional_current_but_keeps_scheduled_feedback() {
+    let fw = phase3_test_firmware(2500.0, 4.0, 15.0, 8.0, 0.2, 72.0);
+    let mut state = phase3_running_state(&fw, 0.2, TrailConfigV1::DEFAULT);
+    let now = TimestampTicks::from_ticks(1);
+    state.record_motor_acquisition(now, now);
+    state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+    state.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(4.0);
+    state.trail_gains_output.m_p = 1.25;
+    state.trail_gains_output.m_r = 1.2;
+    state.trail_applied_optional_angle = Angle::from_degrees(0.25);
+    state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(500.0);
+    let threshold = state.serialized_config.duty_pushback_threshold();
+    for duty in [Ratio::from_ratio_const(0.2), threshold] {
+        state.motor_duty_raw = duty;
+        state.run_trail_feel_imu_control_step(
+            state.all_data_payloads.ride_state(),
+            Angle::from_degrees(-1.0),
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+            VescSeconds::from_seconds(0.002),
+        );
+        let alloc = state.trail_allocator_output;
+        assert_eq!(alloc.applied_gains, state.trail_gains_output);
+        if duty == threshold {
+            assert_eq!(alloc.shaping_request, MotorCurrent::ZERO);
+            assert_eq!(alloc.i_ff_granted, MotorCurrent::ZERO);
+        } else {
+            assert!(alloc.shaping_request.as_amps() > 0.0);
+        }
+    }
+}

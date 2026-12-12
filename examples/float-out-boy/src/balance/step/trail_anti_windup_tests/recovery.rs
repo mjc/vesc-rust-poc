@@ -17,6 +17,33 @@ struct Response {
     left_model: Option<u16>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Drive {
+    limit: f32,
+    lagged: bool,
+}
+
+const NOMINAL: Drive = Drive {
+    limit: 40.0,
+    lagged: false,
+};
+
+impl Drive {
+    fn apply(self, current: f32, target: f32, dt: VescSeconds) -> f32 {
+        if self.lagged {
+            // Add a 2 ms first-order motor response after the existing delay.
+            current + (1.0 - (-dt.as_seconds() / 0.002).exp()) * (target - current)
+        } else {
+            target
+        }
+    }
+
+    fn dt(self, k: u16) -> VescSeconds {
+        let jitter = if k.is_multiple_of(2) { 0.0002 } else { -0.0002 };
+        VescSeconds::from_seconds(if self.lagged { 0.002 + jitter } else { 0.002 })
+    }
+}
+
 // Separate plants, including their own PID, feedback EMA and delay lines.
 // Linearized inverted pendulum at 1 m COM height. These are regression
 // envelopes for this model, not physical limits for a rider.
@@ -27,6 +54,7 @@ fn response(
     travel: f32,
     delay: usize,
     pulse_ticks: u16,
+    motor: Drive,
 ) -> Response {
     let enabled = config.is_some();
     let cfg = config.unwrap_or(TrailConfigV1::DEFAULT);
@@ -35,20 +63,20 @@ fn response(
         kp2: RateCurrentGain::new(0.6),
         ..test_loop_config(0.005)
     };
-    let mut controller = seeded_state(40.0, 0.0);
+    let mut controller = seeded_state(motor.limit, 0.0);
     let mut allocator = TrailCurrentAllocator::new();
     let mut scheduler = TrailGainScheduler::new();
     let mut load = TrailLoadSetpointState::new();
     let speed = BoardSpeed::from_meters_per_second(8.0 * travel);
     let bounds = precompute_motor_bounds(
         &cfg,
-        &symmetric_motor_limits(40.0),
+        &symmetric_motor_limits(motor.limit),
         speed,
         FloatOutBoyMode::Normal,
     );
     let mut step = authority_step(&bounds, &cfg);
     step.v_board = speed;
-    let dt = step.elapsed;
+    let mut applied = 0.0_f32;
     let mut out = AllocatorOutput::default();
     let mut r = Response {
         pitch: lean * 3.0,
@@ -60,10 +88,13 @@ fn response(
     let drive = nm_per_amp / (mass * 0.1325);
     step.propulsion_gain = PropulsionGain::try_new(drive);
     for k in 0_u16..13000 {
+        let dt = motor.dt(k);
+        step.elapsed = dt;
         let i = usize::from(k) % delay;
         let (pitch, rate) = samples[i];
         samples[i] = (r.pitch, r.rate);
-        let mut input = test_loop_input(-pitch, 40.0);
+        let mut input = test_loop_input(0.0, motor.limit);
+        input.balance_pitch = Angle::from_degrees(pitch);
         input.pitch_rate = AngularVelocity::from_degrees_per_second(rate);
         let active = enabled && !(205..220).contains(&k);
         step.ff_permitted_gate = if active {
@@ -99,11 +130,11 @@ fn response(
             &mut allocator,
             &mut out,
         );
-        assert!(command.as_amps().abs() <= 40.001);
+        assert!(command.as_amps().abs() <= motor.limit + 0.001);
         r.saturated |= out.i_fb_clip_motor.as_amps().abs() > 0.1;
         r.assisted |= (out.shaping_granted + out.i_ff_granted).as_amps().abs() > 0.01;
         let slot = usize::from(k) % currents.len();
-        let applied = currents[slot];
+        applied = motor.apply(applied, currents[slot], dt);
         currents[slot] = command.as_amps();
         let angular_accel = 9.81 * r.pitch
             + (drive * applied - step.r_transient.as_meters_per_second_squared()).to_degrees();
@@ -166,15 +197,14 @@ impl Response {
 }
 
 // A 50 ms disturbance with 2 or 8 ms sensor lag, 6 ms actuator lag and
-// 30 ms observer dropout. At 500 Hz the slowest baseline takes over 23 s
-// to settle. Require every preset to settle within 20 s and stay there.
+// 30 ms observer dropout. Require all presets to settle within 20 s.
 #[test]
 fn independent_delayed_plants_recover_across_ride_presets() {
     for mass in [55.0, 115.0] {
         for delay in [1, 4] {
             for lean in [-1.0, 1.0] {
                 for travel in [1.0, -1.0] {
-                    let base = response(None, mass, lean, travel, delay, 25);
+                    let base = response(None, mass, lean, travel, delay, 25, NOMINAL);
                     assert!(
                         base.saturated
                             && base.recovered()
@@ -184,7 +214,7 @@ fn independent_delayed_plants_recover_across_ride_presets() {
                     );
                     for preset in TrailRidePreset::ALL {
                         let cfg = preset.apply_to(TrailConfigV1::DEFAULT);
-                        let r = response(Some(cfg), mass, lean, travel, delay, 25);
+                        let r = response(Some(cfg), mass, lean, travel, delay, 25, NOMINAL);
                         assert!(
                             r.saturated
                                 && r.recovered()
@@ -209,14 +239,18 @@ fn independent_delayed_plants_recover_across_ride_presets() {
     }
 }
 
-// At 115 kg and 40 A a 150 ms pulse can exceed the model's range even
-// without Trail Feel. Detect earlier loss of control, never count a run
-// that crossed 15 degrees as a recovery.
 #[test]
-fn sustained_overload_does_not_leave_the_model_before_baseline() {
-    for delay in [1, 4] {
-        for sign in [-1.0, 1.0] {
-            let base = response(None, 115.0, sign, sign, delay, 75);
+fn sustained_overload_recovers_with_and_without_trail() {
+    for delay in [4, 1] {
+        for sign in [1.0, -1.0] {
+            let base = response(None, 115.0, sign, sign, delay, 75, NOMINAL);
+            assert!(
+                base.saturated
+                    && base.recovered()
+                    && base.peak < 8.0
+                    && base.last_unsettled < 10000,
+                "{base:?}"
+            );
             for preset in TrailRidePreset::ALL {
                 let r = response(
                     Some(preset.apply_to(TrailConfigV1::DEFAULT)),
@@ -225,14 +259,67 @@ fn sustained_overload_does_not_leave_the_model_before_baseline() {
                     sign,
                     delay,
                     75,
+                    NOMINAL,
                 );
-                if let Some(tick) = r.left_model {
+                assert!(
+                    r.saturated
+                        && r.assisted
+                        && r.recovered()
+                        && r.peak < 7.0
+                        && r.peak <= base.peak
+                        && r.outside_ticks <= base.outside_ticks
+                        && r.last_unsettled <= base.last_unsettled,
+                    "{preset:?} {r:?} {base:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn recovery_with_jitter_and_motor_lag() {
+    for limit in [30.0, 40.0, 60.0] {
+        for mass in [55.0, 115.0] {
+            for delay in [1, 4] {
+                for ticks in [25, 50, 75] {
+                    let motor = Drive {
+                        limit,
+                        lagged: true,
+                    };
+                    let base = response(None, mass, 1.0, 1.0, delay, ticks, motor);
+                    // At 30 A, 115 kg and 150 ms the baseline can leave
+                    // the linear model. Compare the exit times in that case.
+                    let overload = limit < 40.0 && mass > 100.0 && ticks == 75;
                     assert!(
-                        base.left_model.is_some_and(|b| tick >= b),
-                        "{preset:?} {r:?} {base:?}"
+                        (overload && base.left_model.is_some())
+                            || (base.recovered() && base.peak < 8.0 && base.last_unsettled < 12800),
+                        "{motor:?} {mass} {delay} {ticks} {base:?}"
                     );
-                } else {
-                    assert!(r.recovered(), "{preset:?} {r:?}");
+                    for preset in TrailRidePreset::ALL {
+                        let r = response(
+                            Some(preset.apply_to(TrailConfigV1::DEFAULT)),
+                            mass,
+                            1.0,
+                            1.0,
+                            delay,
+                            ticks,
+                            motor,
+                        );
+                        if let Some(tick) = r.left_model {
+                            assert!(
+                                base.left_model.is_some_and(|b| tick >= b),
+                                "{preset:?} {r:?} {base:?}"
+                            );
+                        } else {
+                            assert!(
+                                r.recovered()
+                                    && r.peak < 7.0
+                                    && r.peak <= base.peak + 0.1
+                                    && r.last_unsettled < 11000,
+                                "{motor:?} {mass} {delay} {ticks} {preset:?} {r:?} {base:?}"
+                            );
+                        }
+                    }
                 }
             }
         }

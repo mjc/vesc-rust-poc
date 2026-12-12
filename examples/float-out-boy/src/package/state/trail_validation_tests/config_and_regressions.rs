@@ -638,6 +638,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
     };
     use vescpkg_rs::*;
 
+    let slip_fw = vescpkg_rs::test_support::FirmwareTest::new();
     let mut bms_state = FloatOutBoyPackageState::default();
     let mut bms_cfg = *crate::config::FloatOutBoyConfigImage::defaults().as_bytes();
     bms_cfg[190] = 1;
@@ -662,7 +663,7 @@ fn regression_bms_stale_hv_and_pushback_zero_slew() {
         crate::config::FloatOutBoyConfigImage::from_serialized(bad_lv_speed.as_bytes()).is_none()
     );
 
-    let slip_fw = vescpkg_rs::test_support::FirmwareTest::new()
+    let slip_fw = slip_fw
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
             VehicleSpeed::new(Speed::from_meters_per_second(3.5)),

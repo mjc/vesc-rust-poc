@@ -104,15 +104,8 @@ impl LoopState {
         input: &LoopInput,
         elapsed: VescSeconds,
         gains: GainScheduleOutput,
-        gains_enable: bool,
     ) -> TrailPidEval {
         let error = input.setpoint - input.balance_pitch;
-        let (m_p, m_r) = if gains_enable {
-            (gains.m_p, gains.m_r)
-        } else {
-            (1.0, 1.0)
-        };
-
         let (prev_integral, raw_increment, integral) = if config.ki.is_positive() {
             let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
             let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(inc_curr);
@@ -132,11 +125,11 @@ impl LoopState {
 
         let angle_proportional = REFLOAT_COMPAT_TORQUE_CONSTANT
             .torque_from_motor_current(error * config.kp)
-            .scaled_by(m_p);
+            .scaled_by(gains.m_p);
 
         let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
             .torque_from_motor_current(input.pitch_rate * -config.kp2)
-            .scaled_by(m_r);
+            .scaled_by(gains.m_r);
 
         TrailPidEval {
             torques: Torques {

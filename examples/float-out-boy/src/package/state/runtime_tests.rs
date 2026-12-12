@@ -37,6 +37,7 @@ fn startup_expires_disengage_epoch_one_minute_like_fixed_refloat() {
 
 #[test]
 fn startup_epoch_also_controls_bms_connection_grace_like_refloat() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     enable_bms(&mut state);
     state.initialize_time_epochs(TimestampTicks::from_ticks(10_000));
