@@ -38,7 +38,7 @@ pub use vescpkg_rs::protocol_buffer::{
 /// Convert a firmware radian angle to the degrees used by FOB app data.
 #[must_use]
 pub fn degrees(angle: vescpkg_rs::prelude::Angle) -> f32 {
-    vescpkg_rs::prelude::Angle::from(angle).as_degrees()
+    angle.as_degrees()
 }
 
 pub use self::realtime::{

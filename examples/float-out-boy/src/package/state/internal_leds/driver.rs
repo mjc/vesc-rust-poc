@@ -143,7 +143,7 @@ fn encode(
                         return false;
                     };
                     *slot = pulse;
-                    pulse_index += 1;
+                    pulse_index = pulse_index.saturating_add(1);
                 }
             }
         }

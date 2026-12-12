@@ -57,9 +57,9 @@ fn ride_only(ride: super::FloatOutBoyLedUpdate) -> super::FloatOutBoyLedUpdate {
 fn hue_pixels_match_the_libm_power_reference_for_every_byte() {
     for hue in 0_u8..=u8::MAX {
         let normalized = f32::from(hue) / 255.0 * 3.0;
-        let red = vescpkg_rs::remainder(normalized + 0.5, 3.0);
-        let green = vescpkg_rs::remainder(normalized + 2.5, 3.0);
-        let blue = vescpkg_rs::remainder(normalized + 1.5, 3.0);
+        let red = vescpkg_rs::fmod(normalized + 0.5, 3.0);
+        let green = vescpkg_rs::fmod(normalized + 2.5, 3.0);
+        let blue = vescpkg_rs::fmod(normalized + 1.5, 3.0);
         let tweak = |channel: f32, exponent: f32| {
             if channel < 1.0 {
                 1.0 - vescpkg_rs::pow(1.0 - channel, exponent)

@@ -16,23 +16,20 @@ use crate::protocol::{
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
     encode_float_out_boy_all_data_fault_response,
 };
-use vescpkg_rs::prelude::*;
-use vescpkg_rs::test_support::LoaderInfo;
+use vescpkg_rs::test_support::{FirmwareTest, TestPackage};
+use vescpkg_rs::*;
 
 #[test]
 fn test_package_lib_init_installs_state_and_runs_startup() {
-    let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
-    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let mut info = LoaderInfo::new();
-
-    assert!(crate::package_lib_init(&raw mut info));
+    let _firmware = FirmwareTest::new();
+    let package = TestPackage::<crate::FloatOutBoyPackage>::start()
+        .expect("start Float Out Boy package in host tests");
     // Upstream Float Out Boy v1.2.1 installs `stop`/`Data *` at
     // `third_party/float-out-boy/src/main.c:2431-2432` before the registration tail at
     // `third_party/float-out-boy/src/main.c:2456-2459`; host test builds run
     // the full startup sequence against the `test-support` firmware shims.
-    assert!(info.has_stop_handler());
-    assert!(info.argument().is_some());
-    assert!(vescpkg_rs::test_support::stop_package(&mut info));
+    assert!(package.is_state_installed());
+    assert!(package.stop());
 }
 
 #[test]
@@ -215,7 +212,7 @@ fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
     assert_eq!(
         FloatOutBoyAppDataCommand::try_from(200)
             .expect_err("unstable command should stay explicit"),
-        200
+        UnknownWireId::new(200)
     );
 }
 

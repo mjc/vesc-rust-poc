@@ -73,7 +73,7 @@ fn full_res_runtime_tune_applies_and_clamps_values() {
     let config_bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN] = &bytes;
     config.copy_from_bytes(config_bytes);
     let balance = config.balance();
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 60.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 60.0);
     assert_f32_eq!(
         balance
             .turn_tilt_start_erpm()
@@ -99,7 +99,7 @@ fn full_res_runtime_tune_ignores_incomplete_override_block() {
     let original_kp = FloatOutBoyConfigImage::defaults()
         .balance()
         .kp()
-        .as_amps_per_degree();
+        .effective_amps_per_degree();
 
     edit_full_res_runtime_tune(
         &mut FloatOutBoyConfigEditor::from_bytes(&mut bytes),
@@ -108,5 +108,8 @@ fn full_res_runtime_tune_ignores_incomplete_override_block() {
 
     let mut config = FloatOutBoyConfigImage::defaults();
     config.copy_from_bytes(&bytes);
-    assert_f32_eq!(config.balance().kp().as_amps_per_degree(), original_kp);
+    assert_f32_eq!(
+        config.balance().kp().effective_amps_per_degree(),
+        original_kp
+    );
 }

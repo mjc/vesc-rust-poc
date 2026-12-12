@@ -65,18 +65,8 @@ pub(super) fn float_out_boy_imu_callback_with_state(
     state: &mut FloatOutBoyPackageState,
     sample: ImuReadSample,
 ) {
-    let firmware = vescpkg_rs::Firmware::new();
-    let clock = firmware.clock();
-    let inputs = ImuCallbackInputs::sample(firmware.imu(), clock);
-    commit_imu_callback_sample(
-        state,
-        &inputs,
-        sample,
-        clock.timer_now(),
-        clock.now(),
-        clock.timer_elapsed_since(inputs.sampled_at),
-        firmware.motor(),
-    );
+    let mut ctx = vescpkg_rs::test_support::TestCallbackContext::new(state);
+    let _ = ctx.imu_read::<FloatOutBoyImuRead>(sample);
 }
 
 /// Register Float Out Boy's concrete IMU read handler.

@@ -35,7 +35,7 @@ fn acceleration_is_normalized_to_elapsed_seconds() {
         );
     }
 
-    assert_f32_eq!(tracker.0.average().as_revolutions_per_minute(), 5_000.0);
+    assert_f32_eq!(tracker.0.average().as_rpm_per_second(), 5_000.0);
 }
 
 #[test]
@@ -56,8 +56,8 @@ fn acceleration_window_tracks_refloat_eight_hertz_cutoff() {
         );
     }
 
-    assert_f32_eq!(at_500_hz.0.average().as_revolutions_per_minute(), 5_000.0);
-    assert_f32_eq!(at_832_hz.0.average().as_revolutions_per_minute(), 8_320.0);
+    assert_f32_eq!(at_500_hz.0.average().as_rpm_per_second(), 5_000.0);
+    assert_f32_eq!(at_832_hz.0.average().as_rpm_per_second(), 8_320.0);
 }
 
 #[test]

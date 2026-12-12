@@ -11,8 +11,8 @@ use crate::protocol::{
     FloatOutBoyRealtimeMotorCurrents, FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::*;
 
 fn integral_current_amps(state: &FloatOutBoyPackageState) -> f32 {
     REFLOAT_COMPAT_TORQUE_CONSTANT
@@ -82,8 +82,8 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -216,8 +216,8 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -279,8 +279,8 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             lifecycle,
-            telemetry.telemetry(),
-            imu,
+            &telemetry.telemetry(),
+            &imu,
             &[
                 FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -333,8 +333,8 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -408,8 +408,8 @@ fn tick_realtime_data(
     tick_float_out_boy_state_and_handle_packet(
         state,
         TimestampTicks::from_ticks(tick),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -434,7 +434,7 @@ fn expected_smoothed_current(state: &FloatOutBoyPackageState, setpoint_error: f3
         .positive()
         .current()
         .as_amps();
-    let new_current = ((setpoint_error * balance.kp().as_amps_per_degree() + expected_i)
+    let new_current = ((setpoint_error * balance.kp().effective_amps_per_degree() + expected_i)
         * torque_output_scale(state))
     .clamp(-current_limit, current_limit);
     new_current * output_alpha()
@@ -487,7 +487,7 @@ fn app_data_normal_algorithm_trace_matches_float_out_boy_loop_order() {
     // Upstream main loop calls `motor_control_apply` from the IMU callback;
     // requested current takes the current-control branch at
     // `third_party/float-out-boy/src/motor_control.c:92-99`.
-    assert_eq!(telemetry.keep_alive_count(), 1);
+    assert_eq!(telemetry.reset_timeout_count(), 1);
     assert_eq!(telemetry.current_off_delay_count(), 1);
     assert_eq!(telemetry.current_command_count(), 1);
     assert!(
@@ -552,7 +552,7 @@ fn imu_sample_with_rates(
             ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
             ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
         ),
-        ImuSamplePeriod::new(elapsed),
+        elapsed,
     )
 }
 
@@ -625,8 +625,8 @@ fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
     let mut darkride_state = make_state(false);
     darkride_state.handle_imu_control_sample(
         sample,
-        telemetry.imu(),
-        telemetry.motor(),
+        &telemetry.imu(),
+        &telemetry.motor(),
         TimestampTicks::from_ticks(1),
     );
     let expected_darkride = 10.0 - 20.0 * alpha_25hz;
@@ -644,8 +644,8 @@ fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
     let mut traction_state = make_state(true);
     traction_state.handle_imu_control_sample(
         sample,
-        traction_telemetry.imu(),
-        traction_telemetry.motor(),
+        &traction_telemetry.imu(),
+        &traction_telemetry.motor(),
         TimestampTicks::from_ticks(1),
     );
     assert_eq!(traction_telemetry.commanded_current(), MotorCurrent::ZERO);
@@ -710,8 +710,8 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
 
         state.handle_imu_control_sample(
             sample,
-            telemetry.imu(),
-            telemetry.motor(),
+            &telemetry.imu(),
+            &telemetry.motor(),
             TimestampTicks::from_ticks(u32::try_from(tick + 1).expect("small tick")),
         );
 

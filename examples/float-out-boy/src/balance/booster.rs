@@ -47,7 +47,7 @@ impl Branch {
         .clamp(0.0, 1.0);
         match self {
             Self::Brake => torque = torque.plus(torque.scaled_by(stiffness)),
-            Self::Accel => angle = angle / (1.0 + stiffness),
+            Self::Accel => angle /= 1.0 + stiffness,
         }
 
         // C map: `booster.c:63-72` applies a deadband, linear ramp, then

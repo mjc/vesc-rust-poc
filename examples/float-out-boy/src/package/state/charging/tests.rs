@@ -111,16 +111,16 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     let mut now = || TimestampTicks::from_ticks(10_000);
     let mut discard = |_bytes: &[u8]| true;
     assert!(state.handle_packet_with_telemetry(
-        telemetry.telemetry(),
+        &telemetry.telemetry(),
         &mut now,
         &mut discard,
         &packet,
     ));
 
     state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        telemetry.imu(),
-        telemetry.motor(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
+        &telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         TimestampTicks::from_ticks(60_000),
@@ -130,9 +130,9 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
 
     state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        telemetry.imu(),
-        telemetry.motor(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
+        &telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         TimestampTicks::from_ticks(60_001),

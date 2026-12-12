@@ -17,7 +17,7 @@ fn dispatch(
 ) -> Vec<u8> {
     let (handled, response) = send_app_data_reply(
         state,
-        firmware.telemetry(),
+        &firmware.telemetry(),
         vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         packet,
     );
@@ -46,7 +46,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
         }
         let mut replies = 0;
         let handled = state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| {
                 replies += 1;
@@ -64,7 +64,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
     for packet in [&[][..], &[101][..], &[100, 24][..]] {
         let mut state = external_state();
         assert!(!state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| true,
             packet,
@@ -264,7 +264,7 @@ fn lights_control_preserves_live_internal_renderer_state_like_refloat() {
         &mut state,
         vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
     );
-    tick.run(firmware.telemetry(), 1.0, |_| {});
+    tick.run(&firmware.telemetry(), 1.0, |_| {});
     state.finish_internal_led_tick(tick);
     assert!(!state.aux_backup_due(vescpkg_rs::prelude::OdometerMeters::from_meters(0)));
     let before = state.internal_led_renderer_for_test().unwrap();
@@ -292,7 +292,7 @@ fn light_control_payload_is_forwarded_once_by_poll_and_device_info_echoes_name()
     let mut state = external_state();
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[101, 26, 10, 20, 30, 0xaa, 0x55],
@@ -359,7 +359,7 @@ fn light_control_relay_is_safely_capped_at_refloats_64_byte_storage() {
     command.extend(0_u8..70);
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
         &command,
@@ -377,7 +377,7 @@ fn refloat_reserved_lcm_debug_command_remains_undispatched() {
     let mut sent = false;
 
     assert!(!state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| {
             sent = true;

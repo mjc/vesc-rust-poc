@@ -36,6 +36,9 @@ pub(super) fn setup(
     pin_config: FloatOutBoyLedPinConfig,
     pulses: &mut [u16],
 ) -> bool {
+    let Some(pin) = pin.ws2812_pin() else {
+        return false;
+    };
     // SAFETY: the package's internal LED driver owns this pin's timer/DMA tuple
     // and keeps `pulses` allocated and immutable until quiesce or teardown.
     unsafe { ws2812::setup(pin, pin_config.into(), pulses) }

@@ -1,5 +1,6 @@
 use super::ExtBms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
+use crate::package::REFLOAT_BMS_POLICY;
 use crate::package::test_support::sample_all_data_payloads;
 use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
 use vescpkg_rs::{BmsFaults, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
@@ -95,7 +96,13 @@ fn bms_thresholds_decode_exact_generated_offsets_and_signed_temperatures() {
 
 #[test]
 fn disabled_bms_clears_every_fault_like_float_out_boy_bms_update() {
-    let faults = BmsFaults::evaluate(false, sample(), thresholds(), BmsStartupGrace::Elapsed);
+    let faults = BmsFaults::evaluate(
+        false,
+        sample(),
+        thresholds(),
+        BmsStartupGrace::Elapsed,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::empty());
 }
@@ -111,7 +118,13 @@ fn stale_bms_after_startup_timeout_reports_connection_only() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Elapsed);
+    let faults = BmsFaults::evaluate(
+        true,
+        stale,
+        thresholds(),
+        BmsStartupGrace::Elapsed,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::CONNECTION);
 }
@@ -127,7 +140,13 @@ fn stale_placeholder_during_startup_grace_suppresses_every_telemetry_fault() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
+    let faults = BmsFaults::evaluate(
+        true,
+        stale,
+        thresholds(),
+        BmsStartupGrace::Active,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::empty());
 }
@@ -143,7 +162,13 @@ fn stale_bms_during_startup_grace_suppresses_telemetry_faults() {
         VescSeconds::from_seconds(6.0),
     );
 
-    let faults = BmsFaults::evaluate(true, stale, thresholds(), BmsStartupGrace::Active);
+    let faults = BmsFaults::evaluate(
+        true,
+        stale,
+        thresholds(),
+        BmsStartupGrace::Active,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::empty());
 }
@@ -159,7 +184,13 @@ fn placeholder_at_exact_message_timeout_is_still_evaluated_as_fresh() {
         VescSeconds::from_seconds(5.0),
     );
 
-    let faults = BmsFaults::evaluate(true, at_timeout, thresholds(), BmsStartupGrace::Elapsed);
+    let faults = BmsFaults::evaluate(
+        true,
+        at_timeout,
+        thresholds(),
+        BmsStartupGrace::Elapsed,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::CELL_UNDER_VOLTAGE);
 }
@@ -175,7 +206,13 @@ fn bms_threshold_crossings_set_every_float_out_boy_fault() {
         VescSeconds::ZERO,
     );
 
-    let faults = BmsFaults::evaluate(true, sample, thresholds(), BmsStartupGrace::Active);
+    let faults = BmsFaults::evaluate(
+        true,
+        sample,
+        thresholds(),
+        BmsStartupGrace::Active,
+        REFLOAT_BMS_POLICY,
+    );
 
     for fault in [
         BmsFaults::BMS_OVER_TEMPERATURE,
@@ -210,7 +247,13 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
         BmsTemperature::from_degrees_celsius(0),
     );
 
-    let faults = BmsFaults::evaluate(true, sample, thresholds, BmsStartupGrace::Active);
+    let faults = BmsFaults::evaluate(
+        true,
+        sample,
+        thresholds,
+        BmsStartupGrace::Active,
+        REFLOAT_BMS_POLICY,
+    );
 
     assert_eq!(faults, BmsFaults::empty());
 }
@@ -219,7 +262,10 @@ fn equal_or_disabled_bms_thresholds_do_not_fault() {
 fn bms_state_starts_like_float_out_boy_bms_init() {
     let state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    assert_eq!(state.bms_sample_for_test(), BmsSample::source_startup());
+    assert_eq!(
+        state.bms_sample_for_test(),
+        BmsSample::with_startup_age(REFLOAT_BMS_POLICY.startup_sample_age())
+    );
 }
 
 #[test]

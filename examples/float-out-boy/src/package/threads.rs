@@ -530,9 +530,8 @@ fn run_aux_led_step(
         }
     });
     // If shutdown prevented returning `led_tick` to shared state, dropping
-    // `led_tick` tears down its `Ws2812Strip` via RAII and automatically
+    // `led_tick` at scope exit tears down its `Ws2812Strip` via RAII and automatically
     // retains the pinned DMA buffer and peripheral lease if teardown fails.
-    drop(led_tick);
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]

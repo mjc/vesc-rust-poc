@@ -365,13 +365,6 @@ impl FloatOutBoyInternalLedTick {
     }
 
     #[cfg(test)]
-    pub(crate) fn teardown_or_retain_dma_owner(self) {
-        let _retained = self.teardown_or_retain_dma_owner_with(|runtime| {
-            runtime.driver.destroy(hardware::teardown)
-        });
-    }
-
-    #[cfg(test)]
     fn teardown_or_retain_dma_owner_with(
         mut self,
         teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,

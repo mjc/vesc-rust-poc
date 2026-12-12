@@ -148,7 +148,7 @@ impl FloatOutBoyPackageState {
 
     fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
         if self.flywheel.offsets.needs_calibration() || recalibrate {
-            let pitch = Angle::from(self.all_data_payloads.pitch());
+            let pitch = self.all_data_payloads.pitch();
             if pitch.abs() < Angle::from_degrees(70.0) {
                 if self.flywheel.config.is_some() {
                     self.prepare_flywheel_restore();
@@ -157,10 +157,8 @@ impl FloatOutBoyPackageState {
                 self.set_ride_mode(FloatOutBoyMode::Normal);
                 return Some(false);
             }
-            self.flywheel.offsets = FloatOutBoyFlywheelOffsets::calibrated(
-                pitch,
-                Angle::from(self.all_data_payloads.roll()),
-            );
+            self.flywheel.offsets =
+                FloatOutBoyFlywheelOffsets::calibrated(pitch, self.all_data_payloads.roll());
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         } else {
             self.alert_beeper(FloatOutBoyBeeperAlert::Short(3));

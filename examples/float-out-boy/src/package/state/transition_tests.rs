@@ -69,8 +69,8 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(30_000),
-            telemetry.telemetry(),
-            telemetry.imu(),
+            &telemetry.telemetry(),
+            &telemetry.imu(),
             &[
                 crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -92,8 +92,8 @@ fn running_simple_start_heel_lifts_after_its_one_second_grace_like_refloat_time_
             assert!(tick_float_out_boy_state_and_handle_packet(
                 &mut state,
                 TimestampTicks::from_ticks(ticks),
-                telemetry.telemetry(),
-                telemetry.imu(),
+                &telemetry.telemetry(),
+                &telemetry.imu(),
                 &[
                     crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                     crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -127,8 +127,8 @@ fn running_both_footpads_at_zero_erpm_keep_balancing_past_refloat_switch_delays(
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(ticks),
-            telemetry.telemetry(),
-            telemetry.imu(),
+            &telemetry.telemetry(),
+            &telemetry.imu(),
             &[
                 crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -140,7 +140,7 @@ fn running_both_footpads_at_zero_erpm_keep_balancing_past_refloat_switch_delays(
     }
 
     assert!(state.apply_motor_control(
-        telemetry.motor(),
+        &telemetry.motor(),
         FloatOutBoyRunState::Running,
         TimestampTicks::from_ticks(10_001),
     ));
@@ -172,8 +172,8 @@ fn running_darkride_activates_and_clears_with_float_out_boy_roll_hysteresis() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(ticks),
-            telemetry.telemetry(),
-            imu,
+            &telemetry.telemetry(),
+            &imu,
             &packet,
         ));
         assert_eq!(
@@ -200,8 +200,8 @@ fn running_darkride_stays_upright_when_feature_is_disabled() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(ticks),
-            telemetry.telemetry(),
-            imu,
+            &telemetry.telemetry(),
+            &imu,
             &packet,
         ));
     }
@@ -232,8 +232,8 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(10_301),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -268,8 +268,8 @@ fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(10_301),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -298,8 +298,8 @@ fn app_data_running_flywheel_pressed_footpad_stops_like_upstream_fix() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -334,8 +334,8 @@ fn app_data_running_flywheel_stop_clears_wheelslip_like_float_out_boy_state_stop
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -360,8 +360,8 @@ fn app_data_running_darkride_footpads_stop_like_float_out_boy_fault_check() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -389,8 +389,8 @@ fn app_data_running_darkride_timed_low_erpm_stops_like_float_out_boy_fault_check
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -433,8 +433,8 @@ fn app_data_running_darkride_enabled_high_roll_stops_like_float_out_boy_fault_ch
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -460,8 +460,8 @@ fn app_data_running_darkride_no_footpads_does_not_use_normal_full_switch_fault()
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -502,8 +502,8 @@ fn full_switch_stopped_state_with_pitch(
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         stop_ticks,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -536,8 +536,8 @@ fn tick_ready_engagement(
     assert!(tick_float_out_boy_state_and_handle_packet(
         state,
         ticks,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -653,8 +653,8 @@ fn app_data_running_roll_stopped_after_delay_like_float_out_boy_fault_check() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -667,7 +667,7 @@ fn app_data_running_roll_stopped_after_delay_like_float_out_boy_fault_check() {
     // Upstream `state_stop` leaves modifier state intact; READY suppresses motor
     // output, and the next `engage` clears it through `reset_runtime_vars`.
     assert_eq!(state.all_data_payloads().setpoints(), setpoints_before_stop);
-    assert!(!state.apply_requested_motor_current(telemetry.motor()));
+    assert!(!state.apply_requested_motor_current(&telemetry.motor()));
     assert_eq!(telemetry.current_command_count(), 0);
 }
 
@@ -705,8 +705,8 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -716,7 +716,7 @@ fn app_data_running_pitch_stopped_after_delay_like_float_out_boy_fault_check() {
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
     assert_eq!(ride_state.stop_condition(), FloatOutBoyStopCondition::Pitch);
-    assert!(state.apply_motor_control(telemetry.motor(), ride_state.run_state(), lifecycle));
+    assert!(state.apply_motor_control(&telemetry.motor(), ride_state.run_state(), lifecycle));
     assert_f32_eq!(telemetry.commanded_current().current().as_amps(), 6.0);
 
     telemetry.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
@@ -767,8 +767,8 @@ fn app_data_running_darkride_simple_start_single_footpad_stops_during_engage_gra
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -796,8 +796,8 @@ fn app_data_running_darkride_high_erpm_stops_like_float_out_boy_fault_check() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -837,8 +837,8 @@ fn engage_refreshes_switch_fault_timers() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         tick,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -872,9 +872,9 @@ fn imu_timeout_stops_running_and_requires_recovery_grace_before_engaging() {
     // > 0.1s (1,000 ticks at 10 kHz) without IMU samples triggers timeout.
     let timeout_tick = TimestampTicks::from_ticks(1_001);
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         timeout_tick,
@@ -898,9 +898,9 @@ fn imu_timeout_stops_running_and_requires_recovery_grace_before_engaging() {
         .imu_timeout
         .record_sample(TimestampTicks::from_ticks(2_000));
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         TimestampTicks::from_ticks(2_500),
@@ -917,9 +917,9 @@ fn imu_timeout_stops_running_and_requires_recovery_grace_before_engaging() {
         .imu_timeout
         .record_sample(TimestampTicks::from_ticks(3_000));
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(3.0)),
         TimestampTicks::from_ticks(3_002),
@@ -942,9 +942,9 @@ fn imu_timeout_keeps_darkride_ready_until_settled_and_preserves_fw_fault_beep_pr
     state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
 
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         TimestampTicks::from_ticks(1_001),
@@ -977,17 +977,17 @@ fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
 
     // > 30 min idle + > 60s nag triggers READY idle alert while IMU timeout is active.
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         TimestampTicks::from_ticks(18_610_000),
     );
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        imu,
-        motor,
+        &telemetry.telemetry(),
+        &imu,
+        &motor,
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         TimestampTicks::from_ticks(19_300_000),
@@ -1001,9 +1001,9 @@ fn ready_idle_alert_does_not_overwrite_imu_timeout_or_fw_fault_beep_reason() {
     let telemetry =
         telemetry.with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
     let _ = state.refresh_main_loop_runtime_state(
-        telemetry.telemetry(),
-        telemetry.imu(),
-        telemetry.motor(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
+        &telemetry.motor(),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         vescpkg_rs::AdcVoltage::new(Voltage::from_volts(0.0)),
         TimestampTicks::from_ticks(19_910_000),
@@ -1033,8 +1033,8 @@ fn darkride_active_does_not_trigger_upright_quickstop_like_refloat() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(1),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -1067,8 +1067,8 @@ fn darkride_active_does_not_trigger_upright_reversestop_no_footpads_like_refloat
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(1),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -1115,8 +1115,8 @@ fn reverse_stop_no_footpads_refreshes_dirty_landing_window_and_ready_ticks_do_no
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         stop_ticks,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -1178,16 +1178,16 @@ fn darkride_low_erpm_timer_survives_brief_high_erpm_excursion_like_refloat() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(0),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let telemetry = telemetry.with_motor_erpm(500.0);
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(4_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1200,8 +1200,8 @@ fn darkride_low_erpm_timer_survives_brief_high_erpm_excursion_like_refloat() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(4_500),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1213,8 +1213,8 @@ fn darkride_low_erpm_timer_survives_brief_high_erpm_excursion_like_refloat() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(5_001),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let ride_state = state.all_data_payloads().ride_state();
@@ -1253,8 +1253,8 @@ fn production_upright_fault_collisions_preserve_refloat_priority() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut half_vs_pitch,
         TimestampTicks::from_ticks(10_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1281,8 +1281,8 @@ fn production_upright_fault_collisions_preserve_refloat_priority() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut quickstop_vs_pitch,
         TimestampTicks::from_ticks(10_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1313,8 +1313,8 @@ fn production_darkride_fault_collisions_preserve_refloat_priority() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut erpm_vs_engage,
         TimestampTicks::from_ticks(10_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1338,8 +1338,8 @@ fn production_darkride_fault_collisions_preserve_refloat_priority() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut engage_vs_pitch,
         TimestampTicks::from_ticks(10_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1368,8 +1368,8 @@ fn flip_upright_to_darkride_preserves_shared_switch_timer_continuity() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut flip_state,
         TimestampTicks::from_ticks(0),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1382,8 +1382,8 @@ fn flip_upright_to_darkride_preserves_shared_switch_timer_continuity() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut flip_state,
         TimestampTicks::from_ticks(1_200),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let ride_state = flip_state.all_data_payloads().ride_state();
@@ -1422,8 +1422,8 @@ fn upright_reversestop_footpad_release_beats_quickstop() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(10_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
 
@@ -1452,8 +1452,8 @@ fn flywheel_footpad_press_latches_abort_even_when_roll_fault_expires() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(5_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     let stopped = state.all_data_payloads().ride_state();
@@ -1475,8 +1475,8 @@ fn flywheel_footpad_press_latches_abort_even_when_roll_fault_expires() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(5_010),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1525,8 +1525,8 @@ fn engage_restarts_angle_fault_timers_for_first_running_ticks() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(6_000),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &packet,
     ));
     assert_eq!(
@@ -1554,8 +1554,8 @@ fn engage_restarts_angle_fault_timers_for_first_running_ticks() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(6_050),
-        running_telemetry.telemetry(),
-        running_telemetry.imu(),
+        &running_telemetry.telemetry(),
+        &running_telemetry.imu(),
         &packet,
     ));
     assert_eq!(

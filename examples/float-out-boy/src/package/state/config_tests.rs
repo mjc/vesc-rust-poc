@@ -87,11 +87,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     ));
 
     let persisted = firmware
-        .with_effects(|effects| {
-            firmware
-                .eeprom()
-                .read_image::<FLOAT_OUT_BOY_EEPROM_LEN>(effects)
-        })
+        .with_effects(|effects| effects.eeprom().read_image::<FLOAT_OUT_BOY_EEPROM_LEN>())
         .expect("the safely stopped flush must persist the pending image");
     assert_eq!(&persisted[..second.as_bytes().len()], second.as_bytes());
     assert_eq!(state.active_config_image(), volatile);
@@ -186,8 +182,8 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut discard = |_bytes: &[u8]| true;
     assert!(dispatch_state.handle_packet_with_runtime(
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &mut now,
         &mut discard,
         &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 13, 0],
@@ -271,11 +267,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     ));
 
     let persisted = firmware
-        .with_effects(|effects| {
-            firmware
-                .eeprom()
-                .read_image::<FLOAT_OUT_BOY_EEPROM_LEN>(effects)
-        })
+        .with_effects(|effects| effects.eeprom().read_image::<FLOAT_OUT_BOY_EEPROM_LEN>())
         .expect("the next safe stop must retry the failed deferred snapshot");
     assert_eq!(&persisted[..pending.as_bytes().len()], pending.as_bytes());
 }
@@ -340,7 +332,7 @@ fn handle_config_command(
     let mut packet = vec![FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command.id()];
     packet.extend_from_slice(payload);
     state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
         &packet,
@@ -374,23 +366,18 @@ fn set_firmware_imu_settings(
     integral_gain: f32,
     acceleration_confidence_decay: f32,
 ) {
-    let settings = firmware.settings();
     firmware.with_effects(|effects| {
+        let settings = effects.settings();
         settings
             .set_imu_mahony_proportional_gain(
-                effects,
                 ImuMahonyProportionalGain::try_new(proportional_gain).unwrap(),
             )
             .unwrap();
         settings
-            .set_imu_mahony_integral_gain(
-                effects,
-                ImuMahonyIntegralGain::try_new(integral_gain).unwrap(),
-            )
+            .set_imu_mahony_integral_gain(ImuMahonyIntegralGain::try_new(integral_gain).unwrap())
             .unwrap();
         settings
             .set_imu_acceleration_confidence_decay(
-                effects,
                 Ratio::from_ratio(acceleration_confidence_decay).unwrap(),
             )
             .unwrap();
@@ -436,7 +423,7 @@ fn refloat_1_2_1_config_signature_resets_to_cutoff_defaults() {
     let mut legacy = [0; FLOAT_OUT_BOY_EEPROM_LEN];
     legacy[..4].copy_from_slice(&[0x90, 0xb7, 0xa9, 0xba]);
     firmware
-        .with_effects(|effects| firmware.eeprom().write_bytes(effects, &legacy))
+        .with_effects(|effects| effects.eeprom().write_bytes(&legacy))
         .unwrap();
 
     let state =
@@ -869,7 +856,7 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
 #[test]
 fn startup_distinguishes_eeprom_read_failure_from_an_invalid_image() {
     let firmware = FirmwareTest::new();
-    let failed_address = vescpkg_rs::CustomEepromAddress::from_index(2).expect("test address fits");
+    let failed_address = vescpkg_rs::EepromWordOffset::from_index(2);
     firmware.fail_eeprom_read(failed_address);
 
     let read_failed =
@@ -890,11 +877,7 @@ fn startup_distinguishes_eeprom_read_failure_from_an_invalid_image() {
     let firmware = FirmwareTest::new();
     assert!(
         firmware
-            .with_effects(|effects| {
-                firmware
-                    .eeprom()
-                    .write_bytes(effects, &[0; FLOAT_OUT_BOY_EEPROM_LEN])
-            })
+            .with_effects(|effects| effects.eeprom().write_bytes(&[0; FLOAT_OUT_BOY_EEPROM_LEN]))
             .is_ok()
     );
     let invalid =
@@ -915,7 +898,7 @@ fn startup_distinguishes_eeprom_read_failure_from_an_invalid_image() {
 #[test]
 fn config_save_failure_has_no_write_acknowledgement() {
     let firmware = FirmwareTest::new();
-    let address = vescpkg_rs::CustomEepromAddress::from_index(0).expect("zero fits");
+    let address = vescpkg_rs::EepromWordOffset::from_index(0);
     firmware.fail_eeprom_write(address);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
@@ -927,7 +910,7 @@ fn config_save_failure_has_no_write_acknowledgement() {
     ));
     assert_eq!(state.tick_beeper(), None);
     assert_eq!(
-        firmware.with_effects(|effects| firmware.eeprom().read(effects, address)),
+        firmware.with_effects(|effects| effects.eeprom().read(address)),
         None
     );
     let mut log = [0; 32];
@@ -948,7 +931,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     ];
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
@@ -956,7 +939,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(2_000),
         &mut |_bytes| true,
         &packet,
@@ -1047,7 +1030,10 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
         &[1],
     ));
     assert_f32_eq!(
-        state.balance_config_for_test().kp().as_amps_per_degree(),
+        state
+            .balance_config_for_test()
+            .kp()
+            .effective_amps_per_degree(),
         15.0
     );
     assert_eq!(
@@ -1096,7 +1082,7 @@ fn successful_lock_starts_led_confirmation_like_refloat() {
     ];
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
@@ -1158,7 +1144,7 @@ fn default_config_decodes_pid_scales_like_float_out_boy_settings() {
     // `kp2_brake` with scale 100 at
     // `third_party/float-out-boy/src/conf/settings.xml:199-222`.
     let balance = state.balance_config_for_test();
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 20.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
     assert_f32_eq!(balance.kp2_brake().value(), 1.0);
 }
@@ -1204,7 +1190,7 @@ fn default_scaled_config_fields_decode_to_semantic_values() {
     assert_f32_eq!(startup.startup_speed().as_degrees_per_second(), 30.0);
     assert_f32_eq!(config.low_voltage_pushback_angle().as_degrees(), 10.0);
     assert_f32_eq!(config.low_voltage_threshold().as_volts(), 3.0);
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 20.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 20.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.6);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.005);
     assert_f32_eq!(balance.kp_brake().value(), 1.0);
@@ -1304,7 +1290,7 @@ fn semantic_config_writes_round_trip_through_generated_storage() {
     );
     assert_eq!(config.remote().max_move_speed(), vescpkg_rs::Speed::ZERO);
     assert_f32_eq!(config.remote().grace_period().as_seconds(), 1.5);
-    assert_f32_eq!(balance.kp().as_amps_per_degree(), 15.0);
+    assert_f32_eq!(balance.kp().effective_amps_per_degree(), 15.0);
     assert_f32_eq!(balance.kp2().as_amps_per_degree_per_second(), 0.75);
     assert_f32_eq!(balance.ki().as_amps_per_degree_per_tick(), 0.004);
     assert_f32_eq!(balance.kp_brake().value(), 0.8);
@@ -1519,7 +1505,7 @@ fn config_write_acknowledgement_wins_over_the_following_configure_alert_like_ref
 #[test]
 fn failed_config_write_still_applies_valid_custom_config_like_refloat() {
     let firmware = FirmwareTest::new();
-    let address = vescpkg_rs::CustomEepromAddress::from_index(0).expect("zero fits");
+    let address = vescpkg_rs::EepromWordOffset::from_index(0);
     firmware.fail_eeprom_write(address);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
@@ -1564,8 +1550,7 @@ fn interrupted_config_write_cannot_boot_a_mixed_image() {
     });
     assert!(state.store_serialized_config(&old));
 
-    let interrupted_address =
-        vescpkg_rs::CustomEepromAddress::from_index(2).expect("test address fits");
+    let interrupted_address = vescpkg_rs::EepromWordOffset::from_index(2);
     firmware.fail_eeprom_write(interrupted_address);
     let mut new = default_float_out_boy_config_bytes();
     new.edit_float_out_boy_config(|config| {
@@ -1617,7 +1602,11 @@ fn assert_interrupted_config_write_fails_safe(successful_writes: usize) {
     };
     assert_eq!(restarted.serialized_config, expected);
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         5.0
     );
 }
@@ -1645,7 +1634,7 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
     let mut persisted = [0; FLOAT_OUT_BOY_EEPROM_LEN];
     assert!(
         firmware
-            .with_effects(|effects| firmware.eeprom().read_bytes(effects, &mut persisted))
+            .with_effects(|effects| effects.eeprom().read_bytes(&mut persisted))
             .is_ok()
     );
     assert_eq!(
@@ -1665,7 +1654,7 @@ fn store_serialized_config_persists_for_restart_like_float_out_boy_set_cfg() {
             .serialized_config
             .balance()
             .kp()
-            .as_amps_per_degree(),
+            .effective_amps_per_degree(),
         15.0,
     );
 }
@@ -1748,7 +1737,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     assert!(state.internal_led_refresh_pending);
 
     let mut tick = state.prepare_internal_led_tick(vescpkg_rs::TimestampTicks::from_ticks(0));
-    tick.run(firmware.telemetry(), 0.0, |_| {});
+    tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_leds.is_some());

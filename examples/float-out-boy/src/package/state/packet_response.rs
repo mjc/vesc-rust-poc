@@ -388,7 +388,9 @@ impl FloatOutBoyPackageState {
             return false;
         };
         let gnss = if request.selects_gnss() {
-            let Ok(snapshot) = vescpkg_rs::Gnss.snapshot() else {
+            let Ok(snapshot) = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().gnss().snapshot()
+            }) else {
                 return false;
             };
             Some(snapshot)

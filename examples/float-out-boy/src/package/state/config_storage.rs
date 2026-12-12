@@ -89,10 +89,16 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         return FirmwareImuMigration;
     }
     let Some(proportional_gain) = vescpkg_rs::ImuMahonyProportionalGain::try_new(0.2) else {
-        return FirmwareImuMigration::default();
+        #[cfg(test)]
+        return FirmwareImuMigration::Pending;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
     };
     let Some(integral_gain) = vescpkg_rs::ImuMahonyIntegralGain::try_new(0.0) else {
-        return FirmwareImuMigration::default();
+        #[cfg(test)]
+        return FirmwareImuMigration::Pending;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
     };
     let proportional_failed = settings
         .set_imu_mahony_proportional_gain(proportional_gain)

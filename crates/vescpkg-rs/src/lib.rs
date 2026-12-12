@@ -126,7 +126,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, exp, floor, fmod, pow, remainder, round, sin, sqrt, tan, tanh};
+pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 mod settings;

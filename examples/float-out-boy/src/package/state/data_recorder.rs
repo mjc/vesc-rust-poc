@@ -104,15 +104,23 @@ impl FloatOutBoyPackageState {
         self.data_recorder.replace_storage(None);
     }
 
-    #[cfg(not(test))]
     pub(crate) fn initialize_data_recorder(
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) {
+        #[cfg(not(test))]
         self.data_recorder.initialize(
             buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
             TARGET_RECORDING_SECONDS,
         );
+        #[cfg(test)]
+        {
+            let storage = buffer
+                .filter(|buffer| buffer.len() >= SAMPLE_SIZE)
+                .map(|_| [0; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]);
+            self.data_recorder
+                .initialize(storage, TARGET_RECORDING_SECONDS);
+        }
     }
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {

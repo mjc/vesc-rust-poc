@@ -331,7 +331,7 @@ fn evaluate_ready_engagement(
             u8::from(dirty_landing_margin).saturating_mul(DIRTY_LANDING_PITCH_MARGIN_DEGREES),
         ));
     let roll_tolerance = startup.roll_tolerance();
-    let balance_pitch_abs = Angle::from(input.balance_pitch).abs();
+    let balance_pitch_abs = input.balance_pitch.abs();
 
     let ready_engage = !input.ready_flywheel_stop
         && input.can_engage
@@ -381,9 +381,7 @@ fn read_phase_attitude(
     imu: &ImuRuntimeSnapshot,
 ) -> (Angle, Angle) {
     if mode == FloatOutBoyMode::Flywheel {
-        let (pitch, roll) =
-            state.flywheel_attitude(mode, Angle::from(imu.pitch), Angle::from(imu.roll));
-        (Angle::from(pitch), Angle::from(roll))
+        state.flywheel_attitude(mode, imu.pitch, imu.roll)
     } else {
         (imu.pitch, imu.roll)
     }
@@ -457,10 +455,10 @@ fn prepare_phase_inputs(
     }
 
     let (imu_pitch, imu_roll) = read_phase_attitude(state, ride_state.mode(), imu);
-    let pitch_abs = Angle::from(imu_pitch).abs();
-    let roll_abs = Angle::from(imu_roll).abs();
+    let pitch_abs = imu_pitch.abs();
+    let roll_abs = imu_roll.abs();
     state.ride_modifiers.aggregate_yaw(
-        Angle::from(imu.yaw),
+        imu.yaw,
         elapsed,
         state.frequency_trackers.main.filter_frequency(),
     );
@@ -1064,7 +1062,7 @@ fn advance_running_control(
             RideModifierInput {
                 base_setpoint: board_setpoint,
                 remote_setpoint,
-                balance_pitch: Angle::from(phase.balance_pitch),
+                balance_pitch: phase.balance_pitch,
                 motor_erpm: phase.motor_erpm,
                 filtered_torque: state.motor_torque_constant().torque_from_current(
                     state.all_data_payloads.filtered_motor_current().current(),
@@ -1110,7 +1108,7 @@ pub(super) fn refresh(
             state.serialized_config.balance(),
             state.frequency_trackers.main.filter_frequency(),
         );
-        let balance_pitch = Angle::from(phase.balance_pitch);
+        let balance_pitch = phase.balance_pitch;
         state.runtime_board_setpoint = balance_pitch;
         state.all_data_payloads.reset_runtime_outputs(balance_pitch);
     }

@@ -26,6 +26,9 @@ use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer}
 mod alerts;
 #[cfg(test)]
 mod balance_tests;
+#[cfg(test)]
+pub(in crate::package) mod bms_runtime;
+#[cfg(not(test))]
 mod bms_runtime;
 mod charging;
 mod config_runtime;
@@ -253,7 +256,6 @@ impl TestDiagnostics {
 }
 
 /// Float Out Boy package state.
-#[pin_init::pin_init]
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone, Copy, PartialEq))]
 pub struct FloatOutBoyPackageState {
@@ -282,7 +284,6 @@ pub struct FloatOutBoyPackageState {
     frequency_trackers: frequency_tracker::FrequencyTrackers,
     reverse_stop: ReverseStop,
     motor_distance: Distance,
-    #[pin]
     motor_kinematics: MotorKinematicsTracker,
     motor_current_filter: vescpkg_rs::BiquadLowPass,
     motor_config: MotorConfigSnapshot,
@@ -335,8 +336,9 @@ impl FloatOutBoyPackageState {
         use pin_init::PtrPinWith;
         *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
     }
-    pub(crate) fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
-        pin_init::init_pin!(FloatOutBoyPackageState {
+    pub(crate) fn default_in_place()
+    -> impl vescpkg_rs::pin_init::Init<Self, core::convert::Infallible> {
+        vescpkg_rs::init_in_place!(FloatOutBoyPackageState {
             all_data_payloads: FloatOutBoyAllDataPayloads::default(),
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
@@ -474,7 +476,10 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(super) fn from_persisted_config(all_data_payloads: FloatOutBoyAllDataPayloads) -> Self {
         let mut state = Self::new(all_data_payloads);
-        state.load_persisted_config_on_main_thread(vescpkg_rs::Firmware::new().clock().now());
+        let now = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+            effects.firmware().clock().now()
+        });
+        state.load_persisted_config_on_main_thread(now);
         state.configure_loaded_config_on_main_thread();
         state
     }
@@ -702,13 +707,9 @@ impl FloatOutBoyPackageState {
         self.update_balance_filter(sample);
 
         let ride_state = self.all_data_payloads.ride_state();
-        let (pitch, roll) = self.flywheel_attitude(
-            ride_state.mode(),
-            Angle::from(imu_pitch),
-            Angle::from(imu_roll),
-        );
+        let (pitch, roll) = self.flywheel_attitude(ride_state.mode(), imu_pitch, imu_roll);
         let balance_pitch = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-            Angle::from(pitch)
+            pitch
         } else {
             self.balance_filter.pitch()
         };
@@ -723,7 +724,7 @@ impl FloatOutBoyPackageState {
                 LoopInput {
                     setpoint: setpoints.board(),
                     brake_tilt_setpoint: setpoints.brake_tilt(),
-                    balance_pitch: Angle::from(balance_pitch),
+                    balance_pitch,
                     raw_pitch: pitch,
                     pitch_rate: darkride.apply_sign(crate::balance::pitch_rate(
                         imu_roll,
@@ -752,8 +753,8 @@ impl FloatOutBoyPackageState {
         self.all_data_payloads.update_imu_fields(
             self.balance_loop.balance_current,
             balance_pitch,
-            Angle::from(roll),
-            Angle::from(pitch),
+            roll,
+            pitch,
             self.balance_loop.booster_torque,
         );
 
@@ -1049,7 +1050,10 @@ impl FloatOutBoyPackageState {
         system_time_ticks: TimestampTicks,
     ) -> bool {
         if !self.motor_config.initialized {
-            self.refresh_motor_config_runtime_state(telemetry);
+            let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().settings()
+            });
+            self.refresh_motor_config_runtime_state(telemetry, settings);
         }
         let telemetry_snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
         let (restore_flywheel_config, foc_audio) = self.refresh_main_loop_runtime_state_elapsed(
@@ -1061,7 +1065,9 @@ impl FloatOutBoyPackageState {
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
         );
         if let Some(command) = foc_audio {
-            command.apply(vescpkg_rs::FocAudio);
+            vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                command.apply(effects.firmware().audio());
+            });
         }
         restore_flywheel_config
     }
@@ -1351,7 +1357,9 @@ impl FloatOutBoyPackageState {
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
                     let committed = self.commit_handtest_restore(
                         &loaded,
-                        vescpkg_rs::Firmware::new().clock().now(),
+                        vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                            effects.firmware().clock().now()
+                        }),
                     );
                     self.finish_config_eeprom_read();
                     if committed {
@@ -1372,7 +1380,9 @@ impl FloatOutBoyPackageState {
                         vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
                     self.begin_restore_persisted_config(
                         &loaded,
-                        vescpkg_rs::Firmware::new().clock().now(),
+                        vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                            effects.firmware().clock().now()
+                        }),
                     );
                     self.finish_config_eeprom_read();
                     let migration = vescpkg_rs::test_support::with_firmware_effects(
@@ -1409,7 +1419,10 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     pub(crate) fn refresh_motor_runtime_state(&mut self, telemetry: &impl MotorTelemetry) {
         if !self.motor_config.initialized {
-            self.refresh_motor_config_runtime_state(telemetry);
+            let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().settings()
+            });
+            self.refresh_motor_config_runtime_state(telemetry, settings);
         }
         let snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
         self.refresh_motor_runtime_state_elapsed(

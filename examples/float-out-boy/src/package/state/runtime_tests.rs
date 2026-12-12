@@ -65,8 +65,8 @@ fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -94,8 +94,8 @@ fn startup_ready_above_low_voltage_margin_schedules_one_long_beep_like_float_out
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(0),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -127,8 +127,8 @@ fn startup_ready_below_low_voltage_margin_reports_low_battery_and_beeps_twice() 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(0),
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -206,8 +206,8 @@ fn startup_ready_gate_does_not_engage_active_footpads_until_next_loop() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -247,8 +247,8 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -311,8 +311,8 @@ fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -366,8 +366,8 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -408,12 +408,15 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
     assert_eq!(state.balance_loop.pid.kp2_brake_scale, PidScale::new(1.0));
     assert_eq!(state.balance_loop.pid.kp_accel_scale, PidScale::new(1.0));
     assert_eq!(state.balance_loop.pid.kp2_accel_scale, PidScale::new(1.0));
-    assert_eq!(state.motor_kinematics.0.average(), Rpm::ZERO);
+    assert_eq!(
+        state.motor_kinematics.0.average(),
+        vescpkg_rs::RpmPerSecond::ZERO
+    );
     assert_eq!(
         payloads.duty_cycle(),
         DutyCycle::new(SignedRatio::from_ratio_const(0.0))
     );
-    assert!(!state.apply_requested_motor_current(bindings));
+    assert!(!state.apply_requested_motor_current(&bindings));
 }
 
 #[test]
@@ -438,8 +441,8 @@ fn ready_normal_charging_does_not_engage_like_float_out_boy_can_engage() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -472,8 +475,8 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::GetAllData.id(),
@@ -516,7 +519,7 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
         FirmwareTest::new().with_d_axis_current(Some(DCurrent::new(Current::from_amps(-4.0))));
     let imu = telemetry.imu();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.refresh_runtime_state(telemetry.telemetry(), imu, now);
+    state.refresh_runtime_state(&telemetry.telemetry(), &imu, now);
 
     let mut packet = Vec::new();
     let mut now = || now;
@@ -525,8 +528,8 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
         true
     };
     assert!(state.handle_packet_with_runtime(
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &mut now,
         &mut reply,
         &[
@@ -617,8 +620,8 @@ fn running_enters_reverse_stop_from_reverse_distance_like_refloat() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -658,8 +661,8 @@ fn reverse_erpm_without_distance_does_not_enter_refloat_reverse_stop() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -1324,8 +1327,8 @@ fn tick_running_protective_pushback(
     assert!(tick_float_out_boy_state_and_handle_packet(
         state,
         now,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -1429,8 +1432,8 @@ fn running_enters_duty_pushback_above_configured_threshold_like_float_out_boy() 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2070,8 +2073,8 @@ fn running_duty_pushback_uses_negative_target_for_reverse_erpm_like_float_out_bo
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2096,8 +2099,8 @@ fn running_duty_at_threshold_does_not_push_back_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2124,8 +2127,8 @@ fn running_duty_pushback_clears_below_threshold_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2155,8 +2158,8 @@ fn running_enters_high_voltage_pushback_one_volt_above_threshold_like_float_out_
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        telemetry.imu(),
+        &telemetry.telemetry(),
+        &telemetry.imu(),
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2361,13 +2364,13 @@ fn ready_bms_connection_alert_uses_strict_fifteen_second_timer_like_float_out_bo
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
 
-    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_000));
+    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
     );
 
-    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
@@ -2394,7 +2397,7 @@ fn ready_bms_connection_alert_schedules_four_short_beeps_like_float_out_boy() {
     );
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
-    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
 
     let changes = collect_beeper_ticks(&mut state, 1..=720);
 
@@ -2424,13 +2427,13 @@ fn ready_bms_cell_balance_alert_requires_disengage_and_alert_delays_like_float_o
         .disengage_ticks
         .restart(TimestampTicks::from_ticks(100_000));
 
-    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_000));
+    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
     );
 
-    state.refresh_imu_runtime_state(telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
@@ -2443,31 +2446,31 @@ fn ready_idle_nag_waits_for_stable_voltage_and_beeps_every_minute_like_float_out
     enable_beeper(&mut state);
     let imu = telemetry.imu();
 
-    state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_000_000));
+    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_000_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_600_000));
+    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_600_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(18_600_001));
+    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_600_001));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(19_200_001));
+    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(19_200_001));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(imu, TimestampTicks::from_ticks(19_200_002));
+    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(19_200_002));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
@@ -2596,8 +2599,8 @@ fn running_runtime_requests_balance_current_like_float_out_boy_loop() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2621,8 +2624,8 @@ fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         app_data,
-        telemetry.telemetry(),
-        imu,
+        &telemetry.telemetry(),
+        &imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -2691,9 +2694,9 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
 
     for tick in 0..20 {
         state.refresh_main_loop_runtime_state(
-            firmware.telemetry(),
-            firmware.imu(),
-            firmware.motor(),
+            &firmware.telemetry(),
+            &firmware.imu(),
+            &firmware.motor(),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             TimestampTicks::from_ticks(tick * 20),
@@ -2728,7 +2731,7 @@ fn running_config_write_preserves_motor_kinematics_acceleration_history() {
         VescSeconds::from_seconds(0.002),
     );
     let before = state.motor_kinematics.0.average();
-    assert_ne!(before, Rpm::ZERO);
+    assert_ne!(before, vescpkg_rs::RpmPerSecond::ZERO);
 
     edit_config(&mut state, |config| {
         assert!(config.set(crate::config::FloatOutBoyConfigImage::LEDS_ON_FIELD, false));

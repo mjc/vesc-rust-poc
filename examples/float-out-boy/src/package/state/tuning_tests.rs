@@ -86,7 +86,7 @@ fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
     let mut persisted_image = [0; FLOAT_OUT_BOY_EEPROM_LEN];
     assert!(
         firmware
-            .with_effects(|effects| { firmware.eeprom().read_bytes(effects, &mut persisted_image) })
+            .with_effects(|effects| effects.eeprom().read_bytes(&mut persisted_image))
             .is_ok()
     );
     let mut now = || TimestampTicks::from_ticks(0);
@@ -101,7 +101,7 @@ fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
 
     for packet in &packets {
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut now,
             &mut reply,
             packet,
@@ -109,9 +109,7 @@ fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
         let mut current_image = [0; FLOAT_OUT_BOY_EEPROM_LEN];
         assert!(
             firmware
-                .with_effects(|effects| {
-                    firmware.eeprom().read_bytes(effects, &mut current_image)
-                })
+                .with_effects(|effects| effects.eeprom().read_bytes(&mut current_image))
                 .is_ok()
         );
         assert_eq!(current_image, persisted_image);
@@ -131,7 +129,7 @@ fn runtime_tune_refreshes_idle_epoch_like_refloat_reconfigure() {
     let mut now = || TimestampTicks::from_ticks(42);
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut |_| true,
         &[
@@ -173,7 +171,7 @@ fn other_reconfigure_commands_refresh_idle_epoch_like_refloat() {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(42),
             &mut |_| true,
             packet,
@@ -192,7 +190,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
     state.internal_led_refresh_pending = false;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(42),
         &mut |_| true,
         &packet,
@@ -232,7 +230,7 @@ fn non_reconfigure_tune_commands_preserve_idle_epoch_like_refloat() {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(42),
             &mut |_| true,
             packet,
@@ -254,7 +252,7 @@ fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         BOOSTER_PACKET,
@@ -299,7 +297,7 @@ fn booster_command_rejects_wrong_payload_length_without_alerting() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(!state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &[
@@ -328,7 +326,7 @@ fn runtime_tune_applies_all_three_float_out_boy_blocks_and_long_acknowledgement(
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         RUNTIME_TUNE_PACKET,
@@ -393,7 +391,7 @@ fn extended_runtime_tune_applies_cutoff_orientation_and_speed_fields() {
     packet.extend_from_slice(&[0x54, 0x63]);
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &packet,
@@ -433,14 +431,18 @@ fn full_resolution_runtime_tune_overrides_coarse_tune_fields() {
     packet[62..64].copy_from_slice(&10_000_u16.to_be_bytes());
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &packet,
     ));
 
     assert_f32_eq!(
-        state.serialized_config.balance().kp().as_amps_per_degree(),
+        state
+            .serialized_config
+            .balance()
+            .kp()
+            .effective_amps_per_degree(),
         60.0
     );
     assert_eq!(
@@ -471,7 +473,7 @@ fn runtime_tune_zero_speed_fields_preserve_existing_atr_filter_limits() {
         }
 
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
             &packet,
@@ -505,7 +507,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &[
@@ -521,7 +523,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     block_one[1] = FloatOutBoyAppDataCommand::RuntimeTune.id();
     block_one[2] = 0x22;
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &block_one,
@@ -536,7 +538,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     block_two[1] = FloatOutBoyAppDataCommand::RuntimeTune.id();
     block_two[14] = 0x22;
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &block_two,
@@ -565,7 +567,7 @@ fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
     let mut partial = Vec::from(RUNTIME_TUNE_PACKET);
     partial.extend_from_slice(&[0x32, 0x33, 5, 10, 15, 20, 25, 30]);
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &partial,
@@ -584,7 +586,7 @@ fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
     let mut complete = Vec::from(RUNTIME_TUNE_PACKET);
     complete.extend_from_slice(&[0x32, 0x33, 0, 12, 24, 35, 45, 55, 65]);
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &complete,
@@ -631,7 +633,7 @@ fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         TILT_TUNE_PACKET,
@@ -665,7 +667,7 @@ fn tilt_tune_optional_speed_pushback_threshold_is_cutoff_compatible() {
     ));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         TILT_TUNE_PACKET,
@@ -681,7 +683,7 @@ fn tilt_tune_optional_speed_pushback_threshold_is_cutoff_compatible() {
     let mut extended = TILT_TUNE_PACKET.to_vec();
     extended.push(34);
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &extended,
@@ -703,7 +705,7 @@ fn tune_other_applies_startup_nose_and_input_settings_without_alerting() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         OTHER_TUNE_PACKET,
@@ -742,7 +744,7 @@ fn tune_other_decodes_cutoff_negative_variable_tilt_boundaries() {
         packet[12] = encoded;
 
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
             &packet,
@@ -892,7 +894,7 @@ fn other_tune_packet(tilt_constant: u8, variable_max: u8) -> [u8; 14] {
 
 fn apply_tune_packet(state: &mut FloatOutBoyPackageState, firmware: &FirmwareTest, packet: &[u8]) {
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         packet,
@@ -916,7 +918,7 @@ fn tune_other_applies_cutoff_secondary_flags() {
         packet.push(flags);
 
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
             &packet,
@@ -948,7 +950,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     let mut reply = |_bytes: &[u8]| true;
 
     assert!(!state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &[
@@ -969,7 +971,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     ));
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &[
@@ -993,7 +995,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
 
     let original_input = state.serialized_config.as_bytes()[79..84].to_vec();
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         &[
@@ -1028,7 +1030,7 @@ fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
 
     for duty in [101_u8, 120, u8::MAX] {
         assert!(state.handle_packet_with_telemetry(
-            firmware.telemetry(),
+            &firmware.telemetry(),
             &mut now,
             &mut reply,
             &[
@@ -1049,7 +1051,7 @@ fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
     }
 
     assert!(state.handle_packet_with_telemetry(
-        firmware.telemetry(),
+        &firmware.telemetry(),
         &mut now,
         &mut reply,
         TILT_TUNE_PACKET,
