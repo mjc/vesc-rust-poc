@@ -16,6 +16,7 @@ pub mod physics {
 pub mod experiments_imu {
     pub use super::math::LatchedLandingInterval;
 }
+pub mod checkpoint;
 #[path = "../../../examples/float-out-boy/src/trail/contact.rs"]
 pub mod contact;
 #[path = "../../../examples/float-out-boy/src/trail/landing.rs"]

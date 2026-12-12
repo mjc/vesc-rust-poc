@@ -379,6 +379,39 @@ fn prime_running_trail_state(
 }
 
 #[test]
+fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    let fw = make_observer_shadow_firmware(15.0);
+    let mut tick = 1000;
+    prime_running_trail_state(&mut state, &fw, &mut tick);
+    let sample = make_level_accel_sample(0.0, 1.0);
+    for delta in [16, 33, 48, 65, 81, 98, 114, 130, 146, 150, 151] {
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick + delta),
+        );
+        assert_eq!(state.trail_inputs_fresh(), delta <= 150);
+    }
+    assert!(!state.trail_observer_output.is_primed());
+    assert!(state.trail_imu_exp_output.slip_imu.is_none());
+    assert!(state.trail_active_ahrs_orientation.is_none());
+    assert!(state.trail_previous_iq.is_none());
+    let now = TimestampTicks::from_ticks(tick + 160);
+    state.record_motor_acquisition(now, now);
+    assert!(state.trail_interval.is_none());
+    assert!(state.trail_inputs_fresh());
+    state.trail_config_revision = state.trail_config_revision.wrapping_add(1);
+    assert!(!state.trail_inputs_fresh());
+    let next = TimestampTicks::from_ticks(tick + 180);
+    state.record_motor_acquisition(next, next);
+    assert!(state.trail_inputs_fresh() && !state.trail_observer_output.is_primed());
+}
+
+#[test]
 fn slip_tc_runs_imu_experiment_and_reacquires_after_traction_returns() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());

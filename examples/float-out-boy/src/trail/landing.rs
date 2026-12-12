@@ -109,7 +109,7 @@ impl Default for LandingOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum LandingState {
+pub(super) enum LandingState {
     Grounded {
         air_dwell_s: f32,
         boost_excess: f32,
@@ -157,7 +157,7 @@ impl LandingState {
 /// Free-fall detector and exponentially decaying touchdown `kp2` boost state.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailLandingDetector {
-    state: LandingState,
+    pub(super) state: LandingState,
 }
 
 impl TrailLandingDetector {

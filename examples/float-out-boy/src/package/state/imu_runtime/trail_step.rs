@@ -360,7 +360,7 @@ pub(super) fn sample_trail_contact_from_runtime(
     if ka_converged {
         flags.insert(TrailContactSampleFlags::KA_CONVERGED);
     }
-    if imu.is_ready {
+    if imu.is_ready && state.trail_inputs_fresh() {
         flags.insert(TrailContactSampleFlags::IMU_VALID);
     }
     if state.trail_shadow_ahrs.timed_out() {
@@ -459,14 +459,19 @@ fn apply_trail_active_setpoints(
             elapsed,
         );
         state.trail_applied_optional_angle = theta_total;
-        let brake = brake_out.theta_brake.as_degrees();
-        let total = theta_total.as_degrees();
-        let share = if brake * total > 0.0 {
-            brake.abs().min(total.abs()).copysign(total)
-        } else {
-            0.0
-        };
-        state.trail_brake_free_angle = Angle::from_degrees(total - share);
+        // Run the same governor without braking. Subtracting the raw brake
+        // target would misattribute opposing or slew-limited contributions.
+        state.trail_brake_free_angle = next_applied_optional_reference(
+            state.trail_brake_free_angle,
+            Angle::from_degrees(
+                (theta_load + turn_out.theta_turn)
+                    .as_degrees()
+                    .clamp(-15.0, 15.0),
+            ),
+            gates.setpoint_permitted(),
+            gates.protection_active,
+            elapsed,
+        );
         let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
             stock_setpoints.board() + theta_total,
             stock_setpoints.atr(),
@@ -698,6 +703,7 @@ fn step_trail_landing(
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
+    state.trail_unaided_slip = None;
     state.trail_imu_exp.reset();
     state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
     state.trail_shadow_ahrs.reset();
@@ -733,7 +739,7 @@ fn update_trail_ahrs_and_imu_experiments(
     // Keep shadow AHRS primed for Slip TC even if active aiding is on. The active balance
     // aid still falls back during Slip TC, while this shadow can reacquire fresh evidence
     // after stock wheelslip clears without waiting for Slip TC itself to release.
-    let shadow_ahrs_active = imu_exp_active && (!active_aided || state.trail_config.slip_tc_enable);
+    let shadow_ahrs_active = ride_eligible && (imu_exp_active || active_aided);
     let shadow_ahrs_strength = 1.0_f32;
 
     let accel = imu.acceleration;
@@ -741,6 +747,20 @@ fn update_trail_ahrs_and_imu_experiments(
     let gyro_body = crate::trail::BodyGyroRadS::from_imu(imu.angular_rate);
     let balance_orientation = state.balance_filter.orientation();
 
+    // Only the unaided tracker supplies the gravity term for this cross-check.
+    // The wheel-corrected attitude must not certify its own traction evidence.
+    state.trail_unaided_slip = state
+        .trail_shadow_ahrs
+        .unaided_orientation()
+        .filter(|_| shadow_ahrs_active && observer.is_primed() && !wheelslip)
+        .and_then(|ori| {
+            let gravity =
+                crate::trail::physics::WorldAccelMps2::GRAVITY.rotate_to_body(ori.quaternion());
+            let raw =
+                crate::trail::physics::forward_tangent_accel(accel_body.to_mps2().sub(gravity));
+            let residual = (raw - observer.a_meas_board).as_meters_per_second_squared();
+            residual.is_finite().then_some(residual)
+        });
     let ahrs_sample =
         vescpkg_rs::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {
@@ -785,6 +805,14 @@ fn update_trail_ahrs_and_imu_experiments(
         observer_tau_s: state.trail_config.observer_tau_s,
         min_speed_m_s: state.trail_config.min_speed_m_s,
         rho_body: crate::trail::BodyLeverArmM::ZERO,
+    });
+    let threshold = state.trail_config.slip_tc_threshold_m_s2;
+    state.trail_imu_exp_output.slip_imu = state.trail_imu_exp_output.slip_imu.filter(|slip| {
+        state.trail_unaided_slip.is_some_and(|raw| {
+            let aided = slip.as_mps2();
+            (raw.abs() < threshold && aided.abs() < threshold)
+                || (raw * aided > 0.0 && raw.abs() >= threshold && aided.abs() >= threshold)
+        })
     });
 }
 

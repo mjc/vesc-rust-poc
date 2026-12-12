@@ -469,7 +469,7 @@ fn c7_unaided_carve_washout_widens_slip_and_enforces_200ms_timeout_reacquire() {
 }
 
 #[test]
-fn c7g_sustained_12deg_uphill_and_downhill_stay_grounded_with_r_grade_held() {
+fn c7g_sustained_12deg_uphill_and_downhill_stay_grounded_with_held_load() {
     let mut obs = TrailContactObserver::new();
     for slope_deg in [12.0_f32, -12.0_f32] {
         obs.reset();
@@ -504,6 +504,33 @@ fn c7g_sustained_12deg_uphill_and_downhill_stay_grounded_with_r_grade_held() {
             out.kinematics_aid_trust.as_ratio() >= 0.70,
             "slope={slope_deg}"
         );
+    }
+}
+
+#[test]
+fn equal_load_cannot_turn_vertical_motion_into_longitudinal_slip() {
+    // A load equivalent to a 12 degree climb can also come from drag, rider
+    // motion or model error. Only the orientation can rotate the IMU sample.
+    let mut unloaded = TrailContactObserver::new();
+    let mut loaded = TrailContactObserver::new();
+    for tick in 0..400 {
+        let cfg = StepCfg {
+            v_vesc_m_s: 4.0,
+            i_q_a: 2.0 / KA_NOMINAL,
+            a_free_raw_m_s2: 2.0,
+            accel_g: [0.0, 0.0, if tick < 300 { 1.0 } else { 1.25 }],
+            ..StepCfg::default()
+        };
+        let a = step_with(&mut unloaded, &cfg);
+        let b = step_with(
+            &mut loaded,
+            &StepCfg {
+                r_slow_m_s2: 2.0,
+                ..cfg
+            },
+        );
+        assert_eq!(a.slip_fast, b.slip_fast);
+        assert_eq!(a.slip_med, b.slip_med);
     }
 }
 

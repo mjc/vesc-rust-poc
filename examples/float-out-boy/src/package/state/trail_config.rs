@@ -186,6 +186,34 @@ impl FloatOutBoyPackageState {
             self.trail_main_seq,
             motor_age_ms,
         );
+        let age = self.trail_paired_imu_ticks.map_or(0, |ts| {
+            let ticks = now.wrapping_duration_since(ts).as_ticks();
+            u8::try_from(ticks.div_ceil(10).min(30))
+                .unwrap_or(30)
+                .saturating_add(1)
+        });
+        let fresh = self.trail_inputs_fresh() && (1..=16).contains(&age) && motor_age_ms <= 15;
+        let slip = self.trail_imu_exp_output.slip_imu;
+        let supported = self.trail_landing_output.phase != crate::trail::LandingPhase::InAir
+            && !self.trail_unloaded_guard_output.slip_tc_active;
+        let load = fresh
+            && supported
+            && snapshot.observer_valid()
+            && self.trail_observer_output.confidence > 0.0
+            && self
+                .trail_unaided_slip
+                .is_none_or(|s| s.abs() < self.trail_config.slip_tc_threshold_m_s2)
+            && slip.is_none_or(|s| s.as_mps2().abs() < self.trail_config.slip_tc_threshold_m_s2);
+        snapshot.source_quality = age
+            | (u8::from(load) << 5)
+            | (u8::from(fresh && supported && slip.is_some()) << 6)
+            | (u8::from(
+                fresh
+                    && self
+                        .trail_online_id
+                        .active_propulsion_gain(&self.trail_config)
+                        .is_some(),
+            ) << 7);
         snapshot.config_persist_status = self.trail_config_persist_status();
         snapshot.config_save_readiness = self.trail_config_save_readiness(now);
         snapshot

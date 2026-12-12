@@ -453,6 +453,8 @@ property real trailLatchedGateMask:0
 property real trailLatchedLimitMask:0
 property real trailExpValidMask:0
 property int trailMotorSampleAgeMs:0
+property int trailSourceQuality:0
+property int trailImuAgeMs:(trailSourceQuality&31)-1
 property real trailImuSeq:0
 property real trailMainSeq:0
 property int trailIntervalSamples:0
@@ -471,7 +473,7 @@ property real trailALoadMin:0
 property real trailALoadMax:0
 property real trailSv:0
 property real trailOptionalCurrent:0
-property bool trailLoadKnown:trailHudLive&&trailObserverValid&&trailMotorSampleAgeMs<=15&&Number.isFinite(trailALoad)
+property bool trailLoadKnown:trailHudLive&&trailObserverValid&&(trailSourceQuality&32)!==0&&trailMotorSampleAgeMs<=15&&Number.isFinite(trailALoad)
 property real trailThetaLoadActive:0
 property real trailThetaLoadPeakAbs:0
 property real trailSetpointActive:0
@@ -571,7 +573,7 @@ var bytes=new Uint8Array(dv.buffer,dv.byteOffset+offset,184);var copy=new Uint8A
 trailConfigSynced();trailSessionReqMs=Date.now();commands.sendGetTrailSessionInfo();}
 function receiveTrailTelemetry(dv,offset){if(dv.byteLength<188){return;}
 var schema=dv.getUint16(2,true);if(schema!==1){return;}
-trailOptionalCurrent=dv.getFloat32(96,true);trailImuSeq=dv.getUint32(12,true)>>>0;trailMainSeq=dv.getUint32(16,true)>>>0;trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailPersistStatus=dv.getUint8(81);trailSaveReadiness=dv.getUint8(82);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);trailALoadMin=dv.getFloat32(100,true);trailALoadMax=dv.getFloat32(104,true);trailIqMeasMin=dv.getFloat32(108,true);trailIqMeasMax=dv.getFloat32(112,true);trailThetaLoadPeakAbs=dv.getFloat32(116,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailAccelNormMinG=dv.getFloat32(128,true);trailFzWorld=dv.getFloat32(132,true);trailFzWorldMax=dv.getFloat32(136,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRlsKvEst=dv.getFloat32(172,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
+trailSourceQuality=dv.getUint8(83);trailOptionalCurrent=dv.getFloat32(96,true);trailImuSeq=dv.getUint32(12,true)>>>0;trailMainSeq=dv.getUint32(16,true)>>>0;trailMotorSampleAgeMs=dv.getUint16(20,true);trailIntervalSamples=dv.getUint16(22,true);trailTelemetryIntervalValid=trailIntervalSamples>0;trailObserverValid=dv.getUint8(25)!==0;trailObserverStatus=dv.getUint8(80);trailPersistStatus=dv.getUint8(81);trailSaveReadiness=dv.getUint8(82);trailGateMask=dv.getUint32(28,true)>>>0;trailLimitMask=dv.getUint32(32,true)>>>0;trailLatchedGateMask=dv.getUint32(36,true)>>>0;trailLatchedLimitMask=dv.getUint32(40,true)>>>0;trailVVesc=dv.getFloat32(44,true);trailGyroAxle=dv.getFloat32(48,true);trailVBoard=dv.getFloat32(52,true);trailIqMeas=dv.getFloat32(56,true);trailAMeasBoard=dv.getFloat32(60,true);trailAFreeBoard=dv.getFloat32(64,true);trailALoad=dv.getFloat32(68,true);trailSv=dv.getFloat32(72,true);trailThetaLoadActive=dv.getFloat32(76,true);trailSetpointActive=dv.getFloat32(84,true);var learnedMass=dv.getFloat32(88,true);trailLearnedMassKg=Number.isFinite(learnedMass)?learnedMass:0;trailICmdActive=dv.getFloat32(92,true);trailALoadMin=dv.getFloat32(100,true);trailALoadMax=dv.getFloat32(104,true);trailIqMeasMin=dv.getFloat32(108,true);trailIqMeasMax=dv.getFloat32(112,true);trailThetaLoadPeakAbs=dv.getFloat32(116,true);var expMask=dv.getUint32(120,true)>>>0;trailExpValidMask=expMask;trailAccelNormG=dv.getFloat32(124,true);trailAccelNormMinG=dv.getFloat32(128,true);trailFzWorld=dv.getFloat32(132,true);trailFzWorldMax=dv.getFloat32(136,true);trailSlipImu=dv.getFloat32(140,true);trailCurvatureRate=dv.getFloat32(144,true);trailPitchAided=dv.getFloat32(148,true);trailRollAided=dv.getFloat32(152,true);trailPitchUnaided=dv.getFloat32(156,true);trailRollUnaided=dv.getFloat32(160,true);trailRlsValid=(expMask&0x10)!==0;trailRlsKaEst=dv.getFloat32(164,true);trailRlsArrEst=dv.getFloat32(168,true);trailRlsKvEst=dv.getFloat32(172,true);trailRPackOhm=dv.getFloat32(176,true);trailRSEstOhm=dv.getFloat32(180,true);trailFocDutyPred=dv.getFloat32(184,true);trailTelemetryValid=true;trailLastTelemetryMs=Date.now();trailTelemetryAgeMs=0;if(trailCsvRecording){if(trailCsvRows.length>=trailCsvMaxRows){trailCsvRows.shift();}
 trailCsvRows.push(formatTrailCsvRow(dv,Math.max(0,Math.round(trailLastTelemetryMs-trailCsvStartMs))));trailCsvSampleCount=trailCsvRows.length;}
 if(trailConfigLoaded&&!trailConfigPending&&!trailConfigWritePending){var persistLabel=trailPersistStatusLabels[trailPersistStatus]??"Synced";trailConfigUnsaved=(trailPersistStatus===1||trailPersistStatus===3);if(trailPersistStatus===0){if(trailConfigWriteStatus!=="Saved to EEPROM"){trailConfigWriteStatus=persistLabel;}}else{trailConfigWriteStatus=persistLabel;}}}
 function receiveTrailContactTelemetry(dv){if(dv.byteLength<72){return;}
@@ -2447,7 +2449,9 @@ DebugField{label:"Load conf (s_v)";value:state.formatTrailNum(state.trailSv,2)}
 DebugField{label:"PID cmd i_q";value:state.formatTrailNum(state.trailICmdActive,1)+" A"}
 DebugField{label:"Meas i_q";value:state.formatTrailNum(state.trailIqMeas,1)+" A"}
 DebugField{label:"Pred FOC duty";value:state.trailTelemetryValid&&Number.isFinite(state.trailFocDutyPred)?(state.trailFocDutyPred*100).toFixed(1)+"%":"--"}
-DebugField{label:"Motor age";value:state.trailTelemetryValid?"%1 ms".arg(state.trailMotorSampleAgeMs):"--"}
+DebugField{label:"IMU / motor age";value:state.trailHudLive&&state.trailImuAgeMs>=0?state.trailImuAgeMs+" / "+state.trailMotorSampleAgeMs+" ms":"--"}
+DebugField{label:"Slip evidence";value:state.trailHudLive&&(state.trailSourceQuality&64)!==0?"Available":"Unknown"}
+DebugField{label:"Auto gain";value:state.trailHudLive&&(state.trailSourceQuality&128)!==0?"Applied":"Inactive"}
 DebugField{label:"Telemetry age";value:state.trailTelemetryValid?"%1 ms".arg(state.trailTelemetryAgeMs):"--"}
 DebugField{label:"Interval";value:state.trailTelemetryValid?"%1 ticks".arg(state.trailIntervalSamples):"--"}}
 LText{font.pixelSize:fontSizeSmall

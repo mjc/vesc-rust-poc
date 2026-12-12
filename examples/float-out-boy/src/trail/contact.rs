@@ -135,14 +135,14 @@ pub struct ContactOutput {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum PrimeState {
+pub(super) enum PrimeState {
     #[default]
     Unprimed,
     Primed,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum DriveAlignState {
+pub(super) enum DriveAlignState {
     #[default]
     Coast,
     OpposingBraking,
@@ -150,7 +150,7 @@ enum DriveAlignState {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum RBaseState {
+pub(super) enum RBaseState {
     #[default]
     Unset,
     Valid {
@@ -161,7 +161,7 @@ enum RBaseState {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum AhrsHoldState {
+pub(super) enum AhrsHoldState {
     #[default]
     Clear,
     Active,
@@ -227,35 +227,35 @@ fn lpf_ratio(state: &mut Ratio, target: Ratio, dt_s: f32, tau_s: f32) {
 /// Stateful unified 3-channel tire-ground and obstacle contact observer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailContactObserver {
-    prime_state: PrimeState,
-    prev_wheel_radius: Option<WheelRadius>,
-    prev_v_board: BoardSpeed,
-    a_f_w: WorldAccelMps2,
-    a_wheel_f: Acceleration,
-    a_motor_f: Acceleration,
-    a_wheel_m: Acceleration,
-    a_imu_roll_m: Acceleration,
-    a_motor_m: Acceleration,
-    a_imu_roll_f_prev: Acceleration,
-    external_load_held: Acceleration,
-    dir_hyst: TravelDirection,
-    dir_flip_dwell_s: f32,
-    drive_align: DriveAlignState,
-    prev_s_q: TravelDirection,
-    sensing_landing: TrailLandingDetector,
-    prev_landing_phase: LandingPhase,
-    n_z_filt: AccelerationG,
-    c_spin: Ratio,
-    c_trac: Ratio,
-    v_pre_env: Speed,
-    dv_imp: f32,
-    e_imp: Ratio,
-    r_base: RBaseState,
-    stall_block_dwell_s: f32,
-    obstacle_contact: Ratio,
-    obstacle_memory: Ratio,
-    clean_grounded_dwell_s: f32,
-    ahrs_hold: AhrsHoldState,
+    pub(super) prime_state: PrimeState,
+    pub(super) prev_wheel_radius: Option<WheelRadius>,
+    pub(super) prev_v_board: BoardSpeed,
+    pub(super) a_f_w: WorldAccelMps2,
+    pub(super) a_wheel_f: Acceleration,
+    pub(super) a_motor_f: Acceleration,
+    pub(super) a_wheel_m: Acceleration,
+    pub(super) a_imu_roll_m: Acceleration,
+    pub(super) a_motor_m: Acceleration,
+    pub(super) a_imu_roll_f_prev: Acceleration,
+    pub(super) external_load_held: Acceleration,
+    pub(super) dir_hyst: TravelDirection,
+    pub(super) dir_flip_dwell_s: f32,
+    pub(super) drive_align: DriveAlignState,
+    pub(super) prev_s_q: TravelDirection,
+    pub(super) sensing_landing: TrailLandingDetector,
+    pub(super) prev_landing_phase: LandingPhase,
+    pub(super) n_z_filt: AccelerationG,
+    pub(super) c_spin: Ratio,
+    pub(super) c_trac: Ratio,
+    pub(super) v_pre_env: Speed,
+    pub(super) dv_imp: f32,
+    pub(super) e_imp: Ratio,
+    pub(super) r_base: RBaseState,
+    pub(super) stall_block_dwell_s: f32,
+    pub(super) obstacle_contact: Ratio,
+    pub(super) obstacle_memory: Ratio,
+    pub(super) clean_grounded_dwell_s: f32,
+    pub(super) ahrs_hold: AhrsHoldState,
 }
 
 impl Default for TrailContactObserver {
@@ -1041,7 +1041,7 @@ impl TrailContactObserver {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum EpisodeState {
+pub(super) enum EpisodeState {
     #[default]
     Idle,
     Active {
@@ -1173,9 +1173,9 @@ pub struct TrailContactTelemetryAccumulator {
     reset_generation: u16,
     latest: ContactOutput,
     interval: Option<ContactIntervalMetrics>,
-    unloaded_spin_ep: EpisodeState,
-    airborne_ep: EpisodeState,
-    obstacle_ep: EpisodeState,
+    pub(super) unloaded_spin_ep: EpisodeState,
+    pub(super) airborne_ep: EpisodeState,
+    pub(super) obstacle_ep: EpisodeState,
 }
 
 impl Default for TrailContactTelemetryAccumulator {

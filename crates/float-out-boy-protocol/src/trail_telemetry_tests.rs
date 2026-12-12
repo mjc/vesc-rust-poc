@@ -166,7 +166,8 @@ fn telemetry_packet_round_trips_and_preserves_bit_31_u32_masks() {
         theta_load_active_deg: 1.45,
         setpoint_active_deg: 1.45,
         i_cmd_active_a: 29.0,
-        optional_current_a: 0.0,
+        optional_current_a: -1.25,
+        source_quality: 0x63,
         a_load_min_m_s2: -0.4,
         a_load_max_m_s2: 2.3,
         i_q_meas_min_a: -5.0,
@@ -199,7 +200,7 @@ fn telemetry_packet_round_trips_and_preserves_bit_31_u32_masks() {
     assert_eq!(wire[80], TrailObserverStatus::PrimedActive.id());
     assert_eq!(wire[81], TrailConfigPersistStatus::UnsavedInRam.id());
     assert_eq!(wire[82], TrailConfigSaveReadiness::ParkedReady.id());
-    assert_eq!(wire[83], 0);
+    assert_eq!(wire[83], 0x63);
     let decoded = TrailTelemetryV1::decode_response(&wire).expect("valid telemetry");
     assert_eq!(decoded, sample);
     assert_eq!(decoded.gate_mask, TrailGateMask::from_bits(0x8000_009F));

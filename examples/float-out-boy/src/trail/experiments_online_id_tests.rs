@@ -725,3 +725,27 @@ fn delta_ka_rejects_out_of_corridor_prior() {
         assert_eq!(ooc_tracker.active_propulsion_gain(&ooc_cfg), None);
     }
 }
+
+#[test]
+fn candidate_needs_independent_prediction_and_rejects_reversed_response() {
+    let cfg = TrailConfigV1 {
+        auto_calibrate_ka_enable: true,
+        ..TrailConfigV1::DEFAULT
+    };
+    let mut model = DeltaKaCalibrator {
+        prior: DeltaKaPrior::InCorridor { prior: 0.06 },
+        k_a_est: 0.07,
+        active_k_a: 0.06,
+        converged: true,
+        ..DeltaKaCalibrator::new()
+    };
+    assert!(model.active_propulsion_gain(&cfg).is_none());
+    for current in [8.0, -12.0] {
+        for _ in 0..70 {
+            model.check_prediction(0.002, current, 0.07 * current);
+        }
+    }
+    assert!(model.active_propulsion_gain(&cfg).is_some());
+    model.check_prediction(0.002, -8.0, 0.56);
+    assert!(model.active_propulsion_gain(&cfg).is_none());
+}

@@ -425,6 +425,7 @@ pub struct FloatOutBoyPackageState {
     trail_regen_cut_elapsed_s: Option<f32>,
     trail_i_fb_filtered: crate::trail::RideCurrent,
     trail_imu_fast_latch: crate::trail::TrailImuFastLatch,
+    trail_unaided_slip: Option<f32>,
     trail_imu_exp: crate::trail::TrailImuExperiments,
     trail_imu_exp_output: crate::trail::ImuExperimentsOutput,
     trail_shadow_ahrs: crate::trail::TrailShadowAhrs,
@@ -447,6 +448,7 @@ pub struct FloatOutBoyPackageState {
     trail_motor_sample_age_s: f32,
     trail_sample_revision: u32,
     trail_paired_imu_seq: u32,
+    trail_paired_imu_ticks: Option<TimestampTicks>,
     trail_imu_sample_ticks: Option<TimestampTicks>,
     trail_interval: Option<VescSeconds>,
     trail_previous_iq: Option<Current>,
@@ -565,6 +567,7 @@ impl FloatOutBoyPackageState {
             trail_regen_cut_elapsed_s: Option::default(),
             trail_i_fb_filtered: crate::trail::RideCurrent::ZERO,
             trail_imu_fast_latch: crate::trail::TrailImuFastLatch::new(),
+            trail_unaided_slip: None,
             trail_imu_exp: crate::trail::TrailImuExperiments::new(),
             trail_imu_exp_output: crate::trail::ImuExperimentsOutput::default(),
             trail_shadow_ahrs: crate::trail::TrailShadowAhrs::new(),
@@ -587,6 +590,7 @@ impl FloatOutBoyPackageState {
             trail_motor_sample_age_s: 0.0,
             trail_sample_revision: 0,
             trail_paired_imu_seq: 0,
+            trail_paired_imu_ticks: None,
             trail_imu_sample_ticks: None,
             trail_interval: None,
             trail_previous_iq: None,
@@ -990,6 +994,7 @@ impl FloatOutBoyPackageState {
         }
         self.trail_motor_sample_ticks = Some(acquired);
         self.trail_paired_imu_seq = self.trail_imu_seq;
+        self.trail_paired_imu_ticks = self.trail_imu_sample_ticks;
         self.trail_sample_revision = self.trail_config_revision;
         let stale_imu = self
             .trail_imu_sample_ticks
@@ -1004,6 +1009,7 @@ impl FloatOutBoyPackageState {
         self.trail_observer.reset();
         self.trail_observer_output = crate::trail::ObserverOutput::default();
         self.trail_previous_iq = None;
+        self.trail_unaided_slip = None;
         self.trail_imu_exp.reset();
         self.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
         self.trail_imu_fast_latch.reset();
@@ -1062,6 +1068,9 @@ impl FloatOutBoyPackageState {
             || !self.trail_inputs_fresh()
             || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
             || self.trail_unloaded_guard_output.slip_tc_active
+            || self
+                .trail_unaided_slip
+                .is_some_and(|s| s.abs() > cfg.slip_tc_threshold_m_s2)
         {
             return AidedBalanceSample::Unaided(sample);
         }
