@@ -541,7 +541,7 @@ mod trail_anti_windup_tests {
         let mut current = [0.0_f32; 3];
         let (mut saturated, mut admitted) = (false, false);
         let dt = 0.002;
-        for k in 0..600 {
+        for k in 0..620 {
             let v = BoardSpeed::from_meters_per_second(speed);
             let bounds = precompute_motor_bounds(
                 &trail,
@@ -551,6 +551,11 @@ mod trail_anti_windup_tests {
             );
             let mut input = test_loop_input(-delayed[k % 4], 10.0);
             input.pitch_rate = AngularVelocity::from_degrees_per_second(rate);
+            // After the full saturated trace, hold a small error long enough
+            // for the EMA to release headroom in every mass/direction case.
+            if k >= 600 {
+                input = test_loop_input(lean, 10.0);
+            }
             let missing = (205..220).contains(&k);
             let step = TrailBalanceStepInput {
                 optional_angle: Angle::from_degrees(if k % 80 < 40 { -lean } else { lean }),
@@ -567,7 +572,7 @@ mod trail_anti_windup_tests {
                 },
                 observer_valid: !missing,
                 v_board: v,
-                s_v: travel,
+                s_v: 1.0,
                 ..authority_step(&bounds, &trail)
             };
             let (mut base_state, mut base_alloc) = (state, allocator);

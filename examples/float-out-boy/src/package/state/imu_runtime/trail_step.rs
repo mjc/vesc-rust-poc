@@ -19,6 +19,7 @@ pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
     state.trail_turn.reset();
     state.trail_turn_output = crate::trail::TurnOutput::default();
     state.trail_landing.reset();
+    state.trail_landing_boost = 1.0;
     state.trail_landing_output = crate::trail::LandingOutput::default();
     state.trail_allocator.reset();
     state.trail_allocator_output = crate::trail::AllocatorOutput::default();
@@ -550,12 +551,19 @@ fn step_trail_landing_guard_and_bounds(
     let landing_boost_allowed = !gates.landing_protection_active;
     let landing_active = gates.is_active() && !centering;
     let landing_out = step_trail_landing(state, tick.imu, tick.elapsed, landing_active);
-    state.trail_landing_boost =
-        if state.trail_config.gains_enable && landing_boost_allowed && gates.setpoint_permitted() {
-            landing_out.m_land_r
-        } else {
-            1.0
-        };
+    // Only a new, eligible impact starts a pulse. Reacquiring a motor
+    // sample must never replay the detector's last touchdown.
+    if !state.trail_config.gains_enable
+        || !landing_boost_allowed
+        || landing_out.phase != crate::trail::LandingPhase::TouchdownBoost
+    {
+        state.trail_landing_boost = 1.0;
+    } else if gates.setpoint_permitted()
+        && landing_out.m_land_r > state.trail_landing_output.m_land_r
+    {
+        state.trail_landing_boost = landing_out.m_land_r;
+    }
+    state.trail_landing_output = landing_out;
     let motor_current_max = state
         .motor_config
         .motor_current_limits
@@ -614,16 +622,14 @@ fn step_trail_landing(
             crate::trail::accel_norm_and_fz_world(imu_accel, state.balance_filter.orientation())
                 .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
         });
-    let landing_out = state.trail_landing.step_with_interval(
+    state.trail_landing.step_with_interval(
         crate::trail::LandingInput {
             dt: elapsed,
             active,
             sample,
         },
         interval,
-    );
-    state.trail_landing_output = landing_out;
-    landing_out
+    )
 }
 
 const ZERO_MAG: vescpkg_rs::ImuMagneticField = vescpkg_rs::ImuMagneticField::from_axes(

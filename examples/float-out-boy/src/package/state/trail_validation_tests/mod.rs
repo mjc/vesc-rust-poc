@@ -209,11 +209,15 @@ fn step_phase3_ticks(
 }
 
 fn phase3_freefall_imu_sample() -> vescpkg_rs::ImuReadSample {
+    phase3_vertical_sample(0.1)
+}
+
+fn phase3_vertical_sample(g: f32) -> vescpkg_rs::ImuReadSample {
     vescpkg_rs::ImuReadSample::from_parts(
         vescpkg_rs::ImuAcceleration::from_axes(
             vescpkg_rs::ImuAccelerationX::new(vescpkg_rs::AccelerationG::from_g(0.0)),
             vescpkg_rs::ImuAccelerationY::new(vescpkg_rs::AccelerationG::from_g(0.0)),
-            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(0.1)),
+            vescpkg_rs::ImuAccelerationZ::new(vescpkg_rs::AccelerationG::from_g(g)),
         ),
         vescpkg_rs::ImuAngularRate::from_axes(
             vescpkg_rs::ImuAngularRateRoll::new(AngularVelocity::ZERO),

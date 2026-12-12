@@ -1078,3 +1078,90 @@ fn wheel_gain_dropout_decays_during_motor_stall_and_recovers_without_a_step() {
     let after = tick(&mut state).applied_gains;
     assert!(after.m_p > 1.0 && after.m_p < 1.05 && after.m_r > 1.0 && after.m_r < 1.05);
 }
+
+#[test]
+fn touchdown_damping_survives_airborne_release_and_motor_expiry() {
+    for capped in [true, false] {
+        let fw = phase3_test_firmware(2000.0, 4.0, 15.0, 8.0, 0.25, 72.0);
+        let cfg = TrailConfigV1 {
+            airborne_iq_cap_enable: capped,
+            gain_sched_delta_p: 0.0,
+            gain_sched_delta_r: 0.0,
+            ..calibrated_trail_config()
+        };
+        let mut state = phase3_running_state(&fw, 0.25, cfg);
+        state.balance_loop.softstart_pid_limit = MotorCurrent::from_amps(100.0);
+        let mut tick = 1000;
+        let mut advance = |state: &mut FloatOutBoyPackageState, g, count| {
+            step_phase3_ticks(
+                state,
+                &fw,
+                super::phase3_vertical_sample(g),
+                Angle::ZERO,
+                &mut tick,
+                count,
+            );
+        };
+        advance(&mut state, 1.0, 50);
+        advance(&mut state, 0.1, 35);
+        assert_eq!(
+            state.trail_landing_output.phase,
+            crate::trail::LandingPhase::InAir
+        );
+        advance(&mut state, 2.5, 1);
+        advance(&mut state, 1.0, 2);
+        assert_eq!(
+            state.trail_unloaded_guard_output.airborne_cap_active,
+            capped
+        );
+        assert!(
+            state.trail_landing_output.m_land_r > 1.25,
+            "{:?}",
+            state.trail_landing_output
+        );
+        let applied = state.trail_allocator_output.applied_gains.m_r;
+        assert!(applied > 1.25, "capped={capped} applied={applied}");
+        let mut previous = applied;
+        if capped {
+            for _ in 0..75 {
+                advance(&mut state, 1.0, 1);
+                let out = state.trail_allocator_output;
+                if state.trail_unloaded_guard_output.airborne_cap_active {
+                    assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+                    assert!(out.emitted_motor <= state.trail_bounds.i_max_motor);
+                }
+                let next = out.applied_gains.m_r;
+                assert!(
+                    next <= previous && previous - next < 0.02,
+                    "{previous} -> {next}"
+                );
+                previous = next;
+            }
+            assert!(!state.trail_unloaded_guard_output.airborne_cap_active);
+            assert!(previous > 1.05);
+        }
+        state.reject_stale_trail_imu();
+        for _ in 0..300 {
+            state.run_trail_feel_imu_control_step(
+                state.all_data_payloads.ride_state(),
+                Angle::ZERO,
+                Angle::ZERO,
+                AngularVelocity::ZERO,
+                VescSeconds::from_seconds(0.002),
+            );
+            let out = state.trail_allocator_output;
+            assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+            let next = out.applied_gains.m_r;
+            assert!(
+                next <= previous && previous - next < 0.02,
+                "{previous} -> {next}"
+            );
+            previous = next;
+        }
+        assert!(previous < 1.01);
+        for _ in 0..10 {
+            advance(&mut state, 1.0, 1);
+            assert!(state.trail_allocator_output.applied_gains.m_r < 1.01);
+        }
+    }
+}

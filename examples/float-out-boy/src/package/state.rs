@@ -1030,7 +1030,6 @@ impl FloatOutBoyPackageState {
         self.trail_contact.reset();
         self.trail_contact_output = crate::trail::ContactOutput::default();
         self.trail_gain_target = crate::trail::GainScheduleOutput::default();
-        self.trail_landing_boost = 1.0;
     }
 
     pub(in crate::package) fn reject_stale_trail_imu(&mut self) {
@@ -1277,9 +1276,14 @@ impl FloatOutBoyPackageState {
         let mut applied = self
             .trail_gains
             .follow(&self.trail_active_config, dt, target);
-        if valid {
-            applied.m_r =
-                crate::trail::compose_rate_multiplier(applied.m_r, self.trail_landing_boost);
+        // An accepted impact decays on IMU time even during a motor stall.
+        applied.m_r = crate::trail::compose_rate_multiplier(applied.m_r, self.trail_landing_boost);
+        if self.trail_landing_boost > 1.0 {
+            self.trail_landing_boost = 1.0
+                + crate::trail::landing::decay_boost_excess(
+                    self.trail_landing_boost - 1.0,
+                    dt.as_seconds(),
+                );
         }
         applied
     }
@@ -1309,13 +1313,22 @@ impl FloatOutBoyPackageState {
         // Duty and pushback shed optional current without changing the
         // stabilization law. Slip blocks both. Stale wheel data removes
         // wheel-based terms while the gyro can still damp rotation.
+        let guard = self.trail_unloaded_guard_output;
+        let guarded = guard.slip_tc_active
+            || guard.spinup_cap_active
+            || (guard.airborne_cap_active
+                && self.trail_landing_output.phase == crate::trail::LandingPhase::InAir);
         let stabilization_permitted = crate::trail::trail_control_eligibility(ride_state)
             .is_eligible()
             && !centering
             && !wheelslip
-            && !self.trail_unloaded_guard_output.suppress_ff();
+            && !guarded;
+        // Unloaded caps still bound the final command. Suppress wheel targets
+        // and optional current while retaining IMU damping during release.
+        let unloaded = guard.suppress_ff();
         let observer_valid = self.trail_observer_output.is_primed() && self.trail_inputs_fresh();
         let ff_permitted_gate = if observer_valid
+            && !unloaded
             && !ride_state.setpoint_adjustment().is_pushback()
             && self.motor_duty_raw < self.serialized_config.duty_pushback_threshold()
         {
@@ -1328,7 +1341,7 @@ impl FloatOutBoyPackageState {
             .trail_observer_output
             .propulsion_gain
             .or_else(|| self.trail_effective_propulsion_gain(&self.trail_active_config, plant));
-        let gains = self.stabilization_schedule(observer_valid, elapsed);
+        let gains = self.stabilization_schedule(observer_valid && !unloaded, elapsed);
         let step_in = crate::balance::TrailBalanceStepInput {
             optional_angle: self.trail_applied_optional_angle,
             elapsed,

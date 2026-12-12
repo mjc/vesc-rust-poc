@@ -376,7 +376,7 @@ fn step_armed_or_grounded(
     }
 }
 
-fn decay_boost_excess(mut boost_excess: f32, dt_s: f32) -> f32 {
+pub(crate) fn decay_boost_excess(mut boost_excess: f32, dt_s: f32) -> f32 {
     if boost_excess > 0.0 {
         let decay_factor = DEFAULT_LANDING_DECAY_TAU_S / (DEFAULT_LANDING_DECAY_TAU_S + dt_s);
         boost_excess *= decay_factor;

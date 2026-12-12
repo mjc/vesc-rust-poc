@@ -543,7 +543,17 @@ impl TrailCurrentAllocator {
             .i_max_ff
             .as_amps()
             .min(input.bounds.i_max_motor.as_amps());
-        let h_motor = if ff_raw >= 0.0 {
+        // Angle generators already weight their own evidence. Only the net
+        // current draws on directional motor and battery headroom.
+        let ff_scale = if ff_clear {
+            let derate = (1.0 - input.ff_derate.clamp(0.0, 1.0)).max(0.0);
+            (input.s_v * input.confidence * derate).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let net = ff_raw * ff_scale + shaping.as_amps();
+        let h_motor = if net >= 0.0 {
             directional_headroom(i_fb_granted_motor, i_max_ff)
                 .min(directional_headroom(ema_fb, i_max_ff))
         } else {
@@ -555,7 +565,7 @@ impl TrailCurrentAllocator {
         } else {
             -1.0
         };
-        let power_flow = if ff_raw * elec_dir_sign >= 0.0 {
+        let power_flow = if net * elec_dir_sign >= 0.0 {
             BatteryPowerFlow::Drive
         } else {
             BatteryPowerFlow::Regen
@@ -575,13 +585,6 @@ impl TrailCurrentAllocator {
         }
         let h_fade = smooth_alpha_window(h_dir, 0.0, 0.25);
 
-        let gate_scale = if ff_clear {
-            let derate = (1.0 - input.ff_derate.clamp(0.0, 1.0)).max(0.0);
-            (input.s_v * input.confidence * h_fade * derate).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-
         // Cancel opposing requests before consuming slew or headroom. The
         // signed window admits only the direction shared by both feedback
         // signals, and collapses to zero when their signs disagree.
@@ -594,7 +597,7 @@ impl TrailCurrentAllocator {
             && input.bounds.h_duty > 0.0
             && dt_s.is_finite()
             && dt_s > 0.0;
-        let requested = ff_raw * gate_scale + shaping.as_amps();
+        let requested = net * h_fade;
         let optional = if permitted && requested.is_finite() {
             let (mut lo, mut hi) = optional_window(i_min_ff, i_max_ff, i_fb_granted_motor, ema_fb);
             if !ff_clear {
@@ -603,13 +606,13 @@ impl TrailCurrentAllocator {
                 lo = lo.max(shaping.as_amps().min(0.0));
                 hi = hi.min(shaping.as_amps().max(0.0));
             }
-            let next = crate::trail::slew_towards_rate(
+            let slewed = crate::trail::slew_towards_rate(
                 self.previous_optional.as_amps(),
                 requested,
                 config.ff_slew_a_per_s,
                 dt_s,
             );
-            let limited = clamp_finite(next, lo, hi);
+            let limited = clamp_finite(slewed, lo, hi);
             if ff_direction_blocked(input.bounds, limited, elec_dir_sign) {
                 0.0
             } else {

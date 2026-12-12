@@ -263,11 +263,11 @@ impl Response {
         self.rate += dt_s * angular_accel;
         self.pitch += dt_s * self.rate;
         assert!(self.pitch.is_finite() && self.rate.is_finite());
+        self.peak = self.peak.max(self.pitch.abs());
         if self.pitch.abs() > 15.0 {
             self.left_model = Some(k);
             return;
         }
-        self.peak = self.peak.max(self.pitch.abs());
         self.outside_ticks += u16::from(self.pitch.abs() > 2.0);
         if self.pitch.abs() > 0.25 || self.rate.abs() > 1.0 {
             self.last_unsettled = k;
@@ -416,6 +416,7 @@ fn measured_recovery_with_delayed_noisy_wheel_and_current() {
         let fixed = run(Control::Fixed);
         let gyro = run(Control::Gyro);
         assert!(fixed.left_model.is_some() && !fixed.assisted, "{fixed:?}");
+        assert!(fixed.peak >= fixed.pitch.abs(), "{fixed:?}");
         assert!(
             gyro.recovered() && gyro.peak < 8.0 && !gyro.assisted,
             "{gyro:?}"

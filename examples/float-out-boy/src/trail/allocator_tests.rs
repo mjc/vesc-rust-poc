@@ -1079,3 +1079,186 @@ fn opposing_optional_requests_cancel_before_slew() {
         assert_f32_eq!(released.emitted_motor.as_amps(), sign * 20.2);
     }
 }
+
+#[test]
+fn optional_headroom_depends_on_net_direction_and_not_request_split() {
+    let cfg = TrailConfigV1 {
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ff_slew_a_per_s: 10_000.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    for travel in [-1.0, 1.0] {
+        for sign in [-1.0, 1.0] {
+            for n in (0..=25_u16).rev() {
+                let h = f32::from(n) / 100.0;
+                let drive = sign * travel > 0.0;
+                let bounds = PrecomputedMotorBounds {
+                    forward_electrical_polarity: travel > 0.0,
+                    h_batt_drive: if drive { h } else { 1.0 },
+                    h_batt_regen: if drive { 1.0 } else { h },
+                    ..PrecomputedMotorBounds::default()
+                };
+                let grant = |ff: f32, angle: f32| {
+                    let mut allocator = TrailCurrentAllocator::new();
+                    allocator.seed_fb_ema_for_test(sign * 24.0);
+                    let input = BoundedAllocatorInput {
+                        i_fb_req: RideCurrent::from_amps(sign * 24.0),
+                        ..BoundedAllocatorInput::normal_test_input(
+                            &bounds,
+                            running_observer(travel * 4.0, sign * ff * 0.4, 0.0),
+                        )
+                    };
+                    allocator.step_with_shaping(&cfg, &input, MotorCurrent::from_amps(sign * angle))
+                };
+                let reference = grant(10.0, 0.0);
+                for split in [0.0, 5.0, 15.0, -5.0] {
+                    let out = grant(split, 10.0 - split);
+                    assert!(
+                        (out.optional_granted - reference.optional_granted)
+                            .as_amps()
+                            .abs()
+                            < 1.0e-4,
+                        "travel={travel} sign={sign} h={h} split={split} grant={:?} reference={:?}",
+                        out.optional_granted,
+                        reference.optional_granted
+                    );
+                    assert_f32_eq!(out.h_batt, h);
+                }
+                assert_f32_eq!(grant(5.0, -5.0).optional_granted.as_amps(), 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn primed_optional_reversal_respects_slew_until_feedback_or_protection_vetoes_it() {
+    let cfg = TrailConfigV1 {
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ff_slew_a_per_s: 100.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let bounds = PrecomputedMotorBounds::default();
+    for sign in [-1.0, 1.0] {
+        for hz in [500.0, 620.0, 800.0] {
+            let mut alloc = TrailCurrentAllocator::new();
+            alloc.seed_fb_ema_for_test(sign * 24.0);
+            let input = BoundedAllocatorInput {
+                dt: VescSeconds::from_seconds(1.0 / hz),
+                i_fb_req: RideCurrent::from_amps(sign * 24.0),
+                ..BoundedAllocatorInput::normal_test_input(
+                    &bounds,
+                    running_observer(sign * 4.0, sign * 4.0, 0.0),
+                )
+            };
+            for _ in 0..85 {
+                let _ = alloc.step_with_bounds(&cfg, &input);
+            }
+            let reverse = MotorCurrent::from_amps(-sign * 20.0);
+            for k in 1..=82_u16 {
+                let mut protected = alloc;
+                let mut crossed = alloc;
+                let blocked = protected.step_with_shaping(
+                    &cfg,
+                    &BoundedAllocatorInput {
+                        ff_permitted: FeedforwardPermission::Suppressed,
+                        ..input
+                    },
+                    reverse,
+                );
+                let opposite = crossed.step_with_shaping(
+                    &cfg,
+                    &BoundedAllocatorInput {
+                        i_fb_req: RideCurrent::from_amps(-sign * 24.0),
+                        ..input
+                    },
+                    reverse,
+                );
+                assert_eq!(blocked.optional_granted, MotorCurrent::ZERO);
+                assert_eq!(opposite.optional_granted, MotorCurrent::ZERO);
+                let out = alloc.step_with_shaping(&cfg, &input, reverse);
+                let expected = (10.0 - f32::from(k) * 100.0 / hz).max(0.0);
+                assert!((sign * out.optional_granted.as_amps() - expected).abs() < 2.0e-5);
+                assert!((sign * out.emitted_motor.as_amps() - 24.0 - expected).abs() < 2.0e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_optional_sequences_preserve_authority_and_weight_only_feedforward() {
+    // Reproducible sequences including abrupt changes to the previous grant's
+    // headroom. Compare weighted FF plus angle against an equivalent angle.
+    let cfg = TrailConfigV1 {
+        ff_load_gain: 0.25,
+        ff_hit_gain: 0.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let mut mixed = TrailCurrentAllocator::new();
+    let mut angle_only = TrailCurrentAllocator::new();
+    let mut seed = 124_u32;
+    let mut unit = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f32::from(seed.to_be_bytes()[0]) / 255.0
+    };
+    let mut grants = 0;
+    for tick in 0..20_000 {
+        let lo = MotorCurrent::from_amps(-20.0 - 60.0 * unit());
+        let hi = MotorCurrent::from_amps(20.0 + 60.0 * unit());
+        let bounds = PrecomputedMotorBounds {
+            i_min_motor: lo,
+            i_max_motor: hi,
+            i_min_ff: lo,
+            i_max_ff: hi,
+            forward_electrical_polarity: unit() > 0.5,
+            h_duty: unit(),
+            h_temp: unit(),
+            h_regen: unit(),
+            h_batt_drive: unit(),
+            h_batt_regen: unit(),
+        };
+        let ff = 40.0 * unit() - 20.0;
+        let angle = 40.0 * unit() - 20.0;
+        let input = BoundedAllocatorInput {
+            i_fb_req: RideCurrent::from_amps(120.0 * unit() - 60.0),
+            dt: VescSeconds::from_seconds(0.001 + unit() * 0.002),
+            confidence: unit(),
+            s_v: unit(),
+            ff_derate: unit(),
+            observer_valid: tick % 13 != 0,
+            ..BoundedAllocatorInput::normal_test_input(
+                &bounds,
+                running_observer(4.0, ff * 0.4, 0.0),
+            )
+        };
+        let net = angle + ff * input.s_v * input.confidence * (1.0 - input.ff_derate);
+        let out = mixed.step_with_shaping(&cfg, &input, MotorCurrent::from_amps(angle));
+        let reference = angle_only.step_with_shaping(
+            &cfg,
+            &BoundedAllocatorInput {
+                r_slow: Acceleration::ZERO,
+                ..input
+            },
+            MotorCurrent::from_amps(net),
+        );
+        let grant = out.optional_granted.as_amps();
+        assert!(
+            (grant - reference.optional_granted.as_amps()).abs() < 1.0e-4,
+            "tick {tick}: {out:?} {reference:?}"
+        );
+        for feedback in [out.i_fb_granted_motor, out.feedback_ema_motor] {
+            assert!(
+                grant * feedback.as_amps() >= 0.0
+                    && grant.abs() <= 0.5 * feedback.as_amps().abs() + 1.0e-5,
+                "tick {tick}: {out:?}"
+            );
+        }
+        assert!((lo..=hi).contains(&out.emitted_motor));
+        if !input.observer_valid {
+            assert_eq!(out.optional_granted, MotorCurrent::ZERO);
+        }
+        grants += usize::from(grant.abs() > 0.01);
+    }
+    assert!(grants > 1000);
+}
