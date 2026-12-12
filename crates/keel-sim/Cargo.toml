@@ -1,0 +1,10 @@
+[package]
+name = "keel-sim"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Host-only coupled rider, deck and wheel experiments for Keel."
+publish = false
+
+[lints]
+workspace = true

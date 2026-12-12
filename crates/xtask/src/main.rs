@@ -34,6 +34,7 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vescpkg-derive",
     "float-out-boy-protocol",
     "keel-core",
+    "keel-sim",
     "vescpkg-rs-sys",
     "vescpkg-rs-units",
     "vescpkg-rs",
