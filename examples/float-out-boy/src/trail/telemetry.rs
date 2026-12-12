@@ -7,7 +7,7 @@ use crate::protocol::{
 use crate::trail::{
     Acceleration, AccelerationG, AllocatorOutput, Angle, DirectionalMotorCurrent,
     ImuExperimentsOutput, MotorCurrent, ObserverOutput, ObserverPrimeState, OnlineIdOutput,
-    ShadowAhrsOutput, TrailConfigV1, TrailControlEligibility, trail_control_eligibility,
+    ShadowAhrsOutput, TrailControlEligibility, trail_control_eligibility,
     trail_control_gate_predicates,
 };
 use float_out_boy_protocol::trail_telemetry::{
@@ -79,7 +79,7 @@ impl Default for TrailControlCompensationSnapshot {
     }
 }
 
-/// Shadow Phase-1 experiment outputs folded into [`TrailControlTickSnapshot`].
+/// Sensor and estimator outputs folded into [`TrailControlTickSnapshot`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailExperimentsSnapshot {
     /// Latest 620 Hz/main IMU experiment outputs.
@@ -88,7 +88,7 @@ pub struct TrailExperimentsSnapshot {
     pub imu_latched: Option<(AccelerationG, Acceleration)>,
     /// Paired shadow AHRS comparison outputs.
     pub ahrs: ShadowAhrsOutput,
-    /// Online RLS / `R_pack` / `R_s` shadow estimator outputs.
+    /// Online RLS, `R_pack` and `R_s` estimates.
     pub online_id: OnlineIdOutput,
     /// Online-estimated rider+board mass in kg (`0.0` when `RLS` is unconverged).
     pub learned_mass_kg: f32,
@@ -99,21 +99,19 @@ pub struct TrailExperimentsSnapshot {
 /// Complete single-tick state fed into [`TrailTelemetryAccumulator::record_tick`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailControlTickSnapshot<'a> {
-    /// Active configuration snapshot.
-    pub config: &'a TrailConfigV1,
     /// Current ride state flags.
     pub ride_state: FloatOutBoyRideState,
     /// Current directional motor current.
     pub i_q_meas: DirectionalMotorCurrent,
     /// Output from [`crate::trail::LongitudinalLoadObserver::step`].
     pub observer: &'a ObserverOutput,
-    /// Setpoint / shadow delta snapshot.
+    /// Applied setpoint and current compensation.
     pub compensation: &'a TrailControlCompensationSnapshot,
-    /// Shadow experiment snapshot.
+    /// Sensor and estimator outputs.
     pub experiments: &'a TrailExperimentsSnapshot,
 }
 
-/// Build the typed Phase-1 shadow experiments validity/gate mask.
+/// Report which sensor and estimator outputs are valid for this tick.
 #[must_use]
 pub const fn build_experiments_valid_mask(exp: &TrailExperimentsSnapshot) -> TrailExperimentsMask {
     let mut mask = TrailExperimentsMask::EMPTY;
@@ -147,7 +145,6 @@ pub const fn build_experiments_valid_mask(exp: &TrailExperimentsSnapshot) -> Tra
 /// Build the typed eligibility/gating mask for one control tick.
 #[must_use]
 pub const fn build_gate_mask(
-    _config: &TrailConfigV1,
     ride_state: FloatOutBoyRideState,
     observer_valid: bool,
 ) -> TrailGateMask {
@@ -427,8 +424,7 @@ impl TrailTelemetryAccumulator {
     /// Record one control tick and fold interval peaks/latches.
     pub fn record_tick(&mut self, tick: &TrailControlTickSnapshot<'_>) {
         let observer_status = classify_observer_status(tick.ride_state, tick.observer);
-        let mut gate_mask =
-            build_gate_mask(tick.config, tick.ride_state, observer_status.is_primed());
+        let mut gate_mask = build_gate_mask(tick.ride_state, observer_status.is_primed());
         if tick.compensation.config_persist_failed {
             gate_mask.insert(TRAIL_GATE_CONFIG_PERSIST_FAILED);
         }
@@ -614,7 +610,6 @@ mod tests {
     #[test]
     fn interval_latch_retains_transient_spike_and_resets_after_poll() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -626,7 +621,6 @@ mod tests {
         for step in 0..10 {
             let is_spike = step == 4;
             acc.record_tick(&TrailControlTickSnapshot {
-                config: &cfg,
                 ride_state: if is_spike { slip_ride } else { clean_ride },
                 i_q_meas: DirectionalMotorCurrent::from_amps(if is_spike { 42.0 } else { 10.0 }),
                 observer: &ObserverOutput {
@@ -687,7 +681,6 @@ mod tests {
     #[test]
     fn imu_extrema_seed_from_first_valid_observation_ignoring_prior_invalid_ticks() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -697,7 +690,6 @@ mod tests {
 
         // Tick 0: IMU experiment invalid (0 g default) -> must not seed extrema.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
@@ -706,7 +698,6 @@ mod tests {
         });
         // Tick 1: first valid 1.0 g sample must become the interval minimum rather than 0.0.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::from_amps(5.0),
             observer: &ObserverOutput::default(),
@@ -736,7 +727,6 @@ mod tests {
     #[test]
     fn online_id_validity_tracks_latest_tick_across_mid_interval_reset() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -746,7 +736,6 @@ mod tests {
 
         // Tick 0: converged online-ID sample sets TRAIL_EXP_RLS_VALID.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
@@ -762,7 +751,6 @@ mod tests {
         });
         // Tick 1: estimator resets to unconverged prior inside the same interval.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
@@ -785,7 +773,6 @@ mod tests {
 
         // Explicit clear_online_id_validity immediately clears cached latest validity before next tick.
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::from_amps(10.0),
             observer: &ObserverOutput::default(),
@@ -921,7 +908,6 @@ mod tests {
     #[test]
     fn contact_valid_bit_reflects_latest_tick_and_retains_on_empty_poll() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1::DEFAULT;
         let clean_ride = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -929,7 +915,6 @@ mod tests {
             FloatOutBoyStopCondition::None,
         );
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
@@ -940,7 +925,6 @@ mod tests {
             },
         });
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
@@ -959,7 +943,6 @@ mod tests {
         );
 
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: clean_ride,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
@@ -987,7 +970,6 @@ mod tests {
     #[test]
     fn mid_interval_disengage_preserves_valid_imu_and_ahrs_samples_while_latched() {
         let mut acc = TrailTelemetryAccumulator::new();
-        let cfg = TrailConfigV1::DEFAULT;
         let running = FloatOutBoyRideState::new(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
@@ -997,7 +979,6 @@ mod tests {
         let ready = running.with_run_state(FloatOutBoyRunState::Ready);
 
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: running,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),
@@ -1024,7 +1005,6 @@ mod tests {
             },
         });
         acc.record_tick(&TrailControlTickSnapshot {
-            config: &cfg,
             ride_state: ready,
             i_q_meas: DirectionalMotorCurrent::ZERO,
             observer: &ObserverOutput::default(),

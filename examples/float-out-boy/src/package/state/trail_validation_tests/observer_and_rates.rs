@@ -585,10 +585,7 @@ fn run_two_rate_scenario() -> TwoRateSnapshot {
     let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
     state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(60.0));
-    state.trail_config = TrailConfigV1 {
-        gains_enable: true,
-        ..calibrated_trail_config()
-    };
+    state.seed_trail_config(calibrated_trail_config());
     let start_ticks = 20_000_u32;
     let mut main_count = 0_u32;
     let mut imu_count = 0_u32;

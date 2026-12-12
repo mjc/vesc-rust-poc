@@ -633,8 +633,7 @@ fn trail_tuning_profile_records_bit31_masks_and_wraps() {
             .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
     );
     let cfg = crate::trail::TrailConfigV1::DEFAULT;
-    state.trail_config = cfg;
-    state.set_trail_active_config(cfg);
+    state.seed_trail_config(cfg);
     state.trail_observer_output = crate::trail::ObserverOutput {
         prime_state: crate::trail::ObserverPrimeState::Primed,
         v_board: crate::trail::BoardSpeed::from_meters_per_second(5.5),
@@ -775,8 +774,7 @@ fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_d
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
     );
     let cfg = crate::trail::TrailConfigV1::DEFAULT;
-    state.trail_config = cfg;
-    state.set_trail_active_config(cfg);
+    state.seed_trail_config(cfg);
     state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
         i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(5.0),
         setpoint_active: vescpkg_rs::Angle::from_degrees(0.25),
@@ -881,11 +879,10 @@ fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPacka
     state.initialize_data_recorder(Some(vescpkg_rs::FirmwareDataRecorderBuffer::for_test(
         capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
     )));
-    state.trail_config = crate::trail::TrailConfigV1 {
+    state.seed_trail_config(crate::trail::TrailConfigV1 {
         wheel_radius_m: 0.133,
         ..crate::trail::TrailConfigV1::DEFAULT
-    };
-    state.trail_active_config = state.trail_config;
+    });
     state
 }
 

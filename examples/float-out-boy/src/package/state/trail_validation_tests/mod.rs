@@ -160,8 +160,7 @@ fn phase3_running_state(
         .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(initial_duty))),
     );
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.trail_config = trail_config;
-    state.trail_active_config = trail_config;
+    state.seed_trail_config(trail_config);
     state
 }
 

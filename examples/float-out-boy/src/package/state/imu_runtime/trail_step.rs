@@ -1,6 +1,6 @@
 use super::super::{
-    Angle, FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState,
-    FloatOutBoySetpointAdjustment, FloatOutBoyStateTransitionEffect, FloatOutBoyWheelSlipState,
+    Angle, FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoySetpointAdjustment,
+    FloatOutBoyWheelSlipState,
 };
 use super::{ImuRuntimeSnapshot, TransitionPhase};
 use vescpkg_rs::prelude::VescSeconds;
@@ -9,19 +9,14 @@ use vescpkg_rs::prelude::VescSeconds;
 const TRAIL_OPTIONAL_REFERENCE_RATE_DEG_S: f32 = 60.0;
 
 pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
-    state.trail_previous_iq = None;
-    state.trail_observer.reset();
-    state.trail_observer_output = crate::trail::ObserverOutput::default();
+    state.reset_trail_estimates();
     state.trail_setpoint.reset();
     state.trail_setpoint_output = crate::trail::SetpointOutput::default();
     state.trail_applied_optional_angle = Angle::ZERO;
-    state.trail_brake_free_angle = Angle::ZERO;
     state.trail_brake.reset();
     state.trail_brake_output = crate::trail::BrakeOutput::default();
     state.trail_turn.reset();
     state.trail_turn_output = crate::trail::TurnOutput::default();
-    state.trail_gains.reset();
-    state.trail_gains_output = crate::trail::GainScheduleOutput::default();
     state.trail_landing.reset();
     state.trail_landing_output = crate::trail::LandingOutput::default();
     state.trail_allocator.reset();
@@ -35,14 +30,15 @@ pub(super) fn reset_trail_runtime_state(state: &mut FloatOutBoyPackageState) {
         crate::trail::BoardSpeed::ZERO,
         state.all_data_payloads.ride_state().mode(),
     );
-    state.trail_contact.reset();
-    state.trail_contact_output = crate::trail::ContactOutput::default();
+    end_contact_interval(state);
+    state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
+}
+
+fn end_contact_interval(state: &mut FloatOutBoyPackageState) {
     if state.trail_contact_activity == super::super::TrailContactActivity::Active {
         state.trail_contact_activity = super::super::TrailContactActivity::Idle;
         state.trail_contact_telemetry.note_reset();
     }
-    reset_trail_experiments(state);
-    state.sync_trail_active_config();
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -73,17 +69,57 @@ pub(super) fn record_trail_telemetry_tick(state: &mut FloatOutBoyPackageState) {
     });
 }
 
+// The observer, modifiers and contact recorder consume one acquisition and ride state.
+pub(super) struct TrailTick<'a> {
+    imu: &'a ImuRuntimeSnapshot,
+    phase: &'a TransitionPhase,
+    elapsed: VescSeconds,
+    plant: super::super::TrailPlantParams,
+    running: bool,
+    imu_valid: bool,
+    eligible: bool,
+}
+
+impl<'a> TrailTick<'a> {
+    pub(super) fn new(
+        state: &FloatOutBoyPackageState,
+        imu: &'a ImuRuntimeSnapshot,
+        phase: &'a TransitionPhase,
+        elapsed: VescSeconds,
+        running: bool,
+    ) -> Self {
+        let imu_valid = imu.is_ready && state.trail_inputs_fresh();
+        Self {
+            imu,
+            phase,
+            elapsed: state
+                .trail_motor_sample
+                .and_then(|sample| sample.interval)
+                .unwrap_or(elapsed),
+            plant: state.trail_plant_params(&state.trail_config),
+            running,
+            imu_valid,
+            eligible: running
+                && imu_valid
+                && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible(),
+        }
+    }
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn update_trail_control(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
+    tick: &TrailTick<'_>,
     above_duty_limit: bool,
 ) {
-    let eligible = crate::trail::trail_control_eligibility(phase.ride_state).is_eligible()
-        && imu.is_ready
-        && state.trail_inputs_fresh();
+    let TrailTick {
+        imu,
+        phase,
+        elapsed,
+        plant,
+        eligible,
+        ..
+    } = *tick;
     let iq = state
         .all_data_payloads
         .directional_motor_current()
@@ -93,10 +129,9 @@ pub(super) fn update_trail_control(
     let mean_iq = vescpkg_rs::DirectionalMotorCurrent::new(
         vescpkg_rs::prelude::Current::from_amps(0.5 * (previous.as_amps() + iq.as_amps())),
     );
-    let plant = state.trail_plant_params(&state.trail_config);
-    let angular_rate = imu.angular_rate;
     // Wheel speed is relative to the physical body Y axle, even on a bank.
-    let gyro_axle = angular_rate.pitch();
+    let gyro_axle = imu.angular_rate.pitch();
+    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let propulsion_gain_override = state
         .trail_online_id
         .active_propulsion_gain(&state.trail_config);
@@ -105,7 +140,7 @@ pub(super) fn update_trail_control(
         crate::trail::ObserverInput {
             dt: elapsed,
             eligible,
-            wheelslip: phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
+            wheelslip,
             v_vesc: state.all_data_payloads.vehicle_speed(),
             gyro_axle,
             i_q_meas: mean_iq,
@@ -118,15 +153,13 @@ pub(super) fn update_trail_control(
 
     let softstart_complete = state.balance_loop.softstart_pid_limit.current()
         >= state.motor_config.motor_current_limits.positive().current();
-    let trail_feel_permitted = eligible;
-    // A gap invalidates the slew origin. Keep the old offset until this point
-    // so callbacks can subtract it from the previously published board angle.
-    let trail_setpoint_permitted = trail_feel_permitted
-        && observer.is_primed()
-        && phase.run_state == FloatOutBoyRunState::Running
-        && phase.ride_state.mode() == FloatOutBoyMode::Normal
-        && softstart_complete;
-    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
+    let control_phase = if !eligible || phase.ride_state.mode() != FloatOutBoyMode::Normal {
+        TrailControlPhase::Inactive
+    } else if observer.is_primed() && softstart_complete {
+        TrailControlPhase::Applied
+    } else {
+        TrailControlPhase::Monitoring
+    };
     let centering =
         phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
     let non_wheelslip_protection =
@@ -139,131 +172,78 @@ pub(super) fn update_trail_control(
             dt: elapsed,
             // Keep internal filters alive during soft start and protection. Applied
             // angles are masked below; protection still drives the load filter toward zero.
-            active_permitted: trail_feel_permitted
-                && phase.run_state == FloatOutBoyRunState::Running,
+            active_permitted: eligible,
             protection_active,
             observer,
         },
     );
     state.trail_setpoint_output = setpoint_out;
 
-    update_trail_ahrs_and_imu_experiments(state, imu, phase, elapsed, wheelslip, observer);
+    update_trail_ahrs_and_imu_experiments(state, tick, wheelslip);
 
-    let stock_setpoints = state.all_data_payloads.setpoints();
     apply_trail_active_setpoints(
         state,
-        imu,
-        phase,
-        elapsed,
-        TrailPhase2Gates {
-            control_phase: if !trail_feel_permitted {
-                TrailControlPhase::Inactive
-            } else if trail_setpoint_permitted {
-                TrailControlPhase::Applied
-            } else {
-                TrailControlPhase::Monitoring
-            },
+        tick,
+        TrailControlGates {
+            control_phase,
             protection_active,
             landing_protection_active: non_wheelslip_protection,
         },
         setpoint_out.theta_load,
-        stock_setpoints,
     );
 
     update_trail_online_id_experiment(
         state,
-        imu,
-        phase,
-        elapsed,
+        tick,
         wheelslip || state.trail_unloaded_guard_output.slip_tc_active,
-        observer,
-        plant,
     );
-    update_trail_contact_observer(state, imu, phase, elapsed, wheelslip, observer, plant);
-    state.sync_trail_active_config();
+    if !eligible {
+        state.trail_contact.reset();
+        state.trail_contact_output = crate::trail::ContactOutput::default();
+        end_contact_interval(state);
+    }
 }
 
-fn resolve_contact_tick_context(
-    state: &FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-) -> (
-    bool,
-    crate::trail::ImuOrientationSource,
-    Option<crate::trail::experiments_imu::LatchedLandingInterval>,
-    Option<crate::trail::LandingSample>,
-    bool,
-) {
-    let eligible = imu.is_ready
-        && state.trail_inputs_fresh()
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
-    let active_aided =
-        state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
-    let orientation = if let Some(active_aided_ori) = active_aided
-        .then_some(state.trail_active_ahrs_orientation)
-        .flatten()
-    {
-        crate::trail::ImuOrientationSource::Aided(active_aided_ori)
-    } else if let Some(aided_orientation) = state
-        .trail_shadow_ahrs_output
-        .valid
-        .then(|| state.trail_shadow_ahrs.aided_orientation())
-        .flatten()
-    {
-        crate::trail::ImuOrientationSource::Aided(aided_orientation)
-    } else {
-        crate::trail::ImuOrientationSource::Unaided(state.balance_filter.orientation())
-    };
+fn active_aiding_enabled(state: &FloatOutBoyPackageState) -> bool {
+    state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0
+}
+
+fn trail_orientation(state: &FloatOutBoyPackageState) -> crate::trail::ImuOrientationSource {
+    use crate::trail::ImuOrientationSource::{Aided, Unaided};
+    let active = state
+        .trail_active_ahrs_orientation
+        .filter(|_| active_aiding_enabled(state));
+    active
+        .or_else(|| shadow_orientation(state))
+        .map_or_else(|| Unaided(state.balance_filter.orientation()), Aided)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub(super) fn update_trail_contact(state: &mut FloatOutBoyPackageState, tick: &TrailTick<'_>) {
+    let recording = state.recording_trail_contact();
+    if !tick.eligible && !recording {
+        return;
+    }
+    let imu = tick.imu;
+    let orientation = trail_orientation(state);
+    let observer = state.trail_observer_output;
+    let accel = crate::trail::BodyAccelG::from_imu(imu.acceleration);
     let latched = state.trail_imu_fast_latch.peek_landing_interval();
     let landing_fallback = if latched.is_some() {
         None
     } else {
-        crate::trail::accel_norm_and_fz_world(
-            crate::trail::BodyAccelG::from_imu(imu.acceleration),
-            orientation.as_imu_orientation(),
-        )
-        .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
+        crate::trail::accel_norm_and_fz_world(accel, orientation.as_imu_orientation())
+            .and_then(|(norm_g, f_z_w)| crate::trail::LandingSample::try_new(norm_g, f_z_w))
     };
     let ka_converged =
         state.trail_config.calibration_id != 0 || state.trail_online_id_output.rls_valid;
-    (
-        eligible,
-        orientation,
-        latched,
-        landing_fallback,
-        ka_converged,
-    )
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn update_trail_contact_observer(
-    state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
-    wheelslip: bool,
-    observer: crate::trail::ObserverOutput,
-    plant: super::super::TrailPlantParams,
-) {
-    let (eligible, orientation, latched, landing_fallback, ka_converged) =
-        resolve_contact_tick_context(state, imu, phase);
-    if !eligible {
-        state.trail_contact.reset();
-        state.trail_contact_output = crate::trail::ContactOutput::default();
-        if state.trail_contact_activity == super::super::TrailContactActivity::Active {
-            state.trail_contact_activity = super::super::TrailContactActivity::Idle;
-            state.trail_contact_telemetry.note_reset();
-        }
-        return;
-    }
-
     let contact_in = crate::trail::ContactInput {
-        dt: elapsed,
-        eligible,
+        dt: tick.elapsed,
+        eligible: tick.eligible,
         observer_valid: observer.is_primed(),
-        wheelslip_stock: wheelslip,
+        wheelslip_stock: tick.phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected,
         orientation,
-        accel: crate::trail::BodyAccelG::from_imu(imu.acceleration),
+        accel,
         gyro: crate::trail::BodyGyroRadS::from_imu(imu.angular_rate),
         rho_body: state.trail_rho_body,
         latched,
@@ -273,15 +253,20 @@ fn update_trail_contact_observer(
         a_free_raw: observer.a_free_raw,
         propulsion_gain: observer.propulsion_gain,
         ka_converged,
-        wheel_radius: plant.wheel_radius,
+        wheel_radius: tick.plant.wheel_radius,
         r_slow: observer.r_slow,
         held_dir: observer.held_dir,
         any_ahrs_timed_out: state.trail_shadow_ahrs.timed_out(),
     };
-    let out = state.trail_contact.step(&contact_in);
-    state.trail_contact_activity = super::super::TrailContactActivity::Active;
-    state.trail_contact_output = out;
-    state.trail_contact_telemetry.record_tick(out, elapsed);
+    if tick.eligible {
+        let out = state.trail_contact.step(&contact_in);
+        state.trail_contact_activity = super::super::TrailContactActivity::Active;
+        state.trail_contact_output = out;
+        state.trail_contact_telemetry.record_tick(out, tick.elapsed);
+    }
+    if recording {
+        sample_trail_contact(state, &contact_in, tick.imu_valid, tick.running);
+    }
 }
 
 fn build_contact_latched_sample(
@@ -307,18 +292,16 @@ fn build_contact_latched_sample(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-pub(super) fn sample_trail_contact_from_runtime(
+fn sample_trail_contact(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
+    input: &crate::trail::ContactInput,
+    imu_valid: bool,
+    running: bool,
 ) {
     use float_out_boy_protocol::trail_contact::{
         TrailContactFallbackSample, TrailContactSampleFlags, TrailContactSampleV1,
     };
-    let (eligible, orientation, latched, landing_fallback, ka_converged) =
-        resolve_contact_tick_context(state, imu, phase);
-    let elapsed_s = elapsed.as_seconds();
+    let elapsed_s = input.dt.as_seconds();
     let dt_us = if elapsed_s.is_finite() && elapsed_s > 0.0 {
         let rounded =
             vesc_protocol::buffer::saturating_trunc_f32_to_u32(elapsed_s * 1_000_000.0 + 0.5)
@@ -327,13 +310,8 @@ pub(super) fn sample_trail_contact_from_runtime(
     } else {
         0
     };
-    let running = phase.run_state == FloatOutBoyRunState::Running
-        && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged;
-    let observer = state.trail_observer_output;
-    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
-    let accel_arr = crate::trail::BodyAccelG::from_imu(imu.acceleration).as_array();
-    let gyro_arr = crate::trail::BodyGyroRadS::from_imu(imu.angular_rate).as_array();
-    let quat = orientation
+    let quat = input
+        .orientation
         .as_imu_orientation()
         .quaternion()
         .normalized()
@@ -346,29 +324,29 @@ pub(super) fn sample_trail_contact_from_runtime(
             ]
         });
     let mut flags = TrailContactSampleFlags::EMPTY;
-    if eligible && running {
+    if input.eligible {
         flags.insert(TrailContactSampleFlags::ELIGIBLE);
     }
-    if running && observer.is_primed() {
+    if running && input.observer_valid {
         flags.insert(TrailContactSampleFlags::OBSERVER_VALID);
     }
-    if wheelslip {
+    if input.wheelslip_stock {
         flags.insert(TrailContactSampleFlags::WHEELSLIP);
     }
-    if orientation.is_aided() {
+    if input.orientation.is_aided() {
         flags.insert(TrailContactSampleFlags::IS_AIDED);
     }
-    if ka_converged {
+    if input.ka_converged {
         flags.insert(TrailContactSampleFlags::KA_CONVERGED);
     }
-    if imu.is_ready && state.trail_inputs_fresh() {
+    if imu_valid {
         flags.insert(TrailContactSampleFlags::IMU_VALID);
     }
-    if state.trail_shadow_ahrs.timed_out() {
+    if input.any_ahrs_timed_out {
         flags.insert(TrailContactSampleFlags::ANY_AHRS_TIMED_OUT);
     }
-    let latched_wire = build_contact_latched_sample(latched);
-    let fallback_wire = landing_fallback.map(|fb| TrailContactFallbackSample {
+    let latched_wire = build_contact_latched_sample(input.latched);
+    let fallback_wire = input.landing_fallback.map(|fb| TrailContactFallbackSample {
         accel_norm_min_g: Some(fb.accel_norm_min().as_g()),
         f_z_world_max_mps2: Some(fb.f_z_world_max().as_meters_per_second_squared()),
     });
@@ -377,28 +355,20 @@ pub(super) fn sample_trail_contact_from_runtime(
         seq: u16::try_from(state.trail_main_seq & u32::from(u16::MAX)).unwrap_or(0),
         dt_us,
         flags,
-        a_free_raw_m_s2: (running && observer.propulsion_gain.is_some())
-            .then_some(observer.a_free_raw.as_meters_per_second_squared()),
-        accel_g: accel_arr,
-        gyro_rad_s: gyro_arr,
+        a_free_raw_m_s2: (running && input.propulsion_gain.is_some())
+            .then_some(input.a_free_raw.as_meters_per_second_squared()),
+        accel_g: input.accel.as_array(),
+        gyro_rad_s: input.gyro.as_array(),
         quat_wxyz: quat,
-        v_vesc_m_s: state
-            .all_data_payloads
-            .vehicle_speed()
-            .speed()
-            .as_meters_per_second(),
-        i_q_meas_a: state
-            .all_data_payloads
-            .directional_motor_current()
-            .current()
-            .as_amps(),
-        propulsion_gain_m_s2_per_a: observer
+        v_vesc_m_s: input.v_vesc.speed().as_meters_per_second(),
+        i_q_meas_a: input.i_q_meas.current().as_amps(),
+        propulsion_gain_m_s2_per_a: input
             .propulsion_gain
             .map(crate::trail::PropulsionGain::as_m_s2_per_a),
-        r_slow_m_s2: running.then_some(observer.r_slow.as_meters_per_second_squared()),
+        r_slow_m_s2: running.then_some(input.r_slow.as_meters_per_second_squared()),
         latched: latched_wire,
         landing_fallback: fallback_wire,
-        held_dir: if running { observer.held_dir } else { 1.0 },
+        held_dir: if running { input.held_dir } else { 1.0 },
     };
     state.sample_trail_contact_data_recorder(sample);
 }
@@ -411,13 +381,13 @@ enum TrailControlPhase {
 }
 
 #[derive(Clone, Copy)]
-struct TrailPhase2Gates {
+struct TrailControlGates {
     control_phase: TrailControlPhase,
     protection_active: bool,
     landing_protection_active: bool,
 }
 
-impl TrailPhase2Gates {
+impl TrailControlGates {
     const fn is_active(self) -> bool {
         !matches!(self.control_phase, TrailControlPhase::Inactive)
     }
@@ -430,59 +400,41 @@ impl TrailPhase2Gates {
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn apply_trail_active_setpoints(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
-    gates: TrailPhase2Gates,
+    tick: &TrailTick<'_>,
+    gates: TrailControlGates,
     theta_load: Angle,
-    stock_setpoints: crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints,
 ) {
-    let (brake_out, turn_out, _gains_out) =
-        step_trail_phase2_modules(state, imu, phase, elapsed, gates, stock_setpoints.board());
-    {
-        // Internal filters can continue to decay while masked. Independently slew
-        // the combined reference from zero on re-entry so retained filter state
-        // cannot create a one-tick step.
-        let theta_target = if gates.setpoint_permitted() && !gates.protection_active {
-            Angle::from_degrees(
-                (theta_load + brake_out.theta_brake + turn_out.theta_turn)
-                    .as_degrees()
-                    .clamp(-15.0, 15.0),
-            )
-        } else {
-            Angle::ZERO
-        };
-        let theta_total = next_applied_optional_reference(
-            state.trail_applied_optional_angle,
-            theta_target,
+    let stock_setpoints = state.all_data_payloads.setpoints();
+    let (brake_out, turn_out) = step_trail_modifiers(state, tick, gates, stock_setpoints.board());
+    // Slew from zero on re-entry even when the individual filters were still decaying.
+    let apply = |previous, target| {
+        next_applied_optional_reference(
+            previous,
+            target,
             gates.setpoint_permitted(),
             gates.protection_active,
-            elapsed,
-        );
-        state.trail_applied_optional_angle = theta_total;
-        // Run the same governor without braking. Subtracting the raw brake
-        // target would misattribute opposing or slew-limited contributions.
-        state.trail_brake_free_angle = next_applied_optional_reference(
-            state.trail_brake_free_angle,
-            Angle::from_degrees(
-                (theta_load + turn_out.theta_turn)
-                    .as_degrees()
-                    .clamp(-15.0, 15.0),
-            ),
-            gates.setpoint_permitted(),
-            gates.protection_active,
-            elapsed,
-        );
-        let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
-            stock_setpoints.board() + theta_total,
-            stock_setpoints.atr(),
-            brake_out.theta_brake,
-            stock_setpoints.torque_tilt(),
-            turn_out.theta_turn,
-            stock_setpoints.remote(),
-        );
-        state.all_data_payloads.set_setpoints(adjusted);
-    }
+            tick.elapsed,
+        )
+    };
+    let theta_total = apply(
+        state.trail_applied_optional_angle,
+        theta_load + brake_out.theta_brake + turn_out.theta_turn,
+    );
+    state.trail_applied_optional_angle = theta_total;
+    // Subtracting the raw brake target would misattribute opposing or slew-limited contributions.
+    state.trail_brake_free_angle = apply(
+        state.trail_brake_free_angle,
+        theta_load + turn_out.theta_turn,
+    );
+    let adjusted = crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
+        stock_setpoints.board() + theta_total,
+        stock_setpoints.atr(),
+        brake_out.theta_brake,
+        stock_setpoints.torque_tilt(),
+        turn_out.theta_turn,
+        stock_setpoints.remote(),
+    );
+    state.all_data_payloads.set_setpoints(adjusted);
 }
 
 fn next_applied_optional_reference(
@@ -498,7 +450,7 @@ fn next_applied_optional_reference(
     }
     let (degrees, _) = crate::trail::slew_towards_rate_flagged(
         previous.as_degrees(),
-        target.as_degrees(),
+        target.as_degrees().clamp(-15.0, 15.0),
         TRAIL_OPTIONAL_REFERENCE_RATE_DEG_S,
         dt_s,
     );
@@ -525,23 +477,13 @@ fn compute_brake_kp_eff(state: &FloatOutBoyPackageState) -> vescpkg_rs::AngleCur
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn step_trail_phase2_modules(
+fn step_trail_modifiers(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
-    gates: TrailPhase2Gates,
+    tick: &TrailTick<'_>,
+    gates: TrailControlGates,
     stock: Angle,
-) -> (
-    crate::trail::BrakeOutput,
-    crate::trail::TurnOutput,
-    crate::trail::GainScheduleOutput,
-) {
-    let wheelslip = phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
-    let phase2_active = gates.is_active() && phase.ride_state.mode() == FloatOutBoyMode::Normal;
-    // These filters continue to decay during protection and soft start. Their outputs
-    // are telemetry/shadow state until the application gate admits them.
-    let phase2_angle_active = phase2_active;
+) -> (crate::trail::BrakeOutput, crate::trail::TurnOutput) {
+    let wheelslip = tick.phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let observer = state.trail_observer_output;
     // Use the last admitted reference, excluding its brake share.
     let allocation = state.trail_allocator_output;
@@ -558,20 +500,20 @@ fn step_trail_phase2_modules(
     let brake_out = state.trail_brake.step(
         &state.trail_config,
         crate::trail::BrakeInput {
-            dt: elapsed,
-            mode_enabled: phase2_angle_active,
+            dt: tick.elapsed,
+            mode_enabled: gates.is_active(),
             protection_active: gates.protection_active,
             s_v: observer.s_v,
             held_dir: observer.held_dir,
             confidence: observer.confidence,
             r_slow: observer.r_slow,
-            balance_pitch: phase.balance_pitch,
+            balance_pitch: tick.phase.balance_pitch,
             setpoint_brake_free,
             i_fb_filtered: if state.traction_control {
                 crate::trail::RideCurrent::ZERO
             } else {
                 crate::trail::RideCurrent::from_motor_current(
-                    phase.ride_state.darkride(),
+                    tick.phase.ride_state.darkride(),
                     state.trail_allocator_output.feedback_ema_motor,
                 )
             },
@@ -581,16 +523,16 @@ fn step_trail_phase2_modules(
     state.trail_brake_output = brake_out;
 
     let quat = state.balance_filter.orientation().quaternion();
-    let gyro = crate::trail::BodyGyroRadS::from_imu(imu.angular_rate);
+    let gyro = crate::trail::BodyGyroRadS::from_imu(tick.imu.angular_rate);
     let turn_out = state.trail_turn.step(
         &state.trail_config,
         crate::trail::TurnInput {
-            dt: elapsed,
-            mode_enabled: phase2_angle_active,
+            dt: tick.elapsed,
+            mode_enabled: gates.is_active(),
             protection_active: gates.protection_active,
             quat,
             gyro,
-            roll: phase.imu_roll,
+            roll: tick.phase.imu_roll,
             wheelslip,
             v_board: observer.v_board,
             held_dir: observer.held_dir,
@@ -603,37 +545,32 @@ fn step_trail_phase2_modules(
     let gains_out = state.trail_gains.step(
         &state.trail_config,
         crate::trail::GainScheduleInput {
-            dt: elapsed,
-            active: phase2_active && gates.setpoint_permitted(),
+            dt: tick.elapsed,
+            active: gates.setpoint_permitted(),
             v_board: observer.v_board,
             held_dir: observer.held_dir,
             r_slow: observer.r_slow,
             confidence: observer.confidence,
         },
     );
-    let gains_out = step_trail_landing_guard_and_bounds(
-        state, imu, phase, gates, elapsed, wheelslip, gains_out,
-    );
+    step_trail_landing_guard_and_bounds(state, tick, gates, wheelslip, gains_out);
 
-    (brake_out, turn_out, gains_out)
+    (brake_out, turn_out)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn step_trail_landing_guard_and_bounds(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    gates: TrailPhase2Gates,
-    elapsed: VescSeconds,
+    tick: &TrailTick<'_>,
+    gates: TrailControlGates,
     wheelslip: bool,
     mut gains_out: crate::trail::GainScheduleOutput,
-) -> crate::trail::GainScheduleOutput {
-    let phase2_active = gates.is_active() && phase.ride_state.mode() == FloatOutBoyMode::Normal;
+) {
     let centering =
-        phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
+        tick.phase.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::Centering;
     let landing_boost_allowed = !gates.landing_protection_active;
-    let landing_active = phase2_active && !centering;
-    let landing_out = step_trail_landing(state, imu, elapsed, landing_active);
+    let landing_active = gates.is_active() && !centering;
+    let landing_out = step_trail_landing(state, tick.imu, tick.elapsed, landing_active);
     if state.trail_config.gains_enable && landing_boost_allowed && gates.setpoint_permitted() {
         gains_out.m_r = crate::trail::compose_rate_multiplier(gains_out.m_r, landing_out.m_land_r);
     }
@@ -656,10 +593,10 @@ fn step_trail_landing_guard_and_bounds(
     state.trail_unloaded_guard_output = state.trail_unloaded_guard.step(
         &state.trail_config,
         crate::trail::SpinupGuardInput {
-            dt: elapsed,
-            active: phase2_active,
+            dt: tick.elapsed,
+            active: gates.is_active(),
             wheelslip,
-            motor_accel: phase.motor_acceleration,
+            motor_accel: tick.phase.motor_acceleration,
             landing_phase: landing_out.phase,
             motor_current_max,
             observer_valid: state.trail_observer_output.is_primed(),
@@ -676,9 +613,8 @@ fn step_trail_landing_guard_and_bounds(
         &state.trail_config,
         &hw,
         state.trail_observer_output.v_board,
-        phase.ride_state.mode(),
+        tick.phase.ride_state.mode(),
     );
-    gains_out
 }
 
 fn step_trail_landing(
@@ -709,18 +645,6 @@ fn step_trail_landing(
     landing_out
 }
 
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn reset_trail_experiments(state: &mut FloatOutBoyPackageState) {
-    state.trail_unaided_slip = None;
-    state.trail_imu_exp.reset();
-    state.trail_imu_exp_output = crate::trail::ImuExperimentsOutput::default();
-    state.trail_shadow_ahrs.reset();
-    state.trail_shadow_ahrs_output = crate::trail::ShadowAhrsOutput::default();
-    state.trail_active_ahrs_orientation = None;
-    state.trail_online_id.reset_ride_filters();
-    state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
-}
-
 const ZERO_MAG: vescpkg_rs::ImuMagneticField = vescpkg_rs::ImuMagneticField::from_axes(
     vescpkg_rs::ImuMagneticFieldX::new(vescpkg_rs::MagneticFluxDensity::ZERO),
     vescpkg_rs::ImuMagneticFieldY::new(vescpkg_rs::MagneticFluxDensity::ZERO),
@@ -730,25 +654,20 @@ const ZERO_MAG: vescpkg_rs::ImuMagneticField = vescpkg_rs::ImuMagneticField::fro
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn update_trail_ahrs_and_imu_experiments(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
+    tick: &TrailTick<'_>,
     wheelslip: bool,
-    observer: crate::trail::ObserverOutput,
 ) {
-    let ride_eligible = imu.is_ready
-        && state.trail_inputs_fresh()
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
-    let active_aided =
-        state.trail_config.aided_ahrs_enable && state.trail_config.aided_ahrs_strength > 0.0;
+    let imu = tick.imu;
+    let elapsed = tick.elapsed;
+    let observer = state.trail_observer_output;
     let slip_consumers_active =
         state.trail_config.slip_tc_enable || state.trail_config.auto_calibrate_ka_enable;
-    let imu_exp_active = slip_consumers_active && ride_eligible;
+    let imu_exp_active = slip_consumers_active && tick.eligible;
     // Keep shadow AHRS primed for Slip TC even if active aiding is on. The active balance
     // aid still falls back during Slip TC, while this shadow can reacquire fresh evidence
     // after stock wheelslip clears without waiting for Slip TC itself to release.
-    let shadow_ahrs_active = ride_eligible && (imu_exp_active || active_aided);
-    let shadow_ahrs_strength = 1.0_f32;
+    let shadow_ahrs_active =
+        tick.eligible && (slip_consumers_active || active_aiding_enabled(state));
 
     let accel = imu.acceleration;
     let accel_body = crate::trail::BodyAccelG::from_imu(accel);
@@ -781,25 +700,10 @@ fn update_trail_ahrs_and_imu_experiments(
         wheelslip,
         v_board: observer.v_board,
         a_meas_board: observer.a_meas_board,
-        strength: shadow_ahrs_strength,
+        strength: 1.0,
     });
 
-    let imu_orientation = if let Some(active_aided_ori) = active_aided
-        .then_some(state.trail_active_ahrs_orientation)
-        .flatten()
-    {
-        crate::trail::ImuOrientationSource::Aided(active_aided_ori)
-    } else if let Some(aided_orientation) = state
-        .trail_shadow_ahrs_output
-        .valid
-        .then(|| state.trail_shadow_ahrs.aided_orientation())
-        .flatten()
-    {
-        crate::trail::ImuOrientationSource::Aided(aided_orientation)
-    } else {
-        crate::trail::ImuOrientationSource::Unaided(balance_orientation)
-    };
-
+    let imu_orientation = trail_orientation(state);
     state.trail_imu_exp_output = state.trail_imu_exp.step(crate::trail::ImuExperimentsInput {
         dt: elapsed,
         eligible: imu_exp_active,
@@ -827,18 +731,11 @@ fn update_trail_ahrs_and_imu_experiments(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn update_trail_online_id_experiment(
     state: &mut FloatOutBoyPackageState,
-    imu: &ImuRuntimeSnapshot,
-    phase: &TransitionPhase,
-    elapsed: VescSeconds,
+    tick: &TrailTick<'_>,
     wheelslip: bool,
-    observer: crate::trail::ObserverOutput,
-    plant: super::super::TrailPlantParams,
 ) {
-    let ride_eligible = imu.is_ready
-        && state.trail_inputs_fresh()
-        && crate::trail::trail_control_eligibility(phase.ride_state).is_eligible();
-    let online_id_active = state.trail_config.auto_calibrate_ka_enable && ride_eligible;
-
+    let observer = state.trail_observer_output;
+    let online_id_active = state.trail_config.auto_calibrate_ka_enable && tick.eligible;
     if !online_id_active {
         state.trail_online_id.reset_ride_filters();
         state.trail_online_id_output = state.trail_online_id.persisted_output(&state.trail_config);
@@ -846,7 +743,7 @@ fn update_trail_online_id_experiment(
     }
 
     let motor = state.trail_motor_id_sample;
-    let (roll, yaw_rate) = online_id_roll_and_world_yaw_rate(state, imu, phase.imu_roll);
+    let (roll, yaw_rate) = online_id_roll_and_world_yaw_rate(state, tick.imu, tick.phase.imu_roll);
     let f_z_world_max = state
         .trail_imu_fast_latch
         .peek()
@@ -854,7 +751,7 @@ fn update_trail_online_id_experiment(
     state.trail_online_id_output = state.trail_online_id.step(
         &state.trail_config,
         crate::trail::OnlineIdInput {
-            dt: elapsed,
+            dt: tick.elapsed,
             eligible: online_id_active,
             observer_valid: observer.is_primed(),
             wheelslip,
@@ -862,8 +759,8 @@ fn update_trail_online_id_experiment(
             a_meas_board: observer.a_meas_board,
             held_dir: observer.held_dir,
             i_q_meas: state.all_data_payloads.directional_motor_current(),
-            torque_constant: plant.torque_constant,
-            wheel_radius: plant.wheel_radius,
+            torque_constant: tick.plant.torque_constant,
+            wheel_radius: tick.plant.wheel_radius,
             yaw_rate,
             roll,
             v_bus: motor.v_bus,
@@ -872,7 +769,7 @@ fn update_trail_online_id_experiment(
             foc_i_q: motor.foc_i_q,
             foc_v_d: motor.foc_v_d,
             foc_v_q: motor.foc_v_q,
-            electrical_speed: vescpkg_rs::ElectricalSpeed::new(phase.motor_erpm),
+            electrical_speed: vescpkg_rs::ElectricalSpeed::new(tick.phase.motor_erpm),
             foc_motor_l: state.motor_config.foc_motor_l,
             foc_motor_flux_linkage: state.motor_config.foc_motor_flux_linkage,
             foc_motor_r: state.motor_config.foc_motor_r,
@@ -882,16 +779,14 @@ fn update_trail_online_id_experiment(
     );
 }
 
-fn online_id_aided_orientation(
+fn shadow_orientation(
     state: &FloatOutBoyPackageState,
 ) -> Option<crate::trail::KinematicsAidedOrientation> {
-    state.trail_active_ahrs_orientation.or_else(|| {
-        state
-            .trail_shadow_ahrs_output
-            .valid
-            .then(|| state.trail_shadow_ahrs.aided_orientation())
-            .flatten()
-    })
+    state
+        .trail_shadow_ahrs_output
+        .valid
+        .then(|| state.trail_shadow_ahrs.aided_orientation())
+        .flatten()
 }
 
 pub(super) fn online_id_roll_and_world_yaw_rate(
@@ -899,7 +794,9 @@ pub(super) fn online_id_roll_and_world_yaw_rate(
     imu: &ImuRuntimeSnapshot,
     unaided_roll: Angle,
 ) -> (Angle, crate::trail::WorldYawRate) {
-    let aided = online_id_aided_orientation(state);
+    let aided = state
+        .trail_active_ahrs_orientation
+        .or_else(|| shadow_orientation(state));
     let orientation = aided.map_or_else(
         || state.balance_filter.orientation(),
         crate::trail::KinematicsAidedOrientation::as_imu_orientation,

@@ -161,7 +161,6 @@ impl FloatOutBoyPackageState {
             contact_valid: self.trail_contact_output.valid,
         };
         let tick = TrailControlTickSnapshot {
-            config: &self.trail_config,
             ride_state: self.all_data_payloads.ride_state(),
             i_q_meas: self.all_data_payloads.directional_motor_current(),
             observer: &self.trail_observer_output,
@@ -176,22 +175,26 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) -> TrailTelemetryV1 {
         let device_time_us = self.record_trail_clock_tick(now);
-        let motor_age_ms = self.trail_motor_sample_ticks.map_or(u16::MAX, |sample_at| {
-            let age_ms = now.wrapping_duration_since(sample_at).as_millis();
+        let motor_age_ms = self.trail_motor_sample.map_or(u16::MAX, |sample| {
+            let age_ms = now.wrapping_duration_since(sample.acquired).as_millis();
             u16::try_from(age_ms).unwrap_or(u16::MAX)
         });
         let mut snapshot = self.trail_telemetry.take_snapshot(
             device_time_us,
-            self.trail_paired_imu_seq,
+            self.trail_motor_sample
+                .map_or(0, |sample| sample.paired_imu_seq),
             self.trail_main_seq,
             motor_age_ms,
         );
-        let age = self.trail_paired_imu_ticks.map_or(0, |ts| {
-            let ticks = now.wrapping_duration_since(ts).as_ticks();
-            u8::try_from(ticks.div_ceil(10).min(30))
-                .unwrap_or(30)
-                .saturating_add(1)
-        });
+        let age = self
+            .trail_motor_sample
+            .and_then(|sample| sample.paired_imu_ticks)
+            .map_or(0, |ts| {
+                let ticks = now.wrapping_duration_since(ts).as_ticks();
+                u8::try_from(ticks.div_ceil(10).min(30))
+                    .unwrap_or(30)
+                    .saturating_add(1)
+            });
         let fresh = self.trail_inputs_fresh() && (1..=16).contains(&age) && motor_age_ms <= 15;
         let slip = self.trail_imu_exp_output.slip_imu;
         let supported = self.trail_landing_output.phase != crate::trail::LandingPhase::InAir
@@ -225,6 +228,12 @@ impl FloatOutBoyPackageState {
     ) -> float_out_boy_protocol::trail_contact::TrailContactTelemetryV1 {
         let device_time_us = self.record_trail_clock_tick(now);
         self.trail_contact_telemetry.take_snapshot(device_time_us)
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_trail_config(&mut self, config: TrailConfigV1) {
+        self.trail_config = config;
+        self.set_trail_active_config(config);
     }
 
     pub(in crate::package::state) fn set_trail_active_config(&mut self, config: TrailConfigV1) {
@@ -843,10 +852,10 @@ mod tests {
             );
             let adc = AdcVoltage::new(Voltage::from_volts(3.0));
             let mut state = FloatOutBoyPackageState::new(base_payloads);
-            state.trail_config = TrailConfigV1 {
+            state.seed_trail_config(TrailConfigV1 {
                 torque_constant_nm_per_a: 0.4,
                 ..TrailConfigV1::DEFAULT
-            };
+            });
             if inverted {
                 let dark = state
                     .all_data_payloads()
@@ -1017,12 +1026,12 @@ mod tests {
         let adc = AdcVoltage::new(Voltage::from_volts(3.0));
         let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
         state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-        state.trail_config = TrailConfigV1 {
+        state.seed_trail_config(TrailConfigV1 {
             torque_constant_nm_per_a: 0.4,
             load_gain_up_deg_per_m_s2: 1.5,
             theta_load_max_up_deg: 4.0,
             ..TrailConfigV1::DEFAULT
-        };
+        });
         state.balance_loop.softstart_pid_limit =
             MotorCurrent::new(state.motor_config.motor_current_limits.positive().current());
         let mut ticks = 20_000_u32;
@@ -1103,7 +1112,7 @@ mod tests {
 
         let mut state = FloatOutBoyPackageState::new(base_payloads);
         state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-        state.trail_config = TrailConfigV1 {
+        state.seed_trail_config(TrailConfigV1 {
             auto_calibrate_ka_enable: true,
             calibration_id: 1,
             wheel_radius_m: configured_radius_m,
@@ -1114,8 +1123,7 @@ mod tests {
             observer_tau_s: 0.01,
             ff_load_gain: 0.2,
             ..TrailConfigV1::DEFAULT
-        };
-        state.trail_active_config = state.trail_config;
+        });
 
         let mut ticks = 10_000_u32;
         for _ in 0..80 {

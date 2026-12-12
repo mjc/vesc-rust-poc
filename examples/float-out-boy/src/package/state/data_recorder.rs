@@ -59,7 +59,6 @@ pub(super) struct ContactRecorderCaptureMeta {
     config_crc32: crate::trail::ConfigCrc32,
     wheel_radius: crate::trail::WheelRadius,
     rho_body: crate::trail::BodyLeverArmM,
-    trail_mode: float_out_boy_protocol::trail::TrailMode,
 }
 
 impl ContactRecorderCaptureMeta {
@@ -67,7 +66,6 @@ impl ContactRecorderCaptureMeta {
         let lhs_rho = self.rho_body.as_array();
         let rhs_rho = other.rho_body.as_array();
         self.config_crc32 == other.config_crc32
-            && self.trail_mode == other.trail_mode
             && self.wheel_radius.as_meters().to_bits() == other.wheel_radius.as_meters().to_bits()
             && lhs_rho[0].to_bits() == rhs_rho[0].to_bits()
             && lhs_rho[1].to_bits() == rhs_rho[1].to_bits()
@@ -212,7 +210,6 @@ impl FloatOutBoyPackageState {
 
     fn configure_contact_recorder_fixed_500hz(&mut self) {
         let records = self.trail_contact_recorder.records_mut();
-        records.set_decimation(core::num::NonZeroU8::MIN);
         records.configure_sample_rate(
             SampleRate::from_hertz(f32::from(CONTACT_SAMPLE_RATE_HZ.get())),
             None,
@@ -227,7 +224,6 @@ impl FloatOutBoyPackageState {
             config_crc32,
             wheel_radius: plant.wheel_radius,
             rho_body: self.trail_rho_body,
-            trail_mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
         }
     }
 
@@ -264,16 +260,16 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    pub(super) fn sample_trail_contact_data_recorder(&mut self, sample: TrailContactSampleV1) {
-        if self.data_recorder_profile != RuntimeDataRecorderProfile::TrailContactInput
-            || !self
+    pub(super) fn recording_trail_contact(&self) -> bool {
+        self.data_recorder_profile == RuntimeDataRecorderProfile::TrailContactInput
+            && self
                 .trail_contact_recorder
                 .flags()
                 .contains(DataRecorderFlags::RECORDING)
-        {
-            return;
-        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn sample_trail_contact_data_recorder(&mut self, sample: TrailContactSampleV1) {
         let current_meta = self.current_contact_recorder_capture_meta();
         if let Some(armed_meta) = self.trail_contact_capture_meta {
             if !armed_meta.matches_signature(&current_meta) {
@@ -588,7 +584,7 @@ impl FloatOutBoyPackageState {
                     config_crc32: meta.config_crc32,
                     wheel_radius_m: meta.wheel_radius.as_meters(),
                     rho_body_m: meta.rho_body.as_array(),
-                    trail_mode: meta.trail_mode,
+                    trail_mode: float_out_boy_protocol::trail::TrailMode::TrailFeel,
                 })
             }
             vescpkg_rs::DataRecorderReply::Data(offset) => {

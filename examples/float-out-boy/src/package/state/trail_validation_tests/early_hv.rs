@@ -60,7 +60,7 @@ fn phase3_early_hv_pushback_engages_before_hard_hv_and_recovers_cleanly() {
         100,
     );
     state.trail_config.early_hv_pushback_enable = true;
-    state.trail_active_config = state.trail_config;
+    state.set_trail_active_config(state.trail_config);
     firmware =
         firmware.with_input_voltage(InputVoltage::new(Voltage::from_volts(hysteresis_band_v)));
     step_phase3_ticks_dt(
