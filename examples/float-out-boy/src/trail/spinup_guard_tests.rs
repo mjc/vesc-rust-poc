@@ -596,6 +596,51 @@ fn slip_tc_rejects_root_bogging_braking_skids_freefall_and_missing_slip() {
         );
         assert!(!out.slip_tc_active);
     }
+
+    // 5) A valid zero-slip sample is clean evidence and permits the normal clear dwell.
+    let mut recovery_guard = TrailUnloadedDriveGuard::new();
+    assert!(
+        run_slip_tc_until_capped(&mut recovery_guard, &cfg, -2.5),
+        "slip should engage before clear evidence arrives"
+    );
+    let recovered = run_slip_tc_until_recovered(&mut recovery_guard, &cfg, 0.0);
+    assert!(recovered, "valid clean evidence should clear the cap");
+}
+
+fn run_slip_tc_until_capped(
+    guard: &mut TrailUnloadedDriveGuard,
+    config: &TrailConfigV1,
+    slip: f32,
+) -> bool {
+    (0..100).any(|_| {
+        guard
+            .step(
+                config,
+                SpinupGuardInput {
+                    slip_imu: LongitudinalSlip::try_new(slip),
+                    ..base_input()
+                },
+            )
+            .slip_tc_active
+    })
+}
+
+fn run_slip_tc_until_recovered(
+    guard: &mut TrailUnloadedDriveGuard,
+    config: &TrailConfigV1,
+    slip: f32,
+) -> bool {
+    (0..250).any(|_| {
+        !guard
+            .step(
+                config,
+                SpinupGuardInput {
+                    slip_imu: LongitudinalSlip::try_new(slip),
+                    ..base_input()
+                },
+            )
+            .slip_tc_active
+    })
 }
 
 #[test]

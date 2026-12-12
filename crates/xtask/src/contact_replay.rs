@@ -107,7 +107,15 @@ pub struct ReplayTickReport {
     pub index: usize,
     pub ts_us: u32,
     pub seq: u16,
+    /// Whether the observer produced a numerically valid output for this sample.
+    pub numeric_valid: bool,
+    /// Whether this sample is eligible for event scoring, including reconstructed state.
     pub valid: bool,
+    /// Whether replay has established enough clean history to reconstruct the
+    /// long-lived resistance baseline from this capture alone.
+    pub state_reconstructed: bool,
+    /// Whether the observer's resistance baseline is valid at this sample.
+    pub resistance_baseline_valid: bool,
     pub regime: String,
     pub flags_bits: u16,
     pub normal_load_g: f32,
@@ -588,21 +596,20 @@ pub fn replay_ticks(
     let mut acc = TrailContactTelemetryAccumulator::new();
     let mut reports = Vec::with_capacity(ticks.len());
     let mut last_ts_us = 0_u64;
-    let mut was_eligible = false;
+    let mut was_scoring_valid = false;
     let mut final_output = ContactOutput::default();
+    let mut clean_baseline_dwell_s = 0.0_f32;
+    let mut state_reconstructed = false;
 
     for (index, tick) in ticks.iter().enumerate() {
         last_ts_us = u64::from(tick.ts_us);
         let dt = VescSeconds::from_seconds(tick.dt_s);
         let out = if !tick.eligible {
             observer.reset();
-            if was_eligible {
-                acc.note_reset();
-            }
-            was_eligible = false;
+            clean_baseline_dwell_s = 0.0;
+            state_reconstructed = false;
             ContactOutput::default()
         } else {
-            was_eligible = true;
             let out = if let (true, Some(q)) = (tick.imu_valid, tick.quat_wxyz) {
                 let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
                     ImuQuaternionW::new(q[0]),
@@ -675,15 +682,46 @@ pub fn replay_ticks(
             } else {
                 ContactOutput::default()
             };
-            acc.record_tick(out, dt);
+            let state_interval_valid =
+                dt.as_seconds().is_finite() && dt.as_seconds() > 0.0 && dt.as_seconds() <= 0.015;
+            if !out.valid || !state_interval_valid {
+                clean_baseline_dwell_s = 0.0;
+                state_reconstructed = false;
+            }
+            let baseline_clean = out.valid
+                && out.resistance_baseline_valid
+                && tick.v_vesc_m_s.abs() >= 0.80
+                && out.vertical_support.as_ratio() >= 0.75
+                && out.traction_coupling.as_ratio() >= 0.85
+                && out.obstacle_contact.as_ratio() < 0.25;
+            if !state_reconstructed {
+                if baseline_clean && state_interval_valid {
+                    clean_baseline_dwell_s += dt.as_seconds();
+                    state_reconstructed = clean_baseline_dwell_s >= 0.5;
+                } else {
+                    clean_baseline_dwell_s = 0.0;
+                }
+            }
             out
         };
+        let scoring_valid = out.valid && state_reconstructed && out.resistance_baseline_valid;
+        if scoring_valid {
+            acc.record_tick(out, dt);
+        } else if was_scoring_valid {
+            // Close open episodes across any unscored interval so unknown gaps
+            // cannot merge two otherwise separate events.
+            acc.note_reset();
+        }
+        was_scoring_valid = scoring_valid;
         final_output = out;
         reports.push(ReplayTickReport {
             index,
             ts_us: tick.ts_us,
             seq: tick.seq,
-            valid: out.valid,
+            numeric_valid: out.valid,
+            valid: out.valid && state_reconstructed && out.resistance_baseline_valid,
+            state_reconstructed,
+            resistance_baseline_valid: out.resistance_baseline_valid,
             regime: format!("{:?}", out.regime),
             flags_bits: out.flags.bits(),
             normal_load_g: out.normal_load.as_g(),
@@ -854,6 +892,45 @@ mod tests {
     }
 
     #[test]
+    fn partial_capture_requires_clean_baseline_then_keeps_event_scores_until_reset() {
+        let mut fixture = make_synthetic_ride();
+        fixture
+            .ticks
+            .last_mut()
+            .expect("fixture has samples")
+            .eligible = false;
+        let report = replay_ticks(&fixture.ticks, fixture.wheel_radius_m, fixture.rho_body_m)
+            .expect("synthetic capture replays");
+
+        assert!(
+            report.ticks[..100]
+                .iter()
+                .all(|tick| !tick.state_reconstructed)
+        );
+        assert!(report.ticks.iter().any(|tick| tick.state_reconstructed));
+        let event_start = report
+            .ticks
+            .iter()
+            .position(|tick| tick.state_reconstructed)
+            .unwrap();
+        assert!(report.ticks[event_start..699].iter().all(|tick| tick.valid));
+        assert!(!report.ticks[699].state_reconstructed);
+        assert_eq!(report.airborne_episodes, 1);
+        assert_eq!(report.unloaded_spin_episodes, 1);
+        assert_eq!(report.obstacle_episodes_total, 1);
+
+        let mut gap_fixture = make_synthetic_ride();
+        gap_fixture.ticks[270].dt_s = 0.02;
+        let gap_report = replay_ticks(
+            &gap_fixture.ticks,
+            gap_fixture.wheel_radius_m,
+            gap_fixture.rho_body_m,
+        )
+        .expect("capture with a long sample gap replays");
+        assert!(!gap_report.ticks[270].state_reconstructed);
+    }
+
+    #[test]
     fn quantized_54b_ccm_replay_matches_lossless_within_0_01_after_warmup() {
         let fixture = make_synthetic_ride();
         let ccm_stream = encode_ccm_stream(&fixture);
@@ -885,6 +962,29 @@ mod tests {
             .iter()
             .zip(&ccm_report.ticks[250..])
         {
+            assert_eq!(
+                a.numeric_valid, b.numeric_valid,
+                "numeric validity mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.state_reconstructed, b.state_reconstructed,
+                "reconstruction mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.resistance_baseline_valid, b.resistance_baseline_valid,
+                "baseline validity mismatch at tick {}",
+                a.index
+            );
+            assert_eq!(
+                a.valid, b.valid,
+                "scoring validity mismatch at tick {}",
+                a.index
+            );
+            if !a.valid || !b.valid {
+                continue;
+            }
             assert_eq!(a.regime, b.regime, "regime mismatch at tick {}", a.index);
             assert!(
                 (a.vertical_support - b.vertical_support).abs() <= 0.01,
@@ -1009,7 +1109,7 @@ mod tests {
         let imu_rep =
             replay_ticks(&ccm_ticks, base.wheel_radius_m, base.rho_body_m).expect("replay");
         assert!(!imu_rep.ticks[325].valid);
-        assert!(imu_rep.ticks[326].valid);
+        assert!(!imu_rep.ticks[326].state_reconstructed);
         assert!(imu_rep.ticks[326].obstacle_contact >= 0.60);
         assert_eq!(imu_rep.obstacle_episodes_total, 1);
 
@@ -1023,7 +1123,7 @@ mod tests {
         )
         .expect("replay");
         assert!(!quat_rep.ticks[325].valid);
-        assert!(quat_rep.ticks[326].valid);
+        assert!(!quat_rep.ticks[326].state_reconstructed);
         assert!(quat_rep.ticks[326].obstacle_contact >= 0.60);
         assert_eq!(quat_rep.obstacle_episodes_total, 1);
     }

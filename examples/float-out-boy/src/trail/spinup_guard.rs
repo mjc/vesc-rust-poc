@@ -500,7 +500,9 @@ impl TrailUnloadedDriveGuard {
             None
         };
         let above_trigger = !impact_blanked && drive_spin.is_some_and(|spin| spin >= threshold);
-        let below_clear = drive_spin.is_none_or(|spin| spin <= clear_thresh);
+        // A missing or rejected slip estimate is unknown evidence. It must not
+        // accrue the clean-ground dwell needed to release an active cap.
+        let below_clear = !impact_blanked && drive_spin.is_some_and(|spin| spin <= clear_thresh);
 
         let slip_floor_a = base_floor
             .as_amps()

@@ -64,6 +64,7 @@ pub struct SetpointOutput {
 enum SetpointFilterState {
     #[default]
     Inactive,
+    ProtectionMasked,
     Active {
         theta_load: Angle,
     },
@@ -93,7 +94,7 @@ impl TrailLoadSetpointState {
     #[must_use]
     pub const fn theta_load(&self) -> Angle {
         match self.state {
-            SetpointFilterState::Inactive => Angle::ZERO,
+            SetpointFilterState::Inactive | SetpointFilterState::ProtectionMasked => Angle::ZERO,
             SetpointFilterState::Active { theta_load } => theta_load,
         }
     }
@@ -104,8 +105,29 @@ impl TrailLoadSetpointState {
     pub fn step(&mut self, config: &TrailConfigV1, input: SetpointInput) -> SetpointOutput {
         let dt_s = input.dt.as_seconds();
         let valid_dt = dt_s.is_finite() && dt_s > 0.0;
-        if !valid_dt || !input.active_permitted {
+        if !valid_dt {
             self.reset();
+            return SetpointOutput::default();
+        }
+        if !input.active_permitted {
+            let first_masked =
+                input.protection_active && matches!(self.state, SetpointFilterState::Inactive);
+            self.state = if input.protection_active {
+                SetpointFilterState::ProtectionMasked
+            } else {
+                SetpointFilterState::Inactive
+            };
+            if input.protection_active {
+                return SetpointOutput {
+                    theta_load: Angle::ZERO,
+                    target: Angle::ZERO,
+                    limit_flags: (if first_masked {
+                        TRAIL_LIMIT_FIRST_TICK_MASKED
+                    } else {
+                        TrailLimitMask::EMPTY
+                    }) | TRAIL_LIMIT_PROTECTION_RELEASE,
+                };
+            }
             return SetpointOutput::default();
         }
 
@@ -125,6 +147,7 @@ impl TrailLoadSetpointState {
                 }
                 Angle::ZERO
             }
+            SetpointFilterState::ProtectionMasked => Angle::ZERO,
             SetpointFilterState::Active { theta_load } => theta_load,
         };
 
@@ -489,6 +512,28 @@ mod tests {
                 .limit_flags
                 .contains(TRAIL_LIMIT_FIRST_TICK_MASKED)
         );
+        let continued_mask = sp.step(
+            &cfg,
+            SetpointInput {
+                dt,
+                active_permitted: true,
+                protection_active: true,
+                observer: obs,
+            },
+        );
+        assert!(
+            !continued_mask
+                .limit_flags
+                .contains(TRAIL_LIMIT_FIRST_TICK_MASKED),
+            "FIRST_TICK_MASKED describes activation only"
+        );
+        assert!(
+            continued_mask
+                .limit_flags
+                .contains(TRAIL_LIMIT_PROTECTION_RELEASE)
+        );
+
+        assert_inactive_protection_flags_once(&mut sp, &cfg, dt, obs);
 
         let mut prev = 0.0_f32;
         for _ in 0..50 {
@@ -522,6 +567,34 @@ mod tests {
             release_step
                 .limit_flags
                 .contains(TRAIL_LIMIT_PROTECTION_RELEASE)
+        );
+    }
+
+    fn assert_inactive_protection_flags_once(
+        state: &mut TrailLoadSetpointState,
+        config: &TrailConfigV1,
+        dt: VescSeconds,
+        observer: ObserverOutput,
+    ) {
+        state.reset();
+        let mut step = || {
+            state.step(
+                config,
+                SetpointInput {
+                    dt,
+                    active_permitted: false,
+                    protection_active: true,
+                    observer,
+                },
+            )
+        };
+        let first = step();
+        let continued = step();
+        assert!(first.limit_flags.contains(TRAIL_LIMIT_FIRST_TICK_MASKED));
+        assert!(
+            !continued
+                .limit_flags
+                .contains(TRAIL_LIMIT_FIRST_TICK_MASKED)
         );
     }
 

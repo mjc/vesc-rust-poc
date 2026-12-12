@@ -580,6 +580,7 @@ fn run_two_rate_scenario(mode: TrailMode) -> TwoRateSnapshot {
     let adc = AdcVoltage::new(Voltage::from_volts(3.0));
     let mut state = FloatOutBoyPackageState::from_persisted_config(base_payloads);
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+    state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(60.0));
     state.trail_config = TrailConfigV1 {
         mode,
         gains_enable: true,

@@ -51,8 +51,8 @@ impl LongitudinalSlip {
         self.0
     }
 
-    /// Return positive drive-direction wheelspin magnitude (`m/s^2`) when motoring in the
-    /// direction of travel, or `None` when braking, coasting, or experiencing wheel bogging.
+    /// Return nonnegative drive-direction wheelspin magnitude (`m/s^2`) when motoring in the
+    /// direction of travel, or `None` when braking, coasting, or the sample is invalid.
     ///
     /// Uses both instantaneous `v_board_m_s` (`>= 0.02 m/s`) and observer `held_dir` below
     /// `0.15 m/s` so near-stop braking skids cannot bypass the opposing-torque check.
@@ -81,7 +81,7 @@ impl LongitudinalSlip {
             return None;
         }
         let spin = -(i_q_meas_a.signum() * self.0);
-        if spin > 0.0 { Some(spin) } else { None }
+        Some(spin.max(0.0))
     }
 }
 

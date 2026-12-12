@@ -994,6 +994,8 @@ mod tests {
             theta_load_max_up_deg: 4.0,
             ..TrailConfigV1::DEFAULT
         };
+        state.balance_loop.softstart_pid_limit =
+            MotorCurrent::new(state.motor_config.motor_current_limits.positive().current());
         let mut ticks = 20_000_u32;
         for _ in 0..150 {
             ticks += 20;

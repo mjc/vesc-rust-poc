@@ -289,7 +289,11 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
     }
 
     let sample = make_level_accel_sample(-0.3, 1.0);
-    for _ in 0..750 {
+    for index in 0..750 {
+        if index % 6 == 0 {
+            aided.trail_motor_sample_age_s = 0.0;
+            unaided.trail_motor_sample_age_s = 0.0;
+        }
         aided.update_balance_filter(sample);
         unaided.update_balance_filter(sample);
     }
@@ -375,7 +379,7 @@ fn prime_running_trail_state(
 }
 
 #[test]
-fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
+fn slip_tc_runs_imu_experiment_and_reacquires_after_traction_returns() {
     let mut state =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
     let cfg = TrailConfigV1 {
@@ -422,7 +426,7 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     }
 
     // Forward wheelspin (wheel accelerating +3.5 m/s^2 while chassis stays level => slip_imu < -0.9)
-    // engages Slip TC via internal aided shadow AHRS even with shadow_eval=false.
+    // engages Slip TC via the internal aided shadow AHRS.
     fw.set_imu_acceleration(zero_sample.acceleration());
     let mut v_wheel = 4.0_f32;
     let mut saw_slip_tc = false;
@@ -459,7 +463,7 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
     }
     assert!(
         saw_slip_tc,
-        "slip TC should engage from forward wheelspin even with shadow_eval=false; slip_imu={}",
+        "slip TC should engage from forward wheelspin; slip_imu={}",
         state.trail_imu_exp_output.slip_imu_mps2
     );
     assert!(
@@ -472,6 +476,63 @@ fn slip_tc_runs_imu_experiment_without_shadow_eval_enabled() {
             .contains(float_out_boy_protocol::trail_telemetry::TRAIL_LIMIT_SLIP_TC),
         "telemetry limit_mask must include TRAIL_LIMIT_SLIP_TC"
     );
+
+    // Once traction returns, shadow AHRS must reacquire clean slip evidence even while
+    // Slip TC remains active. Otherwise the cap suppresses the evidence needed to release it.
+    fw.set_imu_acceleration(zero_sample.acceleration());
+    run_clean_traction_recovery(&mut state, fw, adc, zero_sample, tick_ms, v_wheel);
+    assert_clean_traction_reacquired(&state);
+}
+
+fn assert_clean_traction_reacquired(state: &FloatOutBoyPackageState) {
+    assert!(
+        state.trail_shadow_ahrs_output.valid,
+        "shadow AHRS reacquires after stock wheelslip clears"
+    );
+    assert!(
+        state.trail_imu_exp_output.slip_imu.is_some(),
+        "fresh aided slip evidence must return while Slip TC is active"
+    );
+    assert!(
+        !state.trail_unloaded_guard_output.slip_tc_active,
+        "Slip TC releases after sustained clean traction evidence"
+    );
+}
+
+fn run_clean_traction_recovery(
+    state: &mut FloatOutBoyPackageState,
+    mut fw: vescpkg_rs::test_support::FirmwareTest,
+    adc: AdcVoltage,
+    sample: vescpkg_rs::ImuReadSample,
+    mut tick_ms: u32,
+    wheel_speed_m_s: f32,
+) {
+    for _ in 0..140 {
+        tick_ms += 20;
+        fw = fw.with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(wheel_speed_m_s * 500.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(wheel_speed_m_s)),
+            TotalMotorCurrent::new(Current::from_amps(15.0)),
+            InputCurrent::new(Current::from_amps(4.5)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        );
+        let _ = tick_float_out_boy_main_thread_with(
+            state,
+            &fw.telemetry(),
+            &fw.imu(),
+            &fw.motor(),
+            adc,
+            adc,
+            TimestampTicks::from_ticks(tick_ms),
+        );
+        state.handle_imu_control_sample_with_inputs(
+            sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &fw.motor(),
+            TimestampTicks::from_ticks(tick_ms),
+        );
+    }
 }
 
 #[test]

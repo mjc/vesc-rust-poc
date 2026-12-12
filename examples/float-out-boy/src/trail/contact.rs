@@ -100,6 +100,8 @@ pub struct ContactInput {
 pub struct ContactOutput {
     /// True when all inputs and orientation checks passed and contact scores are valid.
     pub valid: bool,
+    /// True once the rolling-resistance baseline has been initialized from this observer's history.
+    pub resistance_baseline_valid: bool,
     /// Discrete priority-ordered contact regime.
     pub regime: ContactRegime,
     /// Detailed contact diagnostic bitflags.
@@ -207,6 +209,7 @@ struct ChannelCStep {
     u_block_imp: f32,
     u_block_rolled: f32,
     resistance_ambiguous: bool,
+    resistance_baseline_valid: bool,
 }
 
 fn lpf_accel(state: &mut Acceleration, target: Acceleration, dt_s: f32, tau_s: f32) {
@@ -840,6 +843,7 @@ impl TrailContactObserver {
                 || input.propulsion_gain.is_none()
                 || !r_base_valid
                 || r_base_age_s > MAX_R_BASE_AGE_S,
+            resistance_baseline_valid: r_base_valid && r_base_age_s <= MAX_R_BASE_AGE_S,
         }
     }
 
@@ -921,6 +925,7 @@ impl TrailContactObserver {
 
         ContactOutput {
             valid: true,
+            resistance_baseline_valid: ch_c.resistance_baseline_valid,
             regime,
             flags,
             normal_load: self.n_z_filt,
@@ -1200,6 +1205,7 @@ impl TrailContactTelemetryAccumulator {
             reset_generation: 0,
             latest: ContactOutput {
                 valid: false,
+                resistance_baseline_valid: false,
                 regime: ContactRegime::Grounded,
                 flags: ContactFlags::EMPTY,
                 normal_load: AccelerationG::ZERO,

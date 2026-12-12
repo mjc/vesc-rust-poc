@@ -401,6 +401,7 @@ pub struct FloatOutBoyPackageState {
     trail_observer: crate::trail::LongitudinalLoadObserver,
     trail_observer_output: crate::trail::ObserverOutput,
     trail_setpoint: crate::trail::TrailLoadSetpointState,
+    trail_applied_optional_angle: Angle,
     trail_setpoint_output: crate::trail::SetpointOutput,
     trail_brake: crate::trail::TrailBrakeState,
     trail_brake_output: crate::trail::BrakeOutput,
@@ -442,6 +443,7 @@ pub struct FloatOutBoyPackageState {
     trail_imu_seq: u32,
     trail_main_seq: u32,
     trail_motor_sample_ticks: Option<TimestampTicks>,
+    trail_motor_sample_age_s: f32,
     config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
@@ -533,6 +535,7 @@ impl FloatOutBoyPackageState {
             trail_observer: crate::trail::LongitudinalLoadObserver::new(),
             trail_observer_output: crate::trail::ObserverOutput::default(),
             trail_setpoint: crate::trail::TrailLoadSetpointState::new(),
+            trail_applied_optional_angle: Angle::ZERO,
             trail_setpoint_output: crate::trail::SetpointOutput::default(),
             trail_brake: crate::trail::TrailBrakeState::new(),
             trail_brake_output: crate::trail::BrakeOutput::default(),
@@ -574,6 +577,7 @@ impl FloatOutBoyPackageState {
             trail_imu_seq: 0,
             trail_main_seq: 0,
             trail_motor_sample_ticks: Option::default(),
+            trail_motor_sample_age_s: 0.0,
             config_eeprom_read_state: ConfigEepromReadState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
@@ -942,8 +946,7 @@ impl FloatOutBoyPackageState {
         // the serialized config as source of truth until full `Data` parity.
         let post_tone_bounds = (run_state == FloatOutBoyRunState::Running
             && crate::trail::trail_control_eligibility(self.all_data_payloads.ride_state())
-                .is_eligible()
-            && self.trail_unloaded_guard_output.drive_cap_limit.is_some())
+                .is_eligible())
         .then(|| {
             crate::package::motor_control::MotorCurrentBounds::try_new(
                 self.trail_bounds.i_min_motor,
@@ -964,6 +967,10 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::ImuReadSample) {
         self.frequency_trackers.imu.update(sample.period());
+        let sample_dt = sample.period().as_seconds();
+        if sample_dt.is_finite() && sample_dt > 0.0 {
+            self.trail_motor_sample_age_s += sample_dt;
+        }
         let prepared = self.maybe_aid_balance_filter_sample(sample);
         self.trail_active_ahrs_orientation = prepared.apply_to(
             &mut self.balance_filter,
@@ -986,6 +993,8 @@ impl FloatOutBoyPackageState {
             || !crate::trail::trail_control_eligibility(ride_state).is_eligible()
             || ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
             || !self.trail_observer_output.is_primed()
+            || !self.trail_motor_sample_age_s.is_finite()
+            || self.trail_motor_sample_age_s > 0.015
             || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
             || self.trail_unloaded_guard_output.slip_tc_active
         {
@@ -1208,8 +1217,8 @@ impl FloatOutBoyPackageState {
             self.serialized_config.high_voltage_threshold(),
             self.motor_config.battery_cell_count,
         );
-        // Isolate active allocator limits from shadow `online_id` estimates so
-        // `shadow_eval` remains strictly observational and cannot perturb control bounds.
+        // Isolate active allocator limits from experimental `online_id` estimates so
+        // those estimates remain observational and cannot perturb control bounds.
         crate::trail::HardwareHeadroomInput {
             motor_current_limits: self.motor_config.motor_current_limits,
             battery_current_limits: self.motor_config.battery_current_limits,
@@ -1573,6 +1582,7 @@ impl FloatOutBoyPackageState {
         self.refresh_config_runtime_state();
         self.refresh_motor_runtime_state_elapsed(telemetry, elapsed);
         self.trail_motor_sample_ticks = Some(system_time_ticks);
+        self.trail_motor_sample_age_s = 0.0;
         let foc_audio = self.refresh_haptic_runtime_state(system_time_ticks);
         self.alert_tracker.update(
             telemetry.firmware_fault,
