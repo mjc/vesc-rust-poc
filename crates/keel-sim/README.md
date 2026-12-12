@@ -1,6 +1,6 @@
 # Keel host experiments
 
-Run the same synthetic rider and disturbance on two independent simulated boards. Each controller receives delayed measurements from its own board. Neither experiment changes the firmware package.
+Run the same synthetic rider and disturbance on independent simulated boards. Each controller receives delayed measurements from its own board. All experiments run on the host.
 
 ```sh
 cargo test -p keel-sim --lib --example compare
@@ -9,6 +9,8 @@ cargo run -p keel-sim --release --example compare -- --runs > runs.csv
 cargo run -p keel-sim --release --example compare -- --trace > trace.csv
 cargo run -p keel-sim --release --example compare -- --loads > loads.csv
 cargo run -p keel-sim --release --example compare -- --riders > riders.csv
+cargo run -p keel-sim --release --example compare -- --momentum > momentum.csv
+cargo run -p keel-sim --release --example compare -- --terrain > terrain.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
@@ -58,6 +60,30 @@ The extra `Probe` maneuver runs for 12.5 s. It applies one percent of the bump f
 - `release_com_impulse_ns` sums the absolute changes in combined horizontal momentum over the next second. Compare it with `release_impulse_ns`, which uses axle acceleration. The wheel can move under the rider while the combined center of mass moves much less.
 - `transition_com_impulse_ns` starts 150 ms before release to include the ramp down. `full_com_impulse_ns` starts at stimulus onset. Both end one second after release. These wider windows include intentional motion and reveal whether a change shifted motion outside the release window.
 - `early_deg` and `late_deg` give the larger absolute angle of rider or deck, maximized over the first 500 ms after release and the final 500 ms. `angle_trend` compares those peaks independently of deck settling. Two windows cannot prove stability. An exit keeps the failure time and any speed measurement already taken. It leaves final and recovery metrics blank.
+
+## What happens on slopes and curved ground?
+
+`--terrain` starts the original rider at ±7 m/s with no lean request. It compares six controllers for five seconds with 4 ms measurements on level ground, constant 5% climbs and descents, a 3 cm rise, a 3 cm dip and a 10 cm crest. The slopes begin at the initial position. The other features start 1.4 m along the ride and span 4 m of axle travel. Each controller reaches them at its own speed.
+
+The features describe the axle path of a rigid wheel. Height varies as H cos⁴(πx/L), where x is signed arc length from the center and L is the feature length. The local slope and curvature change continuously. Curvature adds normal acceleration proportional to speed squared, affecting rider motion, tire load and the accelerometer. Controllers receive no terrain geometry. The separate `Bump` in the flat trials applies a force with no change in elevation.
+
+- `clear_ms` records the first sample beyond the feature. A later exit still counts as a failure. Slopes and level ground have no clearance time.
+- `min_normal_weight` and `max_normal_weight` give contact force divided by total weight. An exit includes the sample that exceeded a limit. The simulation stops at slip or lift. It cannot predict motion in flight, tire deformation or landing.
+- `final_deck_in_band` requires a complete run with the deck within 1° and 5°/s for the final 500 ms. Rider motion can persist inside this band.
+
+## Can wheel motion help stabilize the rider?
+
+`--momentum` uses the original rider on flat ground for five seconds, or 12.5 seconds for `Probe`. It pairs the gyro and rotor at the same acquisition time with the mean current delivered over the preceding interval. The IMU and motor channels share the delay in `imu_ms`. A stale packet drops the estimate until two consecutive samples arrive. The estimator always assumes the nominal 85 kg model.
+
+| Controller | Torque request before the current limit |
+| --- | --- |
+| Fixed, Soft | Pitch and pitch rate with gains of 512 and 27.2, or 120 and 18, in Nm/rad and Nm s/rad |
+| Linear, FixedLinear | Add 250 Nm s/rad times the filtered rate estimate from horizontal momentum to Soft or Fixed |
+| Angular, FixedAngular | Use the sum of deck and rider moment balances instead. The estimate reverses the sign of slow motion |
+| Rotor | Subtract 5 Nm s/rad times high-pass filtered rotor rate from Fixed |
+| KnownForce | Give Linear the exact external force during drag as a diagnostic control only |
+
+`Drag` imposes a sustained opposing load of 0.20 N/kg. `Bias` adds 0.5 A to measured current. `Noise` adds separate deterministic oscillations to rotor, gyro and current readings. Wheel radius varies by ±5% in the geometry cases. During a bump, `Stale` holds old motor data for 30 ms and `Spin` adds 50 rad/s to the encoder for the same interval. Spin is a sensor fault injection. The wheel still rolls in the mechanical model. For sustained stresses, the coast scoring time is a fixed reference at 900 ms even though the stress continues.
 
 ## Can the observer distinguish a bump from rider motion?
 

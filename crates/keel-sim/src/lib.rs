@@ -1,12 +1,62 @@
 //! Host-only Keel mechanics. All quantities use SI units, angles in radians.
 #![forbid(unsafe_code)]
 
+/// A smooth rise (positive) or dip (negative) in the axle path.
+/// The path is prescribed directly, without a tire deformation model.
+#[derive(Clone, Copy, Debug)]
+pub struct Feature {
+    /// Center along signed arc length (m).
+    pub center: f64,
+    /// Total arc length from entry to exit (m).
+    pub length: f64,
+    /// Peak vertical displacement relative to the underlying grade (m).
+    pub height: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Path {
+    elevation: f64,
+    angle: f64,
+    curvature: f64,
+}
+
+impl Model {
+    fn path(self, x: f64) -> Path {
+        let incline = self.grade.sin();
+        let straight = Path {
+            elevation: x * incline,
+            angle: self.grade,
+            curvature: 0.,
+        };
+        let Some(f) = self.feature else {
+            return straight;
+        };
+        let u = (x - f.center) / f.length;
+        if u.abs() >= 0.5 {
+            return straight;
+        }
+        // cos^4 has continuous height, slope and curvature at both ends.
+        // With arc length x, dz/dx = sin(angle), d(angle)/dx = curvature.
+        let (sin, cos) = (core::f64::consts::PI * u).sin_cos();
+        let k = core::f64::consts::PI / f.length;
+        let angle = (incline - 4. * f.height * k * cos.powi(3) * sin).asin();
+        let second = 4. * f.height * k.powi(2) * cos.powi(2) * (3. * sin.powi(2) - cos.powi(2));
+        Path {
+            elevation: straight.elevation + f.height * cos.powi(4),
+            angle,
+            curvature: second / angle.cos(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod mechanics_tests;
+#[cfg(test)]
+mod terrain_tests;
 
 const G: f64 = 9.81;
 
-/// Straight, constant grade and a rigid wheel in rolling contact. The board
+/// Rigid wheel in rolling contact along a prescribed axle path. The board
 /// center of mass and effective ankle pivot coincide with the axle.
 #[derive(Clone, Copy, Debug)]
 pub struct Model {
@@ -30,6 +80,8 @@ pub struct Model {
     pub damping: f64,
     /// Positive uphill in the direction of increasing position (rad).
     pub grade: f64,
+    /// Optional rise or dip superimposed on the grade.
+    pub feature: Option<Feature>,
 }
 
 impl Default for Model {
@@ -46,6 +98,7 @@ impl Default for Model {
             stiffness: 120.0,
             damping: 6.0,
             grade: 0.0,
+            feature: None,
         }
     }
 }
@@ -53,7 +106,7 @@ impl Default for Model {
 /// World-referenced angles increase clockwise. Positive deck angle is nose down.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct State {
-    /// Distance along the surface (m).
+    /// Signed arc length along the axle path (m).
     pub x: f64,
     /// Signed axle velocity (m/s).
     pub speed: f64,
@@ -111,6 +164,14 @@ impl Model {
                 .into_iter()
                 .all(|p| p.is_finite() && p >= 0.0)
             && self.grade.abs() < core::f64::consts::FRAC_PI_2
+            && self.feature.is_none_or(|f| {
+                // Maximum absolute derivative of cos^4(pi x/L).
+                let slope = 0.75 * 3_f64.sqrt() * core::f64::consts::PI * f.height.abs() / f.length;
+                f.center.is_finite()
+                    && f.length.is_finite()
+                    && f.length > 0.
+                    && self.grade.sin().abs() + slope < 1.
+            })
     }
 
     /// Solve the coupled translation and rider equations. Returns no result
@@ -120,7 +181,14 @@ impl Model {
         if !self.valid() || !s.valid() {
             return None;
         }
-        let (sin, cos) = (s.rider + self.grade).sin_cos();
+        let path = self.path(s.x);
+        let (sin, cos) = (s.rider + path.angle).sin_cos();
+        // The wheel contact point traces the normal offset of the axle path.
+        // At a cusp that offset no longer defines a rolling surface.
+        if 1. + self.radius * path.curvature <= 0. {
+            return None;
+        }
+        let normal_accel = path.curvature * s.speed.powi(2);
         let arm = self.rider_mass * self.height;
         let reflected = self.wheel_inertia / self.radius.powi(2);
         let mass = self.mass + reflected;
@@ -134,15 +202,17 @@ impl Model {
             - self.stiffness * (s.rider - s.deck)
             - self.damping * (s.rider_rate - s.deck_rate);
         let drive = loads.motor / self.radius;
-        let force = drive + loads.force - self.mass * G * self.grade.sin()
+        let force = drive + loads.force - self.mass * G * path.angle.sin()
             + arm * sin * s.rider_rate.powi(2);
-        let torque = arm * G * s.rider.sin() + joint;
+        // The rider's forward tangent projects onto the path normal as
+        // -sin(rider + angle). Move that acceleration to the right side.
+        let torque = arm * G * s.rider.sin() + joint + arm * sin * normal_accel;
         let axle = (inertia * force - cross * torque) / det;
         let rider = (mass * torque - cross * force) / det;
         let deck = (-loads.motor - joint) / self.deck_inertia;
         let friction = drive - reflected * axle;
-        let normal =
-            self.mass * G * self.grade.cos() - arm * (sin * rider + cos * s.rider_rate.powi(2));
+        let normal = self.mass * G * path.angle.cos() + self.mass * normal_accel
+            - arm * (sin * rider + cos * s.rider_rate.powi(2));
         [axle, rider, deck, friction, normal]
             .into_iter()
             .all(f64::is_finite)
@@ -238,16 +308,16 @@ impl Model {
     /// independently of the mass matrix used by the acceleration solver.
     #[must_use]
     pub fn energy(self, s: State) -> f64 {
-        let vx = s.speed * self.grade.cos() + self.height * s.rider_rate * s.rider.cos();
-        let vy = s.speed * self.grade.sin() - self.height * s.rider_rate * s.rider.sin();
+        let path = self.path(s.x);
+        let vx = s.speed * path.angle.cos() + self.height * s.rider_rate * s.rider.cos();
+        let vy = s.speed * path.angle.sin() - self.height * s.rider_rate * s.rider.sin();
         let twice_kinetic = (self.mass - self.rider_mass) * s.speed.powi(2)
             + self.rider_mass * (vx * vx + vy * vy)
             + self.rider_inertia * s.rider_rate.powi(2)
             + self.wheel_inertia * (s.speed / self.radius).powi(2)
             + self.deck_inertia * s.deck_rate.powi(2);
         0.5 * (twice_kinetic + self.stiffness * (s.rider - s.deck).powi(2))
-            + G * (self.mass * s.x * self.grade.sin()
-                + self.rider_mass * self.height * s.rider.cos())
+            + G * (self.mass * path.elevation + self.rider_mass * self.height * s.rider.cos())
     }
 
     /// Net power entering the mechanical system (W).
@@ -265,9 +335,11 @@ impl Model {
     #[must_use]
     pub fn observe(self, s: State, loads: Loads) -> Option<Observation> {
         let a = self.evaluate(s, loads)?.axle;
-        let (sin, cos) = (self.grade + s.deck).sin_cos();
-        let forward = a * cos - G * s.deck.sin();
-        let up = a * sin + G * s.deck.cos();
+        let path = self.path(s.x);
+        let normal = path.curvature * s.speed.powi(2);
+        let (sin, cos) = (path.angle + s.deck).sin_cos();
+        let forward = a * cos - normal * sin - G * s.deck.sin();
+        let up = a * sin + normal * cos + G * s.deck.cos();
         let rotor_rate = s.speed / self.radius - s.deck_rate;
         [forward, up, rotor_rate]
             .into_iter()

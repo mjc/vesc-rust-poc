@@ -1,8 +1,9 @@
-//! Paired level-riding experiments on the host. No package or device I/O.
+//! Paired riding experiments on the host. No package or device I/O.
 mod loads;
 mod momentum;
 mod refloat;
 mod riders;
+mod terrain;
 #[cfg(test)]
 mod tests;
 use keel_sim::{
@@ -124,6 +125,7 @@ struct Score {
     impulse: f64,
     peak_shift: f64,
     constrained_ms: u32,
+    normal_range: Option<(f64, f64)>,
 }
 
 #[derive(Default)]
@@ -167,13 +169,23 @@ fn trial<const N: usize, const R: usize>(
     case: Case,
     mode: Mode,
     profile: riders::Profile,
-    mut record: impl FnMut(Row),
+    record: impl FnMut(Row),
 ) -> Score {
     let mut model = case.model();
     if let Mode::Study(_, stress) = mode {
         model.radius *= stress.radius_scale();
     }
-    let end = mode.end(case);
+    trial_on::<N, R>(case, mode, profile, model, mode.end(case), record)
+}
+
+fn trial_on<const N: usize, const R: usize>(
+    case: Case,
+    mode: Mode,
+    profile: riders::Profile,
+    model: Model,
+    end: u32,
+    mut record: impl FnMut(Row),
+) -> Score {
     let initial_speed = CRUISE * case.direction;
     let mut state = State {
         speed: initial_speed,
@@ -213,6 +225,10 @@ fn trial<const N: usize, const R: usize>(
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
+        let normal = response.normal / (model.mass * 9.81);
+        let (low, high) = score.normal_range.get_or_insert((normal, normal));
+        *low = low.min(normal);
+        *high = high.max(normal);
         let pitch = state.deck.to_degrees().abs();
         score.peak_deg = score.peak_deg.max(pitch);
         score.peak_shift = score
@@ -426,10 +442,13 @@ fn main() {
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
+        [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
-            eprintln!("usage: compare [--runs | --trace | --loads | --riders | --momentum]");
+            eprintln!(
+                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain]"
+            );
             std::process::exit(2)
         }
     };
