@@ -244,8 +244,8 @@ impl SmoothSetpoint {
         let limited_step = self
             .step
             .abs()
-            .min(Angle::from(speed_limit * elapsed * multiplier.factor()));
-        self.value = self.value + limited_step * self.step.signum();
+            .min(speed_limit * elapsed * multiplier.factor());
+        self.value += limited_step * self.step.signum();
     }
 
     fn speed_limit(&self, direction: SmoothSetpointDirection, target: Angle) -> AngularVelocity {
@@ -265,7 +265,7 @@ impl SmoothSetpoint {
     /// Exponentially decay the current value toward zero.
     pub fn wind_down(&mut self) {
         self.is_winddown = true;
-        self.value = self.value * self.winddown_alpha.retained();
+        self.value *= self.winddown_alpha.retained();
     }
 
     /// Return the current rate-limited value.
