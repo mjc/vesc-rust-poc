@@ -260,6 +260,69 @@ fn make_observer_shadow_firmware(motor_current_a: f32) -> vescpkg_rs::test_suppo
 }
 
 #[test]
+fn primary_attitude_requires_independent_evidence_on_every_imu_tick() {
+    let mut state =
+        FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
+    state.seed_trail_config(TrailConfigV1 {
+        aided_ahrs_enable: true,
+        ..TrailConfigV1::DEFAULT
+    });
+    state
+        .all_data_payloads
+        .set_ride_state(crate::protocol::FloatOutBoyRideState::new(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+            FloatOutBoySetpointAdjustment::None,
+            crate::protocol::FloatOutBoyStopCondition::None,
+        ));
+    let now = TimestampTicks::from_ticks(1);
+    state.record_motor_acquisition(now, now);
+    state.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+    state.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
+    let level = make_level_accel_sample(0.0, 1.0);
+    // A stale zero residual from the slower loop must not certify the next wheel sample.
+    state.trail_unaided_slip = Some(0.0);
+    state.trail_shadow_ahrs.seed_from(
+        state.balance_filter.orientation(),
+        state.balance_filter.configured_gains(),
+    );
+    for accel in [2.0, -2.0, 6.0, -6.0] {
+        state.trail_observer_output.a_meas_board =
+            Acceleration::from_meters_per_second_squared(accel);
+        for _ in 0..5 {
+            state.update_balance_filter(level);
+            assert!(state.trail_active_ahrs_orientation.is_none());
+        }
+        assert!(state.balance_filter.pitch().as_degrees().abs() < 0.0001);
+    }
+    state.trail_observer_output.a_meas_board = Acceleration::ZERO;
+    for vertical in [0.1, 2.0] {
+        state.update_balance_filter(make_level_accel_sample(0.0, vertical));
+        assert!(state.trail_active_ahrs_orientation.is_none());
+    }
+    for phase in [
+        crate::trail::LandingPhase::InAir,
+        crate::trail::LandingPhase::TouchdownBoost,
+    ] {
+        state.trail_landing_output.phase = phase;
+        state.update_balance_filter(level);
+        assert!(state.trail_active_ahrs_orientation.is_none());
+    }
+    state.trail_landing_output.phase = crate::trail::LandingPhase::Grounded;
+    for i in 0..50 {
+        state.trail_observer_output.a_meas_board =
+            Acceleration::from_meters_per_second_squared(if i % 2 == 0 { 0.0 } else { 2.0 });
+        state.update_balance_filter(level);
+        assert_eq!(state.trail_active_ahrs_orientation.is_some(), i % 2 == 0);
+    }
+    assert!(state.balance_filter.pitch().as_degrees().abs() < 0.0001);
+    state.trail_observer_output.a_meas_board = Acceleration::ZERO;
+    state.trail_shadow_ahrs.reset();
+    state.update_balance_filter(level);
+    assert!(state.trail_active_ahrs_orientation.is_none());
+}
+
+#[test]
 fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheelslip() {
     let mut aided =
         FloatOutBoyPackageState::new(crate::package::test_support::sample_all_data_payloads());
@@ -283,6 +346,10 @@ fn active_aided_ahrs_resists_longitudinal_pitch_washout_and_falls_back_on_wheels
         let now = TimestampTicks::from_ticks(1);
         st.record_motor_acquisition(now, now);
         st.trail_observer_output.prime_state = crate::trail::ObserverPrimeState::Primed;
+        st.trail_shadow_ahrs.seed_from(
+            st.balance_filter.orientation(),
+            st.balance_filter.configured_gains(),
+        );
         st.trail_observer_output.v_board = BoardSpeed::from_meters_per_second(3.0);
         st.trail_observer_output.a_meas_board =
             Acceleration::from_meters_per_second_squared(0.3 * 9.806_65);
@@ -383,6 +450,9 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
     prime_running_trail_state(&mut state, &fw, &mut tick);
     let sample = make_level_accel_sample(0.0, 1.0);
     state.trail_applied_optional_angle = Angle::from_degrees(3.0);
+    // Stale motor evidence may never relax the most recent hardware envelope.
+    state.trail_bounds.i_max_motor = MotorCurrent::from_amps(0.75);
+    state.trail_bounds.i_min_motor = MotorCurrent::from_amps(-0.5);
     for delta in [16, 33, 48, 65, 81, 98, 114, 130, 146, 150, 151] {
         state.handle_imu_control_sample_with_inputs(
             sample,
@@ -392,6 +462,17 @@ fn stalled_motor_expires_at_fifteen_ms_and_reseeds_after_generation_change() {
             TimestampTicks::from_ticks(tick + delta),
         );
         assert_eq!(state.trail_inputs_fresh(), delta <= 150);
+        assert!((-0.5..=0.75).contains(&fw.commanded_current().current().as_amps()));
+        if delta > 150 {
+            assert_eq!(
+                state.trail_allocator_output.shaping_granted,
+                MotorCurrent::ZERO
+            );
+            assert_eq!(
+                state.trail_allocator_output.i_ff_granted,
+                MotorCurrent::ZERO
+            );
+        }
     }
     assert!(!state.trail_observer_output.is_primed());
     assert!(state.trail_imu_exp_output.slip_imu.is_none());

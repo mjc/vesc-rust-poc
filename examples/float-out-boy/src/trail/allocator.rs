@@ -382,6 +382,19 @@ pub struct AllocatorOutput {
     pub h_regen: f32,
 }
 
+impl AllocatorOutput {
+    pub(crate) fn shaping_fraction(&self) -> f32 {
+        let request = self.shaping_request.as_amps();
+        if request.abs() > 1.0e-6 {
+            // During slew-down some granted current can belong to the previous
+            // reference. Only credit the matching portion of this request.
+            (self.shaping_granted.as_amps() / request).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Stateful feedback-first allocator with split core/FF filtering and slew limiting.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct TrailCurrentAllocator {

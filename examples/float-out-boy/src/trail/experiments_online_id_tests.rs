@@ -783,3 +783,29 @@ fn authority_rejected_prediction_withdraws_trust_but_slews_applied_gain() {
         assert_f32_eq!(last, prior);
     }
 }
+
+#[test]
+fn speed_readiness_cannot_certify_plant_accuracy() {
+    let cfg = TrailConfigV1 {
+        rolling_resistance_accel_m_s2: 0.0,
+        ..TrailConfigV1::DEFAULT
+    };
+    let radius = WheelRadius::try_new(0.1325).unwrap();
+    let kt = 0.62775;
+    let current = 3.0 * radius.as_meters() * cfg.mass_kg / kt;
+    for factor in [0.7, 1.0, 1.25, 1.3] {
+        let mut observer = LongitudinalLoadObserver::new();
+        let mut speed = 2.0;
+        let mut output = crate::trail::ObserverOutput::default();
+        for _ in 0..500 {
+            output = observer.step(
+                &cfg,
+                make_observer_test_input(0.002, speed, current, kt * factor, radius),
+            );
+            speed += 0.006;
+        }
+        let residual = output.a_load.as_meters_per_second_squared();
+        assert!((residual - 3.0 * (factor - 1.0)).abs() < 0.001);
+        assert!(output.confidence > 0.999);
+    }
+}

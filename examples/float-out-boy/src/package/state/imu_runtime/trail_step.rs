@@ -484,13 +484,7 @@ fn step_trail_modifiers(
     let wheelslip = tick.phase.ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected;
     let observer = state.trail_observer_output;
     // Use the last admitted reference, excluding its brake share.
-    let allocation = state.trail_allocator_output;
-    let request = allocation.shaping_request.as_amps();
-    let fraction = if request.abs() > 1.0e-6 {
-        allocation.shaping_granted.as_amps() / request
-    } else {
-        0.0
-    };
+    let fraction = state.trail_allocator_output.shaping_fraction();
     let setpoint_brake_free =
         stock + Angle::from_degrees(state.trail_brake_free_angle.as_degrees() * fraction);
     let kp_eff = compute_brake_kp_eff(state);
@@ -674,18 +668,11 @@ fn update_trail_ahrs_and_imu_experiments(
 
     // Only the unaided tracker supplies the gravity term for this cross-check.
     // The wheel-corrected attitude must not certify its own traction evidence.
-    state.trail_unaided_slip = state
-        .trail_shadow_ahrs
-        .unaided_orientation()
-        .filter(|_| shadow_ahrs_active && observer.is_primed() && !wheelslip)
-        .and_then(|ori| {
-            let gravity =
-                crate::trail::physics::WorldAccelMps2::GRAVITY.rotate_to_body(ori.quaternion());
-            let raw =
-                crate::trail::physics::forward_tangent_accel(accel_body.to_mps2().sub(gravity));
-            let residual = (raw - observer.a_meas_board).as_meters_per_second_squared();
-            residual.is_finite().then_some(residual)
-        });
+    state.trail_unaided_slip = if shadow_ahrs_active && observer.is_primed() && !wheelslip {
+        state.unaided_slip_residual(accel_body)
+    } else {
+        None
+    };
     let ahrs_sample =
         vescpkg_rs::ImuReadSample::from_parts(accel, imu.angular_rate, ZERO_MAG, elapsed);
     state.trail_shadow_ahrs_output = state.trail_shadow_ahrs.step(crate::trail::ShadowAhrsInput {

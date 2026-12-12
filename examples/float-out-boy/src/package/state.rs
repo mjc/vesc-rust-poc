@@ -1062,6 +1062,39 @@ impl FloatOutBoyPackageState {
         );
     }
 
+    fn unaided_slip_residual(&self, accel: crate::trail::BodyAccelG) -> Option<f32> {
+        let orientation = self.trail_shadow_ahrs.unaided_orientation()?;
+        let gravity =
+            crate::trail::physics::WorldAccelMps2::GRAVITY.rotate_to_body(orientation.quaternion());
+        let raw = crate::trail::physics::forward_tangent_accel(accel.to_mps2().sub(gravity));
+        let residual =
+            (raw - self.trail_observer_output.a_meas_board).as_meters_per_second_squared();
+        residual.is_finite().then_some(residual)
+    }
+
+    // Wheel acceleration can diverge between motor ticks. Require current,
+    // independently gravity-compensated IMU evidence even before slip is latched.
+    fn corroborates_wheel_accel(&self, sample: vescpkg_rs::ImuReadSample) -> bool {
+        use crate::trail::landing::{DEFAULT_AIR_ACCEL_NORM_THRESH_G, DEFAULT_LANDING_EXCESS_G};
+        let Some(orientation) = self.trail_shadow_ahrs.unaided_orientation() else {
+            return false;
+        };
+        let accel = crate::trail::BodyAccelG::from_imu(sample.acceleration());
+        let Some((norm, vertical)) = crate::trail::accel_norm_and_fz_world(accel, orientation)
+        else {
+            return false;
+        };
+        let limit = self
+            .trail_active_config
+            .slip_tc_threshold_m_s2
+            .min(crate::trail::TrailConfigV1::DEFAULT.slip_tc_threshold_m_s2);
+        norm.as_g() >= DEFAULT_AIR_ACCEL_NORM_THRESH_G
+            && vertical.excess_over_gravity_g() <= DEFAULT_LANDING_EXCESS_G
+            && self
+                .unaided_slip_residual(accel)
+                .is_some_and(|s| s.abs() <= limit)
+    }
+
     fn maybe_aid_balance_filter_sample(
         &self,
         sample: vescpkg_rs::ImuReadSample,
@@ -1078,8 +1111,9 @@ impl FloatOutBoyPackageState {
             || ride_state.wheelslip() == FloatOutBoyWheelSlipState::Detected
             || !self.trail_observer_output.is_primed()
             || !self.trail_inputs_fresh()
-            || self.trail_landing_output.phase == crate::trail::LandingPhase::InAir
+            || self.trail_landing_output.phase != crate::trail::LandingPhase::Grounded
             || self.trail_unloaded_guard_output.slip_tc_active
+            || !self.corroborates_wheel_accel(sample)
             || self
                 .trail_unaided_slip
                 .is_some_and(|s| s.abs() > cfg.slip_tc_threshold_m_s2)

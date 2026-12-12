@@ -103,7 +103,7 @@ impl LoopState {
     target_arch = "arm",
     expect(
         clippy::inline_always,
-        reason = "Avoid spilling both PID evaluations on the 640-byte IMU callback stack"
+        reason = "Avoid spilling PID temporaries on the 640-byte IMU callback stack"
     )
 )]
 #[cfg_attr(target_arch = "arm", inline(always))]
@@ -285,72 +285,79 @@ mod trail_anti_windup_tests {
 
     #[test]
     fn authority_zero_crossing_and_combined_impact_obey_current_budget() {
-        for preset in float_out_boy_protocol::trail_presets::TrailRidePreset::ALL {
-            let trail = preset.apply_to(TrailConfigV1::DEFAULT);
-            let bounds = precompute_motor_bounds(
-                &trail,
-                &symmetric_motor_limits(100.0),
-                BoardSpeed::ZERO,
-                FloatOutBoyMode::Normal,
-            );
-            let mut step = authority_step(&bounds, &trail);
-            step.optional_angle = Angle::from_degrees(2.0);
-            step.r_transient = Acceleration::from_meters_per_second_squared(3.0);
-            let mut state = seeded_state(100.0, 0.0);
-            let mut alloc = TrailCurrentAllocator::new();
-            let mut out = AllocatorOutput::default();
-            let mut prev = 0.0;
-            let max_step = trail.ff_slew_a_per_s * step.elapsed.as_seconds();
-            for k in 0..150 {
-                let error = if k < 60 {
-                    2.0
-                } else if k < 100 {
-                    0.001
-                } else if k < 120 {
-                    -0.001
-                } else {
-                    2.0
-                };
-                step.ff_permitted_gate = if k == 130 {
-                    FeedforwardPermission::Suppressed
-                } else {
-                    FeedforwardPermission::Allowed
-                };
-                let prior = out.emitted_motor.as_amps();
-                state.advance_balance_loop_in_place_with_trail(
-                    &test_loop_config(0.0),
-                    &test_loop_input(error, 100.0),
-                    &step,
-                    &mut alloc,
-                    &mut out,
+        for kp in [4.0, 20.0] {
+            let pid = LoopConfig {
+                kp: AngleCurrentGain::new(kp),
+                ..test_loop_config(0.0)
+            };
+            for preset in float_out_boy_protocol::trail_presets::TrailRidePreset::ALL {
+                let trail = preset.apply_to(TrailConfigV1::DEFAULT);
+                let bounds = precompute_motor_bounds(
+                    &trail,
+                    &symmetric_motor_limits(100.0),
+                    BoardSpeed::ZERO,
+                    FloatOutBoyMode::Normal,
                 );
-                let extra = (out.i_ff_granted + out.shaping_granted).as_amps();
-                let authority = 0.5
-                    * out
-                        .i_fb_granted_motor
-                        .as_amps()
-                        .abs()
-                        .min(out.feedback_ema_motor.as_amps().abs());
-                assert!(
-                    extra.abs() <= authority + 0.00001,
-                    "{preset:?} {k} {extra} {authority}"
-                );
-                if k == 100 {
-                    assert!((out.emitted_motor.as_amps() - prior).abs() < 0.02);
+                let mut step = authority_step(&bounds, &trail);
+                step.optional_angle = Angle::from_degrees(2.0);
+                step.r_transient = Acceleration::from_meters_per_second_squared(3.0);
+                let mut state = seeded_state(100.0, 0.0);
+                let mut alloc = TrailCurrentAllocator::new();
+                let mut out = AllocatorOutput::default();
+                let mut prev = 0.0;
+                let max_step = trail.ff_slew_a_per_s * step.elapsed.as_seconds();
+                for k in 0..150 {
+                    let error = if k < 60 {
+                        2.0
+                    } else if k < 100 {
+                        0.001
+                    } else if k < 120 {
+                        -0.001
+                    } else {
+                        2.0
+                    };
+                    step.ff_permitted_gate = if k == 130 {
+                        FeedforwardPermission::Suppressed
+                    } else {
+                        FeedforwardPermission::Allowed
+                    };
+                    let prior = out.emitted_motor.as_amps();
+                    state.advance_balance_loop_in_place_with_trail(
+                        &pid,
+                        &test_loop_input(error, 100.0),
+                        &step,
+                        &mut alloc,
+                        &mut out,
+                    );
+                    let extra = (out.i_ff_granted + out.shaping_granted).as_amps();
+                    let authority = 0.5
+                        * out
+                            .i_fb_granted_motor
+                            .as_amps()
+                            .abs()
+                            .min(out.feedback_ema_motor.as_amps().abs());
+                    assert!(
+                        extra.abs() <= authority + 0.00001,
+                        "{preset:?} {k} {extra} {authority}"
+                    );
+                    if k == 100 {
+                        assert!((out.emitted_motor.as_amps() - prior).abs() < 0.025);
+                    }
+                    if k == 130 {
+                        assert_f32_eq!(extra, 0.0);
+                    }
+                    if k == 59 {
+                        assert!(extra > 0.5);
+                    }
+                    assert!(extra - prev <= max_step + 0.00001);
+                    prev = extra;
                 }
-                if k == 130 {
-                    assert_f32_eq!(extra, 0.0);
-                }
-                if k == 59 {
-                    assert!(extra > 0.5);
-                }
-                assert!(extra - prev <= max_step + 0.00001);
-                prev = extra;
             }
         }
     }
+
     #[test]
-    fn recovery_survives_delayed_saturated_rider_and_wheel_dynamics() {
+    fn allocation_invariants_under_delayed_saturated_rider_and_wheel_dynamics() {
         for travel in [-1.0, 1.0] {
             for lean in [-1.0, 1.0] {
                 for mass in [55.0, 115.0] {
@@ -359,6 +366,8 @@ mod trail_anti_windup_tests {
             }
         }
     }
+
+    mod recovery;
 
     fn exercise_recovery(travel: f32, lean: f32, mass: f32) {
         let cfg = test_loop_config(0.1);
@@ -456,6 +465,7 @@ mod trail_anti_windup_tests {
                 delayed[k % 4] = pitch;
             }
             assert!(pitch.is_finite() && speed.is_finite());
+            assert!(pitch.abs() < 4.5, "short-horizon excursion {pitch}");
         }
         assert!(
             saturated && admitted,

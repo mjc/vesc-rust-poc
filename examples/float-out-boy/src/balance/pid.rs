@@ -89,12 +89,12 @@ fn clamp_ki_torque(torque: MotorTorque, ki_limit: MotorCurrentLimit) -> MotorTor
 }
 
 impl LoopState {
-    // Keep both evaluations in registers on the fixed-stack IMU callback.
+    // Keep PID temporaries in registers on the fixed-stack IMU callback.
     #[cfg_attr(
         target_arch = "arm",
         expect(
             clippy::inline_always,
-            reason = "Avoid spilling both PID evaluations on the 640-byte IMU callback stack"
+            reason = "Avoid spilling PID temporaries on the 640-byte IMU callback stack"
         )
     )]
     #[cfg_attr(target_arch = "arm", inline(always))]

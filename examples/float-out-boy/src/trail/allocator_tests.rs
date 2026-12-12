@@ -1010,3 +1010,58 @@ fn authority_invalid_thermal_evidence_blocks_optional_current_only() {
         assert_f32_eq!(bounds.h_temp, 0.0);
     }
 }
+
+#[test]
+fn brake_reference_never_amplifies_or_inverts_during_shaping_release() {
+    for (request, granted, expected) in [
+        (0.0, 2.0, 0.0),
+        (1.0, 2.0, 1.0),
+        (-1.0, 2.0, 0.0),
+        (-4.0, -2.0, 0.5),
+    ] {
+        let out = AllocatorOutput {
+            shaping_request: MotorCurrent::from_amps(request),
+            shaping_granted: MotorCurrent::from_amps(granted),
+            ..AllocatorOutput::default()
+        };
+        assert_f32_eq!(out.shaping_fraction(), expected);
+    }
+}
+
+#[test]
+fn zero_regen_reversal_keeps_the_same_creep_envelope_in_both_directions() {
+    let mut last = 60.0;
+    for k in 0_i16..=3000 {
+        let bounds = |sign: f32| {
+            precompute_motor_bounds(
+                &TrailConfigV1::DEFAULT,
+                &HardwareHeadroomInput {
+                    electrical_speed: erpm_from_rad_s(sign * f32::from(k) * 0.001),
+                    motor_current_limits: DirectionalCurrentLimits::new(
+                        MotorCurrentLimit::from_amps(60.0),
+                        MotorCurrentLimit::from_amps(60.0),
+                    ),
+                    battery_current_limits: DirectionalCurrentLimits::new(
+                        InputCurrent::from_amps(45.0),
+                        InputCurrent::ZERO,
+                    ),
+                    ..HardwareHeadroomInput::default()
+                },
+                BoardSpeed::ZERO,
+                FloatOutBoyMode::Normal,
+            )
+        };
+        let forward = bounds(1.0);
+        let reverse = bounds(-1.0);
+        let braking = -forward.i_min_motor.as_amps();
+        assert_f32_eq!(braking, reverse.i_max_motor.as_amps());
+        assert_f32_eq!(forward.i_max_motor.as_amps(), 60.0);
+        assert_f32_eq!(reverse.i_min_motor.as_amps(), -60.0);
+        assert!(
+            (0.0..0.3).contains(&(last - braking)),
+            "{k} {braking} {last}"
+        );
+        last = braking;
+    }
+    assert_f32_eq!(last, 0.0);
+}
