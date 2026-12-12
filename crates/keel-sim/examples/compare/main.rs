@@ -1,0 +1,396 @@
+//! Paired level-riding experiments on the host. No package or device I/O.
+mod refloat;
+#[cfg(test)]
+mod tests;
+use keel_sim::{
+    Exit, Loads, Model, State,
+    timing::{Drive, Sensor},
+};
+use refloat::Refloat;
+
+const DT: f64 = 0.002;
+const KT: f64 = 0.62775;
+const START: u32 = 100;
+const END: u32 = 1250;
+const LIMIT: f64 = 60.0;
+
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    Refloat,
+    Keel,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Maneuver {
+    Coast,
+    Bump,
+    Accelerate,
+    Brake,
+}
+
+#[derive(Clone, Copy)]
+struct Case {
+    maneuver: Maneuver,
+    direction: f64,
+    mass: f64,
+    initial_pitch: f64,
+    rider_rate_gain: f64,
+}
+
+impl Default for Case {
+    fn default() -> Self {
+        Self {
+            maneuver: Maneuver::Bump,
+            direction: 1.0,
+            mass: 85.0,
+            initial_pitch: 0.0,
+            rider_rate_gain: 0.4,
+        }
+    }
+}
+
+impl Case {
+    fn release(self) -> u32 {
+        START
+            + match self.maneuver {
+                Maneuver::Bump => 50,
+                _ => 350,
+            }
+    }
+
+    // Rider and external forcing are plant inputs only. Use a synthetic
+    // delayed lean correction and the same rider policy on each board.
+    fn stimulus(self, tick: u32, body: (f64, f64), m: Model) -> Loads {
+        let active = (START..self.release()).contains(&tick);
+        let target = if active {
+            match self.maneuver {
+                Maneuver::Accelerate => self.direction * 3_f64.to_radians(),
+                Maneuver::Brake => -self.direction * 3_f64.to_radians(),
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        let force = if active && matches!(self.maneuver, Maneuver::Bump) {
+            -m.mass * self.direction
+        } else {
+            0.0
+        };
+        let (lean, rate) = body;
+        let ankle = m.rider_mass
+            * 9.81
+            * m.height
+            * (0.35 * target - 1.25 * lean - self.rider_rate_gain * rate);
+        Loads {
+            ankle,
+            force,
+            motor: 0.0,
+        }
+    }
+}
+
+// Host hypothesis only. A second-order deck response, neglecting rider
+// reaction for gain selection. Fixed nominal deck inertia across all cases.
+fn keel(pitch: f64, rate: f64) -> f64 {
+    const OMEGA: f64 = 32.0;
+    const ZETA: f64 = 0.85;
+    const INERTIA: f64 = 0.5;
+    let torque = INERTIA * (OMEGA * OMEGA * pitch + 2.0 * ZETA * OMEGA * rate);
+    (torque / KT).clamp(-LIMIT, LIMIT)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    tick: u32,
+    state: State,
+    request: f64,
+    current: f64,
+    ankle: f64,
+    force: f64,
+    accel: f64,
+}
+
+#[derive(Debug, Default)]
+struct Score {
+    peak_deg: f64,
+    rms_a: f64,
+    delta_speed: f64,
+    settle_ms: Option<u32>,
+    exit: Option<(u32, Exit)>,
+    impulse: f64,
+    peak_shift: f64,
+    constrained_ms: u32,
+}
+
+#[derive(Default)]
+struct Experiment<const N: usize, const R: usize> {
+    imu: Sensor<(f64, f64), N>,
+    encoder: Sensor<f64, 2>,
+    body: Sensor<(f64, f64), R>,
+    motor: Drive<3>,
+    reference: Refloat,
+}
+
+impl<const N: usize, const R: usize> Experiment<N, R> {
+    fn command(&mut self, tick: u32, s: State, model: Model, mode: Mode) -> f64 {
+        let imu = self.imu.sample(tick, Some((s.deck, s.deck_rate)));
+        let rotor = s.speed / model.radius - s.deck_rate;
+        let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
+        let motor = self.encoder.sample(tick, Some(erpm));
+        let (Some(angle), Some(speed)) = (imu, motor) else {
+            return 0.0;
+        };
+        let (pitch, rate) = angle.value;
+        match mode {
+            Mode::Refloat => self.reference.step(pitch, rate, speed.value, DT),
+            Mode::Keel => keel(pitch, rate),
+        }
+    }
+}
+
+fn run<const N: usize, const R: usize>(
+    case: Case,
+    mode: Mode,
+    mut record: impl FnMut(Row),
+) -> Score {
+    let model = Model {
+        mass: case.mass,
+        rider_mass: case.mass - 15.0,
+        ..Model::default()
+    };
+    let initial_speed = 7.0 * case.direction;
+    let mut state = State {
+        speed: initial_speed,
+        deck: case.initial_pitch,
+        ..State::default()
+    };
+    let mut rig = Experiment::<N, R>::default();
+    let mut score = Score::default();
+    let mut in_band = case.release();
+    let mut squares = 0.0;
+    let mut count = 0;
+    for tick in 0..END {
+        let body = rig
+            .body
+            .sample(tick, Some((state.rider, state.rider_rate)))
+            .map(|s| s.value)
+            .unwrap_or_default();
+        let mut loads = case.stimulus(tick, body, model);
+        let request = rig.command(tick, state, model, mode);
+        let Some(delivered) = rig.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002) else {
+            score.exit = Some((tick, Exit::Invalid));
+            break;
+        };
+        loads.motor = KT * delivered.mean;
+        let Some(response) = model.evaluate(state, loads) else {
+            score.exit = Some((tick, Exit::Invalid));
+            break;
+        };
+        let pitch = state.deck.to_degrees().abs();
+        score.peak_deg = score.peak_deg.max(pitch);
+        score.peak_shift = score
+            .peak_shift
+            .max((model.height * state.rider.sin()).abs());
+        record(Row {
+            tick,
+            state,
+            request,
+            current: delivered.mean,
+            ankle: loads.ankle,
+            force: loads.force,
+            accel: response.axle,
+        });
+        if let Some(exit) = response.exit(state, 0.8) {
+            score.exit = Some((tick, exit));
+            break;
+        }
+        if tick >= case.release() {
+            if pitch > 1.0 || state.deck_rate.to_degrees().abs() > 5.0 {
+                in_band = tick + 1;
+            }
+            // Undisturbed level coasting is the exact zero-acceleration solution.
+            if tick < case.release() + 500 {
+                score.impulse += model.mass * response.axle.abs() * DT;
+            }
+        }
+        if delivered.limited || rig.reference.limited() || request.abs() >= LIMIT {
+            score.constrained_ms += 2;
+        }
+        squares += delivered.mean.powi(2);
+        count += 1;
+        let Some(next) = model.step(state, loads, DT) else {
+            score.exit = Some((tick, Exit::Invalid));
+            break;
+        };
+        state = next;
+    }
+    score.delta_speed = state.speed - initial_speed;
+    if count > 0 {
+        score.rms_a = (squares / f64::from(count)).sqrt();
+    }
+    if score.exit.is_none() && END - in_band >= 125 {
+        score.settle_ms = Some(2 * (in_band - case.release()));
+    }
+    score
+}
+
+struct Delta {
+    peak: f64,
+    current: f64,
+    impulse: f64,
+    settle: Option<i64>,
+}
+
+fn differences(reference: &Score, candidate: &Score) -> Option<Delta> {
+    if reference.exit.is_some() || candidate.exit.is_some() {
+        return None;
+    }
+    Some(Delta {
+        peak: candidate.peak_deg - reference.peak_deg,
+        current: candidate.rms_a - reference.rms_a,
+        impulse: candidate.impulse - reference.impulse,
+        settle: candidate
+            .settle_ms
+            .zip(reference.settle_ms)
+            .map(|(a, b)| i64::from(a) - i64::from(b)),
+    })
+}
+
+fn status(score: &Score) -> String {
+    score.exit.map_or_else(
+        || "complete".to_owned(),
+        |(t, e)| format!("{e:?}@{}ms", 2 * t),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Pairs,
+    Runs,
+    Trace,
+}
+
+fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
+    let key = format!(
+        "{:?},{},{},{},{},{}",
+        case.maneuver,
+        case.mass,
+        case.direction,
+        N * 2,
+        R * 2,
+        case.rider_rate_gain
+    );
+    let [reference, candidate] = [Mode::Refloat, Mode::Keel].map(|mode| {
+        let result = run::<N, R>(case, mode, |row| {
+            if output == Output::Trace {
+                let s = row.state;
+                println!(
+                    "{key},{mode:?},{},{},{},{},{},{},{},{},{},{},{}",
+                    row.tick * 2,
+                    s.deck,
+                    s.deck_rate,
+                    s.rider,
+                    s.rider_rate,
+                    s.speed,
+                    row.ankle,
+                    row.force,
+                    row.request,
+                    row.current,
+                    row.accel
+                );
+            }
+        });
+        if output == Output::Runs {
+            let settle = result
+                .settle_ms
+                .map_or_else(String::new, |ms| ms.to_string());
+            let impulse = if result.exit.is_none() {
+                format!("{:.6}", result.impulse)
+            } else {
+                String::new()
+            };
+            println!(
+                "{key},{mode:?},{},{:.6},{:.6},{:.6},{:.6},{impulse},{settle},{}",
+                status(&result),
+                result.peak_deg,
+                result.peak_shift,
+                result.delta_speed,
+                result.rms_a,
+                result.constrained_ms
+            );
+        }
+        result
+    });
+    if output == Output::Pairs {
+        let values = differences(&reference, &candidate).map_or_else(
+            || ",,,".to_owned(),
+            |delta| {
+                let ms = delta.settle.map_or_else(String::new, |v| v.to_string());
+                format!(
+                    "{:.6},{:.6},{:.6},{ms}",
+                    delta.peak, delta.current, delta.impulse
+                )
+            },
+        );
+        println!(
+            "{key},{},{},{values}",
+            status(&reference),
+            status(&candidate)
+        );
+    }
+}
+
+fn suite<const R: usize>(case: Case, output: Output) {
+    compare::<1, R>(case, output);
+    compare::<2, R>(case, output);
+    compare::<4, R>(case, output);
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let output = match args.as_slice() {
+        [] => Output::Pairs,
+        [arg] if arg == "--runs" => Output::Runs,
+        [arg] if arg == "--trace" => Output::Trace,
+        _ => {
+            eprintln!("usage: compare [--runs | --trace]");
+            std::process::exit(2)
+        }
+    };
+    let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
+    match output {
+        Output::Trace => println!(
+            "{keys},controller,time_ms,deck_rad,deck_rad_s,rider_rad,rider_rad_s,speed_mps,ankle_nm,force_n,requested_a,mean_iq_a,accel_mps2"
+        ),
+        Output::Runs => println!(
+            "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
+        ),
+        Output::Pairs => println!(
+            "{keys},refloat,keel,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms"
+        ),
+    }
+    for maneuver in [
+        Maneuver::Coast,
+        Maneuver::Bump,
+        Maneuver::Accelerate,
+        Maneuver::Brake,
+    ] {
+        for mass in [55.0, 85.0, 115.0] {
+            for direction in [1.0, -1.0] {
+                for rider_rate_gain in [0.05, 0.10, 0.20, 0.40] {
+                    let case = Case {
+                        maneuver,
+                        mass,
+                        direction,
+                        rider_rate_gain,
+                        initial_pitch: 0.0,
+                    };
+                    suite::<0>(case, output);
+                    suite::<10>(case, output);
+                    suite::<20>(case, output);
+                    suite::<40>(case, output);
+                }
+            }
+        }
+    }
+}

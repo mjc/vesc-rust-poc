@@ -8,3 +8,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[[example]]
+name = "compare"
+test = true
